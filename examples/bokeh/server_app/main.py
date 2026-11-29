@@ -11,7 +11,7 @@ from bokeh.layouts import column, row
 from bokeh.models import Button, Checkbox, ColumnDataSource, Div, Select, Slider
 from bokeh.plotting import figure
 
-from datashader_bokeh import DatashaderRenderer
+from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 
 MAX_POINTS = 5_000_000
 
@@ -50,6 +50,8 @@ fig = figure(
 )
 renderer = DatashaderRenderer(source=source, x="x", y="y", category="blob", categories=CATEGORIES)
 fig.renderers.append(renderer)
+# Shows the aggregate value of the pixel under the cursor, per category for count_cat.
+fig.add_tools(DatashaderHoverTool())
 
 agg = Select(title="agg", value="count", options=["count", "sum", "mean", "min", "max", "count_cat"], width=150)
 how = Select(title="how", value="eq_hist", options=["linear", "log", "cbrt", "eq_hist"], width=150)

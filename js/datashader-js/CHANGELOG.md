@@ -10,4 +10,5 @@ First release.
 - Named colormaps are datashader's and colorcet's lists (`viridis`, `inferno`, `Greys9`, `Hot`, `fire`, `bmy`, `kbc`, `blues`, ...), so they shade as `tf.shade` does with those lists. `viridis`, `inferno` and `blues` used to be matplotlib's tables: `blues` now changes visibly (colorcet's light grey to mid blue instead of matplotlib's white to navy), `viridis` and `inferno` by at most one level per channel. matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`.
 - An opt-in WASM CPU backend (`datashader-js/wasm`, or `datashader-js/wasm-inline` with the `.wasm` embedded) built on datashader-wasm, and a backend registry for custom backends.
 - Device-loss handling with `onDeviceLost` and `fallbackBackend`. A canvas that `shadeToCanvas` drew on before a loss keeps working on the new device.
+- `Aggregate.cellAt` and `Aggregate.readCell` to look up one cell, reading back 4 bytes per category from a GPU-resident aggregate.
 - ES modules with TypeScript declarations, and self-contained bundles with and without the WASM backend. Every `exports` entry is a plain path, for resolvers that read nothing else.

@@ -27,6 +27,8 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const cvs = new Canvas({ width: 10, height: 10, xRange: [0, 1], yRange: [0, 1] });
   const agg: Aggregate = await cvs.points(x, y, { agg: 'mean', values: x });
   const data: Uint32Array | Float32Array = await agg.read();
+  const cell: { col: number; row: number } | null = agg.cellAt(0.5, 0.5);
+  const value: number | Uint32Array = await agg.readCell(cell?.col ?? 0, cell?.row ?? 0);
   const opts: ShadeOptions = { cmap: 'fire', how: 'log', spread: { mode: 'dynspread', maxPx: 2 } };
   const img: ImageData = shade(agg, opts);
   const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1 });
@@ -47,7 +49,7 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   wasmInline.registerWasmBackend({ auto: false });
   const sameClass: boolean = wasmInline.WasmPoints === WasmPoints;
   const fallback: string = await bundleWasm.fallbackBackend();
-  void [data, img, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback];
+  void [data, value, img, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback];
 
   // @ts-expect-error unknown reduction
   await cvs.points(x, y, { agg: 'median' });

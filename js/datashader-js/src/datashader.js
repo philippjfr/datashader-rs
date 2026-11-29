@@ -311,6 +311,46 @@ export class Aggregate {
     return this.data;
   }
 
+  /**
+   * The cell holding data point `(x, y)`, binned as the aggregation bins points (the upper
+   * range bound folds into the last cell), or null outside the ranges. `col` counts from
+   * x_min and `row` from y_min.
+   * @param {number} x
+   * @param {number} y
+   * @returns {{col: number, row: number} | null}
+   */
+  cellAt(x, y) {
+    const [x0, x1] = this.xRange;
+    const [y0, y1] = this.yRange;
+    if (!(x0 <= x && x <= x1 && y0 <= y && y <= y1)) return null;
+    const col = Math.min(Math.floor(((x - x0) * this.width) / (x1 - x0)), this.width - 1);
+    const row = Math.min(Math.floor(((y - y0) * this.height) / (y1 - y0)), this.height - 1);
+    return { col, row };
+  }
+
+  /**
+   * Value of one cell: a number for a 2D aggregate (0 for an empty count cell, NaN for an
+   * empty sum/mean/min/max cell), or the per-category counts for `count_cat`. A GPU-resident
+   * aggregate reads back only that cell (4 bytes, or 4 * ncat), with one small copy and
+   * mapAsync; the copy is submitted before this returns, so the aggregate may be destroyed
+   * while the read is pending.
+   * @param {number} col
+   * @param {number} row
+   * @returns {Promise<number | Uint32Array>}
+   */
+  async readCell(col, row) {
+    if (!(Number.isInteger(col) && Number.isInteger(row) && col >= 0 && row >= 0 && col < this.width && row < this.height)) {
+      throw new RangeError(`cell (${col}, ${row}) is outside the ${this.width}x${this.height} aggregate`);
+    }
+    const k = Math.max(this.ncat, 1);
+    const offset = (row * this.width + col) * k;
+    let cell;
+    if (this.data) cell = this.data.subarray(offset, offset + k);
+    else if (this.gpu) cell = await readGpuCells(this, offset, k);
+    else throw new Error('the aggregate has been destroyed');
+    return this.ncat > 0 ? Uint32Array.from(cell) : cell[0];
+  }
+
   /** Free the device buffer of a GPU-resident aggregate. */
   destroy() {
     this.gpu?.destroy();
@@ -1217,6 +1257,28 @@ async function readGpuAggregate(agg) {
   } finally {
     rb.destroy();
   }
+}
+
+// Not async up to the submit, so the copy is queued before the caller can destroy the buffer.
+function readGpuCells(agg, offset, count) {
+  const { ctx, buffer, type } = agg.gpu;
+  const bytes = count * 4;
+  const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const enc = ctx.device.createCommandEncoder();
+  enc.copyBufferToBuffer(buffer, offset * 4, rb, 0, bytes);
+  ctx.device.queue.submit([enc.finish()]);
+  return ctx.map(rb).then(
+    () => {
+      const raw = rb.getMappedRange().slice(0);
+      rb.unmap();
+      rb.destroy();
+      return type === 'u32' ? new Uint32Array(raw) : new Float32Array(raw);
+    },
+    (error) => {
+      rb.destroy();
+      throw error;
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------

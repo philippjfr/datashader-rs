@@ -28,6 +28,27 @@ for (const entry of entries) {
     assert.deepEqual(Array.from(cat.data), [1, 1, 0, 0, 0, 0, 1, 2]);
   });
 
+  test(`${entry}: cellAt and readCell`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([0, 0.25, 0.75, 1]);
+    const y = new Float64Array([0, 0.25, 0.75, 1]);
+    const v = new Float64Array([1, 2, 3, 5]);
+    const cv = new ds.Canvas({ width: 2, height: 2, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+    const count = await cv.points(x, y);
+    assert.deepEqual(count.cellAt(0.9, 0.1), { col: 1, row: 0 });
+    assert.deepEqual(count.cellAt(1, 1), { col: 1, row: 1 });
+    assert.equal(count.cellAt(1.1, 0.5), null);
+    assert.equal(await count.readCell(0, 0), 2);
+    assert.equal(await count.readCell(1, 0), 0);
+    const mean = await cv.points(x, y, { agg: 'mean', values: v });
+    assert.equal(await mean.readCell(1, 1), 4);
+    assert.ok(Number.isNaN(await mean.readCell(0, 1)));
+    const cat = await cv.points(x, y, { agg: 'count_cat', categories: Uint8Array.from([0, 1, 1, 1]), ncat: 2 });
+    assert.deepEqual(Array.from(await cat.readCell(0, 0)), [1, 1]);
+    assert.deepEqual(Array.from(await cat.readCell(1, 1)), [0, 2]);
+    await assert.rejects(cat.readCell(2, 0), RangeError);
+  });
+
   test(`${entry}: normalize and spread`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const { values, lo, hi } = ds.normalize({ data: new Uint32Array([0, 1, 3, 0]) }, 'linear');

@@ -10,5 +10,6 @@ First release.
 - `spread`, `shape`, `dynspread`, `threshold` and `max_px`, as `tf.spread` and `tf.dynspread`. Shading options re-shade the last aggregate without aggregating again.
 - The `wasm` backend from datashader-js, with the `.wasm` embedded in the bundle; `auto` tries WebGPU, then WASM, then the JS CPU loop.
 - Recovery from a lost WebGPU device: the points are uploaded to a new device and the picture comes back; after repeated losses the renderer stays on the CPU.
+- `DatashaderHoverTool`, a Bokeh tooltip with the aggregate value of the pixel under the cursor (per-category counts for `count_cat`), configured with HoverTool's `tooltips` and `formatters`. On WebGPU it reads back only the hovered cell.
 - Streaming appends only the new rows to the resident points, with rollover handled as a ring buffer.
 - A prebuilt BokehJS extension that bundles datashader-js, so saved HTML is self-contained and installing needs no Node.js. Built for Bokeh 3.10.
