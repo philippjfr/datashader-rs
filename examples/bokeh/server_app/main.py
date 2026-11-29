@@ -1,13 +1,9 @@
 """Bokeh server app: DatashaderRenderer with widgets.
 
-    pixi run bokeh serve server_app --port 5078 --websocket-max-message-size 1073741824
+    pixi run -e bokeh serve      # then open http://localhost:5080/server_app
 
-then open http://localhost:5078/server_app. datashader.js is served from server_app/static/
-(symlinks to the modules in the project root) at /server_app/static/datashader.js.
+Bokeh serves the extension bundle from /static/extensions/datashader_bokeh/.
 """
-
-import sys
-from pathlib import Path
 
 import numpy as np
 from bokeh.io import curdoc
@@ -15,10 +11,8 @@ from bokeh.layouts import column, row
 from bokeh.models import ColumnDataSource, Div, Select, Slider
 from bokeh.plotting import figure
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
-from datashader_bokeh import DatashaderRenderer  # noqa: E402
+from datashader_bokeh import DatashaderRenderer
 
-APP = Path(__file__).resolve().parent.name
 MAX_POINTS = 5_000_000
 
 
@@ -44,12 +38,7 @@ fig = figure(
     active_scroll="wheel_zoom",
     title="datashader.js in Bokeh",
 )
-renderer = DatashaderRenderer(
-    source=source,
-    x="x",
-    y="y",
-    module_url=f"/{APP}/static/datashader.js",
-)
+renderer = DatashaderRenderer(source=source, x="x", y="y")
 fig.renderers.append(renderer)
 
 agg = Select(title="agg", value="count", options=["count", "sum", "mean", "min", "max"], width=150)
@@ -62,7 +51,7 @@ status = Div(text="", width=310)
 def update_status(n=None):
     n = len(source.data["x"]) if n is None else n
     status.text = (
-        f"<b>backend:</b> {renderer.backend or 'pending'}<br><b>points:</b> {n:,}<br><b>agg:</b> {renderer.agg}"
+        f"<b>backend:</b> {renderer.active_backend or 'pending'}<br><b>points:</b> {n:,}<br><b>agg:</b> {renderer.agg}"
     )
 
 
@@ -96,7 +85,7 @@ def on_backend(attr, old, new):
     update_status()
 
 
-renderer.on_change("backend", on_backend)
+renderer.on_change("active_backend", on_backend)
 agg.on_change("value", on_agg)
 how.on_change("value", on_how)
 cmap.on_change("value", on_cmap)

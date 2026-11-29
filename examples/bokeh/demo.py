@@ -1,11 +1,12 @@
-"""Build demo.html: 1e6 gaussian-blob points rendered by datashader.js inside a Bokeh figure.
+"""Write demo.html: 1e6 gaussian-blob points aggregated in the browser inside a Bokeh figure.
 
-Serve this directory from localhost (WebGPU needs a secure context) and open demo.html:
+The file is self-contained (BokehJS, the extension and the data are inlined). WebGPU needs a
+secure context, so open it from a localhost server; from file:// it uses the CPU backend:
 
-    python -m http.server 8765   # then visit http://localhost:8765/demo.html
+    pixi run -e bokeh demo
+    python -m http.server 8765 --directory examples/bokeh   # then open http://localhost:8765/demo.html
 """
 
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +15,7 @@ from bokeh.models import ColumnDataSource
 from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
-sys.path.insert(0, str(Path(__file__).parent / "python"))
-from datashader_bokeh import DatashaderRenderer  # noqa: E402
+from datashader_bokeh import DatashaderRenderer
 
 HERE = Path(__file__).parent
 
@@ -26,12 +26,14 @@ def make_data(n=1_000_000, seed=1):
     scales = np.array([0.5, 0.35, 0.25])
     idx = rng.integers(0, len(centers), n)
     pts = centers[idx] + rng.normal(0, 1, (n, 2)) * scales[idx, None]
-    return pts[:, 0].astype(np.float32), pts[:, 1].astype(np.float32)
+    # Values vary smoothly in space so sum, mean, min and max look different from count.
+    v = np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0) + rng.normal(0, 0.2, n)
+    return pts[:, 0].astype(np.float32), pts[:, 1].astype(np.float32), v.astype(np.float32)
 
 
 def make_figure(n=1_000_000, width=800, height=600, **renderer_kw):
-    x, y = make_data(n)
-    source = ColumnDataSource({"x": x, "y": y})
+    x, y, v = make_data(n)
+    source = ColumnDataSource({"x": x, "y": y, "v": v})
     fig = figure(
         width=width,
         height=height,
@@ -47,5 +49,5 @@ def make_figure(n=1_000_000, width=800, height=600, **renderer_kw):
 
 if __name__ == "__main__":
     fig, _, _ = make_figure()
-    (HERE / "demo.html").write_text(file_html(fig, INLINE, "datashader.js Bokeh renderer"))
+    (HERE / "demo.html").write_text(file_html(fig, INLINE, "datashader-bokeh demo"))
     print("wrote demo.html")

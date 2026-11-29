@@ -1,10 +1,13 @@
-"""Headless check of the running server example (pixi run python manual_tests/server_app_check.py [url])."""
+"""Headless check of a running server example (start it with `pixi run -e bokeh serve`).
+
+scripts/browser-lock.sh ./to.sh 300 pixi run -e bokeh python examples/bokeh/manual_tests/server_app_check.py [url]
+"""
 
 import sys
 
 from playwright.sync_api import sync_playwright
 
-URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5078/server_app"
+URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5080/server_app"
 GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
 
 HELPER = """() => {
@@ -36,7 +39,7 @@ STATE = """() => {
   }
   return {frames: r.stats.frames, uploads: r.stats.uploads, nonwhite, frac: nonwhite/(w*h), hash,
           n: r.model.source.get_column('x').length, agg: r.model.agg, values: r.model.values,
-          backend: r.model.backend, xr: [v.frame.x_range.start, v.frame.x_range.end]}
+          backend: r.model.active_backend, xr: [v.frame.x_range.start, v.frame.x_range.end]}
 }"""
 
 
