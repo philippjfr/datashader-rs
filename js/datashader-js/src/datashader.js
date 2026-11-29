@@ -1,14 +1,15 @@
 // datashader.js: browser-side 2D point aggregation and shading.
 //
-// Backends: WebGPU compute (global atomics into storage buffers) and a typed-array CPU loop.
+// Backends: WebGPU compute (global atomics into storage buffers) and a typed-array CPU loop;
+// others plug in through registerBackend().
 // Pixel mapping follows datashader's Point._build_extend: scale = n / (hi - lo), floor(),
 // inclusive bounds with the upper bound folded into the last pixel, NaN and out-of-range
 // points dropped. Row 0 of an Aggregate is y_min, as in datashader.
 //
-// Precision (see README): coordinates are stored as float32 offsets from the float64 data
-// minimum and view bounds are subtracted from that origin in float64, so a point can land one
-// pixel away from datashader only when its float64 position is within float32 rounding of a
-// pixel edge. WebGPU sum/mean accumulate in float32; the CPU backend uses float64.
+// Precision (see docs/notes/datashader-js.md): coordinates are stored as float32 offsets from
+// the float64 data minimum and view bounds are subtracted from that origin in float64, so a
+// point can land one pixel away from datashader only when its float64 position is within
+// float32 rounding of a pixel edge. WebGPU sum/mean accumulate in float32; the CPU backend uses float64.
 
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
@@ -26,11 +27,63 @@ const CHUNK_POINTS_CAS = 1 << 19;
 const WORKGROUP = 256;
 const MAX_DISPATCH_X = 65535;
 
+/**
+ * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat'} Reduction
+ * @typedef {'auto' | 'webgpu' | 'cpu' | (string & {})} BackendName
+ *   'auto' tries the registered auto backends in order (WebGPU, then CPU). Other names come
+ *   from {@link registerBackend}.
+ * @typedef {[number, number]} Range A `[lo, hi]` interval in data coordinates.
+ * @typedef {ArrayLike<number>} NumericArray Float64Array, Float32Array or any numeric array.
+ * @typedef {ArrayLike<number>} CategoryCodes
+ *   Integer category codes per point (Uint8Array, Int32Array, ...). Codes outside
+ *   `[0, ncat)` mean "missing" and are skipped.
+ * @typedef {'eq_hist' | 'linear' | 'log' | 'cbrt'} How Datashader's `how` transform.
+ * @typedef {[number, number, number]} RGB
+ * @typedef {string | RGB} Color A '#rrggbb' string or an `[r, g, b]` triple of 0-255 values.
+ * @typedef {Color[] | Record<string, Color>} ColorKey
+ *   Category colours, as a list indexed by code or an object keyed by category name (ordered
+ *   by `categoryNames`) or by index string.
+ * @typedef {'circle' | 'square'} SpreadShape
+ * @typedef {'over' | 'add' | 'saturate' | 'source'} ImageCompositor
+ * @typedef {'add' | 'max' | 'min' | 'source'} ArrayCompositor
+ * @typedef {{mode: 'none'}
+ *   | {mode: 'spread', px?: number, shape?: SpreadShape, how?: ImageCompositor}
+ *   | {mode: 'dynspread', threshold?: number, maxPx?: number, shape?: SpreadShape, how?: ImageCompositor}} SpreadSpec
+ *   Image-space spreading applied after shading, as datashader's tf.spread / tf.dynspread.
+ *   Defaults: px 1, shape 'circle', how 'over', threshold 0.5, maxPx 3.
+ */
+
+/**
+ * Options shared by {@link shade}, {@link shadeWithInfo}, {@link shadeToCanvas} and
+ * {@link shadeGpuToImageData}.
+ *
+ * @typedef {object} ShadeOptions
+ * @property {string | RGB[]} [cmap='viridis'] Colormap name (a key of {@link CMAPS}) or a list
+ *   of `[r, g, b]` stops interpolated linearly. Ignored for categorical aggregates.
+ * @property {How} [how='eq_hist'] Normalization before colormapping.
+ * @property {Range | null} [span=null] Fixed data span `[lo, hi]`; data is clipped to it. Not
+ *   valid with eq_hist.
+ * @property {string | null} [background=null] '#rrggbb' composited under the image, or null
+ *   for transparent empty cells.
+ * @property {SpreadSpec | null} [spread=null] Spread or dynspread after shading.
+ * @property {ColorKey | null} [colorKey=null] Category colours (count_cat only); defaults to
+ *   {@link SETS1TO3}.
+ * @property {string[] | null} [categoryNames=null] Orders an object `colorKey`.
+ * @property {number} [alpha=255] Alpha of the densest pixel (count_cat only).
+ * @property {number} [minAlpha=40] Alpha of the sparsest non-empty pixel (count_cat only).
+ * @property {number | null} [colorBaseline=null] Subtracted from every category count before
+ *   mixing colours (count_cat only); defaults to the minimum count, as datashader.
+ */
+
+/**
+ * Reductions accepted by {@link Canvas#points}.
+ * @type {Reduction[]}
+ */
 export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat'];
 
-// Default cap on the (height, width, ncat) aggregate; override with Canvas({memoryLimit}).
+/** Default cap in bytes on the (height, width, ncat) aggregate; override with Canvas({memoryLimit}). */
 export const DEFAULT_MEMORY_LIMIT = 512 * 2 ** 20;
-// Per-cell loops in the shaders are bounded by this many categories.
+/** Most categories a count_cat aggregate may have (the shader loops are bounded by it). */
 export const MAX_CATEGORIES = 256;
 
 // ---------------------------------------------------------------------------
@@ -212,20 +265,52 @@ function offsetF32(src, origin) {
  * too, which is friendlier to atomics than a category-major layout).
  */
 export class Aggregate {
+  /** @type {Uint32Array | Float32Array | undefined} Cell values; undefined while GPU-resident. */
+  data;
+  /** @type {number} */
+  width;
+  /** @type {number} */
+  height;
+  /** @type {Reduction} */
+  agg;
+  /** @type {Range} The x range aggregated (the canvas range or the data extent). */
+  xRange;
+  /** @type {Range} */
+  yRange;
+  /** @type {string} Backend that produced the aggregate ('webgpu', 'cpu', ...). */
+  backend;
+  /** @type {number} sum/mean updates dropped under extreme contention (WebGPU only). */
+  dropped;
+  /** @type {{aggregate_ms?: number}} */
+  timings;
+  /**
+   * @type {{buffer: object, type: 'u32' | 'f32', ncat: number, destroy: () => void} | null}
+   * The device buffer of a `keepOnGpu` aggregate.
+   */
+  gpu;
+  /** @type {number} Categories per cell; 0 for a 2D aggregate. */
+  ncat;
+
+  /** @param {Partial<Aggregate>} fields */
   constructor(fields) {
     Object.assign(this, { dropped: 0, timings: {}, gpu: null, ncat: 0 }, fields);
   }
 
+  /** True while the aggregate lives in a device buffer. */
   get isGpu() {
     return !!this.gpu;
   }
 
-  /** Read the aggregate back to a typed array (cached). */
+  /**
+   * Read the aggregate back to a typed array (cached in `data`).
+   * @returns {Promise<Uint32Array | Float32Array>}
+   */
   async read() {
     if (!this.data) this.data = await readGpuAggregate(this);
     return this.data;
   }
 
+  /** Free the device buffer of a GPU-resident aggregate. */
   destroy() {
     this.gpu?.destroy();
     this.gpu = null;
@@ -236,34 +321,64 @@ export class Aggregate {
 // Resident points
 // ---------------------------------------------------------------------------
 
-class CpuPoints {
-  constructor(x, y, values, ox, oy, cats = null, ncat = 0) {
-    Object.assign(this, { backend: 'cpu', x, y, values, ox, oy, n: x.length, cats, ncat });
+/**
+ * Points made resident by {@link upload}. Each backend subclasses it; pass an instance as the
+ * `x` argument of {@link Canvas#points} to aggregate without uploading again.
+ *
+ * Coordinates are stored as float32 offsets from the float64 origin `(ox, oy)`.
+ */
+export class Points {
+  /**
+   * @param {{backend: string, n: number, ox: number, oy: number, hasValues: boolean,
+   *   hasCats: boolean, ncat: number}} fields
+   */
+  constructor({ backend, n, ox, oy, hasValues, hasCats, ncat }) {
+    /** Name of the backend holding the points. */
+    this.backend = backend;
+    /** Number of points. */
+    this.n = n;
+    this.ox = ox;
+    this.oy = oy;
+    this.hasValues = hasValues;
+    this.hasCats = hasCats;
+    /** Number of categories uploaded with the points, 0 without categories. */
+    this.ncat = ncat;
   }
 
-  get hasCats() {
-    return this.cats !== null;
+  /**
+   * Aggregate into a `width` x `height` grid over the given view. Implemented by backends;
+   * the result fields are merged into the {@link Aggregate} that Canvas.points returns.
+   * @param {number} width
+   * @param {number} height
+   * @param {Range} xRange
+   * @param {Range} yRange
+   * @param {Reduction} agg
+   * @param {{keepOnGpu?: boolean}} [opts]
+   * @returns {Promise<Partial<Aggregate>> | Partial<Aggregate>}
+   */
+  aggregate(width, height, xRange, yRange, agg, opts) {
+    throw new Error(`backend '${this.backend}' does not implement aggregate`);
   }
 
-  get hasValues() {
-    return this.values !== null;
-  }
-
+  /** Free backend resources (device buffers, WASM memory). */
   destroy() {}
 }
 
-class GpuPoints {
+class CpuPoints extends Points {
+  constructor(x, y, values, ox, oy, cats = null, ncat = 0) {
+    super({ backend: 'cpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
+    Object.assign(this, { x, y, values, cats });
+  }
+
+  aggregate(width, height, xRange, yRange, agg) {
+    return aggregateCpu(this, width, height, xRange, yRange, agg);
+  }
+}
+
+class GpuPoints extends Points {
   constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0) {
-    Object.assign(this, {
-      backend: 'webgpu',
-      ctx,
-      ox,
-      oy,
-      n: x.length,
-      hasValues: values !== null,
-      hasCats: cats !== null,
-      ncat,
-    });
+    super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
+    this.ctx = ctx;
     const { device } = ctx;
     const bytes = this.n * 4;
     const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
@@ -299,6 +414,10 @@ class GpuPoints {
     this.cBuf.unmap();
   }
 
+  aggregate(width, height, xRange, yRange, agg, opts) {
+    return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
   destroy() {
     this.xBuf.destroy();
     this.yBuf.destroy();
@@ -310,9 +429,15 @@ class GpuPoints {
 /**
  * Thrown by any GPU operation that fails because the device was lost (destroyed, GPU reset,
  * driver crash). `reason` is the GPUDeviceLostInfo reason ('destroyed' or 'unknown').
- * Callers treat it as recoverable: the next getGpuContext() builds a new device.
+ * Callers treat it as recoverable: the next GPU operation builds a new device, but points
+ * uploaded to the lost device must be uploaded again.
  */
 export class DeviceLostError extends Error {
+  /**
+   * @param {string} reason
+   * @param {string} message
+   * @param {number | null} [generation] Generation of the lost context (increments per device).
+   */
   constructor(reason, message, generation = null) {
     super(`WebGPU device lost (${reason}): ${message}`);
     this.name = 'DeviceLostError';
@@ -323,6 +448,13 @@ export class DeviceLostError extends Error {
 
 // Listeners told about every loss, e.g. the Panel component, which re-uploads and redraws.
 const lossListeners = new Set();
+
+/**
+ * Call `fn` whenever the shared WebGPU device is lost. The next GPU operation creates a new
+ * device; resident points and GPU aggregates from the old one are dead and must be recreated.
+ * @param {(info: {reason: string, message: string}, context: object) => void} fn
+ * @returns {() => boolean} Unsubscribe.
+ */
 export function onDeviceLost(fn) {
   lossListeners.add(fn);
   return () => lossListeners.delete(fn);
@@ -506,7 +638,20 @@ async function getGpuContext() {
   return ctx && !ctx.lost ? ctx : null;
 }
 
-/** Adapter details and limits, or null when WebGPU is unavailable. */
+/**
+ * @typedef {object} GpuInfo
+ * @property {string} [vendor]
+ * @property {string} [architecture]
+ * @property {string} [device]
+ * @property {string} [description]
+ * @property {number} maxStorageBufferBindingSize Bytes; caps points per column and grid size.
+ * @property {number} maxBufferSize Bytes.
+ */
+
+/**
+ * Adapter details and limits, or null when WebGPU is unavailable.
+ * @returns {Promise<GpuInfo | null>}
+ */
 export async function gpuInfo() {
   const ctx = await getGpuContext();
   if (!ctx) return null;
@@ -515,22 +660,105 @@ export async function gpuInfo() {
   return { vendor, architecture, device, description, maxStorageBufferBindingSize, maxBufferSize };
 }
 
-async function resolveBackend(backend) {
-  if (backend === 'cpu') return null;
-  if (backend !== 'webgpu' && backend !== 'auto') throw new Error(`unknown backend '${backend}'`);
-  const ctx = await getGpuContext();
-  if (!ctx && backend === 'webgpu') throw new Error('WebGPU is not available');
-  return ctx;
-}
+// ---------------------------------------------------------------------------
+// Backend registry
+// ---------------------------------------------------------------------------
 
 /**
- * Upload points once; later Canvas.points calls on the returned object only re-dispatch.
- * The data minimum becomes the float64 origin that coordinates are stored relative to.
+ * A backend turns preprocessed point columns into resident {@link Points}.
+ *
+ * `x` and `y` are float32 offsets from the float64 origin `(ox, oy)` (the data minimum), so
+ * every backend sees the same coordinates and agrees with the others cell for cell.
+ *
+ * @typedef {object} Backend
+ * @property {(x: Float32Array, y: Float32Array, values: Float32Array | null, ox: number,
+ *   oy: number, categories: CategoryCodes | null, ncat: number) => Points} upload
+ */
+
+/**
+ * Returns the backend, or null when it cannot run here (no adapter, failed to load). Called
+ * on every upload, so loaders cache whatever is expensive to create. `explicit` is false when
+ * the loader is tried as part of 'auto'.
+ * @typedef {(request: {explicit: boolean}) => Backend | null | Promise<Backend | null>} BackendLoader
+ */
+
+/** @type {Map<string, BackendLoader>} */
+const backendLoaders = new Map();
+/** Backends tried by 'auto', in order; 'cpu' stays last as the fallback that always works. */
+const autoOrder = [];
+
+/**
+ * Register a backend under `name`, selectable with `backend: name` in {@link upload} and
+ * {@link Canvas}. The loader runs lazily on first use, so a backend can `import()` its code
+ * (for example a WASM module) only when it is selected. With `auto: true` the backend is
+ * also tried by 'auto', ahead of the CPU fallback.
+ * @param {string} name
+ * @param {BackendLoader} loader
+ * @param {{auto?: boolean}} [options]
+ */
+export function registerBackend(name, loader, { auto = false } = {}) {
+  if (name === 'auto') throw new Error("'auto' is reserved");
+  backendLoaders.set(name, loader);
+  const i = autoOrder.indexOf(name);
+  if (i >= 0) autoOrder.splice(i, 1);
+  if (auto) {
+    const cpu = autoOrder.indexOf('cpu');
+    autoOrder.splice(cpu >= 0 ? cpu : autoOrder.length, 0, name);
+  }
+}
+
+/** Names of the registered backends (excluding 'auto'). */
+export function backends() {
+  return [...backendLoaders.keys()];
+}
+
+/** @param {BackendName} name */
+async function resolveBackend(name) {
+  if (name === 'auto') {
+    for (const n of autoOrder) {
+      const b = await backendLoaders.get(n)({ explicit: false });
+      if (b) return b;
+    }
+    throw new Error('no backend available');
+  }
+  const loader = backendLoaders.get(name);
+  if (!loader) throw new Error(`unknown backend '${name}'`);
+  const b = await loader({ explicit: true });
+  if (!b) throw new Error(name === 'webgpu' ? 'WebGPU is not available' : `backend '${name}' is not available`);
+  return b;
+}
+
+registerBackend(
+  'webgpu',
+  async () => {
+    const ctx = await getGpuContext();
+    return ctx && { upload: (...args) => new GpuPoints(ctx, ...args) };
+  },
+  { auto: true },
+);
+
+const cpuBackend = { upload: (...args) => new CpuPoints(...args) };
+registerBackend('cpu', () => cpuBackend, { auto: true });
+
+/**
+ * Upload points once; later {@link Canvas#points} calls on the returned object only
+ * re-dispatch. The data minimum becomes the float64 origin that coordinates are stored
+ * relative to.
+ *
+ * @param {NumericArray} x
+ * @param {NumericArray} y
+ * @param {NumericArray | null} [values] Per-point values for sum, mean, min and max (NaN is
+ *   skipped). Converted to float32.
+ * @param {object} [options]
+ * @param {BackendName} [options.backend='auto']
+ * @param {CategoryCodes | null} [options.categories] Category codes for count_cat.
+ * @param {number} [options.ncat=0] Number of categories, 1 to {@link MAX_CATEGORIES}.
+ * @returns {Promise<Points>}
  */
 export async function upload(x, y, values = null, { backend = 'auto', categories = null, ncat = 0 } = {}) {
   if (x.length !== y.length) throw new Error('x and y must have the same length');
   if (values && values.length !== x.length) throw new Error('values must match x in length');
-  const ctx = await resolveBackend(backend);
+  const impl = await resolveBackend(backend);
   const ox = finiteMin(x);
   const oy = finiteMin(y);
   const xf = offsetF32(x, ox);
@@ -543,19 +771,46 @@ export async function upload(x, y, values = null, { backend = 'auto', categories
       throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
     }
   }
-  return ctx
-    ? new GpuPoints(ctx, xf, yf, vf, ox, oy, categories, ncat)
-    : new CpuPoints(xf, yf, vf, ox, oy, categories, ncat);
+  return impl.upload(xf, yf, vf, ox, oy, categories, ncat);
 }
 
 // ---------------------------------------------------------------------------
 // Canvas
 // ---------------------------------------------------------------------------
 
+/**
+ * A fixed-size aggregation grid over a view, like datashader's `ds.Canvas`.
+ *
+ * @example
+ * const cvs = new Canvas({ width: 600, height: 400, xRange: [0, 1], yRange: [0, 1] });
+ * const agg = await cvs.points(x, y);              // count
+ * const img = shade(agg, { cmap: 'fire', how: 'log' });
+ */
 export class Canvas {
+  /**
+   * @param {object} [options]
+   * @param {number} [options.width=600] Grid width in pixels.
+   * @param {number} [options.height=600] Grid height in pixels.
+   * @param {Range} [options.xRange] View x range; defaults to the data extent (CPU points only).
+   * @param {Range} [options.yRange] View y range; defaults to the data extent (CPU points only).
+   * @param {BackendName} [options.backend='auto'] Backend for arrays passed to points().
+   * @param {number} [options.memoryLimit] Cap in bytes on a count_cat aggregate
+   *   (default {@link DEFAULT_MEMORY_LIMIT}).
+   */
   constructor({ width = 600, height = 600, xRange, yRange, backend = 'auto', memoryLimit = DEFAULT_MEMORY_LIMIT } = {}) {
     if (!(width > 0 && height > 0)) throw new Error('width and height must be positive');
-    Object.assign(this, { width: width | 0, height: height | 0, xRange, yRange, backend, memoryLimit });
+    /** @type {number} */
+    this.width = width | 0;
+    /** @type {number} */
+    this.height = height | 0;
+    /** @type {Range | undefined} */
+    this.xRange = xRange;
+    /** @type {Range | undefined} */
+    this.yRange = yRange;
+    /** @type {BackendName} */
+    this.backend = backend;
+    /** @type {number} */
+    this.memoryLimit = memoryLimit;
   }
 
   /**
@@ -566,10 +821,20 @@ export class Canvas {
    * `agg: 'count_cat'` counts points per category (`categories`: Uint8Array, Int32Array, ...
    * of codes in [0, ncat); other codes are skipped) into a (height, width, ncat) aggregate.
    * With a resident `x`, the categories uploaded with it are used.
+   *
+   * @param {NumericArray | Points} x
+   * @param {NumericArray | null} [y]
+   * @param {object} [options]
+   * @param {Reduction} [options.agg='count']
+   * @param {NumericArray | null} [options.values] Needed by sum, mean, min and max.
+   * @param {boolean} [options.keepOnGpu=false]
+   * @param {CategoryCodes | null} [options.categories] Needed by count_cat.
+   * @param {number} [options.ncat=0]
+   * @returns {Promise<Aggregate>}
    */
   async points(x, y, { agg = 'count', values = null, keepOnGpu = false, categories = null, ncat = 0 } = {}) {
     if (!REDUCTIONS.includes(agg)) throw new Error(`unknown agg '${agg}'`);
-    const resident = x instanceof CpuPoints || x instanceof GpuPoints;
+    const resident = x instanceof Points;
     const cat = agg === 'count_cat';
     if (!resident && agg !== 'count' && !cat && !values) throw new Error(`agg '${agg}' needs values`);
     if (!resident && cat && !categories) throw new Error("agg 'count_cat' needs categories");
@@ -590,8 +855,7 @@ export class Canvas {
       const xRange = this.xRange ?? dataRange(pts, 'x');
       const yRange = this.yRange ?? dataRange(pts, 'y');
       const t0 = performance.now();
-      const run = pts.backend === 'cpu' ? aggregateCpu : aggregateGpu;
-      const res = await run(pts, this.width, this.height, xRange, yRange, agg, { keepOnGpu });
+      const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, { keepOnGpu });
       const timings = { aggregate_ms: performance.now() - t0 };
       return new Aggregate({ ...res, width: this.width, height: this.height, agg, xRange, yRange, timings, ncat: cat ? pts.ncat : 0 });
     } finally {
@@ -602,7 +866,7 @@ export class Canvas {
 
 function dataRange(pts, axis) {
   const arr = axis === 'x' ? pts.x : pts.y;
-  if (!arr) throw new Error(`${axis}Range is required for resident WebGPU points`);
+  if (!arr) throw new Error(`${axis}Range is required for resident ${pts.backend} points`);
   let lo = Infinity;
   let hi = -Infinity;
   for (let i = 0; i < arr.length; i++) {
@@ -851,7 +1115,11 @@ async function readGpuAggregate(agg) {
 
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
-/** 256-entry RGB tables as arrays of [r, g, b], shared by the CPU and GPU paths. */
+/**
+ * Named colormaps (fire, viridis, blues, inferno, magma) as 256-entry lists of `[r, g, b]`,
+ * shared by the CPU and GPU paths.
+ * @type {Record<string, RGB[]>}
+ */
 export const CMAPS = Object.fromEntries(
   Object.entries(CMAP_TABLES).map(([name, t]) => [
     name,
@@ -872,6 +1140,10 @@ const NBINS = 256 * 256;
  * Resolve a colour key to an array of [r, g, b], one per category. `colorKey` is an array of
  * '#rrggbb' strings (or [r, g, b] triples), or an object mapping category names (or index
  * strings) to colours, in which case `categoryNames` orders it. Defaults to SETS1TO3.
+ * @param {ColorKey | null | undefined} colorKey
+ * @param {number} ncat
+ * @param {string[] | null} [categoryNames]
+ * @returns {RGB[]}
  */
 export function resolveColorKey(colorKey, ncat, categoryNames = null) {
   // The default palette has 22 colours and repeats beyond that; explicit keys must be long enough.
@@ -893,6 +1165,11 @@ export function resolveColorKey(colorKey, ncat, categoryNames = null) {
  * output span is the min and max of the transformed data. With `span = [lo, hi]` the data is
  * clipped to it, the offset is `lo`, and the output span is `how` applied to `[0, hi - lo]`
  * (not valid with eq_hist, as in datashader). Returns {values: Float64Array, lo, hi}.
+ * @param {{data: Uint32Array | Float32Array | Float64Array}} agg An {@link Aggregate} read
+ *   back to the CPU, or any object with a `data` array.
+ * @param {How} [how='eq_hist']
+ * @param {Range | null} [span]
+ * @returns {{values: Float64Array, lo: number, hi: number}}
  */
 export function normalize(agg, how = 'eq_hist', span = null) {
   const src = agg.data;
@@ -1087,7 +1364,11 @@ function resolveStops(cmap) {
 /**
  * Shade an aggregate to RGBA ImageData on the CPU. Aggregate row 0 (y_min) is drawn at the
  * bottom so y increases upward. Empty cells are transparent unless `background` (a '#rrggbb'
- * string) is set. A GPU-resident aggregate is read back first (`await agg.read()` beforehand).
+ * string) is set. A GPU-resident aggregate must be read back first (`await agg.read()`).
+ * Categorical (count_cat) aggregates mix `colorKey` colours as datashader does.
+ * @param {Aggregate} agg
+ * @param {ShadeOptions} [opts]
+ * @returns {ImageData}
  */
 export function shade(agg, opts = {}) {
   const { background = null, spread = null } = opts;
@@ -1098,6 +1379,9 @@ export function shade(agg, opts = {}) {
 /**
  * Shade with spread and background in datashader's order (shade, spread, set_background).
  * Returns {image: ImageData, px} where px is the spread radius applied (dynspread's choice).
+ * @param {Aggregate} agg
+ * @param {ShadeOptions} [opts]
+ * @returns {{image: ImageData, px: number}}
  */
 export function shadeWithInfo(agg, opts = {}) {
   const { background = null, spread = null } = opts;
@@ -1250,7 +1534,14 @@ function presenterFor(ctx, canvas, width, height) {
 /**
  * Shade a GPU-resident aggregate straight onto a canvas with a WebGPU context. Nothing is
  * read back. Resolves after the GPU work completes (so callers can time it) and returns
- * {shade_ms}. Options mirror shade(): cmap, how, span, background.
+ * {shade_ms, gpu_ms, dynamic}: gpu_ms is null without timestamp queries, and `dynamic` is true
+ * when dynspread chose its px on the device (read it with {@link readSpreadPx}). Options mirror shade(),
+ * including spread and the count_cat colour options. The canvas gets a 'webgpu' context; a
+ * canvas that already has a 2d context cannot be used.
+ * @param {Aggregate} agg An aggregate made with `keepOnGpu: true`.
+ * @param {HTMLCanvasElement | OffscreenCanvas} canvas Resized to the aggregate's shape.
+ * @param {ShadeOptions} [opts]
+ * @returns {Promise<{shade_ms: number, gpu_ms: number | null, dynamic: boolean | undefined}>}
  */
 export async function shadeToCanvas(agg, canvas, opts = {}) {
   const { cmap = 'viridis', how = 'eq_hist', span = null, background = null } = opts;
@@ -1281,7 +1572,11 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
   return { shade_ms: wall, gpu_ms, dynamic: post.dynamic };
 }
 
-/** Read the px the last dynspread frame chose on the device (4-byte mapping, for status or tests). */
+/**
+ * Read the px the last dynspread frame chose on the device (4-byte mapping, for status or tests).
+ * @param {object} ctx The GPU context, `agg.gpu.ctx` of the shaded aggregate.
+ * @returns {Promise<number>}
+ */
 export async function readSpreadPx(ctx) {
   const rb = ctx.buffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const enc = ctx.device.createCommandEncoder();
@@ -1297,7 +1592,12 @@ export async function readSpreadPx(ctx) {
   }
 }
 
-/** Shade on the GPU and read the RGBA pixels back (for tests and export). */
+/**
+ * Shade on the GPU and read the RGBA pixels back (for tests and export).
+ * @param {Aggregate} agg An aggregate made with `keepOnGpu: true`.
+ * @param {ShadeOptions} [opts]
+ * @returns {Promise<ImageData>}
+ */
 export async function shadeGpuToImageData(agg, opts = {}) {
   const { cmap = 'viridis', how = 'eq_hist', span = null, background = null } = opts;
   if (!agg.gpu) throw new Error('shadeGpuToImageData needs an aggregate made with keepOnGpu: true');
@@ -1322,13 +1622,20 @@ export async function shadeGpuToImageData(agg, opts = {}) {
   return new ImageData(out, width, height);
 }
 
-/** Debug counters of the shared GPU context: liveBuffers, buffersCreated, mapCalls. */
+/**
+ * Debug counters of the shared GPU context: liveBuffers, buffersCreated, mapCalls.
+ * @returns {Promise<{liveBuffers: number, buffersCreated: number, mapCalls: number,
+ *   generation: number, uncaptured: number} | null>}
+ */
 export async function gpuStats() {
   const ctx = await getGpuContext();
   return ctx ? { ...ctx.stats, generation: ctx.generation, uncaptured: ctx.uncaptured.length } : null;
 }
 
-/** The shared GPU context, for tests that build aggregates by hand. */
+/**
+ * The shared GPU context, for tests that build aggregates by hand.
+ * @returns {Promise<any>}
+ */
 export async function gpuContextForTests() {
   return getGpuContext();
 }
@@ -1337,7 +1644,12 @@ export async function gpuContextForTests() {
 // Spread and dynspread (CPU)
 // ---------------------------------------------------------------------------
 
-/** Datashader's stencils: square is all true; circle is sqrt(dx^2 + dy^2) <= r + 0.5. */
+/**
+ * Datashader's stencils: square is all true; circle is sqrt(dx^2 + dy^2) <= r + 0.5.
+ * @param {number} px
+ * @param {SpreadShape} [shape='circle']
+ * @returns {Uint8Array} `(2 px + 1)^2` entries, row-major.
+ */
 export function spreadMask(px, shape = 'circle') {
   if (shape !== 'circle' && shape !== 'square') throw new Error(`unknown shape '${shape}'`);
   const w = 2 * px + 1;
@@ -1403,6 +1715,11 @@ function compositeImage(how, s, d) {
  * stencil is symmetric). Same semantics as datashader.tf.spread on an Image: sources are
  * visited in row-major order and composited onto a zero-initialised buffer with `how`
  * ('over' default, 'add', 'saturate', 'source'); transparent sources are skipped.
+ * @param {Uint32Array} rgba Packed `r | g << 8 | b << 16 | a << 24`, straight alpha.
+ * @param {number} width
+ * @param {number} height
+ * @param {{px?: number, shape?: SpreadShape, how?: ImageCompositor}} [options]
+ * @returns {Uint32Array}
  */
 export function spreadImage(rgba, width, height, { px = 1, shape = 'circle', how = 'over' } = {}) {
   if (!Number.isInteger(px) || px < 0) throw new Error('px must be an integer >= 0');
@@ -1444,6 +1761,12 @@ const ARRAY_OPS = {
  * datashader.tf.spread on a non-Image array: default how 'add'; 'max', 'min', 'source' also
  * exist. Empty cells (0 for integers, NaN for floats) are skipped. For a categorical aggregate
  * pass `ncat` and each category layer is spread separately.
+ * @template {Uint32Array | Float32Array | Float64Array} T
+ * @param {T} data
+ * @param {number} width
+ * @param {number} height
+ * @param {{px?: number, shape?: SpreadShape, how?: ArrayCompositor, ncat?: number}} [options]
+ * @returns {T}
  */
 export function spreadAggregate(data, width, height, { px = 1, shape = 'circle', how = 'add', ncat = 0 } = {}) {
   if (!Number.isInteger(px) || px < 0) throw new Error('px must be an integer >= 0');
@@ -1521,13 +1844,29 @@ function chooseDynPx(nonEmpty, width, height, threshold, maxPx) {
   return chosen;
 }
 
-/** dynspread on a packed RGBA image; returns {data, px}. */
+/**
+ * dynspread on a packed RGBA image: spreads by the largest px in 0..maxPx that keeps the
+ * density at or below `threshold`, as datashader.tf.dynspread.
+ * @param {Uint32Array} rgba Packed straight-alpha RGBA, as {@link spreadImage}.
+ * @param {number} width
+ * @param {number} height
+ * @param {{threshold?: number, maxPx?: number, shape?: SpreadShape, how?: ImageCompositor}} [options]
+ * @returns {{data: Uint32Array, px: number}}
+ */
 export function dynspreadImage(rgba, width, height, { threshold = 0.5, maxPx = 3, shape = 'circle', how = 'over' } = {}) {
   const px = chooseDynPx((i) => (rgba[i] >>> 24) & 255, width, height, threshold, maxPx);
   return { data: spreadImage(rgba, width, height, { px, shape, how }), px };
 }
 
-/** dynspread on an aggregate (2D, or categorical with ncat: density over cells with any non-empty layer). */
+/**
+ * dynspread on an aggregate (2D, or categorical with ncat: density over cells with any non-empty layer).
+ * @template {Uint32Array | Float32Array | Float64Array} T
+ * @param {T} data
+ * @param {number} width
+ * @param {number} height
+ * @param {{threshold?: number, maxPx?: number, shape?: SpreadShape, how?: ArrayCompositor, ncat?: number}} [options]
+ * @returns {{data: T, px: number}}
+ */
 export function dynspreadAggregate(data, width, height, { threshold = 0.5, maxPx = 3, shape = 'circle', how = 'add', ncat = 0 } = {}) {
   const isFloat = data instanceof Float32Array || data instanceof Float64Array;
   const stride = ncat > 0 ? ncat : 1;
@@ -1546,6 +1885,7 @@ export function dynspreadAggregate(data, width, height, { threshold = 0.5, maxPx
  * Test hook: destroy the shared device to simulate a loss (reason 'destroyed'). Real losses
  * (GPU reset, watchdog, driver crash) report 'unknown'; recovery treats both the same way.
  * Resolves once `device.lost` has fired and listeners ran.
+ * @returns {Promise<boolean>} false when there is no WebGPU device.
  */
 export async function forceDeviceLoss() {
   const ctx = await getGpuContext();
