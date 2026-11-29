@@ -1,0 +1,55 @@
+{
+  "name": "datashader-js",
+  "version": "0.1.0",
+  "description": "Datashader-style 2D point aggregation and shading in the browser, on WebGPU with a CPU fallback.",
+  "license": "BSD-3-Clause",
+  "author": "Philipp Rudiger",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/philippjfr/datashader-web.git",
+    "directory": "js/datashader-js"
+  },
+  "homepage": "https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js#readme",
+  "bugs": "https://github.com/philippjfr/datashader-web/issues",
+  "keywords": [
+    "datashader",
+    "webgpu",
+    "visualization",
+    "aggregation",
+    "rasterization",
+    "big-data"
+  ],
+  "type": "module",
+  "main": "./src/datashader.js",
+  "module": "./src/datashader.js",
+  "types": "./types/datashader.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/datashader.d.ts",
+      "default": "./src/datashader.js"
+    },
+    "./bundle": {
+      "types": "./types/datashader.d.ts",
+      "default": "./dist/datashader.mjs"
+    },
+    "./bundle.min": {
+      "types": "./types/datashader.d.ts",
+      "default": "./dist/datashader.min.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "dist",
+    "types"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "npm run build:types && npm run build:bundle",
+    "build:types": "tsc -p tsconfig.json",
+    "build:bundle": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tests/types/tsconfig.json",
+    "test": "node --test tests/node/*.test.mjs",
+    "prepack": "npm run build"
+  }
+}

@@ -1,0 +1,41 @@
+// Browser-free checks of the CPU path in Node, for src/ and the bundles. ImageData does not
+// exist in Node, so shading is covered by the Playwright suite instead.
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { test } from 'node:test';
+
+const entries = ['../../src/datashader.js', '../../dist/datashader.mjs', '../../dist/datashader.min.mjs'];
+
+for (const entry of entries) {
+  const url = new URL(entry, import.meta.url);
+  test(`${entry}: CPU count, mean and count_cat`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([0, 0.25, 0.5, 0.75, 1, NaN, 2]);
+    const y = new Float64Array([0, 0.25, 0.5, 0.75, 1, 0.5, 0.5]);
+    const v = new Float64Array([1, 2, 3, 4, 5, 6, 7]);
+    const cv = new ds.Canvas({ width: 2, height: 2, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+
+    const count = await cv.points(x, y);
+    assert.equal(count.backend, 'cpu');
+    // Row 0 is y_min; the upper bound folds into the last pixel; NaN and out-of-range drop.
+    assert.deepEqual(Array.from(count.data), [2, 0, 0, 3]);
+
+    const mean = await cv.points(x, y, { agg: 'mean', values: v });
+    assert.deepEqual(Array.from(mean.data).map((t) => (Number.isNaN(t) ? null : t)), [1.5, null, null, 4]);
+
+    const cat = await cv.points(x, y, { agg: 'count_cat', categories: Uint8Array.from([0, 1, 1, 0, 1, 0, 0]), ncat: 2 });
+    assert.equal(cat.ncat, 2);
+    assert.deepEqual(Array.from(cat.data), [1, 1, 0, 0, 0, 0, 1, 2]);
+  });
+
+  test(`${entry}: normalize and spread`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const { values, lo, hi } = ds.normalize({ data: new Uint32Array([0, 1, 3, 0]) }, 'linear');
+    assert.deepEqual([lo, hi], [0, 2]);
+    assert.deepEqual(Array.from(values).map((t) => (Number.isNaN(t) ? null : t)), [null, 0, 2, null]);
+    const spread = ds.spreadAggregate(new Uint32Array([0, 0, 0, 0, 1, 0, 0, 0, 0]), 3, 3, { px: 1, shape: 'square' });
+    assert.deepEqual(Array.from(spread), [1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert.equal(await ds.gpuInfo(), null);
+    assert.deepEqual(ds.backends(), ['webgpu', 'cpu']);
+  });
+}
