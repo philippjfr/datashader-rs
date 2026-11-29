@@ -1,0 +1,108 @@
+# Contributing
+
+## Setup
+
+Python, Node and the test dependencies come from [pixi](https://pixi.sh); every command below runs from the repository root. Rust comes from rustup, not from conda, with the wasm32 target and wasm-pack:
+
+```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack        # or a release binary
+pixi install --all
+pixi run -e js playwright install chromium
+pixi run -e js npm-install     # npm ci for every npm workspace
+```
+
+The pixi environments are `rust` (the crates and datashader-rs), `wasm` (datashader-wasm), `js` (datashader-js), `panel` (js plus the Panel example in `examples/panel`) and `bokeh` (datashader-bokeh). Tasks that exist in more than one environment need `-e`; using it everywhere is simplest. `pixi task list` shows them all. The lockfile covers linux-64, osx-arm64 and win-64.
+
+## Safety rules
+
+An earlier GPU experiment crashed a development machine without a known cause, so the browser and GPU suites follow a few rules (also in [AGENTS.md](https://github.com/philippjfr/datashader-web/blob/main/AGENTS.md)):
+
+- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds a machine-wide lock so at most one Chromium and one server run at a time, and wrap anything that could hang in `./to.sh SECONDS cmd...`.
+- Run `scripts/check-mem.sh 8` before anything above 1e6 points. Tests stay at or below 5e6 points.
+- WGSL and Metal kernels use bounded loops only and bounds-check every index.
+
+## Tests
+
+| What | Command |
+|---|---|
+| Rust fmt, clippy and ruff | `pixi run -e rust lint` |
+| Rust tests (workspace, core without default features) | `pixi run -e rust cargo-test` |
+| datashader-core for wasm32 | `pixi run -e rust check-wasm` |
+| datashader-rs pytest (builds the extension first) | `pixi run -e rust test` |
+| datashader-wasm: Rust, wasm-bindgen in Node, Node API and parity tests | `pixi run -e wasm test-wasm` |
+| datashader-js build, types, Node tests | `pixi run -e js build-npm`, `typecheck-js`, `test-js-node` |
+| datashader-js browser suite | `scripts/browser-lock.sh ./to.sh 900 pixi run -e js test-js` |
+| Panel example | `scripts/browser-lock.sh ./to.sh 900 pixi run -e panel test-panel` |
+| datashader-bokeh build and browser suite | `scripts/browser-lock.sh ./to.sh 900 pixi run -e bokeh test-bokeh` |
+| GitHub workflows | `pixi exec -s actionlint -s shellcheck actionlint` |
+
+The browser suites launch headless Chromium with the WebGPU flags. Tests that need a WebGPU adapter are marked `gpu` and skip when there is none. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
+
+```
+DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh ./to.sh 900 pixi run -e js test-js -m "not gpu"
+```
+
+The Metal tests of datashader-rs skip without a Metal device and on the paravirtual device of virtualised macOS (GitHub's macOS runners); `DATASHADER_RS_TEST_METAL=1` runs them there anyway.
+
+## Releasing
+
+Every package is released on its own by pushing a tag `<package>-v<version>`. The release workflow checks that the tag names the version in the package's manifests, builds, tests and publishes:
+
+| Tag | Workflow | Registry |
+|---|---|---|
+| `datashader-core-v*` | `release-crates.yml` | crates.io |
+| `datashader-metal-v*` | `release-crates.yml` | crates.io |
+| `datashader-wasm-v*` | `release-crates.yml` and `release-npm.yml` | crates.io and npm |
+| `datashader-js-v*` | `release-npm.yml` | npm |
+| `datashader-rs-v*` | `release-datashader-rs.yml` | PyPI (wheels for Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64, and the sdist) |
+| `datashader-bokeh-v*` | `release-datashader-bokeh.yml` | PyPI |
+
+### Order
+
+Dependents resolve their siblings from the registry, so release in this order:
+
+1. `datashader-core`, then `datashader-metal` and `datashader-wasm` (both depend on the published core).
+2. `datashader-wasm` on npm (the same tag) before `datashader-js`, which depends on it.
+3. `datashader-rs` and `datashader-bokeh` build from the sources in the repository and do not need the others on a registry, but release them after the packages they wrap so the versions line up.
+
+### Steps
+
+1. Bump the version. The crates and datashader-rs share `version` in the root `Cargo.toml` (`[workspace.package]`), and the sibling pins in `[workspace.dependencies]` go with it. npm versions are in `crates/datashader-wasm/package.json` and `js/datashader-js/package.json` (and the dependency pins on each other and in `python/datashader-bokeh/extension/package.json`); run `npm install` afterwards to update `package-lock.json`. datashader-bokeh's version is in its `pyproject.toml` and `__init__.py`.
+2. Add the release to the package's CHANGELOG.md.
+3. Run `scripts/release-check.sh`: version consistency, `cargo publish --workspace --dry-run`, `npm pack --dry-run` for both npm packages, the datashader-rs wheel and sdist and the datashader-bokeh sdist and wheel with `twine check`. CI runs the same script.
+4. Commit, then tag and push each tag in the order above, waiting for each release workflow to finish before the next tag:
+
+   ```
+   git tag datashader-core-v0.1.0
+   git push origin datashader-core-v0.1.0
+   ```
+
+`release-datashader-rs.yml` and `release-datashader-bokeh.yml` can also be started by hand (workflow_dispatch) to build and test the distributions without publishing.
+
+### One-time setup
+
+Publishing uses short-lived OIDC credentials, so the repository holds no registry tokens once this is done. In the GitHub repository settings, create one environment per package under Settings > Environments: `datashader-core`, `datashader-metal`, `datashader-wasm`, `datashader-js`, `datashader-rs` and `datashader-bokeh`. Restricting each to tags matching `<package>-v*` and adding a required reviewer keeps a stray tag from publishing.
+
+**PyPI** supports trusted publishers for projects that do not exist yet. On pypi.org, under Account > Publishing, add a pending publisher for each project:
+
+| PyPI project | Owner | Repository | Workflow | Environment |
+|---|---|---|---|---|
+| datashader-rs | philippjfr | datashader-web | `release-datashader-rs.yml` | `datashader-rs` |
+| datashader-bokeh | philippjfr | datashader-web | `release-datashader-bokeh.yml` | `datashader-bokeh` |
+
+The first tagged release then creates the project.
+
+**crates.io** can only add a trusted publisher to a crate that exists, so the first version of each crate is published by hand:
+
+1. Create an API token at crates.io > Account Settings > API Tokens (scope `publish-new`) and run `cargo login`.
+2. From a clean checkout of the release commit: `cargo publish -p datashader-core`, then `cargo publish -p datashader-metal` and `cargo publish -p datashader-wasm`.
+3. For each crate, under its Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-web`, workflow `release-crates.yml` and the environment named after the crate.
+4. Revoke the token, then push the three crate tags. `release-crates.yml` finds those versions on crates.io and skips the publish step; from the next version on, the tags publish.
+
+**npm** also needs the package to exist before a trusted publisher can be added:
+
+1. Create a granular access token on npmjs.com with read and write access to all packages (it can be limited to `datashader-wasm` and `datashader-js` after they exist) and store it as the repository secret `NPM_TOKEN`.
+2. Push `datashader-wasm-v0.1.0`, then `datashader-js-v0.1.0`. `release-npm.yml` publishes with the token and provenance.
+3. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-web`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
+4. Delete the `NPM_TOKEN` secret and the token. Later versions publish through OIDC with provenance.
