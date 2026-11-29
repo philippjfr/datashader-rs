@@ -3,7 +3,8 @@
   "private": true,
   "workspaces": [
     "crates/datashader-wasm",
-    "js/*"
+    "js/*",
+    "python/datashader-bokeh/extension"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",

@@ -1,0 +1,128 @@
+"""Page helpers and the datashader reference shared by the browser tests."""
+
+import datashader as ds
+import numpy as np
+import pandas as pd
+import pytest
+
+BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "cpu"]
+
+# window.__ds() finds the first DatashaderRenderer view in any root, including layouts.
+HELPER_JS = """() => {
+  window.__ds = () => {
+    const walk = (v) => {
+      if (v.renderer_views) {
+        const r = [...v.renderer_views.values()].find(x => x.stats)
+        if (r) return {view: v, r}
+      }
+      for (const c of (v.child_views ?? [])) { const f = walk(c); if (f) return f }
+      return null
+    }
+    for (const v of [...Bokeh.index]) { const f = walk(v); if (f) return f }
+    return null
+  }
+}"""
+
+FRAME_JS = """() => {
+  const {view, r} = window.__ds()
+  const fb = view.frame.bbox
+  return {left: fb.left, top: fb.top, width: fb.width, height: fb.height,
+          dpr: view.canvas.pixel_ratio,
+          xr: [view.frame.x_range.start, view.frame.x_range.end],
+          yr: [view.frame.y_range.start, view.frame.y_range.end],
+          active_backend: r.model.active_backend,
+          stats: {...r.stats}}
+}"""
+
+# Each waits until no frame is in flight and the latest one has been drawn onto the canvas.
+_IDLE = "!d.r.busy && d.r.stats.drawn == d.r.stats.frames"
+WAIT_FRAME = (
+    f"(n) => {{ const d = window.__ds && window.__ds(); return d != null && d.r.stats.frames >= n && {_IDLE} }}"
+)
+WAIT_FRAMES_GT = WAIT_FRAME.replace(">= n", "> n")
+WAIT_UPLOADS_GT = (
+    f"(n) => {{ const d = window.__ds(); return d.r.stats.uploads > n && d.r.stats.frames > 0 && {_IDLE} }}"
+)
+
+
+def open_page(browser, url, dpr=1, requests=None):
+    """Open `url`, wait for the first frame and collect console and page errors in page.errors.
+
+    If `requests` is a list, every URL the page requests is appended to it.
+    """
+    pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
+    if requests is not None:
+        pg.on("request", lambda r: requests.append(r.url))
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg.goto(url)
+    pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=30000)
+    pg.evaluate(HELPER_JS)
+    pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
+    pg.errors = errors
+    return pg
+
+
+def mpl_cmap(name):
+    """The 256 hex stops cmaps.js was generated from (matplotlib), as datashader expects."""
+    from matplotlib import colormaps
+    from matplotlib.colors import to_hex
+
+    return [to_hex(colormaps[name](i / 255)) for i in range(256)]
+
+
+def reference(data, xr, yr, w, h, cmap="viridis", how="eq_hist", agg="count", values="v"):
+    """Datashader RGBA for the frame, top row first."""
+    import datashader.transfer_functions as tf
+
+    df = pd.DataFrame({k: np.asarray(v) for k, v in data.items()})
+    cvs = ds.Canvas(plot_width=w, plot_height=h, x_range=xr, y_range=yr)
+    reduction = ds.count() if agg == "count" else getattr(ds, agg)(values)
+    img = tf.shade(cvs.points(df, "x", "y", reduction), cmap=mpl_cmap(cmap), how=how)
+    return np.asarray(img.to_pil().convert("RGBA"))
+
+
+def grab_frame(page):
+    """RGBA of the frame region read from Bokeh's primary canvas, plus the frame geometry.
+
+    Reading the canvas avoids sub-pixel offsets of a page screenshot; the 2D canvas is opaque
+    white under the image only where Bokeh painted its background, so transparent cells read
+    back as the plot background.
+    """
+    geo = page.evaluate(FRAME_JS)
+    data = page.evaluate(
+        """() => {
+      const {view} = window.__ds()
+      const fb = view.frame.bbox, dpr = view.canvas_view.pixel_ratio
+      const ctx = view.canvas_view.primary.ctx
+      const [x, y, w, h] = [fb.left, fb.top, fb.width, fb.height].map(v => Math.round(v*dpr))
+      return {w, h, data: Array.from(ctx.getImageData(x, y, w, h).data)}
+    }"""
+    )
+    arr = np.array(data["data"], dtype=np.uint8).reshape(data["h"], data["w"], 4)
+    return arr, geo
+
+
+def compare(actual, ref):
+    """Agreement of a frame read-back with datashader's image flattened on white.
+
+    Bokeh draws grid lines over the image, so rows and columns within 1 px of a grid line
+    are excluded (their positions are the pixels that differ most from the reference).
+    Returns (fraction of remaining pixels within 8/255, mean abs error on them).
+    """
+    a = ref[..., 3:4] / 255.0
+    ref_rgb = ref[..., :3] * a + 255 * (1 - a)
+    h = min(actual.shape[0], ref.shape[0])
+    w = min(actual.shape[1], ref.shape[1])
+    act = actual[:h, :w, :3].astype(float)
+    r = ref_rgb[:h, :w]
+    diff = np.abs(act - r).max(axis=-1)
+    keep = np.ones((h, w), bool)
+    # Grid lines are uniform light grey (~#e5e5e5) across the whole row/column.
+    grey = np.abs(act - 229).max(axis=-1) < 12
+    for y in np.where(grey.mean(axis=1) > 0.5)[0]:
+        keep[max(0, y - 1) : y + 2] = False
+    for x in np.where(grey.mean(axis=0) > 0.5)[0]:
+        keep[:, max(0, x - 1) : x + 2] = False
+    return (diff[keep] <= 8).mean(), diff[keep].mean()
