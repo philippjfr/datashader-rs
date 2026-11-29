@@ -1,20 +1,41 @@
 import * as ds from "datashader-js"
-import type {Aggregate, How, Points, Reduction} from "datashader-js"
+import type {Aggregate, How, Points, Reduction, ShadeOptions} from "datashader-js"
+import {registerWasmBackend} from "datashader-js/src/wasm.js"
+// The inline build embeds the .wasm, so saved HTML needs no extra request. It is compiled and
+// instantiated only when the wasm backend is first used.
+import * as datashader_wasm from "datashader-wasm/pkg/datashader_wasm_inline.js"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
-import type {Color, Rect} from "@bokehjs/core/types"
+import type {Color, Dict, Rect} from "@bokehjs/core/types"
 import {color2hexrgb} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
+import type {Arrayable} from "@bokehjs/core/types"
+import {ColumnsStreamedEvent} from "@bokehjs/document/events"
+import type {DocumentEvent} from "@bokehjs/document/events"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n: number}
+type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
+// One source.stream() call: rows added and its rollover. k is null until the document event
+// that carries the streamed data has been seen.
+type Stream = {k: number | null, rollover: number | null}
+// Where the source's rows live in the resident buffers. Rows are appended in order until
+// `rows` reaches the rollover; from then on the buffers are a ring of `ring` slots whose
+// oldest row is at `start`, and each stream overwrites the oldest rows. Aggregation does
+// not depend on the order of the points, so the ring never has to be rotated.
+type Resident = {rows: number, start: number, ring: number | null, ncat: number}
 
 export type RenderStats = {
   uploads: number
+  // Streams written into the resident buffers without a full upload, and the rows written.
+  appends: number
+  appended_rows: number
   aggregations: number
+  // GPU device losses this view recovered from.
+  device_losses: number
   shades: number
   frames: number
   // The frame count of the last frame drawn onto Bokeh's canvas.
@@ -28,56 +49,106 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   readonly [auto_ranged] = true
 
   // Counters read by the tests.
-  readonly stats: RenderStats = {uploads: 0, aggregations: 0, shades: 0, frames: 0, drawn: 0, last_ms: {}}
+  readonly stats: RenderStats = {uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, shades: 0, frames: 0, drawn: 0, last_ms: {}}
 
   busy = false
   private gpu = false
-  private readonly gpu_canvas = document.createElement("canvas")
+  // datashader-js configures a canvas for the first device that shades onto it, so a new
+  // device (after a loss) gets a new canvas.
+  private gpu_canvas = document.createElement("canvas")
+  private gpu_canvas_ctx: unknown = null
+  // Device-loss recovery: each loss drops what was resident on the device and the next frame
+  // uploads again. More than MAX_LOSSES within LOSS_WINDOW_MS means the GPU is unstable, and
+  // the view stays on datashader-js's fallback backend for the rest of its life.
+  private losses: number[] = []
+  private last_lost_generation: number | null = null
+  private fallback: string | null = null
+  private fallback_pending = false
+  private stop_loss_listener: (() => boolean) | null = null
   private points: Points | null = null
   private data_dirty = true
+  private streams: Stream[] = []
+  // Set once the source streams: later full uploads reserve room to append into.
+  private streaming = false
+  private resident: Resident | null = null
+  // The last aggregate is kept so that style changes re-shade it without aggregating again.
+  private aggregate: Aggregate | null = null
+  private agg_key: string | null = null
   private result: Frame | null = null
   private last_key: string | null = null
   private _bounds: Rect | null = null
 
   override connect_signals(): void {
     super.connect_signals()
+    this.stop_loss_listener = ds.onDeviceLost((_info, ctx) => {
+      this.device_lost((ctx as {generation?: number}).generation ?? null)
+    })
+    this.model.document?.on_change(this._on_document_change)
     const {properties: pr} = this.model
     this.connect_source(this.model.source)
     this.connect(pr.source.change, () => {
       this.connect_source(this.model.source)
       this.data_changed()
     })
-    for (const prop of [pr.x, pr.y, pr.values, pr.agg, pr.backend]) {
+    for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend]) {
       this.connect(prop.change, () => this.data_changed())
     }
-    for (const prop of [pr.how, pr.cmap, pr.background]) {
-      this.connect(prop.change, () => {
-        this.last_key = null
+    // agg only needs a new upload when the resident points lack its column.
+    this.connect(pr.agg.change, () => {
+      const pts = this.points
+      const {agg} = this.model
+      if (pts != null && (agg == "count_cat" ? !pts.hasCats : agg != "count" && !pts.hasValues)) {
+        this.data_changed()
+      } else {
         this.request_paint()
-      })
+      }
+    })
+    for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
+                        pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px]) {
+      this.connect(prop.change, () => this.request_paint())
     }
   }
 
   private _source: ColumnDataSource | null = null
   private readonly _on_data = () => this.data_changed()
+  private readonly _on_stream = () => this.stream_changed()
 
   private connect_source(source: ColumnDataSource): void {
     const old = this._source
     if (old != null) {
       this.disconnect(old.change, this._on_data)
-      this.disconnect(old.streaming, this._on_data)
+      this.disconnect(old.streaming, this._on_stream)
       this.disconnect(old.patching, this._on_data)
     }
     this._source = source
     this.connect(source.change, this._on_data)
-    this.connect(source.streaming, this._on_data)
+    this.connect(source.streaming, this._on_stream)
     this.connect(source.patching, this._on_data)
+  }
+
+  // source.streaming carries no arguments; the number of rows and the rollover come from the
+  // ColumnsStreamedEvent the source triggers on its document right after the signal.
+  private readonly _on_document_change = (event: DocumentEvent) => {
+    if (event instanceof ColumnsStreamedEvent && event.model === this._source && event.attr == "data") {
+      const last = this.streams[this.streams.length - 1]
+      if (last != null && last.k == null) {
+        const col = event.data instanceof Map ? event.data.get(this.model.x) : event.data[this.model.x]
+        last.k = col?.length ?? null
+        last.rollover = event.rollover ?? null
+      }
+    }
+  }
+
+  private stream_changed(): void {
+    this.streaming = true
+    this.streams.push({k: null, rollover: null})
+    this._bounds = null
+    this.request_paint()
   }
 
   private data_changed(): void {
     this.data_dirty = true
     this._bounds = null
-    this.last_key = null
     this.request_paint()
   }
 
@@ -102,9 +173,56 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
   }
 
+  // Integer codes and the number of categories. Python sends codes; string columns (from a
+  // JS-side change or a stream of names) are mapped through `categories`.
+  private category_codes(): {codes: CategoryCodes, ncat: number} {
+    const {category, categories} = this.model
+    const col = category == null ? null : this.model.source.get_column(category)
+    if (col == null) {
+      throw new Error(`DatashaderRenderer: the source has no category column '${category}'`)
+    }
+    if (col.length > 0 && typeof col[0] == "string" && categories == null) {
+      const names = [...new Set(Array.from(col as ArrayLike<string>))].sort()
+      return {codes: to_codes(col, names), ncat: Math.max(names.length, 1)}
+    }
+    const codes = to_codes(col, categories)
+    return {codes, ncat: Math.max(categories?.length ?? max_code(codes) + 1, 1)}
+  }
+
   private get background(): string | null {
     const {background} = this.model
     return background == null ? null : color2hexrgb(background)
+  }
+
+  private shade_options(): ShadeOptions {
+    const {model} = this
+    const key = model.color_key
+    let colorKey: ShadeOptions["colorKey"] = null
+    if (Array.isArray(key)) {
+      colorKey = key.map((c) => color2hexrgb(c))
+    } else if (key != null) {
+      const entries = key instanceof Map ? [...key.entries()] : Object.entries(key)
+      colorKey = Object.fromEntries(entries.map(([k, c]) => [k, color2hexrgb(c)]))
+    }
+    return {
+      cmap: model.cmap,
+      how: model.how,
+      background: this.background,
+      colorKey,
+      categoryNames: model.categories,
+      alpha: model.alpha,
+      minAlpha: model.min_alpha,
+      colorBaseline: model.color_baseline,
+      spread: this.spread_spec(),
+    }
+  }
+
+  private spread_spec(): ShadeOptions["spread"] {
+    const {spread, shape, dynspread, threshold, max_px} = this.model
+    if (dynspread) {
+      return {mode: "dynspread", threshold, maxPx: max_px, shape}
+    }
+    return spread > 0 ? {mode: "spread", px: spread, shape} : null
   }
 
   protected _paint(ctx: Context2d): void {
@@ -136,9 +254,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.drawn = r.n
     }
 
-    const {how, cmap, agg} = this.model
-    const key = JSON.stringify([view, how, cmap, this.background, agg])
-    if (key == this.last_key && !this.data_dirty) {
+    const key = JSON.stringify([view, this.model.agg, this.shade_options()])
+    if (key == this.last_key && !this.data_dirty && this.streams.length == 0) {
       this.mark_finished()
       return
     }
@@ -151,36 +268,222 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
+  private get backend(): string {
+    return this.fallback ?? this.model.backend
+  }
+
+  // Called by the device's loss listener (also when idle) and by a frame that failed with
+  // DeviceLostError; both report the same loss, which is counted once per device generation.
+  private device_lost(generation: number | null): void {
+    if (!(this.gpu || this.points?.backend == "webgpu")) {
+      return
+    }
+    if (generation == null || generation != this.last_lost_generation) {
+      this.last_lost_generation = generation
+      this.stats.device_losses++
+      const now = performance.now()
+      this.losses = [...this.losses.filter((t) => now - t < LOSS_WINDOW_MS), now]
+      const unstable = this.losses.length > MAX_LOSSES
+      this.fallback_pending ||= unstable
+      console.warn(`DatashaderRenderer: WebGPU device lost, ${unstable ? "switching to a CPU backend" : "uploading again"}`)
+    }
+    // Buffers on a lost device are gone; destroying them is a no-op in datashader-js.
+    this.points = null
+    this.aggregate = null
+    this.agg_key = null
+    this.gpu = false
+    this.data_changed()
+  }
+
+  // Test hook: destroys the shared WebGPU device to simulate a loss.
+  async _force_device_loss(): Promise<boolean> {
+    return ds.forceDeviceLoss()
+  }
+
+  private on_lost_device(): boolean {
+    const ctx = (this.points as {ctx?: {lost?: unknown}} | null)?.ctx
+    return ctx?.lost != null
+  }
+
+  private drop_aggregate(): void {
+    this.aggregate?.destroy()
+    this.aggregate = null
+    this.agg_key = null
+  }
+
+  private async ensure_points(): Promise<Points> {
+    const {model} = this
+    if (this.fallback_pending) {
+      this.fallback_pending = false
+      this.fallback = await ds.fallbackBackend()
+    }
+    const streams = this.streams
+    this.streams = []
+    const intact = !this.data_dirty && this.points != null && !this.on_lost_device()
+    if (intact && (streams.length == 0 || this.append(streams))) {
+      return this.points!
+    }
+    this.drop_aggregate()
+    this.points?.destroy()
+    this.points = null
+    this.resident = null
+    this.data_dirty = false
+    const x = this.column(model.x)
+    const n = x.length
+    const values = model.values != null ? this.column(model.values) : null
+    const cats = model.category != null ? this.category_codes() : null
+    const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0}
+    // A streaming source gets room to grow: twice the rows, but no more than the rollover.
+    const rollover = streams[streams.length - 1]?.rollover ?? null
+    const capacity = !this.streaming ? n : rollover != null ? Math.max(n, Math.min(rollover, 2*n)) : 2*n
+    try {
+      this.points = await ds.upload(x, this.column(model.y), values, {...opts, capacity})
+    } catch (error) {
+      if (capacity == n || error instanceof ds.DeviceLostError) {
+        throw error
+      }
+      // The reserve can exceed a device buffer limit that the rows alone fit in.
+      this.points = await ds.upload(x, this.column(model.y), values, opts)
+    }
+    this.resident = {rows: n, start: 0, ring: rollover != null && n == rollover ? rollover : null, ncat: opts.ncat}
+    this.stats.uploads++
+    this.gpu = this.points.backend == "webgpu"
+    if (model.active_backend != this.points.backend) {
+      model.active_backend = this.points.backend
+    }
+    return this.points
+  }
+
+  // Writes the rows added by `streams` into the resident buffers, overwriting the oldest rows
+  // when a rollover drops them. Returns false when that is not possible (unknown stream sizes,
+  // a rollover that changed or truncated the old rows, no capacity, a backend without write),
+  // and a full upload follows.
+  private append(streams: Stream[]): boolean {
+    const pts = this.points
+    const res = this.resident
+    if (pts == null || res == null || !pts.writable) {
+      return false
+    }
+    const r = streams[0].rollover
+    if (streams.some((st) => st.k == null || st.rollover !== r)) {
+      return false
+    }
+    const k = streams.reduce((sum, st) => sum + st.k!, 0)
+    const {rows} = res
+    const total = this.model.source.get_length() ?? 0
+    let slots: number
+    if (r == null) {
+      if (res.ring != null || total != rows + k) {
+        return false
+      }
+      slots = rows + k
+    } else {
+      if ((res.ring != null && res.ring != r) || rows > r || total != Math.min(rows + k, r)) {
+        return false
+      }
+      slots = Math.min(rows + k, r)
+    }
+    if (slots > pts.capacity) {
+      return false
+    }
+    // The last m source rows are new; row j of them goes to slot (start + rows + k - m + j) mod r.
+    const m = Math.min(k, total)
+    const first = r == null ? rows : res.start + rows + k - m
+    const segments: [number, number, number][] = []  // [slot, source row, count]
+    for (let j = 0; j < m;) {
+      const slot = r == null ? first + j : (first + j) % r
+      const count = r == null ? m - j : Math.min(m - j, r - slot)
+      segments.push([slot, total - m + j, count])
+      j += count
+    }
+    const {model} = this
+    const cats_ok = (codes: CategoryCodes | null) => codes != null && (model.categories != null || max_code(codes) < res.ncat)
+    const writes = []
+    for (const [slot, row, count] of segments) {
+      const end = row + count
+      const codes = pts.hasCats ? this.slice_codes(row, end) : null
+      if (pts.hasCats && !cats_ok(codes)) {
+        return false
+      }
+      writes.push(() => pts.write(
+        slot,
+        this.slice(model.x, row, end),
+        this.slice(model.y, row, end),
+        pts.hasValues && model.values != null ? this.slice(model.values, row, end) : null,
+        codes,
+      ))
+    }
+    for (const write of writes) {
+      write()
+    }
+    if (r != null && rows + k >= r) {
+      res.start = (res.start + rows + k) % r
+      res.ring = r
+    }
+    res.rows = slots
+    this.drop_aggregate()
+    this.stats.appends++
+    this.stats.appended_rows += m
+    return true
+  }
+
+  private slice(name: string, start: number, end: number): ArrayLike<number> {
+    const col = this.model.source.get_column(name)
+    if (col == null) {
+      throw new Error(`DatashaderRenderer: the source has no column '${name}'`)
+    }
+    return rows(col, start, end) as ArrayLike<number>
+  }
+
+  private slice_codes(start: number, end: number): CategoryCodes | null {
+    const {category, categories} = this.model
+    const col = category == null ? null : this.model.source.get_column(category)
+    if (col == null) {
+      return null
+    }
+    const part = rows(col, start, end)
+    if (part.length > 0 && typeof part[0] == "string") {
+      // Without names the codes would depend on the labels seen so far.
+      return categories == null ? null : to_codes(part, categories)
+    }
+    return to_codes(part, null)
+  }
+
+
   // Not `render`, which DOMView already defines.
   private async ds_render(view: View, key: string): Promise<void> {
     this.busy = true
     const {model} = this
     try {
-      if (this.data_dirty || this.points == null) {
-        this.points?.destroy()
-        this.points = null
-        this.data_dirty = false
-        const values = model.values != null ? this.column(model.values) : null
-        this.points = await ds.upload(this.column(model.x), this.column(model.y), values, {backend: model.backend})
-        this.stats.uploads++
-        this.gpu = this.points.backend == "webgpu"
-        if (model.active_backend != this.points.backend) {
-          model.active_backend = this.points.backend
-        }
-      }
+      const points = await this.ensure_points()
       const t0 = performance.now()
-      const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: model.backend})
-      const aggregate: Aggregate = await canvas.points(this.points, null, {agg: model.agg, keepOnGpu: this.gpu})
-      this.stats.aggregations++
+      const agg_key = JSON.stringify([view, model.agg])
+      if (this.aggregate == null || this.agg_key != agg_key) {
+        this.drop_aggregate()
+        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
+        this.aggregate = await canvas.points(points, null, {agg: model.agg, keepOnGpu: this.gpu})
+        this.agg_key = agg_key
+        this.stats.aggregations++
+      }
+      const aggregate = this.aggregate
       const t1 = performance.now()
-      const opts = {cmap: model.cmap, how: model.how, background: this.background}
+      const opts = this.shade_options()
       let bitmap: ImageBitmap
       if (aggregate.isGpu) {
+        const {ctx} = aggregate.gpu as unknown as {ctx: {lost: unknown, generation: number}}
+        if (ctx.lost != null) {
+          // A frame that was aggregated just before the loss landed after it.
+          throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
+        }
+        if (ctx !== this.gpu_canvas_ctx) {
+          this.gpu_canvas = document.createElement("canvas")
+          this.gpu_canvas_ctx = ctx
+        }
         // Shade straight onto a WebGPU canvas, then snapshot it: the next frame overwrites the
         // canvas, and the snapshot can be redrawn stretched while that frame is in flight.
-        await ds.shadeToCanvas(aggregate, this.gpu_canvas, opts)
-        bitmap = await createImageBitmap(this.gpu_canvas)
-        aggregate.destroy()
+        const target = this.gpu_canvas
+        await ds.shadeToCanvas(aggregate, target, opts)
+        bitmap = await createImageBitmap(target)
       } else {
         bitmap = await createImageBitmap(ds.shade(aggregate, opts))
       }
@@ -192,8 +495,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.result = {bitmap, xr: view.xr, yr: view.yr, n: this.stats.frames}
       this.last_key = key
     } catch (error) {
-      console.error("DatashaderRenderer failed:", error)
-      this.last_key = key
+      if (error instanceof ds.DeviceLostError) {
+        // The repaint below renders again on a new device or the fallback backend.
+        this.device_lost(error.generation)
+      } else {
+        console.error("DatashaderRenderer failed:", error)
+        this.last_key = key
+      }
     } finally {
       this.busy = false
       this.request_paint()
@@ -203,10 +511,60 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   override remove(): void {
+    this.stop_loss_listener?.()
+    this.model.document?.remove_on_change(this._on_document_change)
+    this.drop_aggregate()
     this.points?.destroy()
     this.result?.bitmap.close()
     super.remove()
   }
+}
+
+registerWasmBackend({module: async () => datashader_wasm})
+
+const MAX_LOSSES = 3
+const LOSS_WINDOW_MS = 10_000
+
+const TYPED_ARRAYS = [Float32Array, Float64Array, Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array]
+
+// Rows [start, end) of a column without copying typed arrays. BokehJS's NDArray columns
+// subclass the typed arrays with another constructor signature, so subarray() on them does
+// not slice; the view is made with the plain typed array class instead.
+function rows(col: Arrayable<unknown>, start: number, end: number): ArrayLike<unknown> {
+  for (const Typed of TYPED_ARRAYS) {
+    if (col instanceof Typed) {
+      return new Typed(col.buffer as ArrayBuffer, col.byteOffset + start*Typed.BYTES_PER_ELEMENT, end - start)
+    }
+  }
+  return Array.prototype.slice.call(col, start, end)
+}
+
+// Integer codes for a category column: int arrays as they are, labels through `names`
+// (unknown ones get -1, which is not counted), other numbers converted.
+function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
+  if (is_int_array(col)) {
+    return col
+  }
+  if (col.length > 0 && typeof col[0] == "string") {
+    const index = new Map((names ?? []).map((name, i) => [name, i]))
+    return Int32Array.from(col as ArrayLike<string>, (v) => index.get(v) ?? -1)
+  }
+  // Plain number lists, float arrays and int64 (BigInt64Array) columns.
+  return Int32Array.from(col as ArrayLike<number | bigint>, (v) => {
+    const k = Number(v)
+    return Number.isFinite(k) ? k : -1
+  })
+}
+
+function max_code(codes: CategoryCodes): number {
+  let hi = -1
+  for (let i = 0; i < codes.length; i++) hi = Math.max(hi, codes[i])
+  return hi
+}
+
+function is_int_array(a: unknown): a is CategoryCodes {
+  return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Int16Array ||
+    a instanceof Uint16Array || a instanceof Int32Array || a instanceof Uint32Array
 }
 
 function minmax(a: ArrayLike<unknown>): [number, number] {
@@ -226,10 +584,21 @@ export namespace DatashaderRenderer {
     x: p.Property<string>
     y: p.Property<string>
     values: p.Property<string | null>
+    category: p.Property<string | null>
+    categories: p.Property<string[] | null>
     agg: p.Property<Reduction>
     how: p.Property<How>
     cmap: p.Property<string>
     background: p.Property<Color | null>
+    color_key: p.Property<Color[] | Dict<Color> | Map<string, Color> | null>
+    alpha: p.Property<number>
+    min_alpha: p.Property<number>
+    color_baseline: p.Property<number | null>
+    spread: p.Property<number>
+    shape: p.Property<"circle" | "square">
+    dynspread: p.Property<boolean>
+    threshold: p.Property<number>
+    max_px: p.Property<number>
     backend: p.Property<string>
     active_backend: p.Property<string | null>
   }
@@ -250,15 +619,26 @@ export class DatashaderRenderer extends Renderer {
   static {
     this.prototype.default_view = DatashaderRendererView
 
-    this.define<DatashaderRenderer.Props>(({Str, Nullable, Color, Ref, Enum}) => ({
+    this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum}) => ({
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],
       values:         [ Nullable(Str), null ],
-      agg:            [ Enum("count", "sum", "mean", "min", "max"), "count" ],
+      category:       [ Nullable(Str), null ],
+      categories:     [ Nullable(List(Str)), null ],
+      agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat"), "count" ],
       how:            [ Enum("linear", "log", "cbrt", "eq_hist"), "eq_hist" ],
       cmap:           [ Str, "viridis" ],
       background:     [ Nullable(Color), null ],
+      color_key:      [ Nullable(Or(List(Color), Dict(Color))), null ],
+      alpha:          [ Int, 255 ],
+      min_alpha:      [ Int, 40 ],
+      color_baseline: [ Nullable(Float), null ],
+      spread:         [ Int, 0 ],
+      shape:          [ Enum("circle", "square"), "circle" ],
+      dynspread:      [ Bool, false ],
+      threshold:      [ Float, 0.5 ],
+      max_px:         [ Int, 3 ],
       backend:        [ Str, "auto" ],
       active_backend: [ Nullable(Str), null ],
     }))

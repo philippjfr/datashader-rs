@@ -1,6 +1,6 @@
 # datashader-bokeh
 
-A Bokeh renderer that aggregates and shades millions of points in the browser with [datashader-js](https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js): on the GPU with WebGPU, or on the CPU where WebGPU is missing. `DatashaderRenderer` goes into a normal `figure`, so axes, grids, tools and ranges are Bokeh's own, and every pan or zoom re-aggregates at the screen's resolution without a round trip to Python. Output matches `datashader.Canvas.points` plus `tf.shade` to within 8/255 on 99.8% of pixels.
+A Bokeh renderer that aggregates and shades millions of points in the browser with [datashader-js](https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js): on the GPU with WebGPU, or on the CPU with WebAssembly where WebGPU is missing. `DatashaderRenderer` goes into a normal `figure`, so axes, grids, tools and ranges are Bokeh's own, and every pan or zoom re-aggregates at the screen's resolution without a round trip to Python. Output matches `datashader.Canvas.points` plus `tf.shade` to within 8/255 on 99.8% of pixels.
 
 ## Install
 
@@ -8,7 +8,7 @@ A Bokeh renderer that aggregates and shades millions of points in the browser wi
 pip install datashader-bokeh
 ```
 
-It requires Bokeh 3.10.x. The package ships a prebuilt BokehJS extension that bundles datashader-js, so no Node.js is needed to install or use it.
+It requires Bokeh 3.10.x. The package ships a prebuilt BokehJS extension that bundles datashader-js and its WASM module, so no Node.js or Rust is needed to install or use it.
 
 ## Example
 
@@ -38,22 +38,55 @@ save(fig, "points.html")
 | `source` | | `ColumnDataSource` with the point columns. Float32 columns are used as is, others are converted. |
 | `x`, `y` | | Coordinate column names. |
 | `values` | `None` | Column reduced by `sum`, `mean`, `min` and `max`. |
-| `agg` | `"count"` | `count`, `sum`, `mean`, `min` or `max`. Set `values` before switching away from `count`. |
+| `category` | `None` | Column with each point's category, for `count_cat`. Integer codes are used as is; string and pandas categorical columns are replaced in the source by `int16` codes. |
+| `categories` | `None` | Category names in code order. Set from the labels when `category` is a string or categorical column; for integer codes it names them (needed for a dict `color_key`) and fixes their number. |
+| `agg` | `"count"` | `count`, `sum`, `mean`, `min`, `max` or `count_cat`. Set `values` (or `category`) before switching to a reduction that needs it. |
 | `how` | `"eq_hist"` | `linear`, `log`, `cbrt` or `eq_hist`, as in `tf.shade`. |
-| `cmap` | `"viridis"` | `fire`, `viridis`, `blues`, `inferno` or `magma`. |
+| `cmap` | `"viridis"` | `fire`, `viridis`, `blues`, `inferno` or `magma`. Not used by `count_cat`. |
+| `color_key` | `None` | `count_cat` colours: a list in code order or a dict of category name to colour. `None` uses datashader's `Sets1to3`. |
+| `alpha`, `min_alpha` | `255`, `40` | `count_cat` alpha of the densest and of the sparsest non-empty pixel, as in `tf.shade`. |
+| `color_baseline` | `None` | `count_cat`: subtracted from each category count before mixing colours; `None` uses the minimum. |
+| `spread` | `0` | Spread each non-empty pixel by this many pixels after shading, as `tf.spread`; `0` is off. |
+| `shape` | `"circle"` | `circle` or `square`, for `spread` and `dynspread`. |
+| `dynspread` | `False` | Spread adaptively as `tf.dynspread`, by up to `max_px` while the share of non-empty pixels with non-empty neighbours stays below `threshold`. Takes precedence over `spread`. |
+| `threshold`, `max_px` | `0.5`, `3` | `dynspread` parameters. |
 | `background` | `None` | Colour under empty pixels; `None` leaves them transparent. |
-| `backend` | `"auto"` | `auto` (WebGPU, falling back to the CPU), `webgpu` or `cpu`. |
-| `active_backend` | | Read-only, set by the browser after the first upload: `webgpu` or `cpu`. |
+| `backend` | `"auto"` | `auto` (WebGPU, then WASM, then the JS CPU loop), `webgpu`, `wasm` or `cpu`. |
+| `active_backend` | | Read-only, set by the browser after each upload: `webgpu`, `wasm` or `cpu`. |
 
-Changing `how`, `cmap` or `background` only re-shades. Changing the data, `x`, `y`, `values`, `agg` or `backend` uploads the points again; streaming and patching the source upload everything again too. `level` defaults to `image`, so grids and glyphs draw on top. Without explicit ranges, `DataRange1d` spans the data.
+Shading and spreading options (`how`, `cmap`, `color_key`, `alpha`, `min_alpha`, `color_baseline`, `spread`, `shape`, `dynspread`, `threshold`, `max_px`, `background`) re-shade the last aggregate without aggregating again. Switching `agg` aggregates again, and uploads only if the resident points lack its column. Changing the data, `x`, `y`, `values`, `category` or `backend` uploads the points again, and so does patching the source.
+
+Streaming writes only the new rows. A source that has streamed is uploaded with room for twice its rows (at most the rollover), so later streams append in place until that fills up, then one full upload doubles the room again. With a rollover the resident points become a ring: each stream overwrites the oldest rows, which is exact because aggregation does not depend on point order. A stream that the view cannot apply this way (a rollover that changes or that cuts rows the source already had, the `wasm` backend) uploads everything instead.
+
+`level` defaults to `image`, so grids and glyphs draw on top. Without explicit ranges, `DataRange1d` spans the data.
+
+### Categories
+
+```python
+df["species"] = df["species"].astype("category")
+source = ColumnDataSource(df)
+renderer = DatashaderRenderer(
+    source=source,
+    x="x",
+    y="y",
+    agg="count_cat",
+    category="species",
+    categories=list(df["species"].cat.categories),
+    color_key={"setosa": "#e41a1c", "versicolor": "#377eb8", "virginica": "#4daf4a"},
+)
+```
+
+`ColumnDataSource(df)` turns a categorical column into strings, so pass `categories` to keep the categorical's order; without it the sorted labels are used. Stream new rows as integer codes, or as labels when `categories` is set.
 
 ## Browser requirements
 
-WebGPU needs a secure context (https or `http://localhost`) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Elsewhere, and for pages opened from `file://`, the CPU backend runs instead, which is slower but needs only ES2022. Points per column are capped by the adapter's storage buffer size (commonly 32M to 1G points).
+WebGPU needs a secure context (https or `http://localhost`) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Elsewhere, and for pages opened from `file://`, the WASM backend runs on the CPU instead (the `.wasm` is embedded in the bundle, so nothing extra is fetched), and the plain JS loop where WebAssembly is unavailable.
+
+If the GPU device is lost (a driver reset, a GPU crash), the renderer uploads the points to a new device and draws the same picture again. After more than three losses within ten seconds it stays on the CPU (`wasm`, else `cpu`) for the rest of the page's life, and `active_backend` says so. Points per column are capped by the adapter's storage buffer size (commonly 32M to 1G points).
 
 ## Limitations
 
-No hover, selection or legend; no categorical aggregation, spread or dynspread yet; no colorbar for the aggregate. Streaming and patching re-upload the whole source. `log_bounds()` returns the linear bounds. A lost GPU device is not recovered without a reload. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
+No hover, selection or legend; no colorbar for the aggregate. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
 
 ## Development
 
@@ -62,14 +95,14 @@ From the repository root:
 ```
 pixi install -e bokeh
 pixi run -e bokeh playwright install chromium
-pixi run -e bokeh build-js       # npm ci, then bokeh build into src/datashader_bokeh/dist/
-pixi run -e bokeh test-bokeh     # Playwright suite, WebGPU and CPU
+pixi run -e bokeh build-js       # npm ci, the WASM module if stale, then bokeh build into src/datashader_bokeh/dist/
+pixi run -e bokeh test-bokeh     # Playwright suite on WebGPU, WASM and CPU (-m 'not gpu' without WebGPU)
 pixi run -e bokeh demo           # writes examples/bokeh/demo.html
 pixi run -e bokeh serve          # examples/bokeh/server_app on port 5080
 pixi run -e bokeh dist-bokeh     # sdist and wheel in dist/datashader-bokeh/, twine check
 ```
 
-The TypeScript view is in `extension/`. `python -m build` runs `bokeh build` through the hatch hook in `hatch_build.py` when the built files are missing or out of date, and the sdist carries them, so building a wheel from the sdist needs no Node.js. Notes from the experiment this package grew out of are in [docs/notes/datashader-bokeh.md](https://github.com/philippjfr/datashader-web/blob/main/docs/notes/datashader-bokeh.md).
+The TypeScript view is in `extension/`. Building it needs Node.js, and the Rust toolchain with the `wasm32-unknown-unknown` target and wasm-pack when `crates/datashader-wasm/pkg` is missing or older than the Rust sources. `python -m build` runs `bokeh build` through the hatch hook in `hatch_build.py` when the built files are missing or out of date, and the sdist carries them, so building a wheel from the sdist needs neither Node.js nor Rust. Notes from the experiment this package grew out of are in [docs/notes/datashader-bokeh.md](https://github.com/philippjfr/datashader-web/blob/main/docs/notes/datashader-bokeh.md).
 
 ## License
 

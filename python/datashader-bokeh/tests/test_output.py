@@ -10,7 +10,7 @@ from bokeh.resources import CDN, INLINE
 import datashader_bokeh
 from conftest import static_server
 from demo import make_figure
-from helpers import FRAME_JS, open_page
+from helpers import BACKENDS, FRAME_JS, open_page
 
 EXT_JS = datashader_bokeh.__file__.replace("__init__.py", "dist/datashader_bokeh.min.js")
 
@@ -21,11 +21,17 @@ def test_extension_is_bundled():
     # datashader-js is linked into the bundle, not fetched at runtime.
     assert "registerBackend" in js
     assert "import(" not in js
+    # The WASM backend is bundled with the .wasm inlined, and the URL-based loader is not.
+    assert "\"AGFzbQ" in js  # base64 of the "\\0asm" magic
+    assert "import.meta" not in js
 
 
-@pytest.mark.parametrize("backend", ["webgpu", "cpu"])
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_saved_html_renders_from_an_empty_directory(browser, tmp_path, backend):
-    """bokeh.io.save with INLINE resources writes one file that renders with nothing else served."""
+    """bokeh.io.save with INLINE resources writes one file that renders with nothing else served.
+
+    The wasm backend instantiates the module embedded in the bundle, without a fetch.
+    """
     fig, _, _ = make_figure(100_000, 600, 400, backend=backend)
     out = tmp_path / "site"
     out.mkdir()

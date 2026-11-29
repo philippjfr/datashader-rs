@@ -344,6 +344,46 @@ export class Points {
     this.hasCats = hasCats;
     /** Number of categories uploaded with the points, 0 without categories. */
     this.ncat = ncat;
+    /** Rows the resident buffers hold; {@link Points#write} can fill up to it. */
+    this.capacity = n;
+  }
+
+  /** True when the backend implements {@link Points#write}. */
+  get writable() {
+    return false;
+  }
+
+  /**
+   * Overwrite or append rows in place, starting at row `start`, for streaming without a full
+   * upload. Coordinates are offset by the origin fixed at upload. `n` grows to cover the rows
+   * written; `start + x.length` must not exceed `capacity`. Columns the points were uploaded
+   * without are ignored.
+   * @param {number} start
+   * @param {NumericArray} x
+   * @param {NumericArray} y
+   * @param {NumericArray | null} [values]
+   * @param {CategoryCodes | null} [categories]
+   */
+  write(start, x, y, values = null, categories = null) {
+    throw new Error(`backend '${this.backend}' does not support write`);
+  }
+
+  /** Validate a write and convert its columns like {@link upload} does. */
+  _prepareWrite(start, x, y, values, categories) {
+    const k = x.length;
+    if (y.length !== k || (this.hasValues && values?.length !== k) || (this.hasCats && categories?.length !== k)) {
+      throw new Error('write: columns must have the same length');
+    }
+    if (!(start >= 0 && start + k <= this.capacity)) {
+      throw new Error(`write: rows ${start}..${start + k} exceed the capacity ${this.capacity}`);
+    }
+    return {
+      k,
+      xf: offsetF32(x, this.ox),
+      yf: offsetF32(y, this.oy),
+      vf: this.hasValues ? (values instanceof Float32Array ? values : Float32Array.from(values)) : null,
+      cats: this.hasCats ? categories : null,
+    };
   }
 
   /**
@@ -366,9 +406,35 @@ export class Points {
 }
 
 class CpuPoints extends Points {
-  constructor(x, y, values, ox, oy, cats = null, ncat = 0) {
+  constructor(x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'cpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
+    if (capacity > x.length) {
+      const grow = (a, Ctor) => {
+        if (a === null) return null;
+        const out = new Ctor(capacity);
+        out.set(a);
+        return out;
+      };
+      x = grow(x, Float32Array);
+      y = grow(y, Float32Array);
+      values = grow(values, Float32Array);
+      cats = cats && grow(Int32Array.from(cats), Int32Array);
+      this.capacity = capacity;
+    }
     Object.assign(this, { x, y, values, cats });
+  }
+
+  get writable() {
+    return true;
+  }
+
+  write(start, x, y, values = null, categories = null) {
+    const { k, xf, yf, vf, cats } = this._prepareWrite(start, x, y, values, categories);
+    this.x.set(xf, start);
+    this.y.set(yf, start);
+    if (vf) this.values.set(vf, start);
+    if (cats) for (let i = 0; i < k; i++) this.cats[start + i] = cats[i];
+    this.n = Math.max(this.n, start + k);
   }
 
   aggregate(width, height, xRange, yRange, agg) {
@@ -377,11 +443,12 @@ class CpuPoints extends Points {
 }
 
 class GpuPoints extends Points {
-  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0) {
+  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.ctx = ctx;
+    this.capacity = Math.max(this.n, capacity);
     const { device } = ctx;
-    const bytes = this.n * 4;
+    const bytes = this.capacity * 4;
     const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
     if (bytes > maxBind || bytes > maxBuf) {
       throw new Error(
@@ -390,11 +457,12 @@ class GpuPoints extends Points {
           'use fewer points or the cpu backend',
       );
     }
-    const make = (arr) => {
-      const size = Math.max(16, arr.byteLength);
+    // COPY_DST lets write() stream rows in with queue.writeBuffer.
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    const make = (arr, size = Math.max(16, bytes)) => {
       const buf = ctx.buffer({
         size,
-        usage: GPUBufferUsage.STORAGE,
+        usage,
         mappedAtCreation: true,
       });
       new Float32Array(buf.getMappedRange()).set(arr);
@@ -403,16 +471,34 @@ class GpuPoints extends Points {
     };
     this.xBuf = make(x);
     this.yBuf = make(y);
-    this.vBuf = make(values ?? new Float32Array(1));
+    this.vBuf = values ? make(values) : make(new Float32Array(1), 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
     this.cBuf = ctx.buffer({
-      size: Math.max(16, this.n * 4),
-      usage: GPUBufferUsage.STORAGE,
+      size: Math.max(16, bytes),
+      usage,
       mappedAtCreation: true,
     });
     if (cats) new Uint32Array(this.cBuf.getMappedRange()).set(toU32Codes(cats));
     this.cBuf.unmap();
+  }
+
+  get writable() {
+    return true;
+  }
+
+  write(start, x, y, values = null, categories = null) {
+    const { k, xf, yf, vf, cats } = this._prepareWrite(start, x, y, values, categories);
+    this.ctx.assertAlive();
+    const { queue } = this.ctx.device;
+    const at = start * 4;
+    if (k > 0) {
+      queue.writeBuffer(this.xBuf, at, xf);
+      queue.writeBuffer(this.yBuf, at, yf);
+      if (vf) queue.writeBuffer(this.vBuf, at, vf);
+      if (cats) queue.writeBuffer(this.cBuf, at, toU32Codes(cats));
+    }
+    this.n = Math.max(this.n, start + k);
   }
 
   aggregate(width, height, xRange, yRange, agg, opts) {
@@ -673,7 +759,9 @@ export async function gpuInfo() {
  *
  * @typedef {object} Backend
  * @property {(x: Float32Array, y: Float32Array, values: Float32Array | null, ox: number,
- *   oy: number, categories: CategoryCodes | null, ncat: number) => Points} upload
+ *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number) => Points} upload
+ *   `capacity` is the number of rows to reserve for {@link Points#write}; backends without
+ *   write support ignore it.
  */
 
 /**
@@ -773,9 +861,11 @@ registerBackend('cpu', () => cpuBackend, { auto: true });
  * @param {BackendName} [options.backend='auto']
  * @param {CategoryCodes | null} [options.categories] Category codes for count_cat.
  * @param {number} [options.ncat=0] Number of categories, 1 to {@link MAX_CATEGORIES}.
+ * @param {number} [options.capacity=0] Rows to reserve, for backends that support
+ *   {@link Points#write} (webgpu and cpu); others ignore it.
  * @returns {Promise<Points>}
  */
-export async function upload(x, y, values = null, { backend = 'auto', categories = null, ncat = 0 } = {}) {
+export async function upload(x, y, values = null, { backend = 'auto', categories = null, ncat = 0, capacity = 0 } = {}) {
   if (x.length !== y.length) throw new Error('x and y must have the same length');
   if (values && values.length !== x.length) throw new Error('values must match x in length');
   const impl = await resolveBackend(backend);
@@ -791,7 +881,7 @@ export async function upload(x, y, values = null, { backend = 'auto', categories
       throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
     }
   }
-  return impl.upload(xf, yf, vf, ox, oy, categories, ncat);
+  return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity);
 }
 
 // ---------------------------------------------------------------------------
@@ -889,7 +979,7 @@ function dataRange(pts, axis) {
   if (!arr) throw new Error(`${axis}Range is required for resident ${pts.backend} points`);
   let lo = Infinity;
   let hi = -Infinity;
-  for (let i = 0; i < arr.length; i++) {
+  for (let i = 0; i < pts.n; i++) {
     if (arr[i] < lo) lo = arr[i];
     if (arr[i] > hi) hi = arr[i];
   }

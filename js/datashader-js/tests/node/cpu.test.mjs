@@ -39,3 +39,31 @@ for (const entry of entries) {
     assert.deepEqual(ds.backends(), ['webgpu', 'cpu']);
   });
 }
+
+test('CPU points: write appends and overwrites rows in reserved capacity', async () => {
+  const ds = await import('../../src/datashader.js');
+  const pts = await ds.upload(new Float64Array([0.1, 0.9]), new Float64Array([0.1, 0.1]), new Float64Array([1, 2]), {
+    backend: 'cpu',
+    categories: Uint8Array.from([0, 1]),
+    ncat: 2,
+    capacity: 4,
+  });
+  assert.equal(pts.writable, true);
+  assert.equal(pts.capacity, 4);
+  assert.equal(pts.n, 2);
+  const cv = new ds.Canvas({ width: 2, height: 2, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+  pts.write(2, [0.1, 0.9], [0.9, 0.9], [3, 4], [1, 1]);
+  assert.equal(pts.n, 4);
+  assert.deepEqual(Array.from((await cv.points(pts, null)).data), [1, 1, 1, 1]);
+  // Overwriting a row moves its point; n stays at the rows written so far.
+  pts.write(0, [0.9], [0.9], [5], [0]);
+  assert.equal(pts.n, 4);
+  assert.deepEqual(Array.from((await cv.points(pts, null)).data), [0, 1, 1, 2]);
+  const sum = (await cv.points(pts, null, { agg: 'sum' })).data;
+  assert.deepEqual(Array.from(sum).map((t) => (Number.isNaN(t) ? null : t)), [null, 2, 3, 9]);
+  assert.deepEqual(Array.from((await cv.points(pts, null, { agg: 'count_cat' })).data), [0, 0, 0, 1, 0, 1, 1, 1]);
+  assert.throws(() => pts.write(3, [0, 0], [0, 0], [0, 0], [0, 0]), /capacity/);
+  const plain = await ds.upload(new Float64Array([0]), new Float64Array([0]), null, { backend: 'cpu' });
+  assert.equal(plain.capacity, 1);
+  assert.equal(plain.writable, true);
+});

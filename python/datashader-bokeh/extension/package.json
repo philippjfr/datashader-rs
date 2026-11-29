@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@bokeh/bokehjs": "~3.10.2",
-    "datashader-js": "0.1.0"
+    "datashader-js": "0.1.0",
+    "datashader-wasm": "0.1.0"
   }
 }
