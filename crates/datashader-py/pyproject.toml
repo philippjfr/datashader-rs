@@ -1,16 +1,41 @@
 [build-system]
-requires = ["maturin>=1.5,<2"]
+requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
 name = "datashader-rs"
-version = "0.1.0"
-requires-python = ">=3.9"
-dependencies = ["numpy"]
+description = "Fast datashader-compatible 2D point aggregation in Rust, with a Metal GPU backend on macOS"
+readme = "README.md"
+license = "BSD-3-Clause"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.22"]
+dynamic = ["version"]
+keywords = ["datashader", "aggregation", "rasterization", "visualization", "gpu", "metal"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+
+[project.optional-dependencies]
+tests = ["pytest", "datashader", "pandas"]
+
+[project.urls]
+Repository = "https://github.com/philippjfr/datashader-web"
+Issues = "https://github.com/philippjfr/datashader-web/issues"
 
 [tool.maturin]
-module-name = "datashader_rs"
+python-source = "python"
+module-name = "datashader_rs._native"
 features = ["extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100

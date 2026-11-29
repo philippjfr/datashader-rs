@@ -1,12 +1,22 @@
-"""Metal (Apple GPU) implementation of datashader's 2D point aggregation."""
+"""Metal (Apple GPU) implementation of datashader's 2D point aggregation.
+
+Only available on macOS; importing it elsewhere raises ImportError.
+"""
 
 import mmap
 import weakref
 
 import numpy as np
 
-from . import _native
-from ._native import chunk_points, device_info, memory_limit, pixel_indices
+try:
+    from ._native import _metal as _native
+except ImportError:
+    raise ImportError("datashader_rs.metal requires macOS with Metal") from None
+
+chunk_points = _native.chunk_points
+device_info = _native.device_info
+memory_limit = _native.memory_limit
+pixel_indices = _native.pixel_indices
 
 __all__ = [
     "GpuPoints",

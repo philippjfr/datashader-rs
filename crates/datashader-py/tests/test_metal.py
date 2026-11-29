@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-dm = pytest.importorskip("datashader_metal")
+dm = pytest.importorskip("datashader_rs.metal")
 
 pytestmark = pytest.mark.skipif(not dm.is_available(), reason="no Metal device")
 

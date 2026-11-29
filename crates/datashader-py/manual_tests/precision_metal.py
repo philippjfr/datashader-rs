@@ -3,7 +3,7 @@
 import argparse
 
 import datashader as ds
-import datashader_metal as dm
+import datashader_rs.metal as dm
 import numpy as np
 import pandas as pd
 

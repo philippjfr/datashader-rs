@@ -1,0 +1,30 @@
+[package]
+name = "datashader-py"
+description = "Python bindings for datashader-core and datashader-metal (PyPI: datashader-rs)"
+readme = "README.md"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[features]
+default = ["metal"]
+# The datashader_rs.metal submodule; only has an effect on macOS.
+metal = ["dep:datashader-metal"]
+# Enabled by maturin; leaves libpython unlinked as extension modules should.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+datashader-core = { workspace = true, features = ["parallel"] }
+numpy = { workspace = true }
+pyo3 = { workspace = true, features = ["abi3-py310"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+datashader-metal = { workspace = true, optional = true }

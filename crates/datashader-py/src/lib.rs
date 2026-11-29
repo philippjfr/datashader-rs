@@ -1,35 +1,34 @@
-//! PyO3 bindings for the aggregation kernels in `core`.
+//! PyO3 bindings for datashader-core, plus datashader-metal on macOS.
 
-mod auto;
-mod core;
-mod layout;
-mod tiled;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod metal;
 
+use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::auto::choose;
-use crate::core::{aggregate, aggregate_count_cat, Axis, Output, Reduction, Strategy};
-
-fn axes(
-    x_range: (f64, f64),
-    y_range: (f64, f64),
-    width: usize,
-    height: usize,
-) -> PyResult<(Axis, Axis)> {
-    let build = |(lo, hi), n| Axis::new(lo, hi, n).map_err(PyValueError::new_err);
-    Ok((build(x_range, width)?, build(y_range, height)?))
+fn value_error(e: Error) -> PyErr {
+    PyValueError::new_err(e.to_string())
 }
 
-fn check_len(name: &str, n: usize, expected: usize) -> PyResult<()> {
-    if n == expected {
-        Ok(())
-    } else {
-        Err(PyValueError::new_err(format!(
-            "{name} has length {n}, expected {expected}"
-        )))
-    }
+fn canvas(x_range: (f64, f64), y_range: (f64, f64), w: usize, h: usize) -> PyResult<Canvas> {
+    Canvas::new(x_range, y_range, w, h).map_err(value_error)
+}
+
+fn reduction(name: &str) -> PyResult<Reduction> {
+    name.parse().map_err(value_error)
+}
+
+pub(crate) fn grid_to_numpy<'py>(
+    py: Python<'py>,
+    out: Output,
+    shape: [usize; 2],
+) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match out {
+        Output::U32(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
+        Output::F64(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
+    })
 }
 
 /// Aggregate 2D points onto a `(height, width)` grid like `ds.Canvas.points`.
@@ -52,34 +51,17 @@ fn points_aggregate<'py>(
     parallel: bool,
     strategy: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let red = Reduction::parse(reduction)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown reduction {reduction:?}")))?;
-    let strategy = Strategy::parse(strategy).map_err(PyValueError::new_err)?;
-    let (ax, ay) = axes(x_range, y_range, width, height)?;
+    let red = self::reduction(reduction)?;
+    let strategy = Strategy::parse(strategy).map_err(value_error)?;
+    let canvas = canvas(x_range, y_range, width, height)?;
     let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-    check_len("y", ys.len(), xs.len())?;
     let vs = values.as_ref().map(|v| v.as_slice()).transpose()?;
-    match vs {
-        Some(vs) => check_len("values", vs.len(), xs.len())?,
-        None if red != Reduction::Count => {
-            return Err(PyValueError::new_err(format!(
-                "{reduction} requires values"
-            )));
-        }
-        None => {}
-    }
-
-    let out = py
-        .detach(|| aggregate(red, xs, ys, vs, &ax, &ay, parallel, &strategy))
-        .map_err(PyValueError::new_err)?;
-    Ok(match out {
-        Output::U32(v) => PyArray1::from_vec(py, v)
-            .reshape([height, width])?
-            .into_any(),
-        Output::F64(v) => PyArray1::from_vec(py, v)
-            .reshape([height, width])?
-            .into_any(),
-    })
+    let options = Options { parallel, strategy };
+    let grid = py
+        .detach(|| datashader_core::aggregate(red, xs, ys, vs, &canvas, &options))
+        .map_err(value_error)?;
+    let shape = grid.shape();
+    grid_to_numpy(py, grid.data, shape)
 }
 
 /// Per-category count into a `(height, width, ncat)` uint32 grid.
@@ -100,15 +82,17 @@ fn points_count_cat<'py>(
     height: usize,
     parallel: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (ax, ay) = axes(x_range, y_range, width, height)?;
+    let canvas = canvas(x_range, y_range, width, height)?;
     let (xs, ys, cs) = (x.as_slice()?, y.as_slice()?, codes.as_slice()?);
-    check_len("y", ys.len(), xs.len())?;
-    check_len("codes", cs.len(), xs.len())?;
-
-    let out = py.detach(|| aggregate_count_cat(xs, ys, cs, ncat, &ax, &ay, parallel));
-    Ok(PyArray1::from_vec(py, out)
-        .reshape([height, width, ncat])?
-        .into_any())
+    let options = Options {
+        parallel,
+        ..Options::default()
+    };
+    let grid = py
+        .detach(|| datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options))
+        .map_err(value_error)?;
+    let shape = grid.shape();
+    Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
 
 /// The explicit strategy that `strategy="auto"` would run, e.g. `"tiled_packed"`.
@@ -125,18 +109,25 @@ fn auto_strategy(
     reduction: &str,
     parallel: bool,
 ) -> PyResult<String> {
-    let red = Reduction::parse(reduction)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown reduction {reduction:?}")))?;
-    let (ax, ay) = axes(x_range, y_range, width, height)?;
+    let red = self::reduction(reduction)?;
+    let canvas = canvas(x_range, y_range, width, height)?;
     let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-    check_len("y", ys.len(), xs.len())?;
-    Ok(choose(red, (xs, ys), (&ax, &ay), parallel).name())
+    let strategy =
+        datashader_core::auto_strategy(red, xs, ys, &canvas, parallel).map_err(value_error)?;
+    Ok(strategy.to_string())
 }
 
 #[pymodule]
-fn datashader_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    {
+        let sub = PyModule::new(m.py(), "_metal")?;
+        metal::register(&sub)?;
+        m.add_submodule(&sub)?;
+    }
     Ok(())
 }

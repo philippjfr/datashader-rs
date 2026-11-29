@@ -2,7 +2,7 @@
 
 import sys
 
-import datashader_metal as dm
+import datashader_rs.metal as dm
 import numpy as np
 
 n = int(float(sys.argv[1])) if len(sys.argv) > 1 else 2_000_000

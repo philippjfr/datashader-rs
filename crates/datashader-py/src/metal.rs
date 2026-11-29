@@ -1,43 +1,31 @@
-//! PyO3 bindings for the Metal aggregation kernels in `gpu`.
-
-mod gpu;
+//! Bindings for datashader-metal, exposed as `datashader_rs._native._metal`.
 
 use std::time::Instant;
 
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
+use datashader_core::{Canvas, Error as CoreError, Output};
+use datashader_metal::{
+    self as gpu, Ctx, Error, Mapping, Points, Request, Src, Strategy, Timings, Upload,
+};
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::gpu::{
-    ctx, nanmin_f32, nanmin_f64, Ctx, Output, Points, Reduction, Request, Src, Strategy, Timings,
-    Upload,
-};
-
-/// How coordinates are made f32. See the README for the measured mismatch of each.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mapping {
-    /// `f32(x)`, shader computes `x * s + t` like datashader.
-    F32,
-    /// `f32(x)`, shader computes `(x - lo) * s`.
-    GpuOffset,
-    /// `f32(x - origin)` with the subtraction in f64 during the conversion pass.
-    Offset,
+/// Budget refusals and bad arguments are `ValueError`; invalid ranges, missing values and
+/// device failures stay `RuntimeError` as in the datashader_metal experiment.
+fn py_err(e: Error) -> PyErr {
+    match &e {
+        Error::Memory(_)
+        | Error::Invalid(_)
+        | Error::Core(CoreError::LengthMismatch { .. } | CoreError::UnknownReduction(_)) => {
+            PyValueError::new_err(e.to_string())
+        }
+        _ => PyRuntimeError::new_err(e.to_string()),
+    }
 }
 
-impl Mapping {
-    fn parse(s: &str) -> PyResult<Self> {
-        match s {
-            "f32" => Ok(Self::F32),
-            "gpu_offset" => Ok(Self::GpuOffset),
-            "offset" => Ok(Self::Offset),
-            _ => Err(PyValueError::new_err(format!("unknown mapping {s:?}"))),
-        }
-    }
-
-    fn mode(self) -> u32 {
-        (self != Self::F32) as u32
-    }
+fn ctx() -> PyResult<&'static Ctx> {
+    gpu::ctx().map_err(py_err)
 }
 
 enum Arr<'py> {
@@ -66,79 +54,6 @@ impl<'py> Arr<'py> {
     }
 }
 
-fn runtime(e: String) -> PyErr {
-    PyRuntimeError::new_err(e)
-}
-
-/// Allocation refusals are caller errors (too much data for the configured limit).
-fn budget(e: String) -> PyErr {
-    if e.contains("exceed") {
-        PyValueError::new_err(e)
-    } else {
-        PyRuntimeError::new_err(e)
-    }
-}
-
-fn check_len(name: &str, n: usize, expected: usize) -> PyResult<()> {
-    if n == expected {
-        Ok(())
-    } else {
-        Err(PyValueError::new_err(format!(
-            "{name} has length {n}, expected {expected}"
-        )))
-    }
-}
-
-fn nanmin(s: &Src) -> f64 {
-    match s {
-        Src::F32(s) => nanmin_f32(s),
-        Src::F64(s) => nanmin_f64(s),
-    }
-}
-
-/// Uploads the inputs. `origin` is where the coordinates are shifted to (zero for none).
-fn make_points(
-    ctx: &Ctx,
-    x: &Src,
-    y: &Src,
-    v: Option<&Src>,
-    mapping: Mapping,
-    origin: (f64, f64),
-    zero_copy: bool,
-) -> PyResult<(Points, Vec<Upload>)> {
-    check_len("y", y.len(), x.len())?;
-    if let Some(v) = v {
-        check_len("values", v.len(), x.len())?;
-    }
-    let (ox, oy) = if mapping == Mapping::Offset {
-        origin
-    } else {
-        (0.0, 0.0)
-    };
-    // Zero-copy arrays add no device memory, but count them anyway to stay conservative.
-    let each = x.len() * 4;
-    let (bx, kx) = gpu::upload(ctx, x, ox, zero_copy, 0).map_err(budget)?;
-    let (by, ky) = gpu::upload(ctx, y, oy, zero_copy, each).map_err(budget)?;
-    let mut kinds = vec![kx, ky];
-    let bv = match v {
-        Some(v) => {
-            let (b, k) = gpu::upload(ctx, v, 0.0, zero_copy, 2 * each).map_err(budget)?;
-            kinds.push(k);
-            Some(b)
-        }
-        None => None,
-    };
-    let pts = Points {
-        x: bx,
-        y: by,
-        v: bv,
-        n: x.len(),
-        origin: (ox, oy),
-        mode: mapping.mode(),
-    };
-    Ok((pts, kinds))
-}
-
 fn request(
     reduction: &str,
     strategy: &str,
@@ -148,22 +63,14 @@ fn request(
     height: usize,
 ) -> PyResult<Request> {
     Ok(Request {
-        red: Reduction::parse(reduction)
-            .ok_or_else(|| PyValueError::new_err(format!("unknown reduction {reduction:?}")))?,
-        strategy: Strategy::parse(strategy).map_err(PyValueError::new_err)?,
-        x_range,
-        y_range,
-        width,
-        height,
+        red: reduction.parse().map_err(|e| py_err(Error::Core(e)))?,
+        strategy: Strategy::parse(strategy).map_err(py_err)?,
+        canvas: Canvas::new(x_range, y_range, width, height).map_err(|e| py_err(e.into()))?,
     })
 }
 
-fn upload_name(k: Upload) -> &'static str {
-    match k {
-        Upload::Converted => "converted",
-        Upload::Copied => "copied",
-        Upload::ZeroCopy => "zero_copy",
-    }
+fn mapping(s: &str) -> PyResult<Mapping> {
+    s.parse().map_err(py_err)
 }
 
 fn timings_dict<'py>(
@@ -177,27 +84,8 @@ fn timings_dict<'py>(
     d.set_item("gpu_wall", t.gpu_wall)?;
     d.set_item("readback", t.readback)?;
     d.set_item("total", t.total)?;
-    d.set_item(
-        "inputs",
-        kinds.iter().map(|k| upload_name(*k)).collect::<Vec<_>>(),
-    )?;
+    d.set_item("inputs", kinds.iter().map(|k| k.name()).collect::<Vec<_>>())?;
     Ok(d)
-}
-
-fn to_numpy<'py>(
-    py: Python<'py>,
-    out: Output,
-    width: usize,
-    height: usize,
-) -> PyResult<Bound<'py, PyAny>> {
-    Ok(match out {
-        Output::U32(v) => PyArray1::from_vec(py, v)
-            .reshape([height, width])?
-            .into_any(),
-        Output::F64(v) => PyArray1::from_vec(py, v)
-            .reshape([height, width])?
-            .into_any(),
-    })
 }
 
 fn finish<'py>(
@@ -208,7 +96,7 @@ fn finish<'py>(
     req: &Request,
     want_timings: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let arr = to_numpy(py, out, req.width, req.height)?;
+    let arr = crate::grid_to_numpy(py, out, req.canvas.shape())?;
     if want_timings {
         Ok((arr, timings_dict(py, t, kinds)?)
             .into_pyobject(py)?
@@ -240,32 +128,26 @@ fn points_aggregate<'py>(
     zero_copy: bool,
     timings: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let ctx = ctx().map_err(runtime)?;
+    let ctx = ctx()?;
     let req = request(reduction, strategy, x_range, y_range, width, height)?;
-    let mapping = Mapping::parse(mapping)?;
+    let mapping = self::mapping(mapping)?;
     let (xa, ya) = (Arr::extract(x, "x")?, Arr::extract(y, "y")?);
     let va = values.map(|v| Arr::extract(v, "values")).transpose()?;
     let (xs, ys) = (xa.src()?, ya.src()?);
     let vs = va.as_ref().map(|v| v.src()).transpose()?;
 
-    let result = py.detach(|| -> PyResult<_> {
-        let t0 = Instant::now();
-        let (pts, kinds) = make_points(
-            ctx,
-            &xs,
-            &ys,
-            vs.as_ref(),
-            mapping,
-            (x_range.0, y_range.0),
-            zero_copy,
-        )?;
-        let upload = t0.elapsed().as_secs_f64();
-        let (out, mut t) = gpu::aggregate(ctx, &pts, &req).map_err(budget)?;
-        t.upload = upload;
-        t.total = t0.elapsed().as_secs_f64();
-        Ok((out, t, kinds))
-    })?;
-    let (out, t, kinds) = result;
+    let (out, t, kinds) = py
+        .detach(|| -> Result<_, Error> {
+            let t0 = Instant::now();
+            let origin = (x_range.0, y_range.0);
+            let (pts, kinds) = Points::new(ctx, &xs, &ys, vs.as_ref(), mapping, origin, zero_copy)?;
+            let upload = t0.elapsed().as_secs_f64();
+            let (out, mut t) = gpu::aggregate(ctx, &pts, &req)?;
+            t.upload = upload;
+            t.total = t0.elapsed().as_secs_f64();
+            Ok((out, t, kinds))
+        })
+        .map_err(py_err)?;
     finish(py, out, &t, &kinds, &req, timings)
 }
 
@@ -283,15 +165,18 @@ fn pixel_indices<'py>(
     height: usize,
     mapping: &str,
 ) -> PyResult<Bound<'py, PyArray1<u32>>> {
-    let ctx = ctx().map_err(runtime)?;
+    let ctx = ctx()?;
     let req = request("count", "auto", x_range, y_range, width, height)?;
-    let mapping = Mapping::parse(mapping)?;
+    let mapping = self::mapping(mapping)?;
     let (xa, ya) = (Arr::extract(x, "x")?, Arr::extract(y, "y")?);
     let (xs, ys) = (xa.src()?, ya.src()?);
-    let out = py.detach(|| -> PyResult<_> {
-        let (pts, _) = make_points(ctx, &xs, &ys, None, mapping, (x_range.0, y_range.0), false)?;
-        gpu::pixels(ctx, &pts, &req).map_err(budget)
-    })?;
+    let out = py
+        .detach(|| -> Result<_, Error> {
+            let origin = (x_range.0, y_range.0);
+            let (pts, _) = Points::new(ctx, &xs, &ys, None, mapping, origin, false)?;
+            gpu::pixels(ctx, &pts, &req)
+        })
+        .map_err(py_err)?;
     Ok(PyArray1::from_vec(py, out))
 }
 
@@ -318,26 +203,25 @@ impl GpuPoints {
         mapping: &str,
         zero_copy: bool,
     ) -> PyResult<Self> {
-        let ctx = ctx().map_err(runtime)?;
-        let mapping = Mapping::parse(mapping)?;
+        let ctx = ctx()?;
+        let mapping = self::mapping(mapping)?;
         let (xa, ya) = (Arr::extract(x, "x")?, Arr::extract(y, "y")?);
         let va = values.map(|v| Arr::extract(v, "values")).transpose()?;
         let (xs, ys) = (xa.src()?, ya.src()?);
         let vs = va.as_ref().map(|v| v.src()).transpose()?;
-        let (pts, kinds, upload) = py.detach(|| -> PyResult<_> {
-            let t0 = Instant::now();
-            let origin = if mapping == Mapping::Offset {
-                (nanmin(&xs), nanmin(&ys))
-            } else {
-                (0.0, 0.0)
-            };
-            let origin = (
-                if origin.0.is_finite() { origin.0 } else { 0.0 },
-                if origin.1.is_finite() { origin.1 } else { 0.0 },
-            );
-            let (pts, kinds) = make_points(ctx, &xs, &ys, vs.as_ref(), mapping, origin, zero_copy)?;
-            Ok((pts, kinds, t0.elapsed().as_secs_f64()))
-        })?;
+        let (pts, kinds, upload) = py
+            .detach(|| -> Result<_, Error> {
+                let t0 = Instant::now();
+                let origin = if mapping == Mapping::Offset {
+                    gpu::data_origin(&xs, &ys)
+                } else {
+                    (0.0, 0.0)
+                };
+                let (pts, kinds) =
+                    Points::new(ctx, &xs, &ys, vs.as_ref(), mapping, origin, zero_copy)?;
+                Ok((pts, kinds, t0.elapsed().as_secs_f64()))
+            })
+            .map_err(py_err)?;
         Ok(Self { pts, kinds, upload })
     }
 
@@ -359,7 +243,7 @@ impl GpuPoints {
 
     #[getter]
     fn upload_kinds(&self) -> Vec<&'static str> {
-        self.kinds.iter().map(|k| upload_name(*k)).collect()
+        self.kinds.iter().map(|k| k.name()).collect()
     }
 
     #[pyo3(signature = (x_range, y_range, width, height, reduction, strategy="auto", timings=false))]
@@ -375,11 +259,11 @@ impl GpuPoints {
         strategy: &str,
         timings: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = ctx().map_err(runtime)?;
+        let ctx = ctx()?;
         let req = request(reduction, strategy, x_range, y_range, width, height)?;
         let (out, t) = py
             .detach(|| gpu::aggregate(ctx, &self.pts, &req))
-            .map_err(budget)?;
+            .map_err(py_err)?;
         finish(py, out, &t, &[], &req, timings)
     }
 }
@@ -408,7 +292,7 @@ fn chunk_points(points: Option<usize>) -> usize {
 /// Device name and limits, or raises if there is no Metal device.
 #[pyfunction]
 fn device_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
-    let c = ctx().map_err(runtime)?;
+    let c = ctx()?;
     let d = PyDict::new(py);
     d.set_item("name", &c.name)?;
     d.set_item("max_threadgroup_memory", c.max_tg_mem)?;
@@ -419,8 +303,7 @@ fn device_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(d)
 }
 
-#[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(pixel_indices, m)?)?;
     m.add_function(wrap_pyfunction!(device_info, m)?)?;
