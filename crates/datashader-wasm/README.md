@@ -1,0 +1,85 @@
+# datashader-wasm
+
+[Datashader](https://datashader.org)'s 2D point aggregation compiled to WebAssembly, for browsers and Node. Points are binned onto a canvas and reduced per pixel with `count`, `sum`, `mean`, `min`, `max` or a per-category `count_cat`, with the same pixel mapping as `ds.Canvas(...).points(df, 'x', 'y', agg)`.
+
+It is the WASM CPU backend of [datashader-js](https://www.npmjs.com/package/datashader-js) and can be used on its own. The Rust code lives in [datashader-core](https://crates.io/crates/datashader-core); this package adds the JavaScript bindings, about 30 KB gzipped.
+
+```sh
+npm install datashader-wasm
+```
+
+## Usage
+
+```js
+import init, { Points } from 'datashader-wasm';
+
+await init(); // fetches datashader_wasm_bg.wasm next to the module
+
+// Allocate once in WASM memory and write the columns.
+const pts = new Points(x.length, 'float32', /* hasValues */ true);
+pts.originX = xMin; // float32 points are stored as offsets from a float64 origin
+pts.originY = yMin;
+pts.setX(x);        // any numeric typed array or Array; the origin is subtracted
+pts.setY(y);
+pts.setValues(v);
+
+// Aggregate as often as needed, for any view and canvas size, without copying the points.
+const counts = pts.aggregate('count', x0, x1, y0, y1, 800, 600); // Uint32Array
+const means = pts.aggregate('mean', x0, x1, y0, y1, 800, 600);   // Float32Array
+
+pts.free();
+```
+
+Results are row-major JavaScript typed arrays of `height * width` cells with row 0 at `yMin`: a `Uint32Array` for `count` (0 where empty) and a `Float32Array` for the others (NaN where empty). `aggregateF64` returns a `Float64Array` instead, the precision the values are computed in. They are copies, so they stay valid after `free()`.
+
+### Points
+
+`new Points(length, dtype = 'float32', hasValues = false, ncat = 0)` allocates the columns; all coordinates start as NaN, so unwritten points are dropped.
+
+- `'float32'` halves the memory. Coordinates are stored as `value - origin`, subtracted in float64, which keeps their resolution for data far from zero (timestamps, projected coordinates). Range bounds are rounded to float32 the same way, so points on a bound stay inside. Set `originX`/`originY` before writing, usually to the data minimum.
+- `'float64'` stores coordinates and values as given and matches datashader on float64 data bit for bit (sums and means up to summation order).
+- `hasValues` adds the values column needed by `sum`, `mean`, `min` and `max`. With values, `count` counts only the points whose value is not NaN, like `ds.count('v')`.
+- `ncat > 0` adds an `Int32Array` of category codes for `count_cat`; codes outside `[0, ncat)` are skipped.
+
+`setX(src, start = 0)`, `setY`, `setValues` and `setCategories` copy into the columns from index `start`, so large inputs can be written in chunks. `x()`, `y()`, `values()` and `categories()` return live views into WASM memory for writing without a temporary copy. A view is detached when WASM memory grows, which any allocation can trigger, so take it right before writing and don't keep it:
+
+```js
+const xs = pts.x();
+for (let i = 0; i < n; i++) xs[i] = x[i] - pts.originX;
+```
+
+`bounds()` returns `[xMin, xMax, yMin, yMax]` of the stored points. `length`, `dtype`, `hasValues`, `hasCategories`, `ncat` and `byteLength` describe the columns.
+
+### Aggregating
+
+`aggregate(agg, xMin, xMax, yMin, yMax, width, height, memoryLimit?)`
+
+- `agg` is `'count'`, `'sum'`, `'mean'`, `'min'`, `'max'` or `'count_cat'`.
+- Ranges are inclusive on both ends; points on the upper bound go into the last pixel. NaN and out-of-range coordinates are dropped, NaN values are skipped.
+- `count_cat` returns a `Uint32Array` of `height * width * ncat` counts with the categories of one pixel next to each other.
+- `memoryLimit` caps the size of the aggregate in bytes (default `defaultMemoryLimit()`, 512 MiB, the same as datashader.js).
+
+Invalid input throws an `Error` with a message saying what is wrong.
+
+### Loading
+
+The main entry is a `--target web` wasm-bindgen module: `await init()` fetches `datashader_wasm_bg.wasm` relative to the module through `new URL(..., import.meta.url)`, which plain browser ESM understands, as do bundlers that treat that pattern as an asset reference, such as Vite, webpack 5 and Parcel. `init({ module_or_path })` takes a URL, a `Response`, bytes or a compiled `WebAssembly.Module` instead, and `initSync({ module })` instantiates synchronously from bytes or a module.
+
+`datashader-wasm/inline` is the same module with the `.wasm` embedded as base64 (about 140 KB of JavaScript, 50 KB gzipped): `await init()` needs no file, for single-file HTML output and bundlers that cannot load binary assets.
+
+In Node:
+
+```js
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { initSync, Points } from 'datashader-wasm';
+
+const wasm = createRequire(import.meta.url).resolve('datashader-wasm/datashader_wasm_bg.wasm');
+initSync({ module: readFileSync(wasm) });
+```
+
+Everything runs on the calling thread; run it in a Web Worker to keep a page responsive with many millions of points. WASM memory grows to the largest set of points and aggregates held at once and is not returned to the system after `free()`.
+
+## License
+
+BSD-3-Clause
