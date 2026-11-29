@@ -1,0 +1,12 @@
+line-length = 120
+extend-exclude = [".pixi"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[lint.per-file-ignores]
+"manual_tests/*" = ["E501", "E402", "E702", "E701"]
+"tests/*" = ["E501"]
+"demo.py" = ["E402"]
+
+"server_app/*" = ["E402"]

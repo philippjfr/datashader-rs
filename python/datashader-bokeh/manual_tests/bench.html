@@ -1,0 +1,63 @@
+<!doctype html><html><body style="margin:0"><canvas id="c2d"></canvas><script type="module">
+import * as ds from '/datashader.js';
+window.ds = ds;
+const log = (...a) => (window.__log ??= []).push(a.join(' '));
+const sleepFrame = () => new Promise(r => requestAnimationFrame(() => r()));
+async function run(N, W, H, dpr) {
+  const rng = (() => { let s = 12345; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; })();
+  const x = new Float32Array(N), y = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const u = Math.sqrt(-2 * Math.log(rng() + 1e-12)), v = 2 * Math.PI * rng();
+    x[i] = u * Math.cos(v); y[i] = u * Math.sin(v);
+  }
+  const pts = await ds.upload(x, y);
+  const w = W * dpr, h = H * dpr;
+  const cv = new ds.Canvas({ width: w, height: h, xRange: [-3, 3], yRange: [-3, 3] });
+  const view = document.getElementById('c2d'); view.width = w; view.height = h;
+  const vctx = view.getContext('2d');
+  const gpuCanvas = document.createElement('canvas');
+  const out = {};
+  const REP = 8;
+  const time = async (name, fn) => {
+    await fn(); // warm
+    const t = [];
+    for (let i = 0; i < REP; i++) { const t0 = performance.now(); await fn(); t.push(performance.now() - t0); }
+    t.sort((a, b) => a - b);
+    const d = vctx.getImageData(0, 0, w, h).data; let nz = 0, sum = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0) { nz++; sum += d[i] + d[i+1] + d[i+2]; }
+    out[name] = { median_ms: +t[REP >> 1].toFixed(2), min_ms: +t[0].toFixed(2), nonzero_px: nz, checksum: sum };
+    vctx.clearRect(0, 0, w, h);
+  };
+  let lastAgg = null;
+  const doAgg = async () => { lastAgg?.destroy(); lastAgg = await cv.points(pts, null, { agg: 'count', keepOnGpu: true }); };
+  await time('aggregate_only', doAgg);
+  // (0) shadeToCanvas only (includes workDone), no composite
+  await time('shadeToCanvas_only', async () => { await doAgg(); await ds.shadeToCanvas(lastAgg, gpuCanvas, { how: 'eq_hist', cmap: 'viridis' }); });
+  // (1) shadeToCanvas then drawImage(webgpu canvas) after the await
+  await time('p1_drawImage_after_await', async () => {
+    await doAgg(); await ds.shadeToCanvas(lastAgg, gpuCanvas, { how: 'eq_hist', cmap: 'viridis' });
+    vctx.drawImage(gpuCanvas, 0, 0);
+  });
+  // (2) createImageBitmap(canvas)
+  await time('p2_createImageBitmap', async () => {
+    await doAgg(); await ds.shadeToCanvas(lastAgg, gpuCanvas, { how: 'eq_hist', cmap: 'viridis' });
+    const bm = await createImageBitmap(gpuCanvas); vctx.drawImage(bm, 0, 0); bm.close();
+  });
+  // (3) readback to ImageData -> scratch canvas -> drawImage
+  const scratch = document.createElement('canvas'); scratch.width = w; scratch.height = h;
+  const sctx = scratch.getContext('2d');
+  await time('p3_readback_putImageData', async () => {
+    await doAgg(); const img = await ds.shadeGpuToImageData(lastAgg, { how: 'eq_hist', cmap: 'viridis' });
+    sctx.putImageData(img, 0, 0); vctx.drawImage(scratch, 0, 0);
+  });
+  // (4) CPU shade for reference (aggregate readback + CPU shade)
+  await time('p4_cpu_shade_after_readback', async () => {
+    await doAgg(); await lastAgg.read(); const img = ds.shade(lastAgg, { how: 'eq_hist', cmap: 'viridis' });
+    sctx.putImageData(img, 0, 0); vctx.drawImage(scratch, 0, 0);
+  });
+  lastAgg?.destroy(); pts.destroy?.();
+  return out;
+}
+window.runBench = run;
+window.ready = true;
+</script></body></html>

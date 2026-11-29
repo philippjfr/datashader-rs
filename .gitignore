@@ -1,0 +1,13 @@
+target/
+.pixi/
+node_modules/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+dist/
+pkg/
+*.so
+*.pyd
+*.egg-info/
+screenshots/
+*.tsbuildinfo

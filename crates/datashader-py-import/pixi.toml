@@ -1,0 +1,34 @@
+[workspace]
+name = "datashader-rs"
+channels = ["conda-forge"]
+platforms = ["osx-arm64"]
+
+[dependencies]
+python = "3.13.*"
+numpy = "*"
+pandas = "*"
+numba = "*"
+xarray = "*"
+scipy = "*"
+colorcet = "*"
+multipledispatch = "*"
+param = "*"
+pyct = "*"
+requests = "*"
+toolz = "*"
+packaging = "*"
+pytest = "*"
+maturin = "*"
+pip = "*"
+ruff = "*"
+
+[activation]
+# The Rust toolchain comes from rustup; datashader is used from its checkout.
+env = { PATH = "$HOME/.cargo/bin:$PATH", PYTHONPATH = "/Users/philippjfr/development/datashader" }
+
+[tasks]
+build = "maturin develop --release"
+cargo-test = "DYLD_FALLBACK_LIBRARY_PATH=$CONDA_PREFIX/lib cargo test --release"
+lint = "cargo fmt --check && cargo clippy --release --all-targets -- -D warnings && ruff check . && ruff format --check ."
+test = { cmd = "pytest tests -v", depends-on = ["build"] }
+bench = { cmd = "python bench.py", depends-on = ["build"] }
