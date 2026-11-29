@@ -1,4 +1,4 @@
-# datashader-web
+# datashader-rs
 
 [Datashader](https://datashader.org)'s 2D point aggregation, rebuilt for the browser and for native code. Millions of points are binned onto a pixel grid with `count`, `sum`, `mean`, `min`, `max` or a per-category count and shaded with datashader's normalizations and colormaps, giving the same grid as `ds.Canvas(...).points(df, 'x', 'y', agg)`. The aggregation runs on the GPU through WebGPU in the browser or Metal on macOS, and on the CPU in Rust, WebAssembly or plain JavaScript everywhere else.
 
@@ -6,12 +6,12 @@ This repository holds all of the packages, which are versioned and released inde
 
 | Package | Registry | What it is | Install |
 |---|---|---|---|
-| [datashader-core](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-core) | crates.io | The aggregation kernels in pure Rust, multi-threaded with rayon, dependency-free without default features | `cargo add datashader-core` |
-| [datashader-metal](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-metal) | crates.io | The same aggregation on Apple GPUs through Metal (macOS) | `cargo add datashader-metal` |
-| [datashader-wasm](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-wasm) | crates.io, npm | datashader-core compiled to WebAssembly with JavaScript bindings | `npm install datashader-wasm` |
-| [datashader-js](https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js) | npm | Aggregation and shading in the browser: WebGPU, with WASM and JS CPU fallbacks | `npm install datashader-js` |
-| [datashader-rs](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-py) | PyPI | Python bindings for numpy arrays, with the Metal backend in the macOS wheels | `pip install datashader-rs` |
-| [datashader-bokeh](https://github.com/philippjfr/datashader-web/tree/main/python/datashader-bokeh) | PyPI | A Bokeh renderer that re-aggregates in the browser on every pan and zoom | `pip install datashader-bokeh` |
+| [datashader-core](https://github.com/philippjfr/datashader-rs/tree/main/crates/datashader-core) | crates.io | The aggregation kernels in pure Rust, multi-threaded with rayon, dependency-free without default features | `cargo add datashader-core` |
+| [datashader-metal](https://github.com/philippjfr/datashader-rs/tree/main/crates/datashader-metal) | crates.io | The same aggregation on Apple GPUs through Metal (macOS) | `cargo add datashader-metal` |
+| [datashader-wasm](https://github.com/philippjfr/datashader-rs/tree/main/crates/datashader-wasm) | crates.io, npm | datashader-core compiled to WebAssembly with JavaScript bindings | `npm install datashader-wasm` |
+| [datashader-js](https://github.com/philippjfr/datashader-rs/tree/main/js/datashader-js) | npm | Aggregation and shading in the browser: WebGPU, with WASM and JS CPU fallbacks | `npm install datashader-js` |
+| [datashader-rs](https://github.com/philippjfr/datashader-rs/tree/main/crates/datashader-py) | PyPI | Python bindings for numpy arrays, with the Metal backend in the macOS wheels | `pip install datashader-rs` |
+| [datashader-bokeh](https://github.com/philippjfr/datashader-rs/tree/main/python/datashader-bokeh) | PyPI | A Bokeh renderer that re-aggregates in the browser on every pan and zoom | `pip install datashader-bokeh` |
 
 ## Examples
 
@@ -70,8 +70,8 @@ WebGPU needs a secure context (https or localhost) and a browser that ships it: 
 
 ## More
 
-- [CONTRIBUTING.md](https://github.com/philippjfr/datashader-web/blob/main/CONTRIBUTING.md): development setup, tests and the release process.
-- [docs/notes](https://github.com/philippjfr/datashader-web/tree/main/docs/notes): design notes, precision analyses and benchmarks from the experiments these packages grew out of.
+- [CONTRIBUTING.md](https://github.com/philippjfr/datashader-rs/blob/main/CONTRIBUTING.md): development setup, tests and the release process.
+- [docs/notes](https://github.com/philippjfr/datashader-rs/tree/main/docs/notes): design notes, precision analyses and benchmarks from the experiments these packages grew out of.
 - Each package has a CHANGELOG.md next to its README.
 
 ## License

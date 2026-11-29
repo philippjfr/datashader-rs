@@ -16,7 +16,7 @@ The pixi environments are `rust` (the crates and datashader-rs), `wasm` (datasha
 
 ## Safety rules
 
-An earlier GPU experiment crashed a development machine without a known cause, so the browser and GPU suites follow a few rules (also in [AGENTS.md](https://github.com/philippjfr/datashader-web/blob/main/AGENTS.md)):
+An earlier GPU experiment crashed a development machine without a known cause, so the browser and GPU suites follow a few rules (also in [AGENTS.md](https://github.com/philippjfr/datashader-rs/blob/main/AGENTS.md)):
 
 - Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds a machine-wide lock so at most one Chromium and one server run at a time, and wrap anything that could hang in `./to.sh SECONDS cmd...`.
 - Run `scripts/check-mem.sh 8` before anything above 1e6 points. Tests stay at or below 5e6 points.
@@ -88,8 +88,8 @@ Publishing uses short-lived OIDC credentials, so the repository holds no registr
 
 | PyPI project | Owner | Repository | Workflow | Environment |
 |---|---|---|---|---|
-| datashader-rs | philippjfr | datashader-web | `release-datashader-rs.yml` | `datashader-rs` |
-| datashader-bokeh | philippjfr | datashader-web | `release-datashader-bokeh.yml` | `datashader-bokeh` |
+| datashader-rs | philippjfr | datashader-rs | `release-datashader-rs.yml` | `datashader-rs` |
+| datashader-bokeh | philippjfr | datashader-rs | `release-datashader-bokeh.yml` | `datashader-bokeh` |
 
 The first tagged release then creates the project.
 
@@ -97,12 +97,12 @@ The first tagged release then creates the project.
 
 1. Create an API token at crates.io > Account Settings > API Tokens (scope `publish-new`) and run `cargo login`.
 2. From a clean checkout of the release commit: `cargo publish -p datashader-core`, then `cargo publish -p datashader-metal` and `cargo publish -p datashader-wasm`.
-3. For each crate, under its Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-web`, workflow `release-crates.yml` and the environment named after the crate.
+3. For each crate, under its Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-rs`, workflow `release-crates.yml` and the environment named after the crate.
 4. Revoke the token, then push the three crate tags. `release-crates.yml` finds those versions on crates.io and skips the publish step; from the next version on, the tags publish.
 
 **npm** also needs the package to exist before a trusted publisher can be added:
 
 1. Create a granular access token on npmjs.com with read and write access to all packages (it can be limited to `datashader-wasm` and `datashader-js` after they exist) and store it as the repository secret `NPM_TOKEN`.
 2. Push `datashader-wasm-v0.1.0`, then `datashader-js-v0.1.0`. `release-npm.yml` publishes with the token and provenance.
-3. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-web`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
+3. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
 4. Delete the `NPM_TOKEN` secret and the token. Later versions publish through OIDC with provenance.

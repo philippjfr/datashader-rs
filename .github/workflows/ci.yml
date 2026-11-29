@@ -146,11 +146,8 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
       - run: pixi run -e bokeh playwright install --with-deps chromium
-      # test_output's webgpu case requests WebGPU explicitly without the gpu marker.
       - name: tests (CPU backend, headless Chromium)
-        run: >-
-          pixi run -e bokeh test-bokeh -rs -m "not gpu"
-          -k "not (test_saved_html_renders_from_an_empty_directory and webgpu)"
+        run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
 
   packaging:
     name: Release dry runs

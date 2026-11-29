@@ -1,5 +1,5 @@
 {
-  "name": "datashader-web-workspace",
+  "name": "datashader-rs-workspace",
   "private": true,
   "workspaces": [
     "crates/datashader-wasm",

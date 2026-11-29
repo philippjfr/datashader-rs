@@ -26,8 +26,8 @@ classifiers = [
 tests = ["pytest", "datashader", "pandas"]
 
 [project.urls]
-Repository = "https://github.com/philippjfr/datashader-web"
-Issues = "https://github.com/philippjfr/datashader-web/issues"
+Repository = "https://github.com/philippjfr/datashader-rs"
+Issues = "https://github.com/philippjfr/datashader-rs/issues"
 
 [tool.maturin]
 python-source = "python"

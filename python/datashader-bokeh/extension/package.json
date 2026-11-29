@@ -6,7 +6,7 @@
   "license": "BSD-3-Clause",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/philippjfr/datashader-web.git",
+    "url": "git+https://github.com/philippjfr/datashader-rs.git",
     "directory": "python/datashader-bokeh/extension"
   },
   "dependencies": {

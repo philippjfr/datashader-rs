@@ -52,7 +52,7 @@ jobs:
           CRATE: ${{ needs.check.outputs.crate }}
         run: |
           version="${GITHUB_REF_NAME##*-v}"
-          if curl -sf -A "datashader-web release workflow" -o /dev/null "https://crates.io/api/v1/crates/$CRATE/$version"; then
+          if curl -sf -A "datashader-rs release workflow" -o /dev/null "https://crates.io/api/v1/crates/$CRATE/$version"; then
             echo "$CRATE $version is already published"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi

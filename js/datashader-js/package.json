@@ -6,11 +6,11 @@
   "author": "Philipp Rudiger",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/philippjfr/datashader-web.git",
+    "url": "git+https://github.com/philippjfr/datashader-rs.git",
     "directory": "js/datashader-js"
   },
-  "homepage": "https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js#readme",
-  "bugs": "https://github.com/philippjfr/datashader-web/issues",
+  "homepage": "https://github.com/philippjfr/datashader-rs/tree/main/js/datashader-js#readme",
+  "bugs": "https://github.com/philippjfr/datashader-rs/issues",
   "keywords": [
     "datashader",
     "webgpu",

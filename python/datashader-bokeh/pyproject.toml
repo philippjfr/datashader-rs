@@ -26,9 +26,9 @@ classifiers = [
 dependencies = ["bokeh>=3.10,<3.11", "numpy"]
 
 [project.urls]
-Homepage = "https://github.com/philippjfr/datashader-web/tree/main/python/datashader-bokeh"
-Repository = "https://github.com/philippjfr/datashader-web"
-Issues = "https://github.com/philippjfr/datashader-web/issues"
+Homepage = "https://github.com/philippjfr/datashader-rs/tree/main/python/datashader-bokeh"
+Repository = "https://github.com/philippjfr/datashader-rs"
+Issues = "https://github.com/philippjfr/datashader-rs/issues"
 
 [tool.hatch.build.hooks.custom]
 path = "hatch_build.py"

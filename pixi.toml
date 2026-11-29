@@ -1,5 +1,5 @@
 [workspace]
-name = "datashader-web"
+name = "datashader-rs"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64", "win-64"]
 

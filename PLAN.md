@@ -1,11 +1,11 @@
-# datashader-web: plan
+# datashader-rs: plan
 
 Goal: turn the four experiments (datashader-js, datashader-rs, datashader-metal, datashader-bokeh) into one project that publishes Rust crates to crates.io, a WASM build plus the JS library to npm, and Python packages (Rust wheels and a prebuilt Bokeh extension) to PyPI.
 
 ## Layout: one monorepo
 
 ```
-datashader-web/                     (git repo; originals in ~/development stay untouched)
+datashader-rs/                     (git repo; originals in ~/development stay untouched)
   Cargo.toml                        cargo workspace
   pixi.toml                         one pixi workspace, features per component
   package.json                      npm workspaces (js/, wasm pkg, bokeh extension)
@@ -64,7 +64,7 @@ Why a monorepo: the JS copies already drifted risk-wise (four files copied by ha
 - No publishing, no pushing, no repo creation by agents.
 
 ## Decisions (2026-11-29)
-- Home: github.com/philippjfr/datashader-web (personal account first, may move to holoviz later). The repo stays local until CI is ready to run, then gets pushed as a private repo.
+- Home: github.com/philippjfr/datashader-rs (personal account first, may move to holoviz later). The repo stays local until CI is ready to run, then gets pushed as a private repo.
 - Names: crates datashader-core, datashader-metal, datashader-wasm; npm datashader-js, datashader-wasm (unscoped, since a personal account has no @holoviz scope); PyPI datashader-rs, datashader-bokeh.
 - Publishing: stop at dry runs; Philipp triggers the first real publish.
 - Scope: phases 0-3, then phase 4 in order.

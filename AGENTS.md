@@ -1,4 +1,4 @@
-# datashader-web: rules for agents
+# datashader-rs: rules for agents
 
 See PLAN.md for the layout and phases. Packages: crates datashader-core, datashader-metal, datashader-wasm; npm datashader-js, datashader-wasm; PyPI datashader-rs, datashader-bokeh.
 

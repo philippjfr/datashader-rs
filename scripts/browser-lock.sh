@@ -2,7 +2,7 @@
 # usage: scripts/browser-lock.sh cmd...
 # Runs cmd while holding a machine-wide lock, so at most one browser or server run happens at a
 # time across all worktrees and agents. Blocks until the lock is free (polls, max 30 min).
-lock="${DSW_LOCK:-$HOME/.cache/datashader-web/browser.lock}"
+lock="${DSW_LOCK:-$HOME/.cache/datashader-rs/browser.lock}"
 mkdir -p "$(dirname "$lock")"
 exec perl -e '
   use Fcntl qw(:flock); $f=shift; open(my $fh, ">>", $f) or die "lock: $!";

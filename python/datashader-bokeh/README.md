@@ -1,6 +1,6 @@
 # datashader-bokeh
 
-A Bokeh renderer that aggregates and shades millions of points in the browser with [datashader-js](https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js): on the GPU with WebGPU, or on the CPU with WebAssembly where WebGPU is missing. `DatashaderRenderer` goes into a normal `figure`, so axes, grids, tools and ranges are Bokeh's own, and every pan or zoom re-aggregates at the screen's resolution without a round trip to Python. Output matches `datashader.Canvas.points` plus `tf.shade` to within 8/255 on 99.8% of pixels.
+A Bokeh renderer that aggregates and shades millions of points in the browser with [datashader-js](https://github.com/philippjfr/datashader-rs/tree/main/js/datashader-js): on the GPU with WebGPU, or on the CPU with WebAssembly where WebGPU is missing. `DatashaderRenderer` goes into a normal `figure`, so axes, grids, tools and ranges are Bokeh's own, and every pan or zoom re-aggregates at the screen's resolution without a round trip to Python. Output matches `datashader.Canvas.points` plus `tf.shade` to within 8/255 on 99.8% of pixels.
 
 ## Install
 
@@ -102,7 +102,7 @@ pixi run -e bokeh serve          # examples/bokeh/server_app on port 5080
 pixi run -e bokeh dist-bokeh     # sdist and wheel in dist/datashader-bokeh/, twine check
 ```
 
-The TypeScript view is in `extension/`. Building it needs Node.js, and the Rust toolchain with the `wasm32-unknown-unknown` target and wasm-pack when `crates/datashader-wasm/pkg` is missing or older than the Rust sources. `python -m build` runs `bokeh build` through the hatch hook in `hatch_build.py` when the built files are missing or out of date, and the sdist carries them, so building a wheel from the sdist needs neither Node.js nor Rust. Notes from the experiment this package grew out of are in [docs/notes/datashader-bokeh.md](https://github.com/philippjfr/datashader-web/blob/main/docs/notes/datashader-bokeh.md).
+The TypeScript view is in `extension/`. Building it needs Node.js, and the Rust toolchain with the `wasm32-unknown-unknown` target and wasm-pack when `crates/datashader-wasm/pkg` is missing or older than the Rust sources. `python -m build` runs `bokeh build` through the hatch hook in `hatch_build.py` when the built files are missing or out of date, and the sdist carries them, so building a wheel from the sdist needs neither Node.js nor Rust. Notes from the experiment this package grew out of are in [docs/notes/datashader-bokeh.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/datashader-bokeh.md).
 
 ## License
 

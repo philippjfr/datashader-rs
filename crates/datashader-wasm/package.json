@@ -5,11 +5,11 @@
   "license": "BSD-3-Clause",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/philippjfr/datashader-web.git",
+    "url": "git+https://github.com/philippjfr/datashader-rs.git",
     "directory": "crates/datashader-wasm"
   },
-  "homepage": "https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-wasm#readme",
-  "bugs": "https://github.com/philippjfr/datashader-web/issues",
+  "homepage": "https://github.com/philippjfr/datashader-rs/tree/main/crates/datashader-wasm#readme",
+  "bugs": "https://github.com/philippjfr/datashader-rs/issues",
   "keywords": [
     "datashader",
     "wasm",
