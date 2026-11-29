@@ -1,33 +1,36 @@
-# datashader-js
+# datashader-js: experiment notes
 
-A small experiment: datashader's 2D point aggregation and shading in the browser, with a WebGPU compute backend and a plain typed-array CPU fallback, hosted in a Panel `JSComponent`. Scope is the basics: count, sum, mean, min, max over points, then linear, log, cbrt and eq_hist shading.
+These are the notes from the datashader-js experiment: datashader's 2D point aggregation and shading in the browser, with a WebGPU compute backend and a plain typed-array CPU fallback, hosted in a Panel `JSComponent`. They record semantics, precision, timings and design decisions; the user-facing documentation is `js/datashader-js/README.md`. Timings and test counts are from the experiment and were not re-measured after the move into this repository.
 
 ## Files
 
-- `datashader.js`, `datashader_gpu_shade.js`, `cmaps.js`: ES modules, no build step. `Canvas({width, height, xRange, yRange, backend}).points(x, y, {agg, values})` returns an `Aggregate` (`data` is a `Uint32Array` for count, otherwise a `Float32Array` with NaN in empty cells; also `backend`, `timings`, `dropped`). `upload(x, y, values, {backend})` creates resident point buffers once; passing the result to `Canvas.points` only re-dispatches, which is the zoom and pan path. `shade(agg, {cmap, how, span, background})` returns an `ImageData` (CPU), `normalize(agg, how, span)` exposes the pre-colormap values, `gpuInfo()` reports the adapter. GPU shading is described below.
-- `datashader_panel.py`, `datashader_panel.js`: `DatashaderPoints`, a `JSComponent`. The module source is inlined into `_esm` (the `export` keywords are stripped), so no static route or import map entry is needed. Points travel as typed arrays (float64 coordinates, float32 values) through Bokeh's binary serialization, not JSON.
-- `app.py`: demo with `panel-material-ui` selects and sliders. The Points slider is a discrete, roughly logarithmic slider from 1e4 to 2e7 (default 1e6). Mouse wheel zooms about the cursor, drag pans, double click resets. Ranges sync back to `x_range` and `y_range` after a 200 ms debounce. `status`, `used_backend` and `timings` are params filled from the browser.
-- `tests/`, `manual_tests/`, `screenshots/`.
+- `js/datashader-js/src/`: `datashader.js` (aggregation, CPU shading, spread, backend registry), `gpu_shade.js`, `gpu_spread.js` and `cmaps.js`, ES modules with no build step. `Canvas({width, height, xRange, yRange, backend}).points(x, y, {agg, values})` returns an `Aggregate` (`data` is a `Uint32Array` for count, otherwise a `Float32Array` with NaN in empty cells; also `backend`, `timings`, `dropped`). `upload(x, y, values, {backend})` creates resident point buffers once; passing the result to `Canvas.points` only re-dispatches, which is the zoom and pan path. `shade(agg, {cmap, how, span, background})` returns an `ImageData` (CPU), `normalize(agg, how, span)` exposes the pre-colormap values, `gpuInfo()` reports the adapter. GPU shading is described below. `npm run build` adds the esbuild bundles in `dist/` and the generated `.d.ts` files in `types/`.
+- `examples/panel/datashader_panel.py`, `datashader_panel.js`: `DatashaderPoints`, a `JSComponent`. The module source is inlined into `_esm` (the `export` keywords are stripped), so no static route or import map entry is needed. Points travel as typed arrays (float64 coordinates, float32 values) through Bokeh's binary serialization, not JSON.
+- `examples/panel/app.py`: demo with `panel-material-ui` selects and sliders. The Points slider is a discrete, roughly logarithmic slider from 1e4 to 2e7 (default 1e6). Mouse wheel zooms about the cursor, drag pans, double click resets. Ranges sync back to `x_range` and `y_range` after a 200 ms debounce. `status`, `used_backend` and `timings` are params filled from the browser.
+- `js/datashader-js/tests/` (library against datashader, plus the bundle tests), `examples/panel/tests/` (component, app and device-loss recovery), and the `manual_tests/` directories next to each.
 
 ## Run
+
+From `js/datashader-js` (the pixi environment is shared with the Panel example for now):
 
 ```
 pixi install
 pixi run playwright install chromium
-pixi run app      # panel serve app.py --port 5077 --websocket-max-message-size 1073741824
-pixi run test     # 207 tests, about 2.5 min (slow Pyodide tests are deselected; run with -m slow after pixi run build-pyodide)
+pixi run npm-install      # npm ci at the repository root
+pixi run build            # types/ and dist/
+pixi run test             # library suite against src/, including the bundle tests
+pixi run test-panel       # examples/panel suite (slow Pyodide tests deselected; -m slow after build-pyodide)
+pixi run app              # panel serve examples/panel/app.py --port 5077
 pixi run lint
-pixi run python manual_tests/bench.py        # browser timings
+pixi run python manual_tests/bench.py             # browser timings
 pixi run python manual_tests/bench_gpu_shade.py   # per-frame GPU vs CPU shade, up to 2e7 points
-pixi run python manual_tests/screenshot_gpu.py    # 2e7 screenshots plus GPU vs CPU pixel diff
-pixi run python manual_tests/gen_cmaps.py         # regenerate cmaps.js
+pixi run python manual_tests/gen_cmaps.py         # regenerate src/cmaps.js
 pixi run python manual_tests/bench_cat.py         # categorical frame times, up to 2e7 points
 pixi run python manual_tests/bench_spread.py      # spread and dynspread cost, up to 5e6 points
-pixi run python manual_tests/screenshot_spread.py # spread screenshots plus GPU vs datashader pixel diff
-pixi run python manual_tests/screenshot_cat.py    # 2e7 categorical screenshots plus GPU vs CPU pixel diff
-pixi run python manual_tests/edge_rate.py    # pixel-edge mismatch rate vs datashader
-pixi run python manual_tests/screenshot.py   # regenerates screenshots/
+pixi run python manual_tests/edge_rate.py         # pixel-edge mismatch rate vs datashader
 ```
+
+The screenshot, comparison and stress scripts that drive the Panel app (`screenshot*.py`, `compare_cat*.py`, `stress_app.py`, `slider_check.py`, `cycle_controls.py`, `bench_2e7.py`, `build_pyodide.py`, `pyodide_check.py`) live in `examples/panel/manual_tests/`.
 
 WebGPU in headless Chromium on macOS needs `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan`; without `--use-angle=metal` Chromium exposes a SwiftShader software adapter instead of the GPU. `navigator.gpu` also requires a secure context, so use `localhost`. In a normal Chrome window none of this is needed.
 
