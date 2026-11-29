@@ -20,6 +20,7 @@ pytest = "*"
 maturin = ">=1.9,<2"
 pip = "*"
 ruff = "*"
+twine = "*"
 
 [feature.rust.tasks]
 build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
