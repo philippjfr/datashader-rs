@@ -72,14 +72,42 @@ def mpl_cmap(name):
     return [to_hex(colormaps[name](i / 255)) for i in range(256)]
 
 
-def reference(data, xr, yr, w, h, cmap="viridis", how="eq_hist", agg="count", values="v"):
-    """Datashader RGBA for the frame, top row first."""
+def reference(
+    data,
+    xr,
+    yr,
+    w,
+    h,
+    cmap="viridis",
+    how="eq_hist",
+    agg="count",
+    values="v",
+    category="cat",
+    categories=None,
+    color_key=None,
+    spread=None,
+    **shade_kw,
+):
+    """Datashader RGBA for the frame, top row first.
+
+    For count_cat, `data[category]` holds int codes named by `categories`. `spread` is the
+    keyword dict of tf.spread, or of tf.dynspread when it has a `threshold` or `max_px`.
+    """
     import datashader.transfer_functions as tf
 
     df = pd.DataFrame({k: np.asarray(v) for k, v in data.items()})
     cvs = ds.Canvas(plot_width=w, plot_height=h, x_range=xr, y_range=yr)
-    reduction = ds.count() if agg == "count" else getattr(ds, agg)(values)
-    img = tf.shade(cvs.points(df, "x", "y", reduction), cmap=mpl_cmap(cmap), how=how)
+    if agg == "count_cat":
+        df[category] = pd.Categorical.from_codes(df[category], categories=categories)
+        if color_key is not None:
+            shade_kw["color_key"] = color_key
+        img = tf.shade(cvs.points(df, "x", "y", ds.by(category, ds.count())), how=how, **shade_kw)
+    else:
+        reduction = ds.count() if agg == "count" else getattr(ds, agg)(values)
+        img = tf.shade(cvs.points(df, "x", "y", reduction), cmap=mpl_cmap(cmap), how=how, **shade_kw)
+    if spread is not None:
+        dyn = "threshold" in spread or "max_px" in spread
+        img = tf.dynspread(img, **spread) if dyn else tf.spread(img, **spread)
     return np.asarray(img.to_pil().convert("RGBA"))
 
 
@@ -104,12 +132,14 @@ def grab_frame(page):
     return arr, geo
 
 
-def compare(actual, ref):
+def compare(actual, ref, inked=False):
     """Agreement of a frame read-back with datashader's image flattened on white.
 
     Bokeh draws grid lines over the image, so rows and columns within 1 px of a grid line
     are excluded (their positions are the pixels that differ most from the reference).
-    Returns (fraction of remaining pixels within 8/255, mean abs error on them).
+    Returns (fraction of remaining pixels within 8/255, mean abs error on them). With
+    `inked`, only pixels the reference or the frame colours count, for sparse images that are
+    mostly background.
     """
     a = ref[..., 3:4] / 255.0
     ref_rgb = ref[..., :3] * a + 255 * (1 - a)
@@ -125,4 +155,7 @@ def compare(actual, ref):
         keep[max(0, y - 1) : y + 2] = False
     for x in np.where(grey.mean(axis=0) > 0.5)[0]:
         keep[:, max(0, x - 1) : x + 2] = False
+    if inked:
+        # Painted means coloured: grid lines, ticks and the frame outline are grey.
+        keep &= (ref[:h, :w, 3] > 0) | (act.max(axis=-1) - act.min(axis=-1) > 24)
     return (diff[keep] <= 8).mean(), diff[keep].mean()

@@ -1,16 +1,17 @@
 import * as ds from "datashader-js"
-import type {Aggregate, How, Points, Reduction} from "datashader-js"
+import type {Aggregate, How, Points, Reduction, ShadeOptions} from "datashader-js"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
-import type {Color, Rect} from "@bokehjs/core/types"
+import type {Color, Dict, Rect} from "@bokehjs/core/types"
 import {color2hexrgb} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n: number}
+type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
 
 export type RenderStats = {
   uploads: number
@@ -35,6 +36,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly gpu_canvas = document.createElement("canvas")
   private points: Points | null = null
   private data_dirty = true
+  // The last aggregate is kept so that style changes re-shade it without aggregating again.
+  private aggregate: Aggregate | null = null
+  private agg_key: string | null = null
   private result: Frame | null = null
   private last_key: string | null = null
   private _bounds: Rect | null = null
@@ -47,14 +51,21 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.connect_source(this.model.source)
       this.data_changed()
     })
-    for (const prop of [pr.x, pr.y, pr.values, pr.agg, pr.backend]) {
+    for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend]) {
       this.connect(prop.change, () => this.data_changed())
     }
-    for (const prop of [pr.how, pr.cmap, pr.background]) {
-      this.connect(prop.change, () => {
-        this.last_key = null
+    // agg only needs a new upload when the resident points lack its column.
+    this.connect(pr.agg.change, () => {
+      const pts = this.points
+      const {agg} = this.model
+      if (pts != null && (agg == "count_cat" ? !pts.hasCats : agg != "count" && !pts.hasValues)) {
+        this.data_changed()
+      } else {
         this.request_paint()
-      })
+      }
+    })
+    for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline]) {
+      this.connect(prop.change, () => this.request_paint())
     }
   }
 
@@ -77,7 +88,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private data_changed(): void {
     this.data_dirty = true
     this._bounds = null
-    this.last_key = null
     this.request_paint()
   }
 
@@ -102,9 +112,60 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
   }
 
+  // Integer codes and the number of categories. Python sends codes; string columns (from a
+  // JS-side change or a stream of names) are mapped through `categories`.
+  private category_codes(): {codes: CategoryCodes, ncat: number} {
+    const {category, categories} = this.model
+    const col = category == null ? null : this.model.source.get_column(category)
+    if (col == null) {
+      throw new Error(`DatashaderRenderer: the source has no category column '${category}'`)
+    }
+    let codes: CategoryCodes
+    if (is_int_array(col)) {
+      codes = col
+    } else if (col.length > 0 && typeof col[0] == "string") {
+      const names = categories ?? [...new Set(Array.from(col as ArrayLike<string>))].sort()
+      const index = new Map(names.map((name, i) => [name, i]))
+      codes = Int32Array.from(col as ArrayLike<string>, (v) => index.get(v) ?? -1)
+    } else {
+      // Plain number lists, float arrays and int64 (BigInt64Array) columns.
+      codes = Int32Array.from(col as ArrayLike<number | bigint>, (v) => {
+        const k = Number(v)
+        return Number.isFinite(k) ? k : -1
+      })
+    }
+    let ncat = categories?.length ?? 0
+    if (ncat == 0) {
+      for (let i = 0; i < codes.length; i++) ncat = Math.max(ncat, codes[i] + 1)
+    }
+    return {codes, ncat: Math.max(ncat, 1)}
+  }
+
   private get background(): string | null {
     const {background} = this.model
     return background == null ? null : color2hexrgb(background)
+  }
+
+  private shade_options(): ShadeOptions {
+    const {model} = this
+    const key = model.color_key
+    let colorKey: ShadeOptions["colorKey"] = null
+    if (Array.isArray(key)) {
+      colorKey = key.map((c) => color2hexrgb(c))
+    } else if (key != null) {
+      const entries = key instanceof Map ? [...key.entries()] : Object.entries(key)
+      colorKey = Object.fromEntries(entries.map(([k, c]) => [k, color2hexrgb(c)]))
+    }
+    return {
+      cmap: model.cmap,
+      how: model.how,
+      background: this.background,
+      colorKey,
+      categoryNames: model.categories,
+      alpha: model.alpha,
+      minAlpha: model.min_alpha,
+      colorBaseline: model.color_baseline,
+    }
   }
 
   protected _paint(ctx: Context2d): void {
@@ -136,8 +197,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.drawn = r.n
     }
 
-    const {how, cmap, agg} = this.model
-    const key = JSON.stringify([view, how, cmap, this.background, agg])
+    const key = JSON.stringify([view, this.model.agg, this.shade_options()])
     if (key == this.last_key && !this.data_dirty) {
       this.mark_finished()
       return
@@ -151,36 +211,59 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
+  private drop_aggregate(): void {
+    this.aggregate?.destroy()
+    this.aggregate = null
+    this.agg_key = null
+  }
+
+  private async ensure_points(): Promise<Points> {
+    const {model} = this
+    if (this.data_dirty || this.points == null) {
+      this.drop_aggregate()
+      this.points?.destroy()
+      this.points = null
+      this.data_dirty = false
+      const values = model.values != null ? this.column(model.values) : null
+      const cats = model.category != null ? this.category_codes() : null
+      this.points = await ds.upload(this.column(model.x), this.column(model.y), values, {
+        backend: model.backend,
+        categories: cats?.codes ?? null,
+        ncat: cats?.ncat ?? 0,
+      })
+      this.stats.uploads++
+      this.gpu = this.points.backend == "webgpu"
+      if (model.active_backend != this.points.backend) {
+        model.active_backend = this.points.backend
+      }
+    }
+    return this.points
+  }
+
   // Not `render`, which DOMView already defines.
   private async ds_render(view: View, key: string): Promise<void> {
     this.busy = true
     const {model} = this
     try {
-      if (this.data_dirty || this.points == null) {
-        this.points?.destroy()
-        this.points = null
-        this.data_dirty = false
-        const values = model.values != null ? this.column(model.values) : null
-        this.points = await ds.upload(this.column(model.x), this.column(model.y), values, {backend: model.backend})
-        this.stats.uploads++
-        this.gpu = this.points.backend == "webgpu"
-        if (model.active_backend != this.points.backend) {
-          model.active_backend = this.points.backend
-        }
-      }
+      const points = await this.ensure_points()
       const t0 = performance.now()
-      const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: model.backend})
-      const aggregate: Aggregate = await canvas.points(this.points, null, {agg: model.agg, keepOnGpu: this.gpu})
-      this.stats.aggregations++
+      const agg_key = JSON.stringify([view, model.agg])
+      if (this.aggregate == null || this.agg_key != agg_key) {
+        this.drop_aggregate()
+        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: model.backend})
+        this.aggregate = await canvas.points(points, null, {agg: model.agg, keepOnGpu: this.gpu})
+        this.agg_key = agg_key
+        this.stats.aggregations++
+      }
+      const aggregate = this.aggregate
       const t1 = performance.now()
-      const opts = {cmap: model.cmap, how: model.how, background: this.background}
+      const opts = this.shade_options()
       let bitmap: ImageBitmap
       if (aggregate.isGpu) {
         // Shade straight onto a WebGPU canvas, then snapshot it: the next frame overwrites the
         // canvas, and the snapshot can be redrawn stretched while that frame is in flight.
         await ds.shadeToCanvas(aggregate, this.gpu_canvas, opts)
         bitmap = await createImageBitmap(this.gpu_canvas)
-        aggregate.destroy()
       } else {
         bitmap = await createImageBitmap(ds.shade(aggregate, opts))
       }
@@ -203,10 +286,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   override remove(): void {
+    this.drop_aggregate()
     this.points?.destroy()
     this.result?.bitmap.close()
     super.remove()
   }
+}
+
+function is_int_array(a: unknown): a is CategoryCodes {
+  return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Int16Array ||
+    a instanceof Uint16Array || a instanceof Int32Array || a instanceof Uint32Array
 }
 
 function minmax(a: ArrayLike<unknown>): [number, number] {
@@ -226,10 +315,16 @@ export namespace DatashaderRenderer {
     x: p.Property<string>
     y: p.Property<string>
     values: p.Property<string | null>
+    category: p.Property<string | null>
+    categories: p.Property<string[] | null>
     agg: p.Property<Reduction>
     how: p.Property<How>
     cmap: p.Property<string>
     background: p.Property<Color | null>
+    color_key: p.Property<Color[] | Dict<Color> | Map<string, Color> | null>
+    alpha: p.Property<number>
+    min_alpha: p.Property<number>
+    color_baseline: p.Property<number | null>
     backend: p.Property<string>
     active_backend: p.Property<string | null>
   }
@@ -250,15 +345,21 @@ export class DatashaderRenderer extends Renderer {
   static {
     this.prototype.default_view = DatashaderRendererView
 
-    this.define<DatashaderRenderer.Props>(({Str, Nullable, Color, Ref, Enum}) => ({
+    this.define<DatashaderRenderer.Props>(({Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum}) => ({
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],
       values:         [ Nullable(Str), null ],
-      agg:            [ Enum("count", "sum", "mean", "min", "max"), "count" ],
+      category:       [ Nullable(Str), null ],
+      categories:     [ Nullable(List(Str)), null ],
+      agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat"), "count" ],
       how:            [ Enum("linear", "log", "cbrt", "eq_hist"), "eq_hist" ],
       cmap:           [ Str, "viridis" ],
       background:     [ Nullable(Color), null ],
+      color_key:      [ Nullable(Or(List(Color), Dict(Color))), null ],
+      alpha:          [ Int, 255 ],
+      min_alpha:      [ Int, 40 ],
+      color_baseline: [ Nullable(Float), null ],
       backend:        [ Str, "auto" ],
       active_backend: [ Nullable(Str), null ],
     }))

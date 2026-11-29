@@ -1,5 +1,6 @@
 """The bokeh serve example: the server serves the extension and the app renders and round-trips."""
 
+import os
 import subprocess
 import sys
 import time
@@ -11,8 +12,8 @@ import pytest
 from conftest import EXAMPLES
 from helpers import FRAME_JS, WAIT_UPLOADS_GT, grab_frame, open_page
 
-# Not 5077/5078, which other demos on this machine use.
-PORT = 5081
+# Not 5077/5078, which other demos on this machine use; DSB_TEST_PORT moves it.
+PORT = int(os.environ.get("DSB_TEST_PORT", "5081"))
 URL = f"http://localhost:{PORT}/server_app"
 
 
