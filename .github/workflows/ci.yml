@@ -110,7 +110,7 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: pixi run -e js npm-install
-      - name: build (datashader-wasm pkg/, datashader-js types/ and dist/)
+      - name: build (datashader-wasm pkg/, datashader-js declarations and dist/)
         run: pixi run -e js build-npm
       - run: pixi run -e js typecheck-js
       - run: pixi run -e js test-js-node

@@ -1,2 +1,3 @@
 dist/
-/types/
+# Declarations from `npm run build:types`, written next to the modules they describe.
+/src/*.d.ts

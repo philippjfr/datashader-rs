@@ -14,7 +14,7 @@ import pytest
 from PIL import Image
 
 from conftest import EXAMPLE
-from datashader_panel import DatashaderPoints
+from datashader_panel import DatashaderPoints, _wasm_glue
 
 PORT = 5070
 
@@ -189,8 +189,10 @@ def test_loss_with_count_cat_resident(served):
     assert_clean(page, errors)
 
 
-def test_repeated_losses_fall_back_to_cpu(served):
-    """More than three losses within ten seconds switch the component to the CPU backend."""
+def test_repeated_losses_fall_back_off_the_gpu(served):
+    """More than three losses within ten seconds switch the component to WASM (or the JS CPU
+    loop when datashader-wasm is not built)."""
+    fallback = "wasm" if _wasm_glue() is not None else "cpu"
     comp = make_component()
     page, errors = served(comp)
     for _ in range(5):
@@ -200,11 +202,11 @@ def test_repeated_losses_fall_back_to_cpu(served):
             wait_for(lambda n0=n0: rendered(page) > n0, timeout=15)
         except AssertionError:
             break
-        if comp.used_backend == "cpu":
+        if comp.used_backend in ("cpu", "wasm"):
             break
-    wait_for(lambda: comp.used_backend == "cpu", timeout=30)
-    wait_for(lambda: "switched to CPU" in comp.status)
-    # Still interactive on the CPU backend.
+    wait_for(lambda: comp.used_backend == fallback, timeout=30)
+    wait_for(lambda: f"switched to {fallback.upper()}" in comp.status)
+    # Still interactive off the GPU.
     n0 = rendered(page)
     comp.agg = "mean"
     wait_for(lambda: rendered(page) > n0)

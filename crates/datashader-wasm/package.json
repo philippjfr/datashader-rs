@@ -23,14 +23,8 @@
   "module": "./pkg/datashader_wasm.js",
   "types": "./pkg/datashader_wasm.d.ts",
   "exports": {
-    ".": {
-      "types": "./pkg/datashader_wasm.d.ts",
-      "default": "./pkg/datashader_wasm.js"
-    },
-    "./inline": {
-      "types": "./pkg/datashader_wasm_inline.d.ts",
-      "default": "./pkg/datashader_wasm_inline.js"
-    },
+    ".": "./pkg/datashader_wasm.js",
+    "./inline": "./pkg/datashader_wasm_inline.js",
     "./datashader_wasm_bg.wasm": "./pkg/datashader_wasm_bg.wasm",
     "./package.json": "./package.json"
   },

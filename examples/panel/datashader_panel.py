@@ -1,5 +1,6 @@
 """Panel component that renders points through datashader.js in the browser."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,9 @@ from panel.custom import JSComponent
 HERE = Path(__file__).parent
 
 # Inlined in dependency order into the component's single module scope.
-MODULES = ("cmaps.js", "gpu_shade.js", "gpu_spread.js", "datashader.js")
+MODULES = ("cmaps.js", "gpu_shade.js", "gpu_spread.js", "datashader.js", "wasm_backend.js")
+# The inline build of datashader-wasm (the .wasm embedded as base64), built by wasm-pack.
+WASM_GLUE = "datashader_wasm_inline.js"
 
 
 def _js_source_dir() -> Path:
@@ -17,6 +20,14 @@ def _js_source_dir() -> Path:
     # ships them flat next to this file.
     repo_src = HERE.parent.parent / "js" / "datashader-js" / "src"
     return HERE if (HERE / MODULES[-1]).exists() else repo_src
+
+
+def _wasm_glue() -> Path | None:
+    repo_pkg = HERE.parent.parent / "crates" / "datashader-wasm" / "pkg"
+    for path in (HERE / WASM_GLUE, repo_pkg / WASM_GLUE):
+        if path.exists():
+            return path
+    return None
 
 
 # Datashader's Sets1to3, the default category colours (same list as SETS1TO3 in datashader.js).
@@ -46,6 +57,15 @@ def _module_source() -> str:
         text = (src / name).read_text()
         text = "\n".join(line for line in text.splitlines() if not line.startswith("import "))
         parts.append(_strip_exports(text))
+    glue = _wasm_glue()
+    if glue is not None:
+        # The glue is a module of its own (its names would clash with datashader.js), so it is
+        # imported from a blob URL on first use of the wasm backend.
+        parts.append(
+            f"const DATASHADER_WASM_GLUE = {json.dumps(glue.read_text())};\n"
+            "registerWasm({ module: () => import(URL.createObjectURL("
+            "new Blob([DATASHADER_WASM_GLUE], { type: 'text/javascript' }))) });"
+        )
     return "\n".join(parts) + "\n" + (HERE / "datashader_panel.js").read_text()
 
 
@@ -73,7 +93,7 @@ class DatashaderPoints(JSComponent):
     cmap = param.Selector(
         default="viridis", objects=["viridis", "fire", "blues", "inferno", "magma"]
     )
-    backend = param.Selector(default="auto", objects=["auto", "webgpu", "cpu"])
+    backend = param.Selector(default="auto", objects=["auto", "webgpu", "wasm", "cpu"])
     background = param.String(default="#000000", doc="Empty-cell color, '' for transparent")
     spread = param.Selector(
         default="none", objects=["none", "spread", "dynspread"], doc="Image-space spreading"
