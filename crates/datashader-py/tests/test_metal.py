@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-dm = pytest.importorskip("datashader_rs.metal")
+dm = pytest.importorskip("datashader_rs.metal", exc_type=ImportError)
 
 
 def _metal_skip_reason():

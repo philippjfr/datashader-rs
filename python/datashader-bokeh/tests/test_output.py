@@ -22,7 +22,7 @@ def test_extension_is_bundled():
     assert "registerBackend" in js
     assert "import(" not in js
     # The WASM backend is bundled with the .wasm inlined, and the URL-based loader is not.
-    assert "\"AGFzbQ" in js  # base64 of the "\\0asm" magic
+    assert '"AGFzbQ' in js  # base64 of the "\\0asm" magic
     assert "import.meta" not in js
 
 
