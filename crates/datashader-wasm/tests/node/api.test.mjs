@@ -97,7 +97,7 @@ test('errors are thrown as Error', () => {
   assert.throws(agg('count_cat', 0, 1, 0, 1, 1, 1), /ncat > 0/);
   assert.throws(agg('count', 1, 1, 0, 1, 1, 1), /invalid ranges/);
   assert.throws(agg('count', 0, NaN, 0, 1, 1, 1), /invalid ranges/);
-  assert.throws(agg('count', 0, 1, 0, 1, 0, 1), /bins must be positive/);
+  assert.throws(agg('count', 0, 1, 0, 1, 0, 1), /width and height must be positive/);
   assert.throws(agg('count', 0, 1, 0, 1, 1.5, 1), /width must be a non-negative integer/);
   assert.throws(agg('count', 0, 1, 0, 1, 1000, 1000, 1000), /over the memory limit/);
   assert.throws(() => p.setX([1, 2, 3]), /overruns the 2 points/);

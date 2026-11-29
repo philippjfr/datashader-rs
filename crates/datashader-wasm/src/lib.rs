@@ -154,7 +154,12 @@ pub struct Points {
 
 impl Points {
     /// Allocates `len` points; `ncat > 0` adds a category code column.
-    pub fn try_new(len: usize, dtype: Dtype, has_values: bool, ncat: usize) -> Result<Self, String> {
+    pub fn try_new(
+        len: usize,
+        dtype: Dtype,
+        has_values: bool,
+        ncat: usize,
+    ) -> Result<Self, String> {
         let coords = match dtype {
             Dtype::F32 => Coords::F32(Columns::new(len, has_values, f32::NAN)?),
             Dtype::F64 => Coords::F64(Columns::new(len, has_values, f64::NAN)?),
@@ -185,7 +190,11 @@ impl Points {
     pub fn write_coords(&mut self, axis: usize, src: &[f64], start: usize) -> Result<(), String> {
         let name = if axis == 0 { "x" } else { "y" };
         check_write(name, start, src.len(), self.len)?;
-        let o = if axis == 0 { self.origin_x } else { self.origin_y };
+        let o = if axis == 0 {
+            self.origin_x
+        } else {
+            self.origin_y
+        };
         match &mut self.coords {
             Coords::F32(c) => {
                 let dst = if axis == 0 { &mut c.x } else { &mut c.y };
@@ -281,7 +290,10 @@ impl Points {
                 if self.codes.is_none() {
                     return Err("agg 'count_cat' needs points created with ncat > 0".into());
                 }
-                (4.0 * self.ncat as f64, format!("{height}x{width}x{}", self.ncat))
+                (
+                    4.0 * self.ncat as f64,
+                    format!("{height}x{width}x{}", self.ncat),
+                )
             }
             Agg::Reduce(r) => {
                 if r.needs_values() && !self.has_values_column() {
@@ -293,11 +305,12 @@ impl Points {
         };
         let bytes = per_cell * width as f64 * height as f64;
         if bytes > memory_limit {
+            let mb = |b: f64| (b / (1u64 << 20) as f64).round() as u64;
             return Err(format!(
-                "aggregate {what} needs {:.0} MB, over the memory limit of {:.0} MB \
+                "aggregate {what} needs {} MB, over the memory limit of {} MB \
                  (raise the limit, shrink the canvas or use fewer categories)",
-                bytes / (1u64 << 20) as f64,
-                memory_limit / (1u64 << 20) as f64,
+                mb(bytes),
+                mb(memory_limit),
             ));
         }
         // Bounds relative to the origin, subtracted in f64. For float32 points they are then
@@ -315,12 +328,15 @@ impl Points {
             height,
         )
         .map_err(|e| match e {
-            datashader_core::Error::InvalidRange { .. } => format!(
+            datashader_core::Error::NoBins => "width and height must be positive".to_owned(),
+            _ => format!(
                 "invalid ranges x ({}, {}), y ({}, {}): bounds must be finite with min < max \
                  (and distinct in float32 relative to the origin for float32 points)",
-                x_range.0, x_range.1, y_range.0, y_range.1
+                num(x_range.0),
+                num(x_range.1),
+                num(y_range.0),
+                num(y_range.1)
             ),
-            e => e.to_string(),
         })?;
         let opts = Options::serial();
         let out = match (&self.coords, agg) {
@@ -328,7 +344,7 @@ impl Points {
                 let codes = self.codes.as_deref().unwrap_or_default();
                 Output::U32(
                     datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, &canvas, &opts)
-                        .map_err(|e| e.to_string())?
+                        .map_err(core_err)?
                         .data,
                 )
             }
@@ -336,18 +352,18 @@ impl Points {
                 let codes = self.codes.as_deref().unwrap_or_default();
                 Output::U32(
                     datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, &canvas, &opts)
-                        .map_err(|e| e.to_string())?
+                        .map_err(core_err)?
                         .data,
                 )
             }
             (Coords::F32(c), Agg::Reduce(r)) => {
                 datashader_core::aggregate(r, &c.x, &c.y, c.values.as_deref(), &canvas, &opts)
-                    .map_err(|e| e.to_string())?
+                    .map_err(core_err)?
                     .data
             }
             (Coords::F64(c), Agg::Reduce(r)) => {
                 datashader_core::aggregate(r, &c.x, &c.y, c.values.as_deref(), &canvas, &opts)
-                    .map_err(|e| e.to_string())?
+                    .map_err(core_err)?
                     .data
             }
         };
@@ -355,6 +371,37 @@ impl Points {
             Output::U32(v) => Cells::U32(v),
             Output::F64(v) => Cells::F64(v),
         })
+    }
+}
+
+/// Formats a number for an error message. Formatting in JavaScript keeps Rust's float
+/// formatting code, a sizeable part of the binary, out of the .wasm.
+fn num(v: f64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    return js_sys::Number::from(v)
+        .to_string_with_radix(10)
+        .map(String::from)
+        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    return v.to_string();
+}
+
+/// The message of a datashader-core error, without its `Display` impl, which formats floats.
+fn core_err(e: datashader_core::Error) -> String {
+    use datashader_core::Error as E;
+    match e {
+        E::NoBins => "width and height must be positive".to_owned(),
+        E::InvalidRange { lo, hi } => format!("invalid range ({}, {})", num(lo), num(hi)),
+        E::LengthMismatch {
+            name,
+            len,
+            expected,
+        } => format!("{name} has length {len}, expected {expected}"),
+        E::MissingValues(r) => format!("{r} requires values"),
+        E::BufferLimit { needed, limit, .. } => {
+            format!("aggregation needs {needed} bytes of buffers, above the limit of {limit}")
+        }
+        _ => "aggregation failed".to_owned(),
     }
 }
 
@@ -366,7 +413,10 @@ fn to_usize(name: &str, v: f64) -> Result<usize, JsError> {
     if v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f64 {
         Ok(v as usize)
     } else {
-        Err(js_err(format!("{name} must be a non-negative integer, got {v}")))
+        Err(js_err(format!(
+            "{name} must be a non-negative integer, got {}",
+            num(v)
+        )))
     }
 }
 
@@ -511,8 +561,14 @@ impl Points {
     #[wasm_bindgen(unchecked_return_type = "Float32Array | Float64Array | undefined")]
     pub fn values(&mut self) -> JsValue {
         match &mut self.coords {
-            Coords::F32(c) => c.values.as_mut().map_or(JsValue::UNDEFINED, |v| f32_view(v)),
-            Coords::F64(c) => c.values.as_mut().map_or(JsValue::UNDEFINED, |v| f64_view(v)),
+            Coords::F32(c) => c
+                .values
+                .as_mut()
+                .map_or(JsValue::UNDEFINED, |v| f32_view(v)),
+            Coords::F64(c) => c
+                .values
+                .as_mut()
+                .map_or(JsValue::UNDEFINED, |v| f64_view(v)),
         }
     }
 
@@ -554,7 +610,8 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells = self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
+        let cells =
+            self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
         Ok(match cells {
             Cells::U32(v) => u32_copy(&v),
             Cells::F64(v) => {
@@ -581,7 +638,8 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells = self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
+        let cells =
+            self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
         Ok(match cells {
             Cells::U32(v) => u32_copy(&v),
             Cells::F64(v) => {
@@ -665,12 +723,26 @@ mod tests {
         for dtype in [Dtype::F32, Dtype::F64] {
             let p = filled(dtype, &x, &y, Some(&v));
             let c = p
-                .run(Agg::Reduce(Reduction::Count), (0.0, 1.0), (0.0, 1.0), 2, 2, 1e9)
+                .run(
+                    Agg::Reduce(Reduction::Count),
+                    (0.0, 1.0),
+                    (0.0, 1.0),
+                    2,
+                    2,
+                    1e9,
+                )
                 .unwrap();
             // The point at (1, 1) has a NaN value and count with values skips it.
             assert_eq!(c, Cells::U32(vec![2, 0, 0, 1]));
             let Cells::F64(m) = p
-                .run(Agg::Reduce(Reduction::Mean), (0.0, 1.0), (0.0, 1.0), 2, 2, 1e9)
+                .run(
+                    Agg::Reduce(Reduction::Mean),
+                    (0.0, 1.0),
+                    (0.0, 1.0),
+                    2,
+                    2,
+                    1e9,
+                )
                 .unwrap()
             else {
                 panic!("mean is f64")
@@ -689,7 +761,14 @@ mod tests {
         p.write_coords(0, &x, 0).unwrap();
         p.write_coords(1, &y, 0).unwrap();
         let c = p
-            .run(Agg::Reduce(Reduction::Count), (1e9, 1e9 + 1.0), (-5.0, 5.0), 2, 1, 1e9)
+            .run(
+                Agg::Reduce(Reduction::Count),
+                (1e9, 1e9 + 1.0),
+                (-5.0, 5.0),
+                2,
+                1,
+                1e9,
+            )
             .unwrap();
         assert_eq!(c, Cells::U32(vec![1, 1]));
         assert_eq!(p.data_bounds(), [1e9 + 0.25, 1e9 + 0.75, -5.0, 5.0]);
@@ -716,14 +795,23 @@ mod tests {
         assert!(p.write_values(&[0.0], 0).is_err());
         assert!(p.write_categories(&[0], 0).is_err());
         let run = |agg, w, limit| p.run(agg, (0.0, 1.0), (0.0, 1.0), w, 1, limit);
-        assert!(run(Agg::Reduce(Reduction::Sum), 1, 1e9).unwrap_err().contains("values"));
+        assert!(run(Agg::Reduce(Reduction::Sum), 1, 1e9)
+            .unwrap_err()
+            .contains("values"));
         assert!(run(Agg::CountCat, 1, 1e9).unwrap_err().contains("ncat"));
         assert!(run(Agg::Reduce(Reduction::Count), 0, 1e9).is_err());
         assert!(run(Agg::Reduce(Reduction::Count), 1000, 100.0)
             .unwrap_err()
             .contains("memory limit"));
         assert!(p
-            .run(Agg::Reduce(Reduction::Count), (1.0, 1.0), (0.0, 1.0), 1, 1, 1e9)
+            .run(
+                Agg::Reduce(Reduction::Count),
+                (1.0, 1.0),
+                (0.0, 1.0),
+                1,
+                1,
+                1e9
+            )
             .is_err());
         assert!(Agg::parse("median").is_err());
         assert!(Dtype::parse("int8").is_err());

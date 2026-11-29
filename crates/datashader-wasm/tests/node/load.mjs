@@ -2,7 +2,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const pkg = new URL('../../pkg/', import.meta.url);
+const pkg = process.env.DATASHADER_WASM_PKG
+  ? pathToFileURL(process.env.DATASHADER_WASM_PKG.replace(/\/?$/, '/'))
+  : new URL('../../pkg/', import.meta.url);
 export const ds = await import(new URL('datashader_wasm.js', pkg));
 ds.initSync({ module: readFileSync(new URL('datashader_wasm_bg.wasm', pkg)) });
 
