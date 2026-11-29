@@ -164,7 +164,7 @@ def fmt(r):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--sizes", type=float, nargs="+", default=[1e7])
+    p.add_argument("--sizes", type=float, nargs="+", default=[5e6])
     p.add_argument("--canvases", type=int, nargs="+", default=[100, 600, 2000])
     p.add_argument("--dists", nargs="+", default=DISTS)
     p.add_argument("--reductions", nargs="+", default=["count", "mean"])

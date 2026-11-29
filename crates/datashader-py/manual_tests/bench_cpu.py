@@ -47,7 +47,7 @@ def run(n):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sizes", type=float, nargs="+", default=[1e6, 1e7, 1e8])
+    parser.add_argument("--sizes", type=float, nargs="+", default=[1e6, 5e6])
     args = parser.parse_args()
 
     header = f"{'points':>8} {'reduction':>9} {'datashader':>11} {'rust serial':>12} "

@@ -1,4 +1,10 @@
-# datashader-metal
+# datashader-metal experiment notes
+
+Log of the experiment that became the `datashader-metal` crate and the `datashader_rs.metal`
+Python module (formerly `datashader_metal`). The scripts mentioned here now live in
+`crates/datashader-py/manual_tests` (`bench_metal.py`, `precision_metal.py`, `tune_metal.py`),
+the full precision tables in `datashader-metal-precision.md`. Numbers were measured before the
+move and have not been re-run.
 
 An experiment: datashader's 2D point aggregation kernel on the Apple GPU through Metal, written in Rust (objc2-metal, PyO3), verified against `ds.Canvas.points` and benchmarked against datashader and the Rust CPU kernel in `../datashader-rs`.
 
@@ -36,15 +42,15 @@ Added after a machine crash during an early large benchmark run (cause unknown).
 
 ## Build, test, benchmark
 
-pixi project (conda-forge); Rust from `~/.cargo/bin`; datashader from `/Users/philippjfr/development/datashader` via `PYTHONPATH`.
+From the repository root (pixi environment `rust`, datashader from conda-forge, Rust from `~/.cargo/bin`). The scripts were run from `crates/datashader-py/manual_tests`; keep them at small sizes and run `scripts/check-mem.sh 8` first.
 
 ```
 pixi run build         # maturin develop --release
 pixi run test          # pytest tests (skips when no Metal device)
 pixi run lint          # cargo fmt, clippy, ruff
-pixi run python bench.py            # resumable; sizes 1e6 1e7 2e7 by default
-pixi run python bench.py --report   # markdown tables from bench_results.jsonl
-pixi run python precision.py        # f32 mismatch and sum error tables
+pixi run -e rust python bench_metal.py            # resumable; sizes 1e6 1e7 2e7 by default
+pixi run -e rust python bench_metal.py --report   # markdown tables from bench_results.jsonl
+pixi run -e rust python precision_metal.py        # f32 mismatch and sum error tables
 ```
 
 The CPU baseline is a snapshot of `../datashader-rs` taken after its layout work (default parallel `strategy="auto"`), built from `baseline/datashader-rs` with `maturin develop --release` into the same environment. The original checkout was only copied from.
@@ -57,7 +63,7 @@ A point whose float64 pixel position is within float32 rounding of a bin edge ma
 
 ## Precision
 
-Full tables are in `precision_results.md` (2e6 points) and are summarised here.
+Full tables are in `datashader-metal-precision.md` (2e6 points) and are summarised here.
 
 Pixel assignment, three ways of handling float64 coordinates:
 

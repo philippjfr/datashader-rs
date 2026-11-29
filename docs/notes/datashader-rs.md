@@ -1,4 +1,9 @@
-# datashader-rs
+# datashader-rs experiment notes
+
+Log of the experiment that became the `datashader-core` crate and the `datashader_rs` Python
+package. The kernels now live in `crates/datashader-core` and the scripts mentioned here in
+`crates/datashader-py/manual_tests` (`bench.py` is now `bench_cpu.py`). Numbers were measured
+before the move and have not been re-run.
 
 An experiment: a Rust (PyO3) implementation of datashader's 2D point aggregation kernel, checked against datashader and benchmarked against its numba path.
 
@@ -14,16 +19,19 @@ An experiment: a Rust (PyO3) implementation of datashader's 2D point aggregation
 
 ## Build, test, benchmark
 
-The environment is a pixi project (conda-forge). Rust comes from `~/.cargo/bin` and datashader is imported from `/Users/philippjfr/development/datashader` through `PYTHONPATH`.
+From the repository root (pixi environment `rust`, datashader from conda-forge, Rust from `~/.cargo/bin`):
 
 ```
 pixi run build        # maturin develop --release
-pixi run test         # pytest tests (builds first)
-pixi run cargo-test   # Rust unit tests
+pixi run test         # pytest crates/datashader-py/tests (builds first)
+pixi run cargo-test   # Rust tests of datashader-core and datashader-metal
 pixi run lint         # cargo fmt, clippy, ruff
-pixi run bench        # python bench.py [--sizes 1e6 1e7 1e8]
-pixi run python bench_layout.py   # layout and strategy comparison, see below
+pixi run -e rust python crates/datashader-py/manual_tests/bench_cpu.py [--sizes 1e6 1e7]
+pixi run -e rust python crates/datashader-py/manual_tests/bench_layout.py   # see below
 ```
+
+Run `scripts/check-mem.sh 8` first; the larger sizes used for the tables below are beyond what
+the repository's safety rules allow for routine runs.
 
 The pytest suite compares against datashader on random data with NaNs in x, y and values, points on bin edges and on both range bounds, points just outside the range, all-outside input, and empty input. Count, min and max are compared exactly. Serial sum and mean are also exact. Parallel sum and mean use `allclose` with `rtol=1e-12` because the summation order differs.
 

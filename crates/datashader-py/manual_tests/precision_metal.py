@@ -166,8 +166,8 @@ def print_sums(sizes, widths):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pixel-points", type=float, default=1e7)
-    parser.add_argument("--sum-sizes", type=float, nargs="+", default=[1e6, 1e7, 1e8])
+    parser.add_argument("--pixel-points", type=float, default=2e6)
+    parser.add_argument("--sum-sizes", type=float, nargs="+", default=[1e6, 5e6])
     parser.add_argument("--sum-widths", type=int, nargs="+", default=[100, 600])
     args = parser.parse_args()
     print(f"device: {dm.device_info()['name']}")

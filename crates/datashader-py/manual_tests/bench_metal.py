@@ -411,7 +411,7 @@ def report():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sizes", type=float, nargs="+", default=[1e6, 1e7, 2e7])
+    parser.add_argument("--sizes", type=float, nargs="+", default=[1e6, 5e6])
     parser.add_argument("--canvases", type=int, nargs="+", default=[100, 600, 2000])
     parser.add_argument("--kinds", nargs="+", default=["uniform", "clustered"])
     parser.add_argument(
