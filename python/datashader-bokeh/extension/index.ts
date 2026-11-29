@@ -1,6 +1,9 @@
 import {version} from "@bokehjs/version"
 import {register_models} from "@bokehjs/base"
-import * as DatashaderBokeh from "./datashader_renderer"
+import {DatashaderRenderer} from "./datashader_renderer"
+import {DatashaderHoverTool} from "./datashader_hover_tool"
+
+const DatashaderBokeh = {DatashaderRenderer, DatashaderHoverTool}
 
 // Keep in sync with the bokeh pin in pyproject.toml and @bokeh/bokehjs in package.json. The
 // extension links against BokehJS internals, which change between minor releases.

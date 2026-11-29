@@ -13,6 +13,7 @@ if ".".join(bokeh.__version__.split(".")[:2]) != BOKEH_MINOR:
         f"datashader-bokeh {__version__} requires Bokeh {BOKEH_MINOR}.x, but Bokeh {bokeh.__version__} is installed"
     )
 
+from .hover import DatashaderHoverTool  # noqa: E402
 from .renderer import DatashaderRenderer  # noqa: E402
 
-__all__ = ["DatashaderRenderer"]
+__all__ = ["DatashaderHoverTool", "DatashaderRenderer"]

@@ -78,6 +78,39 @@ renderer = DatashaderRenderer(
 
 `ColumnDataSource(df)` turns a categorical column into strings, so pass `categories` to keep the categorical's order; without it the sorted labels are used. Stream new rows as integer codes, or as labels when `categories` is set.
 
+### Hover
+
+`DatashaderHoverTool` shows the aggregate value of the pixel under the cursor in a normal Bokeh tooltip, as hover on HoloViews' `rasterize` and `datashade` does:
+
+```python
+from datashader_bokeh import DatashaderHoverTool
+
+fig.add_tools(DatashaderHoverTool())
+```
+
+By default the tooltip lists `x`, `y` and the value (`count`, or for example `mean(v)`); for `count_cat` it lists the total and the count of each category present in the pixel, with its colour. Empty pixels show no tooltip. The value is the aggregate before `spread`, at device-pixel resolution, so on a high-DPI screen it belongs to a quarter of a CSS pixel. The tooltip follows zooms and data changes with the cursor still.
+
+`tooltips` and `formatters` work as on Bokeh's `HoverTool`, with these fields:
+
+| field | |
+|---|---|
+| `$x`, `$y` | Data coordinates of the cursor (`$sx`, `$sy` on screen). |
+| `$col`, `$row` | The aggregate cell, counted from x and y min in device pixels. |
+| `@value` | The aggregate value; the total count for `count_cat`. |
+| `@count`, `@sum`, `@mean`, `@min`, `@max` | The same value under the reduction's name; `@count` is the total for `count_cat`. |
+| `@{name}` | The count of category `name` (`count_cat`). |
+
+```python
+DatashaderHoverTool(
+    tooltips=[("points", "@count{0,0}"), ("setosa", "@setosa")],
+    renderers=[renderer],  # default "auto": every DatashaderRenderer in the figure
+)
+```
+
+`show_arrow` and `attachment` place the tooltip as on `HoverTool`.
+
+On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes. The tool does not report the original rows under the cursor.
+
 ## Browser requirements
 
 WebGPU needs a secure context (https or `http://localhost`) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Elsewhere, and for pages opened from `file://`, the WASM backend runs on the CPU instead (the `.wasm` is embedded in the bundle, so nothing extra is fetched), and the plain JS loop where WebAssembly is unavailable.
@@ -86,7 +119,7 @@ If the GPU device is lost (a driver reset, a GPU crash), the renderer uploads th
 
 ## Limitations
 
-No hover, selection or legend; no colorbar for the aggregate. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
+No selection, no hover over original rows and no legend; no colorbar for the aggregate. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
 
 ## Development
 

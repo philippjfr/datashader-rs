@@ -36,6 +36,7 @@ BOKEH_MINOR = "3.10"
 EXT_INPUTS = [
     "index.ts",
     "datashader_renderer.ts",
+    "datashader_hover_tool.ts",
     "package.json",
     "tsconfig.json",
     "bokeh.ext.json",

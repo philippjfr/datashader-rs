@@ -95,3 +95,7 @@ The extension imports `datashader-js/wasm-inline`, which registers the `wasm` ba
 The hatch hook runs `npm run build --workspace datashader-wasm` (wasm-pack) when `crates/datashader-wasm/pkg` is missing or older than the Rust sources of `datashader-core` and `datashader-wasm`, and hashes the inline module with the other inputs. The sdist carries the built bundle as before.
 
 Bundle sizes: `datashader_bokeh.min.js` 207.2 kB (77.4 kB gzip -9), `datashader_bokeh.js` 330.2 kB; the 85.2 kB `.wasm` is about 114 kB of base64.
+
+### Hover
+
+The design spike, measurements and the reasons for aggregate-cell hover are in [datashader-bokeh-hover.md](datashader-bokeh-hover.md).
