@@ -1,0 +1,819 @@
+//! WebAssembly bindings for [`datashader_core`]: datashader's 2D point aggregation for the
+//! browser and Node.
+//!
+//! Points live in WASM memory in a [`Points`] object, written once from JavaScript and then
+//! aggregated for any view and canvas size without copying them again. Coordinates are stored
+//! as `float32` or `float64`, optionally as offsets from a `float64` origin so that `float32`
+//! keeps its resolution for data far from zero. Results come back as JavaScript typed arrays
+//! (row-major, row 0 is the bottom of the y range): `Uint32Array` counts with 0 for empty
+//! cells, and `Float32Array` (or `Float64Array`) values with NaN for empty cells.
+//!
+//! Everything runs on the calling thread. Errors are thrown as JavaScript `Error`s.
+
+use datashader_core::{Canvas, Options, Output, Reduction};
+use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
+use wasm_bindgen::prelude::*;
+
+/// Default cap on the bytes of one aggregate, the same as datashader.js.
+pub const DEFAULT_MEMORY_LIMIT: f64 = (512u64 << 20) as f64;
+
+/// Storage type of the coordinates and values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dtype {
+    F32,
+    F64,
+}
+
+impl Dtype {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "float32" => Ok(Self::F32),
+            "float64" => Ok(Self::F64),
+            _ => Err(format!(
+                "unknown dtype {name:?}, expected 'float32' or 'float64'"
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::F32 => "float32",
+            Self::F64 => "float64",
+        }
+    }
+
+    fn bytes(self) -> usize {
+        match self {
+            Self::F32 => 4,
+            Self::F64 => 8,
+        }
+    }
+}
+
+/// What [`Points::run`] computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agg {
+    Reduce(Reduction),
+    CountCat,
+}
+
+impl Agg {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        if name == "count_cat" {
+            return Ok(Self::CountCat);
+        }
+        name.parse().map(Self::Reduce).map_err(|_| {
+            format!("unknown agg {name:?}, expected one of count, sum, mean, min, max, count_cat")
+        })
+    }
+}
+
+/// An aggregate as computed by datashader-core: `u32` counts or `f64` values.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cells {
+    U32(Vec<u32>),
+    F64(Vec<f64>),
+}
+
+struct Columns<T> {
+    x: Vec<T>,
+    y: Vec<T>,
+    values: Option<Vec<T>>,
+}
+
+enum Coords {
+    F32(Columns<f32>),
+    F64(Columns<f64>),
+}
+
+fn alloc<T: Copy>(len: usize, fill: T) -> Result<Vec<T>, String> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| {
+        format!(
+            "could not allocate {} MB in WASM memory for {len} points",
+            (len * std::mem::size_of::<T>()) >> 20
+        )
+    })?;
+    v.resize(len, fill);
+    Ok(v)
+}
+
+impl<T: Copy> Columns<T> {
+    fn new(len: usize, has_values: bool, nan: T) -> Result<Self, String> {
+        Ok(Self {
+            x: alloc(len, nan)?,
+            y: alloc(len, nan)?,
+            values: if has_values {
+                Some(alloc(len, nan)?)
+            } else {
+                None
+            },
+        })
+    }
+}
+
+fn check_write(name: &str, start: usize, src: usize, len: usize) -> Result<(), String> {
+    match start.checked_add(src) {
+        Some(end) if end <= len => Ok(()),
+        _ => Err(format!(
+            "writing {src} {name} at {start} overruns the {len} points"
+        )),
+    }
+}
+
+fn finite_bounds<T: datashader_core::Float>(a: &[T]) -> (f64, f64) {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for v in a {
+        let v = v.to_f64();
+        // NaN fails both comparisons and is skipped.
+        if v < lo {
+            lo = v;
+        }
+        if v > hi {
+            hi = v;
+        }
+    }
+    (lo, hi)
+}
+
+/// Points resident in WASM memory, aggregated with `aggregate`.
+///
+/// JavaScript fills the columns once, either with the `setX`/`setY`/`setValues`/
+/// `setCategories` copies or by writing through the live `x()`/`y()`/`values()`/
+/// `categories()` views. Unwritten coordinates are NaN and unwritten category codes -1, so
+/// they are dropped. Call `free()` to release the memory.
+#[wasm_bindgen]
+pub struct Points {
+    coords: Coords,
+    codes: Option<Vec<i32>>,
+    ncat: usize,
+    len: usize,
+    origin_x: f64,
+    origin_y: f64,
+}
+
+impl Points {
+    /// Allocates `len` points; `ncat > 0` adds a category code column.
+    pub fn try_new(
+        len: usize,
+        dtype: Dtype,
+        has_values: bool,
+        ncat: usize,
+    ) -> Result<Self, String> {
+        let coords = match dtype {
+            Dtype::F32 => Coords::F32(Columns::new(len, has_values, f32::NAN)?),
+            Dtype::F64 => Coords::F64(Columns::new(len, has_values, f64::NAN)?),
+        };
+        let codes = if ncat > 0 {
+            Some(alloc(len, -1i32)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            coords,
+            codes,
+            ncat,
+            len,
+            origin_x: 0.0,
+            origin_y: 0.0,
+        })
+    }
+
+    pub fn dtype_kind(&self) -> Dtype {
+        match self.coords {
+            Coords::F32(_) => Dtype::F32,
+            Coords::F64(_) => Dtype::F64,
+        }
+    }
+
+    /// Writes `src - origin` into the x (`axis = 0`) or y (`axis = 1`) column from `start`.
+    pub fn write_coords(&mut self, axis: usize, src: &[f64], start: usize) -> Result<(), String> {
+        let name = if axis == 0 { "x" } else { "y" };
+        check_write(name, start, src.len(), self.len)?;
+        let o = if axis == 0 {
+            self.origin_x
+        } else {
+            self.origin_y
+        };
+        match &mut self.coords {
+            Coords::F32(c) => {
+                let dst = if axis == 0 { &mut c.x } else { &mut c.y };
+                for (d, s) in dst[start..start + src.len()].iter_mut().zip(src) {
+                    *d = (s - o) as f32;
+                }
+            }
+            Coords::F64(c) => {
+                let dst = if axis == 0 { &mut c.x } else { &mut c.y };
+                for (d, s) in dst[start..start + src.len()].iter_mut().zip(src) {
+                    *d = s - o;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write_values(&mut self, src: &[f64], start: usize) -> Result<(), String> {
+        check_write("values", start, src.len(), self.len)?;
+        let missing = || "these points were created without values".to_owned();
+        match &mut self.coords {
+            Coords::F32(c) => {
+                let dst = c.values.as_mut().ok_or_else(missing)?;
+                for (d, s) in dst[start..start + src.len()].iter_mut().zip(src) {
+                    *d = *s as f32;
+                }
+            }
+            Coords::F64(c) => {
+                let dst = c.values.as_mut().ok_or_else(missing)?;
+                dst[start..start + src.len()].copy_from_slice(src);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write_categories(&mut self, src: &[i32], start: usize) -> Result<(), String> {
+        check_write("categories", start, src.len(), self.len)?;
+        let dst = self
+            .codes
+            .as_mut()
+            .ok_or("these points were created without categories (ncat = 0)")?;
+        dst[start..start + src.len()].copy_from_slice(src);
+        Ok(())
+    }
+
+    /// `[x_min, x_max, y_min, y_max]` of the non-NaN coordinates, origin included.
+    pub fn data_bounds(&self) -> [f64; 4] {
+        let ((x0, x1), (y0, y1)) = match &self.coords {
+            Coords::F32(c) => (finite_bounds(&c.x), finite_bounds(&c.y)),
+            Coords::F64(c) => (finite_bounds(&c.x), finite_bounds(&c.y)),
+        };
+        [
+            x0 + self.origin_x,
+            x1 + self.origin_x,
+            y0 + self.origin_y,
+            y1 + self.origin_y,
+        ]
+    }
+
+    /// Bytes of the resident columns.
+    pub fn bytes(&self) -> usize {
+        let per = self.dtype_kind().bytes();
+        let has_values = match &self.coords {
+            Coords::F32(c) => c.values.is_some(),
+            Coords::F64(c) => c.values.is_some(),
+        };
+        self.len * (per * (2 + has_values as usize) + if self.codes.is_some() { 4 } else { 0 })
+    }
+
+    pub fn has_values_column(&self) -> bool {
+        match &self.coords {
+            Coords::F32(c) => c.values.is_some(),
+            Coords::F64(c) => c.values.is_some(),
+        }
+    }
+
+    /// Aggregates onto a `width` by `height` canvas over absolute data ranges.
+    ///
+    /// `memory_limit` caps the bytes of the aggregate (4 per count cell and category, 8 per
+    /// float cell, which datashader-core computes in `f64`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &self,
+        agg: Agg,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        memory_limit: f64,
+    ) -> Result<Cells, String> {
+        let (per_cell, what) = match agg {
+            Agg::CountCat => {
+                if self.codes.is_none() {
+                    return Err("agg 'count_cat' needs points created with ncat > 0".into());
+                }
+                (
+                    4.0 * self.ncat as f64,
+                    format!("{height}x{width}x{}", self.ncat),
+                )
+            }
+            Agg::Reduce(r) => {
+                if r.needs_values() && !self.has_values_column() {
+                    return Err(format!("agg '{r}' needs points created with values"));
+                }
+                let per = if r == Reduction::Count { 4.0 } else { 8.0 };
+                (per, format!("{height}x{width}"))
+            }
+        };
+        let bytes = per_cell * width as f64 * height as f64;
+        if bytes > memory_limit {
+            let mb = |b: f64| (b / (1u64 << 20) as f64).round() as u64;
+            return Err(format!(
+                "aggregate {what} needs {} MB, over the memory limit of {} MB \
+                 (raise the limit, shrink the canvas or use fewer categories)",
+                mb(bytes),
+                mb(memory_limit),
+            ));
+        }
+        // Bounds relative to the origin, subtracted in f64. For float32 points they are then
+        // rounded to float32 like the points themselves, as datashader.js does, so that a
+        // point on a bound stays inside instead of rounding past it.
+        let rel = |v: f64, o: f64| match self.coords {
+            Coords::F32(_) => (v - o) as f32 as f64,
+            Coords::F64(_) => v - o,
+        };
+        let (ox, oy) = (self.origin_x, self.origin_y);
+        let canvas = Canvas::new(
+            (rel(x_range.0, ox), rel(x_range.1, ox)),
+            (rel(y_range.0, oy), rel(y_range.1, oy)),
+            width,
+            height,
+        )
+        .map_err(|e| match e {
+            datashader_core::Error::NoBins => "width and height must be positive".to_owned(),
+            _ => format!(
+                "invalid ranges x ({}, {}), y ({}, {}): bounds must be finite with min < max \
+                 (and distinct in float32 relative to the origin for float32 points)",
+                num(x_range.0),
+                num(x_range.1),
+                num(y_range.0),
+                num(y_range.1)
+            ),
+        })?;
+        let opts = Options::serial();
+        let out = match (&self.coords, agg) {
+            (Coords::F32(c), Agg::CountCat) => {
+                let codes = self.codes.as_deref().unwrap_or_default();
+                Output::U32(
+                    datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, &canvas, &opts)
+                        .map_err(core_err)?
+                        .data,
+                )
+            }
+            (Coords::F64(c), Agg::CountCat) => {
+                let codes = self.codes.as_deref().unwrap_or_default();
+                Output::U32(
+                    datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, &canvas, &opts)
+                        .map_err(core_err)?
+                        .data,
+                )
+            }
+            (Coords::F32(c), Agg::Reduce(r)) => {
+                datashader_core::aggregate(r, &c.x, &c.y, c.values.as_deref(), &canvas, &opts)
+                    .map_err(core_err)?
+                    .data
+            }
+            (Coords::F64(c), Agg::Reduce(r)) => {
+                datashader_core::aggregate(r, &c.x, &c.y, c.values.as_deref(), &canvas, &opts)
+                    .map_err(core_err)?
+                    .data
+            }
+        };
+        Ok(match out {
+            Output::U32(v) => Cells::U32(v),
+            Output::F64(v) => Cells::F64(v),
+        })
+    }
+}
+
+/// Formats a number for an error message. Formatting in JavaScript keeps Rust's float
+/// formatting code, a sizeable part of the binary, out of the .wasm.
+fn num(v: f64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    return js_sys::Number::from(v)
+        .to_string_with_radix(10)
+        .map(String::from)
+        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    return v.to_string();
+}
+
+/// The message of a datashader-core error, without its `Display` impl, which formats floats.
+fn core_err(e: datashader_core::Error) -> String {
+    use datashader_core::Error as E;
+    match e {
+        E::NoBins => "width and height must be positive".to_owned(),
+        E::InvalidRange { lo, hi } => format!("invalid range ({}, {})", num(lo), num(hi)),
+        E::LengthMismatch {
+            name,
+            len,
+            expected,
+        } => format!("{name} has length {len}, expected {expected}"),
+        E::MissingValues(r) => format!("{r} requires values"),
+        E::BufferLimit { needed, limit, .. } => {
+            format!("aggregation needs {needed} bytes of buffers, above the limit of {limit}")
+        }
+        _ => "aggregation failed".to_owned(),
+    }
+}
+
+fn js_err(msg: String) -> JsError {
+    JsError::new(&msg)
+}
+
+fn to_usize(name: &str, v: f64) -> Result<usize, JsError> {
+    if v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f64 {
+        Ok(v as usize)
+    } else {
+        Err(js_err(format!(
+            "{name} must be a non-negative integer, got {}",
+            num(v)
+        )))
+    }
+}
+
+#[wasm_bindgen]
+impl Points {
+    /// Allocates `length` points stored as `dtype` ('float32' by default). `hasValues` adds
+    /// a values column (needed by sum, mean, min and max) and `ncat > 0` a column of
+    /// category codes for count_cat.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        length: f64,
+        dtype: Option<String>,
+        #[wasm_bindgen(js_name = hasValues)] has_values: Option<bool>,
+        ncat: Option<f64>,
+    ) -> Result<Points, JsError> {
+        let len = to_usize("length", length)?;
+        let dtype = Dtype::parse(dtype.as_deref().unwrap_or("float32")).map_err(js_err)?;
+        let ncat = to_usize("ncat", ncat.unwrap_or(0.0))?;
+        Self::try_new(len, dtype, has_values.unwrap_or(false), ncat).map_err(js_err)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn length(&self) -> f64 {
+        self.len as f64
+    }
+
+    #[wasm_bindgen(getter, unchecked_return_type = "'float32' | 'float64'")]
+    pub fn dtype(&self) -> String {
+        self.dtype_kind().name().to_owned()
+    }
+
+    #[wasm_bindgen(getter, js_name = hasValues)]
+    pub fn has_values(&self) -> bool {
+        self.has_values_column()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn ncat(&self) -> f64 {
+        self.ncat as f64
+    }
+
+    #[wasm_bindgen(getter, js_name = hasCategories)]
+    pub fn has_categories(&self) -> bool {
+        self.codes.is_some()
+    }
+
+    /// Bytes of WASM memory held by the columns.
+    #[wasm_bindgen(getter, js_name = byteLength)]
+    pub fn byte_length(&self) -> f64 {
+        self.bytes() as f64
+    }
+
+    /// The x origin subtracted by `setX`; aggregate ranges are absolute.
+    #[wasm_bindgen(getter, js_name = originX)]
+    pub fn origin_x(&self) -> f64 {
+        self.origin_x
+    }
+
+    #[wasm_bindgen(setter, js_name = originX)]
+    pub fn set_origin_x(&mut self, v: f64) {
+        self.origin_x = v;
+    }
+
+    #[wasm_bindgen(getter, js_name = originY)]
+    pub fn origin_y(&self) -> f64 {
+        self.origin_y
+    }
+
+    #[wasm_bindgen(setter, js_name = originY)]
+    pub fn set_origin_y(&mut self, v: f64) {
+        self.origin_y = v;
+    }
+
+    /// Copies `src - originX` into the x column from index `start` (default 0). `src` is any
+    /// numeric typed array or Array; it passes through a temporary float64 buffer in WASM
+    /// memory, so very large inputs are best written in chunks of a few million.
+    #[wasm_bindgen(js_name = setX)]
+    pub fn set_x(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] src: &[f64],
+        start: Option<f64>,
+    ) -> Result<(), JsError> {
+        let start = to_usize("start", start.unwrap_or(0.0))?;
+        self.write_coords(0, src, start).map_err(js_err)
+    }
+
+    /// Copies `src - originY` into the y column from index `start` (default 0).
+    #[wasm_bindgen(js_name = setY)]
+    pub fn set_y(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] src: &[f64],
+        start: Option<f64>,
+    ) -> Result<(), JsError> {
+        let start = to_usize("start", start.unwrap_or(0.0))?;
+        self.write_coords(1, src, start).map_err(js_err)
+    }
+
+    /// Copies `src` into the values column from index `start` (default 0).
+    #[wasm_bindgen(js_name = setValues)]
+    pub fn set_values(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] src: &[f64],
+        start: Option<f64>,
+    ) -> Result<(), JsError> {
+        let start = to_usize("start", start.unwrap_or(0.0))?;
+        self.write_values(src, start).map_err(js_err)
+    }
+
+    /// Copies category codes from index `start` (default 0). Codes outside `[0, ncat)` are
+    /// skipped by count_cat; Uint32 codes above 2^31 wrap to negative and are skipped too.
+    #[wasm_bindgen(js_name = setCategories)]
+    pub fn set_categories(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] src: &[i32],
+        start: Option<f64>,
+    ) -> Result<(), JsError> {
+        let start = to_usize("start", start.unwrap_or(0.0))?;
+        self.write_categories(src, start).map_err(js_err)
+    }
+
+    /// A live view of the x column (offsets from `originX`). Writes go straight into WASM
+    /// memory. The view is detached when WASM memory grows, which any allocation can cause,
+    /// so take it right before writing and do not keep it.
+    #[wasm_bindgen(unchecked_return_type = "Float32Array | Float64Array")]
+    pub fn x(&mut self) -> JsValue {
+        match &mut self.coords {
+            Coords::F32(c) => f32_view(&mut c.x),
+            Coords::F64(c) => f64_view(&mut c.x),
+        }
+    }
+
+    /// A live view of the y column; see `x()`.
+    #[wasm_bindgen(unchecked_return_type = "Float32Array | Float64Array")]
+    pub fn y(&mut self) -> JsValue {
+        match &mut self.coords {
+            Coords::F32(c) => f32_view(&mut c.y),
+            Coords::F64(c) => f64_view(&mut c.y),
+        }
+    }
+
+    /// A live view of the values column, or undefined without values; see `x()`.
+    #[wasm_bindgen(unchecked_return_type = "Float32Array | Float64Array | undefined")]
+    pub fn values(&mut self) -> JsValue {
+        match &mut self.coords {
+            Coords::F32(c) => c
+                .values
+                .as_mut()
+                .map_or(JsValue::UNDEFINED, |v| f32_view(v)),
+            Coords::F64(c) => c
+                .values
+                .as_mut()
+                .map_or(JsValue::UNDEFINED, |v| f64_view(v)),
+        }
+    }
+
+    /// A live view of the category codes, or undefined without categories; see `x()`.
+    #[wasm_bindgen(unchecked_return_type = "Int32Array | undefined")]
+    pub fn categories(&mut self) -> JsValue {
+        match &mut self.codes {
+            // SAFETY: the view aliases the Vec's buffer, which lives as long as `self`; the
+            // docs tell callers not to keep it across WASM calls.
+            Some(c) => unsafe { Int32Array::view_mut_raw(c.as_mut_ptr(), c.len()) }.into(),
+            None => JsValue::UNDEFINED,
+        }
+    }
+
+    /// `[xMin, xMax, yMin, yMax]` of the non-NaN coordinates in absolute units
+    /// (`[Infinity, -Infinity, ...]` without any).
+    pub fn bounds(&self) -> Float64Array {
+        Float64Array::from(&self.data_bounds()[..])
+    }
+
+    /// Aggregates the points onto a `width` by `height` canvas over the absolute ranges.
+    ///
+    /// `agg` is one of count, sum, mean, min, max or count_cat. count returns a Uint32Array
+    /// (0 = empty; with values it counts only non-NaN values), count_cat a Uint32Array of
+    /// `height * width * ncat` with the categories of a pixel contiguous, and the others a
+    /// Float32Array with NaN for empty cells. Row 0 is `yMin`. The arrays are JavaScript
+    /// copies, independent of WASM memory. `memoryLimit` (bytes, default 512 MiB) caps the
+    /// size of the aggregate.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(unchecked_return_type = "Uint32Array | Float32Array")]
+    pub fn aggregate(
+        &self,
+        agg: &str,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+        #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
+    ) -> Result<JsValue, JsError> {
+        let cells =
+            self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
+        Ok(match cells {
+            Cells::U32(v) => u32_copy(&v),
+            Cells::F64(v) => {
+                let narrow: Vec<f32> = v.iter().map(|&c| c as f32).collect();
+                let out = Float32Array::new_with_length(narrow.len() as u32);
+                out.copy_from(&narrow);
+                out.into()
+            }
+        })
+    }
+
+    /// Like `aggregate`, but float reductions return a Float64Array, the precision
+    /// datashader-core computes in.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = aggregateF64, unchecked_return_type = "Uint32Array | Float64Array")]
+    pub fn aggregate_f64(
+        &self,
+        agg: &str,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+        #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
+    ) -> Result<JsValue, JsError> {
+        let cells =
+            self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
+        Ok(match cells {
+            Cells::U32(v) => u32_copy(&v),
+            Cells::F64(v) => {
+                let out = Float64Array::new_with_length(v.len() as u32);
+                out.copy_from(&v);
+                out.into()
+            }
+        })
+    }
+}
+
+impl Points {
+    #[allow(clippy::too_many_arguments)]
+    fn aggregate_cells(
+        &self,
+        agg: &str,
+        x_min: f64,
+        x_max: f64,
+        y_min: f64,
+        y_max: f64,
+        width: f64,
+        height: f64,
+        memory_limit: Option<f64>,
+    ) -> Result<Cells, JsError> {
+        let agg = Agg::parse(agg).map_err(js_err)?;
+        let width = to_usize("width", width)?;
+        let height = to_usize("height", height)?;
+        let limit = memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT);
+        self.run(agg, (x_min, x_max), (y_min, y_max), width, height, limit)
+            .map_err(js_err)
+    }
+}
+
+fn f32_view(v: &mut [f32]) -> JsValue {
+    // SAFETY: see `Points::categories`.
+    unsafe { Float32Array::view_mut_raw(v.as_mut_ptr(), v.len()) }.into()
+}
+
+fn f64_view(v: &mut [f64]) -> JsValue {
+    // SAFETY: see `Points::categories`.
+    unsafe { Float64Array::view_mut_raw(v.as_mut_ptr(), v.len()) }.into()
+}
+
+fn u32_copy(v: &[u32]) -> JsValue {
+    let out = Uint32Array::new_with_length(v.len() as u32);
+    out.copy_from(v);
+    out.into()
+}
+
+/// The default `memoryLimit` of `Points.aggregate` in bytes (512 MiB, as in datashader.js).
+#[wasm_bindgen(js_name = defaultMemoryLimit)]
+pub fn default_memory_limit() -> f64 {
+    DEFAULT_MEMORY_LIMIT
+}
+
+/// The crate version.
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(dtype: Dtype, x: &[f64], y: &[f64], v: Option<&[f64]>) -> Points {
+        let mut p = Points::try_new(x.len(), dtype, v.is_some(), 0).unwrap();
+        p.write_coords(0, x, 0).unwrap();
+        p.write_coords(1, y, 0).unwrap();
+        if let Some(v) = v {
+            p.write_values(v, 0).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn count_and_mean_match_core() {
+        let x = [0.1, 0.2, 0.9, f64::NAN, 1.0];
+        let y = [0.1, 0.15, 0.9, 0.5, 1.0];
+        let v = [1.0, 2.0, 5.0, 7.0, f64::NAN];
+        for dtype in [Dtype::F32, Dtype::F64] {
+            let p = filled(dtype, &x, &y, Some(&v));
+            let c = p
+                .run(
+                    Agg::Reduce(Reduction::Count),
+                    (0.0, 1.0),
+                    (0.0, 1.0),
+                    2,
+                    2,
+                    1e9,
+                )
+                .unwrap();
+            // The point at (1, 1) has a NaN value and count with values skips it.
+            assert_eq!(c, Cells::U32(vec![2, 0, 0, 1]));
+            let Cells::F64(m) = p
+                .run(
+                    Agg::Reduce(Reduction::Mean),
+                    (0.0, 1.0),
+                    (0.0, 1.0),
+                    2,
+                    2,
+                    1e9,
+                )
+                .unwrap()
+            else {
+                panic!("mean is f64")
+            };
+            assert_eq!(m[0], 1.5);
+            assert!(m[1].is_nan() && m[2].is_nan());
+        }
+    }
+
+    #[test]
+    fn origin_shifts_ranges() {
+        let x = [1e9 + 0.25, 1e9 + 0.75];
+        let y = [-5.0, 5.0];
+        let mut p = Points::try_new(2, Dtype::F32, false, 0).unwrap();
+        p.origin_x = 1e9;
+        p.write_coords(0, &x, 0).unwrap();
+        p.write_coords(1, &y, 0).unwrap();
+        let c = p
+            .run(
+                Agg::Reduce(Reduction::Count),
+                (1e9, 1e9 + 1.0),
+                (-5.0, 5.0),
+                2,
+                1,
+                1e9,
+            )
+            .unwrap();
+        assert_eq!(c, Cells::U32(vec![1, 1]));
+        assert_eq!(p.data_bounds(), [1e9 + 0.25, 1e9 + 0.75, -5.0, 5.0]);
+    }
+
+    #[test]
+    fn count_cat_and_unwritten_points() {
+        let mut p = Points::try_new(4, Dtype::F64, false, 2).unwrap();
+        p.write_coords(0, &[0.0, 0.0, 1.0], 0).unwrap();
+        p.write_coords(1, &[0.0, 0.0, 1.0], 0).unwrap();
+        p.write_categories(&[0, 1, 5], 0).unwrap();
+        let c = p
+            .run(Agg::CountCat, (0.0, 1.0), (0.0, 1.0), 1, 1, 1e9)
+            .unwrap();
+        // Code 5 is out of range and the fourth point was never written.
+        assert_eq!(c, Cells::U32(vec![1, 1]));
+    }
+
+    #[test]
+    fn errors() {
+        let mut p = Points::try_new(2, Dtype::F32, false, 0).unwrap();
+        assert!(p.write_coords(0, &[0.0; 3], 0).is_err());
+        assert!(p.write_coords(0, &[0.0], 2).is_err());
+        assert!(p.write_values(&[0.0], 0).is_err());
+        assert!(p.write_categories(&[0], 0).is_err());
+        let run = |agg, w, limit| p.run(agg, (0.0, 1.0), (0.0, 1.0), w, 1, limit);
+        assert!(run(Agg::Reduce(Reduction::Sum), 1, 1e9)
+            .unwrap_err()
+            .contains("values"));
+        assert!(run(Agg::CountCat, 1, 1e9).unwrap_err().contains("ncat"));
+        assert!(run(Agg::Reduce(Reduction::Count), 0, 1e9).is_err());
+        assert!(run(Agg::Reduce(Reduction::Count), 1000, 100.0)
+            .unwrap_err()
+            .contains("memory limit"));
+        assert!(p
+            .run(
+                Agg::Reduce(Reduction::Count),
+                (1.0, 1.0),
+                (0.0, 1.0),
+                1,
+                1,
+                1e9
+            )
+            .is_err());
+        assert!(Agg::parse("median").is_err());
+        assert!(Dtype::parse("int8").is_err());
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "datashader-wasm"
+description = "WebAssembly bindings for datashader-core: datashader's 2D point aggregation in the browser"
+readme = "README.md"
+keywords = ["datashader", "wasm", "aggregation", "rasterization", "visualization"]
+categories = ["wasm", "visualization", "science"]
+documentation = "https://docs.rs/datashader-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+exclude = ["pkg", "tests/node", "scripts"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+datashader-core = { workspace = true }
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+
+[dev-dependencies]
+wasm-bindgen-test = { workspace = true }
