@@ -11,3 +11,4 @@ pkg/
 *.egg-info/
 screenshots/
 *.tsbuildinfo
+.claude/
