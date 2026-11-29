@@ -7,6 +7,8 @@ import pandas as pd
 import pytest
 import xarray as xr
 
+from conftest import enable_wasm
+
 W, H = 40, 30
 COLORS = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00", "#ffff33", "#a65628", "#f781bf"]
 HOWS = ["linear", "log", "cbrt", "eq_hist"]
@@ -60,11 +62,13 @@ def run_agg(page, backend, x, y, c, ncat, w=W, h=H, xr=(0, 1), yr=(0, 1), memory
 
 
 @pytest.mark.parametrize("ncat", [1, 2, 4, 8])
-@pytest.mark.parametrize("backend", ["cpu", "webgpu"])
+@pytest.mark.parametrize("backend", ["cpu", "webgpu", "wasm"])
 def test_count_cat_matches_datashader(ds_page, webgpu_available, backend, ncat):
     """count_cat equals ds.by(cat, count()) except float32 pixel-edge moves."""
     if backend == "webgpu" and not webgpu_available:
         pytest.skip("no WebGPU adapter")
+    if backend == "wasm":
+        enable_wasm(ds_page)
     x, y, c = dataset(ncat=ncat)
     got, res = run_agg(ds_page, backend, x, y, c, ncat)
     assert res["backend"] == backend and res["ncat"] == ncat
@@ -92,7 +96,7 @@ def test_categories_absent_from_data(ds_page):
     assert got[..., 1:].sum() == 0 and got[..., 0].sum() > 0
 
 
-@pytest.mark.parametrize("backend", ["cpu", "webgpu"])
+@pytest.mark.parametrize("backend", ["cpu", "webgpu", "wasm"])
 def test_missing_categories_are_skipped(ds_page, webgpu_available, backend):
     """Out-of-range and negative codes are skipped.
 
@@ -101,6 +105,8 @@ def test_missing_categories_are_skipped(ds_page, webgpu_available, backend):
     """
     if backend == "webgpu" and not webgpu_available:
         pytest.skip("no WebGPU adapter")
+    if backend == "wasm":
+        enable_wasm(ds_page)
     n = 1000
     rng = np.random.default_rng(0)
     x, y = rng.random(n), rng.random(n)

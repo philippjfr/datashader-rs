@@ -29,8 +29,9 @@ const MAX_DISPATCH_X = 65535;
 
 /**
  * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat'} Reduction
- * @typedef {'auto' | 'webgpu' | 'cpu' | (string & {})} BackendName
- *   'auto' tries the registered auto backends in order (WebGPU, then CPU). Other names come
+ * @typedef {'auto' | 'webgpu' | 'wasm' | 'cpu' | (string & {})} BackendName
+ *   'auto' tries the registered auto backends in order (WebGPU, then 'wasm' when
+ *   datashader-js/wasm is imported, then CPU). Other names come
  *   from {@link registerBackend}.
  * @typedef {[number, number]} Range A `[lo, hi]` interval in data coordinates.
  * @typedef {ArrayLike<number>} NumericArray Float64Array, Float32Array or any numeric array.
@@ -393,7 +394,7 @@ export class Points {
    * @param {Range} xRange
    * @param {Range} yRange
    * @param {Reduction} agg
-   * @param {{keepOnGpu?: boolean}} [opts]
+   * @param {{keepOnGpu?: boolean, memoryLimit?: number}} [opts]
    * @returns {Promise<Partial<Aggregate>> | Partial<Aggregate>}
    */
   aggregate(width, height, xRange, yRange, agg, opts) {
@@ -774,19 +775,24 @@ export async function gpuInfo() {
 const backendLoaders = new Map();
 /** Backends tried by 'auto', in order; 'cpu' stays last as the fallback that always works. */
 const autoOrder = [];
+/** Backends that run on the GPU, skipped by {@link fallbackBackend}. */
+const gpuBackends = new Set();
 
 /**
  * Register a backend under `name`, selectable with `backend: name` in {@link upload} and
  * {@link Canvas}. The loader runs lazily on first use, so a backend can `import()` its code
  * (for example a WASM module) only when it is selected. With `auto: true` the backend is
- * also tried by 'auto', ahead of the CPU fallback.
+ * also tried by 'auto', ahead of the CPU fallback. `gpu: true` marks a backend that runs on
+ * the GPU, which {@link fallbackBackend} skips.
  * @param {string} name
  * @param {BackendLoader} loader
- * @param {{auto?: boolean}} [options]
+ * @param {{auto?: boolean, gpu?: boolean}} [options]
  */
-export function registerBackend(name, loader, { auto = false } = {}) {
+export function registerBackend(name, loader, { auto = false, gpu = false } = {}) {
   if (name === 'auto') throw new Error("'auto' is reserved");
   backendLoaders.set(name, loader);
+  if (gpu) gpuBackends.add(name);
+  else gpuBackends.delete(name);
   const i = autoOrder.indexOf(name);
   if (i >= 0) autoOrder.splice(i, 1);
   if (auto) {
@@ -798,6 +804,20 @@ export function registerBackend(name, loader, { auto = false } = {}) {
 /** Names of the registered backends (excluding 'auto'). */
 export function backends() {
   return [...backendLoaders.keys()];
+}
+
+/**
+ * Name of the first 'auto' backend that does not use the GPU and is available here ('wasm'
+ * when datashader-js/wasm is imported, else 'cpu'). For staying off an unstable GPU, for
+ * example after repeated device losses.
+ * @returns {Promise<string>}
+ */
+export async function fallbackBackend() {
+  for (const n of autoOrder) {
+    if (gpuBackends.has(n)) continue;
+    if (await backendLoaders.get(n)({ explicit: false })) return n;
+  }
+  return 'cpu';
 }
 
 /** @param {BackendName} name */
@@ -822,7 +842,7 @@ registerBackend(
     const ctx = await getGpuContext();
     return ctx && { upload: (...args) => new GpuPoints(ctx, ...args) };
   },
-  { auto: true },
+  { auto: true, gpu: true },
 );
 
 const cpuBackend = { upload: (...args) => new CpuPoints(...args) };
@@ -945,7 +965,7 @@ export class Canvas {
       const xRange = this.xRange ?? dataRange(pts, 'x');
       const yRange = this.yRange ?? dataRange(pts, 'y');
       const t0 = performance.now();
-      const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, { keepOnGpu });
+      const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, { keepOnGpu, memoryLimit: this.memoryLimit });
       const timings = { aggregate_ms: performance.now() - t0 };
       return new Aggregate({ ...res, width: this.width, height: this.height, agg, xRange, yRange, timings, ncat: cat ? pts.ncat : 0 });
     } finally {

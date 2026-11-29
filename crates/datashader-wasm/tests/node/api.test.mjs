@@ -135,5 +135,5 @@ test('inline entry point needs no wasm file', async () => {
   p.setY([0.5]);
   assert.deepEqual(p.aggregate('count', 0, 1, 0, 1, 1, 1), new Uint32Array([1]));
   p.free();
-  assert.equal(inline.version(), JSON.parse(readFileSync(new URL('../../pkg/package.json', import.meta.url))).version);
+  assert.equal(inline.version(), JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).version);
 });

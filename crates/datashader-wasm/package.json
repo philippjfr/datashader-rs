@@ -1,0 +1,51 @@
+{
+  "name": "datashader-wasm",
+  "version": "0.1.0",
+  "description": "Datashader's 2D point aggregation compiled to WebAssembly, for browsers and Node",
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/philippjfr/datashader-web.git",
+    "directory": "crates/datashader-wasm"
+  },
+  "homepage": "https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-wasm#readme",
+  "bugs": "https://github.com/philippjfr/datashader-web/issues",
+  "keywords": [
+    "datashader",
+    "wasm",
+    "webassembly",
+    "aggregation",
+    "rasterization",
+    "visualization"
+  ],
+  "type": "module",
+  "main": "./pkg/datashader_wasm.js",
+  "module": "./pkg/datashader_wasm.js",
+  "types": "./pkg/datashader_wasm.d.ts",
+  "exports": {
+    ".": {
+      "types": "./pkg/datashader_wasm.d.ts",
+      "default": "./pkg/datashader_wasm.js"
+    },
+    "./inline": {
+      "types": "./pkg/datashader_wasm_inline.d.ts",
+      "default": "./pkg/datashader_wasm_inline.js"
+    },
+    "./datashader_wasm_bg.wasm": "./pkg/datashader_wasm_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "pkg/datashader_wasm_bg.wasm",
+    "pkg/datashader_wasm_bg.wasm.d.ts",
+    "pkg/datashader_wasm.js",
+    "pkg/datashader_wasm.d.ts",
+    "pkg/datashader_wasm_inline.js",
+    "pkg/datashader_wasm_inline.d.ts"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs",
+    "test": "node --test tests/node/",
+    "prepack": "npm run build"
+  }
+}

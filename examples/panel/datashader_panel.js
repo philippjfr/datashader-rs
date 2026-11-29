@@ -31,11 +31,12 @@ export function render({ model, el }) {
   const state = { pts: null, uploadKey: null, busy: false, pending: false, destroyed: false };
   // Device-loss recovery: a loss drops the resident GPU points; the next draw re-uploads them
   // from the arrays the model still holds. More than MAX_LOSSES within LOSS_WINDOW_MS means the
-  // GPU is unstable, so the component stays on the CPU backend for the rest of the session.
+  // GPU is unstable, so the component stays on the best non-GPU backend (WASM when registered,
+  // else the JS CPU loop) for the rest of the session.
   const MAX_LOSSES = 3;
   const LOSS_WINDOW_MS = 10_000;
-  const recovery = { losses: [], forcedCpu: false, note: '', lastReason: '' };
-  const effectiveBackend = () => (recovery.forcedCpu ? 'cpu' : model.backend);
+  const recovery = { losses: [], fallback: null, note: '', lastReason: '' };
+  const effectiveBackend = () => recovery.fallback ?? model.backend;
   let syncTimer = null;
   // Range drives rendering; model.x_range/y_range are only written back after a debounce.
   let xRange = [...model.x_range];
@@ -208,13 +209,21 @@ export function render({ model, el }) {
     state.pts = null;
     state.uploadKey = null;
     if (recovery.losses.length > MAX_LOSSES) {
-      recovery.forcedCpu = true;
+      // Off the GPU at once; fallbackBackend() then upgrades to WASM when it is registered.
+      recovery.fallback = 'cpu';
       recovery.note = `WebGPU device lost (reason: ${reason}), switched to CPU`;
+      fallbackBackend().then((name) => {
+        if (state.destroyed || name === recovery.fallback) return;
+        recovery.fallback = name;
+        recovery.note = `WebGPU device lost (reason: ${reason}), switched to ${name.toUpperCase()}`;
+        state.pending = true;
+        if (!state.busy) draw();
+      });
     } else {
       recovery.note = `WebGPU device lost (reason: ${reason}), recovered`;
     }
     console.warn(recovery.note, message);
-    // Redraw: re-uploads (new device on the GPU path, CPU arrays after the limit).
+    // Redraw: re-uploads (new device on the GPU path, the fallback backend after the limit).
     state.pending = true;
     if (!state.busy) draw();
   }
