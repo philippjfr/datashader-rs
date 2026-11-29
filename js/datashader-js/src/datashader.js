@@ -1615,17 +1615,19 @@ async function encodeAny(ctx, agg, tex, opts) {
 }
 
 // A canvas can hold only one context type; a WebGPU canvas never serves 2d putImageData.
+// The context is configured for one device; after a device loss the next shade comes from a
+// new device and reconfigures it, or its swapchain textures would belong to the lost device.
 function presenterFor(ctx, canvas, width, height) {
   let p = presenters.get(canvas);
   if (!p) {
     const context = canvas.getContext('webgpu');
     if (!context) throw new Error('canvas already has a non-webgpu context; use a fresh canvas');
-    p = { context, ctx, configured: null };
+    p = { context, ctx: null };
     presenters.set(canvas, p);
   }
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
-  if (!p.configured) {
+  if (p.ctx !== ctx) {
     // Writing the swapchain texture as a storage texture means the aggregate never leaves
     // the device and no render pass is needed. bgra8unorm is the platform's preferred
     // format; it is storage-writable with the bgra8unorm-storage feature, and other formats
@@ -1636,7 +1638,7 @@ function presenterFor(ctx, canvas, width, height) {
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
       alphaMode: 'premultiplied',
     });
-    p.configured = true;
+    p.ctx = ctx;
   }
   return p;
 }

@@ -76,7 +76,7 @@ ruff = "*"
 
 [feature.js.tasks]
 # Every workspace with a build script, in workspace order: datashader-wasm (wasm-pack), then
-# datashader-js (types/ and dist/).
+# datashader-js (declarations in src/, and dist/).
 build-npm = "npm run build"
 typecheck-js = "npm run typecheck"
 test-js-node = { cmd = "npm test", cwd = "js/datashader-js" }

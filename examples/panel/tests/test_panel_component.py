@@ -7,7 +7,7 @@ import panel as pn
 import pytest
 from PIL import Image
 
-from datashader_panel import DatashaderPoints
+from datashader_panel import DatashaderPoints, _wasm_glue
 
 PORT = 5076
 
@@ -69,7 +69,7 @@ def test_renders_nonblank_canvas(served):
     wait_for(page, lambda: comp.status != "")
     assert not page.errors
     assert "aggregate" in comp.status and "shade" in comp.status
-    assert comp.used_backend in ("webgpu", "cpu")
+    assert comp.used_backend in ("webgpu", "wasm", "cpu")
     assert comp.timings["n"] == 20_000
     # A presented WebGPU canvas cannot be read back with drawImage after the frame (the
     # swapchain texture is cleared), so check the pixels in the page screenshot instead.
@@ -144,6 +144,17 @@ def test_cpu_backend_selectable(served):
     comp.backend = "cpu"
     wait_for(page, lambda: comp.used_backend == "cpu")
     assert "backend cpu" in comp.status
+
+
+def test_wasm_backend_selectable(served):
+    """The component bundles datashader-wasm when it is built, and the wasm backend runs."""
+    if _wasm_glue() is None:
+        pytest.skip("datashader-wasm is not built")
+    comp, page = served
+    comp.backend = "wasm"
+    wait_for(page, lambda: comp.used_backend == "wasm")
+    assert "backend wasm" in comp.status
+    assert not page.errors
 
 
 def test_pan_zoom_loop_has_no_readback_and_no_leak(served):

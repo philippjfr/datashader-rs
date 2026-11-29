@@ -22,51 +22,56 @@
   "type": "module",
   "main": "./src/datashader.js",
   "module": "./src/datashader.js",
-  "types": "./types/datashader.d.ts",
+  "types": "./src/datashader.d.ts",
   "exports": {
-    ".": {
-      "types": "./types/datashader.d.ts",
-      "default": "./src/datashader.js"
-    },
-    "./bundle": {
-      "types": "./types/datashader.d.ts",
-      "default": "./dist/datashader.mjs"
-    },
-    "./bundle.min": {
-      "types": "./types/datashader.d.ts",
-      "default": "./dist/datashader.min.mjs"
-    },
-    "./wasm": {
-      "types": "./types/wasm.d.ts",
-      "default": "./src/wasm.js"
-    },
-    "./bundle-wasm": {
-      "types": "./types/bundle_wasm.d.ts",
-      "default": "./dist/datashader-wasm.mjs"
-    },
-    "./bundle-wasm.min": {
-      "types": "./types/bundle_wasm.d.ts",
-      "default": "./dist/datashader-wasm.min.mjs"
-    },
+    ".": "./src/datashader.js",
+    "./bundle": "./dist/datashader.mjs",
+    "./bundle.min": "./dist/datashader.min.mjs",
+    "./wasm": "./src/wasm.js",
+    "./wasm-inline": "./src/wasm_inline.js",
+    "./bundle-wasm": "./dist/datashader-wasm.mjs",
+    "./bundle-wasm.min": "./dist/datashader-wasm.min.mjs",
     "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "bundle": [
+        "src/datashader.d.ts"
+      ],
+      "bundle.min": [
+        "src/datashader.d.ts"
+      ],
+      "wasm": [
+        "src/wasm.d.ts"
+      ],
+      "wasm-inline": [
+        "src/wasm_inline.d.ts"
+      ],
+      "bundle-wasm": [
+        "src/bundle_wasm.d.ts"
+      ],
+      "bundle-wasm.min": [
+        "src/bundle_wasm.d.ts"
+      ]
+    }
   },
   "files": [
     "src",
-    "dist",
-    "types"
+    "dist"
   ],
   "dependencies": {
     "datashader-wasm": "0.1.0"
   },
   "sideEffects": [
     "./src/wasm.js",
+    "./src/wasm_inline.js",
     "./src/bundle_wasm.js",
     "./dist/datashader-wasm.mjs",
     "./dist/datashader-wasm.min.mjs"
   ],
   "scripts": {
     "build": "npm run build:types && npm run build:bundle",
-    "build:types": "tsc -p tsconfig.json",
+    "build:types": "node scripts/clean-types.mjs && tsc -p tsconfig.json",
     "build:bundle": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tests/types/tsconfig.json",
     "test": "node --test tests/node/*.test.mjs",

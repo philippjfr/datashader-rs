@@ -43,7 +43,7 @@ gpuAgg.destroy();
 - `normalize(agg, how, span)` exposes datashader's pre-colormap transform; `resolveColorKey` and `SETS1TO3` (the default category palette) cover categorical colours.
 - `gpuInfo()` reports the WebGPU adapter and limits, or null. `onDeviceLost(fn)` is called when the GPU device is lost (GPU reset, driver crash). Operations in flight reject with `DeviceLostError`; the next call creates a new device, but resident points and GPU aggregates must be recreated.
 
-The generated declarations in `types/` document every option.
+The generated declarations (`src/*.d.ts`) document every option.
 
 ## Backends
 
@@ -65,8 +65,13 @@ Nothing is fetched at import: the `.wasm` is loaded and instantiated on first us
 ```js
 import { registerWasmBackend } from 'datashader-js/wasm';
 
-registerWasmBackend({ wasm: '/static/datashader_wasm_bg.wasm' });       // URL, Response, bytes or Module
-registerWasmBackend({ module: () => import('datashader-wasm/inline') }); // no separate file; also for Node
+registerWasmBackend({ wasm: '/static/datashader_wasm_bg.wasm' }); // URL, Response, bytes or Module
+```
+
+`datashader-js/wasm-inline` registers the same backend from the build with the `.wasm` embedded, for single-file pages, Node, and bundlers that cannot resolve the `.wasm` URL or that link dynamic imports statically (`bokeh build`). Nothing in it refers to the separate `.wasm` file:
+
+```js
+import 'datashader-js/wasm-inline'; // registers backend 'wasm', no separate file
 ```
 
 If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM keeps the same float32 offset columns as the other backends and includes exactly the same points, but bins them in float64, so a point within float32 rounding of an interior pixel edge can land one pixel away from the WebGPU and JS CPU result. Resident WASM points hold WASM memory until `pts.destroy()`; the memory grows to the largest set held at once and is not returned to the browser.

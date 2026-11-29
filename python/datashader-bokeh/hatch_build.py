@@ -36,7 +36,6 @@ BOKEH_MINOR = "3.10"
 EXT_INPUTS = [
     "index.ts",
     "datashader_renderer.ts",
-    "datashader-wasm.ts",
     "package.json",
     "tsconfig.json",
     "bokeh.ext.json",
@@ -58,7 +57,8 @@ def built() -> bool:
 def input_hash(bokeh_version: str) -> str:
     h = hashlib.sha256(bokeh_version.encode())
     files = [EXT / f for f in EXT_INPUTS] + [HERE / "LICENSE"]
-    files += sorted((DATASHADER_JS / "src").glob("*.js")) + [DATASHADER_JS / "package.json", WASM_INLINE]
+    files += sorted((DATASHADER_JS / "src").glob("*.js"))
+    files += [DATASHADER_JS / "package.json", DATASHADER_WASM / "package.json", WASM_INLINE]
     for f in files:
         h.update(f.relative_to(REPO).as_posix().encode())
         h.update(f.read_bytes())

@@ -19,6 +19,7 @@ import {
 import * as bundle from 'datashader-js/bundle';
 import * as bundleWasm from 'datashader-js/bundle-wasm';
 import { WasmPoints, registerWasmBackend } from 'datashader-js/wasm';
+import * as wasmInline from 'datashader-js/wasm-inline';
 
 export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const x = new Float64Array([0, 1]);
@@ -43,8 +44,10 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   registerWasmBackend({ module: () => import('datashader-wasm/inline'), auto: true });
   const wpts = await upload(x, y, null, { backend: 'wasm' });
   const isWasm: boolean = wpts instanceof WasmPoints;
+  wasmInline.registerWasmBackend({ auto: false });
+  const sameClass: boolean = wasmInline.WasmPoints === WasmPoints;
   const fallback: string = await bundleWasm.fallbackBackend();
-  void [data, img, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, fallback];
+  void [data, img, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback];
 
   // @ts-expect-error unknown reduction
   await cvs.points(x, y, { agg: 'median' });

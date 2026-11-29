@@ -1,9 +1,8 @@
 import * as ds from "datashader-js"
 import type {Aggregate, How, Points, Reduction, ShadeOptions} from "datashader-js"
-import {registerWasmBackend} from "datashader-js/src/wasm.js"
-// The inline build embeds the .wasm, so saved HTML needs no extra request. It is compiled and
-// instantiated only when the wasm backend is first used.
-import * as datashader_wasm from "datashader-wasm/pkg/datashader_wasm_inline.js"
+// Registers the wasm backend from the build with the .wasm embedded, so saved HTML needs no
+// extra request. It is compiled and instantiated only when the backend is first used.
+import "datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
@@ -53,10 +52,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   busy = false
   private gpu = false
-  // datashader-js configures a canvas for the first device that shades onto it, so a new
-  // device (after a loss) gets a new canvas.
-  private gpu_canvas = document.createElement("canvas")
-  private gpu_canvas_ctx: unknown = null
+  private readonly gpu_canvas = document.createElement("canvas")
   // Device-loss recovery: each loss drops what was resident on the device and the next frame
   // uploads again. More than MAX_LOSSES within LOSS_WINDOW_MS means the GPU is unstable, and
   // the view stays on datashader-js's fallback backend for the rest of its life.
@@ -475,10 +471,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           // A frame that was aggregated just before the loss landed after it.
           throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
         }
-        if (ctx !== this.gpu_canvas_ctx) {
-          this.gpu_canvas = document.createElement("canvas")
-          this.gpu_canvas_ctx = ctx
-        }
         // Shade straight onto a WebGPU canvas, then snapshot it: the next frame overwrites the
         // canvas, and the snapshot can be redrawn stretched while that frame is in flight.
         const target = this.gpu_canvas
@@ -519,8 +511,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     super.remove()
   }
 }
-
-registerWasmBackend({module: async () => datashader_wasm})
 
 const MAX_LOSSES = 3
 const LOSS_WINDOW_MS = 10_000
