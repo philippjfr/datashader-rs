@@ -42,12 +42,12 @@ datashader = "*"
 pytest = "*"
 
 [feature.wasm.tasks]
-build-wasm = { cmd = "wasm-pack build --target web --release && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
+build-wasm = { cmd = "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
 test-wasm-rust = "cargo test -p datashader-wasm --release && wasm-pack test --node crates/datashader-wasm"
 test-wasm-node = { cmd = "node --test tests/node/ && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 test-wasm = { depends-on = ["test-wasm-rust", "test-wasm-node"] }
 bench-wasm = { cmd = "node tests/node/bench.mjs", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
-pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm/pkg", depends-on = ["build-wasm"] }
+pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 
 [environments]
 rust = ["rust"]
