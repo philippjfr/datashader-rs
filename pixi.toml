@@ -31,5 +31,24 @@ lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/dat
 lint = { depends-on = ["lint-rust", "lint-python"] }
 wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 
+# ---------------------------------------------------------------- datashader-wasm (crate and npm package)
+
+[feature.wasm.dependencies]
+nodejs = ">=22"
+python = "3.13.*"
+numpy = "*"
+pandas = "*"
+datashader = "*"
+pytest = "*"
+
+[feature.wasm.tasks]
+build-wasm = { cmd = "wasm-pack build --target web --release && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
+test-wasm-rust = "cargo test -p datashader-wasm --release && wasm-pack test --node crates/datashader-wasm"
+test-wasm-node = { cmd = "node --test tests/node/ && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
+test-wasm = { depends-on = ["test-wasm-rust", "test-wasm-node"] }
+bench-wasm = { cmd = "node tests/node/bench.mjs", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
+pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm/pkg", depends-on = ["build-wasm"] }
+
 [environments]
 rust = ["rust"]
+wasm = ["wasm"]
