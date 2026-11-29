@@ -6,6 +6,8 @@ those points. Tests assert that count grids differ by at most two cells per ambi
 (one point moving changes two cells), and exactly when there are none.
 """
 
+import os
+
 import datashader as ds
 import numpy as np
 import pandas as pd
@@ -13,7 +15,20 @@ import pytest
 
 dm = pytest.importorskip("datashader_rs.metal")
 
-pytestmark = pytest.mark.skipif(not dm.is_available(), reason="no Metal device")
+
+def _metal_skip_reason():
+    if not dm.is_available():
+        return "no Metal device"
+    # Virtualised macOS (GitHub's macOS runners) exposes an "Apple Paravirtual device" that
+    # cannot be relied on for these kernels; DATASHADER_RS_TEST_METAL=1 runs the tests anyway.
+    forced = os.environ.get("DATASHADER_RS_TEST_METAL") == "1"
+    if "Paravirtual" in dm.device_info()["name"] and not forced:
+        return "paravirtual Metal device"
+    return None
+
+
+_SKIP = _metal_skip_reason()
+pytestmark = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
 
 WIDTH, HEIGHT = 37, 23
 X_RANGE = (-3.3, 7.1)

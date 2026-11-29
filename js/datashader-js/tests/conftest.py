@@ -4,6 +4,11 @@ The suite imports the unbundled src/datashader.js by default. DATASHADER_JS_MODU
 another entry relative to the package root, e.g. dist/datashader.mjs to run every test
 against the bundle (build it first with `npm run build`).
 
+Tests that need a WebGPU adapter are marked `gpu` at collection (they request the
+`require_webgpu` fixture or a `webgpu` backend parameter), so `-m "not gpu"` deselects them.
+DATASHADER_TEST_WEBGPU=0 launches Chromium with WebGPU disabled, so 'auto' resolves without it
+and no software adapter is picked up on machines without a GPU (CI).
+
 Pages carry an import map for the bare `datashader-wasm` specifier of src/wasm.js, served
 from the built crates/datashader-wasm/pkg under /_wasm/.
 """
@@ -24,6 +29,8 @@ BUNDLES = ("dist/datashader.mjs", "dist/datashader.min.mjs")
 # Headless Chromium on macOS only exposes the Metal GPU with these flags; without
 # --use-angle=metal it falls back to a SwiftShader software adapter.
 GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+if os.environ.get("DATASHADER_TEST_WEBGPU") == "0":
+    GPU_ARGS = ["--disable-blink-features=WebGPU"]
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
@@ -31,6 +38,15 @@ PAGE = (
     b' "datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
     b"</script></head><body><canvas id='c'></canvas></body></html>"
 )
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        params = getattr(item, "callspec", None)
+        if "require_webgpu" in item.fixturenames or (
+            params is not None and params.params.get("backend") == "webgpu"
+        ):
+            item.add_marker(pytest.mark.gpu)
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):

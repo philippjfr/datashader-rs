@@ -1,7 +1,7 @@
 """The esbuild bundles (dist/datashader.mjs and the minified one) behave like src/.
 
 `ds_page` is overridden here to import a bundle, so the comparisons imported from the other
-modules run unchanged against it. Build first: `npm run build` (or `pixi run test-bundle`).
+modules run unchanged against it. Build first: `npm run build` (or `pixi run -e js test-js-bundle`).
 To run the whole suite against a bundle, set DATASHADER_JS_MODULE=dist/datashader.mjs.
 """
 
@@ -14,8 +14,13 @@ from test_categorical import (  # noqa: F401
     test_end_to_end_gpu_shade_matches_cpu,
 )
 from test_datashader_js import test_aggregate_matches_datashader  # noqa: F401
-from test_gpu_shade import test_gpu_shade_matches_cpu_after_gpu_aggregation  # noqa: F401
+from test_gpu_shade import test_gpu_shade_matches_cpu_after_gpu_aggregation
 from test_spread import test_aggregate_spread_categorical_layers  # noqa: F401
+
+# test_gpu_shade needs WebGPU through a module-level mark, which does not travel with the import.
+test_gpu_shade_matches_cpu_after_gpu_aggregation = pytest.mark.usefixtures("require_webgpu")(
+    test_gpu_shade_matches_cpu_after_gpu_aggregation
+)
 
 
 @pytest.fixture(params=BUNDLES, ids=["bundle", "minified"])
