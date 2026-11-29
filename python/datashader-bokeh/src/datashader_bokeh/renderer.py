@@ -2,6 +2,7 @@
 
 import numpy as np
 from bokeh.core.properties import (
+    Bool,
     Color,
     Dict,
     Either,
@@ -91,6 +92,17 @@ class DatashaderRenderer(Renderer):
     color_baseline = Nullable(
         Float, help="Subtracted from each category count before mixing colours (count_cat); None uses the minimum."
     )
+    spread = Int(
+        default=0, help="Spread each non-empty pixel to a circle or square of this radius in pixels, as tf.spread; 0 is off."
+    )
+    shape = Enum("circle", "square", default="circle", help="Shape used by spread and dynspread.")
+    dynspread = Bool(
+        default=False,
+        help="Spread adaptively as tf.dynspread: grow the radius up to max_px while the share of "
+        "non-empty pixels with non-empty neighbours stays below threshold. Overrides spread.",
+    )
+    threshold = Float(default=0.5, help="dynspread threshold, between 0 and 1.")
+    max_px = Int(default=3, help="Largest radius dynspread may choose.")
     backend = String(
         default="auto",
         help="datashader-js backend: 'auto' (WebGPU, falling back to the CPU), 'webgpu' or 'cpu'.",

@@ -64,7 +64,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.request_paint()
       }
     })
-    for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline]) {
+    for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
+                        pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px]) {
       this.connect(prop.change, () => this.request_paint())
     }
   }
@@ -165,7 +166,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       alpha: model.alpha,
       minAlpha: model.min_alpha,
       colorBaseline: model.color_baseline,
+      spread: this.spread_spec(),
     }
+  }
+
+  private spread_spec(): ShadeOptions["spread"] {
+    const {spread, shape, dynspread, threshold, max_px} = this.model
+    if (dynspread) {
+      return {mode: "dynspread", threshold, maxPx: max_px, shape}
+    }
+    return spread > 0 ? {mode: "spread", px: spread, shape} : null
   }
 
   protected _paint(ctx: Context2d): void {
@@ -325,6 +335,11 @@ export namespace DatashaderRenderer {
     alpha: p.Property<number>
     min_alpha: p.Property<number>
     color_baseline: p.Property<number | null>
+    spread: p.Property<number>
+    shape: p.Property<"circle" | "square">
+    dynspread: p.Property<boolean>
+    threshold: p.Property<number>
+    max_px: p.Property<number>
     backend: p.Property<string>
     active_backend: p.Property<string | null>
   }
@@ -345,7 +360,7 @@ export class DatashaderRenderer extends Renderer {
   static {
     this.prototype.default_view = DatashaderRendererView
 
-    this.define<DatashaderRenderer.Props>(({Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum}) => ({
+    this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum}) => ({
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],
@@ -360,6 +375,11 @@ export class DatashaderRenderer extends Renderer {
       alpha:          [ Int, 255 ],
       min_alpha:      [ Int, 40 ],
       color_baseline: [ Nullable(Float), null ],
+      spread:         [ Int, 0 ],
+      shape:          [ Enum("circle", "square"), "circle" ],
+      dynspread:      [ Bool, false ],
+      threshold:      [ Float, 0.5 ],
+      max_px:         [ Int, 3 ],
       backend:        [ Str, "auto" ],
       active_backend: [ Nullable(Str), null ],
     }))
