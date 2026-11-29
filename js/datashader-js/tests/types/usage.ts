@@ -1,0 +1,47 @@
+// Compile-only check that the generated declarations describe the public API usefully.
+import {
+  Aggregate,
+  Canvas,
+  CMAPS,
+  DeviceLostError,
+  Points,
+  dynspreadAggregate,
+  gpuInfo,
+  normalize,
+  onDeviceLost,
+  registerBackend,
+  shade,
+  shadeToCanvas,
+  upload,
+  type Backend,
+  type ShadeOptions,
+} from 'datashader-js';
+import * as bundle from 'datashader-js/bundle';
+
+export async function usage(canvas: HTMLCanvasElement): Promise<void> {
+  const x = new Float64Array([0, 1]);
+  const y = new Float64Array([0, 1]);
+  const cvs = new Canvas({ width: 10, height: 10, xRange: [0, 1], yRange: [0, 1] });
+  const agg: Aggregate = await cvs.points(x, y, { agg: 'mean', values: x });
+  const data: Uint32Array | Float32Array = await agg.read();
+  const opts: ShadeOptions = { cmap: 'fire', how: 'log', spread: { mode: 'dynspread', maxPx: 2 } };
+  const img: ImageData = shade(agg, opts);
+  const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1 });
+  const gpuAgg = await cvs.points(pts, null, { agg: 'count_cat', keepOnGpu: true });
+  const { shade_ms } = await shadeToCanvas(gpuAgg, canvas, { colorKey: ['#ff0000'], background: '#000000' });
+  const { lo, hi } = normalize(agg as { data: Float32Array }, 'eq_hist');
+  const spread: { data: Float32Array; px: number } = dynspreadAggregate(new Float32Array(4), 2, 2);
+  const info = await gpuInfo();
+  const unsubscribe: () => boolean = onDeviceLost(({ reason }) => console.log(reason));
+  const backend: Backend = { upload: (xs, ys, values, ox, oy) => new Points({ backend: 'mine', n: xs.length, ox, oy, hasValues: values !== null, hasCats: false, ncat: 0 }) };
+  registerBackend('mine', () => backend, { auto: false });
+  const fire: [number, number, number][] = CMAPS.fire;
+  const err = new DeviceLostError('unknown', 'reset');
+  await new bundle.Canvas({ backend: 'cpu' }).points(x, y);
+  void [data, img, shade_ms, lo, hi, spread, info, unsubscribe, fire, err];
+
+  // @ts-expect-error unknown reduction
+  await cvs.points(x, y, { agg: 'median' });
+  // @ts-expect-error unknown normalization
+  shade(agg, { how: 'sqrt' });
+}
