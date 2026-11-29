@@ -30,6 +30,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: v0.69.0
@@ -40,9 +47,7 @@ jobs:
         run: pixi run -e bokeh dist-bokeh
       - run: pixi run -e bokeh playwright install --with-deps chromium
       - name: tests (CPU backend, including the install from the wheel)
-        run: >-
-          pixi run -e bokeh test-bokeh -rs -m "not gpu"
-          -k "not (test_saved_html_renders_from_an_empty_directory and webgpu)"
+        run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
       - uses: actions/upload-artifact@v4
         with:
           name: dist
