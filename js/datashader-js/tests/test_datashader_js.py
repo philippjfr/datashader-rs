@@ -119,15 +119,13 @@ def test_data_far_from_origin(ds_page, backend, agg):
 
 
 @pytest.mark.parametrize("agg", AGGS)
-def test_webgpu_matches_cpu(ds_page, webgpu_available, agg):
+def test_webgpu_matches_cpu(ds_page, require_webgpu, agg):
     """WebGPU and CPU agree except for float32 pixel-edge points (documented in the README).
 
     The GPU may fuse (x - lo) * scale, so a point within one float32 ulp of a pixel edge can
     land one pixel away. That moves the point between two cells; sum/mean also differ by
     float32 vs float64 accumulation.
     """
-    if not webgpu_available:
-        pytest.skip("no WebGPU adapter in this browser")
     n = 50_000
     x, y, v = dataset(n=n, seed=9)
     xr, yr = (0.1, 0.9), (0.2, 0.8)

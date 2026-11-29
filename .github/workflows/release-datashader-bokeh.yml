@@ -1,0 +1,67 @@
+# Builds the datashader-bokeh sdist and wheel (the sdist carries the built BokehJS extension,
+# so neither needs Node to install) and publishes them to PyPI with trusted publishing for a
+# tag datashader-bokeh-v<version>.
+name: Release datashader-bokeh
+
+on:
+  push:
+    tags:
+      - "datashader-bokeh-v*"
+  # Builds and tests the distributions without publishing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DATASHADER_TEST_WEBGPU: "0"
+
+jobs:
+  check:
+    name: Tag matches the package version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check_versions.py --tag "$GITHUB_REF_NAME"
+
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: v0.69.0
+          environments: bokeh
+          locked: true
+          cache: true
+      - name: sdist and wheel, twine check
+        run: pixi run -e bokeh dist-bokeh
+      - run: pixi run -e bokeh playwright install --with-deps chromium
+      - name: tests (CPU backend, including the install from the wheel)
+        run: >-
+          pixi run -e bokeh test-bokeh -rs -m "not gpu"
+          -k "not (test_saved_html_renders_from_an_empty_directory and webgpu)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/datashader-bokeh/
+
+  publish:
+    name: Publish to PyPI
+    needs: [check, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment:
+      name: datashader-bokeh
+      url: https://pypi.org/p/datashader-bokeh
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

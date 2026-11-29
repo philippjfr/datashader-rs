@@ -1,0 +1,79 @@
+# datashader-web
+
+[Datashader](https://datashader.org)'s 2D point aggregation, rebuilt for the browser and for native code. Millions of points are binned onto a pixel grid with `count`, `sum`, `mean`, `min`, `max` or a per-category count and shaded with datashader's normalizations and colormaps, giving the same grid as `ds.Canvas(...).points(df, 'x', 'y', agg)`. The aggregation runs on the GPU through WebGPU in the browser or Metal on macOS, and on the CPU in Rust, WebAssembly or plain JavaScript everywhere else.
+
+This repository holds all of the packages, which are versioned and released independently.
+
+| Package | Registry | What it is | Install |
+|---|---|---|---|
+| [datashader-core](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-core) | crates.io | The aggregation kernels in pure Rust, multi-threaded with rayon, dependency-free without default features | `cargo add datashader-core` |
+| [datashader-metal](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-metal) | crates.io | The same aggregation on Apple GPUs through Metal (macOS) | `cargo add datashader-metal` |
+| [datashader-wasm](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-wasm) | crates.io, npm | datashader-core compiled to WebAssembly with JavaScript bindings | `npm install datashader-wasm` |
+| [datashader-js](https://github.com/philippjfr/datashader-web/tree/main/js/datashader-js) | npm | Aggregation and shading in the browser: WebGPU, with WASM and JS CPU fallbacks | `npm install datashader-js` |
+| [datashader-rs](https://github.com/philippjfr/datashader-web/tree/main/crates/datashader-py) | PyPI | Python bindings for numpy arrays, with the Metal backend in the macOS wheels | `pip install datashader-rs` |
+| [datashader-bokeh](https://github.com/philippjfr/datashader-web/tree/main/python/datashader-bokeh) | PyPI | A Bokeh renderer that re-aggregates in the browser on every pan and zoom | `pip install datashader-bokeh` |
+
+## Examples
+
+Rust, with [datashader-core](https://docs.rs/datashader-core):
+
+```rust
+use datashader_core::{aggregate, Canvas, Options, Reduction};
+
+let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 600, 400)?;
+let grid = aggregate(Reduction::Mean, &x, &y, Some(&values), &canvas, &Options::parallel())?;
+let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
+```
+
+JavaScript, with datashader-js:
+
+```js
+import { Canvas, shade } from 'datashader-js';
+
+const cvs = new Canvas({ width: 600, height: 600, xRange: [-1, 1], yRange: [-1, 1] });
+const agg = await cvs.points(x, y, { agg: 'count' }); // WebGPU when available, else the CPU
+document.querySelector('canvas').getContext('2d').putImageData(shade(agg, { cmap: 'fire', how: 'eq_hist' }), 0, 0);
+```
+
+Bokeh, with datashader-bokeh:
+
+```python
+import numpy as np
+from bokeh.io import save
+from bokeh.models import ColumnDataSource
+from bokeh.plotting import figure
+
+from datashader_bokeh import DatashaderRenderer
+
+x, y = np.random.default_rng(0).normal(size=(2, 1_000_000)).astype(np.float32)
+fig = figure(width=800, height=600, x_range=(-4, 4), y_range=(-4, 4), active_scroll="wheel_zoom")
+fig.renderers.append(DatashaderRenderer(source=ColumnDataSource({"x": x, "y": y}), x="x", y="y", cmap="fire"))
+save(fig, "points.html")  # one self-contained file
+```
+
+Python, with datashader-rs:
+
+```python
+import numpy as np
+import datashader_rs
+
+x, y, v = np.random.default_rng(0).random((3, 10_000_000))
+counts = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "count")
+means = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", values=v, parallel=True)
+```
+
+Each package's README has the full API.
+
+## Browser requirements
+
+WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Without it, datashader-js and datashader-bokeh run on the CPU, in WebAssembly where the WASM backend is loaded and in plain JavaScript otherwise, which needs only ES2022. Points per column are capped by the adapter's storage buffer size, commonly 32M to 1G points.
+
+## More
+
+- [CONTRIBUTING.md](https://github.com/philippjfr/datashader-web/blob/main/CONTRIBUTING.md): development setup, tests and the release process.
+- [docs/notes](https://github.com/philippjfr/datashader-web/tree/main/docs/notes): design notes, precision analyses and benchmarks from the experiments these packages grew out of.
+- Each package has a CHANGELOG.md next to its README.
+
+## License
+
+BSD-3-Clause

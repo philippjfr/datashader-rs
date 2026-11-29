@@ -165,7 +165,7 @@ def test_viridis_is_the_default_colormap():
 
 @pytest.mark.slow
 def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
-    """The built dist/ (needs `pixi run build-pyodide`) cycles every control without errors."""
+    """The built dist/ (needs `pixi run -e panel build-pyodide`) cycles every control without errors."""
     import functools
     import http.server
     import threading

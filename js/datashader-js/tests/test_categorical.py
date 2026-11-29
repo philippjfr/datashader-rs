@@ -78,10 +78,8 @@ def test_count_cat_matches_datashader(ds_page, webgpu_available, backend, ncat):
     assert np.abs(got - ref).sum() <= 12
 
 
-def test_cpu_and_gpu_agree(ds_page, webgpu_available):
+def test_cpu_and_gpu_agree(ds_page, require_webgpu):
     """Both backends place points identically (same float32 arithmetic)."""
-    if not webgpu_available:
-        pytest.skip("no WebGPU adapter")
     x, y, c = dataset(n=60_000, ncat=5, seed=8)
     cpu, _ = run_agg(ds_page, "cpu", x, y, c, 5, xr=(0.1, 0.9), yr=(0.2, 0.8))
     gpu, _ = run_agg(ds_page, "webgpu", x, y, c, 5, xr=(0.1, 0.9), yr=(0.2, 0.8))

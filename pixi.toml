@@ -20,6 +20,7 @@ pytest = "*"
 maturin = ">=1.9,<2"
 pip = "*"
 ruff = "*"
+twine = "*"
 
 [feature.rust.tasks]
 build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
@@ -31,10 +32,20 @@ lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/dat
 lint = { depends-on = ["lint-rust", "lint-python"] }
 wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 
+# ---------------------------------------------------------------- Node and the npm workspaces
+
+# Node for every environment that builds or tests an npm package. `npm ci` installs all
+# workspaces at the repository root (datashader-wasm, datashader-js, the Bokeh extension).
+
+[feature.node.dependencies]
+nodejs = ">=24"
+
+[feature.node.tasks]
+npm-install = "npm ci"
+
 # ---------------------------------------------------------------- datashader-wasm (crate and npm package)
 
 [feature.wasm.dependencies]
-nodejs = ">=22"
 python = "3.13.*"
 numpy = "*"
 pandas = "*"
@@ -49,13 +60,56 @@ test-wasm = { depends-on = ["test-wasm-rust", "test-wasm-node"] }
 bench-wasm = { cmd = "node tests/node/bench.mjs", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 
+# ---------------------------------------------------------------- datashader-js (npm package)
+
+[feature.js.dependencies]
+python = "3.13.*"
+numpy = "*"
+pandas = "*"
+pillow = "*"
+datashader = "*"
+pytest = "*"
+pytest-playwright = "*"
+# The driver must match playwright-python, or browser launches fail.
+playwright = "1.65.*"
+ruff = "*"
+
+[feature.js.tasks]
+# Every workspace with a build script, in workspace order: datashader-wasm (wasm-pack), then
+# datashader-js (types/ and dist/).
+build-npm = "npm run build"
+typecheck-js = "npm run typecheck"
+test-js-node = { cmd = "npm test", cwd = "js/datashader-js" }
+# The browser suite against src/ (bundle tests skip unless dist/ is built).
+test-js = { cmd = "pytest tests -v", cwd = "js/datashader-js" }
+test-js-bundle = { cmd = "pytest tests/test_bundle.py -v", cwd = "js/datashader-js", depends-on = ["build-npm"] }
+pack-js = { cmd = "npm pack --dry-run", cwd = "js/datashader-js" }
+lint-js = { cmd = "ruff check . && ruff format --check .", cwd = "js/datashader-js" }
+
+# ---------------------------------------------------------------- examples/panel (Panel JSComponent demo)
+
+[feature.panel.dependencies]
+panel = ">=1.10"
+panel-material-ui = "*"
+param = "*"
+psutil = "*"
+matplotlib-base = "*"
+colorcet = "*"
+
+[feature.panel.tasks]
+test-panel = { cmd = "pytest tests -v", cwd = "examples/panel" }
+lint-panel = { cmd = "ruff check . && ruff format --check .", cwd = "examples/panel" }
+# 20M points are sent as ~240 MB of binary buffers; Tornado defaults to 20 MB per message.
+app = { cmd = "panel serve app.py --port 5077 --websocket-max-message-size 1073741824", cwd = "examples/panel" }
+build-pyodide = { cmd = "python manual_tests/build_pyodide.py", cwd = "examples/panel" }
+serve-pyodide = { cmd = "python -m http.server 8777 --bind 127.0.0.1 --directory dist", cwd = "examples/panel" }
+
 # ---------------------------------------------------------------- datashader-bokeh (Bokeh extension)
 
 [feature.bokeh.dependencies]
 python = "3.13.*"
 # The extension is built against one Bokeh minor; keep in sync with pyproject.toml and package.json.
 bokeh = "3.10.*"
-nodejs = ">=24"
 numpy = "*"
 pandas = "*"
 datashader = "*"
@@ -80,7 +134,6 @@ datashader-bokeh = { path = "python/datashader-bokeh", editable = true }
 no-build-isolation = ["datashader-bokeh"]
 
 [feature.bokeh.tasks]
-npm-install = "npm ci"
 build-js = { cmd = "python python/datashader-bokeh/hatch_build.py", depends-on = ["npm-install"] }
 test-bokeh = { cmd = "pytest python/datashader-bokeh/tests -v", depends-on = ["build-js"] }
 demo = { cmd = "python examples/bokeh/demo.py", depends-on = ["build-js"] }
@@ -91,5 +144,7 @@ lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh && ruff format -
 
 [environments]
 rust = ["rust"]
-wasm = ["wasm"]
-bokeh = ["bokeh"]
+wasm = ["node", "wasm"]
+js = ["node", "js"]
+panel = ["node", "js", "panel"]
+bokeh = ["node", "bokeh"]
