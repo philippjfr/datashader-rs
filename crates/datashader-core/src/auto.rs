@@ -1,11 +1,12 @@
 //! Picks a layout and partitioning for `strategy="auto"`.
 //!
-//! The thresholds were calibrated on an Apple M-series machine (see README). The model is
+//! The thresholds were calibrated on an Apple M-series machine (see docs/notes/datashader-rs.md in the repository). The model is
 //! that a per-thread grid is fast while the part of it a thread touches stays in L2, and
 //! that tiling pays for an extra pass over the points, so it only wins when it avoids
 //! misses or the cost of allocating and merging one grid per thread.
 
-use crate::core::{Axis, Kind, LayoutKind, Reduction};
+use crate::kernels::threads;
+use crate::{Axis, Float, Kind, LayoutKind, Reduction};
 
 /// Cache line size used to count touched memory.
 const LINE: usize = 128;
@@ -22,29 +23,6 @@ const GRID_BYTES_PER_POINT: usize = 48;
 const MIN_TILED_POINTS: usize = 1 << 19;
 /// Canvases smaller than this keep the plain u32 layouts, where narrow counters do not pay.
 const NARROW_MIN_CELLS: usize = 1 << 16;
-
-pub struct Choice {
-    pub kind: Kind,
-    pub layout: LayoutKind,
-}
-
-impl Choice {
-    /// The equivalent explicit strategy string.
-    pub fn name(&self) -> String {
-        let kind = match self.kind {
-            Kind::Grid => "grid",
-            Kind::Tiled => "tiled",
-        };
-        let layout = match self.layout {
-            LayoutKind::Separate => "separate",
-            LayoutKind::Interleaved => "interleaved",
-            LayoutKind::Packed => "packed",
-            LayoutKind::U16 => "u16",
-            LayoutKind::U8 => "u8",
-        };
-        format!("{kind}_{layout}")
-    }
-}
 
 /// Narrow counters need no extra memory (sparse carries) and shrink the footprint,
 /// so they are the default once the canvas is big enough to matter.
@@ -66,23 +44,16 @@ fn cell_bytes(red: Reduction, layout: LayoutKind) -> usize {
     }
 }
 
-pub fn choose(
+pub(crate) fn choose<T: Float>(
     red: Reduction,
-    (xs, ys): (&[f64], &[f64]),
+    (xs, ys): (&[T], &[T]),
     (ax, ay): (&Axis, &Axis),
     parallel: bool,
-) -> Choice {
+) -> (Kind, LayoutKind) {
     let cells = ax.n * ay.n;
     let layout = layout(red, cells);
-    let grid = Choice {
-        kind: Kind::Grid,
-        layout,
-    };
-    let threads = if parallel {
-        rayon::current_num_threads()
-    } else {
-        1
-    };
+    let grid = (Kind::Grid, layout);
+    let threads = if parallel { threads() } else { 1 };
     let budget = if parallel {
         L2_BUDGET
     } else {
@@ -93,14 +64,14 @@ pub fn choose(
     if n < MIN_TILED_POINTS {
         return grid;
     }
-    let tiled = Choice {
-        kind: Kind::Tiled,
-        layout: if red == Reduction::Mean {
+    let tiled = (
+        Kind::Tiled,
+        if red == Reduction::Mean {
             LayoutKind::Packed
         } else {
             LayoutKind::Separate
         },
-    };
+    );
     if threads * bytes > GRID_BYTES_PER_POINT * n {
         return tiled;
     }
@@ -120,9 +91,9 @@ pub fn choose(
 /// Counts the cache lines hit by a contiguous window of the input, which keeps sorted input
 /// looking like what one thread's slice looks like, then extrapolates to `per_thread` points
 /// assuming the points spread uniformly over the lines seen.
-fn working_set(
-    xs: &[f64],
-    ys: &[f64],
+fn working_set<T: Float>(
+    xs: &[T],
+    ys: &[T],
     (ax, ay): (&Axis, &Axis),
     cell_bytes: usize,
     per_thread: usize,
@@ -132,7 +103,7 @@ fn working_set(
     let start = (xs.len() - k) / 2;
     let mut seen = vec![0u64; total_lines.div_ceil(64)];
     for (&x, &y) in xs[start..start + k].iter().zip(&ys[start..start + k]) {
-        if let (Some(px), Some(py)) = (ax.pixel(x), ay.pixel(y)) {
+        if let (Some(px), Some(py)) = (ax.pixel(x.to_f64()), ay.pixel(y.to_f64())) {
             let line = (py * ax.n + px) * cell_bytes / LINE;
             seen[line / 64] |= 1 << (line % 64);
         }

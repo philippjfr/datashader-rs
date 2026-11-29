@@ -1,0 +1,25 @@
+[package]
+name = "datashader-core"
+description = "Datashader's 2D point aggregation (count, sum, mean, min, max, count_cat) in pure Rust"
+readme = "README.md"
+keywords = ["datashader", "aggregation", "rasterization", "visualization", "histogram"]
+categories = ["science", "visualization", "algorithms", "wasm"]
+documentation = "https://docs.rs/datashader-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[features]
+default = ["parallel"]
+# Multi-threaded aggregation with rayon. Without it every call runs on the calling thread,
+# which is what wasm32-unknown-unknown builds need.
+parallel = ["dep:rayon"]
+
+[dependencies]
+rayon = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true

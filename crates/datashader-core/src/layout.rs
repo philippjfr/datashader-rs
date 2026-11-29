@@ -1,12 +1,49 @@
 //! Accumulator layouts. Each one owns the cells of one grid (a whole canvas for per-thread
 //! grids, one stripe for tiling) and knows how to combine several grids into the output.
 
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-#[derive(Debug)]
+/// Cells of an aggregate, row-major. `Count` produces `U32`, every other reduction `F64`.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     U32(Vec<u32>),
     F64(Vec<f64>),
+}
+
+impl Output {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::U32(v) => v.len(),
+            Self::F64(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn as_u32(&self) -> Option<&[u32]> {
+        match self {
+            Self::U32(v) => Some(v),
+            Self::F64(_) => None,
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<&[f64]> {
+        match self {
+            Self::F64(v) => Some(v),
+            Self::U32(_) => None,
+        }
+    }
+
+    /// The cells as `f64`, converting counts.
+    pub fn into_f64(self) -> Vec<f64> {
+        match self {
+            Self::U32(v) => v.into_iter().map(f64::from).collect(),
+            Self::F64(v) => v,
+        }
+    }
 }
 
 /// Element types a layout can produce.
@@ -27,13 +64,16 @@ impl Element for f64 {
 }
 
 /// Cells combined per rayon task when merging grids.
+#[cfg(feature = "parallel")]
 const MERGE_CHUNK: usize = 1 << 13;
 
 pub trait Layout: Send + Sync + Sized {
     type Out: Element;
     /// Whether `add` looks at the value; lets the tiled path skip storing it.
+    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     const USES_VALUES: bool;
     /// Bytes per cell, used to size tiles.
+    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     const CELL_BYTES: usize;
 
     fn new(cells: usize) -> Self;
@@ -59,13 +99,15 @@ pub trait Layout: Send + Sync + Sized {
 }
 
 fn merge_chunks<T: Send>(out: &mut [T], parallel: bool, f: impl Fn(usize, &mut [T]) + Send + Sync) {
+    #[cfg(feature = "parallel")]
     if parallel && out.len() > MERGE_CHUNK {
         out.par_chunks_mut(MERGE_CHUNK)
             .enumerate()
             .for_each(|(i, chunk)| f(i * MERGE_CHUNK, chunk));
-    } else {
-        f(0, out);
+        return;
     }
+    let _ = parallel;
+    f(0, out);
 }
 
 /// Merges `rest` into `first` in place, so a single grid is returned without a copy.

@@ -8,32 +8,9 @@
 
 use rayon::prelude::*;
 
-use crate::core::{for_each_pixel, Axis};
+use crate::kernels::{for_each_pixel, threads};
 use crate::layout::Layout;
-
-/// Tunable knobs, exposed through the strategy string for experiments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tuning {
-    /// Target number of stripes; the actual count follows from the row granularity.
-    pub stripes: usize,
-    /// Upper bound on one stripe's accumulator size.
-    pub tile_bytes: usize,
-    /// Points binned per round across all threads; 0 picks a size from the input length.
-    pub round: usize,
-    /// Upper bound on the bytes of binning buffers; larger requests are an error.
-    pub max_buffer_bytes: usize,
-}
-
-impl Default for Tuning {
-    fn default() -> Self {
-        Self {
-            stripes: 128,
-            tile_bytes: 256 << 10,
-            round: 0,
-            max_buffer_bytes: 2 << 30,
-        }
-    }
-}
+use crate::{Axis, Error, Float, Tuning};
 
 /// A binned point: stripe-local cell index, plus the value when the layout needs it.
 trait Record: Copy + Send + Sync {
@@ -111,32 +88,32 @@ fn buffer_bytes<R: Record>(round: usize) -> usize {
     2 * 2 * round * std::mem::size_of::<R>()
 }
 
-pub fn aggregate<L: Layout>(
-    xs: &[f64],
-    ys: &[f64],
-    vs: Option<&[f64]>,
+pub(crate) fn aggregate<L: Layout, T: Float>(
+    xs: &[T],
+    ys: &[T],
+    vs: Option<&[T]>,
     ax: &Axis,
     ay: &Axis,
     tuning: &Tuning,
-) -> Result<Vec<L::Out>, String> {
+) -> Result<Vec<L::Out>, Error> {
     if L::USES_VALUES {
-        aggregate_with::<L, WithValue>(xs, ys, vs, ax, ay, tuning)
+        aggregate_with::<L, WithValue, T>(xs, ys, vs, ax, ay, tuning)
     } else {
-        aggregate_with::<L, u32>(xs, ys, vs, ax, ay, tuning)
+        aggregate_with::<L, u32, T>(xs, ys, vs, ax, ay, tuning)
     }
 }
 
-fn aggregate_with<L: Layout, R: Record>(
-    xs: &[f64],
-    ys: &[f64],
-    vs: Option<&[f64]>,
+fn aggregate_with<L: Layout, R: Record, T: Float>(
+    xs: &[T],
+    ys: &[T],
+    vs: Option<&[T]>,
     ax: &Axis,
     ay: &Axis,
     tuning: &Tuning,
-) -> Result<Vec<L::Out>, String> {
+) -> Result<Vec<L::Out>, Error> {
     let (w, h) = (ax.n, ay.n);
     let plan = Plan::new::<L>(w, h, tuning);
-    let threads = rayon::current_num_threads();
+    let threads = threads();
     // Rounds large enough to amortise thread wake-ups, small enough to stay in cache.
     let round = match tuning.round {
         0 => (xs.len() / 10).clamp(1 << 20, 4 << 20),
@@ -144,11 +121,11 @@ fn aggregate_with<L: Layout, R: Record>(
     };
     let need = buffer_bytes::<R>(round);
     if need > tuning.max_buffer_bytes {
-        return Err(format!(
-            "tiled round of {round} points needs up to {need} bytes of buffers, \
-             above the limit of {}",
-            tuning.max_buffer_bytes
-        ));
+        return Err(Error::BufferLimit {
+            round,
+            needed: need,
+            limit: tuning.max_buffer_bytes,
+        });
     }
 
     let mut stripes: Vec<L> = (0..plan.count)
@@ -176,7 +153,7 @@ fn aggregate_with<L: Layout, R: Record>(
                 let start = lo.min(xs.len());
                 let end = (lo + step).min((t + 1) * slice).min(xs.len());
                 bs.iter_mut().for_each(Vec::clear);
-                bin::<R>(
+                bin::<R, T>(
                     &xs[start..end],
                     &ys[start..end],
                     vs.map(|v| &v[start..end]),
@@ -233,10 +210,10 @@ fn aggregate_with<L: Layout, R: Record>(
     Ok(out)
 }
 
-fn bin<R: Record>(
-    xs: &[f64],
-    ys: &[f64],
-    vs: Option<&[f64]>,
+fn bin<R: Record, T: Float>(
+    xs: &[T],
+    ys: &[T],
+    vs: Option<&[T]>,
     (ax, ay): (&Axis, &Axis),
     (shift, mask): (u32, usize),
     buckets: &mut [Vec<R>],
@@ -244,8 +221,10 @@ fn bin<R: Record>(
     let w = ax.n;
     for_each_pixel(xs, ys, ax, ay, |i, px, py| {
         let v = match vs {
-            Some(vs) if vs[i].is_nan() => return,
-            Some(vs) => vs[i],
+            Some(vs) => match vs[i].to_f64() {
+                v if v.is_nan() => return,
+                v => v,
+            },
             None => 0.0,
         };
         buckets[py >> shift].push(R::new(((py & mask) * w + px) as u32, v));

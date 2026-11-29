@@ -1,0 +1,27 @@
+# datashader-core
+
+[Datashader](https://datashader.org)'s 2D point aggregation in pure Rust. Points are binned onto a fixed canvas and reduced per pixel with `count`, `sum`, `mean`, `min`, `max` or a per-category count, giving the same grid as `ds.Canvas(...).points(df, 'x', 'y', agg)` with linear axes.
+
+```rust
+use datashader_core::{aggregate, Canvas, Options, Reduction};
+
+let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 600, 400)?;
+let grid = aggregate(Reduction::Mean, &x, &y, Some(&values), &canvas, &Options::parallel())?;
+assert_eq!(grid.shape(), [400, 600]);
+let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
+```
+
+- Inputs are `f32` or `f64` slices. Coordinates are mapped to pixels in `f64` exactly as datashader does (`int(v * scale + translate)`, inclusive bounds, the upper bound folded into the last bin), so counts, minima and maxima match datashader bit for bit.
+- NaN or out-of-range coordinates are dropped and NaN values are skipped. `count` returns `u32` cells; the other reductions return `f64` with NaN for empty cells.
+- `count_cat` counts per category from integer codes into a `(height, width, ncat)` grid, like `ds.by('cat', ds.count())`.
+
+## Features
+
+- `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.
+- Without default features the crate has no dependencies and builds for `wasm32-unknown-unknown`.
+
+The Python package [datashader-rs](https://pypi.org/project/datashader-rs/) wraps this crate for numpy arrays.
+
+## License
+
+BSD-3-Clause

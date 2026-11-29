@@ -1,0 +1,141 @@
+use crate::Error;
+
+/// One linear axis: a data range, inclusive on both ends, mapped onto `n` bins.
+///
+/// The mapping reproduces datashader's `LinearAxis.compute_scale_and_translate` and
+/// `Point._build_extend`: `scale = n / (hi - lo)`, `translate = -lo * scale`, and the bin of
+/// `v` is `int(v * scale + translate)`. Points on `hi` fold into the last bin; NaN and
+/// out-of-range values are dropped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    lo: f64,
+    hi: f64,
+    scale: f64,
+    translate: f64,
+    pub(crate) n: usize,
+}
+
+impl Axis {
+    /// Fails if `n` is zero or the range is not finite with `lo < hi`.
+    pub fn new(lo: f64, hi: f64, n: usize) -> Result<Self, Error> {
+        if n == 0 {
+            return Err(Error::NoBins);
+        }
+        let scale = n as f64 / (hi - lo);
+        if !(lo.is_finite() && hi.is_finite() && scale.is_finite() && scale > 0.0) {
+            return Err(Error::InvalidRange { lo, hi });
+        }
+        Ok(Self {
+            lo,
+            hi,
+            scale,
+            translate: -lo * scale,
+            n,
+        })
+    }
+
+    /// Bin of `v`, or `None` if it is NaN or outside the range.
+    #[inline(always)]
+    pub fn pixel(&self, v: f64) -> Option<usize> {
+        // NaN fails both comparisons, so it is skipped here.
+        if !(self.lo <= v && v <= self.hi) {
+            return None;
+        }
+        // The saturating cast sends the tiny negatives from rounding to 0, like `int()`.
+        // The upper bound lands on bin `n` and is folded into the last bin.
+        Some(((v * self.scale + self.translate) as usize).min(self.n - 1))
+    }
+
+    /// Lower bound of the range.
+    pub fn lo(&self) -> f64 {
+        self.lo
+    }
+
+    /// Upper bound of the range.
+    pub fn hi(&self) -> f64 {
+        self.hi
+    }
+
+    /// Bins per data unit, `n / (hi - lo)`.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// `-lo * scale`, so that the bin is `v * scale + translate`.
+    pub fn translate(&self) -> f64 {
+        self.translate
+    }
+
+    /// Number of bins.
+    pub fn bins(&self) -> usize {
+        self.n
+    }
+}
+
+/// A `width` by `height` grid over explicit x and y ranges, like `ds.Canvas` with linear axes.
+///
+/// Aggregates are row-major with shape `(height, width)`: row `j` holds the bins of the
+/// `j`-th y bin counted from `y_range.0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Canvas {
+    x: Axis,
+    y: Axis,
+}
+
+impl Canvas {
+    /// ```
+    /// let canvas = datashader_core::Canvas::new((0.0, 1.0), (0.0, 1.0), 600, 400)?;
+    /// assert_eq!(canvas.shape(), [400, 600]);
+    /// # Ok::<(), datashader_core::Error>(())
+    /// ```
+    pub fn new(
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            x: Axis::new(x_range.0, x_range.1, width)?,
+            y: Axis::new(y_range.0, y_range.1, height)?,
+        })
+    }
+
+    pub fn from_axes(x: Axis, y: Axis) -> Self {
+        Self { x, y }
+    }
+
+    pub fn x(&self) -> &Axis {
+        &self.x
+    }
+
+    pub fn y(&self) -> &Axis {
+        &self.y
+    }
+
+    pub fn width(&self) -> usize {
+        self.x.n
+    }
+
+    pub fn height(&self) -> usize {
+        self.y.n
+    }
+
+    /// `[height, width]`.
+    pub fn shape(&self) -> [usize; 2] {
+        [self.y.n, self.x.n]
+    }
+
+    /// `width * height`.
+    pub fn cells(&self) -> usize {
+        self.x.n * self.y.n
+    }
+
+    /// Row-major cell of a point, or `None` if it falls outside the canvas.
+    #[inline(always)]
+    pub fn cell(&self, x: f64, y: f64) -> Option<usize> {
+        match (self.x.pixel(x), self.y.pixel(y)) {
+            (Some(px), Some(py)) => Some(py * self.x.n + px),
+            _ => None,
+        }
+    }
+}
