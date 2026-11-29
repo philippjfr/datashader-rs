@@ -12,3 +12,5 @@ pkg/
 screenshots/
 *.tsbuildinfo
 .claude/
+examples/bokeh/demo.html
+python/datashader-bokeh/extension/.bokeh

@@ -1,0 +1,54 @@
+[build-system]
+# bokeh is added by the build hook when it has to run `bokeh build` (see hatch_build.py).
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "datashader-bokeh"
+version = "0.1.0"
+description = "A Bokeh renderer that aggregates and shades millions of points in the browser with datashader-js (WebGPU, CPU fallback)."
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Philipp Rudiger" }]
+keywords = ["bokeh", "datashader", "webgpu", "visualization", "big-data"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: JavaScript",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+# The bundled extension is built against BokehJS internals, which change between minor
+# releases; keep in sync with BOKEH_MINOR in src/datashader_bokeh/__init__.py.
+dependencies = ["bokeh>=3.10,<3.11", "numpy"]
+
+[project.urls]
+Homepage = "https://github.com/philippjfr/datashader-web/tree/main/python/datashader-bokeh"
+Repository = "https://github.com/philippjfr/datashader-web"
+Issues = "https://github.com/philippjfr/datashader-web/issues"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build]
+# The built extension is gitignored, so it is listed explicitly.
+artifacts = ["src/datashader_bokeh/dist/*.js", "src/datashader_bokeh/dist/build-info.json"]
+
+[tool.hatch.build.targets.sdist]
+# Anchored patterns: unanchored ones would also match inside extension/node_modules.
+include = [
+    "/src/datashader_bokeh",
+    "/extension/*.ts",
+    "/extension/*.json",
+    "/tests",
+    "/hatch_build.py",
+    "/README.md",
+    "/LICENSE",
+]
+exclude = ["node_modules", "__pycache__"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/datashader_bokeh"]
