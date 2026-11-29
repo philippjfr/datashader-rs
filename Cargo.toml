@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/datashader-core"]
+members = ["crates/datashader-core", "crates/datashader-metal"]
 
 [workspace.package]
 version = "0.1.0"
