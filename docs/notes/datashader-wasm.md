@@ -30,7 +30,7 @@ Shipped: **85,245 bytes raw, 30,172 bytes gzipped** (`datashader_wasm_bg.wasm`),
 
 ## Speed: resident aggregation vs datashader.js's CPU loop
 
-`pixi run -e wasm bench-wasm` (`tests/node/bench.mjs`): float32 points as offsets from the data minimum (the same storage as datashader.js), five Gaussian clusters, 800x600 canvas, median of 5 calls after a warm-up. "js cpu" is `Canvas.points` on a datashader.js `upload(..., {backend: 'cpu'})`, imported from `js/datashader-import/datashader.js` (it loads in Node without WebGPU). "upload" is creating the resident points from float64 arrays.
+`pixi run -e wasm bench-wasm` (`tests/node/bench.mjs`): float32 points as offsets from the data minimum (the same storage as datashader.js), five Gaussian clusters, 800x600 canvas, median of 5 calls after a warm-up. "js cpu" is `Canvas.points` on a datashader.js `upload(..., {backend: 'cpu'})`, imported from `js/datashader-js/src/datashader.js` (it loads in Node without WebGPU). "upload" is creating the resident points from float64 arrays.
 
 | points | agg | wasm ms | js cpu ms | js / wasm |
 |---|---|---|---|---|
@@ -60,3 +60,38 @@ Aggregation in WASM is 1.5 to 3x faster from 1e6 points on and never slower; at 
 datashader-core maps in float64. For float32 points the range bounds are subtracted from the origin in float64 and then rounded to float32, exactly as datashader.js does, so range inclusion is identical to the JS CPU and WebGPU backends. Without the rounding, a point exactly on the upper bound could round past the float64 bound and be dropped, which the corner points in the parity data would hit. Bins then come from core's float64 `v * scale + translate` where datashader.js computes `floor(f32(f32(v - lo) * scale))`, so a point within float32 rounding of an interior pixel edge can land one pixel apart from the JS backends. The parity suite's random data has none, and WASM and the JS CPU backend agree cell for cell on all 57 float32 cases.
 
 Against datashader (conda-forge) the suite checks float64 points bit for bit (count, count_cat, min, max) and sum/mean to 1e-12, and float32 points against datashader run on the same float32 offsets and rounded bounds. Cases: 20k random points with 2% NaN in x, y and values, points on all corners and edges of the ranges, one float64 ulp outside and far outside; data at 1e6 from zero; no values or categories; empty input. Canvases 37x23, 200x150, 1x1.
+
+## datashader.js integration
+
+`datashader-js/wasm` (`js/datashader-js/src/wasm.js`) registers backend `'wasm'` with `auto: true`, so `'auto'` tries WebGPU, then WASM, then the JS loop. `WasmPoints` takes the float32 offset columns and origin that `upload()` already computes for every backend and writes them straight into the WASM views, so there is no second conversion. The loader imports and instantiates datashader-wasm on first use and caches the result, failures included: an explicit `backend: 'wasm'` rethrows, `'auto'` warns and moves on.
+
+datashader-wasm is a regular dependency of datashader-js rather than an optional peer: the `wasm` entry imports it, and a peer would only push an install step onto every user of that entry. The core entry never imports it, so `datashader-js` and `datashader-js/bundle` stay free of it (the tarball install is 90 kB). npm workspaces list `crates/datashader-wasm` before `js/*`, so the root `npm run build` builds the wasm package (wasm-pack, which needs the Rust toolchain) before datashader-js's bundles. The npm manifest is a committed `crates/datashader-wasm/package.json` pointing into `pkg/`, and wasm-pack runs with `--no-pack`, which is what makes the crate directory a workspace that exists before anything is built; it also works with the root `.npmrc`'s `install-strategy=linked` (datashader-js gets `node_modules/datashader-wasm` linked to the crate).
+
+`dist/datashader-wasm.mjs` aliases `datashader-wasm` to its inline build. esbuild, without code splitting, turns the dynamic `import()` into a lazy module initialiser, so the base64 is decoded and compiled only when the backend is first used and the file still has no `import()` or `import.meta`. Sizes: `dist/datashader.mjs` 95.2 kB / 28.5 kB gzipped (min 62.8 / 23.5), `dist/datashader-wasm.mjs` 232.0 / 77.3 (min 183.6 / 69.6).
+
+`fallbackBackend()` returns the first `'auto'` backend not registered with `gpu: true` that loads; the Panel component switches to it after more than three device losses in ten seconds (it still lands on `'cpu'` there, because the Panel module inlines the src files without the wasm entry).
+
+### Browser benchmark
+
+`js/datashader-js/manual_tests/bench_wasm.py`, headless Chromium 159 on an M-series Mac, five Gaussian clusters, resident points, median of 7 `Canvas.points` calls (results in `bench_wasm_results.json`):
+
+| points | canvas | agg | js cpu ms | wasm ms | cpu / wasm |
+|---|---|---|---|---|---|
+| 1e5 | - | upload | 2.9 | 13.3 | 0.22 |
+| 1e5 | 600x600 | count | 0.6 | 0.6 | 1.00 |
+| 1e5 | 600x600 | sum | 1.7 | 0.4 | 4.25 |
+| 1e5 | 600x600 | count_cat | 2.0 | 1.0 | 2.00 |
+| 1e5 | 1600x1000 | mean | 5.1 | 3.2 | 1.59 |
+| 1e5 | 1600x1000 | count_cat | 3.1 | 4.1 | 0.76 |
+| 1e6 | - | upload | 5.4 | 10.3 | 0.52 |
+| 1e6 | 600x600 | count | 4.5 | 1.7 | 2.65 |
+| 1e6 | 600x600 | mean | 5.9 | 2.4 | 2.46 |
+| 1e6 | 1600x1000 | sum | 14.8 | 5.0 | 2.96 |
+| 1e6 | 1600x1000 | count_cat | 13.5 | 8.3 | 1.63 |
+| 5e6 | - | upload | 23.5 | 43.4 | 0.54 |
+| 5e6 | 600x600 | count | 22.2 | 7.5 | 2.96 |
+| 5e6 | 600x600 | max | 34.0 | 10.2 | 3.33 |
+| 5e6 | 1600x1000 | mean | 49.2 | 20.4 | 2.41 |
+| 5e6 | 1600x1000 | count_cat | 39.2 | 23.5 | 1.67 |
+
+Aggregation in WASM is 1.6 to 5x faster from 1e6 points on and at least as fast at 1e5, with one exception: count_cat at 1e5 points on a 1600x1000x5 grid (0.76x), where zeroing and copying out the 32 MB grid outweighs the 1e5 point updates. Upload is about 2x slower (it copies the float32 columns into WASM memory, which also grows), and the first upload includes compiling the module (about 10 ms). Since re-aggregation dominates interactive use, `'auto'` prefers WASM at every size; picking by size would only pay off for categorical aggregates of small data on large canvases.

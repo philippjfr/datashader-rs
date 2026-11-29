@@ -9,15 +9,9 @@ export const ds = await import(new URL('datashader_wasm.js', pkg));
 ds.initSync({ module: readFileSync(new URL('datashader_wasm_bg.wasm', pkg)) });
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
-const candidates = [
-  process.env.DATASHADER_JS,
-  `${root}js/datashader-js/datashader.js`,
-  `${root}js/datashader-js/src/datashader.js`,
-  `${root}js/datashader-import/datashader.js`,
-].filter(Boolean);
-const jsPath = candidates.find((p) => existsSync(p));
+const jsPath = process.env.DATASHADER_JS ?? `${root}js/datashader-js/src/datashader.js`;
 /** datashader.js (its CPU backend runs in Node), or null if it is not in the checkout. */
-export const dsjs = jsPath ? await import(pathToFileURL(jsPath)) : null;
+export const dsjs = existsSync(jsPath) ? await import(pathToFileURL(jsPath)) : null;
 
 /**
  * Uploads like datashader.js: float32 offsets from the finite minimum, or float64 as is.

@@ -1,5 +1,5 @@
-// Run after `wasm-pack build --target web`: adds the inline entry point and completes
-// pkg/package.json with the fields wasm-pack does not write.
+// Run after `wasm-pack build --target web --no-pack`: adds the inline entry point to pkg/.
+// The npm manifest is package.json next to Cargo.toml, so wasm-pack does not write one.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -20,30 +20,9 @@ function __inline_wasm_bytes() {
 }
 `;
 writeFileSync(pkg + 'datashader_wasm_inline.js', glue.replace(urlExpr, '__inline_wasm_bytes()') + decoder);
+// `[Symbol.dispose]` needs lib esnext.disposable, which would break type checks of consumers
+// on ES2022 libs; the method still exists at runtime.
+const dts = pkg + 'datashader_wasm.d.ts';
+writeFileSync(dts, readFileSync(dts, 'utf8').replace(/^\s*\[Symbol\.dispose\]\(\): void;\n/gm, ''));
 writeFileSync(pkg + 'datashader_wasm_inline.d.ts', "export * from './datashader_wasm.js';\nexport { default } from './datashader_wasm.js';\n");
-
-const path = pkg + 'package.json';
-const meta = JSON.parse(readFileSync(path, 'utf8'));
-meta.repository = { ...meta.repository, url: 'git+https://github.com/philippjfr/datashader-web.git', directory: 'crates/datashader-wasm' };
-meta.files = [
-  'datashader_wasm_bg.wasm',
-  'datashader_wasm_bg.wasm.d.ts',
-  'datashader_wasm.js',
-  'datashader_wasm.d.ts',
-  'datashader_wasm_inline.js',
-  'datashader_wasm_inline.d.ts',
-  'README.md',
-  'LICENSE',
-];
-meta.module = 'datashader_wasm.js';
-meta.exports = {
-  '.': { types: './datashader_wasm.d.ts', default: './datashader_wasm.js' },
-  './inline': { types: './datashader_wasm_inline.d.ts', default: './datashader_wasm_inline.js' },
-  './datashader_wasm_bg.wasm': './datashader_wasm_bg.wasm',
-  './package.json': './package.json',
-};
-meta.sideEffects = false;
-meta.bugs = { url: 'https://github.com/philippjfr/datashader-web/issues' };
-meta.keywords = [...new Set([...(meta.keywords ?? []), 'webassembly', 'datashader-js'])];
-writeFileSync(path, JSON.stringify(meta, null, 2) + '\n');
 console.log(`pkg ready: ${wasm.length} bytes of wasm`);

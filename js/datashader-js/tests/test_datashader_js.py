@@ -1,10 +1,12 @@
-"""datashader.js against datashader: aggregation (CPU and WebGPU) and shade normalization."""
+"""datashader.js against datashader: aggregation (CPU, WASM and WebGPU) and shade normalization."""
 
 import datashader as ds
 import datashader.transfer_functions as tf
 import numpy as np
 import pandas as pd
 import pytest
+
+from conftest import enable_wasm
 
 W = H = 40
 AGGS = ["count", "sum", "mean", "min", "max"]
@@ -86,11 +88,13 @@ def assert_matches(js, ref, agg, mismatch_budget):
 
 
 @pytest.mark.parametrize("agg", AGGS)
-@pytest.mark.parametrize("backend", ["cpu", "webgpu"])
+@pytest.mark.parametrize("backend", ["cpu", "webgpu", "wasm"])
 def test_aggregate_matches_datashader(ds_page, webgpu_available, backend, agg):
-    """Both backends reproduce ds.Canvas.points, including NaN, bounds and out-of-range points."""
+    """Every backend reproduces ds.Canvas.points, including NaN, bounds and out-of-range points."""
     if backend == "webgpu" and not webgpu_available:
         pytest.skip("no WebGPU adapter in this browser")
+    if backend == "wasm":
+        enable_wasm(ds_page)
     x, y, v = dataset()
     xr = yr = (0.0, 1.0)
     js, res = run_js(ds_page, backend, x, y, v, agg, xr, yr)
@@ -103,11 +107,14 @@ def test_aggregate_matches_datashader(ds_page, webgpu_available, backend, agg):
 
 
 @pytest.mark.parametrize("agg", AGGS)
-def test_data_far_from_origin(ds_page, agg):
+@pytest.mark.parametrize("backend", ["cpu", "wasm"])
+def test_data_far_from_origin(ds_page, backend, agg):
     """Offset subtraction in float64 keeps pixel assignment correct at origin 1e6."""
+    if backend == "wasm":
+        enable_wasm(ds_page)
     x, y, v = dataset(origin=1e6)
     xr = yr = (1e6, 1e6 + 1.0)
-    js, _ = run_js(ds_page, "cpu", x, y, v, agg, xr, yr)
+    js, _ = run_js(ds_page, backend, x, y, v, agg, xr, yr)
     assert_matches(js, reference(x, y, v, agg, xr, yr), agg, mismatch_budget=6)
 
 
@@ -135,6 +142,31 @@ def test_webgpu_matches_cpu(ds_page, webgpu_available, agg):
         rtol = 1e-4 if agg in ("sum", "mean") else 0
         bad = ~np.isclose(gpu[ok], cpu[ok], rtol=rtol, atol=1e-4 if rtol else 0)
         assert bad.sum() <= budget
+
+
+@pytest.mark.parametrize("agg", AGGS)
+def test_wasm_matches_cpu(ds_page, agg):
+    """WASM and the JS CPU loop agree except for float32 pixel-edge points.
+
+    Both keep the same float32 offsets and round the range bounds alike, so the same points
+    are inside; WASM bins in float64 and the JS loop in float32, so a point within one
+    float32 ulp of an interior pixel edge can land one pixel away.
+    """
+    enable_wasm(ds_page)
+    x, y, v = dataset(n=50_000, seed=9)
+    xr, yr = (0.1, 0.9), (0.2, 0.8)
+    cpu, _ = run_js(ds_page, "cpu", x, y, v, agg, xr, yr)
+    wasm, res = run_js(ds_page, "wasm", x, y, v, agg, xr, yr)
+    assert res["backend"] == "wasm" and res["dropped"] == 0
+    budget = 8
+    assert (np.isnan(cpu) != np.isnan(wasm)).sum() <= budget
+    ok = ~np.isnan(cpu) & ~np.isnan(wasm)
+    if agg == "count":
+        assert np.nansum(cpu) == np.nansum(wasm)
+        assert np.abs(wasm - cpu).sum() <= budget
+    else:
+        rtol = 1e-6 if agg in ("sum", "mean") else 0
+        assert (~np.isclose(wasm[ok], cpu[ok], rtol=rtol, atol=0)).sum() <= budget
 
 
 def test_resident_points_reaggregate(ds_page, webgpu_available):
