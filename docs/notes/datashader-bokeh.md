@@ -4,9 +4,9 @@ Notes from the datashader-bokeh experiment, which became the `datashader-bokeh` 
 
 ## How the renderer works
 
-Data travels in a regular `ColumnDataSource`, so Bokeh binary-serializes the columns as for any glyph. The view uploads them once (`upload()`) and listens to `source.change`, `source.streaming` and `source.patching`; those signals and changes to `x`, `y`, `values`, `agg` or `backend` trigger a re-upload. A change to `how`, `cmap` or `background` only re-shades. Each `_paint` reads the frame bbox and x/y ranges, and if the range, frame size or style changed it starts an async render: `Canvas.points(..., {keepOnGpu})`, `shadeToCanvas` onto an offscreen WebGPU canvas, then `createImageBitmap`. Until the frame lands, `_paint` draws the previous bitmap stretched to the current range, so panning never flashes blank. Renders are coalesced: while one is in flight, further paints only redraw, and when it finishes it requests a repaint that starts a render for the latest range. `has_finished()` stays false while a render is in flight, so document idle and PNG export wait for it. The aggregate is computed at frame size times pixel ratio and blitted with an identity transform in whole device pixels. `bounds()` returns the column min/max, and the view is marked auto-ranged, so `DataRange1d` spans the data.
+Data travels in a regular `ColumnDataSource`, so Bokeh binary-serializes the columns as for any glyph. The view uploads them once (`upload()`) and listens to `source.change`, `source.streaming` and `source.patching`. A data change, a patch and changes to `x`, `y`, `values`, `category` or `backend` trigger a full upload; streams append (see below). The last aggregate is kept, so shading options (`how`, `cmap`, `color_key`, alpha options, spread options, `background`) only re-shade it; `agg` re-aggregates and uploads only when the resident points lack its column. Each `_paint` reads the frame bbox and x/y ranges, and if the range, frame size or style changed it starts an async render: `Canvas.points(..., {keepOnGpu})`, `shadeToCanvas` onto an offscreen WebGPU canvas, then `createImageBitmap`. Until the frame lands, `_paint` draws the previous bitmap stretched to the current range, so panning never flashes blank. Renders are coalesced: while one is in flight, further paints only redraw, and when it finishes it requests a repaint that starts a render for the latest range. `has_finished()` stays false while a render is in flight, so document idle and PNG export wait for it. The aggregate is computed at frame size times pixel ratio and blitted with an identity transform in whole device pixels. `bounds()` returns the column min/max, and the view is marked auto-ranged, so `DataRange1d` spans the data.
 
-`view.stats` (uploads, aggregations, shades, frames, drawn, last_ms) is what the tests wait on; `window.__ds()` in the tests finds the renderer view.
+`view.stats` (uploads, appends, appended_rows, aggregations, device_losses, shades, frames, drawn, last_ms) is what the tests wait on; `window.__ds()` in the tests finds the renderer view, and `view._force_device_loss()` destroys the shared WebGPU device.
 
 ## Experiment log
 
@@ -40,7 +40,7 @@ The scripts that produced the compositing table (`bench.py`, `bench.html`, `aggc
 
 ## Match with datashader
 
-The frame region read back from Bokeh's canvas is compared with `datashader.Canvas.points` plus `tf.shade(cmap=<matplotlib viridis, 256 stops>, how='eq_hist')` for the same data, ranges and pixel size, excluding pixels next to grid lines. Re-measured with the packaged extension (2026-11-29), identical on the WebGPU and CPU backends:
+The frame region read back from Bokeh's canvas is compared with `datashader.Canvas.points` plus `tf.shade(cmap=<matplotlib viridis, 256 stops>, how='eq_hist')` for the same data, ranges and pixel size, excluding pixels next to grid lines. Re-measured with the packaged extension (2026-11-29), identical on the WebGPU, WASM and CPU backends:
 
 | case | within 8/255 | mean abs error |
 |---|---|---|
@@ -49,6 +49,10 @@ The frame region read back from Bokeh's canvas is compared with `datashader.Canv
 | after real wheel zoom and drag | 99.85% | 0.46 |
 | dpr 2 (1486x1146 px frame) | 99.86% | 0.42 |
 | sum, mean, min, max of a values column | 99.86% | 0.51 |
+| count_cat, 4 categories, default and list/dict colour keys, linear/log/cbrt/eq_hist, alpha options | 99.86% | 0.41 to 0.43 |
+| spread 1 and 2 (circle, square), dynspread, 3,000 points, painted pixels only | 100% | 0.00 |
+| after a device loss (idle, mid-render, mid-drag) and on the fallback after four losses | 99.85 to 99.86% | 0.39 to 0.49 |
+| after four streams, after rollover streams (mean, count_cat), after a patch | 99.86% | 0.41 to 0.47 |
 
 The shaded image from `shadeGpuToImageData` equals datashader to within 2 levels on 99.99% of pixels and within 49 at worst.
 
@@ -62,3 +66,32 @@ The view is a `bokeh build` extension in `python/datashader-bokeh/extension/` th
 - Bokeh's discovery (`bokeh/embed/bundle.py`, 3.10): for a model whose `__view_module__` starts with `datashader_bokeh`, it imports the top-level module, requires `bokeh.ext.json` next to its `__init__.py`, and then, without a `package.json` there, uses `dist/datashader_bokeh.min.js` (or `.js` when resources are not minified). With a `package.json` it would build an unpkg URL for CDN mode, which would 404 since the extension is not on npm; without one, CDN mode inlines the extension. `bokeh serve` serves the directory at `/static/extensions/datashader_bokeh/`.
 - Bundle: `datashader_bokeh.min.js` 74.5 kB (27.1 kB gzip -9), `datashader_bokeh.js` 159.3 kB (44.4 kB gzipped). Most of it is datashader-js (its own minified bundle is 64.1 kB, 24.0 kB gzipped); BokehJS is not included.
 - The renderer used to look up `window.DATASHADER_BACKEND`; that is now the `backend` property, and the browser reports the backend it used in the read-only `active_backend` (formerly `backend`).
+
+## Phase 4 features (2026-11-29)
+
+### count_cat, spread and dynspread
+
+`agg='count_cat'` uploads int codes from the `category` column with `ncat = len(categories)` (or max code + 1) and shades with datashader-js's categorical path. On the Python side, `DatashaderRenderer.__init__` and changes to `category` or `source` replace a string or pandas categorical column in the source by int16 codes and set `categories`; `ColumnDataSource(df)` already turns a categorical column into an object array, so its category order only survives through an explicit `categories`. Strings that reach the browser anyway (a JS-side data change) are coded through `categories`, or through the sorted labels without it.
+
+Spread options are part of the shade options, so they re-shade the kept aggregate. The tests compare spread images of a sparse 3,000-point set with `tf.spread` and `tf.dynspread` on the pixels either image colours (the background would dominate otherwise).
+
+### Device loss
+
+`onDeviceLost` (idle) and a `DeviceLostError` from a frame (in flight) both land in `device_lost(generation)`, which counts a loss once per device generation, drops the resident points and the kept aggregate without destroying them, and marks the data dirty, so the next frame uploads to a new device. More than three losses within ten seconds set the view to `fallbackBackend()` for good (`wasm` with the bundled module, else `cpu`), and `active_backend` follows. Two traps:
+
+- datashader-js's `presenterFor` caches the WebGPU canvas configuration per canvas and never reconfigures it for a new device. Shading a new device's aggregate onto the old canvas gives "TextureView is associated with [Device], and cannot be used with [Device]" warnings and a blank frame. The view keeps one canvas per device context.
+- A frame aggregated just before the loss can land after the loss listener reset the view; its aggregate belongs to the dead device. The view checks `aggregate.gpu.ctx.lost` before shading and treats it as a loss.
+
+### Streaming
+
+`source.streaming` is a `Signal0`; `stream_to` emits it and then triggers a `ColumnsStreamedEvent` (with the new data and rollover) on the document, for local and server-side streams alike. The view queues one entry per signal and fills in its row count and rollover from the document event. At render time, if every queued stream is known, the rollover is the same for all of them and the source length is consistent, the new rows are written with `Points.write`, a datashader-js addition (`upload(..., {capacity})` reserves rows; the webgpu backend writes with `queue.writeBuffer`, the cpu backend into preallocated arrays). A source that has streamed is uploaded with capacity `2n` (capped at the rollover), so the first stream costs one full upload and later ones only their rows.
+
+Rollover: aggregation does not depend on point order, so the resident buffers do not need to mirror the source's order, only its rows. Until the rollover is reached rows are appended; after that the first `rollover` slots form a ring with the oldest row at `start`, and each stream overwrites the oldest rows (in at most two contiguous writes). A stream longer than the rollover overwrites every slot. Cases that fall back to a full upload: a stream without its document event, a rollover that changes, a rollover below the resident row count (BokehJS then keeps a typed column at its old length, so the source is not even `rollover` rows long), streamed labels without `categories`, a code above the uploaded `ncat`, backends without `write` (`wasm`), and patches.
+
+### WASM backend
+
+The extension imports `datashader-js/src/wasm.js` and registers the `wasm` backend with `datashader-wasm/pkg/datashader_wasm_inline.js`, which embeds the `.wasm` as base64, so saved HTML still makes no extra request. Two `bokeh build` linker details: it resolves package export maps only when the values are strings (both packages use `{types, default}` objects), so the imports name files inside the packages; and it links dynamic imports statically, so `wasm.js`'s default `import('datashader-wasm')` would pull in the URL-based glue, whose `import.meta.url` is a syntax error in Bokeh's classic-script bundle. `extension/datashader-wasm.ts` takes the bare name `datashader-wasm` (the linker searches the compiled sources before `node_modules`) and re-exports the inline build. After adding it, `bokeh build` needed `--force` once, since its link cache kept the old resolution.
+
+The hatch hook runs `npm run build --workspace datashader-wasm` (wasm-pack) when `crates/datashader-wasm/pkg` is missing or older than the Rust sources of `datashader-core` and `datashader-wasm`, and hashes the inline module with the other inputs. The sdist carries the built bundle as before.
+
+Bundle sizes: `datashader_bokeh.min.js` 207.2 kB (77.4 kB gzip -9), `datashader_bokeh.js` 330.2 kB; the 85.2 kB `.wasm` is about 114 kB of base64.
