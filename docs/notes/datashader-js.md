@@ -11,23 +11,26 @@ These are the notes from the datashader-js experiment: datashader's 2D point agg
 
 ## Run
 
-From `js/datashader-js` (the pixi environment is shared with the Panel example for now):
+From the repository root, in the `js` pixi environment. The `panel` environment adds the Panel example and the manual scripts' extras (psutil, colorcet, matplotlib):
 
 ```
-pixi install
-pixi run playwright install chromium
-pixi run npm-install      # npm ci at the repository root
-pixi run build            # types/ and dist/
-pixi run test             # library suite against src/, including the bundle tests
-pixi run test-panel       # examples/panel suite (slow Pyodide tests deselected; -m slow after build-pyodide)
-pixi run app              # panel serve examples/panel/app.py --port 5077
-pixi run lint
-pixi run python manual_tests/bench.py             # browser timings
-pixi run python manual_tests/bench_gpu_shade.py   # per-frame GPU vs CPU shade, up to 2e7 points
-pixi run python manual_tests/gen_cmaps.py         # regenerate src/cmaps.js
-pixi run python manual_tests/bench_cat.py         # categorical frame times, up to 2e7 points
-pixi run python manual_tests/bench_spread.py      # spread and dynspread cost, up to 5e6 points
-pixi run python manual_tests/edge_rate.py         # pixel-edge mismatch rate vs datashader
+pixi install -e panel
+pixi run -e js playwright install chromium
+pixi run -e js npm-install      # npm ci at the repository root
+pixi run -e js build-npm        # datashader-wasm pkg/, then datashader-js types/ and dist/
+pixi run -e js test-js          # library suite against src/, including the bundle tests
+pixi run -e js test-js-node     # Node tests of the CPU and WASM backends
+pixi run -e js typecheck-js
+pixi run -e panel test-panel    # examples/panel suite (slow Pyodide tests deselected; -m slow after build-pyodide)
+pixi run -e panel app           # panel serve examples/panel/app.py --port 5077
+pixi run -e js lint-js
+pixi run -e panel lint-panel
+pixi run -e panel python js/datashader-js/manual_tests/bench.py            # browser timings
+pixi run -e panel python js/datashader-js/manual_tests/bench_gpu_shade.py  # per-frame GPU vs CPU shade, up to 2e7 points
+pixi run -e panel python js/datashader-js/manual_tests/gen_cmaps.py        # regenerate src/cmaps.js
+pixi run -e panel python js/datashader-js/manual_tests/bench_cat.py        # categorical frame times, up to 2e7 points
+pixi run -e panel python js/datashader-js/manual_tests/bench_spread.py     # spread and dynspread cost, up to 5e6 points
+pixi run -e panel python js/datashader-js/manual_tests/edge_rate.py        # pixel-edge mismatch rate vs datashader
 ```
 
 The screenshot, comparison and stress scripts that drive the Panel app (`screenshot*.py`, `compare_cat*.py`, `stress_app.py`, `slider_check.py`, `cycle_controls.py`, `bench_2e7.py`, `build_pyodide.py`, `pyodide_check.py`) live in `examples/panel/manual_tests/`.

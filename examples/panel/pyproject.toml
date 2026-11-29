@@ -1,5 +1,5 @@
-# Tooling for the Panel example; it runs in the js/datashader-js pixi environment for now:
-#   pixi run --manifest-path js/datashader-js/pixi.toml test-panel
+# Tooling for the Panel example; it runs in the root pixi environment `panel`:
+#   pixi run -e panel test-panel
 [tool.ruff]
 line-length = 100
 extend-exclude = ["dist"]
