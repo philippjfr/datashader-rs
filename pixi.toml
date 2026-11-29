@@ -1,0 +1,35 @@
+[workspace]
+name = "datashader-web"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64", "win-64"]
+
+# Each component adds a feature with its dependencies and tasks, and an environment
+# built from it. The Rust toolchain comes from rustup (~/.cargo/bin), not conda.
+
+[activation.env]
+PATH = "$HOME/.cargo/bin:$PATH"
+
+# ---------------------------------------------------------------- Rust crates and datashader-rs
+
+[feature.rust.dependencies]
+python = "3.13.*"
+numpy = "*"
+pandas = "*"
+datashader = "*"
+pytest = "*"
+maturin = ">=1.9,<2"
+pip = "*"
+ruff = "*"
+
+[feature.rust.tasks]
+build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
+test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["build"] }
+cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release"
+check-wasm = "cargo build -p datashader-core --no-default-features --target wasm32-unknown-unknown --release"
+lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
+lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/datashader-py" }
+lint = { depends-on = ["lint-rust", "lint-python"] }
+wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
+
+[environments]
+rust = ["rust"]

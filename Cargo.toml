@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/datashader-core", "crates/datashader-metal", "crates/datashader-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+license = "BSD-3-Clause"
+repository = "https://github.com/philippjfr/datashader-web"
+homepage = "https://github.com/philippjfr/datashader-web"
+
+[workspace.dependencies]
+datashader-core = { path = "crates/datashader-core", version = "0.1.0", default-features = false }
+datashader-metal = { path = "crates/datashader-metal", version = "0.1.0" }
+rayon = "1.10"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-metal = "0.3"
+pyo3 = "0.30"
+numpy = "0.30"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

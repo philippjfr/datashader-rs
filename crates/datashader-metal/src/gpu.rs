@@ -1,7 +1,9 @@
-//! Metal device state, buffers and the aggregation pipeline. Independent of Python.
+//! Metal device state, buffers and the aggregation pipeline.
 
 use std::ffi::c_void;
+use std::fmt;
 use std::ptr::NonNull;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -17,9 +19,58 @@ use objc2_metal::{
 };
 use rayon::prelude::*;
 
+use datashader_core::{Axis, Canvas, Output, Reduction};
+
 type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 type Pso = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
+
+/// Why a GPU aggregation could not run.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Error {
+    /// Invalid canvas, reduction or inputs, as reported by `datashader-core`.
+    Core(datashader_core::Error),
+    /// The request would exceed [`memory_limit`] or what the device can hold. Nothing was
+    /// allocated.
+    Memory(String),
+    /// A strategy, mapping or option string could not be parsed.
+    Invalid(String),
+    /// The inputs are beyond what the kernels support (too many points, cells or tiles).
+    Unsupported(String),
+    /// No Metal device, a kernel failed to compile, or a command buffer failed.
+    Device(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(e) => e.fmt(f),
+            Self::Memory(m) | Self::Invalid(m) | Self::Unsupported(m) | Self::Device(m) => {
+                f.write_str(m)
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Core(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<datashader_core::Error> for Error {
+    fn from(e: datashader_core::Error) -> Self {
+        Self::Core(e)
+    }
+}
+
+fn device(msg: impl Into<String>) -> Error {
+    Error::Device(msg.into())
+}
 
 const SOURCE: &str = include_str!("kernels.metal");
 const TPG: usize = 256;
@@ -32,6 +83,7 @@ extern "C" {
     fn getpagesize() -> i32;
 }
 
+/// The host page size, which zero-copy buffers must be aligned to.
 pub fn page_size() -> usize {
     // SAFETY: plain libc call without arguments.
     unsafe { getpagesize() as usize }
@@ -56,13 +108,18 @@ struct Pipelines {
     pixels: Pso,
 }
 
+/// The Metal device, command queue and compiled pipelines, created once by [`ctx`].
 pub struct Ctx {
     device: Device,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipes: Pipelines,
+    /// Device name, e.g. `Apple M3`.
     pub name: String,
+    /// `maxThreadgroupMemoryLength` in bytes.
     pub max_tg_mem: usize,
+    /// `maxBufferLength` in bytes.
     pub max_buffer: usize,
+    /// `recommendedMaxWorkingSetSize` in bytes.
     pub working_set: u64,
 }
 
@@ -70,11 +127,12 @@ pub struct Ctx {
 unsafe impl Send for Ctx {}
 unsafe impl Sync for Ctx {}
 
-fn build() -> Result<Ctx, String> {
-    let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device available")?;
+fn build() -> Result<Ctx, Error> {
+    let device =
+        MTLCreateSystemDefaultDevice().ok_or_else(|| self::device("no Metal device available"))?;
     let queue = device
         .newCommandQueue()
-        .ok_or("could not create a command queue")?;
+        .ok_or_else(|| self::device("could not create a command queue"))?;
 
     let opts = MTLCompileOptions::new();
     // Safe math keeps NaN checks and operation order intact, which matters more than speed here.
@@ -82,15 +140,15 @@ fn build() -> Result<Ctx, String> {
     opts.setLanguageVersion(MTLLanguageVersion::Version3_0);
     let lib = device
         .newLibraryWithSource_options_error(&NSString::from_str(SOURCE), Some(&opts))
-        .map_err(|e| format!("Metal compile error: {}", e.localizedDescription()))?;
+        .map_err(|e| self::device(format!("Metal compile error: {}", e.localizedDescription())))?;
 
-    let pso = |name: &str| -> Result<Pso, String> {
+    let pso = |name: &str| -> Result<Pso, Error> {
         let f = lib
             .newFunctionWithName(&NSString::from_str(name))
-            .ok_or_else(|| format!("missing kernel {name}"))?;
+            .ok_or_else(|| self::device(format!("missing kernel {name}")))?;
         device
             .newComputePipelineStateWithFunction_error(&f)
-            .map_err(|e| format!("pipeline {name}: {}", e.localizedDescription()))
+            .map_err(|e| self::device(format!("pipeline {name}: {}", e.localizedDescription())))
     };
     let pipes = Pipelines {
         count_global: pso("count_global")?,
@@ -116,40 +174,27 @@ fn build() -> Result<Ctx, String> {
 }
 
 /// The device, queue, library and pipeline states are created once per process.
-pub fn ctx() -> Result<&'static Ctx, String> {
-    static CTX: OnceLock<Result<Ctx, String>> = OnceLock::new();
+///
+/// Fails with [`Error::Device`] if there is no Metal device or the kernels do not compile.
+pub fn ctx() -> Result<&'static Ctx, Error> {
+    static CTX: OnceLock<Result<Ctx, Error>> = OnceLock::new();
     CTX.get_or_init(build).as_ref().map_err(Clone::clone)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reduction {
-    Count,
-    Sum,
-    Min,
-    Max,
-    Mean,
-}
-
-impl Reduction {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "count" => Some(Self::Count),
-            "sum" => Some(Self::Sum),
-            "min" => Some(Self::Min),
-            "max" => Some(Self::Max),
-            "mean" => Some(Self::Mean),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which kernels aggregate the points.
 pub enum Kind {
+    /// Currently always [`Kind::Global`], which no other kernel beat in benchmarks.
     Auto,
+    /// One global atomic per point.
     Global,
     /// Threadgroup-private histograms if the canvas fits, else binned tiles.
     Tg,
+    /// One threadgroup-private histogram per group; the canvas must fit threadgroup memory.
+    /// Count only, like `Tiled`; other reductions use `Global`.
     Private,
+    /// Points are binned into per-tile buckets first, then each tile is histogrammed by
+    /// one threadgroup.
     Tiled,
 }
 
@@ -158,12 +203,20 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug)]
 pub struct Strategy {
     pub kind: Kind,
+    /// Number of threadgroups streaming the points; picked from the input size if `None`.
     pub groups: Option<usize>,
+    /// Slices per tile for the tiled path; picked from the input size if `None`.
     pub slices: Option<usize>,
 }
 
 impl Strategy {
-    pub fn parse(s: &str) -> Result<Self, String> {
+    pub const AUTO: Self = Self {
+        kind: Kind::Auto,
+        groups: None,
+        slices: None,
+    };
+
+    pub fn parse(s: &str) -> Result<Self, Error> {
         let (name, opts) = s.split_once(':').unwrap_or((s, ""));
         let kind = match name {
             "auto" => Kind::Auto,
@@ -171,7 +224,7 @@ impl Strategy {
             "tg" => Kind::Tg,
             "private" => Kind::Private,
             "tiled" => Kind::Tiled,
-            _ => return Err(format!("unknown strategy {s:?}")),
+            _ => return Err(Error::Invalid(format!("unknown strategy {s:?}"))),
         };
         let mut strategy = Self {
             kind,
@@ -179,7 +232,7 @@ impl Strategy {
             slices: None,
         };
         for opt in opts.split(',').filter(|o| !o.is_empty()) {
-            let bad = || format!("invalid option {opt:?} in strategy {s:?}");
+            let bad = || Error::Invalid(format!("invalid option {opt:?} in strategy {s:?}"));
             let (key, val) = opt.split_once('=').ok_or_else(bad)?;
             let val: usize = val.parse().ok().filter(|v| *v > 0).ok_or_else(bad)?;
             match key {
@@ -189,6 +242,51 @@ impl Strategy {
             }
         }
         Ok(strategy)
+    }
+}
+
+impl Default for Strategy {
+    fn default() -> Self {
+        Self::AUTO
+    }
+}
+
+impl FromStr for Strategy {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
+        Self::parse(s)
+    }
+}
+
+/// How coordinates are made `f32`. See docs/notes/datashader-metal.md in the repository for
+/// the measured mismatch of each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mapping {
+    /// `f32(x)`, the shader computes `x * s + t` like datashader.
+    F32,
+    /// `f32(x)`, the shader computes `(x - lo) * s`.
+    GpuOffset,
+    /// `f32(x - origin)` with the subtraction in `f64` while converting, then `(x - lo) * s`.
+    Offset,
+}
+
+impl Mapping {
+    fn mode(self) -> u32 {
+        (self != Self::F32) as u32
+    }
+}
+
+impl FromStr for Mapping {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
+        match s {
+            "f32" => Ok(Self::F32),
+            "gpu_offset" => Ok(Self::GpuOffset),
+            "offset" => Ok(Self::Offset),
+            _ => Err(Error::Invalid(format!("unknown mapping {s:?}"))),
+        }
     }
 }
 
@@ -218,6 +316,7 @@ struct Params {
     pad: u32,
 }
 
+/// Seconds spent in each phase of a call.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Timings {
     /// CPU time to convert or copy inputs into device buffers (zero for resident or zero-copy data).
@@ -231,16 +330,25 @@ pub struct Timings {
     pub total: f64,
 }
 
-pub enum Output {
-    U32(Vec<u32>),
-    F64(Vec<f64>),
-}
-
+/// How an input reached the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Upload {
+    /// Converted to `f32` (from `f64`, or shifted to an origin).
     Converted,
+    /// Copied as `f32`.
     Copied,
+    /// Wrapped in place without a copy.
     ZeroCopy,
+}
+
+impl Upload {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Converted => "converted",
+            Self::Copied => "copied",
+            Self::ZeroCopy => "zero_copy",
+        }
+    }
 }
 
 /// Device-resident points. Coordinates are stored as `f32(v - origin)`.
@@ -254,6 +362,66 @@ pub struct Points {
     pub mode: u32,
 }
 
+impl Points {
+    /// Uploads the inputs. `origin` is subtracted from x and y with [`Mapping::Offset`] and
+    /// ignored otherwise; [`data_origin`] gives the usual choice. `zero_copy` wraps
+    /// page-aligned `f32` slices without copying, see [`upload`] for the requirements.
+    pub fn new(
+        ctx: &Ctx,
+        x: &Src,
+        y: &Src,
+        v: Option<&Src>,
+        mapping: Mapping,
+        origin: (f64, f64),
+        zero_copy: bool,
+    ) -> Result<(Self, Vec<Upload>), Error> {
+        let check = |name, len: usize| {
+            if len == x.len() {
+                Ok(())
+            } else {
+                Err(datashader_core::Error::LengthMismatch {
+                    name,
+                    len,
+                    expected: x.len(),
+                })
+            }
+        };
+        check("y", y.len())?;
+        if let Some(v) = v {
+            check("values", v.len())?;
+        }
+        let (ox, oy) = if mapping == Mapping::Offset {
+            origin
+        } else {
+            (0.0, 0.0)
+        };
+        // Zero-copy arrays add no device memory, but count them anyway to stay conservative.
+        let each = x.len() * 4;
+        let (bx, kx) = upload(ctx, x, ox, zero_copy, 0)?;
+        let (by, ky) = upload(ctx, y, oy, zero_copy, each)?;
+        let mut kinds = vec![kx, ky];
+        let bv = match v {
+            Some(v) => {
+                let (b, k) = upload(ctx, v, 0.0, zero_copy, 2 * each)?;
+                kinds.push(k);
+                Some(b)
+            }
+            None => None,
+        };
+        let pts = Self {
+            x: bx,
+            y: by,
+            v: bv,
+            n: x.len(),
+            origin: (ox, oy),
+            mode: mapping.mode(),
+        };
+        Ok((pts, kinds))
+    }
+}
+
+/// A host input slice.
+#[derive(Clone, Copy, Debug)]
 pub enum Src<'a> {
     F32(&'a [f32]),
     F64(&'a [f64]),
@@ -266,42 +434,64 @@ impl Src<'_> {
             Src::F64(s) => s.len(),
         }
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Smallest non-NaN entry, or NaN if there is none.
+    pub fn nanmin(&self) -> f64 {
+        match self {
+            Src::F32(s) => nanmin_f32(s),
+            Src::F64(s) => nanmin_f64(s),
+        }
+    }
 }
 
-/// Largest total of Metal buffers one call (or one `GpuPoints`) may request, in bytes.
+/// The minimum of x and y (0 where an input has no finite entries), the origin that
+/// [`Mapping::Offset`] uses for data resident across many views.
+pub fn data_origin(x: &Src, y: &Src) -> (f64, f64) {
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    (finite(x.nanmin()), finite(y.nanmin()))
+}
+
+/// Largest total of Metal buffers one call (or one [`Points`]) may request, in bytes.
 static LIMIT: AtomicUsize = AtomicUsize::new(2 << 30);
 
+/// Sets the limit checked before every allocation, see [`memory_limit`].
 pub fn set_memory_limit(bytes: usize) {
     LIMIT.store(bytes, Ordering::Relaxed);
 }
 
+/// Largest total of Metal buffers one call (or one [`Points`]) may request (default 2 GiB).
 pub fn memory_limit() -> usize {
     LIMIT.load(Ordering::Relaxed)
 }
 
 /// Refuses requests that exceed the configured limit or what the device can hold, instead of
 /// attempting them. `already` is memory this call has requested before `bytes`.
-fn check_budget(ctx: &Ctx, already: usize, bytes: usize) -> Result<(), String> {
+fn check_budget(ctx: &Ctx, already: usize, bytes: usize) -> Result<(), Error> {
     let total = already + bytes;
     let limit = memory_limit();
     let max_buffer = ctx.device.maxBufferLength();
     let working_set = ctx.device.recommendedMaxWorkingSetSize() as usize;
     let resident = ctx.device.currentAllocatedSize();
     if bytes > max_buffer {
-        return Err(format!(
+        return Err(Error::Memory(format!(
             "a {bytes} byte Metal buffer exceeds the device maxBufferLength of {max_buffer}"
-        ));
+        )));
     }
     if total > limit {
-        return Err(format!(
-            "Metal buffers of {total} bytes exceed the memory limit of {limit} bytes              (see set_memory_limit)"
-        ));
+        return Err(Error::Memory(format!(
+            "Metal buffers of {total} bytes exceed the memory limit of {limit} bytes \
+             (see set_memory_limit)"
+        )));
     }
     if resident + bytes > working_set {
-        return Err(format!(
+        return Err(Error::Memory(format!(
             "{resident} bytes already allocated plus {bytes} requested exceed the device's \
              recommendedMaxWorkingSetSize of {working_set}"
-        ));
+        )));
     }
     Ok(())
 }
@@ -322,11 +512,11 @@ pub fn scratch_bytes(red: Reduction, kind: Kind, cells: usize, n: usize, ntiles:
     out + tiled
 }
 
-fn shared(ctx: &Ctx, already: usize, bytes: usize) -> Result<Buf, String> {
+fn shared(ctx: &Ctx, already: usize, bytes: usize) -> Result<Buf, Error> {
     check_budget(ctx, already, bytes)?;
     ctx.device
         .newBufferWithLength_options(bytes.max(16), MTLResourceOptions::StorageModeShared)
-        .ok_or_else(|| format!("could not allocate a {bytes} byte Metal buffer"))
+        .ok_or_else(|| device(format!("could not allocate a {bytes} byte Metal buffer")))
 }
 
 fn par_map<T: Copy + Sync, U: Send>(dst: &mut [U], src: &[T], f: impl Fn(T) -> U + Sync) {
@@ -348,7 +538,7 @@ pub fn upload(
     origin: f64,
     zero_copy: bool,
     already: usize,
-) -> Result<(SendBuf, Upload), String> {
+) -> Result<(SendBuf, Upload), Error> {
     let n = src.len();
     if let (Src::F32(s), true, 0.0) = (src, zero_copy, origin) {
         let page = page_size();
@@ -395,8 +585,7 @@ pub fn upload(
     Ok((SendBuf(buf), kind))
 }
 
-/// Smallest of the non-NaN entries, or NaN if there are none.
-pub fn nanmin_f64(s: &[f64]) -> f64 {
+fn nanmin_f64(s: &[f64]) -> f64 {
     let m = s
         .par_chunks(PAR_CHUNK)
         .map(|c| {
@@ -413,7 +602,7 @@ pub fn nanmin_f64(s: &[f64]) -> f64 {
     }
 }
 
-pub fn nanmin_f32(s: &[f32]) -> f64 {
+fn nanmin_f32(s: &[f32]) -> f64 {
     let m = s
         .par_chunks(PAR_CHUNK)
         .map(|c| {
@@ -479,36 +668,32 @@ fn pick_kind(kind: Kind, red: Reduction, cells: usize, ctx: &Ctx) -> Kind {
     }
 }
 
+/// One aggregation of resident [`Points`].
+#[derive(Clone, Copy, Debug)]
 pub struct Request {
     pub red: Reduction,
     pub strategy: Strategy,
-    pub x_range: (f64, f64),
-    pub y_range: (f64, f64),
-    pub width: usize,
-    pub height: usize,
+    pub canvas: Canvas,
 }
 
-fn params(pts: &Points, req: &Request, with_values: bool) -> Result<Params, String> {
-    let axis = |(lo, hi): (f64, f64), n: usize, origin: f64| {
-        let scale = n as f64 / (hi - lo);
-        if !(lo.is_finite() && hi.is_finite() && scale.is_finite() && scale > 0.0) {
-            return Err(format!(
-                "invalid range ({lo}, {hi}): must be finite with lo < hi"
-            ));
-        }
-        let lo_s = (lo - origin) as f32;
-        let hi_s = (hi - origin) as f32;
-        let s = scale as f32;
-        Ok((lo_s, hi_s, s, (-(lo - origin) * scale) as f32))
+fn params(pts: &Points, req: &Request, with_values: bool) -> Result<Params, Error> {
+    // The range is shifted to the points' origin in f64 before rounding to f32.
+    let axis = |a: &Axis, origin: f64| {
+        let lo = a.lo() - origin;
+        let hi = a.hi() - origin;
+        (
+            lo as f32,
+            hi as f32,
+            a.scale() as f32,
+            (-lo * a.scale()) as f32,
+        )
     };
-    if req.width == 0 || req.height == 0 {
-        return Err("number of bins must be positive".into());
+    let c = &req.canvas;
+    if pts.n > u32::MAX as usize || c.cells() >= 1 << 30 {
+        return Err(Error::Unsupported("too many points or canvas cells".into()));
     }
-    if pts.n > u32::MAX as usize || req.width * req.height >= 1 << 30 {
-        return Err("too many points or canvas cells".into());
-    }
-    let (lo_x, hi_x, sx, tx) = axis(req.x_range, req.width, pts.origin.0)?;
-    let (lo_y, hi_y, sy, ty) = axis(req.y_range, req.height, pts.origin.1)?;
+    let (lo_x, hi_x, sx, tx) = axis(c.x(), pts.origin.0);
+    let (lo_y, hi_y, sy, ty) = axis(c.y(), pts.origin.1);
     Ok(Params {
         lo_x,
         hi_x,
@@ -518,8 +703,8 @@ fn params(pts: &Points, req: &Request, with_values: bool) -> Result<Params, Stri
         hi_y,
         sy,
         ty,
-        width: req.width as u32,
-        height: req.height as u32,
+        width: c.width() as u32,
+        height: c.height() as u32,
         n: pts.n as u32,
         mode: pts.mode,
         has_values: with_values as u32,
@@ -548,7 +733,7 @@ pub fn chunk_size() -> usize {
 }
 
 /// Time limit for a single submission; commit fails loudly instead of waiting forever.
-fn finish_cmd(cmd: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<f64, String> {
+fn finish_cmd(cmd: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<f64, Error> {
     cmd.commit();
     cmd.waitUntilCompleted();
     match cmd.status() {
@@ -557,16 +742,16 @@ fn finish_cmd(cmd: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<f64, String>
             let detail = cmd
                 .error()
                 .map_or_else(String::new, |e| e.localizedDescription().to_string());
-            return Err(format!(
+            return Err(device(format!(
                 "Metal command buffer ended with status {status:?}: {detail}"
-            ));
+            )));
         }
     }
     if let Some(err) = cmd.error() {
-        return Err(format!(
+        return Err(device(format!(
             "Metal command failed: {}",
             err.localizedDescription()
-        ));
+        )));
     }
     Ok(cmd.GPUEndTime() - cmd.GPUStartTime())
 }
@@ -578,14 +763,18 @@ struct Tiling {
     bucket: Buf,
 }
 
-pub fn aggregate(ctx: &Ctx, pts: &Points, req: &Request) -> Result<(Output, Timings), String> {
+/// Aggregates resident points into a row-major `(height, width)` grid.
+///
+/// `Count` returns [`Output::U32`], the other reductions [`Output::F64`] with NaN for empty
+/// cells. Sums and means accumulate in `f32` on the device; means divide in `f64`.
+pub fn aggregate(ctx: &Ctx, pts: &Points, req: &Request) -> Result<(Output, Timings), Error> {
     let t_total = Instant::now();
-    let (w, h) = (req.width, req.height);
+    let (w, h) = (req.canvas.width(), req.canvas.height());
     let cells = w * h;
     let red = req.red;
     let with_values = match (&pts.v, red) {
         (None, Reduction::Count) => false,
-        (None, _) => return Err("this reduction requires values".into()),
+        (None, red) => return Err(datashader_core::Error::MissingValues(red).into()),
         (Some(_), _) => true,
     };
     let mut p = params(pts, req, with_values)?;
@@ -613,9 +802,9 @@ pub fn aggregate(ctx: &Ctx, pts: &Points, req: &Request) -> Result<(Output, Timi
         p.tiles_x = w.div_ceil(1 << a) as u32;
         ntiles = p.tiles_x as usize * h.div_ceil(1 << b);
         if ntiles > MAX_TILES {
-            return Err(format!(
+            return Err(Error::Unsupported(format!(
                 "canvas needs {ntiles} tiles, the tiled strategy supports {MAX_TILES}"
-            ));
+            )));
         }
         p.ntiles = ntiles as u32;
         p.bucket_len = chunk as u32;
@@ -640,10 +829,10 @@ pub fn aggregate(ctx: &Ctx, pts: &Points, req: &Request) -> Result<(Output, Timi
         let cmd = ctx
             .queue
             .commandBuffer()
-            .ok_or("could not create a command buffer")?;
+            .ok_or_else(|| device("could not create a command buffer"))?;
         let blit = cmd
             .blitCommandEncoder()
-            .ok_or("could not create a blit encoder")?;
+            .ok_or_else(|| device("could not create a blit encoder"))?;
         blit.fillBuffer_range_value(&out, NSRange::new(0, cells * cell_bytes), fill);
         blit.endEncoding();
         timings.gpu += finish_cmd(&cmd)?;
@@ -654,7 +843,7 @@ pub fn aggregate(ctx: &Ctx, pts: &Points, req: &Request) -> Result<(Output, Timi
         let cmd = ctx
             .queue
             .commandBuffer()
-            .ok_or("could not create a command buffer")?;
+            .ok_or_else(|| device("could not create a command buffer"))?;
         encode_chunk(ctx, &cmd, pts, req, kind, &p, &out, tiling.as_ref())?;
         timings.gpu += finish_cmd(&cmd)?;
     }
@@ -677,20 +866,20 @@ fn encode_chunk(
     p: &Params,
     out: &Buf,
     tiling: Option<&Tiling>,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let red = req.red;
     let n = p.n as usize;
-    let cells = req.width * req.height;
+    let cells = req.canvas.cells();
     if let Some(t) = tiling {
         let blit = cmd
             .blitCommandEncoder()
-            .ok_or("could not create a blit encoder")?;
+            .ok_or_else(|| device("could not create a blit encoder"))?;
         blit.fillBuffer_range_value(&t.counts, NSRange::new(0, p.ntiles as usize * 4), 0);
         blit.endEncoding();
     }
     let enc = cmd
         .computeCommandEncoder()
-        .ok_or("could not create a compute encoder")?;
+        .ok_or_else(|| device("could not create a compute encoder"))?;
     let pipes = &ctx.pipes;
     let inputs = |enc: Enc| {
         set_buf(enc, &pts.x.0, 0);
@@ -725,7 +914,7 @@ fn encode_chunk(
             enc.dispatchThreadgroups_threadsPerThreadgroup(size(g), size(TPG));
         }
         Kind::Tiled => {
-            let t = tiling.ok_or("missing tiling buffers")?;
+            let t = tiling.ok_or_else(|| device("missing tiling buffers"))?;
             let ntiles = p.ntiles as usize;
             let g = groups_for(n, TPG * 16, 1024, forced);
 
@@ -788,7 +977,7 @@ fn encode_chunk(
 }
 
 /// Per-point cell index of every point (`u32::MAX` if dropped), for measuring mismatches.
-pub fn pixels(ctx: &Ctx, pts: &Points, req: &Request) -> Result<Vec<u32>, String> {
+pub fn pixels(ctx: &Ctx, pts: &Points, req: &Request) -> Result<Vec<u32>, Error> {
     let mut p = params(pts, req, false)?;
     if pts.n == 0 {
         return Ok(Vec::new());
@@ -801,10 +990,10 @@ pub fn pixels(ctx: &Ctx, pts: &Points, req: &Request) -> Result<Vec<u32>, String
         let cmd = ctx
             .queue
             .commandBuffer()
-            .ok_or("could not create a command buffer")?;
+            .ok_or_else(|| device("could not create a command buffer"))?;
         let enc = cmd
             .computeCommandEncoder()
-            .ok_or("could not create a compute encoder")?;
+            .ok_or_else(|| device("could not create a compute encoder"))?;
         enc.setComputePipelineState(&ctx.pipes.pixels);
         set_buf(&enc, &pts.x.0, 0);
         set_buf(&enc, &pts.y.0, 1);
@@ -877,5 +1066,53 @@ fn decode(red: Reduction, out: &Buf, cells: usize) -> Output {
             });
             Output::F64(v)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strategies_parse() {
+        let s = Strategy::parse("tiled:groups=512,slices=4").unwrap();
+        assert_eq!(
+            (s.kind, s.groups, s.slices),
+            (Kind::Tiled, Some(512), Some(4))
+        );
+        for bad in ["fast", "global:groups", "global:groups=0", "tiled:foo=1"] {
+            assert!(
+                matches!(Strategy::parse(bad), Err(Error::Invalid(_))),
+                "{bad}"
+            );
+        }
+        assert!("offset".parse::<Mapping>().is_ok());
+        assert!("f16".parse::<Mapping>().is_err());
+    }
+
+    #[test]
+    fn float_keys_decode() {
+        // Same as float_key in kernels.metal.
+        let key = |v: f32| {
+            let b = v.to_bits();
+            if b & 0x8000_0000 != 0 {
+                !b
+            } else {
+                b | 0x8000_0000
+            }
+        };
+        for v in [-3.5f32, -0.0, 0.0, 1e-30, 7.25, f32::MAX] {
+            assert_eq!(key_to_f64(key(v), u32::MAX), v as f64);
+        }
+        assert!(key_to_f64(u32::MAX, u32::MAX).is_nan());
+        assert!(key_to_f64(0, 0).is_nan());
+    }
+
+    #[test]
+    fn nanmin_skips_nan() {
+        let v = [f64::NAN, 3.0, -1.0, f64::NAN];
+        assert_eq!(Src::F64(&v).nanmin(), -1.0);
+        assert!(Src::F32(&[f32::NAN]).nanmin().is_nan());
+        assert_eq!(data_origin(&Src::F64(&[]), &Src::F64(&v)), (0.0, -1.0));
     }
 }

@@ -1,0 +1,133 @@
+//! PyO3 bindings for datashader-core, plus datashader-metal on macOS.
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod metal;
+
+use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
+use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+fn value_error(e: Error) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+fn canvas(x_range: (f64, f64), y_range: (f64, f64), w: usize, h: usize) -> PyResult<Canvas> {
+    Canvas::new(x_range, y_range, w, h).map_err(value_error)
+}
+
+fn reduction(name: &str) -> PyResult<Reduction> {
+    name.parse().map_err(value_error)
+}
+
+pub(crate) fn grid_to_numpy<'py>(
+    py: Python<'py>,
+    out: Output,
+    shape: [usize; 2],
+) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match out {
+        Output::U32(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
+        Output::F64(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
+    })
+}
+
+/// Aggregate 2D points onto a `(height, width)` grid like `ds.Canvas.points`.
+///
+/// `reduction` is one of count, sum, min, max, mean. `count` returns uint32 and the
+/// others float64 with NaN for empty bins. Arrays must be contiguous float64.
+#[pyfunction]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, parallel=false, strategy="auto"))]
+#[allow(clippy::too_many_arguments)]
+fn points_aggregate<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray1<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    reduction: &str,
+    values: Option<PyReadonlyArray1<'py, f64>>,
+    parallel: bool,
+    strategy: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let red = self::reduction(reduction)?;
+    let strategy = Strategy::parse(strategy).map_err(value_error)?;
+    let canvas = canvas(x_range, y_range, width, height)?;
+    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+    let vs = values.as_ref().map(|v| v.as_slice()).transpose()?;
+    let options = Options { parallel, strategy };
+    let grid = py
+        .detach(|| datashader_core::aggregate(red, xs, ys, vs, &canvas, &options))
+        .map_err(value_error)?;
+    let shape = grid.shape();
+    grid_to_numpy(py, grid.data, shape)
+}
+
+/// Per-category count into a `(height, width, ncat)` uint32 grid.
+///
+/// `codes` are int32 category codes; negative or `>= ncat` codes are skipped.
+#[pyfunction]
+#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, parallel=false))]
+#[allow(clippy::too_many_arguments)]
+fn points_count_cat<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray1<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    codes: PyReadonlyArray1<'py, i32>,
+    ncat: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    parallel: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let canvas = canvas(x_range, y_range, width, height)?;
+    let (xs, ys, cs) = (x.as_slice()?, y.as_slice()?, codes.as_slice()?);
+    let options = Options {
+        parallel,
+        ..Options::default()
+    };
+    let grid = py
+        .detach(|| datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options))
+        .map_err(value_error)?;
+    let shape = grid.shape();
+    Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
+}
+
+/// The explicit strategy that `strategy="auto"` would run, e.g. `"tiled_packed"`.
+#[pyfunction]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, parallel=true))]
+#[allow(clippy::too_many_arguments)]
+fn auto_strategy(
+    x: PyReadonlyArray1<'_, f64>,
+    y: PyReadonlyArray1<'_, f64>,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    reduction: &str,
+    parallel: bool,
+) -> PyResult<String> {
+    let red = self::reduction(reduction)?;
+    let canvas = canvas(x_range, y_range, width, height)?;
+    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+    let strategy =
+        datashader_core::auto_strategy(red, xs, ys, &canvas, parallel).map_err(value_error)?;
+    Ok(strategy.to_string())
+}
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
+    m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
+    m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    {
+        let sub = PyModule::new(m.py(), "_metal")?;
+        metal::register(&sub)?;
+        m.add_submodule(&sub)?;
+    }
+    Ok(())
+}

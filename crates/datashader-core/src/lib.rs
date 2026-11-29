@@ -1,0 +1,236 @@
+//! Datashader's 2D point aggregation in pure Rust.
+//!
+//! Points given as `x`, `y` (and optionally `values`) slices are binned onto a
+//! [`Canvas`] and reduced per cell, giving the same grid as
+//! `ds.Canvas(width, height, x_range, y_range).points(df, 'x', 'y', agg)` with linear axes.
+//! The pixel mapping follows datashader's `Point._build_extend` exactly (see [`Axis`]), so
+//! counts, minima and maxima match datashader bit for bit and sums and means match up to
+//! summation order.
+//!
+//! ```
+//! use datashader_core::{aggregate, Canvas, Options, Reduction};
+//!
+//! let x = [0.1_f64, 0.2, 0.9, f64::NAN];
+//! let y = [0.1_f64, 0.15, 0.9, 0.5];
+//! let v = [1.0_f64, 2.0, 5.0, 7.0];
+//! let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 2, 2)?;
+//!
+//! let counts = aggregate(Reduction::Count, &x, &y, None, &canvas, &Options::default())?;
+//! assert_eq!(counts.shape(), [2, 2]);
+//! assert_eq!(counts.data.as_u32(), Some(&[2, 0, 0, 1][..]));
+//!
+//! let means = aggregate(Reduction::Mean, &x, &y, Some(&v), &canvas, &Options::default())?;
+//! assert_eq!(means.data.as_f64().unwrap()[0], 1.5);
+//! assert!(means.data.as_f64().unwrap()[1].is_nan());
+//! # Ok::<(), datashader_core::Error>(())
+//! ```
+//!
+//! Inputs are `f32` or `f64` slices ([`Float`]); coordinates are mapped in `f64` either way,
+//! as numba does for float32 columns. Results are row-major `Vec`s with their shape:
+//! [`Grid`] for [`aggregate`] and [`CategoricalGrid`] for [`count_cat`].
+//!
+//! # Features
+//!
+//! - `parallel` (default): multi-threaded aggregation with rayon when
+//!   [`Options::parallel`] is set, choosing between per-thread grids and tiling (see
+//!   [`Strategy`]). Without it every call runs on the calling thread and the crate has no
+//!   dependencies, which is what `wasm32-unknown-unknown` builds use.
+
+mod auto;
+mod axis;
+mod error;
+mod kernels;
+mod layout;
+mod reduction;
+mod strategy;
+#[cfg(feature = "parallel")]
+mod tiled;
+
+pub use crate::axis::{Axis, Canvas};
+pub use crate::error::Error;
+pub use crate::layout::Output;
+pub use crate::reduction::Reduction;
+pub use crate::strategy::{Kind, LayoutKind, Strategy, Tuning};
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for f32 {}
+    impl Sealed for f64 {}
+}
+
+/// Element type of the input slices: `f32` or `f64`.
+pub trait Float: Copy + Send + Sync + sealed::Sealed + 'static {
+    fn to_f64(self) -> f64;
+}
+
+impl Float for f32 {
+    #[inline(always)]
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl Float for f64 {
+    #[inline(always)]
+    fn to_f64(self) -> f64 {
+        self
+    }
+}
+
+/// How a call runs. The default is serial with [`Strategy::AUTO`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Spread the work over rayon's global thread pool. Ignored without the `parallel`
+    /// feature.
+    pub parallel: bool,
+    /// Partitioning and cell layout; see [`Strategy`].
+    pub strategy: Strategy,
+}
+
+impl Options {
+    pub const fn serial() -> Self {
+        Self {
+            parallel: false,
+            strategy: Strategy::AUTO,
+        }
+    }
+
+    pub const fn parallel() -> Self {
+        Self {
+            parallel: true,
+            strategy: Strategy::AUTO,
+        }
+    }
+
+    pub const fn with_strategy(mut self, strategy: Strategy) -> Self {
+        self.strategy = strategy;
+        self
+    }
+}
+
+/// A 2D aggregate: `height * width` cells in row-major order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid {
+    pub data: Output,
+    pub height: usize,
+    pub width: usize,
+}
+
+impl Grid {
+    /// `[height, width]`.
+    pub fn shape(&self) -> [usize; 2] {
+        [self.height, self.width]
+    }
+}
+
+/// Per-category counts: `height * width * ncat` cells in row-major order, so the counts of
+/// one pixel are contiguous.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CategoricalGrid {
+    pub data: Vec<u32>,
+    pub height: usize,
+    pub width: usize,
+    pub ncat: usize,
+}
+
+impl CategoricalGrid {
+    /// `[height, width, ncat]`.
+    pub fn shape(&self) -> [usize; 3] {
+        [self.height, self.width, self.ncat]
+    }
+}
+
+fn check_len(name: &'static str, len: usize, expected: usize) -> Result<(), Error> {
+    if len == expected {
+        Ok(())
+    } else {
+        Err(Error::LengthMismatch {
+            name,
+            len,
+            expected,
+        })
+    }
+}
+
+/// Aggregates points onto `canvas` with `reduction`.
+///
+/// `values` is required for every reduction except [`Reduction::Count`]; for `Count` it
+/// restricts the count to points with a non-NaN value, like `ds.count('v')`. Points with a
+/// NaN or out-of-range coordinate are dropped, and NaN values are skipped.
+///
+/// `Count` returns [`Output::U32`] with 0 for empty cells, the others [`Output::F64`] with
+/// NaN for empty cells.
+///
+/// Fails if the slices differ in length, values are missing, or an explicit tiled strategy
+/// would exceed [`Tuning::max_buffer_bytes`].
+pub fn aggregate<T: Float>(
+    reduction: Reduction,
+    x: &[T],
+    y: &[T],
+    values: Option<&[T]>,
+    canvas: &Canvas,
+    options: &Options,
+) -> Result<Grid, Error> {
+    check_len("y", y.len(), x.len())?;
+    match values {
+        Some(v) => check_len("values", v.len(), x.len())?,
+        None if reduction.needs_values() => return Err(Error::MissingValues(reduction)),
+        None => {}
+    }
+    let data = kernels::aggregate(
+        reduction,
+        x,
+        y,
+        values,
+        canvas.x(),
+        canvas.y(),
+        options.parallel,
+        &options.strategy,
+    )?;
+    Ok(Grid {
+        data,
+        height: canvas.height(),
+        width: canvas.width(),
+    })
+}
+
+/// Counts points per category, like `ds.by('cat', ds.count())`.
+///
+/// `codes` holds one category code per point; codes outside `0..ncat` (pandas uses -1 for
+/// missing) are skipped. Only [`Options::parallel`] is used from `options`.
+pub fn count_cat<T: Float>(
+    x: &[T],
+    y: &[T],
+    codes: &[i32],
+    ncat: usize,
+    canvas: &Canvas,
+    options: &Options,
+) -> Result<CategoricalGrid, Error> {
+    check_len("y", y.len(), x.len())?;
+    check_len("codes", codes.len(), x.len())?;
+    let parallel = options.parallel && cfg!(feature = "parallel");
+    let data = kernels::count_cat(x, y, codes, ncat, canvas.x(), canvas.y(), parallel);
+    Ok(CategoricalGrid {
+        data,
+        height: canvas.height(),
+        width: canvas.width(),
+        ncat,
+    })
+}
+
+/// The explicit strategy that [`Strategy::AUTO`] would run for these inputs.
+///
+/// The choice depends on the canvas size, the number of points, the number of threads and,
+/// for large canvases, on how many cache lines a sample of the points touches.
+pub fn auto_strategy<T: Float>(
+    reduction: Reduction,
+    x: &[T],
+    y: &[T],
+    canvas: &Canvas,
+    parallel: bool,
+) -> Result<Strategy, Error> {
+    check_len("y", y.len(), x.len())?;
+    let parallel = parallel && cfg!(feature = "parallel");
+    let (kind, layout) = auto::choose(reduction, (x, y), (canvas.x(), canvas.y()), parallel);
+    Ok(Strategy::new(kind, layout))
+}
