@@ -902,7 +902,7 @@ registerBackend('cpu', () => cpuBackend, { auto: true });
  * @param {CategoryCodes | null} [options.categories] Category codes for count_cat.
  * @param {number} [options.ncat=0] Number of categories, 1 to {@link MAX_CATEGORIES}.
  * @param {number} [options.capacity=0] Rows to reserve, for backends that support
- *   {@link Points#write} (webgpu and cpu); others ignore it.
+ *   {@link Points#write} (webgpu, wasm and cpu); others ignore it.
  * @returns {Promise<Points>}
  */
 export async function upload(x, y, values = null, { backend = 'auto', categories = null, ncat = 0, capacity = 0 } = {}) {

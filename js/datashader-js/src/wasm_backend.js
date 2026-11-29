@@ -8,6 +8,10 @@ import { DEFAULT_MEMORY_LIMIT, Points, registerBackend } from './datashader.js';
 /**
  * Points resident in WASM memory: the same float32 offset columns and float64 origin as the
  * other backends, aggregated by datashader-core. Call `destroy()` to free the memory.
+ *
+ * With a `capacity` above the row count, the spare rows are allocated up front for
+ * {@link Points#write}. datashader-wasm fills unwritten coordinates with NaN and unwritten
+ * category codes with -1, so rows past `n` are never aggregated.
  */
 export class WasmPoints extends Points {
   /**
@@ -19,10 +23,12 @@ export class WasmPoints extends Points {
    * @param {number} oy
    * @param {ArrayLike<number> | null} cats
    * @param {number} ncat
+   * @param {number} capacity Rows to allocate, at least `x.length`.
    */
-  constructor(wasm, x, y, values, ox, oy, cats = null, ncat = 0) {
+  constructor(wasm, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'wasm', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
-    const pts = new wasm.Points(x.length, 'float32', values !== null, cats ? ncat : 0);
+    this.capacity = Math.max(this.n, capacity);
+    const pts = new wasm.Points(this.capacity, 'float32', values !== null, cats ? ncat : 0);
     pts.originX = ox;
     pts.originY = oy;
     // The columns are already offsets, so they go straight into the views. Each view is taken
@@ -34,6 +40,27 @@ export class WasmPoints extends Points {
     if (cats) pts.categories().set(cats);
     /** @type {any} */
     this.wasm = pts;
+  }
+
+  get writable() {
+    return true;
+  }
+
+  /**
+   * @param {number} start
+   * @param {import('./datashader.js').NumericArray} x
+   * @param {import('./datashader.js').NumericArray} y
+   * @param {import('./datashader.js').NumericArray | null} [values]
+   * @param {import('./datashader.js').CategoryCodes | null} [categories]
+   */
+  write(start, x, y, values = null, categories = null) {
+    const { k, xf, yf, vf, cats } = this._prepareWrite(start, x, y, values, categories);
+    const pts = this.live();
+    pts.x().set(xf, start);
+    pts.y().set(yf, start);
+    if (vf) pts.values().set(vf, start);
+    if (cats) pts.categories().set(cats, start);
+    this.n = Math.max(this.n, start + k);
   }
 
   /** @returns {Float32Array} Live view of the stored x offsets (used for the default data range). */

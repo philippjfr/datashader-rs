@@ -139,3 +139,79 @@ for (const entry of ['../../dist/datashader-wasm.mjs', '../../dist/datashader-wa
     await compareWithCpu(ds);
   });
 }
+
+test('src: wasm write appends and overwrites rows in reserved capacity', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  const pts = await ds.upload(new Float64Array([0.1, 0.9]), new Float64Array([0.1, 0.1]), new Float64Array([1, 2]), {
+    backend: 'wasm',
+    categories: Uint8Array.from([0, 1]),
+    ncat: 2,
+    capacity: 4,
+  });
+  assert.equal(pts.writable, true);
+  assert.equal(pts.capacity, 4);
+  assert.equal(pts.n, 2);
+  const cv = new ds.Canvas({ width: 2, height: 2, xRange: [0, 1], yRange: [0, 1], backend: 'wasm' });
+  // The reserved rows are not aggregated before they are written.
+  assert.deepEqual(Array.from((await cv.points(pts, null)).data), [1, 1, 0, 0]);
+  assert.deepEqual(Array.from((await cv.points(pts, null, { agg: 'count_cat' })).data), [1, 0, 0, 1, 0, 0, 0, 0]);
+  pts.write(2, [0.1, 0.9], [0.9, 0.9], [3, 4], [1, 1]);
+  assert.equal(pts.n, 4);
+  assert.deepEqual(Array.from((await cv.points(pts, null)).data), [1, 1, 1, 1]);
+  pts.write(0, [0.9], [0.9], [5], [0]);
+  assert.equal(pts.n, 4);
+  assert.deepEqual(Array.from((await cv.points(pts, null)).data), [0, 1, 1, 2]);
+  const sum = (await cv.points(pts, null, { agg: 'sum' })).data;
+  assert.deepEqual(Array.from(sum).map((t) => (Number.isNaN(t) ? null : t)), [null, 2, 3, 9]);
+  assert.deepEqual(Array.from((await cv.points(pts, null, { agg: 'count_cat' })).data), [0, 0, 0, 1, 0, 1, 1, 1]);
+  assert.throws(() => pts.write(3, [0, 0], [0, 0], [0, 0], [0, 0]), /capacity/);
+  const plain = await ds.upload(new Float64Array([0]), new Float64Array([0]), null, { backend: 'wasm' });
+  assert.equal(plain.capacity, 1);
+  assert.equal(plain.writable, true);
+  pts.destroy();
+  plain.destroy();
+});
+
+test('src: wasm streamed appends and ring-buffer rollover match the cpu backend', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  const { x, y, v, c } = data(12_000, 7);
+  const rollover = 8_000;
+  const first = 2_000;
+  const head = (a) => a.subarray(0, first);
+  const streamed = {};
+  for (const backend of ['wasm', 'cpu']) {
+    const pts = await ds.upload(head(x), head(y), head(v), { backend, categories: head(c), ncat: 4, capacity: rollover });
+    // Append up to the rollover, then overwrite the oldest rows of a ring whose oldest row is at `start`.
+    let rows = first;
+    let start = 0;
+    for (const k of [1_500, 3_000, 1_500, 2_500, 1_500]) {
+      const cols = [x, y, v, c].map((a) => a.subarray(rows, rows + k));
+      const append = Math.min(k, rollover - pts.n);
+      if (append > 0) pts.write(pts.n, ...cols.map((a) => a.subarray(0, append)));
+      for (let done = append; done < k; ) {
+        const m = Math.min(k - done, rollover - start);
+        pts.write(start, ...cols.map((a) => a.subarray(done, done + m)));
+        start = (start + m) % rollover;
+        done += m;
+      }
+      rows += k;
+    }
+    assert.equal(pts.n, rollover);
+    assert.equal(rows, x.length);
+    streamed[backend] = pts;
+  }
+  const tail = (a) => a.subarray(x.length - rollover);
+  const full = await ds.upload(tail(x), tail(y), tail(v), { backend: 'wasm', categories: tail(c), ncat: 4 });
+  const cv = new ds.Canvas({ width: 61, height: 43, xRange: [1e6, 1e6 + 1], yRange: [0, 1] });
+  for (const agg of AGGS) {
+    const a = (await cv.points(streamed.wasm, null, { agg })).data;
+    nearlySame(a, (await cv.points(streamed.cpu, null, { agg })).data, agg);
+    nearlySame(a, (await cv.points(full, null, { agg })).data, agg);
+  }
+  for (const pts of Object.values(streamed)) pts.destroy();
+  full.destroy();
+});
