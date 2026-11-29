@@ -51,7 +51,7 @@ struct SP {
 @group(0) @binding(5) var<storage, read_write> table: array<f32>;
 @group(0) @binding(6) var<storage, read> lut: array<u32>;   // 256 packed rgb (r | g << 8 | b << 16)
 // Packed straight-alpha RGBA (r | g << 8 | b << 16 | a << 24), row 0 = y_min. The spread and
-// present passes (datashader_gpu_spread.js) consume it, so shading never touches the target.
+// present passes (gpu_spread.js) consume it, so shading never touches the target.
 @group(0) @binding(7) var<storage, read_write> out_px: array<u32>;
 
 fn f2key(f: f32) -> u32 {

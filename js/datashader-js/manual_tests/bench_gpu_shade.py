@@ -108,7 +108,7 @@ def main():
             # A fresh page per size releases the previous arrays and GPU buffers.
             pg = b.new_page()
             pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
             out = pg.evaluate(
                 JS,
                 dict(n=n, canvases=CANVASES, aggs=AGGS, hows=HOWS, frames=FRAMES),

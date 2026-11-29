@@ -31,7 +31,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(args=GPU_ARGS)
     pg = b.new_page()
     pg.goto(base + "/blank.html")
-    pg.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+    pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
     pg.evaluate(
         "(a) => { window.x = new Float64Array(a[0]); window.y = new Float64Array(a[1]); }",
         [x.tolist(), y.tolist()],

@@ -61,7 +61,7 @@ def main():
         b = p.chromium.launch(args=GPU_ARGS)
         pg = b.new_page()
         pg.goto(base + "/blank.html")
-        pg.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+        pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
         print(json.dumps(pg.evaluate("() => ds.gpuInfo()")))
         for n in SIZES:
             assert n <= 5_000_000

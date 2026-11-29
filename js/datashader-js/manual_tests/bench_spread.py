@@ -126,7 +126,7 @@ def main():
             assert n <= 5_000_000
             pg = b.new_page()
             pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
             out = pg.evaluate(
                 JS,
                 dict(

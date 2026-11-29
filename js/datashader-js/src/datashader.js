@@ -11,8 +11,8 @@
 // pixel edge. WebGPU sum/mean accumulate in float32; the CPU backend uses float64.
 
 import { CMAP_TABLES } from './cmaps.js';
-import { GpuShader } from './datashader_gpu_shade.js';
-import { GpuSpread, SPREAD_MAX_PX } from './datashader_gpu_spread.js';
+import { GpuShader } from './gpu_shade.js';
+import { GpuSpread, SPREAD_MAX_PX } from './gpu_spread.js';
 
 // Retry bound for the float32 compare-and-swap add. Under extreme contention (many points
 // in one cell) an update that loses 64 races is dropped and reported in Aggregate.dropped.

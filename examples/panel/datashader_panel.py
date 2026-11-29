@@ -9,7 +9,15 @@ from panel.custom import JSComponent
 HERE = Path(__file__).parent
 
 # Inlined in dependency order into the component's single module scope.
-MODULES = ("cmaps.js", "datashader_gpu_shade.js", "datashader_gpu_spread.js", "datashader.js")
+MODULES = ("cmaps.js", "gpu_shade.js", "gpu_spread.js", "datashader.js")
+
+
+def _js_source_dir() -> Path:
+    # The repository checkout keeps the modules in js/datashader-js/src; the Pyodide build
+    # ships them flat next to this file.
+    repo_src = HERE.parent.parent / "js" / "datashader-js" / "src"
+    return HERE if (HERE / MODULES[-1]).exists() else repo_src
+
 
 # Datashader's Sets1to3, the default category colours (same list as SETS1TO3 in datashader.js).
 SETS1TO3 = [
@@ -32,9 +40,10 @@ def _module_source() -> str:
     --static-dirs or a build step, while the .js files stay standalone ES modules. Imports
     between them are dropped because everything shares one scope here.
     """
+    src = _js_source_dir()
     parts = []
     for name in MODULES:
-        text = (HERE / name).read_text()
+        text = (src / name).read_text()
         text = "\n".join(line for line in text.splitlines() if not line.startswith("import "))
         parts.append(_strip_exports(text))
     return "\n".join(parts) + "\n" + (HERE / "datashader_panel.js").read_text()

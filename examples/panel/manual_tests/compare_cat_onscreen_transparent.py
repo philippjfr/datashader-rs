@@ -55,7 +55,7 @@ def main():
         b = p.chromium.launch(args=GPU_ARGS)
         page = b.new_page(viewport={"width": 700, "height": 700})
         page.goto(base + "/blank.html")
-        page.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+        page.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
         for how in ("eq_hist", "log", "linear", "cbrt"):
             page.evaluate(
                 JS,

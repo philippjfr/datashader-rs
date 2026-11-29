@@ -6,7 +6,7 @@ import colorcet
 import numpy as np
 from matplotlib import colormaps
 
-OUT = Path(__file__).resolve().parent.parent / "cmaps.js"
+OUT = Path(__file__).resolve().parent.parent / "src" / "cmaps.js"
 
 
 def hex_to_rgb(h):

@@ -1,6 +1,12 @@
-"""Shared fixtures: a static server for datashader.js and a Chromium launcher with WebGPU flags."""
+"""Shared fixtures: a static server for datashader-js and a Chromium launcher with WebGPU flags.
+
+The suite imports the unbundled src/datashader.js by default. DATASHADER_JS_MODULE selects
+another entry relative to the package root, e.g. dist/datashader.mjs to run every test
+against the bundle (build it first with `npm run build`).
+"""
 
 import http.server
+import os
 import threading
 from pathlib import Path
 
@@ -8,6 +14,8 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
+MODULE = os.environ.get("DATASHADER_JS_MODULE", "src/datashader.js")
+BUNDLES = ("dist/datashader.mjs", "dist/datashader.min.mjs")
 
 # Headless Chromium on macOS only exposes the Metal GPU with these flags; without
 # --use-angle=metal it falls back to a SwiftShader software adapter.
@@ -50,15 +58,23 @@ def browser_gpu():
         browser.close()
 
 
-@pytest.fixture
-def ds_page(browser_gpu, static_server):
-    """A localhost page (secure context) with datashader.js imported as window.ds."""
-    page = browser_gpu.new_page()
+def open_ds_page(browser, base, module=MODULE):
+    """A localhost page (secure context) with `module` imported as window.ds."""
+    if not (ROOT / module).exists():
+        pytest.skip(f"{module} is not built (npm run build)")
+    page = browser.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(f"{static_server}/blank.html")
-    page.evaluate(f"async () => {{ window.ds = await import('{static_server}/datashader.js'); }}")
+    page.goto(f"{base}/blank.html")
+    page.evaluate(f"async () => {{ window.ds = await import('{base}/{module}'); }}")
     page.errors = errors
+    return page
+
+
+@pytest.fixture
+def ds_page(browser_gpu, static_server):
+    """A page with the module under test imported as window.ds."""
+    page = open_ds_page(browser_gpu, static_server)
     yield page
     page.close()
 

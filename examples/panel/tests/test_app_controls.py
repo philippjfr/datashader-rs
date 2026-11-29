@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from conftest import ROOT
+from conftest import EXAMPLE, JS_PACKAGE
 
 PORT = 5072
 
@@ -160,7 +160,7 @@ def test_viridis_is_the_default_colormap():
     assert DatashaderPoints.param.cmap.default == "viridis"
     assert "fire" in DatashaderPoints.param.cmap.objects
     assert Demo()._plot.cmap == "viridis"
-    assert (ROOT / "datashader.js").read_text().count("cmap = 'viridis'") >= 3
+    assert (JS_PACKAGE / "src" / "datashader.js").read_text().count("cmap = 'viridis'") >= 3
 
 
 @pytest.mark.slow
@@ -170,7 +170,7 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
     import http.server
     import threading
 
-    dist = ROOT / "dist"
+    dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))

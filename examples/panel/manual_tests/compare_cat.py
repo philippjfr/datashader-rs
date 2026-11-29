@@ -143,7 +143,7 @@ def main(n):
         page.on("console", lambda m: print("console:", m.text[:200]))
         page.on("pageerror", lambda e: print("pageerror:", e))
         page.goto(base + "/blank.html")
-        page.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+        page.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
         for backend in ("webgpu", "cpu"):
             got = js_images(page, x, y, c, backend)
             for (how, name), img in got.items():

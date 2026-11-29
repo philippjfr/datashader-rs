@@ -9,7 +9,7 @@
 // order datashader's scatter kernel visits them (source pixels in row-major order), which makes
 // the order-dependent 'over', 'saturate' and 'source' operators identical. Arithmetic is
 // float32 against datashader's float64, truncated like combine_scaled; results can differ by
-// one level in rare ties (see README).
+// one level in rare ties (see docs/notes/datashader-js.md).
 
 export const SPREAD_MAX_PX = 16;
 const SPREAD_WG = 256;

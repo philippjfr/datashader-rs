@@ -85,7 +85,7 @@ def main(scenarios):
         for sc in scenarios:
             pg = b.new_page()
             pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/datashader.js'); }}")
+            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
             try:
                 print(json.dumps(pg.evaluate(JS, {"scenario": sc}), indent=1), flush=True)
             except Exception as e:
