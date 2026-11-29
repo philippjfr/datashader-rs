@@ -1,6 +1,6 @@
 # datashader-js
 
-Datashader-style aggregation and shading of millions of 2D points in the browser. Points are binned into a fixed grid on the GPU with WebGPU compute shaders (or on the CPU when WebGPU is missing), then normalized and colormapped like `datashader.transfer_functions.shade`. Results match [datashader](https://datashader.org) cell for cell, apart from points within float32 rounding of a pixel edge.
+Datashader-style aggregation and shading of millions of 2D points in the browser. Points are binned into a fixed grid on the GPU with WebGPU compute shaders (or on the CPU, in WebAssembly or plain JS, when WebGPU is missing), then normalized and colormapped like `datashader.transfer_functions.shade`. Results match [datashader](https://datashader.org) cell for cell, apart from points within float32 rounding of a pixel edge.
 
 ## Install
 
@@ -47,13 +47,43 @@ The generated declarations in `types/` document every option.
 
 ## Backends
 
-`backend` is `'auto'` (default), `'webgpu'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available and falls back to the CPU otherwise; `'webgpu'` throws when it is not available. Both backends map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` in float32, the CPU in float64.
+`backend` is `'auto'` (default), `'webgpu'`, `'wasm'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM when its entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` in float32, the CPU backends in float64.
 
-Other backends plug in with `registerBackend(name, loader, {auto})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`.
+### WASM
+
+The WASM backend runs [datashader-wasm](https://www.npmjs.com/package/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
+
+```js
+import { Canvas, upload } from 'datashader-js';
+import 'datashader-js/wasm'; // registers backend 'wasm'
+
+const pts = await upload(x, y, values); // webgpu, else wasm, else cpu
+```
+
+Nothing is fetched at import: the `.wasm` is loaded and instantiated on first use. By default it comes from next to the datashader-wasm module, which bundlers that handle `new URL(..., import.meta.url)` (Vite, webpack 5, Parcel) copy as an asset. Otherwise point it elsewhere or use the build with the `.wasm` embedded:
+
+```js
+import { registerWasmBackend } from 'datashader-js/wasm';
+
+registerWasmBackend({ wasm: '/static/datashader_wasm_bg.wasm' });       // URL, Response, bytes or Module
+registerWasmBackend({ module: () => import('datashader-wasm/inline') }); // no separate file; also for Node
+```
+
+If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM keeps the same float32 offset columns as the other backends and includes exactly the same points, but bins them in float64, so a point within float32 rounding of an interior pixel edge can land one pixel away from the WebGPU and JS CPU result. Resident WASM points hold WASM memory until `pts.destroy()`; the memory grows to the largest set held at once and is not returned to the browser.
+
+`fallbackBackend()` names the best available backend that does not use the GPU (`'wasm'` when registered, else `'cpu'`), for staying off a GPU that keeps losing its device.
+
+### Bundles
+
+`datashader-js/bundle` (`dist/datashader.mjs`) has WebGPU and the JS CPU loop. `datashader-js/bundle-wasm` (`dist/datashader-wasm.mjs`, 77 KB gzipped against 29 KB) also has the WASM backend registered, with the `.wasm` embedded, so one file gives WebGPU, WASM and the JS fallback without another request. Both have a `.min` variant.
+
+### Custom backends
+
+Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`. `gpu: true` keeps a backend out of `fallbackBackend()`.
 
 ## Browser requirements
 
-WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows (other platforms behind a flag). Without WebGPU everything runs on the CPU backend, which needs only ES2022. `shadeToCanvas` needs WebGPU; `shade` works everywhere.
+WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows (other platforms behind a flag). Without WebGPU everything runs on the CPU backends; the JS loop needs only ES2022 and the WASM backend any browser with WebAssembly. `shadeToCanvas` needs WebGPU; `shade` works everywhere.
 
 Points per column and grid size are capped by the adapter's `maxStorageBufferBindingSize` (`gpuInfo()` reports it; commonly 128 MiB to 4 GiB, so 32M to 1G points). Very large `count_cat` grids are capped by `memoryLimit` (512 MiB by default).
 
