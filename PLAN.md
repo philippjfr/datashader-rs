@@ -46,6 +46,7 @@ Why a monorepo: the JS copies already drifted risk-wise (four files copied by ha
 - Release workflows triggered by per-package tags: crates.io (trusted publishing), npm with provenance, PyPI trusted publishing via maturin-action (wheels for linux x86_64/aarch64, macOS arm64/x86_64, windows; metal feature macOS only) and a pure wheel for datashader-bokeh.
 - Version 0.1.0 for everything, CHANGELOG per package, READMEs rewritten for users rather than as experiment logs (the experiment notes move to docs/notes/).
 - Final dry runs locally. Nothing is published until you say so.
+- Status (2026-11-29): done locally, not yet run on GitHub. `.github/workflows/ci.yml` plus `release-crates.yml`, `release-npm.yml`, `release-datashader-rs.yml`, `release-datashader-bokeh.yml` (actionlint clean); `scripts/release-check.sh` runs every dry run; the js and panel environments moved into the root pixi.toml; root README, CONTRIBUTING (release steps and the one-time trusted-publisher setup) and a CHANGELOG per package. Tags are `<package>-v<version>` (e.g. `datashader-core-v0.1.0`), not the short names above.
 
 ### Phase 4: feature work (from the open list, after release plumbing)
 1. sum/mean/min/max tests against datashader in the Bokeh renderer.

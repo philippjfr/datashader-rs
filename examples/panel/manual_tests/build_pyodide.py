@@ -1,4 +1,4 @@
-"""Convert app.py to a static Pyodide app in dist/ (pixi run build-pyodide).
+"""Convert app.py to a static Pyodide app in dist/ (pixi run -e panel build-pyodide).
 
 Everything the app imports at runtime is pure Python or a Pyodide package: numpy, param,
 panel and panel-material-ui. The component source plus every JS module it inlines are

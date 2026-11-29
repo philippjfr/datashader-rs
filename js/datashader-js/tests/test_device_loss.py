@@ -6,15 +6,11 @@ Recovery of the Panel component is tested in examples/panel/tests/test_device_lo
 import http.server
 import threading
 
-import pytest
-
 from conftest import MODULE, _Handler
 
 
-def test_mapasync_at_destroy_is_not_unhandled(browser_gpu, webgpu_available):
+def test_mapasync_at_destroy_is_not_unhandled(browser_gpu, require_webgpu):
     """A readback issued as the device is destroyed raises DeviceLostError, never unhandled."""
-    if not webgpu_available:
-        pytest.skip("no WebGPU adapter")
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"

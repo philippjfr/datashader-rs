@@ -1,0 +1,60 @@
+# Publishes one npm package for a tag <package>-v<version>, with provenance.
+# Order: datashader-wasm before datashader-js, which depends on the published version.
+# Authentication is npm trusted publishing (OIDC). The NPM_TOKEN secret is only needed for a
+# package's very first publish, before its trusted publisher can be configured on npmjs.com.
+name: Release npm
+
+on:
+  push:
+    tags:
+      - "datashader-wasm-v*"
+      - "datashader-js-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tag matches the package version
+    runs-on: ubuntu-latest
+    outputs:
+      package: ${{ steps.package.outputs.package }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check_versions.py --tag "$GITHUB_REF_NAME"
+      - id: package
+        run: echo "package=${GITHUB_REF_NAME%-v*}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish ${{ needs.check.outputs.package }} to npm
+    needs: check
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ needs.check.outputs.package }}
+      url: https://www.npmjs.com/package/${{ needs.check.outputs.package }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      # Both packages build the WASM module: datashader-js inlines it in its bundles.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@^11.5.1
+      - run: npm ci
+      - run: npm run build
+      - name: Node tests
+        run: npm test --workspace "${{ needs.check.outputs.package }}"
+      - name: Publish
+        run: npm publish --workspace "${{ needs.check.outputs.package }}" --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
