@@ -27,7 +27,9 @@
     "lib": ["es2022", "dom", "dom.iterable"],
     "baseUrl": ".",
     "paths": {
-      "@bokehjs/*": ["./node_modules/@bokeh/bokehjs/build/js/lib/*"]
+      "@bokehjs/*": ["./node_modules/@bokeh/bokehjs/build/js/lib/*"],
+      "datashader-js/src/wasm.js": ["./node_modules/datashader-js/types/wasm.d.ts"],
+      "datashader-wasm/pkg/datashader_wasm_inline.js": ["./node_modules/datashader-wasm/pkg/datashader_wasm_inline.d.ts"]
     },
     "outDir": "./dist/lib"
   },

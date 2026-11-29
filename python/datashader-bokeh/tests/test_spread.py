@@ -16,7 +16,10 @@ CASES = [
     ({"spread": 1}, {"px": 1}),
     ({"spread": 2, "shape": "square"}, {"px": 2, "shape": "square"}),
     ({"dynspread": True}, {"threshold": 0.5, "max_px": 3}),
-    ({"dynspread": True, "threshold": 0.9, "max_px": 5, "shape": "square"}, {"threshold": 0.9, "max_px": 5, "shape": "square"}),
+    (
+        {"dynspread": True, "threshold": 0.9, "max_px": 5, "shape": "square"},
+        {"threshold": 0.9, "max_px": 5, "shape": "square"},
+    ),
 ]
 
 

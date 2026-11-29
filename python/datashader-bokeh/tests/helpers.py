@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "cpu"]
+BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "wasm", "cpu"]
 
 # window.__ds() finds the first DatashaderRenderer view in any root, including layouts.
 HELPER_JS = """() => {

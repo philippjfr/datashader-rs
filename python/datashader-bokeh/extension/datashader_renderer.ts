@@ -1,5 +1,9 @@
 import * as ds from "datashader-js"
 import type {Aggregate, How, Points, Reduction, ShadeOptions} from "datashader-js"
+import {registerWasmBackend} from "datashader-js/src/wasm.js"
+// The inline build embeds the .wasm, so saved HTML needs no extra request. It is compiled and
+// instantiated only when the wasm backend is first used.
+import * as datashader_wasm from "datashader-wasm/pkg/datashader_wasm_inline.js"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
@@ -515,6 +519,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     super.remove()
   }
 }
+
+registerWasmBackend({module: async () => datashader_wasm})
 
 const MAX_LOSSES = 3
 const LOSS_WINDOW_MS = 10_000

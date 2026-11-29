@@ -93,7 +93,8 @@ class DatashaderRenderer(Renderer):
         Float, help="Subtracted from each category count before mixing colours (count_cat); None uses the minimum."
     )
     spread = Int(
-        default=0, help="Spread each non-empty pixel to a circle or square of this radius in pixels, as tf.spread; 0 is off."
+        default=0,
+        help="Spread each non-empty pixel to a circle or square of this radius in pixels, as tf.spread; 0 is off.",
     )
     shape = Enum("circle", "square", default="circle", help="Shape used by spread and dynspread.")
     dynspread = Bool(
@@ -105,10 +106,10 @@ class DatashaderRenderer(Renderer):
     max_px = Int(default=3, help="Largest radius dynspread may choose.")
     backend = String(
         default="auto",
-        help="datashader-js backend: 'auto' (WebGPU, falling back to the CPU), 'webgpu' or 'cpu'.",
+        help="datashader-js backend: 'auto' (WebGPU, then WASM, then the JS CPU loop), 'webgpu', 'wasm' or 'cpu'.",
     )
     active_backend = Readonly(
-        Nullable(String), default=None, help="Backend the browser used for the last upload, e.g. 'webgpu' or 'cpu'."
+        Nullable(String), default=None, help="Backend the browser used for the last upload: 'webgpu', 'wasm' or 'cpu'."
     )
     level = Override(default="image")
 

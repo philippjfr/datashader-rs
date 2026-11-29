@@ -1,11 +1,13 @@
 """Builds the BokehJS extension with `bokeh build` and ships it in the package.
 
-The built files land in src/datashader_bokeh/dist/, where Bokeh looks for an extension's
-bundle (dist/<module>.js or .min.js next to the module's bokeh.ext.json marker). They are
-rebuilt when any input changed: the extension sources, the datashader-js sources it bundles,
-or the Bokeh version.
-The sdist carries the built files, so a wheel built from it needs neither Node nor the
-datashader-js sources. Run `python hatch_build.py` to build without packaging.
+The bundle includes datashader-js and the datashader-wasm module with the .wasm inlined, so
+building it needs Node.js, and the Rust toolchain with wasm-pack when the WASM module is
+missing or older than the Rust sources. The built files land in src/datashader_bokeh/dist/,
+where Bokeh looks for an extension's bundle (dist/<module>.js or .min.js next to the module's
+bokeh.ext.json marker). They are rebuilt when any input changed: the extension sources, the
+datashader-js sources and WASM module it bundles, or the Bokeh version.
+The sdist carries the built files, so a wheel built from it needs neither Node, Rust nor
+the sources of the bundled packages. Run `python hatch_build.py` to build without packaging.
 """
 
 import hashlib
@@ -22,16 +24,31 @@ PKG = HERE / "src" / "datashader_bokeh"
 OUT = PKG / "dist"
 REPO = HERE.parent.parent
 DATASHADER_JS = REPO / "js" / "datashader-js"
+DATASHADER_WASM = REPO / "crates" / "datashader-wasm"
+# The bundle embeds the .wasm through this module, built from the Rust crates by wasm-pack.
+WASM_INLINE = DATASHADER_WASM / "pkg" / "datashader_wasm_inline.js"
+WASM_SOURCES = [REPO / "crates" / "datashader-core", DATASHADER_WASM]
 STAMP = OUT / "build-info.json"
 NAME = "datashader_bokeh"
 BOKEH_REQUIREMENT = "bokeh>=3.10,<3.11"
 BOKEH_MINOR = "3.10"
 
-EXT_INPUTS = ["index.ts", "datashader_renderer.ts", "package.json", "tsconfig.json", "bokeh.ext.json"]
+EXT_INPUTS = [
+    "index.ts",
+    "datashader_renderer.ts",
+    "datashader-wasm.ts",
+    "package.json",
+    "tsconfig.json",
+    "bokeh.ext.json",
+]
 
 
 def sources_available() -> bool:
-    return (EXT / "index.ts").exists() and (DATASHADER_JS / "src" / "datashader.js").exists()
+    return (
+        (EXT / "index.ts").exists()
+        and (DATASHADER_JS / "src" / "datashader.js").exists()
+        and (DATASHADER_WASM / "Cargo.toml").exists()
+    )
 
 
 def built() -> bool:
@@ -41,15 +58,27 @@ def built() -> bool:
 def input_hash(bokeh_version: str) -> str:
     h = hashlib.sha256(bokeh_version.encode())
     files = [EXT / f for f in EXT_INPUTS] + [HERE / "LICENSE"]
-    files += sorted((DATASHADER_JS / "src").glob("*.js")) + [DATASHADER_JS / "package.json"]
+    files += sorted((DATASHADER_JS / "src").glob("*.js")) + [DATASHADER_JS / "package.json", WASM_INLINE]
     for f in files:
         h.update(f.relative_to(REPO).as_posix().encode())
         h.update(f.read_bytes())
     return h.hexdigest()
 
 
+def wasm_stale() -> bool:
+    """Whether the wasm-pack output is missing or older than the Rust sources it is built from."""
+    if not WASM_INLINE.exists():
+        return True
+    built_at = WASM_INLINE.stat().st_mtime
+    for root in WASM_SOURCES:
+        for f in [root / "Cargo.toml", *(root / "src").rglob("*.rs")]:
+            if f.exists() and f.stat().st_mtime > built_at:
+                return True
+    return False
+
+
 def stale(bokeh_version: str) -> bool:
-    if not built() or not STAMP.exists():
+    if wasm_stale() or not built() or not STAMP.exists():
         return True
     return json.loads(STAMP.read_text()).get("inputs") != input_hash(bokeh_version)
 
@@ -70,8 +99,11 @@ def build(force: bool = False) -> bool:
         raise RuntimeError(f"the extension targets Bokeh {BOKEH_MINOR}.x, found Bokeh {bokeh.__version__}")
     if not force and not stale(bokeh.__version__):
         return False
-    if not (EXT / "node_modules" / "datashader-js").exists():
+    if not all((EXT / "node_modules" / dep).exists() for dep in ("datashader-js", "datashader-wasm")):
         _npm("ci")
+    if wasm_stale():
+        # Needs the Rust toolchain with the wasm32-unknown-unknown target and wasm-pack.
+        _npm("run", "build", "--workspace", "datashader-wasm")
     # The view is type-checked against datashader-js's generated declarations.
     _npm("run", "build:types", "--workspace", "datashader-js")
     if not bokeh_build(EXT, rebuild=force):

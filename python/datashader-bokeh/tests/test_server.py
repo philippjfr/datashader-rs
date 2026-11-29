@@ -58,7 +58,7 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         assert ext, "the extension bundle was not loaded from the server's extension route"
         arr, geo = grab_frame(pg)
         assert (arr[..., :3].sum(axis=-1) < 3 * 240).mean() > 0.1
-        assert geo["active_backend"] in ("webgpu", "cpu")
+        assert geo["active_backend"] in ("webgpu", "wasm", "cpu")
         # active_backend syncs back to Python, whose callback writes it into the status Div.
         status = f"<b>backend:</b> {geo['active_backend']}"
         pg.wait_for_function(
@@ -79,6 +79,21 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         hh, ww = min(arr.shape[0], after.shape[0]), min(arr.shape[1], after.shape[1])
         assert np.abs(arr[:hh, :ww].astype(int) - after[:hh, :ww].astype(int)).mean() > 5
         assert state["stats"]["frames"] > geo["stats"]["frames"]
+        # Server-side streams reach the browser as ColumnsStreamed messages: the first one
+        # re-uploads with room to grow, the second only writes the new rows.
+        button = pg.get_by_text("Stream 100k points")
+        for appends in (0, 1):
+            n = pg.evaluate("() => window.__ds().r.stats.frames")
+            button.click()
+            pg.wait_for_function(
+                "([n, a]) => { const d = window.__ds(); return d.r.stats.frames > n && d.r.stats.appends == a && !d.r.busy }",
+                arg=[n, appends],
+                timeout=30000,
+            )
+        streamed = pg.evaluate(FRAME_JS)["stats"]
+        assert streamed["uploads"] == state["stats"]["uploads"] + 1
+        assert streamed["appended_rows"] == 100_000
+        assert pg.evaluate("() => window.__ds().r.model.source.get_length()") == 1_200_000
         assert not pg.errors, pg.errors
     finally:
         pg.close()
