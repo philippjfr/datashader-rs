@@ -51,7 +51,7 @@ WebGPU reductions:
 
 Safety: every WGSL index is bounds-checked against `arrayLength`, the only loop is the bounded CAS loop, points are dispatched in chunks of 4M per submission with an await between chunks, and `upload` and the canvas size throw a clear error when a buffer would exceed `maxStorageBufferBindingSize` or `maxBufferSize`.
 
-`shade` mirrors datashader's `_interpolate`: subtract the minimum of non-empty cells, then linear, `log1p`, cbrt, or `eq_hist`. `eq_hist` uses an exact bincount for integer aggregates spanning fewer than 65536 values and otherwise a 65536-bin histogram CDF with empty bins removed. Empty cells (0 for count, NaN for floats) are transparent unless `background` is set. Colormaps are piecewise-linear stops (fire, viridis, blues, inferno) and do not match matplotlib or colorcet exactly.
+`shade` mirrors datashader's `_interpolate`: subtract the minimum of non-empty cells, then linear, `log1p`, cbrt, or `eq_hist`. `eq_hist` uses an exact bincount for integer aggregates spanning fewer than 65536 values and otherwise a 65536-bin histogram CDF with empty bins removed. Empty cells (0 for count, NaN for floats) are transparent unless `background` is set. Colormaps are piecewise-linear stops; the named ones are datashader's and colorcet's lists at their native lengths (see `manual_tests/gen_cmaps.py`), so they interpolate the same stops as `tf.shade`, which truncates where datashader-js rounds.
 
 ## Tests
 

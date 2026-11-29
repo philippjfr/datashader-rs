@@ -1226,16 +1226,20 @@ async function readGpuAggregate(agg) {
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
 /**
- * Named colormaps (fire, viridis, blues, inferno, magma) as 256-entry lists of `[r, g, b]`,
- * shared by the CPU and GPU paths.
+ * Named colormaps as lists of `[r, g, b]` stops, shared by the CPU and GPU paths. The default
+ * names are datashader's and colorcet's lists at their own lengths (`viridis`, `inferno`,
+ * `Greys9`, `Hot`, `Elevation`; `fire`, `bmy`, `kbc`, `blues`, ... with 256 stops), so they
+ * shade like `tf.shade` with the same lists. matplotlib's tables are `mpl_viridis`,
+ * `mpl_inferno`, `mpl_magma` and `mpl_blues`, and `magma` is matplotlib's.
  * @type {Record<string, RGB[]>}
  */
 export const CMAPS = Object.fromEntries(
   Object.entries(CMAP_TABLES).map(([name, t]) => [
     name,
-    Array.from({ length: 256 }, (_, i) => [t[3 * i], t[3 * i + 1], t[3 * i + 2]]),
+    Array.from({ length: t.length / 3 }, (_, i) => [t[3 * i], t[3 * i + 1], t[3 * i + 2]]),
   ]),
 );
+CMAPS.mpl_magma = CMAPS.magma;
 
 /** Datashader's Sets1to3 palette (22 distinct colours), the default category colours. */
 export const SETS1TO3 = [

@@ -7,6 +7,7 @@ First release.
 - `Canvas.points` for `count`, `sum`, `mean`, `min`, `max` and `count_cat` on WebGPU, with a JS CPU fallback, matching datashader cell for cell apart from points within float32 rounding of a pixel edge.
 - Resident points (`upload`) and GPU-resident aggregates for interactive pan and zoom without readback.
 - `shade` and `shadeToCanvas` with datashader's `eq_hist`, `linear`, `log` and `cbrt` normalizations, colormaps and categorical colour keys, plus `spread` and `dynspread`.
+- Named colormaps are datashader's and colorcet's lists (`viridis`, `inferno`, `Greys9`, `Hot`, `fire`, `bmy`, `kbc`, `blues`, ...), so they shade as `tf.shade` does with those lists. `viridis`, `inferno` and `blues` used to be matplotlib's tables: `blues` now changes visibly (colorcet's light grey to mid blue instead of matplotlib's white to navy), `viridis` and `inferno` by at most one level per channel. matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`.
 - An opt-in WASM CPU backend (`datashader-js/wasm`, or `datashader-js/wasm-inline` with the `.wasm` embedded) built on datashader-wasm, and a backend registry for custom backends.
 - Device-loss handling with `onDeviceLost` and `fallbackBackend`. A canvas that `shadeToCanvas` drew on before a loss keeps working on the new device.
 - ES modules with TypeScript declarations, and self-contained bundles with and without the WASM backend. Every `exports` entry is a plain path, for resolvers that read nothing else.

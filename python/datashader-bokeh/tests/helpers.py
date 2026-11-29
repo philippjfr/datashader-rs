@@ -64,12 +64,12 @@ def open_page(browser, url, dpr=1, requests=None):
     return pg
 
 
-def mpl_cmap(name):
-    """The 256 hex stops cmaps.js was generated from (matplotlib), as datashader expects."""
-    from matplotlib import colormaps
-    from matplotlib.colors import to_hex
+def ds_cmap(name):
+    """The list a colormap name stands for in datashader and colorcet (cmaps.js holds the same)."""
+    import colorcet
+    import datashader.colors as dscolors
 
-    return [to_hex(colormaps[name](i / 255)) for i in range(256)]
+    return list(getattr(dscolors, name, None) or getattr(colorcet, name))
 
 
 def reference(
@@ -104,7 +104,7 @@ def reference(
         img = tf.shade(cvs.points(df, "x", "y", ds.by(category, ds.count())), how=how, **shade_kw)
     else:
         reduction = ds.count() if agg == "count" else getattr(ds, agg)(values)
-        img = tf.shade(cvs.points(df, "x", "y", reduction), cmap=mpl_cmap(cmap), how=how, **shade_kw)
+        img = tf.shade(cvs.points(df, "x", "y", reduction), cmap=ds_cmap(cmap), how=how, **shade_kw)
     if spread is not None:
         dyn = "threshold" in spread or "max_px" in spread
         img = tf.dynspread(img, **spread) if dyn else tf.spread(img, **spread)

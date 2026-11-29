@@ -42,7 +42,7 @@ save(fig, "points.html")
 | `categories` | `None` | Category names in code order. Set from the labels when `category` is a string or categorical column; for integer codes it names them (needed for a dict `color_key`) and fixes their number. |
 | `agg` | `"count"` | `count`, `sum`, `mean`, `min`, `max` or `count_cat`. Set `values` (or `category`) before switching to a reduction that needs it. |
 | `how` | `"eq_hist"` | `linear`, `log`, `cbrt` or `eq_hist`, as in `tf.shade`. |
-| `cmap` | `"viridis"` | `fire`, `viridis`, `blues`, `inferno` or `magma`. Not used by `count_cat`. |
+| `cmap` | `"viridis"` | A colormap name as in datashader and colorcet: `viridis`, `inferno`, `Greys9`, `Hot`, `fire`, `bmy`, `kbc`, `blues` and the other names in datashader-js's `CMAPS`; `mpl_viridis`, `mpl_inferno`, `mpl_magma`, `mpl_blues` and `magma` are matplotlib's. Not used by `count_cat`. |
 | `color_key` | `None` | `count_cat` colours: a list in code order or a dict of category name to colour. `None` uses datashader's `Sets1to3`. |
 | `alpha`, `min_alpha` | `255`, `40` | `count_cat` alpha of the densest and of the sparsest non-empty pixel, as in `tf.shade`. |
 | `color_baseline` | `None` | `count_cat`: subtracted from each category count before mixing colours; `None` uses the minimum. |

@@ -5,7 +5,7 @@
 First release.
 
 - `DatashaderRenderer`, a Bokeh renderer that aggregates and shades points in the browser with datashader-js on WebGPU, falling back to the CPU, and re-aggregates on every pan and zoom.
-- `count`, `sum`, `mean`, `min` and `max` with datashader's normalizations and colormaps.
+- `count`, `sum`, `mean`, `min` and `max` with datashader's normalizations and colormaps. `cmap` names are datashader's and colorcet's lists, so `viridis`, `inferno`, `blues` and the rest shade as `tf.shade` does with those lists; matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`.
 - `count_cat` with `category`, `categories` and `color_key`, shaded like `tf.shade` with `alpha`, `min_alpha` and `color_baseline`. String and pandas categorical columns are encoded to integer codes on the Python side.
 - `spread`, `shape`, `dynspread`, `threshold` and `max_px`, as `tf.spread` and `tf.dynspread`. Shading options re-shade the last aggregate without aggregating again.
 - The `wasm` backend from datashader-js, with the `.wasm` embedded in the bundle; `auto` tries WebGPU, then WASM, then the JS CPU loop.
