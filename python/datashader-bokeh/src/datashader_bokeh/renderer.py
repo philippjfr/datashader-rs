@@ -121,8 +121,14 @@ class DatashaderRenderer(Renderer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._encode_categories()
-        for attr in ("category", "source"):
-            self.on_change(attr, lambda attr, old, new: self._encode_categories())
+        self._initialized = True
+
+    # Not on_change: a Python callback makes every standalone output (save, file_html,
+    # json_item) warn that Python callbacks cannot work there.
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name in ("category", "source") and getattr(self, "_initialized", False):
+            self._encode_categories()
 
     def _encode_categories(self):
         """Replace a string or categorical ``category`` column in the source by int codes."""

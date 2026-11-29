@@ -6,6 +6,7 @@ destroys the shared device ('destroyed'). Recovery treats both the same way.
 
 import hashlib
 import io
+import os
 import time
 
 import numpy as np
@@ -228,7 +229,9 @@ def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
         pytest.skip("dist/ not built")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
     handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler
+    )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
     errors = []

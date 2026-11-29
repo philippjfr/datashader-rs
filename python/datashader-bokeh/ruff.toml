@@ -4,7 +4,7 @@ line-length = 120
 select = ["E", "F", "I", "UP", "B"]
 
 [lint.isort]
-known-first-party = ["datashader_bokeh", "conftest", "helpers", "demo"]
+known-first-party = ["datashader_bokeh", "conftest", "helpers", "demo", "test_hover", "app"]
 
 [lint.per-file-ignores]
 "tests/*" = ["E501"]

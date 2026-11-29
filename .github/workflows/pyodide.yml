@@ -1,0 +1,103 @@
+name: Pyodide
+
+# The Pyodide pages download Pyodide, its packages and Bokeh on every load, so these run only
+# when something they exercise changes, or by hand.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/pyodide.yml
+      - pixi.toml
+      - pixi.lock
+      - package-lock.json
+      - crates/datashader-core/**
+      - crates/datashader-wasm/**
+      - js/datashader-js/src/**
+      - js/datashader-js/scripts/**
+      - js/datashader-js/package.json
+      - python/datashader-bokeh/**
+      - examples/pyodide/**
+      - examples/panel/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PIXI_VERSION: v0.69.0
+  DATASHADER_TEST_WEBGPU: "0"
+
+jobs:
+  bokeh:
+    name: datashader-bokeh in Pyodide
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: bokeh
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: build the extension, the wheel and examples/pyodide/dist
+        run: pixi run -e bokeh build-pyodide
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
+      - run: pixi run -e bokeh playwright install --with-deps chromium
+      - name: Pyodide page (WASM and CPU backends, headless Chromium)
+        run: pixi run -e bokeh test-pyodide -m "slow and not gpu" -rs --durations=0
+
+  panel:
+    name: Panel example in Pyodide
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: panel
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: pixi run -e panel npm-install
+      - name: build the datashader-js bundle and the Pyodide app
+        run: pixi run -e panel build-pyodide
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
+      - run: pixi run -e panel playwright install --with-deps chromium
+      - name: Pyodide app (CPU and WASM backends, headless Chromium)
+        working-directory: examples/panel
+        run: pixi run -e panel pytest tests -v -m "slow and not gpu" -rs --durations=0

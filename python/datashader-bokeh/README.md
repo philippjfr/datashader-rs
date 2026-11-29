@@ -111,6 +111,42 @@ DatashaderHoverTool(
 
 On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes. The tool does not report the original rows under the cursor.
 
+## Pyodide
+
+The wheel is pure Python and carries the built extension, so it installs in [Pyodide](https://pyodide.org) with micropip:
+
+```javascript
+const pyodide = await loadPyodide();
+await pyodide.loadPackage("micropip");
+await pyodide.pyimport("micropip").install(["bokeh>=3.10,<3.11", "datashader-bokeh"]);
+```
+
+To render a figure, Python hands the page the Bokeh document as `json_item` together with the scripts it needs. BokehJS must match the Bokeh version micropip installed, and the extension must be loaded before the document is embedded; `bundle_for_objs_and_resources` with CDN resources lists BokehJS on cdn.bokeh.org at the installed version and returns the extension's source from the wheel:
+
+```python
+import json
+
+from bokeh.embed import json_item
+from bokeh.embed.bundle import bundle_for_objs_and_resources
+from bokeh.resources import CDN
+
+bundle = bundle_for_objs_and_resources([fig], CDN)
+json.dumps({"js_files": [str(url) for url in bundle.js_files], "js_raw": bundle.js_raw, "item": json_item(fig, "plot")})
+```
+
+```javascript
+const out = JSON.parse(pyodide.runPython(code));
+for (const src of out.js_files) {
+  await new Promise((resolve, reject) => {
+    document.head.append(Object.assign(document.createElement("script"), {src, onload: resolve, onerror: reject}));
+  });
+}
+for (const text of out.js_raw) document.head.append(Object.assign(document.createElement("script"), {text}));
+await Bokeh.embed.embed_item(out.item);
+```
+
+[examples/pyodide](https://github.com/philippjfr/datashader-rs/tree/main/examples/pyodide) is a complete page. Alternatively, `file_html(fig, CDN)` set as an iframe's `srcdoc` needs no script handling, at the cost of a second copy of BokehJS inside the frame.
+
 ## Browser requirements
 
 WebGPU needs a secure context (https or `http://localhost`) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Elsewhere, and for pages opened from `file://`, the WASM backend runs on the CPU instead (the `.wasm` is embedded in the bundle, so nothing extra is fetched), and the plain JS loop where WebAssembly is unavailable.
@@ -133,6 +169,9 @@ pixi run -e bokeh test-bokeh     # Playwright suite on WebGPU, WASM and CPU (-m 
 pixi run -e bokeh demo           # writes examples/bokeh/demo.html
 pixi run -e bokeh serve          # examples/bokeh/server_app on port 5080
 pixi run -e bokeh dist-bokeh     # sdist and wheel in dist/datashader-bokeh/, twine check
+pixi run -e bokeh build-pyodide   # examples/pyodide/dist: the page and a locally built wheel
+pixi run -e bokeh serve-pyodide   # serves it on port 5086
+pixi run -e bokeh test-pyodide    # boots it in headless Chromium (slow, needs network access)
 ```
 
 The TypeScript view is in `extension/`. Building it needs Node.js, and the Rust toolchain with the `wasm32-unknown-unknown` target and wasm-pack when `crates/datashader-wasm/pkg` is missing or older than the Rust sources. `python -m build` runs `bokeh build` through the hatch hook in `hatch_build.py` when the built files are missing or out of date, and the sdist carries them, so building a wheel from the sdist needs neither Node.js nor Rust. Notes from the experiment this package grew out of are in [docs/notes/datashader-bokeh.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/datashader-bokeh.md).
