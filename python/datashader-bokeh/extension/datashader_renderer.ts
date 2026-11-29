@@ -17,6 +17,9 @@ import type {DocumentEvent} from "@bokehjs/document/events"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n: number}
+// The cell of the kept aggregate under a screen point, for DatashaderHoverTool. x and y are the
+// point's data coordinates.
+export type HoverCell = {aggregate: Aggregate, col: number, row: number, x: number, y: number}
 type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
 // One source.stream() call: rows added and its rollover. k is null until the document event
 // that carries the streamed data has been seen.
@@ -183,6 +186,35 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const codes = to_codes(col, categories)
     return {codes, ncat: Math.max(categories?.length ?? max_code(codes) + 1, 1)}
+  }
+
+  // The cell of the kept aggregate under screen point (sx, sy). The aggregate is the one drawn
+  // last, or for a few milliseconds the one whose frame is being shaded.
+  hover_cell(sx: number, sy: number): HoverCell | null {
+    const {aggregate} = this
+    if (aggregate == null) {
+      return null
+    }
+    const {x_scale, y_scale} = this.coordinates
+    const x = x_scale.invert(sx)
+    const y = y_scale.invert(sy)
+    const cell = aggregate.cellAt(x, y)
+    return cell == null ? null : {aggregate, x, y, ...cell}
+  }
+
+  category_names(ncat: number): string[] {
+    const names = this.model.categories ?? []
+    return Array.from({length: ncat}, (_, k) => names[k] ?? String(k))
+  }
+
+  // The categories' shading colours as CSS colours.
+  category_colors(ncat: number): (string | null)[] {
+    try {
+      const key = ds.resolveColorKey(this.shade_options().colorKey ?? null, ncat, this.model.categories)
+      return key.map(([r, g, b]) => `rgb(${r}, ${g}, ${b})`)
+    } catch {
+      return new Array(ncat).fill(null)
+    }
   }
 
   private get background(): string | null {

@@ -1,0 +1,285 @@
+import {InspectTool, InspectToolView} from "@bokehjs/models/tools/inspectors/inspect_tool"
+import {CustomJSHover} from "@bokehjs/models/tools/inspectors/customjs_hover"
+import {Tooltip} from "@bokehjs/models/ui/tooltip"
+import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
+import {build_views, remove_views} from "@bokehjs/core/build_views"
+import type {ViewStorage} from "@bokehjs/core/build_views"
+import {BuiltinFormatter, TooltipAttachment} from "@bokehjs/core/enums"
+import type {MoveEvent} from "@bokehjs/core/ui_events"
+import {display, div, empty, span, undisplay} from "@bokehjs/core/dom"
+import {replace_placeholders_html} from "@bokehjs/core/util/templating"
+import type {Formatters} from "@bokehjs/core/util/templating"
+import type * as p from "@bokehjs/core/properties"
+import type {Dict} from "@bokehjs/core/types"
+import {tool_icon_hover} from "@bokehjs/styles/icons.css"
+import * as styles from "@bokehjs/styles/tooltips.css"
+
+import {DatashaderRenderer} from "./datashader_renderer"
+import type {DatashaderRendererView, HoverCell} from "./datashader_renderer"
+import type {Aggregate} from "datashader-js"
+
+type Row = {label: string, value: string, color?: string | null}
+// One cell value per renderer; a GPU-resident aggregate is read back one cell at a time, so
+// repaints over the same cell (a stretched redraw while a frame is in flight) reuse it.
+// The aggregate is held weakly so that a replaced one (with its CPU data) can be collected.
+type Cached = {aggregate: WeakRef<Aggregate>, col: number, row: number, value: number | Uint32Array}
+export type HoverStats = {
+  reads: number, cached: number, shown: number, hidden: number, last_read_ms: number | null, last_cell: [number, number] | null
+}
+
+export class DatashaderHoverToolView extends InspectToolView {
+  declare model: DatashaderHoverTool
+
+  readonly ttmodels: Map<DatashaderRenderer, Tooltip> = new Map()
+  private readonly ttviews: ViewStorage<Tooltip> = new Map()
+  private readonly cache: Map<DatashaderRenderer, Cached> = new Map()
+  // Readbacks are coalesced: while one is in flight, moves only record the latest position.
+  private reading = false
+  private pending: [number, number] | null = null
+  private current: [number, number] | null = null
+  private readonly source = new ColumnDataSource()
+  // Counters read by the tests.
+  readonly stats: HoverStats = {reads: 0, cached: 0, shown: 0, hidden: 0, last_read_ms: null, last_cell: null}
+
+  override children_views() {
+    return [...super.children_views(), ...this.ttviews.values()]
+  }
+
+  override async lazy_initialize(): Promise<void> {
+    await super.lazy_initialize()
+    await this.update_ttmodels()
+  }
+
+  override connect_signals(): void {
+    super.connect_signals()
+    const {renderers} = this.model.properties
+    this.on_change([renderers, this.plot_view.model.properties.renderers], async () => await this.update_ttmodels())
+    // A new frame (after a zoom, a data change or a restyle) updates the tooltip in place.
+    this.connect(this.plot_view.repainted, () => {
+      if (this.model.active && this.current != null) {
+        this.inspect(...this.current)
+      }
+    })
+  }
+
+  override remove(): void {
+    remove_views(this.ttviews)
+    super.remove()
+  }
+
+  get computed_renderers(): DatashaderRenderer[] {
+    const {renderers} = this.model
+    if (renderers != "auto") {
+      return renderers
+    }
+    return this.plot_view.model.renderers.filter((r): r is DatashaderRenderer => r instanceof DatashaderRenderer)
+  }
+
+  private async update_ttmodels(): Promise<void> {
+    this.ttmodels.clear()
+    this.cache.clear()
+    for (const r of this.computed_renderers) {
+      this.ttmodels.set(r, new Tooltip({
+        content: div(),
+        attachment: this.model.attachment,
+        show_arrow: this.model.show_arrow,
+        interactive: false,
+        visible: true,
+        position: null,
+      }))
+    }
+    await build_views(this.ttviews, [...this.ttmodels.values()], {parent: this.plot_view})
+  }
+
+  override _move(ev: MoveEvent): void {
+    if (!this.model.active) {
+      return
+    }
+    const {sx, sy} = ev
+    if (this.plot_view.frame.bbox.contains(sx, sy)) {
+      this.current = [sx, sy]
+      this.inspect(sx, sy)
+    } else {
+      this.current = null
+      this.clear()
+    }
+  }
+
+  override _move_exit(): void {
+    this.current = null
+    this.clear()
+  }
+
+  private clear(): void {
+    this.pending = null
+    for (const tooltip of this.ttmodels.values()) {
+      tooltip.clear()
+    }
+  }
+
+  private inspect(sx: number, sy: number): void {
+    if (this.reading) {
+      this.pending = [sx, sy]
+      return
+    }
+    void this.read(sx, sy)
+  }
+
+  private async read(sx: number, sy: number): Promise<void> {
+    this.reading = true
+    try {
+      for (const [renderer, tooltip] of this.ttmodels) {
+        const view = this.plot_view.views.find_one(renderer) as DatashaderRendererView | null
+        const cell = view?.hover_cell(sx, sy) ?? null
+        if (view == null || cell == null || !renderer.visible) {
+          tooltip.clear()
+          continue
+        }
+        let value: number | Uint32Array
+        const cached = this.cache.get(renderer)
+        if (cached != null && cached.aggregate.deref() === cell.aggregate && cached.col == cell.col && cached.row == cell.row) {
+          value = cached.value
+          this.stats.cached++
+        } else {
+          const t0 = performance.now()
+          try {
+            value = await cell.aggregate.readCell(cell.col, cell.row)
+          } catch {
+            // The aggregate was destroyed or its device lost; the next frame's repaint retries.
+            tooltip.clear()
+            continue
+          }
+          this.stats.reads++
+          this.stats.last_read_ms = performance.now() - t0
+          this.cache.set(renderer, {aggregate: new WeakRef(cell.aggregate), col: cell.col, row: cell.row, value})
+        }
+        // The cursor left while the value was read.
+        if (this.current == null) {
+          tooltip.clear()
+          continue
+        }
+        this.show(view, tooltip, cell, value, sx, sy)
+      }
+    } finally {
+      this.reading = false
+      const next = this.pending
+      this.pending = null
+      if (next != null && this.current != null) {
+        void this.read(...next)
+      }
+    }
+  }
+
+  private show(view: DatashaderRendererView, tooltip: Tooltip, cell: HoverCell, value: number | Uint32Array, sx: number, sy: number): void {
+    const renderer = view.model
+    const {agg} = cell.aggregate
+    const data: Dict<number[]> = {}
+    let total: number
+    let names: string[] = []
+    if (value instanceof Uint32Array) {
+      names = view.category_names(value.length)
+      total = 0
+      for (let k = 0; k < value.length; k++) {
+        data[names[k]] = [value[k]]
+        total += value[k]
+      }
+      data.count = [total]
+    } else {
+      total = value
+      data[agg] = [value]
+    }
+    data.value = [total]
+    this.stats.last_cell = [cell.col, cell.row]
+    // Empty cells: 0 for count and count_cat, NaN for the value reductions.
+    if (!(total > 0 || (agg != "count" && agg != "count_cat" && !Number.isNaN(total)))) {
+      this.stats.hidden++
+      tooltip.clear()
+      return
+    }
+    this.source.data = data
+    const vars = {x: cell.x, y: cell.y, sx, sy, col: cell.col, row: cell.row, index: 0, name: renderer.name}
+    const formatters = this.model.formatters as Formatters
+    const {tooltips} = this.model
+    const content = tooltip.content as HTMLElement
+    empty(content)
+    if (typeof tooltips == "string") {
+      content.append(div(replace_placeholders_html(tooltips, this.source, 0, formatters, vars)))
+    } else {
+      let rows: Row[]
+      if (tooltips != null) {
+        rows = tooltips.map(([label, value]) => ({label, value}))
+      } else {
+        rows = [{label: "x", value: "$x"}, {label: "y", value: "$y"}]
+        if (value instanceof Uint32Array) {
+          rows.push({label: "count", value: "@count"})
+          const colors = view.category_colors(value.length)
+          for (let k = 0; k < value.length; k++) {
+            if (value[k] > 0) {
+              rows.push({label: names[k], value: `@{${names[k]}}`, color: colors[k]})
+            }
+          }
+        } else {
+          const label = agg == "count" || renderer.values == null ? agg : `${agg}(${renderer.values})`
+          rows.push({label, value: `@${agg}`})
+        }
+      }
+      const table = div({style: {display: "table", borderSpacing: "2px"}})
+      for (const row of rows) {
+        const value_el = span(...replace_placeholders_html(row.value, this.source, 0, formatters, vars))
+        const swatch = span({class: styles.tooltip_color_block}, " ")
+        if (row.color != null) {
+          swatch.style.backgroundColor = row.color
+          display(swatch)
+        } else {
+          undisplay(swatch)
+        }
+        table.append(div({style: {display: "table-row"}},
+          div({style: {display: "table-cell"}, class: styles.tooltip_row_label}, row.label.length != 0 ? `${row.label}: ` : ""),
+          div({style: {display: "table-cell"}, class: styles.tooltip_row_value}, value_el, swatch),
+        ))
+      }
+      content.append(table)
+    }
+    this.stats.shown++
+    tooltip.show({x: sx, y: sy})
+  }
+}
+
+export namespace DatashaderHoverTool {
+  export type Attrs = p.AttrsOf<Props>
+  export type Props = InspectTool.Props & {
+    tooltips: p.Property<string | [string, string][] | null>
+    formatters: p.Property<Dict<CustomJSHover | BuiltinFormatter>>
+    renderers: p.Property<DatashaderRenderer[] | "auto">
+    show_arrow: p.Property<boolean>
+    attachment: p.Property<TooltipAttachment>
+  }
+}
+
+export interface DatashaderHoverTool extends DatashaderHoverTool.Attrs {}
+
+export class DatashaderHoverTool extends InspectTool {
+  declare properties: DatashaderHoverTool.Props
+  declare __view_type__: DatashaderHoverToolView
+
+  static override __module__ = "datashader_bokeh"
+
+  constructor(attrs?: Partial<DatashaderHoverTool.Attrs>) {
+    super(attrs)
+  }
+
+  static {
+    this.prototype.default_view = DatashaderHoverToolView
+
+    this.define<DatashaderHoverTool.Props>(({Bool, Str, List, Tuple, Dict, Or, Ref, Nullable, Auto}) => ({
+      tooltips:   [ Nullable(Or(Str, List(Tuple(Str, Str)))), null ],
+      formatters: [ Dict(Or(Ref(CustomJSHover), BuiltinFormatter)), {} ],
+      renderers:  [ Or(List(Ref(DatashaderRenderer)), Auto), "auto" ],
+      show_arrow: [ Bool, true ],
+      attachment: [ TooltipAttachment, "horizontal" ],
+    }))
+  }
+
+  override tool_name = "Hover"
+  override tool_icon = tool_icon_hover
+}

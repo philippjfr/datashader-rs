@@ -79,6 +79,18 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         hh, ww = min(arr.shape[0], after.shape[0]), min(arr.shape[1], after.shape[1])
         assert np.abs(arr[:hh, :ww].astype(int) - after[:hh, :ww].astype(int)).mean() > 5
         assert state["stats"]["frames"] > geo["stats"]["frames"]
+        # The app's DatashaderHoverTool shows the mean of the pixel under the cursor; data
+        # (1.2, 0.8) is the centre of a blob.
+        frame = state
+        sx = frame["left"] + (1.2 - frame["xr"][0]) / (frame["xr"][1] - frame["xr"][0]) * frame["width"]
+        sy = frame["top"] + (frame["yr"][1] - 0.8) / (frame["yr"][1] - frame["yr"][0]) * frame["height"]
+        box = pg.locator(".bk-Figure").first.bounding_box()
+        pg.mouse.move(box["x"] + sx, box["y"] + sy)
+        pg.wait_for_function(
+            """() => [...window.__ds().view.tool_views.values()].some(t => t.ttmodels != null
+              && [...t.ttmodels.values()].some(tt => tt.position != null && tt.content.textContent.includes('mean(v)')))""",
+            timeout=10000,
+        )
         # Server-side streams reach the browser as ColumnsStreamed messages: the first one
         # re-uploads with room to grow, the second only writes the new rows. The wasm backend
         # has no append path yet, so there every stream is a full upload.
