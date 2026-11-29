@@ -1,7 +1,7 @@
 {
   "name": "datashader-js",
   "version": "0.1.0",
-  "description": "Datashader-style 2D point aggregation and shading in the browser, on WebGPU with a CPU fallback.",
+  "description": "Datashader-style 2D point aggregation and shading in the browser, on WebGPU with WASM and JS CPU fallbacks.",
   "license": "BSD-3-Clause",
   "author": "Philipp Rudiger",
   "repository": {
@@ -36,6 +36,18 @@
       "types": "./types/datashader.d.ts",
       "default": "./dist/datashader.min.mjs"
     },
+    "./wasm": {
+      "types": "./types/wasm.d.ts",
+      "default": "./src/wasm.js"
+    },
+    "./bundle-wasm": {
+      "types": "./types/bundle_wasm.d.ts",
+      "default": "./dist/datashader-wasm.mjs"
+    },
+    "./bundle-wasm.min": {
+      "types": "./types/bundle_wasm.d.ts",
+      "default": "./dist/datashader-wasm.min.mjs"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -43,7 +55,15 @@
     "dist",
     "types"
   ],
-  "sideEffects": false,
+  "dependencies": {
+    "datashader-wasm": "0.1.0"
+  },
+  "sideEffects": [
+    "./src/wasm.js",
+    "./src/bundle_wasm.js",
+    "./dist/datashader-wasm.mjs",
+    "./dist/datashader-wasm.min.mjs"
+  ],
   "scripts": {
     "build": "npm run build:types && npm run build:bundle",
     "build:types": "tsc -p tsconfig.json",
