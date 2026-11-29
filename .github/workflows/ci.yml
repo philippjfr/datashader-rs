@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PIXI_VERSION: v0.69.0
+  # Hosted runners have no GPU: the browser suites run the CPU and WASM backends with WebGPU
+  # disabled, and tests marked `gpu` are deselected.
+  DATASHADER_TEST_WEBGPU: "0"
+
+jobs:
+  workflows:
+    name: actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          run-install: false
+      - run: pixi exec -s actionlint -s shellcheck actionlint -color
+
+  rust:
+    name: Rust and datashader-rs (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: rust
+          locked: true
+          cache: true
+      - name: fmt and clippy (default and --no-default-features)
+        run: pixi run -e rust lint-rust
+      - name: cargo test (workspace, and core with --no-default-features)
+        run: pixi run -e rust cargo-test
+      - name: datashader-core for wasm32-unknown-unknown
+        run: pixi run -e rust check-wasm
+      - name: ruff
+        run: pixi run -e rust lint-python
+      # The Metal tests skip when there is no Metal device, and on the paravirtual device of
+      # GitHub's macOS VMs.
+      - name: datashader-rs pytest
+        run: pixi run -e rust test -rs
+
+  wasm:
+    name: datashader-wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: wasm
+          locked: true
+          cache: true
+      # Rust and wasm-bindgen tests in Node, the built package's Node tests and the parity
+      # tests against datashader.
+      - run: pixi run -e wasm test-wasm
+
+  js:
+    name: datashader-js
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: js
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: pixi run -e js npm-install
+      - name: build (datashader-wasm pkg/, datashader-js types/ and dist/)
+        run: pixi run -e js build-npm
+      - run: pixi run -e js typecheck-js
+      - run: pixi run -e js test-js-node
+      - run: pixi run -e js lint-js
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
+      - run: pixi run -e js playwright install --with-deps chromium
+      - name: browser suite (CPU and WASM backends, headless Chromium)
+        run: pixi run -e js test-js -m "not gpu" -rs
+
+  bokeh:
+    name: datashader-bokeh
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: bokeh
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: pixi run -e bokeh lint-bokeh
+      - name: bokeh build
+        run: pixi run -e bokeh build-js
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
+      - run: pixi run -e bokeh playwright install --with-deps chromium
+      # test_output's webgpu case requests WebGPU explicitly without the gpu marker.
+      - name: tests (CPU backend, headless Chromium)
+        run: >-
+          pixi run -e bokeh test-bokeh -rs -m "not gpu"
+          -k "not (test_saved_html_renders_from_an_empty_directory and webgpu)"
+
+  packaging:
+    name: Release dry runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: rust js bokeh
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: scripts/release-check.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
