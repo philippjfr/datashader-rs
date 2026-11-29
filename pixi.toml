@@ -31,5 +31,46 @@ lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/dat
 lint = { depends-on = ["lint-rust", "lint-python"] }
 wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 
+# ---------------------------------------------------------------- datashader-bokeh (Bokeh extension)
+
+[feature.bokeh.dependencies]
+python = "3.13.*"
+# The extension is built against one Bokeh minor; keep in sync with pyproject.toml and package.json.
+bokeh = "3.10.*"
+nodejs = ">=24"
+numpy = "*"
+pandas = "*"
+datashader = "*"
+matplotlib-base = "*"
+pillow = "*"
+pytest = "*"
+pytest-playwright = "*"
+# The driver must match playwright-python, or browser launches fail.
+playwright = "1.65.*"
+hatchling = ">=1.26"
+python-build = "*"
+twine = "*"
+pip = "*"
+ruff = "*"
+
+[feature.bokeh.pypi-dependencies]
+datashader-bokeh = { path = "python/datashader-bokeh", editable = true }
+
+[feature.bokeh.pypi-options]
+# The editable build then runs in this environment with its hatchling; the build hook leaves
+# the extension to build-js for editable installs.
+no-build-isolation = ["datashader-bokeh"]
+
+[feature.bokeh.tasks]
+npm-install = "npm ci"
+build-js = { cmd = "python python/datashader-bokeh/hatch_build.py", depends-on = ["npm-install"] }
+test-bokeh = { cmd = "pytest python/datashader-bokeh/tests -v", depends-on = ["build-js"] }
+demo = { cmd = "python examples/bokeh/demo.py", depends-on = ["build-js"] }
+# 5e6 points times three float32 columns exceeds Tornado's default message size.
+serve = { cmd = "bokeh serve examples/bokeh/server_app --port 5080 --websocket-max-message-size 1073741824", depends-on = ["build-js"] }
+dist-bokeh = { cmd = "rm -rf dist/datashader-bokeh && python -m build python/datashader-bokeh --outdir dist/datashader-bokeh && twine check --strict dist/datashader-bokeh/*", depends-on = ["npm-install"] }
+lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh && ruff format --check python/datashader-bokeh examples/bokeh"
+
 [environments]
 rust = ["rust"]
+bokeh = ["bokeh"]

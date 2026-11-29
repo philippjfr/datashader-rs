@@ -2,7 +2,8 @@
   "name": "datashader-web-workspace",
   "private": true,
   "workspaces": [
-    "js/*"
+    "js/*",
+    "python/datashader-bokeh/extension"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
