@@ -39,6 +39,7 @@ gpuAgg.destroy();
 - `upload(x, y, values, {backend, categories, ncat})` keeps points resident (on the GPU with WebGPU) so pan and zoom only re-dispatch. Pass the returned `Points` as `x` to `canvas.points`.
 - `Aggregate` has `data` (`Uint32Array` or `Float32Array`), `width`, `height`, `ncat`, `backend` and `timings`. With `keepOnGpu: true` it stays in a device buffer; `await agg.read()` reads it back and `agg.destroy()` frees it. `agg.cellAt(x, y)` gives the `{col, row}` holding a data point, and `await agg.readCell(col, row)` returns one cell's value (the per-category counts for `count_cat`), reading back only that cell from the GPU, which is what a hover tool needs.
 - `shade(agg, opts)` returns `ImageData`; `shadeWithInfo` also returns the dynspread radius. `shadeToCanvas(agg, canvas, opts)` shades a GPU-resident aggregate onto a canvas entirely on the device, and `shadeGpuToImageData` reads the GPU result back. Options: `cmap` (a name in `CMAPS`: fire, viridis, blues, inferno, magma, or a list of `[r, g, b]` stops), `how` (`eq_hist`, `linear`, `log`, `cbrt`), `span`, `background`, `spread`, and for `count_cat` `colorKey`, `categoryNames`, `alpha`, `minAlpha` and `colorBaseline`.
+- Named colormaps are the lists datashader and colorcet define, so a name shades as `tf.shade` does with that list: `viridis`, `inferno`, `Greys9`, `Hot` and `Elevation` from `datashader.colors`, and colorcet's `fire`, `bmy`, `bmw`, `bgy`, `kbc`, `kgy`, `blues`, `gray`, `rainbow` and `coolwarm`. matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`, and `magma` is matplotlib's.
 - Spreading: `spread: {mode: 'spread', px, shape, how}` or `{mode: 'dynspread', threshold, maxPx, shape, how}` in the shade options, as `tf.spread` and `tf.dynspread`. `spreadAggregate`, `dynspreadAggregate`, `spreadImage` and `dynspreadImage` work on arrays directly.
 - `normalize(agg, how, span)` exposes datashader's pre-colormap transform; `resolveColorKey` and `SETS1TO3` (the default category palette) cover categorical colours.
 - `gpuInfo()` reports the WebGPU adapter and limits, or null. `onDeviceLost(fn)` is called when the GPU device is lost (GPU reset, driver crash). Operations in flight reject with `DeviceLostError`; the next call creates a new device, but resident points and GPU aggregates must be recreated.
@@ -80,7 +81,7 @@ If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM k
 
 ### Bundles
 
-`datashader-js/bundle` (`dist/datashader.mjs`) has WebGPU and the JS CPU loop. `datashader-js/bundle-wasm` (`dist/datashader-wasm.mjs`, 77 KB gzipped against 29 KB) also has the WASM backend registered, with the `.wasm` embedded, so one file gives WebGPU, WASM and the JS fallback without another request. Both have a `.min` variant.
+`datashader-js/bundle` (`dist/datashader.mjs`) has WebGPU and the JS CPU loop. `datashader-js/bundle-wasm` (`dist/datashader-wasm.mjs`, 85 KB gzipped against 36 KB) also has the WASM backend registered, with the `.wasm` embedded, so one file gives WebGPU, WASM and the JS fallback without another request. Both have a `.min` variant.
 
 ### Custom backends
 

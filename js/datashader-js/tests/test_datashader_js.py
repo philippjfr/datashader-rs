@@ -298,3 +298,56 @@ def test_shade_matches_datashader(ds_page, how, kind):
     tol = 2 / 255 if (kind == "float" and how == "eq_hist") else 1.5 / 255
     err = np.abs(rgba[..., 0].astype(np.float64)[ok] / 255 - ref[ok])
     assert err.max() <= tol, f"max error {err.max() * 255:.2f} levels"
+
+
+# --- named colormaps ---------------------------------------------------------
+
+
+def _named_cmap(name):
+    """The list a name stands for in datashader and colorcet."""
+    import colorcet
+    import datashader.colors as dscolors
+
+    if name in ("viridis", "inferno", "Greys9", "Hot", "Elevation"):
+        return getattr(dscolors, name)
+    return getattr(colorcet, name)
+
+
+NAMED = ["viridis", "inferno", "Greys9", "Hot", "fire", "bmy", "kbc", "blues"]
+
+
+def test_named_cmaps_are_the_datashader_lists(ds_page):
+    """CMAPS holds each list at its native length, as datashader.colors.rgb resolves it."""
+    from datashader.colors import rgb
+
+    cmaps = ds_page.evaluate("() => ds.CMAPS")
+    for name in NAMED:
+        assert cmaps[name] == [list(rgb(c)) for c in _named_cmap(name)], name
+    assert {"magma", "mpl_viridis", "mpl_inferno", "mpl_magma", "mpl_blues"} <= set(cmaps)
+    assert cmaps["mpl_viridis"] != cmaps["viridis"]
+
+
+@pytest.mark.parametrize("name", NAMED)
+def test_named_cmap_shades_like_datashader(ds_page, name):
+    """Shading with a named cmap matches tf.shade with the same datashader/colorcet list.
+
+    Within one level per channel: datashader truncates the interpolated colour, datashader-js
+    rounds it.
+    """
+    rng = np.random.default_rng(2)
+    a = rng.poisson(4.0, (30, 30)).astype(np.uint32)
+    a[rng.random(a.shape) < 0.2] = 0
+    img = tf.shade(_to_xarray(a), cmap=_named_cmap(name), how="linear")
+    ref = img.values.view(np.uint8).reshape(30, 30, 4)
+    res = ds_page.evaluate(
+        """({vals, name}) => {
+          const agg = {data: Uint32Array.from(vals), width: 30, height: 30};
+          return Array.from(ds.shade(agg, {cmap: name, how: 'linear'}).data);
+        }""",
+        dict(vals=[int(t) for t in a.ravel()], name=name),
+    )
+    rgba = np.array(res, dtype=np.uint8).reshape(30, 30, 4)[::-1]
+    ok = ref[..., 3] != 0
+    np.testing.assert_array_equal(rgba[..., 3] != 0, ok)
+    err = np.abs(rgba[..., :3].astype(int) - ref[..., :3].astype(int))[ok]
+    assert err.max() <= 1, f"{name}: max error {err.max()} levels"

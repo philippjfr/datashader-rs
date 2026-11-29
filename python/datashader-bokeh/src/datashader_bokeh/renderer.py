@@ -80,7 +80,12 @@ class DatashaderRenderer(Renderer):
     )
     agg = Enum("count", "sum", "mean", "min", "max", "count_cat", default="count", help="Reduction per pixel.")
     how = Enum("linear", "log", "cbrt", "eq_hist", default="eq_hist", help="Normalization before colormapping.")
-    cmap = String(default="viridis", help="datashader-js colormap: fire, viridis, blues, inferno or magma.")
+    cmap = String(
+        default="viridis",
+        help="datashader-js colormap name: datashader's viridis, inferno, Greys9, Hot or Elevation, a colorcet "
+        "name (fire, bmy, kbc, blues, ...), or mpl_viridis, mpl_inferno, mpl_magma, mpl_blues or magma for "
+        "matplotlib's tables.",
+    )
     background = Nullable(Color, help="Colour under empty pixels; None leaves them transparent.")
     color_key = Nullable(
         Either(List(Color), Dict(String, Color)),
