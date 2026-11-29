@@ -16,6 +16,8 @@ type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Ar
 export type RenderStats = {
   uploads: number
   aggregations: number
+  // GPU device losses this view recovered from.
+  device_losses: number
   shades: number
   frames: number
   // The frame count of the last frame drawn onto Bokeh's canvas.
@@ -29,11 +31,22 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   readonly [auto_ranged] = true
 
   // Counters read by the tests.
-  readonly stats: RenderStats = {uploads: 0, aggregations: 0, shades: 0, frames: 0, drawn: 0, last_ms: {}}
+  readonly stats: RenderStats = {uploads: 0, aggregations: 0, device_losses: 0, shades: 0, frames: 0, drawn: 0, last_ms: {}}
 
   busy = false
   private gpu = false
-  private readonly gpu_canvas = document.createElement("canvas")
+  // datashader-js configures a canvas for the first device that shades onto it, so a new
+  // device (after a loss) gets a new canvas.
+  private gpu_canvas = document.createElement("canvas")
+  private gpu_canvas_ctx: unknown = null
+  // Device-loss recovery: each loss drops what was resident on the device and the next frame
+  // uploads again. More than MAX_LOSSES within LOSS_WINDOW_MS means the GPU is unstable, and
+  // the view stays on datashader-js's fallback backend for the rest of its life.
+  private losses: number[] = []
+  private last_lost_generation: number | null = null
+  private fallback: string | null = null
+  private fallback_pending = false
+  private stop_loss_listener: (() => boolean) | null = null
   private points: Points | null = null
   private data_dirty = true
   // The last aggregate is kept so that style changes re-shade it without aggregating again.
@@ -45,6 +58,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   override connect_signals(): void {
     super.connect_signals()
+    this.stop_loss_listener = ds.onDeviceLost((_info, ctx) => {
+      this.device_lost((ctx as {generation?: number}).generation ?? null)
+    })
     const {properties: pr} = this.model
     this.connect_source(this.model.source)
     this.connect(pr.source.change, () => {
@@ -221,6 +237,43 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
+  private get backend(): string {
+    return this.fallback ?? this.model.backend
+  }
+
+  // Called by the device's loss listener (also when idle) and by a frame that failed with
+  // DeviceLostError; both report the same loss, which is counted once per device generation.
+  private device_lost(generation: number | null): void {
+    if (!(this.gpu || this.points?.backend == "webgpu")) {
+      return
+    }
+    if (generation == null || generation != this.last_lost_generation) {
+      this.last_lost_generation = generation
+      this.stats.device_losses++
+      const now = performance.now()
+      this.losses = [...this.losses.filter((t) => now - t < LOSS_WINDOW_MS), now]
+      const unstable = this.losses.length > MAX_LOSSES
+      this.fallback_pending ||= unstable
+      console.warn(`DatashaderRenderer: WebGPU device lost, ${unstable ? "switching to a CPU backend" : "uploading again"}`)
+    }
+    // Buffers on a lost device are gone; destroying them is a no-op in datashader-js.
+    this.points = null
+    this.aggregate = null
+    this.agg_key = null
+    this.gpu = false
+    this.data_changed()
+  }
+
+  // Test hook: destroys the shared WebGPU device to simulate a loss.
+  async _force_device_loss(): Promise<boolean> {
+    return ds.forceDeviceLoss()
+  }
+
+  private on_lost_device(): boolean {
+    const ctx = (this.points as {ctx?: {lost?: unknown}} | null)?.ctx
+    return ctx?.lost != null
+  }
+
   private drop_aggregate(): void {
     this.aggregate?.destroy()
     this.aggregate = null
@@ -229,7 +282,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private async ensure_points(): Promise<Points> {
     const {model} = this
-    if (this.data_dirty || this.points == null) {
+    if (this.fallback_pending) {
+      this.fallback_pending = false
+      this.fallback = await ds.fallbackBackend()
+    }
+    if (this.data_dirty || this.points == null || this.on_lost_device()) {
       this.drop_aggregate()
       this.points?.destroy()
       this.points = null
@@ -237,7 +294,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const values = model.values != null ? this.column(model.values) : null
       const cats = model.category != null ? this.category_codes() : null
       this.points = await ds.upload(this.column(model.x), this.column(model.y), values, {
-        backend: model.backend,
+        backend: this.backend,
         categories: cats?.codes ?? null,
         ncat: cats?.ncat ?? 0,
       })
@@ -260,7 +317,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const agg_key = JSON.stringify([view, model.agg])
       if (this.aggregate == null || this.agg_key != agg_key) {
         this.drop_aggregate()
-        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: model.backend})
+        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
         this.aggregate = await canvas.points(points, null, {agg: model.agg, keepOnGpu: this.gpu})
         this.agg_key = agg_key
         this.stats.aggregations++
@@ -270,10 +327,20 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const opts = this.shade_options()
       let bitmap: ImageBitmap
       if (aggregate.isGpu) {
+        const {ctx} = aggregate.gpu as unknown as {ctx: {lost: unknown, generation: number}}
+        if (ctx.lost != null) {
+          // A frame that was aggregated just before the loss landed after it.
+          throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
+        }
+        if (ctx !== this.gpu_canvas_ctx) {
+          this.gpu_canvas = document.createElement("canvas")
+          this.gpu_canvas_ctx = ctx
+        }
         // Shade straight onto a WebGPU canvas, then snapshot it: the next frame overwrites the
         // canvas, and the snapshot can be redrawn stretched while that frame is in flight.
-        await ds.shadeToCanvas(aggregate, this.gpu_canvas, opts)
-        bitmap = await createImageBitmap(this.gpu_canvas)
+        const target = this.gpu_canvas
+        await ds.shadeToCanvas(aggregate, target, opts)
+        bitmap = await createImageBitmap(target)
       } else {
         bitmap = await createImageBitmap(ds.shade(aggregate, opts))
       }
@@ -285,8 +352,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.result = {bitmap, xr: view.xr, yr: view.yr, n: this.stats.frames}
       this.last_key = key
     } catch (error) {
-      console.error("DatashaderRenderer failed:", error)
-      this.last_key = key
+      if (error instanceof ds.DeviceLostError) {
+        // The repaint below renders again on a new device or the fallback backend.
+        this.device_lost(error.generation)
+      } else {
+        console.error("DatashaderRenderer failed:", error)
+        this.last_key = key
+      }
     } finally {
       this.busy = false
       this.request_paint()
@@ -296,12 +368,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   override remove(): void {
+    this.stop_loss_listener?.()
     this.drop_aggregate()
     this.points?.destroy()
     this.result?.bitmap.close()
     super.remove()
   }
 }
+
+const MAX_LOSSES = 3
+const LOSS_WINDOW_MS = 10_000
 
 function is_int_array(a: unknown): a is CategoryCodes {
   return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Int16Array ||
