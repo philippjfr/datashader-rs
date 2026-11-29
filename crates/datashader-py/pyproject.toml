@@ -33,6 +33,7 @@ Issues = "https://github.com/philippjfr/datashader-web/issues"
 python-source = "python"
 module-name = "datashader_rs._native"
 features = ["extension-module"]
+exclude = ["**/__pycache__/**", "**/*.pyc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
