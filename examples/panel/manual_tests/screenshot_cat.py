@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT))
 from app import Demo  # noqa: E402
 
 OUT = ROOT / "screenshots"
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS  # noqa: E402
+
 HOWS = ["eq_hist", "log"]
 
 

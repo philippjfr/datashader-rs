@@ -12,7 +12,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS  # noqa: E402
 
 
 def rendered(page):
