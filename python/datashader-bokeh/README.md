@@ -56,7 +56,7 @@ save(fig, "points.html")
 
 Shading and spreading options (`how`, `cmap`, `color_key`, `alpha`, `min_alpha`, `color_baseline`, `spread`, `shape`, `dynspread`, `threshold`, `max_px`, `background`) re-shade the last aggregate without aggregating again. Switching `agg` aggregates again, and uploads only if the resident points lack its column. Changing the data, `x`, `y`, `values`, `category` or `backend` uploads the points again, and so does patching the source.
 
-Streaming writes only the new rows. A source that has streamed is uploaded with room for twice its rows (at most the rollover), so later streams append in place until that fills up, then one full upload doubles the room again. With a rollover the resident points become a ring: each stream overwrites the oldest rows, which is exact because aggregation does not depend on point order. A stream that the view cannot apply this way (a rollover that changes or that cuts rows the source already had, the `wasm` backend) uploads everything instead.
+Streaming writes only the new rows. A source that has streamed is uploaded with room for twice its rows (at most the rollover), so later streams append in place until that fills up, then one full upload doubles the room again. With a rollover the resident points become a ring: each stream overwrites the oldest rows, which is exact because aggregation does not depend on point order. A stream that the view cannot apply this way (a rollover that changes or that cuts rows the source already had) uploads everything instead.
 
 `level` defaults to `image`, so grids and glyphs draw on top. Without explicit ranges, `DataRange1d` spans the data.
 

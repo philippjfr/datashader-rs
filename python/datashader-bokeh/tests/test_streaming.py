@@ -11,8 +11,7 @@ from datashader_bokeh import DatashaderRenderer
 from demo import make_data
 from helpers import FRAME_JS, WAIT_FRAMES_GT, compare, grab_frame, open_page, reference
 
-# The wasm backend has no Points.write; it is covered by test_wasm_streams_upload_in_full.
-BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "cpu"]
+BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "wasm", "cpu"]
 
 N0 = 200_000
 CHUNK = 50_000
@@ -100,6 +99,7 @@ def test_streams_append_without_a_full_upload(page, built):
         data = apply(data, part)
     assert s["uploads"] == 2, s
     assert s["appends"] == 3 and s["appended_rows"] == 3 * CHUNK
+    assert page.evaluate(FRAME_JS)["active_backend"] == built["backend"]
     check(page, data, f"after 4 streams ({built['backend']})")
 
 
@@ -154,19 +154,3 @@ def test_patch_reuploads(page, built):
     data = {k: a.copy() for k, a in built["data"].items()}
     data["x"][0] = data["y"][0] = 3.5
     check(page, data, f"patched ({built['backend']})")
-
-
-def test_wasm_streams_upload_in_full(browser, server, pages_dir):
-    """Backends without Points.write upload everything again on each stream, and stay correct."""
-    built = build_page("wasm", server, pages_dir)
-    page = open_page(browser, built["url"])
-    try:
-        data = built["data"]
-        for i, part in enumerate(chunks(2, seed=15)):
-            s = stream(page, part, 220_000)
-            data = apply(data, part, 220_000)
-            assert s["uploads"] == i + 2 and s["appends"] == 0
-        assert page.evaluate(FRAME_JS)["active_backend"] == "wasm"
-        check(page, data, "wasm after 2 streams")
-    finally:
-        page.close()

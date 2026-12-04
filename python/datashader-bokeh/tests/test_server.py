@@ -92,24 +92,19 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
             timeout=10000,
         )
         # Server-side streams reach the browser as ColumnsStreamed messages: the first one
-        # re-uploads with room to grow, the second only writes the new rows. The wasm backend
-        # has no append path yet, so there every stream is a full upload.
-        appending = geo["active_backend"] != "wasm"
+        # re-uploads with room to grow, the second only writes the new rows.
         button = pg.get_by_text("Stream 100k points")
         for i in (0, 1):
             n = pg.evaluate("() => window.__ds().r.stats.frames")
             button.click()
             pg.wait_for_function(
                 "([n, a]) => { const d = window.__ds(); return d.r.stats.frames > n && d.r.stats.appends == a && !d.r.busy }",
-                arg=[n, i if appending else 0],
+                arg=[n, i],
                 timeout=30000,
             )
         streamed = pg.evaluate(FRAME_JS)["stats"]
-        if appending:
-            assert streamed["uploads"] == state["stats"]["uploads"] + 1
-            assert streamed["appended_rows"] == 100_000
-        else:
-            assert streamed["uploads"] == state["stats"]["uploads"] + 2
+        assert streamed["uploads"] == state["stats"]["uploads"] + 1
+        assert streamed["appended_rows"] == 100_000
         assert pg.evaluate("() => window.__ds().r.model.source.get_length()") == 1_200_000
         assert not pg.errors, pg.errors
     finally:
