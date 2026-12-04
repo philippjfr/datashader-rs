@@ -1,4 +1,8 @@
-//! PyO3 bindings for datashader-core, plus datashader-metal on macOS.
+//! PyO3 bindings for datashader-core, plus datashader-metal on macOS and the
+//! datashader-cuda prototype behind the `cuda` feature.
+
+#[cfg(feature = "cuda")]
+mod cuda;
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
@@ -127,6 +131,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         let sub = PyModule::new(m.py(), "_metal")?;
         metal::register(&sub)?;
+        m.add_submodule(&sub)?;
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let sub = PyModule::new(m.py(), "_cuda")?;
+        cuda::register(&sub)?;
         m.add_submodule(&sub)?;
     }
     Ok(())
