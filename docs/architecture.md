@@ -128,6 +128,12 @@ What these say:
 - WebGPU mean is slow on NVIDIA: 28.6 ms at 5e6 points, three times its own count, against 6.5 ms on the M5 Pro. Part of it is fixed cost: a smoke run at 1e5 points took 10.8 ms for mean against 6.3 ms for count, from the second readback (the dropped-update counter) and the extra resolve pass. The rest grows with the point count (17 ms from 1e6 to 5e6, against 3 ms for count) and comes from the 512K-point submissions with an await between each, which exist only to keep the float32 compare-and-swap loop under the watchdog, and from the loop itself under clustered contention; this run does not separate the two. Either way the cost traces back to WGSL having no float atomics, which makes changing the sum/mean accumulation (below) worth doing whatever the host. Also visible: WebGPU's aggregate with readback has a floor of about 6 ms on this adapter (6.3 ms at 1e5 points), so at 1e6 points WASM's 4.9 ms count is faster when the aggregate has to come back to JS.
 - The desktop was shared with other workers' benchmarks (load average 6 to 9) during the CPU and WASM runs, so absolute CPU times are upper bounds; ratios measured in the same process are fair.
 
+### Spikes (folded in as they land)
+
+CUDA (T47, #8, `crates/datashader-cuda`, cudarc + NVRTC, f64 atomics for sum/mean, bins bit for bit with core): on the TITAN RTX at 5e6 float64 points and 800x600, the aggregate takes 0.48 ms for count, 0.82 ms for mean and 1.64 ms for count_cat with 10 categories, plus 0.2 to 1.8 ms readback; core CPU on the same machine took 5.4, 18.6 and 80.6 ms in that run. Upload is 1.9 to 2.3 ms per 1e6 float64 points, so a stateless call is bound by the upload as on Metal, and resident data is what makes the GPU pay. That puts the browser's 9.2 ms (count) and 28.6 ms (mean) WebGPU aggregate at 5e6 points far above what the hardware can do: most of it is readback latency, submission splitting and the CAS loop, not the kernel. It also confirms the core CPU slowdown for value reductions at 1e6 points seen above (24.5 ms mean against 2.8 ms count in #8's run).
+
+wgpu (T46): not posted yet. The question it answers is how close native wgpu on Vulkan gets to the CUDA numbers with WGSL's restrictions (no float atomics, 32-bit atomics only).
+
 ## What constrains the GPU kernels
 
 - WGSL has no float atomics and only 32-bit integer atomics. Sum and mean therefore use a compare-and-swap loop that must be bounded, so it drops updates under contention; Metal uses `atomic<float>` add and has no such loop, CUDA has float and 64-bit atomics. The fix that works everywhere is not a float atomic but a different accumulation: a workgroup-local partial sum followed by one global update per workgroup and cell, or fixed-point integer sums (scaled to the value span) which are exact and order-independent. Both are WGSL-legal and would also fix the float32 accumulation error that Metal has (relative error 1e-2 at 1e6 points per cell).
@@ -175,7 +181,7 @@ Option (c1): one WGSL source in Rust, shared by the browser's JS host and a nati
 - Replace the WebGPU sum/mean CAS loop with a workgroup partial-sum or fixed-point accumulation that never drops updates, once, in the shared WGSL, which also fixes the float32 accumulation error on Metal if Metal moves to wgpu.
 - Write S3 and S5 once in that WGSL, and the CPU side in core (WASM in the browser).
 - Keep `datashader-metal` frozen (no count_cat, no masks) until wgpu-on-Metal is benchmarked on the laptop; retire it if wgpu is within about 1.5x on the resident path, otherwise keep it as a macOS fast path behind the same Python API.
-- CUDA follows T47's numbers: a spike unless wgpu on Vulkan is far behind on NVIDIA.
+- CUDA follows T46 against T47: CUDA is 8 to 25x faster than core CPU at 5e6 points; if wgpu on Vulkan is within a small factor (2x, say) of it on resident data, CUDA stays a spike, otherwise it becomes a feature-flagged backend for NVIDIA as #8 already sets up (`datashader_rs.cuda`, off by default).
 - JS CPU: keep the 83-line aggregation as the fallback for pages that cannot run WASM, frozen at count, sum, mean, min, max and count_cat; new reductions, selection masks and labels raise "not supported on the cpu backend" there. Move shading and spread into core over time so Python and WASM get them from one implementation.
 
 ### Consolidation tasks this implies
