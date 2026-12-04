@@ -1,5 +1,6 @@
 //! PyO3 bindings for datashader-core, plus datashader-metal on macOS.
 
+mod index;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
 
@@ -122,6 +123,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
+    m.add_class::<index::SpatialIndex>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
