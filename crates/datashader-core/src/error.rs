@@ -29,6 +29,8 @@ pub enum Error {
         needed: usize,
         limit: usize,
     },
+    /// A [`Selection`](crate::selection::Selection) could not be built or decoded.
+    InvalidSelection(String),
 }
 
 impl fmt::Display for Error {
@@ -55,6 +57,7 @@ impl fmt::Display for Error {
                 "tiled round of {round} points needs up to {needed} bytes of buffers, \
                  above the limit of {limit}"
             ),
+            Self::InvalidSelection(msg) => f.write_str(msg),
         }
     }
 }
