@@ -7,22 +7,31 @@ mod sealed {
 
 /// Element type of a column a [`Predicate`] can test. Every type converts to `f64` exactly.
 pub trait Column: Copy + Send + Sync + sealed::Sealed + 'static {
+    /// Whether the type is an integer, so that [`to_i64`](Self::to_i64) is exact.
+    const INTEGER: bool;
     fn to_f64(self) -> f64;
+    fn to_i64(self) -> i64;
 }
 
 macro_rules! column {
-    ($($t:ty),*) => {$(
+    ($integer:literal: $($t:ty),*) => {$(
         impl sealed::Sealed for $t {}
         impl Column for $t {
+            const INTEGER: bool = $integer;
             #[inline(always)]
             fn to_f64(self) -> f64 {
                 self as f64
+            }
+            #[inline(always)]
+            fn to_i64(self) -> i64 {
+                self as i64
             }
         }
     )*};
 }
 
-column!(f32, f64, i8, i16, i32, u8, u16, u32);
+column!(false: f32, f64);
+column!(true: i8, i16, i32, u8, u16, u32);
 
 /// A test on one column value. Comparisons are done in `f64`, so they are exact for every
 /// [`Column`] type, and NaN fails all of them.
@@ -104,7 +113,7 @@ impl Members {
             .filter(|&&m| (0..TABLE_MAX_BITS).contains(&m))
             .max()
             .map_or(0, |&m| m as usize + 1);
-        let mut table = vec![0u64; table_len.div_ceil(64)];
+        let mut table = vec![0u64; table_len.div_ceil(64).max(1)];
         let mut others = Vec::new();
         for &m in set {
             if (0..TABLE_MAX_BITS).contains(&m) {
@@ -122,17 +131,28 @@ impl Members {
         }
     }
 
+    /// Branch-free so that the packing loop stays tight: NaN and out-of-range values
+    /// saturate to an index whose result the range tests then discard.
     #[inline(always)]
-    fn contains(&self, v: f64) -> bool {
-        if v >= 0.0 && v < self.table_bits {
-            let i = v as usize;
-            return i as f64 == v && self.table[i >> 6] >> (i & 63) & 1 == 1;
-        }
+    fn in_table(&self, v: f64) -> bool {
+        let i = (v as usize).min(self.table.len() * 64 - 1);
+        (v >= 0.0)
+            & (v < self.table_bits)
+            & (i as f64 == v)
+            & (self.table[i >> 6] >> (i & 63) & 1 == 1)
+    }
+
+    #[inline(always)]
+    fn in_table_int(&self, c: i64) -> bool {
+        let bits = self.table.len() as u64 * 64;
+        let i = (c as u64).min(bits - 1) as usize;
+        ((c as u64) < bits) & (self.table[i >> 6] >> (i & 63) & 1 == 1)
+    }
+
+    #[inline]
+    fn in_others(&self, v: f64) -> bool {
         // Only i64-representable integers can match; NaN fails the fract test.
-        !self.others.is_empty()
-            && v.fract() == 0.0
-            && v.abs() < 9.3e18
-            && self.others.binary_search(&(v as i64)).is_ok()
+        v.fract() == 0.0 && v.abs() < 9.3e18 && self.others.binary_search(&(v as i64)).is_ok()
     }
 }
 
@@ -141,12 +161,12 @@ impl Members {
 #[cfg(feature = "parallel")]
 const BLOCK_WORDS: usize = 4096;
 
-fn fill<T: Column>(values: &[T], parallel: bool, test: impl Fn(f64) -> bool + Sync) -> Selection {
+fn fill<T: Column>(values: &[T], parallel: bool, test: impl Fn(T) -> bool + Sync) -> Selection {
     check_len(values.len());
     let mut sel = Selection::new(values.len());
     let fill_block = |words: &mut [u64], values: &[T]| {
         for (w, chunk) in words.iter_mut().zip(values.chunks(64)) {
-            *w = pack(chunk.iter().map(|v| test(v.to_f64())));
+            *w = pack(chunk.iter().map(|&v| test(v)));
         }
     };
     #[cfg(feature = "parallel")]
@@ -169,17 +189,22 @@ fn fill<T: Column>(values: &[T], parallel: bool, test: impl Fn(f64) -> bool + Sy
 /// # Panics
 /// If `values.len() > MAX_LEN`.
 pub fn select<T: Column>(values: &[T], predicate: &Predicate, parallel: bool) -> Selection {
+    let f = |v: T| v.to_f64();
     match *predicate {
-        Predicate::Gt(t) => fill(values, parallel, |v| v > t),
-        Predicate::Ge(t) => fill(values, parallel, |v| v >= t),
-        Predicate::Lt(t) => fill(values, parallel, |v| v < t),
-        Predicate::Le(t) => fill(values, parallel, |v| v <= t),
-        Predicate::Between(lo, hi) => fill(values, parallel, |v| lo <= v && v <= hi),
-        Predicate::IsNan => fill(values, parallel, |v| v.is_nan()),
-        Predicate::NotNan => fill(values, parallel, |v| !v.is_nan()),
+        Predicate::Gt(t) => fill(values, parallel, |v| f(v) > t),
+        Predicate::Ge(t) => fill(values, parallel, |v| f(v) >= t),
+        Predicate::Lt(t) => fill(values, parallel, |v| f(v) < t),
+        Predicate::Le(t) => fill(values, parallel, |v| f(v) <= t),
+        Predicate::Between(lo, hi) => fill(values, parallel, |v| (lo <= f(v)) & (f(v) <= hi)),
+        Predicate::IsNan => fill(values, parallel, |v| f(v).is_nan()),
+        Predicate::NotNan => fill(values, parallel, |v| !f(v).is_nan()),
         Predicate::In(ref set) => {
-            let members = Members::new(set);
-            fill(values, parallel, |v| members.contains(v))
+            let m = Members::new(set);
+            match (T::INTEGER, m.others.is_empty()) {
+                (true, true) => fill(values, parallel, |v| m.in_table_int(v.to_i64())),
+                (false, true) => fill(values, parallel, |v| m.in_table(f(v))),
+                _ => fill(values, parallel, |v| m.in_table(f(v)) || m.in_others(f(v))),
+            }
         }
     }
 }

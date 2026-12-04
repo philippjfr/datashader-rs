@@ -163,8 +163,9 @@ export class Selection {
 
   /** The number of selected rows. */
   count() {
+    const w = this.words;
     let n = 0;
-    for (const w of this.words) n += popcount(w);
+    for (let k = 0; k < w.length; k++) n += popcount(w[k]);
     return n;
   }
 
@@ -232,8 +233,16 @@ export class Selection {
   /** The selected rows, ascending. */
   toIndices() {
     const out = new Uint32Array(this.count());
+    const w = this.words;
     let n = 0;
-    for (const i of this) out[n++] = i;
+    for (let k = 0; k < w.length; k++) {
+      let v = w[k];
+      while (v !== 0) {
+        const low = v & -v;
+        out[n++] = k * 32 + (31 - Math.clz32(low));
+        v = (v ^ low) >>> 0;
+      }
+    }
     return out;
   }
 
@@ -324,6 +333,43 @@ class Writer {
   }
 }
 
+/**
+ * Writes `(start, length - 1)` of each maximal run of set bits in `w[k0..k1]`, skipping
+ * through whole words of zeros or ones.
+ * @param {Uint32Array} w
+ * @param {number} k0
+ * @param {number} k1
+ * @param {Writer} out
+ */
+function writeRuns(w, k0, k1, out) {
+  let start = -1;
+  for (let k = k0; k < k1; k++) {
+    const base = (k - k0) * 32;
+    let pos = 0;
+    while (pos < 32) {
+      const rest = w[k] >>> pos;
+      if (start < 0) {
+        if (rest === 0) break;
+        pos += 31 - Math.clz32(rest & -rest);
+        start = base + pos;
+      } else {
+        const inv = ~rest >>> 0;
+        const ones = inv === 0 ? 32 : 31 - Math.clz32(inv & -inv);
+        // A run reaching bit 31 continues into the next word.
+        if (pos + ones >= 32) break;
+        pos += ones;
+        out.u16(start);
+        out.u16(base + pos - start - 1);
+        start = -1;
+      }
+    }
+  }
+  if (start >= 0) {
+    out.u16(start);
+    out.u16((k1 - k0) * 32 - start - 1);
+  }
+}
+
 /** @param {Selection} sel */
 function encode(sel) {
   const out = new Writer();
@@ -359,16 +405,7 @@ function encode(sel) {
       if (runsSize <= arraySize && runsSize <= bitmapSize) {
         out.u8(RUNS);
         out.u16(runs - 1);
-        let start = -1;
-        for (let b = 0; b <= (k1 - k0) * 32; b++) {
-          const on = b < (k1 - k0) * 32 && ((w[k0 + (b >>> 5)] >>> (b & 31)) & 1) === 1;
-          if (on && start < 0) start = b;
-          else if (!on && start >= 0) {
-            out.u16(start);
-            out.u16(b - start - 1);
-            start = -1;
-          }
-        }
+        writeRuns(w, k0, k1, out);
       } else if (arraySize <= bitmapSize) {
         out.u8(ARRAY);
         out.u16(count - 1);
@@ -473,31 +510,55 @@ export function select(values, op, args = []) {
     throw new RangeError(`predicate ${JSON.stringify(op)} takes ${arity} argument(s), got ${args.length}`);
   }
   const [a, b] = [args[0], args[1]];
-  /** @type {(v: number) => boolean} */
-  let test;
+  const s = new Selection(values.length);
+  const w = s.words;
+  const n = values.length;
+  // One loop per operator: a shared loop calling a test closure would go megamorphic and
+  // run several times slower.
   switch (op) {
-    case 'gt': test = (v) => v > a; break;
-    case 'ge': test = (v) => v >= a; break;
-    case 'lt': test = (v) => v < a; break;
-    case 'le': test = (v) => v <= a; break;
-    case 'between': test = (v) => a <= v && v <= b; break;
-    case 'isnan': test = (v) => Number.isNaN(v); break;
-    case 'notnan': test = (v) => !Number.isNaN(v); break;
+    case 'gt':
+      for (let i = 0; i < n; i++) if (values[i] > a) w[i >>> 5] |= 1 << (i & 31);
+      break;
+    case 'ge':
+      for (let i = 0; i < n; i++) if (values[i] >= a) w[i >>> 5] |= 1 << (i & 31);
+      break;
+    case 'lt':
+      for (let i = 0; i < n; i++) if (values[i] < a) w[i >>> 5] |= 1 << (i & 31);
+      break;
+    case 'le':
+      for (let i = 0; i < n; i++) if (values[i] <= a) w[i >>> 5] |= 1 << (i & 31);
+      break;
+    case 'between':
+      for (let i = 0; i < n; i++) {
+        const v = values[i];
+        if (a <= v && v <= b) w[i >>> 5] |= 1 << (i & 31);
+      }
+      break;
+    case 'isnan':
+      for (let i = 0; i < n; i++) if (values[i] !== values[i]) w[i >>> 5] |= 1 << (i & 31);
+      break;
+    case 'notnan':
+      for (let i = 0; i < n; i++) if (values[i] === values[i]) w[i >>> 5] |= 1 << (i & 31);
+      break;
     default: {
       for (let k = 0; k < args.length; k++) {
         if (!Number.isSafeInteger(args[k])) throw new RangeError('predicate "in" takes integers');
       }
-      const members = new Set(Array.from(args));
-      test = (v) => members.has(v);
+      // Small non-negative codes go through a lookup table, the rest through a Set.
+      let max = -1;
+      for (let k = 0; k < args.length; k++) if (args[k] >= 0 && args[k] < 1 << 20) max = Math.max(max, args[k]);
+      const table = new Uint8Array(max + 1);
+      const others = new Set();
+      for (let k = 0; k < args.length; k++) {
+        if (args[k] >= 0 && args[k] <= max) table[args[k]] = 1;
+        else others.add(args[k]);
+      }
+      const hasOthers = others.size > 0;
+      for (let i = 0; i < n; i++) {
+        const v = values[i];
+        if (table[v] === 1 || (hasOthers && others.has(v))) w[i >>> 5] |= 1 << (i & 31);
+      }
     }
-  }
-  const s = new Selection(values.length);
-  const w = s.words;
-  for (let k = 0; k < w.length; k++) {
-    const end = Math.min(values.length, (k + 1) * 32);
-    let word = 0;
-    for (let i = k * 32; i < end; i++) if (test(values[i])) word |= 1 << (i & 31);
-    w[k] = word;
   }
   return s;
 }
