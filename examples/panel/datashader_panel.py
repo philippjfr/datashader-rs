@@ -13,21 +13,23 @@ HERE = Path(__file__).parent
 MODULES = ("cmaps.js", "gpu_shade.js", "gpu_spread.js", "datashader.js", "wasm_backend.js")
 # The inline build of datashader-wasm (the .wasm embedded as base64), built by wasm-pack.
 WASM_GLUE = "datashader_wasm_inline.js"
+# The packaged datashader-js bundle with the WASM backend registered and the .wasm embedded
+# (js/datashader-js/dist after `npm run build`). The Pyodide build ships it next to this file.
+BUNDLE = "datashader-wasm.min.mjs"
+# What datashader_panel.js uses from datashader-js.
+BUNDLE_IMPORTS = (
+    "Canvas", "DeviceLostError", "fallbackBackend", "forceDeviceLoss", "gpuInfo", "gpuStats",
+    "normalize", "onDeviceLost", "readSpreadPx", "shade", "shadeGpuToImageData", "shadeToCanvas",
+    "shadeWithInfo", "upload",
+)  # fmt: skip
 
 
-def _js_source_dir() -> Path:
-    # The repository checkout keeps the modules in js/datashader-js/src; the Pyodide build
-    # ships them flat next to this file.
-    repo_src = HERE.parent.parent / "js" / "datashader-js" / "src"
-    return HERE if (HERE / MODULES[-1]).exists() else repo_src
+JS_SRC = HERE.parent.parent / "js" / "datashader-js" / "src"
 
 
 def _wasm_glue() -> Path | None:
-    repo_pkg = HERE.parent.parent / "crates" / "datashader-wasm" / "pkg"
-    for path in (HERE / WASM_GLUE, repo_pkg / WASM_GLUE):
-        if path.exists():
-            return path
-    return None
+    path = HERE.parent.parent / "crates" / "datashader-wasm" / "pkg" / WASM_GLUE
+    return path if path.exists() else None
 
 
 # Datashader's Sets1to3, the default category colours (same list as SETS1TO3 in datashader.js).
@@ -49,12 +51,20 @@ def _module_source() -> str:
 
     Inlining keeps the component working under any `panel serve` invocation without
     --static-dirs or a build step, while the .js files stay standalone ES modules. Imports
-    between them are dropped because everything shares one scope here.
+    between them are dropped because everything shares one scope here. Next to the packaged
+    bundle (the Pyodide build), the component imports that from a blob URL instead.
     """
-    src = _js_source_dir()
+    frontend = (HERE / "datashader_panel.js").read_text()
+    bundle = HERE / BUNDLE
+    if bundle.exists():
+        code = bundle.read_text().split("\n//# sourceMappingURL=")[0]
+        return (
+            f"const {{ {', '.join(BUNDLE_IMPORTS)} }} = await import(URL.createObjectURL("
+            f"new Blob([{json.dumps(code)}], {{ type: 'text/javascript' }})));\n{frontend}"
+        )
     parts = []
     for name in MODULES:
-        text = (src / name).read_text()
+        text = (JS_SRC / name).read_text()
         text = "\n".join(line for line in text.splitlines() if not line.startswith("import "))
         parts.append(_strip_exports(text))
     glue = _wasm_glue()
@@ -66,7 +76,7 @@ def _module_source() -> str:
             "registerWasm({ module: () => import(URL.createObjectURL("
             "new Blob([DATASHADER_WASM_GLUE], { type: 'text/javascript' }))) });"
         )
-    return "\n".join(parts) + "\n" + (HERE / "datashader_panel.js").read_text()
+    return "\n".join(parts) + "\n" + frontend
 
 
 class DatashaderPoints(JSComponent):

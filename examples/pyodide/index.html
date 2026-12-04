@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>datashader-bokeh in Pyodide</title>
+  <script src="https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; }
+    #status { color: #555; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div id="status">Loading Pyodide...</div>
+  <div id="plot"></div>
+  <script type="module">
+    // ?n=<points>&backend=<auto|webgpu|wasm|cpu>
+    const params = new URLSearchParams(location.search);
+    const n = Number(params.get("n") ?? 1e6);
+    const backend = params.get("backend") ?? "auto";
+    const status = document.getElementById("status");
+    const t0 = performance.now();
+    const step = (text) => { status.textContent = text; };
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const el = document.createElement("script");
+        el.src = src;
+        el.onload = resolve;
+        el.onerror = () => reject(new Error(`failed to load ${src}`));
+        document.head.appendChild(el);
+      });
+    }
+
+    try {
+      const pyodide = await loadPyodide();
+      step("Installing bokeh and datashader-bokeh...");
+      await pyodide.loadPackage("micropip");
+      // Written by build.py: the Bokeh requirement and the datashader-bokeh wheel next to this page.
+      const requirements = await (await fetch("requirements.json")).json();
+      await pyodide.pyimport("micropip").install(
+        requirements.map((r) => (r.endsWith(".whl") ? new URL(r, location.href).href : r)),
+      );
+      pyodide.FS.writeFile("/home/pyodide/app.py", await (await fetch("app.py")).text());
+
+      step(`Generating ${n.toLocaleString()} points...`);
+      pyodide.globals.set("n", n);
+      pyodide.globals.set("backend", backend);
+      const out = JSON.parse(pyodide.runPython(`
+import json, sys
+sys.path.insert(0, "/home/pyodide")
+
+from bokeh.embed import json_item
+from bokeh.embed.bundle import bundle_for_objs_and_resources
+from bokeh.resources import CDN
+
+from app import make_figure
+
+fig = make_figure(int(n), backend)
+# BokehJS from cdn.bokeh.org at the version micropip installed, and the extension inline
+# (it is not on a CDN), read from the wheel in Pyodide's file system.
+bundle = bundle_for_objs_and_resources([fig], CDN)
+json.dumps({
+    "js_files": [str(url) for url in bundle.js_files],
+    "js_raw": bundle.js_raw,
+    "item": json_item(fig, "plot"),
+})
+`));
+
+      step("Rendering...");
+      for (const src of out.js_files) await loadScript(src);
+      for (const code of out.js_raw) {
+        const el = document.createElement("script");
+        el.textContent = code;
+        document.head.appendChild(el);
+      }
+      await Bokeh.embed.embed_item(out.item);
+      step(`Rendered ${n.toLocaleString()} points in ${((performance.now() - t0) / 1000).toFixed(1)} s (Bokeh ${Bokeh.version}).`);
+      document.body.dataset.ready = "1";
+    } catch (err) {
+      step(`Error: ${err}`);
+      document.body.dataset.ready = "error";
+      throw err;
+    }
+  </script>
+</body>
+</html>

@@ -23,9 +23,20 @@ GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vu
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "gpu: needs a WebGPU adapter in headless Chromium")
+    config.addinivalue_line("markers", "slow: boots Pyodide from its CDN; deselected unless -m names it")
 
 
-def static_server(directory):
+def pytest_collection_modifyitems(config, items):
+    # Not addopts = "-m 'not slow'": a -m on the command line (CI's "not gpu") would replace it.
+    if "slow" in config.getoption("markexpr"):
+        return
+    slow = [item for item in items if item.get_closest_marker("slow")]
+    if slow:
+        config.hook.pytest_deselected(items=slow)
+        items[:] = [item for item in items if not item.get_closest_marker("slow")]
+
+
+def static_server(directory, port=0):
     """A localhost server over `directory`; returns (base url, list of requested paths, server)."""
     requests = []
 
@@ -40,7 +51,7 @@ def static_server(directory):
         def log_message(self, *args):
             pass
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_address[1]}", requests, srv
 
