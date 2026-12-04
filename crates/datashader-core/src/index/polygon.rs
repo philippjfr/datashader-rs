@@ -13,23 +13,133 @@ use crate::Error;
 /// edge is inside and on a right or top edge outside, so polygons sharing an edge never both
 /// claim a point on it.
 ///
-/// Edges are bucketed into horizontal strips, so testing a point costs the edges in its strip
-/// rather than all of them, which matters for boundaries with thousands of vertices.
+/// Edges are bucketed twice: into horizontal strips, so testing a point costs the edges in
+/// its strip rather than all of them, and into a 2D grid, so classifying a block of index
+/// cells only looks at edges nearby. Both matter for boundaries with thousands of vertices.
 #[derive(Clone, Debug)]
 pub struct Polygon {
     /// `[ax, ay, bx, by]` with `ay <= by`.
     edges: Vec<[f64; 4]>,
     bounds: Rect,
-    strip_y0: f64,
-    strip_scale: f64,
-    nstrips: usize,
-    strip_offsets: Vec<u32>,
-    strip_edges: Vec<u32>,
+    strips: Buckets,
+    grid: Buckets,
 }
 
-/// Bounds the strip lists to a few times the edge count, since edges spanning many strips
-/// are listed in each.
+/// Bounds the bucket lists to a few times the edge count, since edges spanning several
+/// buckets are listed in each.
 const MAX_ENTRIES_PER_EDGE: usize = 8;
+
+/// A monotone map from coordinates to `0..n`, so an interval's bucket range always covers the
+/// bucket of every value in it, which keeps lookups exact.
+#[derive(Clone, Copy, Debug)]
+struct Lin {
+    lo: f64,
+    scale: f64,
+    n: usize,
+}
+
+impl Lin {
+    fn new(lo: f64, hi: f64, n: usize) -> Self {
+        let n = if hi - lo > 0.0 { n.max(1) } else { 1 };
+        let scale = if n > 1 { n as f64 / (hi - lo) } else { 0.0 };
+        Self { lo, scale, n }
+    }
+
+    #[inline]
+    fn of(&self, v: f64) -> usize {
+        let s = (v - self.lo) * self.scale;
+        if s >= 0.0 {
+            (s as usize).min(self.n - 1)
+        } else {
+            0
+        }
+    }
+}
+
+/// Edge ids by bucket of a `nx` by `ny` grid over the polygon's bounds, each edge listed in
+/// every bucket its bounding box overlaps.
+#[derive(Clone, Debug)]
+struct Buckets {
+    x: Lin,
+    y: Lin,
+    offsets: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl Buckets {
+    fn span(&self, e: &[f64; 4]) -> ([usize; 2], [usize; 2]) {
+        (
+            [self.x.of(e[0].min(e[2])), self.x.of(e[0].max(e[2]))],
+            [self.y.of(e[1]), self.y.of(e[3])],
+        )
+    }
+
+    fn entries(&self, edges: &[[f64; 4]]) -> usize {
+        edges
+            .iter()
+            .map(|e| {
+                let ([x0, x1], [y0, y1]) = self.span(e);
+                (x1 - x0 + 1) * (y1 - y0 + 1)
+            })
+            .sum()
+    }
+
+    /// Halves the finer axis until the lists fit [`MAX_ENTRIES_PER_EDGE`].
+    fn build(edges: &[[f64; 4]], b: &Rect, mut nx: usize, mut ny: usize) -> Self {
+        let mut out = loop {
+            let out = Self {
+                x: Lin::new(b.x0, b.x1, nx),
+                y: Lin::new(b.y0, b.y1, ny),
+                offsets: Vec::new(),
+                items: Vec::new(),
+            };
+            if out.x.n * out.y.n == 1
+                || out.entries(edges) <= MAX_ENTRIES_PER_EDGE * edges.len() + 1024
+            {
+                break out;
+            }
+            if nx >= ny {
+                nx = nx.div_ceil(2);
+            } else {
+                ny = ny.div_ceil(2);
+            }
+        };
+        let (nx, nb) = (out.x.n, out.x.n * out.y.n);
+        let mut counts = vec![0u32; nb + 1];
+        for e in edges {
+            let ([x0, x1], [y0, y1]) = out.span(e);
+            for row in y0..=y1 {
+                for c in x0..=x1 {
+                    counts[row * nx + c + 1] += 1;
+                }
+            }
+        }
+        for c in 0..nb {
+            counts[c + 1] += counts[c];
+        }
+        let mut fill = counts.clone();
+        let mut items = vec![0u32; counts[nb] as usize];
+        for (i, e) in edges.iter().enumerate() {
+            let ([x0, x1], [y0, y1]) = out.span(e);
+            for row in y0..=y1 {
+                for c in x0..=x1 {
+                    let f = &mut fill[row * nx + c];
+                    items[*f as usize] = i as u32;
+                    *f += 1;
+                }
+            }
+        }
+        out.offsets = counts;
+        out.items = items;
+        out
+    }
+
+    #[inline]
+    fn bucket(&self, cx: usize, cy: usize) -> &[u32] {
+        let b = cy * self.x.n + cx;
+        &self.items[self.offsets[b] as usize..self.offsets[b + 1] as usize]
+    }
+}
 
 impl Polygon {
     /// From rings of `[x, y]` vertices.
@@ -104,86 +214,18 @@ impl Polygon {
             bounds.y0 = bounds.y0.min(e[1]);
             bounds.y1 = bounds.y1.max(e[3]);
         }
-        let mut poly = Self {
+        let ne = edges.len().clamp(1, 1 << 16);
+        let strips = Buckets::build(&edges, &bounds, 1, ne);
+        let (w, h) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+        let aspect = if w > 0.0 && h > 0.0 { w / h } else { 1.0 };
+        let nx = ((ne as f64 * aspect).sqrt().round() as usize).clamp(1, ne);
+        let grid = Buckets::build(&edges, &bounds, nx, ne.div_ceil(nx));
+        Ok(Self {
             edges,
             bounds,
-            strip_y0: 0.0,
-            strip_scale: 0.0,
-            nstrips: 1,
-            strip_offsets: Vec::new(),
-            strip_edges: Vec::new(),
-        };
-        poly.build_strips();
-        Ok(poly)
-    }
-
-    fn build_strips(&mut self) {
-        let ne = self.edges.len();
-        let height = self.bounds.y1 - self.bounds.y0;
-        let mut nstrips = if ne == 0 || height.is_nan() || height <= 0.0 {
-            1
-        } else {
-            ne.clamp(1, 1 << 16)
-        };
-        loop {
-            self.set_strips(nstrips);
-            let total: usize = self
-                .edges
-                .iter()
-                .map(|e| self.strip_of(e[3]) - self.strip_of(e[1]) + 1)
-                .sum();
-            if nstrips == 1 || total <= MAX_ENTRIES_PER_EDGE * ne + 1024 {
-                break;
-            }
-            nstrips /= 2;
-        }
-        let mut counts = vec![0u32; nstrips + 1];
-        for e in &self.edges {
-            for s in self.strip_of(e[1])..=self.strip_of(e[3]) {
-                counts[s + 1] += 1;
-            }
-        }
-        for s in 0..nstrips {
-            counts[s + 1] += counts[s];
-        }
-        let mut fill = counts.clone();
-        let mut list = vec![0u32; counts[nstrips] as usize];
-        for (i, e) in self.edges.iter().enumerate() {
-            for s in self.strip_of(e[1])..=self.strip_of(e[3]) {
-                list[fill[s] as usize] = i as u32;
-                fill[s] += 1;
-            }
-        }
-        self.strip_offsets = counts;
-        self.strip_edges = list;
-    }
-
-    fn set_strips(&mut self, nstrips: usize) {
-        let height = self.bounds.y1 - self.bounds.y0;
-        self.nstrips = nstrips;
-        self.strip_y0 = self.bounds.y0;
-        self.strip_scale = if nstrips > 1 {
-            nstrips as f64 / height
-        } else {
-            0.0
-        };
-    }
-
-    /// Monotone in `y`, so an edge's strip range always covers the strip of every `y` in its
-    /// span, which keeps the strip lookup exact.
-    #[inline]
-    fn strip_of(&self, y: f64) -> usize {
-        let s = (y - self.strip_y0) * self.strip_scale;
-        if s >= 0.0 {
-            (s as usize).min(self.nstrips - 1)
-        } else {
-            0
-        }
-    }
-
-    #[inline]
-    fn strip(&self, s: usize) -> &[u32] {
-        &self.strip_edges[self.strip_offsets[s] as usize..self.strip_offsets[s + 1] as usize]
+            strips,
+            grid,
+        })
     }
 
     /// Number of edges, the closing edge of every ring included.
@@ -249,11 +291,14 @@ impl Region for Polygon {
         if self.edges.is_empty() || self.bounds.disjoint(rect) {
             return Coverage::Outside;
         }
-        let (s0, s1) = (self.strip_of(rect.y0), self.strip_of(rect.y1));
-        for s in s0..=s1 {
-            for &i in self.strip(s) {
-                if touches(&self.edges[i as usize], rect) {
-                    return Coverage::Partial;
+        let g = &self.grid;
+        let (x0, x1) = (g.x.of(rect.x0), g.x.of(rect.x1));
+        for cy in g.y.of(rect.y0)..=g.y.of(rect.y1) {
+            for cx in x0..=x1 {
+                for &i in g.bucket(cx, cy) {
+                    if touches(&self.edges[i as usize], rect) {
+                        return Coverage::Partial;
+                    }
                 }
             }
         }
@@ -274,7 +319,7 @@ impl Region for Polygon {
             return false;
         }
         let mut inside = false;
-        for &i in self.strip(self.strip_of(y)) {
+        for &i in self.strips.bucket(0, self.strips.y.of(y)) {
             inside ^= crosses(&self.edges[i as usize], x, y);
         }
         inside

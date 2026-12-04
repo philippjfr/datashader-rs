@@ -21,25 +21,26 @@ fn query_err(e: datashader_core::Error) -> String {
 
 impl Points {
     /// Builds the index if there is none.
-    pub fn ensure_index(&mut self, cells: Option<usize>) -> Result<&GridIndex, String> {
-        if self.index.is_none() || cells.is_some() {
-            let index = match &self.coords {
-                Coords::F32(c) => build(&c.x, &c.y, cells),
-                Coords::F64(c) => build(&c.x, &c.y, cells),
-            }
-            .map_err(query_err)?;
-            self.index = Some(index);
+    pub fn ensure_index(&mut self) -> Result<&GridIndex, String> {
+        if self.index.is_none() {
+            self.rebuild_index(None)?;
         }
         Ok(self.index.as_ref().unwrap())
     }
 
+    pub fn rebuild_index(&mut self, cells: Option<usize>) -> Result<(), String> {
+        let index = match &self.coords {
+            Coords::F32(c) => build(&c.x, &c.y, cells),
+            Coords::F64(c) => build(&c.x, &c.y, cells),
+        }
+        .map_err(query_err)?;
+        self.index = Some(index);
+        Ok(())
+    }
+
     /// ORs the rows in `region` (in coordinates relative to the origin) into `words`.
-    pub fn select_into<R: Region>(
-        &mut self,
-        region: &R,
-        words: &mut [u64],
-    ) -> Result<usize, String> {
-        self.ensure_index(None)?;
+    pub fn select_into(&mut self, region: &dyn Region, words: &mut [u64]) -> Result<usize, String> {
+        self.ensure_index()?;
         let index = self.index.as_ref().unwrap();
         match &self.coords {
             Coords::F32(c) => index.select(&c.x, &c.y, region, words),
@@ -94,7 +95,7 @@ impl Points {
         k: usize,
         max_dist: Option<f64>,
     ) -> Result<Vec<u32>, String> {
-        self.ensure_index(None)?;
+        self.ensure_index()?;
         let index = self.index.as_ref().unwrap();
         let (px, py) = (px - self.origin_x, py - self.origin_y);
         match &self.coords {
@@ -111,9 +112,9 @@ impl Points {
         })
     }
 
-    fn select_js<R: Region>(
+    fn select_js(
         &mut self,
-        region: &R,
+        region: &dyn Region,
         out: Option<Uint32Array>,
     ) -> Result<Uint32Array, JsError> {
         let nwords = words_for(self.len);
@@ -157,14 +158,14 @@ fn build<T: Float>(
 
 #[wasm_bindgen]
 impl Points {
-    /// Builds the spatial index the selection methods use, with about `cells` grid cells
+    /// (Re)builds the spatial index the selection methods use, with about `cells` grid cells
     /// (default: one per 8 points). The first selection builds it on demand; `setX` and
     /// `setY` drop it, but writes through the `x()`/`y()` views do not, so call this again
     /// after them.
     #[wasm_bindgen(js_name = buildIndex)]
     pub fn build_index(&mut self, cells: Option<f64>) -> Result<(), JsError> {
         let cells = cells.map(|c| to_usize("cells", c)).transpose()?;
-        self.ensure_index(cells).map(|_| ()).map_err(js_err)
+        self.rebuild_index(cells).map_err(js_err)
     }
 
     /// Bytes held by the spatial index (0 before it is built).
@@ -294,7 +295,7 @@ mod tests {
     #[test]
     fn writes_drop_the_index_and_errors() {
         let (mut p, x, _) = points(Dtype::F64, 0.0);
-        p.ensure_index(None).unwrap();
+        p.ensure_index().unwrap();
         assert!(p.index.is_some());
         p.write_coords(0, &x[..10], 0).unwrap();
         assert!(p.index.is_none());

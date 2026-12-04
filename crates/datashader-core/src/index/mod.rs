@@ -342,9 +342,9 @@ impl GridIndex {
         check_len("x", x.len(), self.len)?;
         check_len("y", y.len(), self.len)?;
         if !(px.is_finite() && py.is_finite()) || max_dist.is_some_and(|d| d.is_nan() || d < 0.0) {
-            return Err(Error::InvalidQuery(format!(
-                "nearest needs a finite point and max_dist >= 0, got ({px}, {py}), {max_dist:?}"
-            )));
+            return Err(Error::InvalidQuery(
+                "nearest needs a finite point and max_dist >= 0".into(),
+            ));
         }
         let limit = max_dist.map_or(f64::INFINITY, |d| d * d);
         if k == 0 || self.perm.is_empty() {
@@ -394,7 +394,13 @@ impl GridIndex {
                 }
             }
         }
-        Ok(best.into_sorted_vec().into_iter().map(|n| n.row).collect())
+        // Popping the max-heap rather than `into_sorted_vec` keeps a slice sort out of WASM
+        // builds.
+        let mut rows = vec![0u32; best.len()];
+        for slot in rows.iter_mut().rev() {
+            *slot = best.pop().unwrap().row;
+        }
+        Ok(rows)
     }
 
     /// Range of `perm` in the block of `2^bits` cells starting at key `start`.

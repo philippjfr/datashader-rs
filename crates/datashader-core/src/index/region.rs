@@ -89,9 +89,10 @@ pub struct Circle {
 impl Circle {
     pub fn new(cx: f64, cy: f64, r: f64) -> Result<Self, Error> {
         if !(cx.is_finite() && cy.is_finite() && r.is_finite() && r >= 0.0) {
-            return Err(Error::InvalidQuery(format!(
-                "circle needs a finite center and a finite radius >= 0, got ({cx}, {cy}), {r}"
-            )));
+            // No float formatting: it would add Rust's float formatter to WASM builds.
+            return Err(Error::InvalidQuery(
+                "circle needs a finite center and a finite radius >= 0".into(),
+            ));
         }
         Ok(Self { cx, cy, r })
     }

@@ -67,6 +67,27 @@ fn lasso(seed: u64, nv: usize, scale: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// A coastline-like ring: harmonics up to `nv / 8` with amplitudes falling as 1/k, so
+/// neighbouring vertices stay close as on real boundaries.
+fn coastline(seed: u64, nv: usize, scale: f64, cx: f64, cy: f64) -> Vec<[f64; 2]> {
+    let mut r = Rng(seed);
+    let harmonics: Vec<(f64, f64)> = (1..=nv / 8)
+        .map(|k| (0.15 / k as f64, r.range(0.0, std::f64::consts::TAU)))
+        .collect();
+    (0..nv)
+        .map(|i| {
+            let t = std::f64::consts::TAU * i as f64 / nv as f64;
+            let w: f64 = harmonics
+                .iter()
+                .enumerate()
+                .map(|(k, (a, p))| a * ((k + 1) as f64 * t + p).sin())
+                .sum();
+            let rr = scale * (1.0 + w);
+            [cx + rr * t.cos(), cy + 0.7 * rr * t.sin()]
+        })
+        .collect()
+}
+
 fn median_ms(reps: usize, mut f: impl FnMut()) -> f64 {
     let mut t: Vec<f64> = (0..reps)
         .map(|_| {
@@ -130,6 +151,29 @@ fn main() {
                     t_scan / t_index
                 );
             }
+            // An admin-boundary-like multipolygon: a 5000-vertex outline with 40 lakes.
+            let mut rings = vec![coastline(11, 5000, 8.0, 0.0, 0.0)];
+            let mut r = Rng(12);
+            for i in 0..40 {
+                let (cx, cy) = (r.range(-5.0, 5.0), r.range(-3.0, 3.0));
+                rings.push(coastline(13 + i, 100, r.range(0.2, 1.0), cx, cy));
+            }
+            let poly = Polygon::from_rings(rings).unwrap();
+            let mut selected = 0;
+            let t_index = median_ms(9, || {
+                words.fill(0);
+                selected = index.select_polygon(&x, &y, &poly, &mut words).unwrap();
+            });
+            let t_scan = median_ms(3, || {
+                words.fill(0);
+                black_box(GridIndex::select_scan(&x, &y, &poly, &mut words).unwrap());
+            });
+            println!(
+                "| {kind} | {n:.0e} | {build:.1} | {:.1} | multipolygon | {} | {selected} | {t_index:.2} | {t_scan:.2} | {:.0}x |",
+                index.bytes() as f64 / 1e6,
+                poly.num_edges(),
+                t_scan / t_index
+            );
             let t_knn = median_ms(101, || {
                 black_box(index.nearest(&x, &y, 0.3, -0.2, 10, None).unwrap());
             });

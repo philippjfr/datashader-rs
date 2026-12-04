@@ -35,13 +35,21 @@ function lasso(nv, scale) {
   return c;
 }
 
-/** Even-odd scan over float32 offsets, as a JS CPU backend would run it. */
+/** Even-odd scan with a bounding-box check, as a JS CPU backend would run it. */
 function scan(xs, ys, ox, oy, coords) {
   const nv = coords.length / 2;
+  let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
+  for (let j = 0; j < nv; j++) {
+    x0 = Math.min(x0, coords[2 * j]);
+    x1 = Math.max(x1, coords[2 * j]);
+    y0 = Math.min(y0, coords[2 * j + 1]);
+    y1 = Math.max(y1, coords[2 * j + 1]);
+  }
   const out = new Uint32Array(2 * Math.ceil(xs.length / 64));
   for (let i = 0; i < xs.length; i++) {
     const px = xs[i] + ox;
     const py = ys[i] + oy;
+    if (px < x0 || px > x1 || py < y0 || py > y1) continue;
     let inside = false;
     for (let j = 0, k = nv - 1; j < nv; k = j++) {
       const xj = coords[2 * j], yj = coords[2 * j + 1], xk = coords[2 * k], yk = coords[2 * k + 1];
