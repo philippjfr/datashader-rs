@@ -18,12 +18,16 @@ crate-type = ["cdylib"]
 default = ["metal"]
 # The datashader_rs.metal submodule; only has an effect on macOS.
 metal = ["dep:datashader-metal"]
+# The datashader_rs.cuda submodule (prototype, off by default): NVIDIA GPUs through CUDA,
+# with the driver and NVRTC loaded at runtime.
+cuda = ["dep:datashader-cuda"]
 # Enabled by maturin; leaves libpython unlinked as extension modules should.
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 datashader-core = { workspace = true, features = ["parallel"] }
 numpy = { workspace = true }
+datashader-cuda = { path = "../datashader-cuda", optional = true }
 pyo3 = { workspace = true, features = ["abi3-py310"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

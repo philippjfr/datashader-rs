@@ -116,6 +116,7 @@ name = "datashader-py"
 version = "0.1.0"
 dependencies = [
  "datashader-core",
+ "datashader-cuda",
  "datashader-metal",
  "numpy",
  "pyo3",
