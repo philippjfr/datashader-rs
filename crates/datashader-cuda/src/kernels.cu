@@ -128,25 +128,27 @@ INSTANTIATE(float, f32)
 INSTANTIATE(double, f64)
 
 // ---------------------------------------------------------------- init and finish, per cell
+// The cell index is 64-bit: `cells` can be close to 2^32, where a u32 `c + stride` would
+// wrap around and the loop would never end.
 
 extern "C" __global__ void fill_u64(u64* out, u64 value, u32 cells) {
-    for (u32 c = blockIdx.x * blockDim.x + threadIdx.x; c < cells; c += gridDim.x * blockDim.x) {
+    for (u64 c = blockIdx.x * blockDim.x + threadIdx.x; c < cells; c += gridDim.x * blockDim.x) {
         out[c] = value;
     }
 }
 
 // The sum (mode 0) or the mean (mode 1) of each cell, NaN where no value landed.
 extern "C" __global__ void finish_sum(const double* acc, double* out, u32 cells, u32 mean) {
-    for (u32 c = blockIdx.x * blockDim.x + threadIdx.x; c < cells; c += gridDim.x * blockDim.x) {
-        double s = acc[2u * (u64)c];
-        u32 k = *(const u32*)(acc + 2u * (u64)c + 1u);
+    for (u64 c = blockIdx.x * blockDim.x + threadIdx.x; c < cells; c += gridDim.x * blockDim.x) {
+        double s = acc[2u * c];
+        u32 k = *(const u32*)(acc + 2u * c + 1u);
         out[c] = k == 0u ? __longlong_as_double(0x7FF8000000000000ll) : (mean ? s / (double)k : s);
     }
 }
 
 // In place: keys become doubles, NaN where the key still holds its initial value.
 extern "C" __global__ void finish_minmax(u64* keys, u64 empty, u32 cells) {
-    for (u32 c = blockIdx.x * blockDim.x + threadIdx.x; c < cells; c += gridDim.x * blockDim.x) {
+    for (u64 c = blockIdx.x * blockDim.x + threadIdx.x; c < cells; c += gridDim.x * blockDim.x) {
         u64 k = keys[c];
         double v = k == empty ? __longlong_as_double(0x7FF8000000000000ll) : value_of(k);
         keys[c] = (u64)__double_as_longlong(v);

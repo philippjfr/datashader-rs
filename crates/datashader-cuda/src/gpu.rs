@@ -443,7 +443,10 @@ impl Gpu {
         let total = cells(canvas, ncat)?;
         let ncat32 =
             u32::try_from(ncat).map_err(|_| Error::TooLarge("too many categories".into()))?;
-        self.check_memory("the categorical grid", total * 4)?;
+        let bytes = total
+            .checked_mul(4)
+            .ok_or_else(|| Error::TooLarge("categorical grid size overflows".into()))?;
+        self.check_memory("the categorical grid", bytes)?;
         let k = &self.typed[T::SUFFIX];
         let start = Instant::now();
         let mut out = self.stream.alloc_zeros::<u32>(total)?;
