@@ -28,6 +28,8 @@ MAX_VERTICES = 65536
 MAX_HOVER_ROWS = 16
 
 EMPTY, FULL, ARRAY, RUNS, BITMAP = range(5)
+#: How a select tool combines its geometry with the current selection, as Bokeh's SelectionMode.
+SELECT_MODES = ("replace", "append", "intersect", "subtract", "xor")
 
 
 def _bools(mask):
@@ -158,12 +160,16 @@ def _request_id(rid):
 def check_selection_request(request):
     """The browser's ``selection_request`` rebuilt from checked fields; raises ``ValueError``.
 
-    Returns ``{"id", "type": "polygon", "polygon"}`` with an ``(n, 2)`` float64 array of
-    vertices (a lasso or polygon tool), or ``{"id", "type": "box", "x_range", "y_range"}``
-    with ascending ranges (a box tool; a span covers the whole axis it does not bound).
+    Returns ``{"id", "mode", "type": "polygon", "polygon"}`` with an ``(n, 2)`` float64 array
+    of vertices (a lasso or polygon tool), or ``{"id", "mode", "type": "box", "x_range",
+    "y_range"}`` with ascending ranges (a box tool; a span covers the whole axis it does not
+    bound). ``mode`` is one of ``SELECT_MODES``, "replace" when the request has none.
     """
     try:
         rid = _request_id(request["id"])
+        mode = request.get("mode", "replace")
+        if mode not in SELECT_MODES:
+            raise ValueError(f"unknown mode {mode!r}")
         geom = request["geometry"]
         kind = geom["type"]
         if kind == "poly":
@@ -171,11 +177,12 @@ def check_selection_request(request):
             ys = [_finite(v) for v in geom["y"]]
             if not 3 <= len(xs) <= MAX_VERTICES or len(xs) != len(ys):
                 raise ValueError("a polygon needs 3 to MAX_VERTICES vertices")
-            return {"id": rid, "type": "polygon", "polygon": np.column_stack([xs, ys])}
+            return {"id": rid, "mode": mode, "type": "polygon", "polygon": np.column_stack([xs, ys])}
         if kind == "rect":
             x0, x1, y0, y1 = (_finite(geom[k]) for k in ("x0", "x1", "y0", "y1"))
             return {
                 "id": rid,
+                "mode": mode,
                 "type": "box",
                 "x_range": (min(x0, x1), max(x0, x1)),
                 "y_range": (min(y0, y1), max(y0, y1)),
@@ -183,6 +190,30 @@ def check_selection_request(request):
         raise ValueError(f"unsupported geometry {kind!r}")
     except (KeyError, TypeError, ValueError) as e:
         raise ValueError(f"invalid selection request: {e}") from None
+
+
+def combine_selections(current, new, mode):
+    """``new`` (bools) combined with ``current`` (bools or None) as a select tool's ``mode`` does.
+
+    Without a current selection of the same length, "intersect" and "subtract" select nothing
+    and the other modes select ``new``.
+    """
+    new = np.asarray(new, dtype=bool)
+    if mode == "replace":
+        return new
+    if current is None:
+        return np.zeros_like(new) if mode in ("intersect", "subtract") else new
+    if len(current) != len(new):
+        return new
+    if mode == "append":
+        return current | new
+    if mode == "intersect":
+        return current & new
+    if mode == "subtract":
+        return current & ~new
+    if mode == "xor":
+        return current ^ new
+    raise ValueError(f"unknown mode {mode!r}")
 
 
 def check_hover_request(request, columns):

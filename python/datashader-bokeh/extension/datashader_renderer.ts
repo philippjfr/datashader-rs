@@ -16,8 +16,8 @@ import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
 import {SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
-import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, plain_geometry} from "./row_queries"
-import type {Geometry, HoverRequest, HoverRows, SelectionRequest} from "./row_queries"
+import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
+import type {Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n: number}
@@ -109,6 +109,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // The last aggregate is kept so that style changes re-shade it without aggregating again.
   private aggregate: Aggregate | null = null
   private agg_key: string | null = null
+  // With a selection shown: the aggregates of the selected and of the other rows, drawn over
+  // each other. `aggregate` stays the aggregate of all rows, for hover.
+  private sel_aggs: {key: string, selected: Aggregate, unselected: Aggregate} | null = null
+  // The selection decoded for drawing, and a counter of selection changes for the frame key.
+  private shown_mask: {buf: ArrayBuffer, sel: ds.Selection | null} | null = null
+  private selection_seq = 0
   private result: Frame | null = null
   private last_key: string | null = null
   private _bounds: Rect | null = null
@@ -139,7 +145,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly selections = new ServerQueries<ArrayBuffer>()
   private readonly hovers = new ServerQueries<HoverRows>()
   // The selection this view made or accepted last, written back if an older answer lands.
-  private current_selection: {id: number, buf: ArrayBuffer} | null = null
+  private current_selection: {id: number, buf: ArrayBuffer | null} | null = null
   private torn_down = false
 
   override connect_signals(): void {
@@ -162,14 +168,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.connect(pr.resident_region.change, () => this.request_paint())
     this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
-    this.connect(pr.selection.change, () => this.on_selection(false))
+    this.connect(pr.selection.change, () => {
+      this.on_selection(false)
+      this.selection_seq++
+      this.request_paint()
+    })
     this.connect(pr.selection_id.change, () => this.on_selection(true))
     this.connect(pr.hover_response.change, () => this.on_hover_response())
     // Select tools only hit-test glyph renderers, but every one of them reports its final
     // geometry on the plot; on_event needs the plot subscribed to the document's events.
     const plot = this.plot_view.model
     plot.on_event(SelectionGeometry, (event: SelectionGeometry) => {
-      if (!this.torn_down && event.final && (event.geometry.type == "rect" || event.geometry.type == "poly")) {
+      if (!this.torn_down && event.final && (event.geometry.type == "rect" || event.geometry.type == "poly") &&
+          !(tool_selecting.renderers?.has(this.model) ?? false)) {
         void this.select_geometry(event.geometry as Geometry)
       }
     })
@@ -188,7 +199,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       }
     })
     for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
-                        pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px]) {
+                        pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px, pr.show_selection,
+                        pr.selection_color, pr.nonselection_color, pr.nonselection_alpha]) {
       this.connect(prop.change, () => this.request_paint())
     }
   }
@@ -414,29 +426,69 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return x != null && x.length > 0
   }
 
-  // Selects the rows inside a select tool's geometry (data coordinates) and sets `selection`:
-  // here on resident points, otherwise through selection_request. Resolves to the selection,
-  // or null if a later one replaced it first.
-  async select_geometry(geometry: Geometry): Promise<ds.Selection | null> {
+  // Selects the rows inside a select tool's geometry (data coordinates), combined with the
+  // current selection by `mode`, and sets `selection`: here on resident points, otherwise
+  // through selection_request (Python combines the answer). Resolves to the selection, or
+  // null if a later one replaced it first.
+  async select_geometry(geometry: Geometry, mode: SelectMode = "replace"): Promise<ds.Selection | null> {
     geometry = plain_geometry(geometry)
     if (this.rows_resident) {
       const id = this.selections.reserve()
-      const sel = await this.local_index.select(geometry)
+      const found = await this.local_index.select(geometry)
       if (id != this.selections.last_id) {
         return null
       }
       this.stats.local_selections++
-      const bytes = sel.encode()
-      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-      this.current_selection = {id, buf}
-      this.model.setv({selection_id: id, selection: buf})
+      const sel = combine(this.decoded_selection(), found, mode)
+      this.set_local_selection(id, sel)
       return sel
     }
     this.stats.selection_requests++
     const buf = await this.selections.request((id) => {
-      this.model.selection_request = {id, geometry} satisfies SelectionRequest
+      this.model.selection_request = {id, geometry, mode} satisfies SelectionRequest
     })
     return buf == null ? null : ds.Selection.decode(new Uint8Array(buf), MAX_SELECTION_ROWS)
+  }
+
+  // Clears the selection (a select tool's clear or Escape). Server answers still in flight are
+  // dropped.
+  clear_selection(): void {
+    this.set_local_selection(this.selections.reserve(), null)
+  }
+
+  // Selects exactly the rows that were not selected. Without a selection, all rows when they
+  // are resident; otherwise there is nothing to invert.
+  invert_selection(): void {
+    const current = this.decoded_selection()
+    const n = this.rows_resident ? this.model.source.get_length() ?? 0 : null
+    if (current == null && n == null) {
+      return
+    }
+    const sel = current != null ? current.invert() : ds.Selection.full(n!)
+    this.set_local_selection(this.selections.reserve(), sel)
+  }
+
+  private decoded_selection(): ds.Selection | null {
+    const buf = this.model.selection
+    if (buf == null) {
+      return null
+    }
+    try {
+      return ds.Selection.decode(new Uint8Array(buf), MAX_SELECTION_ROWS)
+    } catch (error) {
+      console.warn("DatashaderRenderer: ignoring an invalid selection:", error)
+      return null
+    }
+  }
+
+  private set_local_selection(id: number, sel: ds.Selection | null): void {
+    let buf: ArrayBuffer | null = null
+    if (sel != null) {
+      const bytes = sel.encode()
+      buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    }
+    this.current_selection = {id, buf}
+    this.model.setv({selection_id: id, selection: buf})
   }
 
   // A selection set by Python: an answer to selection_request, or with id -1 one made there.
@@ -597,7 +649,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return
     }
 
-    const key = JSON.stringify([view, this.model.agg, this.shade_options()])
+    const key = JSON.stringify([view, this.model.agg, this.shade_options(), this.selection_style_key()])
     if (key == this.last_key && !this.data_dirty && this.streams.length == 0) {
       this.mark_finished()
       return
@@ -733,6 +785,83 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.aggregate?.destroy()
     this.aggregate = null
     this.agg_key = null
+    this.drop_sel_aggs()
+  }
+
+  private drop_sel_aggs(): void {
+    this.sel_aggs?.selected.destroy()
+    this.sel_aggs?.unselected.destroy()
+    this.sel_aggs = null
+  }
+
+  private selection_style_key(): unknown[] | null {
+    const {model} = this
+    if (!model.show_selection || model.selection == null) {
+      return null
+    }
+    return [this.selection_seq, model.selection_color, model.nonselection_color, model.nonselection_alpha]
+  }
+
+  // The selection to draw over `points`, or null to draw all rows alike: no selection, or one
+  // that does not map onto the resident rows (server mode, a ring of streamed rows, another
+  // row count) or a backend that cannot mask (JS CPU).
+  private display_selection(points: Points): ds.Selection | null {
+    const {model} = this
+    const buf = model.selection
+    if (!model.show_selection || buf == null || model.aggregation == "server" || this.resident?.ring != null ||
+        !points.selectable) {
+      return null
+    }
+    if (this.shown_mask?.buf !== buf) {
+      let sel: ds.Selection | null = null
+      try {
+        sel = ds.Selection.decode(new Uint8Array(buf), points.n)
+      } catch {}
+      if (sel != null && sel.length != points.n) {
+        sel = null
+      }
+      if (sel == null) {
+        console.warn(`DatashaderRenderer: the selection does not match the ${points.n} rows drawn; drawing them unselected`)
+      }
+      this.shown_mask = {buf, sel}
+    }
+    return this.shown_mask.sel
+  }
+
+  // Shades the selected rows over the others, which are drawn at nonselection_alpha (in
+  // nonselection_color if set). The background is filled once, under both.
+  private async shade_selection(selected: Aggregate, unselected: Aggregate, opts: ShadeOptions): Promise<ImageBitmap> {
+    const {model} = this
+    const layer = async (aggregate: Aggregate, color: Color | null): Promise<ImageBitmap> => {
+      let layer_opts: ShadeOptions = {...opts, background: null}
+      if (color != null) {
+        const [r, g, b] = color2rgba(color)
+        const rgb: [number, number, number] = [r, g, b]
+        layer_opts = aggregate.agg == "count_cat"
+          ? {...layer_opts, colorKey: new Array(Math.max(aggregate.ncat ?? 1, 1)).fill(color2hexrgb(color))}
+          : {...layer_opts, cmap: [rgb, rgb]}
+      }
+      if (aggregate.isGpu) {
+        await ds.shadeToCanvas(aggregate, this.gpu_canvas, layer_opts)
+        return createImageBitmap(this.gpu_canvas)
+      }
+      return createImageBitmap(ds.shade(aggregate, layer_opts))
+    }
+    const below = await layer(unselected, model.nonselection_color)
+    const above = await layer(selected, model.selection_color)
+    const canvas = new OffscreenCanvas(above.width, above.height)
+    const ctx = canvas.getContext("2d")!
+    if (opts.background != null) {
+      ctx.fillStyle = opts.background
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    }
+    ctx.globalAlpha = model.nonselection_alpha
+    ctx.drawImage(below, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.drawImage(above, 0, 0)
+    below.close()
+    above.close()
+    return createImageBitmap(canvas)
   }
 
   private drop_handoff(): void {
@@ -899,10 +1028,32 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (aggregate == null) {
         return
       }
+      const mask = points != null ? this.display_selection(points) : null
+      const sel_key = JSON.stringify([agg_key, this.selection_seq])
+      if (mask == null) {
+        this.drop_sel_aggs()
+      } else if (this.sel_aggs?.key != sel_key) {
+        this.drop_sel_aggs()
+        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
+        const opts = {agg: model.agg, keepOnGpu: this.gpu, selection: mask}
+        const selected = await canvas.points(points!, null, {...opts, selectionMode: "selected"})
+        const unselected = await canvas.points(points!, null, {...opts, selectionMode: "unselected"})
+        this.sel_aggs = {key: sel_key, selected, unselected}
+        this.stats.aggregations += 2
+      }
       const t1 = performance.now()
       const opts = this.shade_options()
       let bitmap: ImageBitmap
-      if (aggregate.isGpu) {
+      if (this.sel_aggs != null) {
+        const {selected, unselected} = this.sel_aggs
+        for (const a of [selected, unselected]) {
+          const ctx = (a.gpu as unknown as {ctx?: {lost: unknown, generation: number}} | null)?.ctx
+          if (a.isGpu && ctx?.lost != null) {
+            throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
+          }
+        }
+        bitmap = await this.shade_selection(selected, unselected, opts)
+      } else if (aggregate.isGpu) {
         const {ctx} = aggregate.gpu as unknown as {ctx: {lost: unknown, generation: number}}
         if (ctx.lost != null) {
           // A frame that was aggregated just before the loss landed after it.
@@ -1068,6 +1219,10 @@ export namespace DatashaderRenderer {
     selection: p.Property<ArrayBuffer | null>
     selection_id: p.Property<number>
     selection_request: p.Property<SelectionRequest | null>
+    show_selection: p.Property<boolean>
+    selection_color: p.Property<Color | null>
+    nonselection_color: p.Property<Color | null>
+    nonselection_alpha: p.Property<number>
     hover_request: p.Property<HoverRequest | null>
     hover_response: p.Property<unknown>
     hover_columns: p.Property<string[] | null>
@@ -1123,6 +1278,10 @@ export class DatashaderRenderer extends Renderer {
       selection:      [ Nullable(Bytes), null ],
       selection_id:   [ Int, -1 ],
       selection_request: [ Nullable(Any), null ],
+      show_selection: [ Bool, true ],
+      selection_color: [ Nullable(Color), null ],
+      nonselection_color: [ Nullable(Color), null ],
+      nonselection_alpha: [ Float, 0.2 ],
       hover_request:  [ Nullable(Any), null ],
       hover_response: [ Nullable(Any), null ],
       hover_columns:  [ Nullable(List(Str)), null ],
