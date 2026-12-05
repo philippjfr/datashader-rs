@@ -161,11 +161,31 @@ class ProgressiveStart:
             renderer.data_bounds = (*xr, *yr)
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.aggregation = "server"
-        renderer.on_aggregate_request(lambda request: self._aggregate(self.columns, {**request, "origin": self.origin}))
-        renderer.on_change("capabilities", lambda attr, old, new: self._decide())
-        renderer.on_change("received_rows", lambda attr, old, new: self._received(new))
+        renderer.on_aggregate_request(self._answer)
+        self._watchers = {
+            "capabilities": lambda attr, old, new: self._decide(),
+            "received_rows": lambda attr, old, new: self._received(new),
+        }
+        for attr, callback in self._watchers.items():
+            renderer.on_change(attr, callback)
         if renderer.capabilities is not None:
             self._decide()
+
+    def close(self):
+        """Stops answering and streaming for the renderer, so another ``ProgressiveStart`` can take it over.
+
+        The renderer keeps its source, mode and last aggregate; ``state`` becomes 'closed'.
+        """
+        if self.state == "closed":
+            return
+        for attr, callback in self._watchers.items():
+            self.renderer.remove_on_change(attr, callback)
+        if getattr(self.renderer, "_aggregate_callback", None) == self._answer:
+            self.renderer._aggregate_callback = None
+        self.state = "closed"
+
+    def _answer(self, request):
+        return self._aggregate(self.columns, {**request, "origin": self.origin})
 
     @property
     def extra_bytes_per_row(self) -> int:

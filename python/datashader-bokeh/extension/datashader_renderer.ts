@@ -9,7 +9,7 @@ import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
-import {color2hexrgb} from "@bokehjs/core/util/color"
+import {color2hexrgb, color2rgba} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
@@ -489,7 +489,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       colorKey = Object.fromEntries(entries.map(([k, c]) => [k, color2hexrgb(c)]))
     }
     return {
-      cmap: model.cmap,
+      cmap: typeof model.cmap == "string" ? model.cmap : model.cmap.map((c) => {
+        const [r, g, b] = color2rgba(c)
+        return [r, g, b] as [number, number, number]
+      }),
       how: model.how,
       background: this.background,
       colorKey,
@@ -978,7 +981,7 @@ export namespace DatashaderRenderer {
     categories: p.Property<string[] | null>
     agg: p.Property<Reduction>
     how: p.Property<How>
-    cmap: p.Property<string>
+    cmap: p.Property<string | Color[]>
     background: p.Property<Color | null>
     color_key: p.Property<Color[] | Dict<Color> | Map<string, Color> | null>
     alpha: p.Property<number>
@@ -1031,7 +1034,7 @@ export class DatashaderRenderer extends Renderer {
       categories:     [ Nullable(List(Str)), null ],
       agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat"), "count" ],
       how:            [ Enum("linear", "log", "cbrt", "eq_hist"), "eq_hist" ],
-      cmap:           [ Str, "viridis" ],
+      cmap:           [ Or(Str, List(Color)), "viridis" ],
       background:     [ Nullable(Color), null ],
       color_key:      [ Nullable(Or(List(Color), Dict(Color))), null ],
       alpha:          [ Int, 255 ],

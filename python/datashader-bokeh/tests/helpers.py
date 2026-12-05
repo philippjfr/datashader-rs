@@ -69,6 +69,8 @@ def ds_cmap(name):
     import colorcet
     import datashader.colors as dscolors
 
+    if not isinstance(name, str):
+        return list(name)
     return list(getattr(dscolors, name, None) or getattr(colorcet, name))
 
 

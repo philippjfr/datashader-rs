@@ -128,6 +128,36 @@ def test_unparseable_report_uses_the_unknown_client_budget():
     assert p.decision.reason == "no-capabilities" and p.state == "server"
 
 
+def test_close_hands_the_renderer_to_another_start():
+    r = renderer(agg="count")
+    seen = []
+    first = ProgressiveStart(r, make(), aggregate=lambda cols, req: seen.append("first"), chunk_rows=300)
+    first.close()
+    assert first.state == "closed"
+    second = ProgressiveStart(r, make(500, seed=1), aggregate=lambda cols, req: seen.append("second"))
+    r.set_from_json("capabilities", REPORT)
+    assert first.decision is None and second.state == "streaming"
+    assert len(r.source.data["x"]) == 500
+    ack(r)
+    assert second.state == "client" and r.aggregation == "client"
+    second.close()
+    r.set_from_json(
+        "aggregate_request",
+        {
+            "id": 1,
+            "x_range": [0, 1],
+            "y_range": [0, 1],
+            "width": 4,
+            "height": 4,
+            "agg": "count",
+            "values": "v",
+            "category": "cat",
+            "categories": ["a", "b", "c"],
+        },
+    )
+    assert seen == []
+
+
 def test_answers_requests_from_the_quantized_columns():
     seen = []
     r = renderer(agg="count")

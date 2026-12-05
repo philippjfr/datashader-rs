@@ -111,6 +111,20 @@ def test_style_change_reshades_without_upload(page, built):
     assert same > 0.99
 
 
+def test_cmap_list_matches_datashader(page, built):
+    import colorcet
+
+    palette = list(colorcet.kbc)[::-1]
+    s0 = page.evaluate(FRAME_JS)["stats"]
+    page.evaluate("(p) => { window.__ds().r.model.cmap = p }", palette)
+    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    arr, geo = grab_frame(page)
+    assert not page.errors, page.errors
+    w, h = round(geo["width"]), round(geo["height"])
+    same, _ = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h, cmap=palette))
+    assert same > 0.99
+
+
 def test_source_change_reuploads(page, built):
     s0 = page.evaluate(FRAME_JS)["stats"]
     page.evaluate("""() => {
