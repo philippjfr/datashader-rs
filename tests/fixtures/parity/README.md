@@ -1,0 +1,41 @@
+# Parity fixtures
+
+Datasets and the aggregates datashader computes for them, shared by every backend's tests.
+`generate.py` writes them with datashader from conda-forge; `manifest.json` lists the
+datasets, the cases (dataset, reduction, canvas size and ranges) and a sha256 for every file.
+
+Each case has two expected aggregates:
+
+- `float64`: datashader on the float64 coordinates and ranges as given.
+- `float32`: datashader on float32 offsets from the finite minimum of each coordinate, with
+  the ranges shifted by the same origin and rounded to float32. The manifest records these
+  shifted ranges.
+
+They differ only for points placed one float64 ulp outside a range bound. No other point is
+within 1e-3 pixels of an interior pixel edge, and values are multiples of 1/8 whose sums are
+exact in float32, so every backend must match cell for cell. The one tolerance is a float32
+mean, which may be one ulp from the rounded float64 mean.
+
+Code -1 (missing) is skipped by `count_cat` on every backend, while datashader counts it in
+the last category, so the expected `count_cat` aggregates leave those rows out.
+
+| Backend | Test | Held to |
+| --- | --- | --- |
+| datashader-core, every strategy, serial and parallel | `crates/datashader-core/tests/parity_suite.rs` | float64 for f64 input, float32 for f32 offsets |
+| PyO3 module (`datashader_rs`) | `crates/datashader-py/tests/test_parity_suite.py` | both views |
+| Native wgpu host (Rust and `datashader_rs.gpu`) | `crates/datashader-wgpu/tests/parity_suite.rs`, `test_parity_suite.py` | float32, for float64 and float32 input |
+| datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` | float32 for dtype float32, float64 for dtype float64 |
+| datashader.js CPU in Node | `js/datashader-js/tests/node/parity_suite.test.mjs` | float32 |
+| datashader.js CPU, WASM and WebGPU in Chromium | `js/datashader-js/tests/test_parity_suite.py` | float32 |
+
+`parity.mjs` (Node and browser) and `parity.rs` (included with `#[path]`) load the fixtures
+and compare results; the JS loader checks every sha256.
+
+To change the fixtures, edit `generate.py` and run it from the repository root:
+
+```sh
+pixi run -e rust python tests/fixtures/parity/generate.py
+```
+
+`generate.py --check` rebuilds them in memory and compares with the committed files;
+`test_parity_suite.py::test_fixtures_match_datashader` runs it.
