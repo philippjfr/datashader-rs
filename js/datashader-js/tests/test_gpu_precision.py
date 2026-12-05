@@ -32,12 +32,13 @@ RUN = """async ({agg, w, h, xr, yr, write}) => {
 
 
 def run_gpu(page, x, y, w, h, xr, yr, write=False):
-    cols = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in zip("xy", (x, y))}
+    cols = {
+        k: np.ascontiguousarray(a, dtype=np.float64).tobytes()
+        for k, a in zip("xy", (x, y), strict=True)
+    }
     page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
     try:
-        res = page.evaluate(
-            RUN, dict(agg="count", w=w, h=h, xr=list(xr), yr=list(yr), write=write)
-        )
+        res = page.evaluate(RUN, dict(agg="count", w=w, h=h, xr=list(xr), yr=list(yr), write=write))
     finally:
         page.unroute("**/_cols/*")
     assert res["backend"] == "webgpu"
