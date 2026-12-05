@@ -14,4 +14,5 @@ First release.
 - Spatial selection on `Points`: `selectBox`, `selectPolygon` (rings with GeoArrow offsets), `selectRadius` into a `Uint32Array` bitmask, and `nearest`.
 - `RowOrder` (from `Points.rowOrder()` or `RowOrder.fromOrder`) to reorder columns by location so spatial selections encode compactly, with `apply` for typed arrays and `toOriginal`/`toSorted` for selections.
 - `Points.columnStats`, `categoryCounts` and `histogram` over the rows of a `Selection`, and `aggregateSelected`/`aggregateSelectedF64` to aggregate only those rows.
+- `aggregateInto` and `aggregateSelectedInto` write an aggregate (also `count_split`) into a caller's typed array, for callers that reuse buffers instead of touching a fresh one per frame.
 - Float32 points bin with datashader.js's float32 rule, so the WASM and JS CPU backends agree cell for cell, also for points within float32 rounding of a pixel edge.

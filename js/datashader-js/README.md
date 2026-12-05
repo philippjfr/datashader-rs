@@ -87,7 +87,7 @@ If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM k
 
 ### Worker
 
-`datashader-js/worker` registers backend `'worker'`: datashader-wasm in a pool of Web Workers, so uploads, aggregation, the spatial index and selections run off the main thread and only the finished aggregate or bitmask comes back. The rows are split into one shard per worker and the partial grids are merged in a worker, so every core is used without SharedArrayBuffer, WASM threads or cross-origin isolation. `'auto'` tries it after WebGPU.
+`datashader-js/worker` registers backend `'worker'`: datashader-wasm in a pool of Web Workers, so uploads, aggregation, the spatial index and selections run off the main thread and only the finished aggregate or bitmask comes back. The rows are split into one shard per worker, and the workers merge their partial grids pairwise among themselves, so every core is used without SharedArrayBuffer, WASM threads or cross-origin isolation. `'auto'` tries it after WebGPU.
 
 ```js
 import { upload } from 'datashader-js';
@@ -100,7 +100,7 @@ const pts = await upload(x, y, values, { backend: 'worker' });
 
 Workers do not see the page's import map, so the backend resolves `datashader-wasm` on the page (`import.meta.resolve`) and hands the URL to the workers; pass `module` (the datashader-wasm JS) and `wasm` (URL, bytes or `WebAssembly.Module`) to load them from elsewhere. The `.wasm` is compiled once and shared with every worker. The worker script, `wasm_worker.js` next to the module, has to be served as a module script; bundlers that handle `new Worker(new URL(..., import.meta.url))` copy it, others can pass `workerUrl`. The bundles do not include this backend.
 
-Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker and give exactly the `'wasm'` backend's aggregates. Split datasets give the same `count`, `count_cat`, `min`, `max` and selections; `sum` and `mean` add float64 partial sums per shard, which can change the float32 result in the last bit. `Points.write` posts the rows to the workers and returns at once; later requests see them. The columns passed to `upload` and `write` are copied, so the caller keeps them; that copy and `upload`'s pass for the data minimum are the only work left on the main thread.
+Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker and give exactly the `'wasm'` backend's aggregates. Split datasets give the same `count`, `count_cat`, `min`, `max` and selections; `sum` and `mean` add float64 partial sums pairwise, which can change the float32 result in the last bit. `Points.write` posts the rows to the workers and returns at once; later requests see them. The columns passed to `upload` and `write` are copied, so the caller keeps them; that copy, `upload`'s pass for the data minimum and a copy of each finished aggregate (so the workers can reuse their buffers) are the only work left on the main thread.
 
 ### Bundles
 
