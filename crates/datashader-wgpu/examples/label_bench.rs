@@ -77,7 +77,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut codes: Vec<i32> = (0..n).map(|i| (i % NCAT) as i32).collect();
         let pts = Points::new(&ctx, &x, &y, None)?.with_codes(&ctx, &codes)?;
         let half: Vec<bool> = x.iter().map(|&v| v < 0.5).collect();
-        let lasso: Vec<bool> = x.iter().zip(&y).map(|(&a, &b)| a < 0.1 && b < 0.1).collect();
+        let lasso: Vec<bool> = x
+            .iter()
+            .zip(&y)
+            .map(|(&a, &b)| a < 0.1 && b < 0.1)
+            .collect();
         let selections = [
             ("half (x < 0.5)", Selection::from_bools(&half)),
             ("lasso 1% (box)", Selection::from_bools(&lasso)),
@@ -111,7 +115,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let got = pts.read_codes(&ctx)?.expect("points have codes");
-        assert!(got == codes, "GPU label column differs from core at n = {n}");
+        assert!(
+            got == codes,
+            "GPU label column differs from core at n = {n}"
+        );
     }
     Ok(())
 }

@@ -60,10 +60,10 @@ mod tests {
 
     fn reference(codes: &mut [i32], sel: &Selection, label: i32) -> usize {
         let mut changed = 0;
-        for i in 0..codes.len() {
+        for (i, c) in codes.iter_mut().enumerate() {
             if sel.get(i) {
-                changed += (codes[i] != label) as usize;
-                codes[i] = label;
+                changed += (*c != label) as usize;
+                *c = label;
             }
         }
         changed

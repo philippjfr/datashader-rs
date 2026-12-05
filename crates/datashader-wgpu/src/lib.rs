@@ -49,12 +49,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use label::Labeler;
 #[cfg(not(target_arch = "wasm32"))]
 pub use mask::{aggregate_filtered, count_cat_filtered, count_split};
 pub use mask::{
     aggregate_filtered_async, count_cat_filtered_async, count_split_async, Filter, Mask,
 };
-pub use label::Labeler;
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
 mod label;

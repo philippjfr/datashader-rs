@@ -65,7 +65,9 @@ fn points(n: usize) -> (Vec<f64>, Vec<f64>, Canvas) {
 
 #[test]
 fn edits_match_core() {
-    let Some((_g, ctx, labeler)) = gpu() else { return };
+    let Some((_g, ctx, labeler)) = gpu() else {
+        return;
+    };
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     for n in [1, 31, 32, 33, 1000, 70_001] {
         let (x, y, _) = points(n);
@@ -88,7 +90,9 @@ fn edits_match_core() {
 
 #[test]
 fn count_cat_shows_the_new_labels_without_reuploading() {
-    let Some((_g, ctx, labeler)) = gpu() else { return };
+    let Some((_g, ctx, labeler)) = gpu() else {
+        return;
+    };
     let n = 20_000;
     let ncat = 4;
     let (x, y, canvas) = points(n);
@@ -102,7 +106,11 @@ fn count_cat_shows_the_new_labels_without_reuploading() {
     let mask = Mask::new(ctx, &sel).unwrap();
     let allocated = ctx.allocated();
     labeler.assign(ctx, &pts, &mask, 3).unwrap();
-    assert_eq!(ctx.allocated(), allocated, "assigning a label allocated GPU memory");
+    assert_eq!(
+        ctx.allocated(),
+        allocated,
+        "assigning a label allocated GPU memory"
+    );
     assign_label(&mut labels, &sel, 3).unwrap();
     let (gpu, _) = count_cat(ctx, &pts, ncat, &canvas).unwrap();
     let cpu = core::count_cat(&x, &y, &labels, ncat, &canvas, &Options::serial()).unwrap();
@@ -115,7 +123,9 @@ fn count_cat_shows_the_new_labels_without_reuploading() {
 
 #[test]
 fn needs_codes_and_a_matching_mask() {
-    let Some((_g, ctx, labeler)) = gpu() else { return };
+    let Some((_g, ctx, labeler)) = gpu() else {
+        return;
+    };
     let (x, y, _) = points(40);
     let plain = Points::new(ctx, &x, &y, None).unwrap();
     let mask = Mask::new(ctx, &Selection::full(40)).unwrap();
