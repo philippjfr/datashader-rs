@@ -2,9 +2,9 @@
 
 :func:`resolve` applies, in order:
 
-1. the per-plot override, ``aggregation='client'|'server'`` (``'auto'`` resolves);
-2. policy: a dataset whose rows may not reach the client is always aggregated on the server;
-3. reduction support: geometries and reductions the browser cannot aggregate yet go to the server;
+1. policy: a dataset whose rows may not reach the client is always aggregated on the server;
+2. reduction support: geometries and reductions the browser cannot aggregate yet go to the server;
+3. the per-plot override, ``aggregation='client'|'server'`` (``'auto'`` goes on to the budget);
 4. budget: the rows the browser can hold and aggregate interactively, from its capability report
    (:class:`~datashader_bokeh.capabilities.ClientCapabilities`), and the time to send them.
 
@@ -15,9 +15,10 @@ once at export time. Everything here is pure Python, so HoloViews and tests call
 from __future__ import annotations
 
 import math
+import operator
 from dataclasses import dataclass
 
-from .capabilities import ClientCapabilities
+from .capabilities import CAPABILITIES_VERSION, ClientCapabilities
 
 MODES = ("auto", "client", "server")
 
@@ -122,9 +123,10 @@ class Decision:
 def client_backend(capabilities: ClientCapabilities | None) -> str | None:
     """The datashader-js backend 'auto' picks in this browser: 'webgpu', 'wasm' or 'cpu'.
 
-    A software WebGPU adapter (SwiftShader) is slower than WASM, so it counts as no WebGPU.
+    A software WebGPU adapter (SwiftShader) is slower than WASM, so it counts as no WebGPU. A
+    report newer than this module understands has no fields, so it counts as no report.
     """
-    if capabilities is None:
+    if capabilities is None or capabilities.version > CAPABILITIES_VERSION:
         return None
     if capabilities.hardware_webgpu:
         return "webgpu"
@@ -198,6 +200,17 @@ def client_budget(
     return Budget(max(max_rows, 0), limited_by, backend, wire, resident, mbps)
 
 
+def _row_count(rows):
+    """``rows`` as an int, accepting NumPy integers such as ``df.shape[0]`` or a sum of lengths."""
+    try:
+        n = None if isinstance(rows, bool) else operator.index(rows)
+    except TypeError:
+        n = None
+    if n is None or n < 0:
+        raise ValueError(f"rows must be a non-negative integer, got {rows!r}")
+    return n
+
+
 def resolve(
     rows: int,
     *,
@@ -221,8 +234,7 @@ def resolve(
     """
     if aggregation not in MODES:
         raise ValueError(f"aggregation must be one of {MODES}, got {aggregation!r}")
-    if not isinstance(rows, int) or isinstance(rows, bool) or rows < 0:
-        raise ValueError(f"rows must be a non-negative integer, got {rows!r}")
+    rows = _row_count(rows)
     remote = "server" if server else "static"
     budget = client_budget(capabilities, reduction, extra_bytes_per_row=extra_bytes_per_row, limits=limits)
 

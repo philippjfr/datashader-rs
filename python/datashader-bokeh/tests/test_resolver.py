@@ -2,6 +2,7 @@
 
 import dataclasses
 
+import numpy as np
 import pytest
 
 from datashader_bokeh import ClientCapabilities, DatashaderRenderer
@@ -107,11 +108,22 @@ def test_client_override_that_cannot_be_honoured_raises(kwargs, match):
 
 @pytest.mark.parametrize(
     "rows, kwargs",
-    [(10, dict(aggregation="both")), (-1, {}), (1.5, {}), (True, {})],
+    [(10, dict(aggregation="both")), (-1, {}), (np.int64(-1), {}), (1.5, {}), (True, {}), ("10", {})],
 )
 def test_invalid_arguments(rows, kwargs):
     with pytest.raises(ValueError):
         resolve(rows, **kwargs)
+
+
+def test_numpy_row_count():
+    decision = resolve(np.int64(10**7), capabilities=WEBGPU)
+    assert (decision.mode, type(decision.rows)) == ("client", int)
+
+
+def test_newer_report_counts_as_no_report():
+    newer = ClientCapabilities.from_report({"version": 2, "webgpu": GPU})
+    assert client_backend(newer) is None
+    assert resolve(10**6 + 1, capabilities=newer).reason == "no-capabilities"
 
 
 def test_backend():
