@@ -38,6 +38,7 @@ SLOW = caps(bandwidth={"mbps": 10.0, "bytes": 8 * 2**20, "source": "measured"})
 SMALL_MEMORY = caps(device_memory_gb=0.25)
 SMALL_BINDING = caps(webgpu={**GPU, "limits": {"max_storage_buffer_binding_size": 2**24}})
 NO_BANDWIDTH = caps(bandwidth=None)
+CAPPED_HINT = caps(bandwidth={"mbps": 10.0, "source": "network-information"})
 
 # (rows, kwargs, mode, reason)
 TABLE = [
@@ -71,6 +72,7 @@ TABLE = [
     (5 * 10**6, dict(capabilities=SMALL_MEMORY), "server", "budget"),
     (5 * 10**6, dict(capabilities=SMALL_BINDING), "server", "budget"),
     (10**7, dict(capabilities=NO_BANDWIDTH), "client", "budget"),
+    (10**7, dict(capabilities=CAPPED_HINT), "client", "budget"),
     # Before the capability report arrives.
     (10**6, dict(), "client", "no-capabilities"),
     (10**6 + 1, dict(), "server", "no-capabilities"),
@@ -163,8 +165,9 @@ def test_wasm_memory_limit():
         # A sample under 1 MiB, or of unknown size, counts at half its rate.
         ({"mbps": 1000.0, "bytes": 2**16, "source": "resource-timing"}, 500.0),
         ({"mbps": 1000.0, "source": "measured"}, 500.0),
-        # The browser's hint has no sample and is already capped low.
-        ({"mbps": 10.0, "source": "network-information"}, 10.0),
+        # The browser's hint is capped at 10 Mbps: at the cap it is no estimate, below it a slow link.
+        ({"mbps": 10.0, "source": "network-information"}, None),
+        ({"mbps": 2.5, "source": "network-information"}, 2.5),
         # Non-positive and non-finite rates are no estimate.
         ({"mbps": 0, "bytes": 2**24, "source": "measured"}, None),
         ({"mbps": -5, "bytes": 2**24, "source": "measured"}, None),

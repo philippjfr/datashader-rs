@@ -62,6 +62,9 @@ class Limits:
     #: their estimate is multiplied by ``small_sample_discount``.
     min_sample_bytes: int = 2**20
     small_sample_discount: float = 0.5
+    #: Chromium caps ``navigator.connection.downlink`` at 10 Mbps, so a hint at the cap is only a
+    #: lower bound and does not limit the budget; a hint below it is a slow connection.
+    network_information_cap_mbps: float = 10.0
     #: Rows sent before the browser has reported its capabilities, or into a static HTML export:
     #: what any browser aggregates on the JS CPU loop in a few tens of ms.
     unknown_client_rows: int = 1_000_000
@@ -151,7 +154,9 @@ def effective_mbps(capabilities: ClientCapabilities | None, limits: Limits = DEF
     bw = None if capabilities is None else capabilities.bandwidth
     if bw is None or not (bw.mbps > 0 and math.isfinite(bw.mbps)):
         return None
-    if bw.source != "network-information" and (bw.bytes is None or bw.bytes < limits.min_sample_bytes):
+    if bw.source == "network-information":
+        return None if bw.mbps >= limits.network_information_cap_mbps else bw.mbps
+    if bw.bytes is None or bw.bytes < limits.min_sample_bytes:
         return bw.mbps * limits.small_sample_discount
     return bw.mbps
 
