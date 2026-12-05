@@ -14,3 +14,4 @@ First release.
 - `SpatialIndex` for box, polygon (GeoJSON-style rings and multipolygons), radius and nearest-neighbour queries over numpy coordinates.
 - `RowOrder.morton(x, y)` to reorder columns by location so spatial selections encode compactly, with `apply` for columns and `to_original`/`to_sorted` for selections.
 - `AggregationService.select` (polygon or box to a `Selection`) and `AggregationService.nearest_rows`, which answer datashader-bokeh's server-mode selection and row hover requests on the same spatial index the browser uses.
+- `column_stats`, `category_counts` and `histogram` over the rows of a `Selection`, and a `selection` argument on `points_aggregate` and `points_count_cat` to aggregate only those rows.
