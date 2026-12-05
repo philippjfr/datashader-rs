@@ -151,8 +151,11 @@ impl Members {
 
     #[inline]
     fn in_others(&self, v: f64) -> bool {
-        // Only i64-representable integers can match; NaN fails the fract test.
-        v.fract() == 0.0 && v.abs() < 9.3e18 && self.others.binary_search(&(v as i64)).is_ok()
+        // Only i64-representable integers can match (`as` saturates outside -2^63..2^63);
+        // NaN fails the fract test.
+        v.fract() == 0.0
+            && (i64::MIN as f64..-(i64::MIN as f64)).contains(&v)
+            && self.others.binary_search(&(v as i64)).is_ok()
     }
 }
 
@@ -243,6 +246,9 @@ mod tests {
         let f = [3.0_f64, 3.5, f64::NAN, -1.0];
         assert_eq!(rows(&select(&f, &p, false)), [0, 3]);
         assert!(select(&codes, &Predicate::In(vec![]), false).none());
+        let huge = [9.25e18_f64, -9.3e18, -(i64::MIN as f64)];
+        let p = Predicate::In(vec![i64::MAX, i64::MIN]);
+        assert!(select(&huge, &p, false).none());
     }
 
     #[test]
