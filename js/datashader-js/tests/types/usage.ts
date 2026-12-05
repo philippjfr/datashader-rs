@@ -40,7 +40,7 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const value: number | Uint32Array = await agg.readCell(cell?.col ?? 0, cell?.row ?? 0);
   const opts: ShadeOptions = { cmap: 'fire', how: 'log', spread: { mode: 'dynspread', maxPx: 2 } };
   const img: ImageData = shade(agg, opts);
-  const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1 });
+  const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1, origin: [0, 0] });
   const gpuAgg = await cvs.points(pts, null, { agg: 'count_cat', keepOnGpu: true });
   const { shade_ms } = await shadeToCanvas(gpuAgg, canvas, { colorKey: ['#ff0000'], background: '#000000' });
   const { lo, hi } = normalize(agg as { data: Float32Array }, 'eq_hist');

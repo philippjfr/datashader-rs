@@ -13,6 +13,33 @@ pub struct Axis {
     scale: f64,
     translate: f64,
     pub(crate) n: usize,
+    browser: Option<BrowserRule>,
+}
+
+/// The float32 pixel rule of datashader.js (JS CPU and WGSL) for coordinates stored as float32
+/// offsets from a float64 origin; see [`Axis::browser`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BrowserRule {
+    lo: f32,
+    hi: f32,
+    scale: f32,
+}
+
+impl BrowserRule {
+    #[inline(always)]
+    pub(crate) fn pixel(&self, v: f64, n: usize) -> Option<usize> {
+        // Offsets are float32, so this cast is exact for them; float64 input is rounded as the
+        // browser rounds it on upload.
+        let v = v as f32;
+        if !(self.lo <= v && v <= self.hi) {
+            return None;
+        }
+        // Rust does not contract f32 `a * b` after `-` into an FMA, so this is the browser's
+        // `fround(fround(v - lo) * scale)`. `v >= lo` makes it non-negative, so the cast's
+        // truncation is the browser's floor (and avoids a floorf call on baseline x86-64).
+        let f = (v - self.lo) * self.scale;
+        Some((f as usize).min(n - 1))
+    }
 }
 
 impl Axis {
@@ -31,12 +58,63 @@ impl Axis {
             scale,
             translate: -lo * scale,
             n,
+            browser: None,
         })
     }
 
-    /// Bin of `v`, or `None` if it is NaN or outside the range.
+    /// An axis that bins like datashader.js in the browser, for coordinates given as float32
+    /// offsets from `origin`.
+    ///
+    /// `lo` and `hi` are absolute. The bounds become `f32(lo - origin)` and
+    /// `f32(hi - origin)` (subtracted in float64), the scale `f32(n / (hi - lo))`, and the bin
+    /// of an offset `v` is `floor(f32(f32(v - lo) * scale))` in float32 arithmetic, clamped to
+    /// the bins. Server and browser give identical aggregates when both offset the points from
+    /// the same origin. Fails like [`Axis::new`], and when the float32 scale is not finite.
+    pub fn browser(lo: f64, hi: f64, n: usize, origin: f64) -> Result<Self, Error> {
+        let mut axis = Self::new(lo, hi, n)?;
+        let scale = axis.scale as f32;
+        let (blo, bhi) = ((lo - origin) as f32, (hi - origin) as f32);
+        if !(origin.is_finite()
+            && scale.is_finite()
+            && scale > 0.0
+            && blo.is_finite()
+            && bhi.is_finite())
+        {
+            return Err(Error::InvalidRange { lo, hi });
+        }
+        axis.browser = Some(BrowserRule {
+            lo: blo,
+            hi: bhi,
+            scale,
+        });
+        Ok(axis)
+    }
+
+    /// Whether this axis bins with the browser's float32 rule ([`Axis::browser`]).
+    #[inline(always)]
+    pub fn is_browser(&self) -> bool {
+        self.browser.is_some()
+    }
+
+    #[inline(always)]
+    pub(crate) fn browser_rule(&self) -> Option<&BrowserRule> {
+        self.browser.as_ref()
+    }
+
+    /// Bin of `v`, or `None` if it is NaN or outside the range. For a [`Axis::browser`] axis
+    /// `v` is an offset from the origin.
     #[inline(always)]
     pub fn pixel(&self, v: f64) -> Option<usize> {
+        match &self.browser {
+            Some(rule) => rule.pixel(v, self.n),
+            None => self.exact_pixel(v),
+        }
+    }
+
+    /// [`pixel`](Self::pixel) for an axis known not to be a browser axis; lets the kernels
+    /// keep the check out of their loops.
+    #[inline(always)]
+    pub(crate) fn exact_pixel(&self, v: f64) -> Option<usize> {
         // NaN fails both comparisons, so it is skipped here.
         if !(self.lo <= v && v <= self.hi) {
             return None;
@@ -97,6 +175,21 @@ impl Canvas {
         Ok(Self {
             x: Axis::new(x_range.0, x_range.1, width)?,
             y: Axis::new(y_range.0, y_range.1, height)?,
+        })
+    }
+
+    /// A canvas that bins like datashader.js, for coordinates given as float32 offsets from
+    /// `origin`; see [`Axis::browser`].
+    pub fn browser(
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        origin: (f64, f64),
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            x: Axis::browser(x_range.0, x_range.1, width, origin.0)?,
+            y: Axis::browser(y_range.0, y_range.1, height, origin.1)?,
         })
     }
 

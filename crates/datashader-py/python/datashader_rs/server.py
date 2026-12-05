@@ -24,6 +24,7 @@ __all__ = [
     "AggregationService",
     "aggregate",
     "backends",
+    "data_origin",
     "decode_aggregate",
     "encode_aggregate",
     "register_backend",
@@ -39,9 +40,11 @@ def register_backend(name: str, fn: Backend) -> None:
     """Make ``fn`` available as ``backend=name``.
 
     ``fn`` is called like `datashader_rs.server.aggregate` without ``backend`` and ``mask``
-    (``x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat``, with
-    contiguous float32 or float64 columns and int32 codes) and returns the aggregate as a
-    numpy array: uint32 for count and count_cat, float with NaN for empty cells otherwise.
+    (``x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin``,
+    with contiguous float32 or float64 columns and int32 codes) and returns the aggregate as
+    a numpy array: uint32 for count and count_cat, float with NaN for empty cells otherwise.
+    When ``origin`` is not None, ``x`` and ``y`` are float32 offsets from it and the backend
+    bins with datashader.js's float32 rule.
     """
     _BACKENDS[name] = fn
 
@@ -51,9 +54,20 @@ def backends() -> list[str]:
     return list(_BACKENDS)
 
 
-def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat):
+def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin=None):
     return server_aggregate(
-        x, y, x_range, y_range, width, height, reduction, values, codes, ncat, parallel=True
+        x,
+        y,
+        x_range,
+        y_range,
+        width,
+        height,
+        reduction,
+        values,
+        codes,
+        ncat,
+        parallel=True,
+        origin=origin,
     )
 
 
@@ -72,6 +86,37 @@ def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
     if dtype is None:
         dtype = arr.dtype if arr.dtype in (np.float32, np.float64) else np.dtype(np.float64)
     return np.ascontiguousarray(arr, dtype=dtype)
+
+
+def data_origin(x, y) -> tuple[float, float]:
+    """The origin datashader.js picks on upload: the minimum of each column, NaN ignored, and
+    0 where that is not finite (no values, or -inf)."""
+
+    def lo(col):
+        arr = np.asarray(col, dtype=np.float64)
+        with np.errstate(invalid="ignore"):
+            m = float(np.fmin.reduce(arr)) if arr.size else np.inf
+        return m if np.isfinite(m) else 0.0
+
+    return (lo(x), lo(y))
+
+
+def _offsets(col: np.ndarray, origin: float) -> np.ndarray:
+    """float32 offsets from ``origin``, subtracted in float64 as datashader.js does."""
+    return np.ascontiguousarray(np.asarray(col, dtype=np.float64) - origin, dtype=np.float32)
+
+
+def _origin(origin, x, y) -> tuple[float, float] | None:
+    if origin is None:
+        return None
+    if isinstance(origin, str):
+        if origin != "min":
+            raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
+        return data_origin(x, y)
+    ox, oy = map(float, origin)
+    if not (np.isfinite(ox) and np.isfinite(oy)):
+        raise ValueError(f"origin must be finite, got {origin!r}")
+    return (ox, oy)
 
 
 def _codes(col: Any) -> tuple[np.ndarray, int]:
@@ -103,6 +148,7 @@ def aggregate(
     ncat: int | None = None,
     mask=None,
     backend: str = "cpu",
+    origin=None,
 ) -> np.ndarray:
     """Aggregate points into a ``(height, width)`` grid, ``(height, width, ncat)`` for
     count_cat, matching ``ds.Canvas.points`` with the same ranges.
@@ -110,17 +156,47 @@ def aggregate(
     ``x``, ``y`` and ``values`` are numpy or Arrow columns (float32 is used as is, anything
     else becomes float64); ``codes`` are int32 category codes for count_cat. ``mask`` is
     an optional boolean array of the rows to include.
+
+    ``origin`` (``(x, y)``, or ``"min"`` for the data minimum) bins like datashader.js in the
+    browser instead: coordinates become float32 offsets from the origin, values float32, and
+    pixels follow the browser's float32 arithmetic, so the result equals the browser's
+    aggregate of the same points uploaded with the same origin.
     """
+    origin = _origin(origin, x, y)
+    if origin is None:
+        x = _float_column(x)
+        y = _float_column(y, x.dtype)
+    else:
+        x, y = _offsets(_float_column(x), origin[0]), _offsets(_float_column(y), origin[1])
+    if values is not None:
+        values = _float_column(values, x.dtype)
+    return _dispatch(
+        x,
+        y,
+        x_range=x_range,
+        y_range=y_range,
+        width=width,
+        height=height,
+        reduction=reduction,
+        values=values,
+        codes=codes,
+        ncat=ncat,
+        mask=mask,
+        backend=backend,
+        origin=origin,
+    )
+
+
+def _dispatch(
+    x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, mask, backend, origin
+):
+    """Runs a backend on converted columns (float32 offsets when ``origin`` is set)."""
     if reduction not in REDUCTIONS:
         raise ValueError(f"unknown reduction {reduction!r}, expected one of {REDUCTIONS}")
     try:
         fn = _BACKENDS[backend]
     except KeyError:
         raise ValueError(f"unknown backend {backend!r}, registered: {backends()}") from None
-    x = _float_column(x)
-    y = _float_column(y, x.dtype)
-    if values is not None:
-        values = _float_column(values, x.dtype)
     if codes is not None:
         codes = np.ascontiguousarray(codes, dtype=np.int32)
     if mask is not None:
@@ -130,6 +206,7 @@ def aggregate(
         x, y = x[mask], y[mask]
         values = None if values is None else values[mask]
         codes = None if codes is None else codes[mask]
+    kw = {} if origin is None else {"origin": origin}
     return fn(
         x,
         y,
@@ -141,6 +218,7 @@ def aggregate(
         values=values,
         codes=codes,
         ncat=ncat,
+        **kw,
     )
 
 
@@ -189,6 +267,14 @@ class AggregationService:
     ``max_cells`` caps ``width * height * ncat`` per request so a client cannot ask for an
     arbitrarily large grid. ``value_dtype="float32"`` sends float aggregates as float32,
     half the bytes at float32 precision, which is what the browser shades in anyway.
+
+    ``origin`` makes the aggregates identical to the browser's: ``"min"`` (the data minimum,
+    as datashader.js picks it) or an ``(x, y)`` pair. Coordinates are then stored once as
+    float32 offsets from it and values as float32, pixels follow datashader.js's float32
+    rule, and float aggregates go out as float32 unless ``value_dtype`` says otherwise. Give
+    the browser the same origin (``DatashaderRenderer.origin = svc.origin``) so that both
+    sides offset from the same point. With ``origin=None`` (the default) aggregates match
+    ``ds.Canvas.points``.
     """
 
     def __init__(
@@ -201,10 +287,16 @@ class AggregationService:
         codec: str = "deflate",
         level: int = 1,
         max_cells: int = 64_000_000,
-        value_dtype: str = "float64",
+        value_dtype: str | None = None,
+        origin=None,
     ):
-        self.x = _float_column(x)
-        self.y = _float_column(y, self.x.dtype)
+        self.origin = _origin(origin, x, y)
+        if self.origin is None:
+            self.x = _float_column(x)
+            self.y = _float_column(y, self.x.dtype)
+        else:
+            self.x = _offsets(_float_column(x), self.origin[0])
+            self.y = _offsets(_float_column(y), self.origin[1])
         if self.y.shape != self.x.shape:
             raise ValueError("x and y must have the same length")
         self._values: dict[str, np.ndarray] = {}
@@ -225,6 +317,8 @@ class AggregationService:
         self.codec = codec
         self.level = level
         self.max_cells = max_cells
+        if value_dtype is None:
+            value_dtype = "float64" if self.origin is None else "float32"
         if value_dtype not in ("float32", "float64"):
             raise ValueError(f"value_dtype must be float32 or float64, got {value_dtype!r}")
         self.value_dtype = np.dtype(value_dtype)
@@ -252,7 +346,7 @@ class AggregationService:
         cells = req.width * req.height * (ncat or 1)
         if cells > self.max_cells:
             raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
-        return aggregate(
+        return _dispatch(
             self.x,
             self.y,
             x_range=req.x_range,
@@ -265,6 +359,7 @@ class AggregationService:
             ncat=ncat,
             mask=mask,
             backend=self.backend,
+            origin=self.origin,
         )
 
     def handle(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> bytes:

@@ -1038,8 +1038,10 @@ registerBackend('cpu', () => cpuBackend, { auto: true });
 
 /**
  * Upload points once; later {@link Canvas#points} calls on the returned object only
- * re-dispatch. The data minimum becomes the float64 origin that coordinates are stored
- * relative to.
+ * re-dispatch. Coordinates are stored as float32 offsets from a float64 origin: `origin` when
+ * given, else the data minimum. Which pixel a point lands in near a pixel edge depends on the
+ * origin, so a server aggregating the same points (datashader_rs with the same origin) or a
+ * later upload of a subset gives identical aggregates only when they share it.
  *
  * @param {NumericArray} x
  * @param {NumericArray} y
@@ -1051,14 +1053,24 @@ registerBackend('cpu', () => cpuBackend, { auto: true });
  * @param {number} [options.ncat=0] Number of categories, 1 to {@link MAX_CATEGORIES}.
  * @param {number} [options.capacity=0] Rows to reserve, for backends that support
  *   {@link Points#write} (webgpu, wasm and cpu); others ignore it.
+ * @param {[number, number] | null} [options.origin] Float64 `[x, y]` origin of the stored
+ *   offsets; defaults to the data minimum.
  * @returns {Promise<Points>}
  */
-export async function upload(x, y, values = null, { backend = 'auto', categories = null, ncat = 0, capacity = 0 } = {}) {
+export async function upload(
+  x,
+  y,
+  values = null,
+  { backend = 'auto', categories = null, ncat = 0, capacity = 0, origin = null } = {},
+) {
   if (x.length !== y.length) throw new Error('x and y must have the same length');
   if (values && values.length !== x.length) throw new Error('values must match x in length');
+  if (origin != null && !(origin.length === 2 && Number.isFinite(origin[0]) && Number.isFinite(origin[1]))) {
+    throw new Error(`origin must be two finite numbers, got ${origin}`);
+  }
   const impl = await resolveBackend(backend);
-  const ox = finiteMin(x);
-  const oy = finiteMin(y);
+  const ox = origin != null ? origin[0] : finiteMin(x);
+  const oy = origin != null ? origin[1] : finiteMin(y);
   const xf = offsetF32(x, ox);
   const yf = offsetF32(y, oy);
   // Float32 values are used as is; other types are converted once.
