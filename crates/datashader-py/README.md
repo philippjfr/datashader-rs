@@ -1,6 +1,6 @@
 # datashader-rs
 
-Fast [datashader](https://datashader.org)-compatible 2D point aggregation, implemented in Rust. It produces the same grids as `ds.Canvas(...).points(df, 'x', 'y', agg)` for explicit ranges and linear axes, from plain numpy arrays, and on macOS it can run the aggregation on the GPU through Metal.
+Fast [datashader](https://datashader.org)-compatible 2D point aggregation, implemented in Rust. It produces the same grids as `ds.Canvas(...).points(df, 'x', 'y', agg)` for explicit ranges and linear axes, from plain numpy arrays, and can run the aggregation on any GPU through Vulkan, Metal or DX12.
 
 ```
 pip install datashader-rs
@@ -40,7 +40,25 @@ img = tf.set_background(img, "black")
 - `cmap` is a list of colours (names, `'#rrggbb'` or `(r, g, b)`) or a single colour for an alpha ramp; matplotlib colormaps are not supported.
 - `spread` and `dynspread` need `image=True` for images, since both images and counts are uint32. `parallel=True` uses all cores in `shade`, `spread` and `dynspread`, with the same result.
 
-## GPU (macOS)
+## GPU
+
+```python
+import datashader_rs.gpu as dg
+
+grid = dg.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", values=v)
+
+pts = dg.Points(x, y, values=v)  # upload once
+grid = pts.aggregate((0.2, 0.4), (0.1, 0.3), 800, 600, "count")  # any view, any canvas
+```
+
+`datashader_rs.gpu` runs on [wgpu](https://wgpu.rs) (Vulkan on Linux, Metal on macOS, DX12 or Vulkan on Windows) with the same WGSL kernels as datashader-js's WebGPU backend in the browser. `dg.is_available()` tells whether an adapter can be opened and `dg.device_info()` which one was picked; `VK_ICD_FILENAMES` selects a Vulkan driver, such as lavapipe for software rendering.
+
+- `Points(x, y, values=None, codes=None)` keeps the data on the GPU; `.aggregate(x_range, y_range, width, height, reduction)` and `.count_cat(ncat, x_range, y_range, width, height)` return the same arrays as `points_aggregate` and `points_count_cat`. `dg.points_aggregate` and `dg.points_count_cat` upload and aggregate in one call.
+- Inputs are contiguous arrays, all float32 or all float64. Coordinates are mapped in float32 relative to the view, after shifting to the data's minimum in float64 (with each offset's float32 residual kept, so deep zooms far from that minimum stay precise). Values are stored as float32. A point within float32 rounding of a pixel edge can land in the neighbouring pixel; counts and `count_cat` are otherwise exact, and minima and maxima are the float32-rounded values.
+- Sums and means accumulate in 96-bit fixed point, so they are deterministic and exact for values quantized to `max|value| / 2^62`.
+- Requests larger than `dg.memory_limit()` (2 GiB by default) raise `ValueError` before allocating anything. `timings=True` returns `(grid, dict)` with upload, aggregate, readback and kernel seconds.
+
+## Metal (macOS)
 
 ```python
 import datashader_rs.metal as dm
