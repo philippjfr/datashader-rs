@@ -32,8 +32,14 @@ means = datashader_rs.points_aggregate(
 ```python
 table = datashader_rs.read_ipc("cells.arrows")
 agg = datashader_rs.points_count_cat(
-    table["umap_x"], table["umap_y"], table.codes("cell_type"),
-    len(table.categories("cell_type")), (-12, 12), (-12, 12), 800, 600,
+    table["umap_x"],
+    table["umap_y"],
+    table.codes("cell_type"),
+    len(table.categories("cell_type")),
+    (-12, 12),
+    (-12, 12),
+    800,
+    600,
 )
 ```
 
