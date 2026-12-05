@@ -2,21 +2,27 @@
 
 import numpy as np
 from bokeh.core.properties import (
+    Any,
     Bool,
+    Bytes,
     Color,
     Dict,
     Either,
     Enum,
     Float,
     Instance,
+    InstanceDefault,
     Int,
     List,
     Nullable,
     Override,
     Readonly,
     String,
+    Tuple,
 )
 from bokeh.models import ColumnDataSource, Renderer
+
+from .wire import encode_aggregate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
@@ -62,11 +68,19 @@ class DatashaderRenderer(Renderer):
 
     The browser aggregates at the frame size times the device pixel ratio on every range
     change, on WebGPU when available and on the CPU otherwise.
+
+    With ``aggregation="server"`` the points stay on the server: on every range or size change
+    the browser sends an ``aggregate_request`` and draws the aggregate the server answers
+    with (see :meth:`on_aggregate_request`), with the same shading, spreading and hover.
     """
 
     __view_module__ = "datashader_bokeh"
 
-    source = Instance(ColumnDataSource, help="Source holding the point columns.")
+    source = Instance(
+        ColumnDataSource,
+        default=InstanceDefault(ColumnDataSource),
+        help="Source holding the point columns; may stay empty in server mode.",
+    )
     x = String(help="Column with the x coordinates.")
     y = String(help="Column with the y coordinates.")
     values = Nullable(String, help="Column aggregated by sum, mean, min and max.")
@@ -116,6 +130,29 @@ class DatashaderRenderer(Renderer):
     active_backend = Readonly(
         Nullable(String), default=None, help="Backend the browser used for the last upload: 'webgpu', 'wasm' or 'cpu'."
     )
+    aggregation = Enum(
+        "client",
+        "server",
+        default="client",
+        help="Where the points are aggregated: 'client' aggregates the source's points in the browser, "
+        "'server' asks the server for each view's aggregate through aggregate_request.",
+    )
+    aggregate_request = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="Set by the browser in server mode, debounced after the view changes: id, x_range, y_range, "
+        "width and height in device pixels, agg, values, category and categories.",
+    )
+    aggregate_response = Nullable(
+        Bytes,
+        help="The server's encoded aggregate (datashader_bokeh.wire) for an aggregate_request. A response "
+        "older than the one drawn last is dropped.",
+    )
+    data_bounds = Nullable(
+        Tuple(Float, Float, Float, Float),
+        help="Data extent (x0, x1, y0, y1) for auto-ranging; defaults to the extent of the source's points, "
+        "so set it in server mode.",
+    )
     level = Override(default="image")
 
     def __init__(self, *args, **kwargs):
@@ -129,6 +166,38 @@ class DatashaderRenderer(Renderer):
         super().__setattr__(name, value)
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
+
+    def on_aggregate_request(self, callback):
+        """Answers the browser's aggregate requests in server mode with ``callback(request)``.
+
+        ``callback`` gets the request dict and returns an aggregate for its ranges and size:
+        a ``(height, width)`` array (``(height, width, ncat)`` for count_cat) with row 0 at
+        the bottom, such as a ``ds.Canvas`` aggregate, or bytes already encoded with
+        ``datashader_bokeh.wire``. Returning None sends nothing.
+        """
+        self._aggregate_callback = callback
+        if not getattr(self, "_aggregate_watching", False):
+            self._aggregate_watching = True
+            self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
+
+    def refresh(self):
+        """Answers the last aggregate request again, after the server's data changed."""
+        if self.aggregate_request is not None:
+            self._answer(self.aggregate_request)
+
+    def _answer(self, request):
+        callback = getattr(self, "_aggregate_callback", None)
+        if request is None or callback is None:
+            return
+        result = callback(request)
+        if result is None:
+            return
+        rid = request.get("id")
+        if isinstance(result, bytes | bytearray | memoryview):
+            buf = with_id(result, rid)
+        else:
+            buf = encode_aggregate(result, request["agg"], request["x_range"], request["y_range"], id=rid)
+        self.aggregate_response = buf
 
     def _encode_categories(self):
         """Replace a string or categorical ``category`` column in the source by int codes."""

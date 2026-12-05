@@ -1,0 +1,161 @@
+"""The aggregate wire format a server sends to a ``DatashaderRenderer`` in server mode.
+
+This is format v1 of ``datashader_rs`` (``datashader_rs.encode_aggregate`` writes the same
+bytes); datashader-bokeh carries a numpy encoder so that it does not need the Rust wheel.
+All integers and floats are little-endian. A 96-byte header:
+
+====== ===== =================================================================
+offset type  field
+====== ===== =================================================================
+0      4s    magic ``b"DSAG"``
+4      u16   version (1)
+6      u16   header size; readers skip to it, so later versions can append fields
+8      u8    reduction: 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat
+9      u8    dtype: 0 u32, 1 f32, 2 f64
+10     u8    codec: 0 none, 1 deflate (a zlib stream)
+11     u8    filters: 1 wrapping u32 delta with stride ``max(ncat, 1)``, 2 byte shuffle
+12     u32   width
+16     u32   height
+20     u32   ncat, 0 for a ``(height, width)`` grid
+24     u64   request id, ``2**64 - 1`` for none
+32     f64   x0, x1, y0, y1: the ranges the grid covers, row 0 at y0
+64     f64   vmin, vmax over non-empty cells (count_cat: per-pixel totals), NaN if none
+80     u64   raw size of the payload
+88     u64   size of the payload as sent
+====== ===== =================================================================
+
+Encoding applies delta, then shuffle, then the codec; decoding reverses them. Empty cells of
+sum, mean, min and max are NaN.
+"""
+
+import struct
+import zlib
+
+import numpy as np
+
+MAGIC = b"DSAG"
+VERSION = 1
+HEADER = struct.Struct("<4sHHBBBBIIIQddddddQQ")
+NO_ID = 2**64 - 1
+REDUCTIONS = ("count", "sum", "min", "max", "mean", "count_cat")
+DTYPES = ("<u4", "<f4", "<f8")
+CODECS = ("none", "deflate")
+DELTA, SHUFFLE = 1, 2
+
+
+def _shuffle(raw, size):
+    return np.frombuffer(raw, np.uint8).reshape(-1, size).T.tobytes()
+
+
+def _unshuffle(raw, size):
+    return np.frombuffer(raw, np.uint8).reshape(size, -1).T.tobytes()
+
+
+def encode_aggregate(data, agg, x_range, y_range, id=None, dtype=None, compression="deflate", level=1):
+    """Encodes a ``(height, width)`` or, for count_cat, ``(height, width, ncat)`` aggregate.
+
+    ``data`` may be a numpy array or an xarray ``DataArray`` from ``ds.Canvas``, row 0 at the
+    bottom. Counts are sent as u32; other reductions as f64, or as ``dtype="float32"``.
+    """
+    if agg not in REDUCTIONS:
+        raise ValueError(f"unknown agg {agg!r}")
+    if compression not in CODECS:
+        raise ValueError(f"unknown compression {compression!r}")
+    arr = np.asarray(getattr(data, "values", data))
+    if arr.ndim != (3 if agg == "count_cat" else 2):
+        raise ValueError(f"a {agg} aggregate must have shape (height, width{', ncat' if agg == 'count_cat' else ''})")
+    height, width = arr.shape[:2]
+    ncat = arr.shape[2] if agg == "count_cat" else 0
+    counts = agg in ("count", "count_cat")
+    code = 0 if counts else 1 if np.dtype(dtype or np.float64) == np.float32 else 2
+    arr = np.ascontiguousarray(arr, dtype=DTYPES[code])
+    if counts:
+        totals = arr.sum(axis=-1) if ncat else arr
+        nonempty = totals[totals > 0]
+        flat = arr.reshape(-1)
+        stride = max(ncat, 1)
+        delta = flat.copy()
+        delta[stride:] = flat[stride:] - flat[:-stride]
+        raw, filters = delta.tobytes(), DELTA | SHUFFLE
+    else:
+        nonempty = arr[~np.isnan(arr)]
+        raw, filters = arr.tobytes(), SHUFFLE
+    vmin, vmax = (float(nonempty.min()), float(nonempty.max())) if nonempty.size else (np.nan, np.nan)
+    body = _shuffle(raw, arr.itemsize)
+    if compression == "deflate":
+        body = zlib.compress(body, level)
+    header = HEADER.pack(
+        MAGIC,
+        VERSION,
+        HEADER.size,
+        REDUCTIONS.index(agg),
+        code,
+        CODECS.index(compression),
+        filters,
+        width,
+        height,
+        ncat,
+        NO_ID if id is None else int(id),
+        float(x_range[0]),
+        float(x_range[1]),
+        float(y_range[0]),
+        float(y_range[1]),
+        vmin,
+        vmax,
+        arr.nbytes,
+        len(body),
+    )
+    return header + body
+
+
+def read_header(buf):
+    """The header of an encoded aggregate as a dict."""
+    buf = memoryview(buf).cast("B")
+    if len(buf) < HEADER.size:
+        raise ValueError("not a datashader aggregate (too short)")
+    f = HEADER.unpack_from(buf)
+    if f[0] != MAGIC:
+        raise ValueError("not a datashader aggregate (bad magic)")
+    if f[1] != VERSION:
+        raise ValueError(f"aggregate wire format version {f[1]} is not supported (expected {VERSION})")
+    return {
+        "header_bytes": f[2],
+        "agg": REDUCTIONS[f[3]],
+        "dtype": DTYPES[f[4]],
+        "compression": CODECS[f[5]],
+        "filters": f[6],
+        "width": f[7],
+        "height": f[8],
+        "ncat": f[9],
+        "id": None if f[10] == NO_ID else f[10],
+        "x_range": [f[11], f[12]],
+        "y_range": [f[13], f[14]],
+        "span": [f[15], f[16]],
+        "raw_bytes": f[17],
+        "payload_bytes": f[18],
+    }
+
+
+def decode_aggregate(buf):
+    """Decodes an encoded aggregate into ``(header, array)``."""
+    header = read_header(buf)
+    start = header["header_bytes"]
+    body = bytes(memoryview(buf).cast("B")[start : start + header["payload_bytes"]])
+    if header["compression"] == "deflate":
+        body = zlib.decompress(body)
+    dtype = np.dtype(header["dtype"])
+    if header["filters"] & SHUFFLE:
+        body = _unshuffle(body, dtype.itemsize)
+    flat = np.frombuffer(body, dtype).copy()
+    if header["filters"] & DELTA:
+        stride = max(header["ncat"], 1)
+        flat = np.cumsum(flat.reshape(-1, stride), axis=0, dtype=dtype).reshape(-1)
+    shape = (header["height"], header["width"]) + ((header["ncat"],) if header["ncat"] else ())
+    return header, flat.reshape(shape)
+
+
+def with_id(buf, id):
+    """An encoded aggregate with its request id replaced; the payload is not touched."""
+    out = bytearray(buf)
+    struct.pack_into("<Q", out, 24, NO_ID if id is None else int(id))
+    return bytes(out)
