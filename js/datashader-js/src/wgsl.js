@@ -26,6 +26,13 @@ struct Params {
 const HAS_VALUES: u32 = 1u;
 // Read the coordinate residuals in \`lo\`.
 const PRECISE: u32 = 2u;
+// Aggregate only the rows whose bit in \`mask\` is set (with MASK_INVERT, only those whose bit is
+// clear), so a selection is drawn or aggregated without touching the point buffers.
+const MASK: u32 = 4u;
+const MASK_INVERT: u32 = 8u;
+// count_cat with the mask bit as the category instead of \`codes\`: [cell][unselected, selected].
+// The host sets ncat = 2; MASK and MASK_INVERT still filter.
+const MASK_CATEGORY: u32 = 16u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -40,6 +47,9 @@ const PRECISE: u32 = 2u;
 @group(0) @binding(5) var<storage, read_write> out: array<atomic<u32>>;
 // (x, y) residuals: the f32 of (coordinate - origin - hi) per point; a placeholder unless PRECISE.
 @group(0) @binding(6) var<storage, read> lo: array<vec2<f32>>;
+// Row bitmask: bit (g & 31) of word g / 32 is row g, the bytes of datashader-core's Selection.
+// Rows past its end read as unselected. A placeholder unless MASK or MASK_CATEGORY.
+@group(0) @binding(7) var<storage, read> mask: array<u32>;
 
 override WORKGROUP: u32 = 256u;
 const SKIP: u32 = 0xFFFFFFFFu;
@@ -67,7 +77,13 @@ fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
   let g = P.offset + i;
   if (i >= P.n || g >= arrayLength(&xs) || g >= arrayLength(&ys)) { return SKIP; }
+  if ((P.flags & MASK) != 0u && selected(g) == ((P.flags & MASK_INVERT) != 0u)) { return SKIP; }
   return g;
+}
+
+fn selected(g: u32) -> bool {
+  let w = g >> 5u;
+  return w < arrayLength(&mask) && ((mask[w] >> (g & 31u)) & 1u) != 0u;
 }
 
 // Row-major cell of point g, or SKIP when it is NaN or outside the view. Follows datashader's
@@ -117,10 +133,17 @@ fn count(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups)
 @compute @workgroup_size(WORKGROUP)
 fn count_cat(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
   let g = point(gid, nw);
-  if (g == SKIP || g >= arrayLength(&codes)) { return; }
+  if (g == SKIP) { return; }
+  let by_mask = (P.flags & MASK_CATEGORY) != 0u;
+  if (!by_mask && g >= arrayLength(&codes)) { return; }
   let c = cell(g);
   if (c == SKIP) { return; }
-  let k = codes[g];
+  var k: u32;
+  if (by_mask) {
+    k = select(0u, 1u, selected(g));
+  } else {
+    k = codes[g];
+  }
   if (k >= P.ncat) { return; }
   let j = c * P.ncat + k;
   if (j >= arrayLength(&out)) { return; }
@@ -997,6 +1020,9 @@ export const WORKGROUP = 256;
 export const SUM_STRIDE = 5;
 export const FLAG_HAS_VALUES = 1;
 export const FLAG_PRECISE = 2;
+export const FLAG_MASK = 4;
+export const FLAG_MASK_INVERT = 8;
+export const FLAG_MASK_CATEGORY = 16;
 export const FIXED_BITS = 62;
 export const HIST_BINS = 65536;
 export const SPREAD_MAX_PX = 16;

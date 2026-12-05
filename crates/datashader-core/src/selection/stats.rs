@@ -455,6 +455,24 @@ pub fn count_cat_selected<T: Float>(
     })
 }
 
+/// Counts every row by whether it is selected: a [`count_cat`](crate::count_cat) with two
+/// categories, `[unselected, selected]` per pixel, so a view can draw the selection over a
+/// dimmed base from one aggregate. Fails if a slice and the selection differ in length.
+pub fn count_split<T: Float>(
+    x: &[T],
+    y: &[T],
+    selection: &Selection,
+    canvas: &Canvas,
+    options: &Options,
+) -> Result<CategoricalGrid, Error> {
+    check_rows("x", x.len(), selection)?;
+    check_rows("y", y.len(), selection)?;
+    let codes: Vec<i32> = (0..selection.len())
+        .map(|i| selection.get(i) as i32)
+        .collect();
+    crate::count_cat(x, y, &codes, 2, canvas, options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

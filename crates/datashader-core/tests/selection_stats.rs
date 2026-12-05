@@ -1,5 +1,6 @@
 use datashader_core::selection::{
-    aggregate_selected, category_counts, column_stats, count_cat_selected, histogram, Selection,
+    aggregate_selected, category_counts, column_stats, count_cat_selected, count_split, histogram,
+    Selection,
 };
 use datashader_core::{aggregate, count_cat, Canvas, Options, Output, Reduction};
 
@@ -144,6 +145,45 @@ fn aggregates_match_gathered_columns() {
             }
         }
     }
+}
+
+#[test]
+fn count_split_counts_both_sides() {
+    let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 13, 7).unwrap();
+    for n in SIZES {
+        let d = data(n, n as u64 + 5);
+        for (k, s) in selections(n, 3).iter().enumerate() {
+            let count = |sel: &Selection| {
+                let g = aggregate_selected(
+                    Reduction::Count,
+                    &d.x,
+                    &d.y,
+                    None,
+                    sel,
+                    &canvas,
+                    &Options::serial(),
+                );
+                g.unwrap().data.as_u32().unwrap().to_vec()
+            };
+            let (off, on) = (count(&s.not()), count(s));
+            for opts in [Options::serial(), Options::parallel()] {
+                let got = count_split(&d.x, &d.y, s, &canvas, &opts).unwrap();
+                assert_eq!(got.shape(), [7, 13, 2]);
+                let side = |j: usize| {
+                    got.data
+                        .iter()
+                        .skip(j)
+                        .step_by(2)
+                        .copied()
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(side(0), off, "n={n} sel={k}");
+                assert_eq!(side(1), on, "n={n} sel={k}");
+            }
+        }
+    }
+    let s = Selection::new(3);
+    assert!(count_split(&[0.0; 2], &[0.0; 2], &s, &canvas, &Options::serial()).is_err());
 }
 
 #[test]

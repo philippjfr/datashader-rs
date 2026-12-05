@@ -49,8 +49,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use mask::{
+    aggregate_filtered, aggregate_filtered_async, count_cat_filtered, count_cat_filtered_async,
+    count_split, count_split_async, Filter, Mask,
+};
 pub use select::{Selector, Shape};
 
+mod mask;
 mod select;
 use wgpu::util::DeviceExt;
 
@@ -312,6 +317,7 @@ impl Context {
                 storage(4, true),
                 storage(5, false),
                 storage(6, true),
+                storage(7, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -894,6 +900,7 @@ async fn run<T>(
     pts: &Points,
     kernel: Kernel,
     params: Params,
+    mask: Option<&Mask>,
     words: usize,
     decode: impl FnOnce(&[u32]) -> T,
 ) -> Result<(T, Report), Error> {
@@ -929,6 +936,8 @@ async fn run<T>(
         });
     let codes = pts.codes.as_ref().unwrap_or(&pts.values);
     let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
+    // Unread without a mask flag; any storage buffer satisfies the layout.
+    let mask = mask.map_or(&pts.values.buf, |m| &m.buf.buf);
     let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("datashader-wgpu"),
         layout: &ctx.layout,
@@ -968,6 +977,10 @@ async fn run<T>(
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: residuals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: mask.as_entire_binding(),
             },
         ],
     });
@@ -1059,12 +1072,24 @@ pub async fn aggregate_async(
     reduction: Reduction,
     canvas: &Canvas,
 ) -> Result<(Grid, Report), Error> {
+    aggregate_impl(ctx, pts, reduction, canvas, Filter::All).await
+}
+
+async fn aggregate_impl(
+    ctx: &Context,
+    pts: &Points,
+    reduction: Reduction,
+    canvas: &Canvas,
+    filter: Filter<'_>,
+) -> Result<(Grid, Report), Error> {
     if reduction.needs_values() && !pts.has_values {
         return Err(datashader_core::Error::MissingValues(reduction).into());
     }
+    let (mask, flags) = filter.resolve(pts)?;
     let cells = canvas.cells();
     check_cells(cells)?;
-    let params = pts.params(canvas, 0);
+    let mut params = pts.params(canvas, 0);
+    params.flags |= flags;
     let stride = SUM_STRIDE as usize;
     let (kernel, words) = match reduction {
         Reduction::Count => (Kernel::Count, cells),
@@ -1103,7 +1128,7 @@ pub async fn aggregate_async(
             Kernel::CountCat => unreachable!("count_cat has its own entry point"),
         }
     };
-    let (data, report) = run(ctx, pts, kernel, params, words, decode).await?;
+    let (data, report) = run(ctx, pts, kernel, params, mask, words, decode).await?;
     Ok((
         Grid {
             data,
@@ -1133,11 +1158,19 @@ pub async fn count_cat_async(
     ncat: usize,
     canvas: &Canvas,
 ) -> Result<(CategoricalGrid, Report), Error> {
-    if pts.codes.is_none() {
-        return Err(Error::Unsupported(
-            "count_cat needs category codes (Points::with_codes)".into(),
-        ));
-    }
+    count_cat_filtered_async(ctx, pts, ncat, canvas, Filter::All).await
+}
+
+/// count_cat with the mask and flags already resolved: codes are checked by the callers that
+/// read them, [`count_split`] counts by the mask bit instead.
+async fn count_cat_impl(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    mask: Option<&Mask>,
+    flags: u32,
+) -> Result<(CategoricalGrid, Report), Error> {
     if ncat == 0 || ncat > MAX_CATEGORIES {
         return Err(Error::Unsupported(format!(
             "ncat must be in 1..={MAX_CATEGORIES}, got {ncat}"
@@ -1147,9 +1180,10 @@ pub async fn count_cat_async(
     check_cells(cells)?;
     let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
     check_cells(words)?;
-    let params = pts.params(canvas, ncat as u32);
+    let mut params = pts.params(canvas, ncat as u32);
+    params.flags |= flags;
     let decode = |raw: &[u32]| raw[..words].to_vec();
-    let (raw, report) = run(ctx, pts, Kernel::CountCat, params, words, decode).await?;
+    let (raw, report) = run(ctx, pts, Kernel::CountCat, params, mask, words, decode).await?;
     Ok((
         CategoricalGrid {
             data: raw,
