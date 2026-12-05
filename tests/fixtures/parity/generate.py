@@ -3,7 +3,7 @@
 Run from the repository root with datashader from conda-forge:
 
     pixi run -e rust python tests/fixtures/parity/generate.py          # rewrite
-    pixi run -e rust python tests/fixtures/parity/generate.py --check  # compare with the files
+    pixi run -e rust python tests/fixtures/parity/generate.py --check  # recompute the aggregates of the committed data
 
 Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
 the same files; see README.md for what each one is held to.
@@ -249,7 +249,18 @@ def sha256(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def build():
+def load_committed(name):
+    """A dataset as committed: regenerating it can differ in the last bits across platforms,
+    since numpy's normal sampler goes through the platform's libm."""
+    cols = json.loads((HERE / "manifest.json").read_text())["datasets"][name]["columns"]
+    dtypes = {"float64": "<f8", "int32": "<i4"}
+    return {
+        k: np.fromfile(HERE / c["file"], dtype=dtypes[c["dtype"]])
+        for k, c in cols.items()
+    }
+
+
+def build(committed=False):
     files = {}
     manifest = {
         "version": 1,
@@ -260,7 +271,7 @@ def build():
         "cases": [],
     }
     for name, spec in DATASETS.items():
-        data = make_dataset(name, spec)
+        data = load_committed(name) if committed else make_dataset(name, spec)
         cols = {}
         for col, arr in data.items():
             dtype = "<i4" if col == "c" else "<f8"
@@ -321,12 +332,12 @@ def main():
     p.add_argument(
         "--check",
         action="store_true",
-        help="compare with the committed files instead of writing",
+        help="recompute the aggregates of the committed datasets and compare instead of writing",
     )
     args = p.parse_args()
-    files = build()
+    files = build(committed=args.check)
     # This machine has flipped bits in RAM before: build twice and require identical bytes.
-    again = build()
+    again = build(committed=args.check)
     bad = [k for k in files if files[k] != again[k]]
     if bad:
         sys.exit(f"two builds differ in {bad[:5]}; rerun")

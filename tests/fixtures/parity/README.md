@@ -37,5 +37,8 @@ To change the fixtures, edit `generate.py` and run it from the repository root:
 pixi run -e rust python tests/fixtures/parity/generate.py
 ```
 
-`generate.py --check` rebuilds them in memory and compares with the committed files;
-`test_parity_suite.py::test_fixtures_match_datashader` runs it.
+`generate.py --check` recomputes datashader's aggregates of the committed datasets and
+compares them, and the manifest, with the committed files;
+`test_parity_suite.py::test_fixtures_match_datashader` runs it. The datasets themselves are
+not regenerated there, since numpy's normal sampler can differ in the last bits across
+platforms.
