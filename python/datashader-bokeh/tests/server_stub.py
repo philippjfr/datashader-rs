@@ -13,7 +13,7 @@ def aggregate(data, request, x="x", y="y"):
     f = np.float32
     xs = np.asarray(data[x], dtype=np.float64)
     ys = np.asarray(data[y], dtype=np.float64)
-    # The browser's origin when the request carries it (rows of a resident region).
+    # The renderer's origin when the request carries it, as the browser offsets coordinates from it.
     ox, oy = request.get("origin") or (xs.min(), ys.min())
     px, py = (xs - ox).astype(f), (ys - oy).astype(f)
     (x0, x1), (y0, y1) = request["x_range"], request["y_range"]

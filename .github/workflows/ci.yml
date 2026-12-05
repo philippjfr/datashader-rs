@@ -149,7 +149,7 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: bokeh
+          environments: bokeh rust
           locked: true
           cache: true
       - uses: actions/cache@v4
@@ -159,13 +159,18 @@ jobs:
       - run: pixi run -e bokeh lint-bokeh
       - name: bokeh build
         run: pixi run -e bokeh build-js
+      # The server/client parity tests aggregate on the server with datashader_rs.
+      - name: datashader-rs build
+        run: pixi run -e rust build
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
       - run: pixi run -e bokeh playwright install --with-deps chromium
-      - name: tests (CPU backend, headless Chromium)
+      - name: tests (CPU and WASM backends, headless Chromium)
         run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
+        env:
+          DATASHADER_RS_REQUIRED: "1"
 
   packaging:
     name: Release dry runs

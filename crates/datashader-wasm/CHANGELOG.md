@@ -18,3 +18,4 @@ First release.
 >>>>>>> fe46c10 (Bound selection decoding by a caller-supplied length, compare integer columns exactly, ignore dirty tail bits)
 - `RowOrder` (from `Points.rowOrder()` or `RowOrder.fromOrder`) to reorder columns by location so spatial selections encode compactly, with `apply` for typed arrays and `toOriginal`/`toSorted` for selections.
 - `Points.columnStats`, `categoryCounts` and `histogram` over the rows of a `Selection`, and `aggregateSelected`/`aggregateSelectedF64` to aggregate only those rows.
+- Float32 points bin with datashader.js's float32 rule, so the WASM and JS CPU backends agree cell for cell, also for points within float32 rounding of a pixel edge.

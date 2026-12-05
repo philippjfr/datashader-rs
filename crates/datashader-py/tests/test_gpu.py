@@ -260,3 +260,29 @@ def test_server_backend_evicts_before_hitting_the_memory_limit():
     finally:
         dg._resident_cache.clear()
         dg.memory_limit(old)
+
+
+def test_server_backend_with_origin(data):
+    """With an origin the gpu backend bins the float32 offsets like the cpu backend, which
+    follows datashader.js."""
+    from datashader_rs import server
+
+    x, y, v, codes = data
+    cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
+    cols = {"v": v, "cat": cat}
+    for origin in ["min", (X_RANGE[0] - 7.25, Y_RANGE[0] + 3.5)]:
+        gpu = server.AggregationService(x, y, cols, backend="gpu", origin=origin)
+        cpu = server.AggregationService(x, y, cols, origin=origin)
+        view = {"x_range": X_RANGE, "y_range": Y_RANGE, "width": W, "height": H}
+        for reduction, column in [
+            ("count", None),
+            ("mean", "v"),
+            ("min", "v"),
+            ("count_cat", "cat"),
+        ]:
+            req = {**view, "reduction": reduction, "column": column}
+            _assert_matches(gpu.aggregate(req), cpu.aggregate(req), reduction)
+    explicit = dg.Points(x.astype(np.float32), y.astype(np.float32), origin=(1.0, 2.0))
+    assert explicit.origin == (1.0, 2.0)
+    with pytest.raises(ValueError, match="not finite"):
+        dg.Points(x, y, origin=(np.nan, 0.0))

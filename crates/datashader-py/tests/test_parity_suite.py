@@ -1,0 +1,123 @@
+"""The shared parity suite (tests/fixtures/parity) on the Rust core and the wgpu host.
+
+The fixtures hold datashader's aggregates; `test_fixtures_match_datashader` recomputes them
+with the installed datashader, so a change in datashader or in the generator shows up here.
+"""
+
+import functools
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import datashader_rs
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "parity"
+MANIFEST = json.loads((ROOT / "manifest.json").read_text())
+CASES = MANIFEST["cases"]
+DTYPES = {"float64": "<f8", "int32": "<i4", "uint32": "<u4"}
+
+
+def _load(entry):
+    b = (ROOT / entry["file"]).read_bytes()
+    assert hashlib.sha256(b).hexdigest() == entry["sha256"], entry["file"]
+    return np.frombuffer(b, dtype=DTYPES[entry["dtype"]])
+
+
+@functools.cache
+def _dataset(name):
+    d = MANIFEST["datasets"][name]
+    cols = {k: _load(v) for k, v in d["columns"].items()}
+    return dict(cols, ncat=d["ncat"], origin=d["origin"])
+
+
+def _view(case, view):
+    """Coordinates, values and ranges of `view`: float64 as stored, float32 as offsets."""
+    d = _dataset(case["dataset"])
+    e = case["expected"][view]
+    x, y, v = d["x"], d["y"], d.get("v")
+    if view == "float32":
+        ox, oy = d["origin"]
+        x, y = (x - ox).astype(np.float32), (y - oy).astype(np.float32)
+        v = None if v is None else v.astype(np.float32)
+    want = _load(e).reshape(e["shape"])
+    return x, y, v, d.get("c"), d["ncat"], tuple(e["x_range"]), tuple(e["y_range"]), want
+
+
+def _check(case, got, want):
+    assert got.shape == want.shape, case["id"]
+    if case["agg"] in ("count", "count_cat"):
+        assert got.dtype == np.uint32, case["id"]
+        np.testing.assert_array_equal(got, want, err_msg=case["id"])
+    else:
+        np.testing.assert_array_equal(got, want, err_msg=case["id"])
+
+
+def test_fixtures_match_datashader():
+    """The committed fixtures are what the generator gives with the installed datashader."""
+    pytest.importorskip("datashader")
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "generate.py"), "--check"], capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("view", ["float64", "float32"])
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_core(case, view, parallel):
+    """The module takes float64 only; the float32 view's offsets convert exactly."""
+    x, y, v, c, ncat, xr, yr, want = _view(case, view)
+    x, y = x.astype(np.float64), y.astype(np.float64)
+    v = None if v is None else v.astype(np.float64)
+    w, h = case["width"], case["height"]
+    if case["agg"] == "count_cat":
+        got = datashader_rs.points_count_cat(x, y, c, ncat, xr, yr, w, h, parallel=parallel)
+    else:
+        got = datashader_rs.points_aggregate(
+            x, y, xr, yr, w, h, case["agg"], values=v, parallel=parallel
+        )
+    _check(case, got, want)
+
+
+def _gpu_skip_reason():
+    try:
+        import datashader_rs.gpu as dg
+    except ImportError:
+        return "datashader_rs.gpu not built"
+    forced = os.environ.get("DATASHADER_RS_TEST_GPU") == "1"
+    if not dg.is_available():
+        if forced:
+            raise RuntimeError("DATASHADER_RS_TEST_GPU=1 but no wgpu adapter is available")
+        return "no wgpu adapter"
+    if "Paravirtual" in dg.device_info()["name"] and not forced:
+        return "paravirtual GPU"
+    return None
+
+
+_GPU_SKIP = _gpu_skip_reason()
+
+
+@pytest.mark.skipif(_GPU_SKIP is not None, reason=_GPU_SKIP or "")
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_gpu(case, dtype):
+    """The wgpu host stores float32 offsets from the data minimum and checks the range bounds
+    in that frame, so float64 points match the float32 view too: a point one float64 ulp
+    outside a bound is counted, as in the browser."""
+    import datashader_rs.gpu as dg
+
+    x, y, v, c, ncat, xr, yr, want = _view(case, "float32")
+    if dtype == "float64":
+        x, y, v, c, ncat, _, _, _ = _view(case, "float64")
+        xr, yr = tuple(case["x_range"]), tuple(case["y_range"])
+    w, h = case["width"], case["height"]
+    if case["agg"] == "count_cat":
+        got = dg.points_count_cat(x, y, c, ncat, xr, yr, w, h)
+    else:
+        got = dg.points_aggregate(x, y, xr, yr, w, h, case["agg"], values=v)
+    _check(case, got, want)

@@ -173,12 +173,10 @@ JS_CASES = [c for c in CASES if c["dtype"] == "float32"]
 
 @pytest.mark.parametrize("case", JS_CASES, ids=[c["id"] for c in JS_CASES])
 def test_matches_datashader_js_cpu(run, case):
-    """Drop-in check: same array type, length and layout as datashader.js's CPU backend.
+    """Drop-in check: same array type, length, layout and values as datashader.js's CPU backend.
 
-    datashader.js maps pixels in float32 and the WASM package in float64, so a point within
-    float32 rounding of an interior pixel edge can land one pixel apart. Range bounds are
-    rounded to float32 the same way in both, so inclusion agrees exactly; the data here has
-    no points that close to an interior edge.
+    Float32 points in WASM bin with datashader.js's float32 rule (``Canvas::browser``) and
+    sum in float64 in point order, so the two agree cell for cell.
     """
     tmp, meta = run
     if not meta["datashader_js"]:
@@ -188,7 +186,4 @@ def test_matches_datashader_js_cpu(run, case):
     got = load(tmp / f"{case['id']}.wasm.bin", r["wasm"])
     js = load(tmp / f"{case['id']}.js.bin", r["js"])
     assert got.shape == js.shape
-    if case["agg"] in ("count", "count_cat", "min", "max"):
-        np.testing.assert_array_equal(got, js)
-    else:
-        np.testing.assert_allclose(got, js, rtol=1e-6, equal_nan=True)
+    np.testing.assert_array_equal(got, js)

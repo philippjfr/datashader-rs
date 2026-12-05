@@ -154,7 +154,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.connect_source(this.model.source)
       this.data_changed()
     })
-    for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend]) {
+    for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend, pr.origin]) {
       this.connect(prop.change, () => this.data_changed())
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
@@ -750,7 +750,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const n = x.length
     const values = model.values != null ? this.column(model.values) : null
     const cats = model.category != null ? this.category_codes() : null
-    const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0}
+    const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0, origin: model.origin}
     // A streaming source gets room to grow: twice the rows, but no more than the rollover.
     const rollover = streams[streams.length - 1]?.rollover ?? null
     const capacity = !this.streaming ? n : rollover != null ? Math.max(n, Math.min(rollover, 2*n)) : 2*n
@@ -1050,6 +1050,7 @@ export namespace DatashaderRenderer {
     aggregate_response: p.Property<ArrayBuffer | null>
     resident_region: p.Property<[number, number, number, number] | null>
     data_bounds: p.Property<[number, number, number, number] | null>
+    origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
     capabilities: p.Property<Dict<unknown> | null>
     received_rows: p.Property<number | null>
@@ -1104,6 +1105,7 @@ export class DatashaderRenderer extends Renderer {
       aggregate_response: [ Nullable(Bytes), null ],
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
+      origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],
       capabilities:   [ Nullable(Dict(Unknown)), null ],
       received_rows:  [ Nullable(Int), null ],

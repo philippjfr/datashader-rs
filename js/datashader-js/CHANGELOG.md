@@ -16,3 +16,4 @@ First release.
 - `Aggregate.cellAt` and `Aggregate.readCell` to look up one cell, reading back 4 bytes per category from a GPU-resident aggregate.
 - ES modules with TypeScript declarations, and self-contained bundles with and without the WASM backend. Every `exports` entry is a plain path, for resolvers that read nothing else.
 - `Selection` and `select`: row bitmasks in plain JavaScript, laid out like a WebGPU `array<u32>` and datashader-wasm's selection words, with the same wire encoding as datashader-core (`Selection.decode(bytes, maxLength)`).
+- `upload(..., {origin: [x, y]})` stores coordinates relative to that origin instead of the data minimum, so uploads of a subset or a server using the same origin bin every point into the same pixel.

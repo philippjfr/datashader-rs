@@ -210,6 +210,137 @@ def test_request_aliases_and_float32_payload(df):
     np.testing.assert_array_equal(got, expected)
 
 
+def js_aggregate(x, y, v, codes, ncat, origin, x_range, y_range, w, h, reduction):
+    """datashader.js's CPU loop in numpy: float32 offsets from `origin`, float32 pixel math."""
+    f = np.float32
+    px, py = (x - origin[0]).astype(f), (y - origin[1]).astype(f)
+    xlo, xhi = f(x_range[0] - origin[0]), f(x_range[1] - origin[0])
+    ylo, yhi = f(y_range[0] - origin[1]), f(y_range[1] - origin[1])
+    sx, sy = f(w / (x_range[1] - x_range[0])), f(h / (y_range[1] - y_range[0]))
+    keep = (xlo <= px) & (px <= xhi) & (ylo <= py) & (py <= yhi)
+    if reduction == "count_cat":
+        keep &= (codes >= 0) & (codes < ncat)
+    elif v is not None:
+        keep &= ~np.isnan(v)
+    xi = np.clip(np.floor((px[keep] - xlo) * sx), 0, w - 1).astype(np.int64)
+    yi = np.clip(np.floor((py[keep] - ylo) * sy), 0, h - 1).astype(np.int64)
+    cell = yi * w + xi
+    if reduction == "count":
+        return np.bincount(cell, minlength=w * h).astype(np.uint32).reshape(h, w)
+    if reduction == "count_cat":
+        idx = cell * ncat + codes[keep]
+        return np.bincount(idx, minlength=w * h * ncat).astype(np.uint32).reshape(h, w, ncat)
+    vals = v[keep].astype(np.float64)
+    cnt = np.bincount(cell, minlength=w * h)
+    if reduction in ("sum", "mean"):
+        out = np.bincount(cell, weights=vals, minlength=w * h)
+        out = out / np.maximum(cnt, 1) if reduction == "mean" else out
+    else:
+        out = np.full(w * h, np.inf if reduction == "min" else -np.inf)
+        (np.minimum if reduction == "min" else np.maximum).at(out, cell, vals)
+    out[cnt == 0] = np.nan
+    return out.reshape(h, w)
+
+
+@pytest.fixture(scope="module")
+def edges():
+    """Points on and next to every pixel edge of a view far from zero, with NaNs."""
+    rng = np.random.default_rng(17)
+    x0, x1, y0, y1 = 1e6 - 0.5, 1e6 + 2.5, -0.4, 2.1
+    xe = x0 + np.arange(WIDTH + 1) * ((x1 - x0) / WIDTH)
+    ye = y0 + np.arange(HEIGHT + 1) * ((y1 - y0) / HEIGHT)
+    step = float(np.spacing(np.float32(4.0)))
+    near = lambda e: np.concatenate([e + k * step for k in (-2, -1, 0, 1, 2)])  # noqa: E731
+    xn, yn = near(xe), near(ye)
+    x = np.concatenate([xn, rng.uniform(x0, x1, yn.size), rng.normal(1e6, 1, 5000)])
+    y = np.concatenate([rng.uniform(y0, y1, xn.size), yn, rng.normal(0.5, 1, 5000)])
+    v = rng.normal(size=x.size).astype(np.float32)
+    v[rng.random(x.size) < 0.05] = np.nan
+    x[rng.random(x.size) < 0.02] = np.nan
+    codes = rng.integers(-1, 4, x.size).astype(np.int32)
+    return x, y, v, codes, ((x0, x1), (y0, y1))
+
+
+@pytest.mark.parametrize("reduction", ["count", "sum", "mean", "min", "max", "count_cat"])
+def test_origin_bins_like_datashader_js(edges, reduction):
+    x, y, v, codes, (xr, yr) = edges
+    origin = server.data_origin(x, y)
+    want = js_aggregate(x, y, v, codes, 3, origin, xr, yr, WIDTH, HEIGHT, reduction)
+    kw = dict(x_range=xr, y_range=yr, width=WIDTH, height=HEIGHT, reduction=reduction)
+    kw |= dict(codes=codes, ncat=3) if reduction == "count_cat" else dict(values=v)
+    got = server.aggregate(x, y, origin="min", **kw)
+    assert got.dtype == want.dtype
+    np.testing.assert_array_equal(got, want)
+    # The float64 rule puts some of these points in the neighbouring pixel.
+    if reduction in ("count", "count_cat"):
+        assert (server.aggregate(x, y, **kw) != want).any()
+
+
+def test_service_with_origin(edges):
+    x, y, v, codes, (xr, yr) = edges
+    cat = pd.Categorical.from_codes(np.where(codes < 3, codes, -1), list("abc"))
+    svc = AggregationService(x, y, {"v": v, "cat": cat}, origin="min")
+    assert svc.origin == (np.nanmin(x), np.nanmin(y))
+    # Spatial queries read the absolute coordinates; only the binned copies are offsets.
+    np.testing.assert_array_equal(svc.x, x)
+    assert svc._bx.dtype == np.float32
+    req = {"id": 4, "x_range": xr, "y_range": yr, "width": WIDTH, "height": HEIGHT, "column": "v"}
+    for reduction in ("count", "mean", "count_cat"):
+        r = {**req, "reduction": reduction, "column": "cat" if reduction == "count_cat" else "v"}
+        agg, meta = decode_aggregate(svc.handle(r))
+        want = js_aggregate(x, y, v, codes, 3, svc.origin, xr, yr, WIDTH, HEIGHT, reduction)
+        # Float aggregates go out as float32, as the browser holds them.
+        np.testing.assert_array_equal(
+            agg, want.astype(np.float32) if want.dtype.kind == "f" else want
+        )
+        assert meta["id"] == 4
+    mask = np.arange(x.size) % 3 == 0
+    np.testing.assert_array_equal(
+        svc.aggregate({**req, "reduction": "count"}, mask=mask),
+        js_aggregate(
+            x[mask], y[mask], v[mask], None, 0, svc.origin, xr, yr, WIDTH, HEIGHT, "count"
+        ),
+    )
+    explicit = AggregationService(x, y, origin=(1e6 - 7, -9))
+    assert explicit.origin == (1e6 - 7, -9)
+    assert AggregationService(x, y).origin is None
+
+
+def test_data_origin():
+    nan, inf = np.nan, np.inf
+    assert server.data_origin([3.0, nan, 1.5], [nan, 2.0, -1.0]) == (1.5, -1.0)
+    assert server.data_origin([nan], []) == (0.0, 0.0)
+    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (0.0, 1.0)
+
+
+def test_bad_origins():
+    x = np.zeros(3)
+    kw = dict(x_range=(0, 1), y_range=(0, 1), width=2, height=2)
+    for origin in ["max", (0.0, np.nan), (np.inf, 0.0)]:
+        with pytest.raises(ValueError, match="origin"):
+            server.aggregate(x, x, origin=origin, **kw)
+    with pytest.raises(ValueError, match="float32 offsets"):
+        server.server_aggregate(x, x, (0, 1), (0, 1), 2, 2, "count", origin=(0.0, 0.0))
+
+
+def test_backend_without_origin_support(edges):
+    x, y, *_ = edges
+    server.register_backend("no_origin", lambda x, y, **kw: None)
+    server.register_backend(
+        "plain",
+        lambda x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat: "ok",
+    )
+    try:
+        kw = dict(x_range=(0, 1), y_range=(0, 1), width=2, height=2)
+        with pytest.raises(ValueError, match="cannot bin with an origin"):
+            server.aggregate(x, y, origin="min", backend="plain", **kw)
+        assert server.aggregate(x, y, backend="plain", **kw) == "ok"
+        assert server.aggregate(x, y, origin="min", backend="no_origin", **kw) is None
+    finally:
+        server._BACKENDS.pop("no_origin")
+        server._BACKENDS.pop("plain")
+
+
 # ---------------------------------------------------------------- selections and hover rows
 
 

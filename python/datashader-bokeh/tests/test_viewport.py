@@ -115,10 +115,10 @@ def test_small_views_ship_their_rows_and_box():
     for k, col in h.columns.items():
         np.testing.assert_array_equal(r.source.data[k], col[rows])
         assert r.source.data[k].dtype == col.dtype
-    # The aggregate answering the same request bins like the browser will: from the rows' minimum.
+    # The aggregate answering the same request bins like the browser will: from the renderer's origin.
     [request] = agg.requests
     assert request["id"] == 7
-    assert request["origin"] == (h.columns["x"][rows].min(), h.columns["y"][rows].min())
+    assert request["origin"] == h.origin == tuple(r.origin) == (h.columns["x"].min(), h.columns["y"].min())
 
 
 def test_falls_back_to_the_view_without_margin():

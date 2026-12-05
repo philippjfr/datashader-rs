@@ -68,7 +68,9 @@ class ViewportHybrid:
     ``AggregationService`` over the quantized columns and its ``SpatialIndex``; ``index`` needs
     ``count_box(x_range, y_range, limit)`` and ``select_box(x_range, y_range)`` (a uint64
     bitmask). The service also answers selection and hover requests when ``serve_rows`` is true
-    (the default when it is the built-in one).
+    (the default when it is the built-in one). Requests carry ``origin``, the renderer's
+    ``origin`` (the smallest finite x and y when it is None): the browser stores every region's
+    rows as float32 offsets from it, and the service bins from it with the browser's rule.
 
     ``region`` is the box the browser holds, or None; ``shipped`` counts the boxes sent and
     ``shipped_rows`` their rows.
@@ -105,16 +107,21 @@ class ViewportHybrid:
         self.shipped_rows = 0
         self._pending = None
 
+        xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
+        if renderer.origin is not None:
+            self.origin = tuple(renderer.origin)
+        else:
+            # Every region's rows are uploaded from this origin, so the server bins them alike.
+            self.origin = None if xr is None or yr is None else (xr[0], yr[0])
+            renderer.origin = self.origin
+        if renderer.data_bounds is None and xr is not None and yr is not None:
+            renderer.data_bounds = (*xr, *yr)
+
         service = None
         if aggregate is None or index is None:
-            service = _service(renderer, self.columns, names)
+            service = _service(renderer, self.columns, names, self.origin)
         self._aggregate = aggregate or (lambda cols, request: service.handle(request))
         self.index = index if index is not None else service.index
-
-        xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
-        self.origin = None if xr is None or yr is None else (xr[0], yr[0])
-        if renderer.data_bounds is None and self.origin is not None:
-            renderer.data_bounds = (*xr, *yr)
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.resident_region = None
         renderer.aggregation = "server"
@@ -152,21 +159,14 @@ class ViewportHybrid:
     def _answer(self, request):
         self._pending = None
         found = self.box_for(request["x_range"], request["y_range"])
-        origin = self.origin
         if found is not None:
             box, n = found
             rows = _rows(self.index.select_box(*box), self.rows)
             if len(rows) != n:
                 raise RuntimeError(f"the index counted {n} rows in {box} but selected {len(rows)}")
-            subset = {k: v[rows] for k, v in self.columns.items()}
-            xr = _finite_range(subset[self.renderer.x])
-            yr = _finite_range(subset[self.renderer.y])
-            if xr is not None and yr is not None:
-                # The browser stores the rows as float32 offsets from their own minimum.
-                origin = (xr[0], yr[0])
-            self._pending = (box, subset)
+            self._pending = (box, {k: v[rows] for k, v in self.columns.items()})
             log.debug("ViewportHybrid: sending %d rows in %s", n, box)
-        return self._aggregate(self.columns, {**request, "origin": origin})
+        return self._aggregate(self.columns, {**request, "origin": self.origin})
 
     def _ship(self):
         pending, self._pending = self._pending, None

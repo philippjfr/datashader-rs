@@ -81,8 +81,9 @@ def _finite_range(col):
     return (float(finite.min()), float(finite.max())) if len(finite) else None
 
 
-def _service(renderer, columns, names):
-    """A ``datashader_rs.AggregationService`` over ``columns``, the quantized columns."""
+def _service(renderer, columns, names, origin):
+    """A ``datashader_rs.AggregationService`` over ``columns``, the quantized columns, binning with
+    the browser's float32 rule from ``origin`` so that its aggregates equal the browser's."""
     try:
         from datashader_rs.server import AggregationService
     except ImportError as e:
@@ -98,12 +99,12 @@ def _service(renderer, columns, names):
         codes = columns[renderer.category]
         cats = names if names is not None else [str(i) for i in range(int(codes.max(initial=-1)) + 1)]
         extra[renderer.category] = pd.Categorical.from_codes(codes.astype(np.int32), categories=cats)
-    return AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32")
+    return AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32", origin=origin)
 
 
-def _service_aggregate(renderer, columns, names):
+def _service_aggregate(renderer, columns, names, origin):
     """An aggregate callback on ``datashader_rs.AggregationService`` over ``columns``."""
-    service = _service(renderer, columns, names)
+    service = _service(renderer, columns, names, origin)
     return lambda cols, request: service.handle(request)
 
 
@@ -125,9 +126,10 @@ class ProgressiveStart:
     ``aggregate(columns, request)`` answers an aggregate request (see
     :meth:`DatashaderRenderer.on_aggregate_request`) from ``columns``, the quantized columns the
     browser will receive; aggregating those rather than the original data is what makes the
-    switch invisible. The request also carries ``origin``, the smallest finite x and y of those
-    columns: the browser stores coordinates as float32 offsets from it, because the hand-over
-    uploads every row at once. It defaults to a ``datashader_rs.AggregationService``.
+    switch invisible. The request also carries ``origin``, the renderer's ``origin`` (set to the
+    smallest finite x and y of those columns when it is None): the browser stores coordinates as
+    float32 offsets from it. It defaults to a ``datashader_rs.AggregationService`` that bins from
+    the same origin with the browser's float32 rule.
 
     ``aggregation``, ``client_rows_allowed`` and ``limits`` go to the resolver, with the bytes of
     the columns beyond what it assumes for the reduction (``extra_bytes_per_row``); with
@@ -167,12 +169,15 @@ class ProgressiveStart:
         self.decision = None
         self.state = "server"
         self.sent = 0
-        self._aggregate = aggregate or _service_aggregate(renderer, self.columns, names)
-
         xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
-        self.origin = None if xr is None or yr is None else (xr[0], yr[0])
-        if renderer.data_bounds is None and self.origin is not None:
+        if renderer.origin is not None:
+            self.origin = tuple(renderer.origin)
+        else:
+            self.origin = None if xr is None or yr is None else (xr[0], yr[0])
+            renderer.origin = self.origin
+        if renderer.data_bounds is None and xr is not None and yr is not None:
             renderer.data_bounds = (*xr, *yr)
+        self._aggregate = aggregate or _service_aggregate(renderer, self.columns, names, self.origin)
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.aggregation = "server"
         renderer.on_aggregate_request(lambda request: self._aggregate(self.columns, {**request, "origin": self.origin}))

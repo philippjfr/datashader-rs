@@ -244,6 +244,7 @@ dependencies = [
  "datashader-wgsl",
  "futures-channel",
  "pollster",
+ "serde_json",
  "wgpu",
 ]
 

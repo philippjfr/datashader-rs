@@ -28,6 +28,21 @@ for (const entry of entries) {
     assert.deepEqual(Array.from(cat.data), [1, 1, 0, 0, 0, 0, 1, 2]);
   });
 
+  test(`${entry}: upload with an explicit origin`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([1e6 + 0.1, 1e6 + 0.6, NaN]);
+    const y = new Float64Array([2, 3, 4]);
+    const auto = await ds.upload(x, y, null, { backend: 'cpu' });
+    assert.deepEqual([auto.ox, auto.oy], [1e6 + 0.1, 2]);
+    const pts = await ds.upload(x, y, null, { backend: 'cpu', origin: [1e6 - 4, -3] });
+    assert.deepEqual([pts.ox, pts.oy], [1e6 - 4, -3]);
+    const cv = new ds.Canvas({ width: 2, height: 2, xRange: [1e6, 1e6 + 1], yRange: [2, 4], backend: 'cpu' });
+    assert.deepEqual(Array.from((await cv.points(pts)).data), [1, 0, 0, 1]);
+    for (const origin of [[0], [0, NaN], [Infinity, 0]]) {
+      await assert.rejects(ds.upload(x, y, null, { backend: 'cpu', origin }), /origin must be two finite numbers/);
+    }
+  });
+
   test(`${entry}: cellAt and readCell`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const x = new Float64Array([0, 0.25, 0.75, 1]);
