@@ -34,7 +34,9 @@ VIEWS = [
 def _blobs(rng, n):
     centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
     idx = rng.integers(0, 3, n)
-    pts = centers[idx] + rng.normal(0, 1, (n, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    pts = (
+        centers[idx] + rng.normal(0, 1, (n, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    )
     v = (np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0)).astype(np.float32)
     return pts[:, 0], pts[:, 1], v, idx.astype(np.int16)
 
@@ -55,11 +57,22 @@ def _gen_edges():
     w, h = FRAME
     xs, ys = [], []
     for (x0, x1), (y0, y1) in VIEWS:
-        for lo, hi, n, other_lo, other_hi, out in ((x0, x1, w, y0, y1, xs), (y0, y1, h, x0, x1, ys)):
+        for lo, hi, n, other_lo, other_hi, out in (
+            (x0, x1, w, y0, y1, xs),
+            (y0, y1, h, x0, x1, ys),
+        ):
             edges = lo + np.arange(n + 1) * ((hi - lo) / n)
-            ulp32 = np.spacing(np.float32(max(abs(lo), abs(hi)) + 8.0)).astype(np.float64)
+            ulp32 = np.spacing(np.float32(max(abs(lo), abs(hi)) + 8.0)).astype(
+                np.float64
+            )
             near = np.concatenate(
-                [edges, np.nextafter(edges, -np.inf), np.nextafter(edges, np.inf), edges - ulp32, edges + ulp32]
+                [
+                    edges,
+                    np.nextafter(edges, -np.inf),
+                    np.nextafter(edges, np.inf),
+                    edges - ulp32,
+                    edges + ulp32,
+                ]
             )
             other = rng.uniform(other_lo, other_hi, near.size)
             if out is xs:
@@ -93,7 +106,12 @@ def _gen_dirty():
     return {"x": x, "y": y, "v": v, "cat": cat}
 
 
-_GENERATORS = {"blobs": _gen_blobs, "edges": _gen_edges, "far": _gen_far, "dirty": _gen_dirty}
+_GENERATORS = {
+    "blobs": _gen_blobs,
+    "edges": _gen_edges,
+    "far": _gen_far,
+    "dirty": _gen_dirty,
+}
 # x offset of each dataset's views from VIEWS.
 OFFSETS = {"blobs": 0.0, "edges": 0.0, "far": 1e6, "dirty": 0.0}
 DATASETS = list(_GENERATORS)
@@ -118,7 +136,9 @@ def dataset(name):
     data = _GENERATORS[name]()
     got = checksum(data)
     if got != SHA256[name]:
-        raise RuntimeError(f"parity dataset {name!r} has checksum {got}, expected {SHA256[name]}")
+        raise RuntimeError(
+            f"parity dataset {name!r} has checksum {got}, expected {SHA256[name]}"
+        )
     return data
 
 

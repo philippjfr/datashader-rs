@@ -281,19 +281,25 @@ def test_service_with_origin(edges):
     cat = pd.Categorical.from_codes(np.where(codes < 3, codes, -1), list("abc"))
     svc = AggregationService(x, y, {"v": v, "cat": cat}, origin="min")
     assert svc.origin == (np.nanmin(x), np.nanmin(y))
-    assert svc.x.dtype == np.float32 and svc._values["v"].dtype == np.float32
+    # Spatial queries read the absolute coordinates; only the binned copies are offsets.
+    np.testing.assert_array_equal(svc.x, x)
+    assert svc._bx.dtype == np.float32
     req = {"id": 4, "x_range": xr, "y_range": yr, "width": WIDTH, "height": HEIGHT, "column": "v"}
     for reduction in ("count", "mean", "count_cat"):
         r = {**req, "reduction": reduction, "column": "cat" if reduction == "count_cat" else "v"}
         agg, meta = decode_aggregate(svc.handle(r))
         want = js_aggregate(x, y, v, codes, 3, svc.origin, xr, yr, WIDTH, HEIGHT, reduction)
         # Float aggregates go out as float32, as the browser holds them.
-        np.testing.assert_array_equal(agg, want.astype(np.float32) if want.dtype.kind == "f" else want)
+        np.testing.assert_array_equal(
+            agg, want.astype(np.float32) if want.dtype.kind == "f" else want
+        )
         assert meta["id"] == 4
     mask = np.arange(x.size) % 3 == 0
     np.testing.assert_array_equal(
         svc.aggregate({**req, "reduction": "count"}, mask=mask),
-        js_aggregate(x[mask], y[mask], v[mask], None, 0, svc.origin, xr, yr, WIDTH, HEIGHT, "count"),
+        js_aggregate(
+            x[mask], y[mask], v[mask], None, 0, svc.origin, xr, yr, WIDTH, HEIGHT, "count"
+        ),
     )
     explicit = AggregationService(x, y, origin=(1e6 - 7, -9))
     assert explicit.origin == (1e6 - 7, -9)

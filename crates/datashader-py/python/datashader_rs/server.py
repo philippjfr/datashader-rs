@@ -269,12 +269,12 @@ class AggregationService:
     half the bytes at float32 precision, which is what the browser shades in anyway.
 
     ``origin`` makes the aggregates identical to the browser's: ``"min"`` (the data minimum,
-    as datashader.js picks it) or an ``(x, y)`` pair. Coordinates are then stored once as
-    float32 offsets from it and values as float32, pixels follow datashader.js's float32
-    rule, and float aggregates go out as float32 unless ``value_dtype`` says otherwise. Give
-    the browser the same origin (``DatashaderRenderer.origin = svc.origin``) so that both
-    sides offset from the same point. With ``origin=None`` (the default) aggregates match
-    ``ds.Canvas.points``.
+    as datashader.js picks it) or an ``(x, y)`` pair. The float32 offsets of the coordinates
+    from it are kept next to them (``x`` and ``y`` stay absolute), values are binned as
+    float32, pixels follow datashader.js's float32 rule, and float aggregates go out as
+    float32 unless ``value_dtype`` says otherwise. Give the browser the same origin
+    (``DatashaderRenderer.origin = svc.origin``) so that both sides offset from the same
+    point. With ``origin=None`` (the default) aggregates match ``ds.Canvas.points``.
     """
 
     def __init__(
@@ -290,13 +290,16 @@ class AggregationService:
         value_dtype: str | None = None,
         origin=None,
     ):
-        self.origin = _origin(origin, x, y)
-        if self.origin is None:
-            self.x = _float_column(x)
-            self.y = _float_column(y, self.x.dtype)
-        else:
-            self.x = _offsets(_float_column(x), self.origin[0])
-            self.y = _offsets(_float_column(y), self.origin[1])
+        self.x = _float_column(x)
+        self.y = _float_column(y, self.x.dtype)
+        self.origin = _origin(origin, self.x, self.y)
+        # What the backend bins: the columns themselves, or their float32 offsets from the
+        # origin. x and y stay absolute for anything else that reads them (spatial queries).
+        self._bx, self._by = self.x, self.y
+        if self.origin is not None:
+            self._bx = _offsets(self.x, self.origin[0])
+            self._by = _offsets(self.y, self.origin[1])
+        self._binned_values: dict[str, np.ndarray] = {}
         if self.y.shape != self.x.shape:
             raise ValueError("x and y must have the same length")
         self._values: dict[str, np.ndarray] = {}
@@ -341,14 +344,19 @@ class AggregationService:
             if req.column not in self._values:
                 raise ValueError(f"unknown values column {req.column!r}")
             values = self._values[req.column]
+            if self.origin is not None and values.dtype != np.float32:
+                # Converted on first use and kept: the browser holds values as float32.
+                if req.column not in self._binned_values:
+                    self._binned_values[req.column] = values.astype(np.float32)
+                values = self._binned_values[req.column]
         elif req.reduction != "count":
             raise ValueError(f"{req.reduction} needs a values column")
         cells = req.width * req.height * (ncat or 1)
         if cells > self.max_cells:
             raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
         return _dispatch(
-            self.x,
-            self.y,
+            self._bx,
+            self._by,
             x_range=req.x_range,
             y_range=req.y_range,
             width=req.width,
