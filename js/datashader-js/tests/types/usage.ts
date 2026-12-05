@@ -42,6 +42,8 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const img: ImageData = shade(agg, opts);
   const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1 });
   const gpuAgg = await cvs.points(pts, null, { agg: 'count_cat', keepOnGpu: true });
+  const box: Selection = Selection.fromIndices(2, [1]);
+  const split: Aggregate = await cvs.points(pts, null, { selection: box, selectionMode: 'split', keepOnGpu: true });
   const { shade_ms } = await shadeToCanvas(gpuAgg, canvas, { colorKey: ['#ff0000'], background: '#000000' });
   const { lo, hi } = normalize(agg as { data: Float32Array }, 'eq_hist');
   const spread: { data: Float32Array; px: number } = dynspreadAggregate(new Float32Array(4), 2, 2);
@@ -62,10 +64,12 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   wasmInline.registerWasmBackend({ auto: false });
   const sameClass: boolean = wasmInline.WasmPoints === WasmPoints;
   const fallback: string = await bundleWasm.fallbackBackend();
-  void [data, value, img, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback];
+  void [data, value, img, split, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback];
 
   // @ts-expect-error unknown reduction
   await cvs.points(x, y, { agg: 'median' });
+  // @ts-expect-error unknown selection mode
+  await cvs.points(x, y, { selection: Selection.full(2), selectionMode: 'both' });
   // @ts-expect-error unknown normalization
   shade(agg, { how: 'sqrt' });
 
