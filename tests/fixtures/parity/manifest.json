@@ -1,0 +1,5590 @@
+{
+ "version": 1,
+ "generator": "tests/fixtures/parity/generate.py",
+ "datashader": "0.19.1",
+ "edge_margin": 0.001,
+ "datasets": {
+  "rand": {
+   "n": 5979,
+   "ncat": 5,
+   "origin": [
+    -4.479306076065207,
+    -50.0
+   ],
+   "columns": {
+    "x": {
+     "file": "data/rand_x.f64",
+     "dtype": "float64",
+     "sha256": "d5ed8fdfb596e5272413526232b1c7450bbf72cd08c23018c3a49cab2fd70c33"
+    },
+    "y": {
+     "file": "data/rand_y.f64",
+     "dtype": "float64",
+     "sha256": "e8e4dba70f10048618519403a68ade5931b50c70b3202791f678d20525bb7aff"
+    },
+    "v": {
+     "file": "data/rand_v.f64",
+     "dtype": "float64",
+     "sha256": "c389c2d1c63b58d4dd234e432367ba5caeb3a78617f6f457cd32107f3d6a53ce"
+    },
+    "c": {
+     "file": "data/rand_c.i32",
+     "dtype": "int32",
+     "sha256": "ef5b0598652d032f291cff207ac9c20d8c8ab9200fb58d1f5825e3998a2085da"
+    }
+   }
+  },
+  "far": {
+   "n": 3008,
+   "ncat": 3,
+   "origin": [
+    999995.9414340348,
+    -500050.0
+   ],
+   "columns": {
+    "x": {
+     "file": "data/far_x.f64",
+     "dtype": "float64",
+     "sha256": "f8ec7bfe86f9a95d385cddc80e5f87edc3c463903d6a50da88bd0c901473c80e"
+    },
+    "y": {
+     "file": "data/far_y.f64",
+     "dtype": "float64",
+     "sha256": "a8a43c7779dd076ded3689bca8f2a8e1c92a45ad957bec55d7582db888e6d420"
+    },
+    "v": {
+     "file": "data/far_v.f64",
+     "dtype": "float64",
+     "sha256": "d7627e4ffaf15dc198514f7a6c63dca09dda25ed6434f9ee5a5893a68095b887"
+    },
+    "c": {
+     "file": "data/far_c.i32",
+     "dtype": "int32",
+     "sha256": "5594109b873e48f5773068a3bbb3679a7031c2aff098e590a2f8966c9f98fb13"
+    }
+   }
+  },
+  "nocols": {
+   "n": 2034,
+   "ncat": 0,
+   "origin": [
+    -3.499448509228898,
+    -50.0
+   ],
+   "columns": {
+    "x": {
+     "file": "data/nocols_x.f64",
+     "dtype": "float64",
+     "sha256": "4c33822262b9387a625dd70f26c2fff65e08555d1834c436203f053f6825a3b1"
+    },
+    "y": {
+     "file": "data/nocols_y.f64",
+     "dtype": "float64",
+     "sha256": "ac5c419c79f34625c050c697e40a889b31dbd809ecc4889ed3efbc860cf01401"
+    }
+   }
+  },
+  "clustered": {
+   "n": 2038,
+   "ncat": 2,
+   "origin": [
+    -3.392356786692742,
+    -50.0
+   ],
+   "columns": {
+    "x": {
+     "file": "data/clustered_x.f64",
+     "dtype": "float64",
+     "sha256": "b20eae07da8142bb74d685bea1ba1f348c2be8dae0f23c964c45f974bde4f3fa"
+    },
+    "y": {
+     "file": "data/clustered_y.f64",
+     "dtype": "float64",
+     "sha256": "206ee5d1cd6531e837f4cfa7315fdba72d261fee1070a5e6a6af18eb0c790b1c"
+    },
+    "v": {
+     "file": "data/clustered_v.f64",
+     "dtype": "float64",
+     "sha256": "b6fbd9828b4bff90aac86db61ad36048559b83b37f942d9d77f11e1f42fd64da"
+    },
+    "c": {
+     "file": "data/clustered_c.i32",
+     "dtype": "int32",
+     "sha256": "e3128a36a4fb7c8c87f7ef8b74a84ce70c4bad084c753120dbbfcaaa31838bea"
+    }
+   }
+  },
+  "empty": {
+   "n": 0,
+   "ncat": 2,
+   "origin": [
+    0.0,
+    0.0
+   ],
+   "columns": {
+    "x": {
+     "file": "data/empty_x.f64",
+     "dtype": "float64",
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "y": {
+     "file": "data/empty_y.f64",
+     "dtype": "float64",
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "v": {
+     "file": "data/empty_v.f64",
+     "dtype": "float64",
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "c": {
+     "file": "data/empty_c.i32",
+     "dtype": "int32",
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "rand-37x23-count",
+   "dataset": "rand",
+   "agg": "count",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "ecf1e5f6241f596e65923a2008c19e8781e311a95a48ee101ca87370e4ea4acf",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "560041ad35910e684a22c591684e344c1fff79fb91871b70eb4ba3c454f9de74",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-37x23-sum",
+   "dataset": "rand",
+   "agg": "sum",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "ba7b4820a40fda2d5afdf8504b36253c1f6ab7ec5ff3488dd3a4443601649f92",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "784f113683c62d6d0ac5a16277deb8241e5dc4c5d17b55052e323b08c99c04d2",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-37x23-min",
+   "dataset": "rand",
+   "agg": "min",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "527c4ec08bd03184955a22d5c506266570e4dac670f5a5c66b70dbb731e28f92",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "9ceb3442385815006823ebe49f38a44359acbf3c14aa1338bf1d9071dc27fe34",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-37x23-max",
+   "dataset": "rand",
+   "agg": "max",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "2a184b7172bf19831462479ea93bc2cfcef5957eb5f3f514fcb77382aa9c3555",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "c8c478c5619ddbda6bc40f36ef458717be77ceb7ac11d124c2d278f37f5ef34a",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-37x23-mean",
+   "dataset": "rand",
+   "agg": "mean",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "d5b442eb02a84dab49837c0c4e8371b768ace36cfdaf97b41372ab06d874f00f",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "6e703cedbe9dca5704698fe117155c9d2e592ee76eb0d2b0750c50f9d668d0cb",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-37x23-count_cat",
+   "dataset": "rand",
+   "agg": "count_cat",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      5
+     ],
+     "sha256": "6c783db02e6642fbf1d907fd883283818d9ef084964dc96fe3702e335e348118",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      5
+     ],
+     "sha256": "82b31330580555b0ddbd9b087e53793d6a5a0be52ef3bbaf15876d7a0471038a",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-count",
+   "dataset": "rand",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b3f106a77cba31065ce98428999e8e37b7e18d3fb772da701bbbfb41eef5d1fc",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "799674981479e7b11b05e88fba059d6d3c3c522a07c3a434e22ae1f3a9e74489",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-sum",
+   "dataset": "rand",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7221ed07bac2c465ef69dd206fb50753fe001b87b4850d11302f39445960c589",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7919062a28ddae3bf02e6c7a2d88d98fbcad96c6aa866d36407632915216eac5",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-min",
+   "dataset": "rand",
+   "agg": "min",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "e74a2a75b4720c5ba31522c9321e81fce0648aaff7de3fe44bcc376ebdec9df5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "1df2fbccf8a751e38def8a4337ef58bf48ff2870521adc0cfc5b791aeb9946ef",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-max",
+   "dataset": "rand",
+   "agg": "max",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "acdaf5f365c4a616468886cc40259f82903d5a4db349791328d80e3d032e4a5f",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "57b9f4ceb4295d9013f2690303bd1517ffe6a21728211c03b4ba9df2db6af237",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-mean",
+   "dataset": "rand",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "116021b67653bf8e0fe72a42b789060287f5caed2122b772f164b2c7a0f1eec9",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "4c0c2280de7fa4d5168d9fbc6ef7743704dcebe85b17f2c8ba3b94bf43d81a48",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-count_cat",
+   "dataset": "rand",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      5
+     ],
+     "sha256": "3edb74473d7a94c014cb61fcb76945a1ab17f695fd0d73939fcc05328ad858d8",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      5
+     ],
+     "sha256": "0392bd247c24af112b79d2b25eb8aab3ef8fe1712d83094e43895a6667ce7f6a",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-count",
+   "dataset": "rand",
+   "agg": "count",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "563e8041421f440a8dc9351dce71044125ddcfdcbf7c15f40cf34655aefb1d6f",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "a664916f909b2b97a68c617f60c60e4b04196897b45fa365cf7733066430a488",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-sum",
+   "dataset": "rand",
+   "agg": "sum",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "023352f11da803e10cf4b90eda20fdb2853753b58abd5149b48637c9fc3b6d09",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "9b82d92f2e091f7391743e9c55a002e253ebec045a048934ede4b44c4ddd49e6",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-min",
+   "dataset": "rand",
+   "agg": "min",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "34369c0b606cabda2afcc32770d889e07599d5ee01b473f78cc7a4f1aa2a798f",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "34369c0b606cabda2afcc32770d889e07599d5ee01b473f78cc7a4f1aa2a798f",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-max",
+   "dataset": "rand",
+   "agg": "max",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e5e8ed31a85035b3c54a6120da18be1b003198141ace9aff0b125359dbf24f0b",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e5e8ed31a85035b3c54a6120da18be1b003198141ace9aff0b125359dbf24f0b",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-mean",
+   "dataset": "rand",
+   "agg": "mean",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "0bc1c3d78a0a299fad7c31cada4a5097f74205cff387b69dc2a7a8b2dc9466c9",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "a3d67bf9c0e35781bc28255b823238d21490a098361f2ea7cd3cda4838874980",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-count_cat",
+   "dataset": "rand",
+   "agg": "count_cat",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      5
+     ],
+     "sha256": "9cd2f63f69a58bcd438e87bb676aa4183315300741195b958f3b3b7f21824ffa",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      5
+     ],
+     "sha256": "bc22b913c95b56ebe2bd5f992cca0c9f87dff828014602b17383a8cd4534bb97",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-count",
+   "dataset": "rand",
+   "agg": "count",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "8e7c8b0f9515488c3eb12541eb9887eb26dd06fc28ece0cced10f33a03cb5bd6",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "8c5bababac2be7863f74f15b69996892624efcc4a65d9cb0c6d175136212868b",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-sum",
+   "dataset": "rand",
+   "agg": "sum",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "02c8f25ee97c43b442c47bbf07eb7aad35d2d1f1d98685c9bcc2fc8718988f0b",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "a22333ecdc15a9fbae47a8770af64c96d888be17cb3a75c9b46aa5adda917b37",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-min",
+   "dataset": "rand",
+   "agg": "min",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "0571cd5e6dc503e0b0b8a8b855d8cad90a20a14bac0716eee16f2ef8487f590b",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "4829b596bd4e8d36a26befa8469fd2be48186a047e8249146df6ccf0ae46ebfb",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-max",
+   "dataset": "rand",
+   "agg": "max",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "4ae0b9996de3577d950071066a7560cf8b13f81dddf90e5af770e9574ee51d6b",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "a8f6968fcebaa8558a8f0fa7184e84f36e95af7657ed666c848347ca8f2f98db",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-mean",
+   "dataset": "rand",
+   "agg": "mean",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "dd9791a16b527c28a1c5aa08096d1a463da628e256b7374c145596cc66f66054",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "d789b3b8bb0e1ccaa62603fb1b2af88cc59b108fadbaa63f47bf0a49978c1475",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-count_cat",
+   "dataset": "rand",
+   "agg": "count_cat",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      5
+     ],
+     "sha256": "29ba87d81c656bae5cb6c122fffaa494ad2509a69dadd2fba92d280d59ea61ae",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      5
+     ],
+     "sha256": "a9269efac3bec224d99c616788fc2a96ae7a280caad73fab37a6428eab335589",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-count",
+   "dataset": "rand",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b9bcb5de0875ce93908afe305d32e7f1a06364b71d70e431d2db0a7f3e2da2fd",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b9bcb5de0875ce93908afe305d32e7f1a06364b71d70e431d2db0a7f3e2da2fd",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-sum",
+   "dataset": "rand",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "5ac84b65ff6524327bbe96277644e86bbf386b87f337992c7da500375d8c8c59",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "5ac84b65ff6524327bbe96277644e86bbf386b87f337992c7da500375d8c8c59",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-min",
+   "dataset": "rand",
+   "agg": "min",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c2c3a7d95da06e45dc812f1edcdb9e0cd1d62f102c7261bf1af1ebfc4cda73c2",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c2c3a7d95da06e45dc812f1edcdb9e0cd1d62f102c7261bf1af1ebfc4cda73c2",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-max",
+   "dataset": "rand",
+   "agg": "max",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "4c5f5583e47c9891e4bacade83e4f634eb38caa321d41138c4b874439a96f3bb",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "4c5f5583e47c9891e4bacade83e4f634eb38caa321d41138c4b874439a96f3bb",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-mean",
+   "dataset": "rand",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "9e80a1ce8705ec8640f7e6d9a70d3ec0775cbbb829ac19ff3659c0aa988430db",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "9e80a1ce8705ec8640f7e6d9a70d3ec0775cbbb829ac19ff3659c0aa988430db",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-count_cat",
+   "dataset": "rand",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      5
+     ],
+     "sha256": "174cbf7ef40dc9b4ac1226d8244b00bfe95a93e2eb460d3ec2b3fed31bbf6d90",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      5
+     ],
+     "sha256": "174cbf7ef40dc9b4ac1226d8244b00bfe95a93e2eb460d3ec2b3fed31bbf6d90",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-count",
+   "dataset": "far",
+   "agg": "count",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "ddae444e854f8bdba3d07e8bb566a69b6db69d1bd4c5e0a0f73af68df4ee207e",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "ea264cb0847386544dd96e8b7372bf4eba186c968844d9e2a239d775a495ca12",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-sum",
+   "dataset": "far",
+   "agg": "sum",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "30fda1306fb4027e5e43f3af11699d6ddb42e5f912d96a7a89f92c6236967639",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "aeaaa5e6d57e86d8552319d39132839feb633f22c326f179510a41be247f2031",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-min",
+   "dataset": "far",
+   "agg": "min",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "6bdf0c80fb10fc96e83ca9aa7013ee6448786c8fe8eb54d738d04c35fdf10685",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "d8e44f7222bebc6bd714c65a7454a37b59d204072eddb551f2e8080ef764c00f",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-max",
+   "dataset": "far",
+   "agg": "max",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "57ba734c15ed173369a299ccec802bab566a21896c6325792d30e5dfbce62732",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "c204cdbbdac1cfc2bb9b3a0a539c3b12cdcee5f73a3757ba9649c59248dc646a",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-mean",
+   "dataset": "far",
+   "agg": "mean",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "5526558e9ec47a710c49910ea19b6e3bde5a38158d944816f58765ae600603c4",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "97d48ee013767eafc097a1c9ce3616bd3cddbb64474014d32040192b1d62c5db",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-count_cat",
+   "dataset": "far",
+   "agg": "count_cat",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      3
+     ],
+     "sha256": "62507ad53884e8ecea9784357df97145d799ab79df8c89457ea21acd0434bfe6",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      3
+     ],
+     "sha256": "639f49994a121a00c481524320c0a90c307e520121c7dd737c6405b0b8922af4",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-count",
+   "dataset": "far",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "cd73dfb159fd4e91f676c784e040d5647b685c3ff8483239ea5220b82e9877aa",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "5e31ac8b25b842123319b11c7142069983f99929f9a1cc682d4db8199edd6e31",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-sum",
+   "dataset": "far",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "37b142e1305204711fa3136f93147a98827e1a1382147455b92eb3a2e50f77d2",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "8bfa3e2fbbf1725788ad3fdb21d340cf21f71bb66dff4e198dda6b6950d1d47c",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-min",
+   "dataset": "far",
+   "agg": "min",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c7bb189dd3050ae9c5098a4f979f498e5ac7d43f66df24049d947a4d9edf1250",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "dffff84378377807462ae3a7a160ff9e90d898b7f1b49ad519f252add72d4fde",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-max",
+   "dataset": "far",
+   "agg": "max",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "2ce941b526e42d3eafd5a14996f4c57f5f27f81d820cb16c5d5ae1d166d27be3",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "bb26e91a1de124a7e35d284f99c461df454f6e3d2ffa9e7843791815fefa3871",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-mean",
+   "dataset": "far",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "4dd0e0623ecc1ffa4220b5580477570c3086dd32ec14c93b8e637528222b3177",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "02246010b0b3f38e46a1988465078725d7b65c453f5ef45b5cdeaf8375fa7ec6",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-count_cat",
+   "dataset": "far",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      3
+     ],
+     "sha256": "a25415bd7c9af9211542ed29f4b3ddb5bc97625a0dd01fdee67d92514ce99a22",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      3
+     ],
+     "sha256": "1b90dd6c22cd8cfe255c364334894f9c16371dd9808d8a838db85bcecc1a1636",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-count",
+   "dataset": "far",
+   "agg": "count",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "f42b85ce7c3708e15f8b93e8cb869684905f337648208e4ac6072e2297b2b513",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "2533130b8482213a92b7d9e8bde8e95bdd60f50eb9f6b03bf597d81de12cf90e",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-sum",
+   "dataset": "far",
+   "agg": "sum",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "549f38dc5e55bf7f929cda964f2ec1beb4a75acfd4d89b5b69b970776d91c159",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "3396b3b465c1347f09f62fd637a82b38269373bee5f154a738cd070031d59e35",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-min",
+   "dataset": "far",
+   "agg": "min",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "34369c0b606cabda2afcc32770d889e07599d5ee01b473f78cc7a4f1aa2a798f",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "34369c0b606cabda2afcc32770d889e07599d5ee01b473f78cc7a4f1aa2a798f",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-max",
+   "dataset": "far",
+   "agg": "max",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e5e8ed31a85035b3c54a6120da18be1b003198141ace9aff0b125359dbf24f0b",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e5e8ed31a85035b3c54a6120da18be1b003198141ace9aff0b125359dbf24f0b",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-mean",
+   "dataset": "far",
+   "agg": "mean",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "cc675a9a2f239fb65fe754efd83b945af9ca6d979350ca6227e79fb97c7fae4c",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "9a30db77373c806eef5fcdd3451b989766c01c58f297426a7dafefd0f12ee3a4",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-count_cat",
+   "dataset": "far",
+   "agg": "count_cat",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      3
+     ],
+     "sha256": "bb02ee4141d393e9d999efb3fb30093d772a6ef5ac498de8b731306c6a967dec",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      3
+     ],
+     "sha256": "ac41222c3653b27d30b8cc202d45646900949952676d357d9e4ad05253807308",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-count",
+   "dataset": "far",
+   "agg": "count",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "eb702e41128c6aadfcf8e8c97761d8c497e415d76d7b91b43bf61e37010fbc4e",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "ca49a6f03ebd3cb30ef710b67de9e1c45221f72eb68ca7d449419eda3a7be4cd",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-sum",
+   "dataset": "far",
+   "agg": "sum",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "238f15edffc144570fefd67c58a24231cc20144dadbdf35f1656256a583d1989",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "d3333030292b4374dba765e4b8b797a25b347add13ffe1f74197c05a519d085d",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-min",
+   "dataset": "far",
+   "agg": "min",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "f4235abd71e4366d55bfc0c23cb4cb58d87a156348f3ef44bc432bed2a4bdc8e",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "17ac7e578d4ef9177aa3201c30c4d1f2a7997a836fa68e79dd31cc86ed830057",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-max",
+   "dataset": "far",
+   "agg": "max",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "476831a526dfb5ac00afdcbcc65f721970ebb58dbdfe80e4992da8c46f954213",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "660fc96d0250cfa96963a9871ddb4330c6f4d479feb64eb6591c34af0325f4e8",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-mean",
+   "dataset": "far",
+   "agg": "mean",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "75bc2a1c7fd1260bcc2f1b2096b4cd8ec48a88098526f503594471859ad4c5be",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "d2a51ebf4b71037c2fa7c18f499ffab1ee7ec46c77abada200cc4a6b26d2d667",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-count_cat",
+   "dataset": "far",
+   "agg": "count_cat",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      3
+     ],
+     "sha256": "e4572db8648a632ce8592da355721124a23d8def7a589b68ac91010b7e4812a4",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      3
+     ],
+     "sha256": "bb4b93cfcdd393243e6afc1ed9b6c1240caf151fb4243eaee05bd3fcc1e4b423",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "nocols-37x23-count",
+   "dataset": "nocols",
+   "agg": "count",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/nocols-37x23-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "334f93c362ecf2843786de4e02d8af48bedf3f9b6dfae1939a2baa36609acdf3",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/nocols-37x23-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "c6df64846e208732ce7a831f8e63c7805ce7ed6eb8e7173f035dd90896b66665",
+     "x_range": [
+      1.499448537826538,
+      5.999448299407959
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "nocols-32x24-count",
+   "dataset": "nocols",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/nocols-32x24-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "1b4433ba39f115f1a3a266c70f782debae1611fc58898be05c744a027a9e9cf9",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/nocols-32x24-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "08998f77ac7a6470d4b4cf38f93adcd615342a2e3f85b8f56bf67c704f817d46",
+     "x_range": [
+      1.499448537826538,
+      5.999448299407959
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "nocols-1x1-count",
+   "dataset": "nocols",
+   "agg": "count",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/nocols-1x1-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "6dbb387dbc895b6b189c95f967a122d9d57e016cc34aa7dfe57c4b9e8e19e884",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/nocols-1x1-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "6611b627d10746d3d90072a43594ed46295e377689135210a6767e5c3a28f3d1",
+     "x_range": [
+      1.499448537826538,
+      5.999448299407959
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "nocols-3x70-count",
+   "dataset": "nocols",
+   "agg": "count",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/nocols-3x70-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "5e49d37033092b03ae3fe718c1fbc4cffbeb2a1d2183b62b4a659179f7742ff2",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/nocols-3x70-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "604cf03b60662371e158b9689d5544ad88dd531402a33c0fd17d08e57fe8cfc3",
+     "x_range": [
+      1.499448537826538,
+      5.999448299407959
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-count",
+   "dataset": "clustered",
+   "agg": "count",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "7ed636062a9f62c0b603b55fc9db71036b44b92a6b3608c43d1d69e202c315bf",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "f2d5431690e42d6adce1adaeedf69bb618c3c35e5d15900c3b282a3eba1f832a",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-sum",
+   "dataset": "clustered",
+   "agg": "sum",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "045c0ee13479307a87235de685012034a57e3830aaec2b18d3e2cfc9763ae201",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "fa0cabaceb12619b40eaa827623968e29a6a6dade302c440dec2acca148cb46b",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-min",
+   "dataset": "clustered",
+   "agg": "min",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "c90a66cee7cde3313a63d92e59e9331ebb8012ccfa895d5dba56598429b696d0",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "f71e9747a722a8d1cd4bc2cb2feb3c3c035349c3fb17d9ac2d71f3c4f6159a0c",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-max",
+   "dataset": "clustered",
+   "agg": "max",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "4afc8596cf08fb835f4310a412f9ac42b418a029d9e6e9e1c1a5d84b391d1699",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "a281a248abe31181cbebefcf0d62274e885458a293546dceed8ee32da74ba52c",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-mean",
+   "dataset": "clustered",
+   "agg": "mean",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "57c0ada15c9d8a5b115a64d18101def0dd9dfbe11c44c1624011b1c07cca2640",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "0d3cdbbaff6ba02fc0f134aebb7977982332754bf8673036d1932c313745c2b2",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-count_cat",
+   "dataset": "clustered",
+   "agg": "count_cat",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      2
+     ],
+     "sha256": "646167f96327fc91a1641fd0d1b677b50fdc724e8a0233c9d97637eab29bb55a",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      2
+     ],
+     "sha256": "86ba40c2cade5d6b8d4c8996073e748adf0933b3efbf4067c6df0e30a97c632d",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-count",
+   "dataset": "clustered",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "68f3fb18bca427dc1a1df4c9d644b62212b0fd215ced34574cd4a788cade11ef",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "00877911f1553e2e4b6f1be5cd2d57c75d13662b210b7dd0e94e38a79b46b77c",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-sum",
+   "dataset": "clustered",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "bacfda04ca5324134cbcef6dc01f4271580797b9a83df5fe4a5a39d948b66ee1",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c439ba9686a25345bbb5e24a23dde2a6a84c3d27be0f43cd80e6dba6e3e7a9ba",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-min",
+   "dataset": "clustered",
+   "agg": "min",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "808c57b99df83cbe2c94d6b2f9263e96f31282b911c5e678d30a454eb861905f",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "1fb87e451fee1bdf05fad3f0a770a117c1e4a981c5f6ed6e08392fdcfc60882b",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-max",
+   "dataset": "clustered",
+   "agg": "max",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7cd75ac33635163e1c824bd666cd11e292de9f9305e702ba3995a141a6b988c4",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "5143af792e6e59ea7e6b416b856017635dcf6c8d40fe30081e541367eb8aa1a8",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-mean",
+   "dataset": "clustered",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "95e99c0026e78b84803de1c981a76f16d3686ea4a066b7373ea3963df46bd2a6",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "3f2959b7a8cbea242561c6a233ea36a25385b3f6331895ac8a12639f3ea301c1",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-count_cat",
+   "dataset": "clustered",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      2
+     ],
+     "sha256": "c85553f21158a43131f49fed0363428c0676652e892dcf206bc0bc9d549159bb",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      2
+     ],
+     "sha256": "fa5ad30930633293ffb7ac05ac9f4cf8c3fbfbdae66b54e578612be2d3a74b75",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-count",
+   "dataset": "clustered",
+   "agg": "count",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "0b03e0c358554c60dba3ae000428b78e23defc7556630d51d47ba07a0a8f4ef2",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "5aefa12141e8bb3b061965d65329b8805e38b59eb2086b7b765c5f7bc60f4548",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-sum",
+   "dataset": "clustered",
+   "agg": "sum",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "2e2b2c4e0e1def6a6f09f73c8740bb83c28805b70ecae260d19dee7f5daaca9e",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "5f2b9c155801f442db955290c58d5cf181757eaed25edd91ef45ebc1759894c0",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-min",
+   "dataset": "clustered",
+   "agg": "min",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "236f9103c7e19fd6f5a71bb4ebb7dd9cf81791b10272f25f0b86b1037d57cc37",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "236f9103c7e19fd6f5a71bb4ebb7dd9cf81791b10272f25f0b86b1037d57cc37",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-max",
+   "dataset": "clustered",
+   "agg": "max",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e5e8ed31a85035b3c54a6120da18be1b003198141ace9aff0b125359dbf24f0b",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e5e8ed31a85035b3c54a6120da18be1b003198141ace9aff0b125359dbf24f0b",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-mean",
+   "dataset": "clustered",
+   "agg": "mean",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "cb714b38bebf20ef282a6f2d099ab28c186d75aa492f26c68dfa8aadd821fdc5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e6a3a6b3e671697ad8c0a8ef36d93a35c6043fd0bbf7ec6ce608b1d460639be8",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-count_cat",
+   "dataset": "clustered",
+   "agg": "count_cat",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      2
+     ],
+     "sha256": "67e20f814f2c7192a71e7ee87abf9cb8220ab49ec218ab72c4b34da8540bf6c0",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      2
+     ],
+     "sha256": "793822a4958366918f344349c60e8de9b9bd7602d311843488596666e9369bac",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-count",
+   "dataset": "clustered",
+   "agg": "count",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "43388f828c4d540fed7d2fc28a3294e7ffa80d8ddd5ff1fe03faf802c0a56f3a",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "7704b1d44a68d857b8523268a33fabcee74f03351e5ff7c16aebd94d7d8e1db2",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-sum",
+   "dataset": "clustered",
+   "agg": "sum",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "93b688ca97ef99690ca1ff263fc1f3c3415ea4eb0011c2c1547da0074045478a",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "c7e53531e9cbebb67f7f87c0bbdf634063efced16bb2cab2392adaef9f8511d6",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-min",
+   "dataset": "clustered",
+   "agg": "min",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "950e4e08e7076ba3f6c3e5db4ea4541f4d2281f90e9f30480ceb6758d3521c76",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "0dde446f27f544c086309d9e174ed9847a0092929f0575a3c463ed422d815d48",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-max",
+   "dataset": "clustered",
+   "agg": "max",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "3dd46a3fe05b616a27b96b5ddc67250e27767ddf565b78dc603927480d896570",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "7470dbcedd4cf31b0041f40a58a5015546fa65a38a7191841028fb65b13ce6c7",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-mean",
+   "dataset": "clustered",
+   "agg": "mean",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "fed99ff1d96b7c974d0dc1adb00c63ee0453800f74fae88d4d7dc98dbf635348",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "78e10214c79b4d18fa83630d9c175831dbd90f39db2ae5c61482a35148dc9ef4",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-count_cat",
+   "dataset": "clustered",
+   "agg": "count_cat",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      2
+     ],
+     "sha256": "8d265c7e2f0ea6b49e687b5bc897af23b06bcaf0e67aadc9c9885c7b367b2223",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      2
+     ],
+     "sha256": "e884f79c71269490d2b463b8f99e78a850e4e53ae6407f51948510ab5d21312d",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-count",
+   "dataset": "empty",
+   "agg": "count",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "c1a644a68322e92348cf9c4f2964d2fa439b303d94cd135068c2c26b69e4a899",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "c1a644a68322e92348cf9c4f2964d2fa439b303d94cd135068c2c26b69e4a899",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-sum",
+   "dataset": "empty",
+   "agg": "sum",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-min",
+   "dataset": "empty",
+   "agg": "min",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-max",
+   "dataset": "empty",
+   "agg": "max",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-mean",
+   "dataset": "empty",
+   "agg": "mean",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-count_cat",
+   "dataset": "empty",
+   "agg": "count_cat",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      2
+     ],
+     "sha256": "ec81b7c7740e017e145d0a44212e8f76204391eee54a797a67844988a550a723",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      23,
+      37,
+      2
+     ],
+     "sha256": "ec81b7c7740e017e145d0a44212e8f76204391eee54a797a67844988a550a723",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-count",
+   "dataset": "empty",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "e80232b4d18d0bb7e794be263ba937626f383f9917d4b8a737ba893a8f752293",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "e80232b4d18d0bb7e794be263ba937626f383f9917d4b8a737ba893a8f752293",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-sum",
+   "dataset": "empty",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-min",
+   "dataset": "empty",
+   "agg": "min",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-max",
+   "dataset": "empty",
+   "agg": "max",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-mean",
+   "dataset": "empty",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-count_cat",
+   "dataset": "empty",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      2
+     ],
+     "sha256": "fd9243e1ba57263ed469c3bdbd7ade6ec5254e7ed924a9f5737fa44749933cc0",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      2
+     ],
+     "sha256": "fd9243e1ba57263ed469c3bdbd7ade6ec5254e7ed924a9f5737fa44749933cc0",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-count",
+   "dataset": "empty",
+   "agg": "count",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-sum",
+   "dataset": "empty",
+   "agg": "sum",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-min",
+   "dataset": "empty",
+   "agg": "min",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-max",
+   "dataset": "empty",
+   "agg": "max",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-mean",
+   "dataset": "empty",
+   "agg": "mean",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-count_cat",
+   "dataset": "empty",
+   "agg": "count_cat",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      2
+     ],
+     "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      1,
+      2
+     ],
+     "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-count",
+   "dataset": "empty",
+   "agg": "count",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "16d0edc8b7ad7705b23a14058f366ff1c0dfa16a0ad14f741924c308754cf8d1",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "16d0edc8b7ad7705b23a14058f366ff1c0dfa16a0ad14f741924c308754cf8d1",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-sum",
+   "dataset": "empty",
+   "agg": "sum",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-min",
+   "dataset": "empty",
+   "agg": "min",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-max",
+   "dataset": "empty",
+   "agg": "max",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-mean",
+   "dataset": "empty",
+   "agg": "mean",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-count_cat",
+   "dataset": "empty",
+   "agg": "count_cat",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-count_cat.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      2
+     ],
+     "sha256": "065cc6b2b996ca729f6aa0208e13ac4b494dd0d74a4c4df6053d08b0c11da865",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-count_cat.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      70,
+      3,
+      2
+     ],
+     "sha256": "065cc6b2b996ca729f6aa0208e13ac4b494dd0d74a4c4df6053d08b0c11da865",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  }
+ ]
+}

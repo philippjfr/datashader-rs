@@ -27,6 +27,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 WASM_PKG = ROOT.parent.parent / "crates" / "datashader-wasm" / "pkg"
+FIXTURES = ROOT.parent.parent / "tests" / "fixtures"
 MODULE = os.environ.get("DATASHADER_JS_MODULE", "src/datashader.js")
 BUNDLES = ("dist/datashader.mjs", "dist/datashader.min.mjs")
 
@@ -114,6 +115,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         if path.startswith("/_wasm/"):
             return str(WASM_PKG / path.split("?")[0].removeprefix("/_wasm/"))
+        if path.startswith("/_fixtures/"):
+            return str(FIXTURES / path.split("?")[0].removeprefix("/_fixtures/"))
         return super().translate_path(path)
 
     def do_GET(self):
