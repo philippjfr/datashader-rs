@@ -9,6 +9,7 @@ register themselves with `register_backend`.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -187,6 +188,14 @@ def aggregate(
     )
 
 
+def _takes_origin(fn) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "origin" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+
+
 def _dispatch(
     x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, mask, backend, origin
 ):
@@ -206,7 +215,11 @@ def _dispatch(
         x, y = x[mask], y[mask]
         values = None if values is None else values[mask]
         codes = None if codes is None else codes[mask]
-    kw = {} if origin is None else {"origin": origin}
+    kw = {}
+    if origin is not None:
+        if not _takes_origin(fn):
+            raise ValueError(f"backend {backend!r} cannot bin with an origin (browser parity)")
+        kw["origin"] = origin
     return fn(
         x,
         y,

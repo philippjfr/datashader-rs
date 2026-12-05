@@ -49,9 +49,13 @@ except ImportError:
 
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
 # WebGPU bins with the same float32 rule, but WGSL leaves the rounding of its arithmetic to the
-# GPU and deep zooms read float32 residuals, so a point within rounding of a pixel edge may
-# land in the neighbouring cell. Counts keep their totals and at most this many cells differ.
+# GPU, so a point within rounding of a pixel edge may land in the neighbouring cell: counts
+# keep their totals and at most this many cells differ. In views where it reads the float32
+# residuals of the offsets (gpu_precise), it bins more finely than the float32 rule, so only
+# the totals are held. It also shades on the GPU, which differs from the CPU shade the server
+# aggregate gets by at most one level per channel for `how="linear"` (test_gpu_shade.py).
 WEBGPU_EDGE_CELLS = 16
+WEBGPU_SHADE_LEVELS = 1
 
 # The drawn aggregate's cells as base64 bytes, with its dtype, shape and ranges.
 AGG_JS = """async () => {
@@ -62,6 +66,18 @@ AGG_JS = """async () => {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return {b64: btoa(s), type: data.constructor.name, width: a.width, height: a.height, ncat: a.ncat,
           xRange: a.xRange, yRange: a.yRange, backend: a.backend}
+}"""
+
+# FNV-1a over the frame's pixels as grab_frame reads them, without sending them to Python.
+FRAME_HASH_JS = """() => {
+  const {view} = window.__ds()
+  const fb = view.frame.bbox, dpr = view.canvas_view.pixel_ratio
+  const [x, y, w, h] = [fb.left, fb.top, fb.width, fb.height].map(v => Math.round(v*dpr))
+  const data = view.canvas_view.primary.ctx.getImageData(x, y, w, h).data
+  let hash = 0x811c9dc5
+  for (let i = 0; i < data.length; i++) { hash ^= data[i]; hash = Math.imul(hash, 0x01000193) >>> 0 }
+  return {hash, xr: [view.frame.x_range.start, view.frame.x_range.end],
+          yr: [view.frame.y_range.start, view.frame.y_range.end]}
 }"""
 
 APP = textwrap.dedent(
@@ -156,8 +172,18 @@ def same(a, b):
     return bool((a == b).all())
 
 
-def near(a, b, agg):
-    """WebGPU's tolerance: same shape, same count totals, at most WEBGPU_EDGE_CELLS cells apart."""
+def gpu_precise(xr, yr, width, height, origin):
+    """Whether datashader.js's WebGPU backend reads the residuals for this view (needsPrecise)."""
+
+    def needs(lo, hi, n, o):
+        mag = max(abs(lo - o), abs(hi - o))
+        return mag * 2.0**-24 > (hi - lo) / n * 2.0**-12
+
+    return needs(*xr, width, origin[0]) or needs(*yr, height, origin[1])
+
+
+def near(a, b, agg, cells=WEBGPU_EDGE_CELLS):
+    """WebGPU's tolerance: same shape, same count totals, at most `cells` cells apart."""
     if a.dtype != b.dtype or a.shape != b.shape:
         return False
     if agg in ("count", "count_cat") and a.sum(dtype=np.int64) != b.sum(dtype=np.int64):
@@ -168,7 +194,7 @@ def near(a, b, agg):
         diff = a != b
     if a.ndim == 3:
         diff = diff.any(axis=-1)
-    return int(diff.sum()) <= WEBGPU_EDGE_CELLS
+    return cells is None or int(diff.sum()) <= cells
 
 
 def describe(a, b):
@@ -203,16 +229,23 @@ def test_server_and_client_draw_the_same(browser, parity_server, name, agg, back
             (a, ma), (b, mb) = drawn(client), drawn(srv)
             assert ma["xRange"] == mb["xRange"] and ma["yRange"] == mb["yRange"], (i, ma, mb)
             if not same(a, b):
-                if backend != "webgpu" or not near(a, b, agg):
+                precise = gpu_precise(xr, yr, a.shape[1], a.shape[0], origin[2])
+                cells = None if precise else WEBGPU_EDGE_CELLS
+                if backend != "webgpu" or not near(a, b, agg, cells):
                     failures.append(f"view {i}: {describe(a, b)}")
                 # Pixels follow the aggregate; with a few cells moved the normalization can shift.
                 continue
-            pc, gc = grab_frame(client)
-            ps, gs = grab_frame(srv)
-            assert gc["xr"] == gs["xr"] and gc["yr"] == gs["yr"]
-            moved = int((np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1) > 0).sum())
-            if moved:
-                failures.append(f"view {i}: aggregates equal but {moved} pixels differ")
+            fc, fs = client.evaluate(FRAME_HASH_JS), srv.evaluate(FRAME_HASH_JS)
+            assert fc["xr"] == fs["xr"] and fc["yr"] == fs["yr"]
+            if fc["hash"] != fs["hash"]:
+                pc, ps = grab_frame(client)[0], grab_frame(srv)[0]
+                levels = np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1)
+                allowed = WEBGPU_SHADE_LEVELS if backend == "webgpu" else 0
+                if levels.max() > allowed:
+                    failures.append(
+                        f"view {i}: aggregates equal but {int((levels > 0).sum())} pixels differ, "
+                        f"by up to {int(levels.max())} levels"
+                    )
         assert not failures, failures
         assert not client.errors, client.errors
         assert not srv.errors, srv.errors

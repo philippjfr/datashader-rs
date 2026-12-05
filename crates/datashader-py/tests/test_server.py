@@ -321,3 +321,21 @@ def test_bad_origins():
             server.aggregate(x, x, origin=origin, **kw)
     with pytest.raises(ValueError, match="float32 offsets"):
         server.server_aggregate(x, x, (0, 1), (0, 1), 2, 2, "count", origin=(0.0, 0.0))
+
+
+def test_backend_without_origin_support(edges):
+    x, y, *_ = edges
+    server.register_backend("no_origin", lambda x, y, **kw: None)
+    server.register_backend(
+        "plain",
+        lambda x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat: "ok",
+    )
+    try:
+        kw = dict(x_range=(0, 1), y_range=(0, 1), width=2, height=2)
+        with pytest.raises(ValueError, match="cannot bin with an origin"):
+            server.aggregate(x, y, origin="min", backend="plain", **kw)
+        assert server.aggregate(x, y, backend="plain", **kw) == "ok"
+        assert server.aggregate(x, y, origin="min", backend="no_origin", **kw) is None
+    finally:
+        server._BACKENDS.pop("no_origin")
+        server._BACKENDS.pop("plain")
