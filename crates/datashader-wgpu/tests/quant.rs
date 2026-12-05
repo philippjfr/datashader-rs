@@ -159,7 +159,11 @@ fn refined_views_match_full_precision_upload() {
 
 #[test]
 fn quantized_points_take_four_bytes_a_point() {
-    let Some(ctx) = ctx() else { return };
+    if ctx().is_none() {
+        return;
+    }
+    // Its own context: other tests allocate on the shared one in parallel.
+    let ctx = &Context::new().unwrap();
     let (x, y, _, _) = data(100_000);
     let q = quant::quantize(&x, &y).unwrap();
     let before = ctx.allocated();

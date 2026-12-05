@@ -1103,6 +1103,17 @@ fn ms(since: Clock) -> f64 {
     return 0.0;
 }
 
+/// One dispatch sequence of [`run`]: the coordinate bindings and the points they hold.
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    x: &'a wgpu::Buffer,
+    y: &'a wgpu::Buffer,
+    residuals: &'a wgpu::Buffer,
+    aux: &'a wgpu::Buffer,
+    n: u32,
+    flags: u32,
+}
+
 /// Runs `kernel` over all points into a zeroed output of `words` u32s and decodes it.
 async fn run<T>(
     ctx: &Context,
@@ -1129,32 +1140,40 @@ async fn run<T>(
     let mask = mask.map_or(&pts.values.buf, |m| &m.buf.buf);
     // Each pass: coordinate buffers (x, y, residuals, aux), points and extra flags. Quantized
     // points run one pass over the codes and one over the refined rows.
-    let no_aux = &pts.values.buf;
-    let passes: Vec<(&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer, u32, u32)> =
-        match &pts.quant {
-            None => {
-                let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
-                vec![(&pts.x.buf, &pts.y.buf, residuals, no_aux, pts.n, 0)]
+    let passes: Vec<Pass> = match &pts.quant {
+        None => vec![Pass {
+            x: &pts.x.buf,
+            y: &pts.y.buf,
+            residuals: pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf),
+            aux: &pts.values.buf,
+            n: pts.n,
+            flags: 0,
+        }],
+        Some(q) => {
+            let mut v = vec![Pass {
+                x: &pts.x.buf,
+                y: &pts.y.buf,
+                residuals: &ctx.no_residuals,
+                aux: &q.aux.buf,
+                n: pts.n,
+                flags: FLAG_QUANT,
+            }];
+            if let Some(r) = &q.refined {
+                v.push(Pass {
+                    x: &r.x.buf,
+                    y: &r.y.buf,
+                    residuals: r.residuals.as_ref().map_or(&ctx.no_residuals, |b| &b.buf),
+                    aux: &r.rows.buf,
+                    n: r.n,
+                    flags: FLAG_ROWS,
+                });
             }
-            Some(q) => {
-                let mut v = vec![(
-                    &pts.x.buf,
-                    &pts.y.buf,
-                    &ctx.no_residuals,
-                    &q.aux.buf,
-                    pts.n,
-                    FLAG_QUANT,
-                )];
-                if let Some(r) = &q.refined {
-                    let residuals = r.residuals.as_ref().map_or(&ctx.no_residuals, |b| &b.buf);
-                    v.push((&r.x.buf, &r.y.buf, residuals, &r.rows.buf, r.n, FLAG_ROWS));
-                }
-                v
-            }
-        };
+            v
+        }
+    };
     let nchunks: Vec<u32> = passes
         .iter()
-        .map(|p| p.4.div_ceil(chunk).max(1))
+        .map(|p| p.n.div_ceil(chunk).max(1))
         .collect();
     let total: u32 = nchunks.iter().sum();
     let mut uniforms = vec![0u8; total as usize * PARAMS_STRIDE as usize];
@@ -1163,9 +1182,9 @@ async fn run<T>(
         for i in 0..nc {
             let offset = i * chunk;
             let p = Params {
-                n: chunk.min(pass.4 - offset.min(pass.4)),
+                n: chunk.min(pass.n - offset.min(pass.n)),
                 offset,
-                flags: params.flags | pass.5,
+                flags: params.flags | pass.flags,
                 ..params
             };
             let at = slot * PARAMS_STRIDE as usize;
@@ -1182,7 +1201,10 @@ async fn run<T>(
         });
     let binds: Vec<wgpu::BindGroup> = passes
         .iter()
-        .map(|&(x, y, residuals, aux, _, _)| {
+        .map(|p| {
+            let Pass {
+                x, y, residuals, aux, ..
+            } = *p;
             ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("datashader-wgpu"),
                 layout: &ctx.layout,
@@ -1252,7 +1274,7 @@ async fn run<T>(
         let mut slot = 0u64;
         for ((p, bind), &nc) in passes.iter().zip(&binds).zip(&nchunks) {
             for i in 0..nc {
-                let n = chunk.min(p.4 - (i * chunk).min(p.4));
+                let n = chunk.min(p.n - (i * chunk).min(p.n));
                 if n > 0 {
                     pass.set_bind_group(0, bind, &[(slot * PARAMS_STRIDE) as u32]);
                     pass.dispatch_workgroups(n.div_ceil(WORKGROUP), 1, 1);

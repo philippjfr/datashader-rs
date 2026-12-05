@@ -13,9 +13,12 @@ for clients that shade the aggregate themselves and encodes it in the aggregate 
 `column_stats`, `category_counts` and `histogram` summarize the selected rows, and the
 ``selection`` argument of `points_aggregate` and `points_count_cat` aggregates only them.
 `points_count_split` counts selected and unselected rows as two categories per pixel.
+`quantize` packs coordinates into 16 bits per axis (`Quantized`) for clients that keep 4 bytes
+a point and fetch full-precision tiles on deep zoom.
 """
 
 from ._native import (
+    Quantized,
     RowOrder,
     Selection,
     SpatialIndex,
@@ -29,6 +32,7 @@ from ._native import (
     points_aggregate,
     points_count_cat,
     points_count_split,
+    quantize,
     query,
     select,
 )
@@ -36,6 +40,7 @@ from .server import AggregationService
 
 __all__ = [
     "AggregationService",
+    "Quantized",
     "RowOrder",
     "Selection",
     "SpatialIndex",
@@ -49,6 +54,7 @@ __all__ = [
     "points_aggregate",
     "points_count_cat",
     "points_count_split",
+    "quantize",
     "query",
     "select",
 ]

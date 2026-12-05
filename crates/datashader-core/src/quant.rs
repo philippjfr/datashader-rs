@@ -2,9 +2,10 @@
 //!
 //! [`quantize`] maps each coordinate to a code `q` in `0..=65534` with
 //! `v ≈ origin + q * step`, where `origin` is the finite minimum and `step` the smallest `f32`
-//! with `65534 * step >= extent`. The dequantized offset of a code is `f32(q) * step`: a single
-//! correctly rounded `f32` multiply, so this crate, the WGSL kernels and datashader.js compute
-//! the same bits. A point is then binned with the browser rule ([`Axis::browser`]) on that
+//! with 8 significant bits and `65534 * step >= extent` (at most 0.8% coarser than
+//! `extent / 65534`). The dequantized offset of a code is `f32(q) * step`, which is exact
+//! (16 + 8 bits), so this crate, the WGSL kernels and datashader.js compute the same bits
+//! whatever a compiler fuses. A point is then binned with the browser rule ([`Axis::browser`]) on that
 //! offset, so a quantized aggregate is exactly the float32 aggregate of the dequantized
 //! coordinates ([`Quantized::dequantize`]). Against the original coordinates a point moves by
 //! at most about `step / 2`, so with `s` steps per pixel at most a `1 / s` share of the points
@@ -44,17 +45,26 @@ pub struct Quantized {
     xy: Vec<u32>,
 }
 
-/// Smallest `f32` step with `MAX_CODE * step >= extent`, so every code fits.
+/// Low mantissa bits cleared in a step, leaving 8 significant bits: `q * step` then needs at
+/// most 16 + 8 bits and is exact in `f32`.
+const STEP_LOW_BITS: u32 = 16;
+
+/// Smallest `f32` with 8 significant bits and `MAX_CODE * step >= extent`, so every code fits
+/// and every dequantized offset is exact.
 fn step_for(extent: f64) -> f32 {
     if !(extent > 0.0) {
         return 1.0;
     }
     let want = extent / MAX_CODE as f64;
-    let mut s = want as f32;
-    while (s as f64) < want || (MAX_CODE as f64) * (s as f64) < extent {
-        s = f32::from_bits(s.to_bits() + 1);
+    let low = (1u32 << STEP_LOW_BITS) - 1;
+    let mut b = (want as f32).to_bits();
+    if b & low != 0 {
+        b = (b | low) + 1;
     }
-    s
+    while (f32::from_bits(b) as f64) * (MAX_CODE as f64) < extent {
+        b += low + 1;
+    }
+    f32::from_bits(b)
 }
 
 fn finite_range<T: Float>(v: &[T]) -> Option<(f64, f64)> {
@@ -337,12 +347,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn step_covers_extent() {
-        for extent in [1.0, 3.7, 1e-6, 12345.678, 1e30] {
+    fn step_covers_extent_and_products_are_exact() {
+        for extent in [1.0, 3.7, 1e-6, 12345.678, 1e30, 65534.0] {
             let s = step_for(extent);
+            assert_eq!(s.to_bits() & ((1 << STEP_LOW_BITS) - 1), 0);
             assert!(MAX_CODE as f64 * s as f64 >= extent, "{extent}");
-            let prev = f32::from_bits(s.to_bits() - 1) as f64;
-            assert!(MAX_CODE as f64 * prev < extent || prev < extent / MAX_CODE as f64);
+            assert!((s as f64) < extent / MAX_CODE as f64 * 1.008, "{extent}: {s}");
+            for q in [1u16, 255, 4097, 40000, MAX_CODE] {
+                assert_eq!(offset(q, s) as f64, q as f64 * s as f64, "{extent} {q}");
+            }
         }
         assert_eq!(step_for(0.0), 1.0);
     }
