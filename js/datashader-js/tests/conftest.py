@@ -9,12 +9,16 @@ Tests that need a WebGPU adapter are marked `gpu` at collection (they request th
 DATASHADER_TEST_WEBGPU=0 launches Chromium with WebGPU disabled, so 'auto' resolves without it
 and no software adapter is picked up on machines without a GPU (CI).
 
+`gpu` tests fail when Chromium hands out a software adapter (SwiftShader, llvmpipe), since
+that means the launch flags missed the real GPU. DATASHADER_TEST_SOFTWARE_GPU=1 accepts one.
+
 Pages carry an import map for the bare `datashader-wasm` specifier of src/wasm.js, served
 from the built crates/datashader-wasm/pkg under /_wasm/.
 """
 
 import http.server
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -26,11 +30,65 @@ WASM_PKG = ROOT.parent.parent / "crates" / "datashader-wasm" / "pkg"
 MODULE = os.environ.get("DATASHADER_JS_MODULE", "src/datashader.js")
 BUNDLES = ("dist/datashader.mjs", "dist/datashader.min.mjs")
 
-# Headless Chromium on macOS only exposes the Metal GPU with these flags; without
-# --use-angle=metal it falls back to a SwiftShader software adapter.
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
-if os.environ.get("DATASHADER_TEST_WEBGPU") == "0":
-    GPU_ARGS = ["--disable-blink-features=WebGPU"]
+
+def gpu_args(platform=sys.platform):
+    """Chromium flags that give headless WebGPU the real GPU on `platform`.
+
+    Without them headless Chromium falls back to a SwiftShader software adapter: macOS needs
+    ANGLE on Metal, Linux needs ANGLE on Vulkan and the GPU blocklist ignored.
+    """
+    if os.environ.get("DATASHADER_TEST_WEBGPU") == "0":
+        return ["--disable-blink-features=WebGPU"]
+    if platform == "darwin":
+        return ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+    if platform.startswith("linux"):
+        return [
+            "--enable-unsafe-webgpu",
+            "--ignore-gpu-blocklist",
+            "--use-angle=vulkan",
+            "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan",
+        ]
+    return ["--enable-unsafe-webgpu"]
+
+
+GPU_ARGS = gpu_args()
+
+# Resolves to null without an adapter, else what the adapter says about itself.
+ADAPTER_JS = """async () => {
+  if (!navigator.gpu) return null;
+  const a = await navigator.gpu.requestAdapter();
+  if (!a) return null;
+  const i = a.info ?? (a.requestAdapterInfo ? await a.requestAdapterInfo() : {});
+  return {vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '',
+          description: i.description ?? '', fallback: !!(a.isFallbackAdapter || i.isFallbackAdapter)};
+}"""
+
+SOFTWARE_ADAPTERS = ("swiftshader", "llvmpipe", "lavapipe")
+
+
+def describe_adapter(info):
+    return " ".join(
+        v for k in ("vendor", "architecture", "device", "description") if (v := info.get(k))
+    )
+
+
+def is_software_adapter(info):
+    text = describe_adapter(info).lower()
+    return info.get("fallback", False) or any(name in text for name in SOFTWARE_ADAPTERS)
+
+
+def check_real_gpu(info):
+    """Fail when `info` is a software adapter, unless DATASHADER_TEST_SOFTWARE_GPU=1."""
+    if info is None or os.environ.get("DATASHADER_TEST_SOFTWARE_GPU") == "1":
+        return
+    if is_software_adapter(info):
+        pytest.fail(
+            f"WebGPU adapter is a software renderer ({describe_adapter(info) or 'fallback'}); "
+            f"Chromium was launched with {GPU_ARGS}. Set DATASHADER_TEST_SOFTWARE_GPU=1 to "
+            "accept it, or DATASHADER_TEST_WEBGPU=0 to run without WebGPU.",
+            pytrace=False,
+        )
+
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
@@ -130,15 +188,28 @@ def ds_page(browser_gpu, static_server):
 
 
 @pytest.fixture(scope="session")
-def webgpu_available(browser_gpu, static_server):
+def gpu_adapter(browser_gpu, static_server):
+    """The adapter Chromium hands out (vendor, architecture, ...), or None without WebGPU."""
     page = browser_gpu.new_page()
     page.goto(f"{static_server}/blank.html")
-    ok = page.evaluate("async () => !!navigator.gpu && !!(await navigator.gpu.requestAdapter())")
+    info = page.evaluate(ADAPTER_JS)
     page.close()
-    return ok
+    return info
+
+
+@pytest.fixture(scope="session")
+def webgpu_available(gpu_adapter):
+    return gpu_adapter is not None
+
+
+@pytest.fixture(autouse=True)
+def real_gpu(request):
+    if request.node.get_closest_marker("gpu") is not None:
+        check_real_gpu(request.getfixturevalue("gpu_adapter"))
 
 
 @pytest.fixture
-def require_webgpu(webgpu_available):
-    if not webgpu_available:
+def require_webgpu(gpu_adapter):
+    if gpu_adapter is None:
         pytest.skip("no WebGPU adapter in this browser")
+    check_real_gpu(gpu_adapter)

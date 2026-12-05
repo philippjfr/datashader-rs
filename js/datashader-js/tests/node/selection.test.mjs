@@ -49,7 +49,7 @@ for (const entry of entries) {
       for (const [a, b] of c.ranges) s.setRange(a, b);
       assert.equal(s.count(), c.count, c.name);
       assert.equal(hex(s.encode()), c.encoded, c.name);
-      assert.ok(Selection.decode(unhex(c.encoded)).equals(s), c.name);
+      assert.ok(Selection.decode(unhex(c.encoded), c.len).equals(s), c.name);
     }
   });
 
@@ -61,7 +61,7 @@ for (const entry of entries) {
       s.words[s.words.length - 1] = 0xffffffff;
       s.words[s.words.length - 2] |= 0x80000000;
       assert.equal(hex(s.encode()), hex(clean));
-      assert.equal(Selection.decode(s.encode()).count(), 1);
+      assert.equal(Selection.decode(s.encode(), n).count(), 1);
     }
   });
 
@@ -84,7 +84,7 @@ for (const entry of entries) {
         assert.deepEqual([...sa.clone().andNot(sb).toIndices()], model((x, y) => x && !y));
         assert.deepEqual([...sa.clone().invert().toIndices()], model((x) => !x));
         for (const s of [sa, sa.clone().invert(), sa.clone().xor(sb)]) {
-          assert.ok(Selection.decode(s.encode()).equals(s));
+          assert.ok(Selection.decode(s.encode(), n).equals(s));
           assert.ok(Selection.fromWords(n, s.words).equals(s));
         }
       }
@@ -105,9 +105,73 @@ for (const entry of entries) {
     assert.throws(() => s.and(new Selection(11)), /cannot be combined/);
     assert.throws(() => s.get(10), /out of range/);
     assert.throws(() => Selection.fromWords(10, [1 << 10, 0]), /past the length/);
-    assert.throws(() => Selection.decode(new Uint8Array(3)), /not an encoded selection/);
+    assert.throws(() => Selection.decode(new Uint8Array(3), 10), /not an encoded selection/);
     const enc = Selection.fromIndices(100, [1, 2]).encode();
-    assert.throws(() => Selection.decode(enc.subarray(0, enc.length - 1)), /truncated/);
+    assert.throws(() => Selection.decode(enc.subarray(0, enc.length - 1), 100), /truncated/);
+  });
+
+  test(`${entry}: bits past the length are invisible to readers`, { skip }, async () => {
+    const { Selection } = await import(url);
+    const s = Selection.fromIndices(70, [1, 69]);
+    const clean = s.clone();
+    s.words[3] = 0xffffffff;
+    assert.ok(clean.equals(s));
+    s.words[2] |= ~0b111111;
+    assert.equal(s.count(), 2);
+    s.words[3] = 0xffffffff;
+    assert.deepEqual([...s.toIndices()], [1, 69]);
+    s.words[3] = 0xffffffff;
+    assert.deepEqual([...s], [1, 69]);
+    const tail = new Selection(70);
+    tail.words[3] = 1;
+    assert.ok(tail.none());
+  });
+
+  test(`${entry}: decode bounds the length before allocating`, { skip }, async () => {
+    const { Selection } = await import(url);
+    const header = (/** @type {number} */ len) => {
+      const b = new Uint8Array(16);
+      b.set([0x44, 0x53, 0x45, 0x4c, 1]);
+      new DataView(b.buffer).setBigUint64(8, BigInt(len), true);
+      return b;
+    };
+    assert.throws(() => Selection.decode(header(2 ** 32), 2 ** 32 - 1), /at most/);
+    // 64 KB of 'full' chunks is a valid 2^32 - 1 row selection, 512 MB once decoded.
+    const full = new Uint8Array(16 + 65536).fill(1);
+    full.set(header(2 ** 32 - 1));
+    assert.throws(() => Selection.decode(full, 5_000_000), /more than the 5000000 allowed/);
+    const claim = new Uint8Array(16 + 10).fill(1);
+    claim.set(header(1e9));
+    assert.throws(() => Selection.decode(claim, 2 ** 32 - 1), /truncated/);
+    assert.throws(() => Selection.decode(header(0), -1), /maxLength/);
+    assert.throws(() => Selection.decode(header(0)), /maxLength/);
+    const ok = Selection.full(70_000);
+    assert.ok(Selection.decode(ok.encode(), 70_000).equals(ok));
+    assert.throws(() => Selection.decode(ok.encode(), 69_999), /allowed/);
+    // Malformed containers and every truncation fail with an error.
+    const bad = [
+      [2, 2, 0, 1, 0, 5, 0],
+      [2, 0, 0, 100, 0],
+      [2, 1, 0, 7, 0, 7, 0],
+      [3, 1, 0, 0, 0, 1, 0],
+      [3, 0, 0, 90, 0, 10, 0],
+      [3, 1, 0, 0, 0, 9, 0, 5, 0, 1, 0],
+      [4, ...new Array(15).fill(0)],
+      [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0],
+      [5],
+      [1, 1],
+    ];
+    for (const tail of bad) {
+      const b = new Uint8Array(16 + tail.length);
+      b.set(header(100));
+      b.set(tail, 16);
+      assert.throws(() => Selection.decode(b, 1000), RangeError, JSON.stringify(tail));
+    }
+    const s = Selection.fromIndices(200_000, [10, 70_000, 199_999]).setRange(140_000, 150_000);
+    const enc = s.encode();
+    for (let cut = 0; cut < enc.length; cut++) {
+      assert.throws(() => Selection.decode(enc.subarray(0, cut), 200_000), RangeError);
+    }
   });
 }
 
