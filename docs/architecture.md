@@ -1,6 +1,6 @@
 # Backend architecture
 
-This note takes stock of the aggregation backends as of 2026-12-05 (main at `933d60f`), compares the ways to consolidate them and recommends one. The final call is Philipp's (task T48); the questions it needs answered are at the end.
+This note takes stock of the aggregation backends as of 2026-12-05 (main at `933d60f`), compares the ways to consolidate them and recommends one. Philipp's decision (T48) and the tasks that follow from it are at the end.
 
 ## The five paths today
 
@@ -125,14 +125,16 @@ What these say:
 - WebGPU in headless Chromium on Linux/NVIDIA works, but only with `--ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan` on top of `--enable-unsafe-webgpu`; with the flags in AGENTS.md and the test conftest it silently gets SwiftShader (T59 fixes the test flags).
 - WASM beats the JS loop by 1.5 to 2.7x from 1e6 points, matching the M5 Pro, and loses only at 1e5 count. Its upload is 2 to 4x slower in the browser.
 - With GPU shading, a WebGPU frame is 4 to 7 ms for count and count_cat at 5e6 points against 36 to 87 ms on the CPU backends, where shading costs as much as aggregating.
-- WebGPU mean is slow on NVIDIA: 28.6 ms at 5e6 points, three times its own count, against 6.5 ms on the M5 Pro. Part of it is fixed cost: a smoke run at 1e5 points took 10.8 ms for mean against 6.3 ms for count, from the second readback (the dropped-update counter) and the extra resolve pass. The rest grows with the point count (17 ms from 1e6 to 5e6, against 3 ms for count) and comes from the 512K-point submissions with an await between each, which exist only to keep the float32 compare-and-swap loop under the watchdog, and from the loop itself under clustered contention; this run does not separate the two. Either way the cost traces back to WGSL having no float atomics, which makes changing the sum/mean accumulation (below) worth doing whatever the host. Also visible: WebGPU's aggregate with readback has a floor of about 6 ms on this adapter (6.3 ms at 1e5 points), so at 1e6 points WASM's 4.9 ms count is faster when the aggregate has to come back to JS.
-- The desktop was shared with other workers' benchmarks (load average 6 to 9) during the CPU and WASM runs, so absolute CPU times are upper bounds; ratios measured in the same process are fair.
+- WebGPU mean is slow on NVIDIA: 28.6 ms at 5e6 points, three times its own count, against 6.5 ms on the M5 Pro. Part of it is fixed cost: a smoke run at 1e5 points took 10.8 ms for mean against 6.3 ms for count, from the second readback (the dropped-update counter) and the extra resolve pass. The rest grows with the point count (17 ms from 1e6 to 5e6, against 3 ms for count) and comes from the 512K-point submissions with an await between each, which exist only to keep the float32 compare-and-swap loop under the watchdog, and from the loop itself under clustered contention; this run does not separate the two. Either way the cost traces back to WGSL having no float atomics, which makes changing the sum/mean accumulation worth doing whatever the host; T61 has since replaced the loop with fixed-point sums (see Spikes). Also visible: WebGPU's aggregate with readback has a floor of about 6 ms on this adapter (6.3 ms at 1e5 points), so at 1e6 points WASM's 4.9 ms count is faster when the aggregate has to come back to JS.
+- The desktop was shared with other workers' benchmarks (load average 6 to 9) during the CPU and WASM runs, so absolute CPU times are upper bounds; ratios measured in the same process are fair. The desktop has also shown random segfaults in compilers and other programs since late November (hub known failure 23), and these numbers come from a single build each, not the two independently built binaries now asked for; treat them as indicative.
 
-### Spikes (folded in as they land)
+### Spikes
 
 CUDA (T47, #8, `crates/datashader-cuda`, cudarc + NVRTC, f64 atomics for sum/mean, bins bit for bit with core): on the TITAN RTX at 5e6 float64 points and 800x600, the aggregate takes 0.48 ms for count, 0.82 ms for mean and 1.64 ms for count_cat with 10 categories, plus 0.2 to 1.8 ms readback; core CPU on the same machine took 5.4, 18.6 and 80.6 ms in that run. Upload is 1.9 to 2.3 ms per 1e6 float64 points, so a stateless call is bound by the upload as on Metal, and resident data is what makes the GPU pay. That puts the browser's 9.2 ms (count) and 28.6 ms (mean) WebGPU aggregate at 5e6 points far above what the hardware can do: most of it is readback latency, submission splitting and the CAS loop, not the kernel. It also confirms the core CPU slowdown for value reductions at 1e6 points seen above (24.5 ms mean against 2.8 ms count in #8's run).
 
-wgpu (T46): not posted yet. The question it answers is how close native wgpu on Vulkan gets to the CUDA numbers with WGSL's restrictions (no float atomics, 32-bit atomics only).
+wgpu (T46, `crates/datashader-wgpu`, native Vulkan, sum/mean in 64-bit fixed point split over two u32 atomics, so no CAS loop and no dropped updates): GPU time around the compute pass with the output buffer reused, 800x600 / 1600x1200, five-blob data: at 1e6 points count 0.06 / 0.10 ms, mean 0.16 / 0.36 ms, count_cat (10) 0.20 / 0.4 to 2.0 ms; at 5e6 count 0.26 / 0.47, mean 0.87 / 1.79, count_cat 1.07 / 2.22; at 1e7 count 0.57 / 0.83, mean 1.69 / 3.09. That is at or below the CUDA kernel times on the same GPU, so WGSL's restrictions cost nothing measurable once sums are fixed point: mean costs 1.6 to 2.7x count, where the float32 CAS loop cost 4 to 15x count on clustered data. Upload from float64 is 4.4 ms per 1e6 points (x, y, values, codes), about twice CUDA's, and end to end the readback into a new `Vec` dominates (count 0.44 / 1.19 ms, count_cat 2.7 / 68 ms at 1e6), as it does for CUDA; a read-into-buffer API would help every native backend.
+
+The same fixed-point accumulation in datashader-js's WebGPU kernels (T61, Chromium on the TITAN RTX, 800x600, aggregate kept on the GPU) took 5e6-point mean from 25 to 5.1 ms (count 4.7 ms), one-cell contention at 1e6 points from 54 ms with 998k dropped updates to 2.9 ms with none, and the relative error of the total sum against float64 from 0.998 to 1e-8. So the browser's remaining gap to native is readback, submission and ANGLE overhead, not the kernels.
 
 ## What constrains the GPU kernels
 
@@ -178,26 +180,25 @@ Option (c1): one WGSL source in Rust, shared by the browser's JS host and a nati
 
 - Move the WGSL out of the JS template literals into `.wgsl` files in a Rust crate, with `override` constants instead of string interpolation, validated by naga in `cargo test`. datashader-js imports the generated strings and keeps its host, device-loss handling, presenter and streaming unchanged.
 - Build the native wgpu host on those shaders (from the T46 spike): aggregation first, then shading and spread, so Python gets GPU aggregation on Linux, Windows and macOS, and parity tests against core run in CI on lavapipe.
-- Replace the WebGPU sum/mean CAS loop with a workgroup partial-sum or fixed-point accumulation that never drops updates, once, in the shared WGSL, which also fixes the float32 accumulation error on Metal if Metal moves to wgpu.
+- Replace the WebGPU sum/mean CAS loop with an accumulation that never drops updates. Fixed point over two u32 atomics, as both the wgpu spike and T61 now do, is exact for bounded values, independent of order, and as fast as CUDA's float atomics.
 - Write S3 and S5 once in that WGSL, and the CPU side in core (WASM in the browser).
 - Keep `datashader-metal` frozen (no count_cat, no masks) until wgpu-on-Metal is benchmarked on the laptop; retire it if wgpu is within about 1.5x on the resident path, otherwise keep it as a macOS fast path behind the same Python API.
-- CUDA follows T46 against T47: CUDA is 8 to 25x faster than core CPU at 5e6 points; if wgpu on Vulkan is within a small factor (2x, say) of it on resident data, CUDA stays a spike, otherwise it becomes a feature-flagged backend for NVIDIA as #8 already sets up (`datashader_rs.cuda`, off by default).
+- CUDA: native wgpu on Vulkan matches the CUDA kernel times on the TITAN RTX (see Spikes), so CUDA does not need to become a supported backend; it stays a reference implementation for numbers and parity.
 - JS CPU: keep the 83-line aggregation as the fallback for pages that cannot run WASM, frozen at count, sum, mean, min, max and count_cat; new reductions, selection masks and labels raise "not supported on the cpu backend" there. Move shading and spread into core over time so Python and WASM get them from one implementation.
 
 ### Consolidation tasks this implies
 
-1. K5: Extract the WGSL from `datashader.js`, `gpu_shade.js` and `gpu_spread.js` into `.wgsl` files in a Rust crate, `override` constants for the templated values, naga validation in `cargo test`, a generated JS module consumed by datashader-js; the existing browser suite must pass unchanged.
-2. K6: Native wgpu host for aggregation and count_cat on those shaders, parity against core on lavapipe in CI, exposed in Python as `datashader_rs.gpu` (from the T46 spike).
-3. K7: Non-dropping sum/mean accumulation in the shared WGSL (workgroup partials or fixed point), with a contention test (all points in one cell) on every GPU path.
-4. K8: Shared parity fixtures (P1) run against core, WASM, JS CPU, WebGPU (headless Chromium with the Vulkan flags on the desktop) and wgpu-native.
-5. K9: Benchmark wgpu-native on the laptop's Metal against `datashader-metal`; retire or keep Metal on the result.
-6. K10: Freeze JS CPU aggregation (explicit "not supported" errors for new features) and document the CSP case; start moving shade and spread into core.
-7. Pick the Vulkan Chromium flags on Linux in the test fixtures, so the gpu-marked tests use the real adapter on the desktop (T59, in progress).
+These are the tasks the lead created from the decision below, with what they cover.
 
-## Decision questions for Philipp (T48)
+1. T61: fixed-point sum/mean in datashader-js's WGSL, no dropped updates (done in the measurement above).
+2. T66 (K5): extract the WGSL from `datashader.js`, `gpu_shade.js` and `gpu_spread.js` into naga-validated `.wgsl` files in a Rust crate, imported by datashader-js; the browser suite must pass unchanged.
+3. T67 (K6): native wgpu host for Python (`datashader_rs.gpu`) on those shaders, with parity against core on lavapipe in CI.
+4. T68 (K7): wgpu on Metal against `datashader-metal` on the laptop, which decides whether Metal is retired.
+5. T69 (K8): freeze JS CPU aggregation as the fallback for pages without WASM.
+6. T70 (K9): shading and spread in the Rust core, exposed in WASM and Python.
+7. T59: Linux Chromium flags in the test fixtures, so the gpu-marked tests use the real adapter (#11).
+8. Still open: shared parity fixtures (P1) run against core, WASM, JS CPU, WebGPU and wgpu-native.
 
-1. Shared WGSL with two hosts (a2/c1, recommended), or Rust/wgpu as the only host including the browser (a1), or separate native backends (b)?
-2. Metal: freeze now and retire if wgpu on Metal is within about 1.5x on the laptop, or keep it as a supported fast path regardless?
-3. CUDA: spike only, or a supported backend behind a feature flag (depends on T47's factor)?
-4. JS CPU: freeze at the current reductions as a CSP fallback, or retire it and require WASM?
-5. Shading and spread for Python: move into core (Rust) so `datashader_rs` can shade without datashader, or leave shading in JS/WGSL and datashader's `tf`?
+## Decision (Philipp, 2026-12-05, T48)
+
+Shared WGSL with two hosts (option c1): the browser keeps its JS host, Python gets a native wgpu host, and the kernels are written once. CUDA stays an unpublished reference implementation (`crates/datashader-cuda`, merged in #8) rather than a supported backend, which the wgpu numbers above support. JS CPU aggregation is frozen as the no-WASM fallback, and shading and spread move into the core. Metal waits for the laptop comparison in T68.
