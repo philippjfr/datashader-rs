@@ -214,6 +214,15 @@ def test_selection_answers_combine_by_mode(as_bytes):
     assert len(seen) == len(steps) and all("mode" not in q for q in seen)
 
 
+@pytest.mark.parametrize("rows", [2, 6])
+def test_selection_answers_replace_a_selection_of_other_rows(rows):
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    r.set_selection(np.ones(rows, bool))
+    r.on_selection_request(lambda req: B)
+    r._answer_selection({"id": 0, "geometry": POLY, "mode": "intersect"})
+    assert r.selection_mask(4).tolist() == B.tolist()
+
+
 def test_hover_requests_and_responses():
     req = check_hover_request({"id": 2, "x": 1, "y": 2, "max_dist": 0.5}, ["v"])
     assert req == {"id": 2, "x": 1.0, "y": 2.0, "max_dist": 0.5, "k": 1, "columns": ["v"]}

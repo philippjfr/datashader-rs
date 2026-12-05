@@ -350,7 +350,7 @@ class DatashaderRenderer(Renderer):
             current = None
             if self.selection is not None:
                 try:
-                    current = decode_selection(self.selection, len(new))
+                    current = decode_selection(self.selection, MAX_LEN)
                 except ValueError:
                     current = None
             result = combine_selections(current, new, mode)
