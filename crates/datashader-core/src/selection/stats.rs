@@ -21,8 +21,9 @@ use crate::{Axis, Canvas, CategoricalGrid, Error, Float, Grid, Options, Reductio
 #[cfg(feature = "parallel")]
 const BLOCK_WORDS: usize = 4096;
 
-/// Upper bound on the bytes of the per-thread grids of a parallel per-pixel aggregate; past
-/// it fewer threads accumulate.
+/// Upper bound on the bytes of the per-thread grids of a parallel per-pixel aggregate, and of
+/// the per-thread counts of a parallel histogram or category count; past it fewer threads
+/// accumulate.
 #[cfg(feature = "parallel")]
 const GRID_BUDGET: usize = 256 << 20;
 
@@ -51,17 +52,22 @@ fn for_each_row(sel: &Selection, words: std::ops::Range<usize>, mut f: impl FnMu
 }
 
 /// Folds the selected rows into one accumulator per block of words and combines them, on the
-/// rayon pool when `parallel`.
+/// rayon pool when `parallel` and the accumulators of all threads (about two each while
+/// reducing) fit in [`GRID_BUDGET`]; `acc_bytes` is the size of one.
 fn fold_rows<A: Send>(
     sel: &Selection,
     parallel: bool,
+    acc_bytes: usize,
     new: impl Fn() -> A + Send + Sync,
     row: impl Fn(&mut A, usize) + Send + Sync,
     merge: impl Fn(A, A) -> A + Send + Sync,
 ) -> A {
     let n = sel.words().len();
     #[cfg(feature = "parallel")]
-    if parallel && n > BLOCK_WORDS {
+    if parallel
+        && n > BLOCK_WORDS
+        && acc_bytes.saturating_mul(2 * crate::kernels::threads()) <= GRID_BUDGET
+    {
         return (0..n.div_ceil(BLOCK_WORDS))
             .into_par_iter()
             .map(|b| {
@@ -72,7 +78,7 @@ fn fold_rows<A: Send>(
             })
             .reduce(&new, &merge);
     }
-    let _ = (parallel, &merge);
+    let _ = (parallel, acc_bytes, &merge);
     let mut acc = new();
     for_each_row(sel, 0..n, |i| row(&mut acc, i));
     acc
@@ -152,6 +158,7 @@ pub fn column_stats<T: Column>(
     Ok(fold_rows(
         selection,
         parallel,
+        std::mem::size_of::<ColumnStats>(),
         || ColumnStats::EMPTY,
         |s, i| s.add(values[i].to_f64()),
         ColumnStats::merge,
@@ -173,6 +180,7 @@ pub fn category_counts<C: Column>(
     Ok(fold_rows(
         selection,
         parallel,
+        ncat.saturating_mul(8),
         || vec![0u64; ncat],
         |counts, i| {
             let c = if C::INTEGER {
@@ -259,6 +267,7 @@ pub fn histogram<T: Column>(
     Ok(fold_rows(
         selection,
         parallel,
+        bins.saturating_mul(8),
         || vec![0u64; bins],
         |counts, i| {
             if let Some(k) = b.bin(values[i].to_f64()) {
