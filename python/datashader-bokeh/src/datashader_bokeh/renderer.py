@@ -279,8 +279,8 @@ class DatashaderRenderer(Renderer):
 
     def set_selection(self, mask):
         """Sets ``selection`` from Python: a boolean array, ``datashader_rs.Selection`` or bytes."""
-        self.selection_id = -1
         self.selection = bytes(mask) if isinstance(mask, bytes | bytearray | memoryview) else encode_selection(mask)
+        self.selection_id = -1
 
     def _answer_selection(self, request):
         callback = getattr(self, "_selection_callback", None)
@@ -300,9 +300,10 @@ class DatashaderRenderer(Renderer):
             buf = bytes(result)
         else:
             buf = encode_selection(result)
-        # selection_id first: the browser reads it when selection changes.
-        self.selection_id = request["id"]
+        # selection_id last: its change tells the browser the answer arrived, also when the
+        # bytes equal the previous selection's and setting them sends nothing.
         self.selection = buf
+        self.selection_id = request["id"]
 
     def _answer_hover(self, request):
         callback = getattr(self, "_hover_callback", None)

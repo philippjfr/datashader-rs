@@ -149,7 +149,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
     this.connect(pr.aggregate_response.change, () => void this.on_response())
-    this.connect(pr.selection.change, () => this.on_selection())
+    this.connect(pr.selection.change, () => this.on_selection(false))
+    this.connect(pr.selection_id.change, () => this.on_selection(true))
     this.connect(pr.hover_response.change, () => this.on_hover_response())
     // Select tools only hit-test glyph renderers, but every one of them reports its final
     // geometry on the plot; on_event needs the plot subscribed to the document's events.
@@ -352,18 +353,23 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   // A selection set by Python: an answer to selection_request, or with id -1 one made there.
-  private on_selection(): void {
+  // Python sets selection before selection_id, and every answer has a new id, so the id's
+  // change marks an answer even when its bytes equal the previous selection's.
+  private on_selection(id_changed: boolean): void {
     const {selection: buf, selection_id: id} = this.model
     const current = this.current_selection
-    if (buf == null) {
-      this.current_selection = null
+    if (current != null && current.id == id && current.buf === buf) {
       return
     }
-    if (current != null && current.buf === buf) {
+    if (id < 0) {
+      this.current_selection = buf == null ? null : {id, buf}
       return
     }
-    if (id < 0 || this.selections.answer(id, buf)) {
-      this.stats.server_selections += id < 0 ? 0 : 1
+    if (!id_changed || buf == null) {
+      return
+    }
+    if (this.selections.answer(id, buf)) {
+      this.stats.server_selections++
       this.current_selection = {id, buf}
     } else if (current != null && id < current.id) {
       // An answer that a later selection overtook: put the later one back.

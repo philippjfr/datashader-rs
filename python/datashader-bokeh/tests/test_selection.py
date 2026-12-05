@@ -134,7 +134,7 @@ def test_invalid_selection_requests_are_ignored(bad):
     assert seen == [] and r.selection is None
 
 
-def test_selection_answer_sets_id_then_mask():
+def test_selection_answer_sets_mask_then_id():
     r = DatashaderRenderer(aggregation="server", x="x", y="y")
     mask = np.zeros(1000, bool)
     mask[10:20] = True
@@ -143,7 +143,11 @@ def test_selection_answer_sets_id_then_mask():
     r.on_change("selection_id", lambda a, o, n: order.append("id"))
     r.on_change("selection", lambda a, o, n: order.append("selection"))
     r._answer_selection({"id": 7, "geometry": POLY})
-    assert order == ["id", "selection"] and r.selection_id == 7
+    assert order == ["selection", "id"] and r.selection_id == 7
+    # The same rows again: only the id changes, which is what tells the browser.
+    order.clear()
+    r._answer_selection({"id": 8, "geometry": POLY})
+    assert order == ["id"] and r.selection_id == 8
     assert np.array_equal(r.selection_mask(1000), mask)
     with pytest.raises(ValueError):
         r.selection_mask(999)
@@ -323,11 +327,12 @@ def test_lasso_and_box_give_the_same_bitmask_in_both_modes(browser, sel_server, 
     for mode in ("client", "server"):
         pg = open_app(browser, sel_server, mode, impl)
         try:
-            results[mode] = [pg.evaluate(SELECT_JS, g) for g in (LASSO, BOX)]
+            # The box twice: the second answer has the same bytes as the first.
+            results[mode] = [pg.evaluate(SELECT_JS, g) for g in (LASSO, BOX, BOX)]
             assert not pg.errors, pg.errors
         finally:
             pg.close()
-    for k, geom in enumerate((LASSO, BOX)):
+    for k, geom in enumerate((LASSO, BOX, BOX)):
         client, server = results["client"][k], results["server"][k]
         # The same bytes, so linked views and the agent see one selection whichever side ran it.
         assert client["b64"] == server["b64"]
@@ -335,12 +340,12 @@ def test_lasso_and_box_give_the_same_bitmask_in_both_modes(browser, sel_server, 
         expected = server_stub.select(data, req)
         assert np.array_equal(mask_of(client), expected)
         assert client["count"] == server["count"] == expected.sum() > 1000
-    assert results["client"][1]["stats"]["local_selections"] == 2
-    assert results["client"][1]["stats"]["selection_requests"] == 0
-    srv = results["server"][1]
+    assert results["client"][2]["stats"]["local_selections"] == 3
+    assert results["client"][2]["stats"]["selection_requests"] == 0
+    srv = results["server"][2]
     assert srv["stats"]["local_selections"] == 0
-    assert srv["stats"]["selection_requests"] == srv["stats"]["server_selections"] == 2
-    assert srv["id"] == 1
+    assert srv["stats"]["selection_requests"] == srv["stats"]["server_selections"] == 3
+    assert srv["id"] == 2
 
 
 @pytest.mark.parametrize("impl", IMPLS)
