@@ -16,6 +16,35 @@ const shards = new Map();
 /** @type {Map<number, any>} Ports to the other workers of the pool, by worker index. */
 const peers = new Map();
 
+// Aggregate buffers that came back after use. A fresh array of a few MB costs more to touch
+// the first time (page faults, several at once in a pool) than aggregating into it, and the
+// buffers this worker transfers away never return to its allocator, so it reuses them.
+const SPARE_BYTES = 48 * 2 ** 20;
+/** @type {(Uint32Array | Float32Array | Float64Array)[]} Oldest first. */
+const spare = [];
+let spareBytes = 0;
+
+/**
+ * A typed array of `len` elements, reused when one came back. The contents are not cleared:
+ * aggregateInto overwrites every element.
+ */
+function take(Ctor, len) {
+  const i = spare.findIndex((a) => a instanceof Ctor && a.length === len);
+  if (i < 0) return new Ctor(len);
+  const [a] = spare.splice(i, 1);
+  spareBytes -= a.byteLength;
+  return a;
+}
+
+function give(arrays) {
+  for (const a of arrays) {
+    if (!ArrayBuffer.isView(a) || a.byteLength === 0 || a.byteLength > SPARE_BYTES) continue;
+    spare.push(a);
+    spareBytes += a.byteLength;
+  }
+  while (spareBytes > SPARE_BYTES) spareBytes -= spare.shift().byteLength;
+}
+
 // setX and friends pass through a float64 buffer in WASM memory; chunking keeps it small.
 const CHUNK = 1 << 20;
 
@@ -94,17 +123,36 @@ const ops = {
     return Array.from(shard(h).pts.bounds());
   },
 
+  // The aggregate in a reused buffer; the caller sends it back with `recycle` once copied.
   aggregate({ h, agg, view, words, mode, f64 }) {
     const { pts } = shard(h);
-    if (!words) return f64 ? pts.aggregateF64(agg, ...view) : pts.aggregate(agg, ...view);
-    const sel = wasmSelection(pts.length, words);
+    const [, , , , width, height] = view;
+    const cells = width * height * (mode === 'split' ? 2 : agg === 'count_cat' ? pts.ncat : 1);
+    const Ctor = agg === 'count' || agg === 'count_cat' || mode === 'split' ? Uint32Array : f64 ? Float64Array : Float32Array;
+    // Over the memory limit, core raises its error before anything is allocated here.
+    if (!(cells * Ctor.BYTES_PER_ELEMENT <= view[6])) pts.aggregate(agg, ...view);
+    const out = take(Ctor, cells);
     try {
-      if (mode === 'split') return pts.countSplit(sel, ...view);
-      if (mode === 'unselected') sel.invert();
-      return f64 ? pts.aggregateSelectedF64(sel, agg, ...view) : pts.aggregateSelected(sel, agg, ...view);
-    } finally {
-      sel.free();
+      if (!words) pts.aggregateInto(out, agg, ...view);
+      else {
+        const sel = wasmSelection(pts.length, words);
+        try {
+          if (mode === 'unselected') sel.invert();
+          pts.aggregateSelectedInto(out, sel, mode === 'split' ? 'count_split' : agg, ...view);
+        } finally {
+          sel.free();
+        }
+      }
+    } catch (e) {
+      give([out]);
+      throw e;
     }
+    return out;
+  },
+
+  recycle({ arrays }) {
+    give(arrays);
+    return null;
   },
 
   selectBox({ h, args }) {
@@ -159,7 +207,11 @@ const ops = {
         if (rank + step >= size) continue;
         const msg = await inbox(req, rank + step);
         if (msg.error) error ??= msg.error;
-        else if (!error) part = combine(kind, part, msg.part);
+        else {
+          if (!error) part = combine(kind, part, msg.part);
+          const back = Object.values(msg.part);
+          peers.get(rank + step).postMessage({ recycle: back }, back.map((a) => a.buffer));
+        }
       } else {
         const to = peers.get(rank - step);
         if (error) to.postMessage({ req, error });
@@ -167,7 +219,10 @@ const ops = {
         return null;
       }
     }
-    if (error) throw new Error(error);
+    if (error) {
+      if (part) give(Object.values(part));
+      throw new Error(error);
+    }
     return finish(part);
   },
 };
@@ -176,6 +231,10 @@ const ops = {
 const pending = new Map();
 
 function receive(msg, from) {
+  if (msg.recycle) {
+    give(msg.recycle);
+    return;
+  }
   const key = `${msg.req}:${from}`;
   const waiting = pending.get(key);
   if (waiting) {
@@ -208,9 +267,10 @@ function partial(args) {
 /** The merged partial as the aggregate a single shard returns. */
 function finish(part) {
   if (part.v) return part.v;
-  const out = new Float32Array(part.s.length);
+  const out = take(Float32Array, part.s.length);
   if (part.c) for (let i = 0; i < out.length; i++) out[i] = part.c[i] ? part.s[i] / part.c[i] : NaN;
   else out.set(part.s);
+  give(Object.values(part));
   return out;
 }
 

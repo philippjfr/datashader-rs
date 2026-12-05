@@ -87,3 +87,37 @@ test('stats on an empty selection', () => {
   assert.throws(() => pts.histogram('values', new ds.Selection(100), 2 ** 29, 0, 1), /memory limit/);
   pts.free();
 });
+
+test('aggregateInto and aggregateSelectedInto fill a given array', () => {
+  const n = 2000;
+  const { x, y, v, c } = data(n);
+  const pts = upload(x, y, { values: v, categories: c, ncat: 4 });
+  const sel = pts.select('values', 'gt', [0]);
+  const view = [1e5, 1e5 + 1, 0, 1, 16, 12];
+  const like = (a, Ctor) => new Ctor(a.length).fill(7);
+  for (const agg of ['count', 'sum', 'mean', 'min', 'max', 'count_cat']) {
+    const f32 = pts.aggregate(agg, ...view);
+    const out = like(f32, f32.constructor);
+    pts.aggregateInto(out, agg, ...view);
+    assert.deepEqual(out, f32, agg);
+    const f64 = pts.aggregateF64(agg, ...view);
+    const out64 = like(f64, f64.constructor);
+    pts.aggregateInto(out64, agg, ...view);
+    assert.deepEqual(out64, f64, agg);
+    const s = pts.aggregateSelected(sel, agg, ...view);
+    const outS = like(s, s.constructor);
+    pts.aggregateSelectedInto(outS, sel, agg, ...view);
+    assert.deepEqual(outS, s, agg);
+  }
+  const split = pts.countSplit(sel, ...view);
+  const outSplit = new Uint32Array(split.length);
+  pts.aggregateSelectedInto(outSplit, sel, 'count_split', ...view);
+  assert.deepEqual(outSplit, split);
+  // The selection is borrowed, not consumed.
+  assert.ok(sel.count() > 0);
+  assert.throws(() => pts.aggregateInto(new Uint32Array(5), 'count', ...view), /length 192/);
+  assert.throws(() => pts.aggregateInto(new Float32Array(192), 'count', ...view), /Uint32Array/);
+  assert.throws(() => pts.aggregateInto(new Uint32Array(192), 'mean', ...view), /Float32Array or Float64Array/);
+  assert.throws(() => pts.aggregateInto(new Uint32Array(192), 'count_split', ...view), /unknown agg/);
+  for (const o of [pts, sel]) o.free();
+});

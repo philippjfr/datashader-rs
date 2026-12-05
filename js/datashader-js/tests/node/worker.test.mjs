@@ -89,6 +89,10 @@ test('sharded aggregates match wasm, with and without ranges', { skip }, async (
   assert.match(worker.info.capability, /^worker: datashader-wasm \S+, 4 workers, sharded$/);
   await compare(worker, wasm, new ds.Canvas({ width: 50, height: 31 }));
   await compare(worker, wasm, new ds.Canvas({ width: 64, height: 40, xRange: [1e6 + 0.1, 1e6 + 1.1], yRange: [0, 1] }));
+  // Same-sized aggregates over different views reuse the workers' buffers.
+  for (const lo of [0, 0.3, 0.6, 0]) {
+    await compare(worker, wasm, new ds.Canvas({ width: 30, height: 20, xRange: [1e6 + lo, 1e6 + lo + 0.4], yRange: [lo, lo + 0.4] }));
+  }
   worker.destroy();
   wasm.destroy();
   // Three shards: an uneven merge tree.
