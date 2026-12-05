@@ -1438,10 +1438,11 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg) {
     const yi = Math.min(Math.max(Math.floor(f(f(py - ylo) * sy)), 0), hm1);
     const c = yi * width + xi;
     cnt[c]++;
+    // -0 ranks below 0, as in the core and the GPU keys, so mixed zeros give one answer.
     if (agg === 'min') {
-      if (v < data[c]) data[c] = v;
+      if (v < data[c] || (v === 0 && data[c] === 0 && Object.is(v, -0))) data[c] = v;
     } else if (agg === 'max') {
-      if (v > data[c]) data[c] = v;
+      if (v > data[c] || (v === 0 && data[c] === 0 && Object.is(data[c], -0))) data[c] = v;
     } else acc[c] += v;
   }
   for (let c = 0; c < ncell; c++) {

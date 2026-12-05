@@ -49,6 +49,33 @@ def shifted(rng_, dx, dy):
     return (x0 + dx, x1 + dx), (y0 + dy, y1 + dy)
 
 
+INF = np.inf
+# One cell per column of a 10x1 canvas over x in [0, 10), each cell's values in point order:
+# a sum holding both infinities is NaN, and min/max rank -0.0 below 0.0. Datashader's CPU
+# path restarts a NaN sum at the next value and keeps the first of two zeros, both
+# order-dependent, so the cells are ordered for its answer to agree with the order-free rule:
+# infinities come after the finite values, and the min and max cases each leave out the
+# mixed-zero cell whose first zero is the wrong one (cell 0 for min, cell 9 for max).
+EDGE_CELLS = [
+    [0.0, -0.0],
+    [-0.0, -0.0],
+    [0.0],
+    [2.0, INF, -INF],
+    [INF, -INF],
+    [INF, 1.0, INF],
+    [-INF, 3.0],
+    [1.5, np.nan, 2.0],
+    [],
+    [-0.0, 0.0],
+]
+EDGE_Y = (0.0, 1.0)
+EDGE_CASES = [
+    ((0.0, 10.0), EDGE_Y, 10, 1, "10x1", ["count", "sum", "mean"]),
+    ((1.0, 10.0), EDGE_Y, 9, 1, "9x1-right", ["min"]),
+    ((0.0, 9.0), EDGE_Y, 9, 1, "9x1-left", ["max"]),
+]
+
+
 # name: n random points, categories, values, the origin the data is moved to, extra canvases.
 DATASETS = {
     "rand": {
@@ -95,7 +122,24 @@ DATASETS = {
         "seed": 4,
         "zoom": False,
     },
+    # Hand-placed: infinities, NaN values and signed zeros, see EDGE_CELLS.
+    "edge_values": {
+        "ncat": 0,
+        "values": True,
+        "cells": EDGE_CELLS,
+        "cases": EDGE_CASES,
+    },
 }
+
+
+def cases_of(spec):
+    """(x_range, y_range, width, height, label, reductions) of each canvas of a dataset."""
+    if "cells" in spec:
+        return spec["cases"]
+    aggs = (REDUCTIONS if spec["values"] else ["count"]) + (
+        ["count_cat"] if spec["ncat"] else []
+    )
+    return [(*c, aggs) for c in canvases(spec)]
 
 
 def canvases(spec):
@@ -157,7 +201,15 @@ def boundary_points(spec, rng):
     return pts
 
 
+def cell_dataset(cells):
+    x = [i + 0.5 for i, vs in enumerate(cells) for _ in vs]
+    v = [val for vs in cells for val in vs]
+    return {"x": np.array(x), "y": np.full(len(x), 0.5), "v": np.array(v)}
+
+
 def make_dataset(name, spec):
+    if "cells" in spec:
+        return cell_dataset(spec["cells"])
     rng = np.random.default_rng(spec["seed"])
     dx, dy = spec["shift"]
     n = spec["n"]
@@ -242,6 +294,9 @@ def expected(data, spec, view, xr, yr, w, h, agg):
     out = cvs.points(df, "x", "y", agg=red).values
     if agg in ("count", "count_cat"):
         return out.astype("<u4"), (xr, yr)
+    # inf + -inf gives a negative NaN on x86 and a positive one on arm64: write one NaN so the
+    # fixtures are the same bytes on every machine.
+    out = np.where(np.isnan(out), np.nan, out)
     return out.astype("<f8"), (xr, yr)
 
 
@@ -289,10 +344,7 @@ def build(committed=False):
             "origin": [finite_min(data["x"]), finite_min(data["y"])],
             "columns": cols,
         }
-        aggs = (REDUCTIONS if spec["values"] else ["count"]) + (
-            ["count_cat"] if spec["ncat"] else []
-        )
-        for xr, yr, w, h, label in canvases(spec):
+        for xr, yr, w, h, label, aggs in cases_of(spec):
             for agg in aggs:
                 cid = f"{name}-{label}-{agg}"
                 case = {

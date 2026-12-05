@@ -115,18 +115,21 @@ pub fn expected(case: &Value, view: &str) -> (String, Vec<u8>) {
 }
 
 /// Cell-by-cell equality with NaN equal to NaN: the fixtures' values make every reduction
-/// exact on every backend.
+/// exact on every backend. Min and max also hold the sign of zero, which every backend ranks
+/// -0.0 below 0.0 for.
 pub fn check_u32(id: &str, got: &[u32], want: &[u8]) {
     assert_eq!(got, &u32s(want)[..], "{id}");
 }
 
-pub fn check_f64(id: &str, got: &[f64], want: &[u8]) {
+pub fn check_f64(id: &str, agg: &str, got: &[f64], want: &[u8]) {
     let w = f64s(want);
+    let signed = agg == "min" || agg == "max";
     assert_eq!(got.len(), w.len(), "{id}");
     for (i, (a, b)) in got.iter().zip(&w).enumerate() {
         assert!(
-            a == b || (a.is_nan() && b.is_nan()),
-            "{id}[{i}]: {a} != {b}"
+            (a == b && (!signed || a.is_sign_negative() == b.is_sign_negative()))
+                || (a.is_nan() && b.is_nan()),
+            "{id}[{i}]: {a:?} != {b:?}"
         );
     }
 }
