@@ -153,34 +153,51 @@ const ops = {
 
 /**
  * Merges partial `b` into `a` cell by cell and returns `a`. Counts add; sums add with NaN
- * for a cell neither has; min and max keep the extreme non-NaN value.
+ * for a cell neither has; min and max keep the extreme non-NaN value. One loop per array
+ * type keeps each loop monomorphic, which V8 runs several times faster.
  */
 function combine(kind, a, b) {
   if (a.s) {
-    const as = a.s;
-    const bs = b.s;
-    for (let i = 0; i < as.length; i++) {
-      const v = bs[i];
-      if (v === v) as[i] = as[i] === as[i] ? as[i] + v : v;
-    }
-    if (a.c) addInto(a.c, b.c);
-    return a;
-  }
-  const av = a.v;
-  const bv = b.v;
-  if (kind === 'min' || kind === 'max') {
-    const max = kind === 'max';
-    for (let i = 0; i < av.length; i++) {
-      const v = bv[i];
-      const o = av[i];
-      if (o !== o || (max ? v > o : v < o)) av[i] = v;
-    }
-  } else addInto(av, bv);
+    addSums(a.s, b.s);
+    if (a.c) addCounts(a.c, b.c);
+  } else if (kind === 'min') minInto(a.v, b.v);
+  else if (kind === 'max') maxInto(a.v, b.v);
+  else addCounts(a.v, b.v);
   return a;
 }
 
-function addInto(a, b) {
+/** @param {Uint32Array} a @param {Uint32Array} b */
+function addCounts(a, b) {
   for (let i = 0; i < a.length; i++) a[i] += b[i];
+}
+
+/** @param {Float64Array} a @param {Float64Array} b */
+function addSums(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    const v = b[i];
+    if (v === v) {
+      const o = a[i];
+      a[i] = o === o ? o + v : v;
+    }
+  }
+}
+
+/** @param {Float32Array} a @param {Float32Array} b */
+function minInto(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    const v = b[i];
+    const o = a[i];
+    if (o !== o || v < o) a[i] = v;
+  }
+}
+
+/** @param {Float32Array} a @param {Float32Array} b */
+function maxInto(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    const v = b[i];
+    const o = a[i];
+    if (o !== o || v > o) a[i] = v;
+  }
 }
 
 function transferables(result) {
