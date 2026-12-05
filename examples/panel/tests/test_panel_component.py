@@ -7,9 +7,10 @@ import panel as pn
 import pytest
 from PIL import Image
 
+from conftest import free_port
 from datashader_panel import DatashaderPoints, _wasm_glue
 
-PORT = 5076
+PORT = free_port()
 
 
 @pytest.fixture(autouse=True)

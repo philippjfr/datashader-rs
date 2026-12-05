@@ -13,7 +13,9 @@ from app import Demo  # noqa: E402
 
 OUT = ROOT / "screenshots"
 sys.path.insert(0, str(ROOT / "tests"))
-from conftest import GPU_ARGS  # noqa: E402
+from conftest import GPU_ARGS, free_port  # noqa: E402
+
+PORT = free_port()
 
 
 def wait_rendered(page, after, timeout=90):
@@ -32,13 +34,13 @@ def main():
     OUT.mkdir(exist_ok=True)
     demo = Demo()
     plot = demo._plot
-    server = pn.serve(demo, port=5077, show=False, threaded=True)
+    server = pn.serve(demo, port=PORT, show=False, threaded=True)
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(args=GPU_ARGS)
             page = browser.new_page(viewport={"width": 1400, "height": 900})
             page.on("pageerror", lambda e: print("pageerror:", e))
-            page.goto("http://localhost:5077/")
+            page.goto(f"http://localhost:{PORT}/")
             wait_rendered(page, 0)
 
             def shot(name):
