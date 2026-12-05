@@ -115,10 +115,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let got = pts.read_codes(&ctx)?.expect("points have codes");
-        assert!(
-            got == codes,
-            "GPU label column differs from core at n = {n}"
-        );
+        let bad: Vec<usize> = (0..n).filter(|&i| got[i] != codes[i]).collect();
+        if let Some(&i) = bad.first() {
+            let rows: Vec<_> = bad.iter().take(8).map(|&i| (i, got[i], codes[i])).collect();
+            panic!(
+                "GPU label column differs from core at n = {n}: {} rows, first (row, gpu, core) {rows:?}, row {i} is in word {}",
+                bad.len(),
+                i / 32
+            );
+        }
     }
     Ok(())
 }
