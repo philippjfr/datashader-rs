@@ -15,4 +15,5 @@ First release.
 - A prebuilt BokehJS extension that bundles datashader-js, so saved HTML is self-contained and installing needs no Node.js. Built for Bokeh 3.10.
 - `aggregation="server"`: the browser asks the server for each view's aggregate (`aggregate_request`, answered through `on_aggregate_request`) and shades it with the same shading and hover as client mode, dropping stale responses. `datashader_bokeh.wire` encodes the aggregate wire format v1.
 - `datashader_bokeh.resolver.resolve`, which decides whether a plot aggregates in the browser or on the server from the dataset's policy, the reduction and the browser's reported capabilities and bandwidth, with an `aggregation='auto'|'client'|'server'` override.
+- `ProgressiveStart`: a plot starts from server aggregates, streams its points to the browser in the background when the resolver allows it, and switches to client aggregation once they are all there, without a visible change. The browser reports `received_rows` after each stream.
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).
