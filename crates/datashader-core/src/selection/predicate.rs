@@ -269,7 +269,9 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn parallel_matches_serial() {
-        let v: Vec<f32> = (0..1_000_003).map(|i| ((i * 7919) % 1000) as f32).collect();
+        let v: Vec<f32> = (0..1_000_003u64)
+            .map(|i| ((i * 7919) % 1000) as f32)
+            .collect();
         let p = Predicate::Between(100.0, 400.0);
         assert_eq!(select(&v, &p, true), select(&v, &p, false));
     }
