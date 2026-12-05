@@ -10,13 +10,16 @@
 // Precision (see docs/notes/datashader-js.md): coordinates are stored as float32 offsets from
 // the float64 data minimum and view bounds are subtracted from that origin in float64, so a
 // point can land one pixel away from datashader only when its float64 position is within
-// float32 rounding of a pixel edge. WebGPU sum/mean accumulate exactly in 64-bit fixed point
-// (see FIXED_BITS); the CPU backend uses float64.
+// float32 rounding of a pixel edge. WebGPU also keeps the float32 residual of each offset and
+// reads it for views narrower than the float32 spacing (deep zooms far from the minimum).
+// WebGPU sum/mean accumulate exactly in 96-bit fixed point; the CPU backend uses float64.
+// The WGSL lives in crates/datashader-wgsl and is imported through the generated wgsl.js.
 
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
-import { GpuSpread, SPREAD_MAX_PX } from './gpu_spread.js';
+import { GpuSpread } from './gpu_spread.js';
 import { decodeAggregate } from './aggregate_wire.js';
+import { AGGREGATE_WGSL, FIXED_BITS, FLAG_HAS_VALUES, FLAG_PRECISE, RESOLVE_WGSL, SUM_STRIDE, WORKGROUP } from './wgsl.js';
 
 export {
   AGGREGATE_WIRE_HEADER_BYTES,
@@ -31,18 +34,15 @@ export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabili
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, select } from './selection.js';
 
-// WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i32,
-// round(v * 2^k), with k chosen so max|v| * 2^k lies in [2^FIXED_BITS, 2^31), and add it into a
-// 64-bit two's complement accumulator made of two u32 atomics. Integer adds commute, so the sum
-// is exact for the quantized values, independent of order and never loses an update under
-// contention. Each value is off by at most max|v| / 2^31, so a cell of n values is within
-// n * max|v| / 2^31 of the exact sum before the final rounding to float32; values much smaller
-// than max|v| lose relative precision. Up to 2^32 values per cell cannot overflow. +-inf values
-// set per-cell flags instead (+inf, -inf, or NaN when both occur, as numpy's nansum).
-const FIXED_BITS = 30;
+// WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
+// round(v * 2^k), with k chosen so max|v| * 2^k < 2^FIXED_BITS (2^62), and add it into a 96-bit
+// accumulator of three u32 atomics (aggregate.wgsl in datashader-wgsl). Integer adds commute, so
+// the sum is exact for the quantized values, independent of order and never loses an update
+// under contention. Values down to max|v| * 2^-38 keep full float32 precision, so one outlier
+// does not coarsen the other cells. +-inf values set per-cell flags instead (+inf, -inf, or NaN
+// when both occur, as numpy's nansum).
 // Points per submission; keeps each GPU dispatch far below a second.
 const CHUNK_POINTS = 1 << 22;
-const WORKGROUP = 256;
 const MAX_DISPATCH_X = 65535;
 
 /**
@@ -136,173 +136,6 @@ export const DEFAULT_MEMORY_LIMIT = 512 * 2 ** 20;
 export const MAX_CATEGORIES = 256;
 
 // ---------------------------------------------------------------------------
-// WGSL
-// ---------------------------------------------------------------------------
-
-const WGSL_COMMON = /* wgsl */ `
-struct Params {
-  n: u32,       // points in this chunk
-  offset: u32,  // first point of the chunk in the full buffers
-  width: u32,
-  height: u32,
-  xlo: f32, xhi: f32, xscale: f32, ncat: u32,
-  ylo: f32, yhi: f32, yscale: f32, vscale: f32,  // vscale = 2^k for sum
-};
-
-@group(0) @binding(0) var<uniform> P: Params;
-@group(0) @binding(1) var<storage, read> xs: array<f32>;
-@group(0) @binding(2) var<storage, read> ys: array<f32>;
-@group(0) @binding(3) var<storage, read> vs: array<f32>;
-@group(0) @binding(4) var<storage, read_write> out0: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> out1: array<atomic<u32>>;
-// Per-point category codes (u32; values outside [0, ncat) are skipped).
-@group(0) @binding(6) var<storage, read> cat_codes: array<u32>;
-
-// Order-preserving float -> u32 key: negatives flip all bits, others flip the sign bit,
-// so unsigned comparison of keys matches float comparison.
-fn f2key(f: f32) -> u32 {
-  let b = bitcast<u32>(f);
-  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
-}
-
-const SKIP: u32 = 0xFFFFFFFFu;
-
-// Compilers may assume floats are never NaN and fold v != v (or a NaN-dependent comparison)
-// away; NVIDIA's Vulkan driver does. Test the bits instead.
-fn is_nan(v: f32) -> bool {
-  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
-}
-
-// Flat cell index of point i of this chunk, or SKIP (out of range, NaN, or out of bounds).
-fn cell(i: u32) -> u32 {
-  let g = P.offset + i;
-  if (i >= P.n || g >= arrayLength(&xs) || g >= arrayLength(&ys)) { return SKIP; }
-  let x = xs[g];
-  let y = ys[g];
-  if (is_nan(x) || is_nan(y)) { return SKIP; }
-  if (!(P.xlo <= x && x <= P.xhi && P.ylo <= y && y <= P.yhi)) { return SKIP; }
-  let fx = floor((x - P.xlo) * P.xscale);
-  let fy = floor((y - P.ylo) * P.yscale);
-  // max() sends tiny negatives from rounding to 0; min() folds the upper bound into the last pixel.
-  let xi = min(u32(max(fx, 0.0)), P.width - 1u);
-  let yi = min(u32(max(fy, 0.0)), P.height - 1u);
-  let c = yi * P.width + xi;
-  if (c >= arrayLength(&out0)) { return SKIP; }
-  return c;
-}
-
-fn index(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
-  return gid.y * nw.x * ${WORKGROUP}u + gid.x;
-}
-`;
-
-const ENTRY_HEAD = `
-@compute @workgroup_size(${WORKGROUP})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = index(gid, nw);
-  let c = cell(i);
-  if (c == SKIP) { return; }
-`;
-const VALUE = `
-  let g = P.offset + i;
-  if (g >= arrayLength(&vs)) { return; }
-  let v = vs[g];
-  if (is_nan(v)) { return; }
-`;
-
-const WGSL_ENTRY = {
-  count: `${ENTRY_HEAD}  atomicAdd(&out0[c], 1u);\n}`,
-  // Cell-major [cell][cat] so the shade pass reads one pixel's categories contiguously.
-  count_cat: `${ENTRY_HEAD}
-  let g = P.offset + i;
-  if (g >= arrayLength(&cat_codes)) { return; }
-  let k = cat_codes[g];
-  if (k >= P.ncat) { return; }
-  let j = c * P.ncat + k;
-  if (j >= arrayLength(&out0)) { return; }
-  atomicAdd(&out0[j], 1u);
-}`,
-  // count of non-NaN values, like ds.count('col').
-  count_values: `${ENTRY_HEAD}${VALUE}  atomicAdd(&out0[c], 1u);\n}`,
-  min: `${ENTRY_HEAD}${VALUE}  atomicMin(&out0[c], f2key(v));\n}`,
-  max: `${ENTRY_HEAD}${VALUE}  atomicMax(&out0[c], f2key(v));\n}`,
-  // out0 holds [lo, hi, count] per cell, a 64-bit fixed-point sum (see FIXED_BITS); out1 holds
-  // the +-inf flags. The low word is added first and its carry goes into the high word with the
-  // sign extension; additions mod 2^64 commute, so the words are exact once all threads finish.
-  sum: `${ENTRY_HEAD}${VALUE}
-  if (3u * c + 2u >= arrayLength(&out0) || c >= arrayLength(&out1)) { return; }
-  atomicAdd(&out0[3u * c + 2u], 1u);
-  if ((bitcast<u32>(v) & 0x7fffffffu) == 0x7f800000u) {
-    atomicOr(&out1[c], select(1u, 2u, (bitcast<u32>(v) & 0x80000000u) != 0u));
-    return;
-  }
-  let q = i32(round(v * P.vscale));
-  let lo = bitcast<u32>(q);
-  let old = atomicAdd(&out0[3u * c], lo);
-  let carry = select(0u, 1u, old + lo < old);
-  let hi = select(0u, 0xFFFFFFFFu, q < 0) + carry;
-  if (hi != 0u) {
-    atomicAdd(&out0[3u * c + 1u], hi);
-  }
-}`,
-};
-
-// Turns raw accumulators into the final value buffer. P.n = cell count, P.mode: 0 sum, 1 mean,
-// 2 min, 3 max. `raw` is out0 and `cnt` is out1: for sum and mean, raw holds [lo, hi, count]
-// per cell and cnt the +-inf flags, and P.k is the fixed-point exponent. Empty cells become NaN.
-const WGSL_RESOLVE = /* wgsl */ `
-struct RP { n: u32, mode: u32, _a: u32, k: i32 };
-@group(0) @binding(0) var<uniform> P: RP;
-@group(0) @binding(1) var<storage, read_write> raw: array<u32>;
-@group(0) @binding(2) var<storage, read_write> cnt: array<u32>;
-@group(0) @binding(3) var<storage, read_write> res: array<f32>;
-
-fn key2f(k: u32) -> f32 {
-  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
-}
-
-// The 64-bit two's complement integer hi * 2^32 + lo as f32. Converting the magnitude avoids
-// the cancellation of f32(hi) * 2^32 + f32(lo) for small negative sums (hi = 0xFFFFFFFF).
-fn fixed_to_f32(lo: u32, hi: u32) -> f32 {
-  let neg = (hi & 0x80000000u) != 0u;
-  var ml = lo;
-  var mh = hi;
-  if (neg) {
-    ml = ~lo + 1u;
-    mh = ~hi + select(0u, 1u, ml == 0u);
-  }
-  let m = f32(mh) * 4294967296.0 + f32(ml);
-  return select(m, -m, neg);
-}
-
-@compute @workgroup_size(${WORKGROUP})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = gid.y * nw.x * ${WORKGROUP}u + gid.x;
-  if (i >= P.n || i >= arrayLength(&res) || i >= arrayLength(&raw)) { return; }
-  // WGSL rejects NaN constants; building it from a uniform (P._a = 0x7fc00000) is legal.
-  var v = bitcast<f32>(P._a);
-  if (P.mode == 2u) {
-    if (raw[i] != 0xFFFFFFFFu) { v = key2f(raw[i]); }
-  } else if (P.mode == 3u) {
-    if (raw[i] != 0u) { v = key2f(raw[i]); }
-  } else if (3u * i + 2u < arrayLength(&raw) && i < arrayLength(&cnt) && raw[3u * i + 2u] != 0u) {
-    let n = raw[3u * i + 2u];
-    let inf = cnt[i];
-    if (inf == 3u) {
-      // +inf and -inf: v stays NaN.
-    } else if (inf != 0u) {
-      // Built from the uniform: a constant infinity is a shader creation error.
-      v = bitcast<f32>((P._a & 0x7f800000u) | select(0u, 0x80000000u, inf == 2u));
-    } else {
-      // Divide before scaling so a mean of values near the float32 maximum cannot overflow.
-      let s = fixed_to_f32(raw[3u * i], raw[3u * i + 1u]);
-      v = ldexp(select(s, s / f32(n), P.mode == 1u), -P.k);
-    }
-  }
-  res[i] = v;
-}`;
-
-// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -338,16 +171,17 @@ function maxAbsFinite(a) {
 }
 
 /**
- * Exponent k of the fixed-point sum: max * 2^k in [2^FIXED_BITS, 2^31), so round(v * 2^k) is an
- * exact i32 for every |v| <= max. Clamped to the normal float32 exponents.
+ * Exponent k of the fixed-point sum: max * 2^k in [2^(FIXED_BITS - 1), 2^FIXED_BITS), so
+ * round(v * 2^k) is an exact i64 for every |v| <= max. Clamped to |k| <= 126 so the shaders'
+ * ldexp stays defined. Same as datashader_wgsl::fixed_exponent.
  * @param {number} max Largest finite |value| (as float32).
  */
 function fixedExponent(max) {
-  if (!(max > 0)) return 0;
-  let k = Math.min(Math.max(FIXED_BITS - Math.floor(Math.log2(max)), -126), 127);
+  if (!(max > 0 && Number.isFinite(max))) return 0;
+  let k = Math.min(Math.max(FIXED_BITS - 1 - Math.floor(Math.log2(max)), -126), 126);
   // log2 can round across an integer; nudge k so the bound holds exactly.
-  while (k > -126 && max * 2 ** k >= 2 ** 31) k--;
-  while (k < 127 && max * 2 ** (k + 1) < 2 ** 31) k++;
+  while (k > -126 && max * 2 ** k >= 2 ** FIXED_BITS) k--;
+  while (k < 126 && max * 2 ** (k + 1) < 2 ** FIXED_BITS) k++;
   return k;
 }
 
@@ -355,6 +189,36 @@ function offsetF32(src, origin) {
   const out = new Float32Array(src.length);
   for (let i = 0; i < src.length; i++) out[i] = src[i] - origin;
   return out;
+}
+
+/**
+ * The float32 residuals of offsetF32 for x and y, interleaved as WGSL vec2<f32>, or null when
+ * every residual is 0 (the float32 offsets are exact).
+ */
+function offsetResiduals(x, y, xf, yf, ox, oy) {
+  const out = new Float32Array(2 * xf.length);
+  let any = false;
+  for (let i = 0; i < xf.length; i++) {
+    const rx = x[i] - ox - xf[i];
+    const ry = y[i] - oy - yf[i];
+    // NaN and infinite coordinates are dropped by the kernels whatever the residual.
+    out[2 * i] = Number.isFinite(rx) ? rx : 0;
+    out[2 * i + 1] = Number.isFinite(ry) ? ry : 0;
+    any ||= out[2 * i] !== 0 || out[2 * i + 1] !== 0;
+  }
+  return any ? out : null;
+}
+
+// A float64 number as a float32 and the float32 of the remainder.
+function splitF32(v) {
+  const hi = Math.fround(v);
+  return [hi, Math.fround(v - hi)];
+}
+
+// Whether the float32 spacing at offset `mag` exceeds 1/4096 of a bin of width `bin`, so a view
+// needs the residuals (datashader_wgsl::needs_precise).
+function needsPrecise(mag, bin) {
+  return mag * 2 ** -24 > bin * 2 ** -12;
 }
 
 /**
@@ -625,7 +489,7 @@ class CpuPoints extends Points {
 }
 
 class GpuPoints extends Points {
-  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
+  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0, residuals = null) {
     super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.ctx = ctx;
     this.capacity = Math.max(this.n, capacity);
@@ -654,6 +518,10 @@ class GpuPoints extends Points {
     this.xBuf = make(x);
     this.yBuf = make(y);
     this.vBuf = values ? make(values) : make(new Float32Array(1), 16);
+    // Residuals of the float32 offsets (see offsetResiduals), allocated on the first non-zero
+    // ones; until then the kernels bind ctx.emptyStorage and never read them.
+    this.rBuf = null;
+    if (residuals) this._writeResiduals(0, residuals);
     // Upper bound on the finite |value|s ever written, which sets the fixed-point scale of sum
     // and mean. It only grows, so the scale stays valid when write() overwrites rows.
     this.maxAbs = values ? maxAbsFinite(values) : 0;
@@ -685,8 +553,24 @@ class GpuPoints extends Points {
         this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(vf));
       }
       if (cats) queue.writeBuffer(this.cBuf, at, toU32Codes(cats));
+      const residuals = offsetResiduals(x, y, xf, yf, this.ox, this.oy);
+      if (residuals) this._writeResiduals(start, residuals);
+      else if (this.rBuf) queue.writeBuffer(this.rBuf, 2 * at, new Float32Array(2 * k));
     }
     this.n = Math.max(this.n, start + k);
+  }
+
+  _writeResiduals(start, residuals) {
+    if (!this.rBuf) {
+      const size = Math.max(16, this.capacity * 8);
+      const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = this.ctx.device.limits;
+      if (size > maxBind || size > maxBuf) {
+        // Fewer than half the points of the coordinate columns fit; keep float32 precision.
+        return;
+      }
+      this.rBuf = this.ctx.buffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    }
+    this.ctx.device.queue.writeBuffer(this.rBuf, start * 8, residuals);
   }
 
   aggregate(width, height, xRange, yRange, agg, opts) {
@@ -698,6 +582,7 @@ class GpuPoints extends Points {
     this.yBuf.destroy();
     this.vBuf.destroy();
     this.cBuf.destroy();
+    this.rBuf?.destroy();
   }
 }
 
@@ -753,25 +638,27 @@ class GpuContext {
         { binding: 1, ...storage('read-only-storage') },
         { binding: 2, ...storage('read-only-storage') },
         { binding: 3, ...storage('read-only-storage') },
-        { binding: 4, ...storage('storage') },
+        { binding: 4, ...storage('read-only-storage') },
         { binding: 5, ...storage('storage') },
         { binding: 6, ...storage('read-only-storage') },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.bindLayout] });
+    this.aggregateModule = device.createShaderModule({ code: AGGREGATE_WGSL });
     const resolveLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, ...storage('storage') },
+        { binding: 1, ...storage('read-only-storage') },
         { binding: 2, ...storage('storage') },
-        { binding: 3, ...storage('storage') },
       ],
     });
     this.resolveLayout = resolveLayout;
     this.resolvePipeline = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
-      compute: { module: device.createShaderModule({ code: WGSL_RESOLVE }), entryPoint: 'main' },
+      compute: { module: device.createShaderModule({ code: RESOLVE_WGSL }), entryPoint: 'resolve' },
     });
+    // Bound in place of the residuals of points that have none (binding 6).
+    this.emptyStorage = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
     // Debug counters: live buffers (leak checks) and mapAsync calls (readback checks).
     this.stats = { liveBuffers: 0, mapCalls: 0, buffersCreated: 0 };
     this.uncaptured = [];
@@ -864,15 +751,15 @@ class GpuContext {
     return this.guard(() => buf.mapAsync(GPUMapMode.READ));
   }
 
-  pipeline(kind) {
-    let p = this.pipelines.get(kind);
+  /** @param {'count' | 'count_cat' | 'min_key' | 'max_key' | 'sum_fixed'} entryPoint */
+  pipeline(entryPoint) {
+    let p = this.pipelines.get(entryPoint);
     if (!p) {
-      const module = this.device.createShaderModule({ code: WGSL_COMMON + WGSL_ENTRY[kind] });
       p = this.device.createComputePipeline({
         layout: this.pipelineLayout,
-        compute: { module, entryPoint: 'main' },
+        compute: { module: this.aggregateModule, entryPoint },
       });
-      this.pipelines.set(kind, p);
+      this.pipelines.set(entryPoint, p);
     }
     return p;
   }
@@ -947,9 +834,12 @@ export async function gpuInfo() {
  *
  * @typedef {object} Backend
  * @property {(x: Float32Array, y: Float32Array, values: Float32Array | null, ox: number,
- *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number) => Points} upload
+ *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number,
+ *   residuals: Float32Array | null) => Points} upload
  *   `capacity` is the number of rows to reserve for {@link Points#write}; backends without
- *   write support ignore it.
+ *   write support ignore it. `residuals` holds the float32 rounding error of each (x, y)
+ *   offset, interleaved, for backends that set `residuals: true`; null when all are 0.
+ * @property {boolean} [residuals] Whether upload wants the residuals.
  */
 
 /**
@@ -1028,7 +918,7 @@ registerBackend(
   'webgpu',
   async () => {
     const ctx = await getGpuContext();
-    return ctx && { upload: (...args) => new GpuPoints(ctx, ...args) };
+    return ctx && { upload: (...args) => new GpuPoints(ctx, ...args), residuals: true };
   },
   { auto: true, gpu: true },
 );
@@ -1069,7 +959,9 @@ export async function upload(x, y, values = null, { backend = 'auto', categories
       throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
     }
   }
-  return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity);
+  // Only backends that read them get the float32 residuals of the offsets.
+  const residuals = impl.residuals ? offsetResiduals(x, y, xf, yf, ox, oy) : null;
+  return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity, residuals);
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,7 +1168,8 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg) {
 // WebGPU backend
 // ---------------------------------------------------------------------------
 
-const KEY_EMPTY = { min: 0xffffffff, max: 0 };
+const ENTRY_POINT = { count: 'count', count_cat: 'count_cat', min: 'min_key', max: 'max_key', sum: 'sum_fixed', mean: 'sum_fixed' };
+const PARAMS_BYTES = 80;
 
 async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu = false } = {}) {
   const { ctx } = pts;
@@ -1286,39 +1179,48 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu
   const ncat = agg === 'count_cat' ? pts.ncat : 0;
   // A categorical aggregate holds ncat counters per cell.
   const cellBytes = ncell * Math.max(ncat, 1) * 4;
-  const kind = agg === 'mean' ? 'sum' : agg === 'count' && pts.hasValues ? 'count_values' : agg;
-  const isSum = kind === 'sum';
-  // sum and mean keep [lo, hi, count] per cell in out0 and the +-inf flags in out1.
-  const out0Bytes = isSum ? 3 * cellBytes : cellBytes;
-  const out1Bytes = isSum ? cellBytes : 16;
+  const isSum = agg === 'sum' || agg === 'mean';
+  // sum and mean keep [w0, w1, w2, count, flags] per cell (aggregate.wgsl, sum_fixed).
+  const outBytes = isSum ? SUM_STRIDE * cellBytes : cellBytes;
   const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
-  if (out0Bytes > maxBind || out0Bytes > maxBuf) {
+  if (outBytes > maxBind || outBytes > maxBuf) {
     throw new Error(
       `canvas ${width}x${height}${ncat ? `x${ncat}` : ''} exceeds the device buffer limits ` +
         `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
     );
   }
-  const pipeline = ctx.pipeline(kind);
+  const pipeline = ctx.pipeline(ENTRY_POINT[agg]);
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
-  const out0 = ctx.buffer({ size: out0Bytes, usage });
-  const out1 = ctx.buffer({ size: out1Bytes, usage });
-  // Buffers start zeroed; only min needs a non-zero identity.
-  if (agg === 'min') device.queue.writeBuffer(out0, 0, new Uint32Array(ncell).fill(KEY_EMPTY.min));
+  // Buffers start zeroed, the empty value of every accumulator.
+  const out = ctx.buffer({ size: outBytes, usage });
 
-  const params = new ArrayBuffer(48);
+  // Bounds are split into a float32 and the float32 of the remainder; the residuals are read
+  // only when the float32 offsets alone would be too coarse for this view's bins.
+  const [xlo, xloLo] = splitF32(view.xlo);
+  const [xhi, xhiLo] = splitF32(view.xhi);
+  const [ylo, yloLo] = splitF32(view.ylo);
+  const [yhi, yhiLo] = splitF32(view.yhi);
+  const precise =
+    pts.rBuf !== null &&
+    (needsPrecise(Math.max(Math.abs(view.xlo), Math.abs(view.xhi)), 1 / view.xscale) ||
+      needsPrecise(Math.max(Math.abs(view.ylo), Math.abs(view.yhi)), 1 / view.yscale));
+  const k = isSum ? fixedExponent(pts.maxAbs) : 0;
+  const params = new ArrayBuffer(PARAMS_BYTES);
   const u32 = new Uint32Array(params);
   const f32 = new Float32Array(params);
-  f32.set([view.xlo, view.xhi, view.xscale], 4);
-  u32[7] = ncat;
-  const k = isSum ? fixedExponent(pts.maxAbs) : 0;
-  f32.set([view.ylo, view.yhi, view.yscale, 2 ** k], 8);
   u32[2] = width;
   u32[3] = height;
-  const paramBuf = ctx.buffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  f32.set([xlo, xhi, view.xscale], 4);
+  u32[7] = ncat;
+  f32.set([ylo, yhi, view.yscale], 8);
+  new Int32Array(params)[11] = k;
+  f32.set([xloLo, xhiLo, yloLo, yhiLo], 12);
+  u32[16] = (pts.hasValues ? FLAG_HAS_VALUES : 0) | (precise ? FLAG_PRECISE : 0);
+  const paramBuf = ctx.buffer({ size: PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const entries = (bufs) => bufs.map((buffer, binding) => ({ binding, resource: { buffer } }));
   const bind = device.createBindGroup({
     layout: ctx.bindLayout,
-    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, out0, out1, pts.cBuf]),
+    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, pts.cBuf, out, pts.rBuf ?? ctx.emptyStorage]),
   });
 
   // Each chunk gets its own submission and is awaited so queued GPU work stays bounded.
@@ -1326,15 +1228,11 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu
     u32[0] = Math.min(CHUNK_POINTS, pts.n - start);
     u32[1] = start;
     device.queue.writeBuffer(paramBuf, 0, params);
-    const groups = Math.ceil(u32[0] / WORKGROUP);
-    // 2D dispatch keeps each dimension under the 65535 limit; the shader rebuilds the index.
-    const gx = Math.min(groups, MAX_DISPATCH_X);
-    const gy = Math.ceil(groups / gx);
     const enc = device.createCommandEncoder();
     const pass = enc.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bind);
-    pass.dispatchWorkgroups(gx, gy, 1);
+    dispatch1d(pass, u32[0]);
     pass.end();
     device.queue.submit([enc.finish()]);
     await ctx.workDone();
@@ -1343,14 +1241,14 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu
 
   // Resolve the raw accumulators into one value buffer: u32 for count, f32 (NaN = empty)
   // otherwise. Shading and readback both consume this single buffer.
-  let result = out0;
+  let result = out;
   if (agg !== 'count' && agg !== 'count_cat') {
     result = ctx.buffer({ size: cellBytes, usage });
     const rp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(rp, 0, new Int32Array([ncell, { sum: 0, mean: 1, min: 2, max: 3 }[agg], 0x7fc00000, k]));
     const rbind = device.createBindGroup({
       layout: ctx.resolveLayout,
-      entries: entries([rp, out0, out1, result]),
+      entries: entries([rp, out, result]),
     });
     const enc = device.createCommandEncoder();
     const pass = enc.beginComputePass();
@@ -1360,20 +1258,19 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu
     pass.end();
     device.queue.submit([enc.finish()]);
     rp.destroy();
-    out0.destroy();
+    out.destroy();
   }
-  out1.destroy();
 
   const isCount = agg === 'count' || agg === 'count_cat';
   const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat };
-  const out = { backend: 'webgpu', gpu };
+  const res = { backend: 'webgpu', gpu };
   if (!keepOnGpu) {
-    const agg0 = new Aggregate({ ...out, width, height, ncat });
-    out.data = await agg0.read();
+    const agg0 = new Aggregate({ ...res, width, height, ncat });
+    res.data = await agg0.read();
     gpu.destroy();
-    out.gpu = null;
+    res.gpu = null;
   }
-  return out;
+  return res;
 }
 
 function dispatch1d(pass, n) {

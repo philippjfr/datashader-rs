@@ -1,0 +1,131 @@
+"""The harness at a small size: every scenario runs, results are checked and the JSON is
+complete. Run under the browser lock (pixi run -e js test-bench)."""
+
+import json
+import socket
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import targets  # noqa: E402
+
+N = 20_000
+
+
+def test_inside_matches_even_odd():
+    square = [0, 0, 2, 0, 2, 2, 0, 2]
+    x = np.array([1.0, 3.0, 1.0, -0.5])
+    y = np.array([1.0, 1.0, 2.5, 1.0])
+    assert targets.inside(x, y, square).tolist() == [True, False, False, False]
+
+
+def test_judge_uses_goal_only_at_its_size():
+    assert targets.judge("pan_zoom", "webgpu", 1_000_000, 45.0)["met"] is True
+    assert targets.judge("pan_zoom", "webgpu", 1_000_000, 20.0)["met"] is False
+    assert targets.judge("pan_zoom", "webgpu", 10_000_000, 120.0)["met"] is False
+    assert targets.judge("pan_zoom", "wasm", 1_000_000, 5.0) is None
+    assert targets.judge("pan_zoom", "webgpu", N, 5.0) is None
+    assert targets.judge("label_edit", "wasm", 10_000_000, None) == {
+        "op": "<",
+        "value": 100,
+        "unit": "ms",
+        "met": None,
+    }
+
+
+def test_checksum_mismatch_stops_the_run(tmp_path):
+    targets.generate(tmp_path, 1000)
+    arr = np.load(tmp_path / "x_f32.npy")
+    arr[10] = 99.0
+    np.save(tmp_path / "x_f32.npy", arr)
+    with pytest.raises(SystemExit, match="SHA256SUMS"):
+        targets.open_data(tmp_path, 1000, tmp_path)
+
+
+def test_server_stays_inside_its_roots():
+    srv, _ = targets.server({})
+    try:
+        for path in ("/_wasm/" + "../" * 12 + "etc/hostname", "/" + "../" * 12 + "etc/hostname"):
+            with socket.create_connection(srv.server_address) as s:
+                s.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+                status = s.makefile("rb").readline()
+            assert b" 404 " in status, (path, status)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.fixture(scope="module")
+def doc(tmp_path_factory):
+    if not (targets.WASM_PKG / "datashader_wasm_bg.wasm").exists():
+        pytest.skip("datashader-wasm is not built (pixi run -e wasm build-wasm)")
+    tmp = tmp_path_factory.mktemp("bench")
+    out = tmp / "out.json"
+    targets.main(
+        [
+            *("--sizes", str(N), "--runs", "1", "--frames", "5", "--repeats", "3"),
+            *("--width", "300", "--height", "200", "--mbits", "1000", "--latency-ms", "0"),
+            *("--generate-into", str(tmp / "data"), "--out", str(out)),
+        ]
+    )
+    return json.loads(out.read_text())
+
+
+def test_json_header(doc):
+    assert doc["schema"] == targets.SCHEMA
+    assert doc["version"] == targets.VERSION
+    assert doc["config"]["sizes"] == [N]
+    assert set(doc["data"]["sha256"]) == {f"{c}.npy" for c in targets.COLUMNS}
+    assert doc["machine"]["cpus"] >= 1
+    assert doc["git"]["commit"]
+
+
+def test_every_target_and_backend_reported(doc):
+    got = {(r["target"], r["backend"]) for r in doc["results"]}
+    assert got == {(t, b) for t in targets.TARGETS for b in targets.BACKENDS}
+
+
+@pytest.mark.parametrize("backend", ["wasm", "cpu"])
+def test_cpu_backends_run_and_are_correct(doc, backend):
+    by = {r["target"]: r for r in doc["results"] if r["backend"] == backend}
+    for target in ("pan_zoom", "load"):
+        r = by[target]
+        assert r["status"] == "ok", r
+        assert r["metric"]["value"] > 0
+    pan = by["pan_zoom"]["runs"][0]
+    assert pan["first_view_count"] == pan["first_view_expected"] == N
+    assert by["load"]["runs"][0]["bytes"] == 9 * N
+
+
+def test_wasm_lasso_matches_numpy(doc):
+    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "wasm"]
+    assert r["status"] == "ok", r
+    run = r["runs"][0]
+    assert 0 < run["expected"] < N
+    assert abs(run["selected"] - run["expected"]) <= 2
+    assert run["bitmask_bytes"] == 8 * -(-N // 64)
+
+
+def test_webgpu_runs_or_says_why_not(doc):
+    for r in doc["results"]:
+        if r["backend"] == "webgpu" and r["target"] in ("pan_zoom", "load"):
+            assert r["status"] in ("ok", "skipped"), r
+            if r["status"] == "skipped":
+                assert r["error"]
+
+
+def test_pending_rows_name_their_task(doc):
+    pending = [r for r in doc["results"] if r["status"] == "pending"]
+    assert {r["target"] for r in pending} >= {"label_edit", "selection_to_python"}
+    assert all(r["blocked_by"] for r in pending)
+    (cpu_lasso,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "cpu"]
+    assert cpu_lasso["status"] == "unsupported"
+
+
+def test_markdown_table(doc):
+    table = targets.markdown(doc)
+    assert table.count("\n|") == 1 + len(targets.TARGETS)
+    assert "pending (T16)" in table

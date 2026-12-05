@@ -1,7 +1,8 @@
 """WebGPU sum and mean under contention, and NaN and infinity handling, against datashader.
 
-The WebGPU backend accumulates sum and mean in 64-bit fixed point (see FIXED_BITS in
-datashader.js), so dense cells must match datashader to float32 rounding, with no update lost.
+The WebGPU backend accumulates sum and mean in 96-bit fixed point (sum_fixed in
+crates/datashader-wgsl/src/aggregate.wgsl), so dense cells must match datashader to float32
+rounding, with no update lost.
 """
 
 import datashader as ds
@@ -234,3 +235,17 @@ def test_mean_near_float32_max(ds_page, require_webgpu):
     v = np.array([3e38, 3e38, 3e38])
     js = run_gpu(ds_page, x, y, v, "mean", 2, 2, (0, 1), (0, 1))
     assert js[0, 0] == pytest.approx(3e38, rel=1e-6)
+
+
+@pytest.mark.parametrize("agg", ["sum", "mean"])
+def test_outlier_keeps_small_values_exact(ds_page, require_webgpu, agg):
+    """1000 x 0.3 in one cell and one 1e9 in another: the fixed-point scale follows the outlier,
+    and with 64-bit quantization the small cell kept 30 bits (sum 500 instead of 300)."""
+    x = np.r_[np.full(1000, 0.1), 0.9]
+    y = np.r_[np.full(1000, 0.1), 0.9]
+    v = np.r_[np.full(1000, 0.3), 1e9]
+    js = run_gpu(ds_page, x, y, v, agg, 2, 2, (0, 1), (0, 1))
+    ref = reference(x, y, v, agg, 2, 2, (0, 1), (0, 1))
+    np.testing.assert_array_equal(np.isnan(js), np.isnan(ref))
+    np.testing.assert_allclose(js[0, 0], ref[0, 0], rtol=1e-6)
+    np.testing.assert_allclose(js[1, 1], ref[1, 1], rtol=1e-6)

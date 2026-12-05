@@ -83,6 +83,9 @@ test-js-node = { cmd = "npm test", cwd = "js/datashader-js" }
 # The browser suite against src/ (bundle tests skip unless dist/ is built).
 test-js = { cmd = "pytest tests -v", cwd = "js/datashader-js" }
 test-js-bundle = { cmd = "pytest tests/test_bundle.py -v", cwd = "js/datashader-js", depends-on = ["build-npm"] }
+# The benchmark harness (benchmarks/targets.py) at a small size.
+test-bench = "pytest benchmarks -v"
+lint-bench = "ruff check benchmarks && ruff format --check benchmarks"
 pack-js = { cmd = "npm pack --dry-run", cwd = "js/datashader-js" }
 lint-js = { cmd = "ruff check . && ruff format --check .", cwd = "js/datashader-js" }
 
