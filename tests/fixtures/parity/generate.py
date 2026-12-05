@@ -1,0 +1,368 @@
+"""Generates the shared parity fixtures: datasets and datashader's aggregates of them.
+
+Run from the repository root with datashader from conda-forge:
+
+    pixi run -e rust python tests/fixtures/parity/generate.py          # rewrite
+    pixi run -e rust python tests/fixtures/parity/generate.py --check  # recompute the aggregates of the committed data
+
+Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
+the same files; see README.md for what each one is held to.
+
+Each case has two expected aggregates, one per way a backend can store coordinates:
+
+* ``float64``: datashader on the float64 data and ranges as given.
+* ``float32``: datashader on float32 offsets from the finite minimum of each coordinate, with
+  the ranges shifted by the same origin and rounded to float32. This is how datashader.js,
+  datashader-wasm (dtype float32) and the wgpu hosts store points.
+
+The two differ only for the points placed one float64 ulp outside a range bound, which the
+float32 offsets round onto it. Random points within 1e-3 pixels of an interior pixel edge of
+any canvas are dropped, so float32 and float64 pixel arithmetic agree on every other point.
+Values are multiples of 1/8 small enough that every partial sum is exact in float32, so sum,
+min and max are exact on every backend regardless of summation order.
+"""
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import datashader as ds
+import numpy as np
+import pandas as pd
+
+HERE = Path(__file__).resolve().parent
+EDGE_MARGIN = 1e-3
+
+BASE_X = (-2.0, 2.5)
+BASE_Y = (-1.5, 2.0)
+SIZES = [(37, 23), (32, 24), (1, 1), (3, 70)]
+# A zoomed range for "rand": most points fall outside it.
+ZOOM = ((-0.45, 0.8), (0.31, 1.07), (32, 24))
+
+REDUCTIONS = ["count", "sum", "min", "max", "mean"]
+
+
+def shifted(rng_, dx, dy):
+    (x0, x1), (y0, y1) = rng_
+    return (x0 + dx, x1 + dx), (y0 + dy, y1 + dy)
+
+
+# name: n random points, categories, values, the origin the data is moved to, extra canvases.
+DATASETS = {
+    "rand": {
+        "n": 6000,
+        "ncat": 5,
+        "values": True,
+        "shift": (0.0, 0.0),
+        "seed": 0,
+        "zoom": True,
+    },
+    # Far from zero: float32 offsets keep the resolution raw float32 would lose.
+    "far": {
+        "n": 3000,
+        "ncat": 3,
+        "values": True,
+        "shift": (1e6, -5e5),
+        "seed": 1,
+        "zoom": False,
+    },
+    # Coordinates only.
+    "nocols": {
+        "n": 2000,
+        "ncat": 0,
+        "values": False,
+        "shift": (0.0, 0.0),
+        "seed": 2,
+        "zoom": False,
+    },
+    # Most points in a few tight clusters, so some cells hold hundreds of points.
+    "clustered": {
+        "n": 2000,
+        "ncat": 2,
+        "values": True,
+        "shift": (0.0, 0.0),
+        "seed": 3,
+        "zoom": False,
+        "clusters": 3,
+    },
+    "empty": {
+        "n": 0,
+        "ncat": 2,
+        "values": True,
+        "shift": (0.0, 0.0),
+        "seed": 4,
+        "zoom": False,
+    },
+}
+
+
+def canvases(spec):
+    dx, dy = spec["shift"]
+    xr, yr = shifted((BASE_X, BASE_Y), dx, dy)
+    out = [(xr, yr, w, h, f"{w}x{h}") for w, h in SIZES]
+    if spec["zoom"]:
+        zx, zy = shifted(ZOOM[:2], dx, dy)
+        w, h = ZOOM[2]
+        out.append((zx, zy, w, h, f"{w}x{h}-zoom"))
+    return out
+
+
+def finite_min(a):
+    a = a[np.isfinite(a)]
+    return float(a.min()) if len(a) else 0.0
+
+
+def f32_view(x, y, xr, yr):
+    """Coordinates and ranges as the float32 backends store them."""
+    ox, oy = finite_min(x), finite_min(y)
+    fx, fy = (x - ox).astype(np.float32), (y - oy).astype(np.float32)
+    fxr = tuple(float(np.float32(b - ox)) for b in xr)
+    fyr = tuple(float(np.float32(b - oy)) for b in yr)
+    return fx, fy, fxr, fyr
+
+
+def near_interior_edge(v, lo, hi, n):
+    """Whether `v` is strictly inside [lo, hi] and within EDGE_MARGIN pixels of a pixel edge."""
+    v = np.asarray(v, dtype=np.float64)
+    scale = n / (hi - lo)
+    f = v * scale + (-lo * scale)
+    inside = (v > lo) & (v < hi)
+    return inside & (np.abs(f - np.round(f)) < EDGE_MARGIN)
+
+
+def ambiguous(x, y, spec):
+    """Points close to an interior pixel edge of any canvas, in either coordinate view."""
+    bad = np.zeros(len(x), dtype=bool)
+    if len(x) == 0:
+        return bad
+    for xr, yr, w, h, _ in canvases(spec):
+        fx, fy, fxr, fyr = f32_view(x, y, xr, yr)
+        for vx, vy, rx, ry in [(x, y, xr, yr), (fx, fy, fxr, fyr)]:
+            bad |= near_interior_edge(vx, *rx, w) | near_interior_edge(vy, *ry, h)
+    return bad
+
+
+def boundary_points(spec, rng):
+    """Points on, and one float64 ulp outside, every range bound, at safe positions."""
+    pts = []
+    for xr, yr, *_ in canvases(spec):
+        (x0, x1), (y0, y1) = xr, yr
+        for bx in [x0, x1, np.nextafter(x0, -np.inf), np.nextafter(x1, np.inf)]:
+            pts.append((bx, None))
+        for by in [y0, y1, np.nextafter(y0, -np.inf), np.nextafter(y1, np.inf)]:
+            pts.append((None, by))
+        pts += [(x0, y0), (x1, y1), (x0, y1), (x1, y0)]
+    return pts
+
+
+def make_dataset(name, spec):
+    rng = np.random.default_rng(spec["seed"])
+    dx, dy = spec["shift"]
+    n = spec["n"]
+    x = np.empty(0)
+    y = np.empty(0)
+    if n:
+        if spec.get("clusters"):
+            centres = rng.uniform(-1.0, 1.5, (spec["clusters"], 2))
+            k = rng.integers(0, spec["clusters"], n)
+            x = centres[k, 0] + rng.normal(0, 2e-4, n)
+            y = centres[k, 1] + rng.normal(0, 2e-4, n)
+            spread = rng.random(n) < 0.2
+            x[spread] = rng.normal(0.2, 1.2, spread.sum())
+            y[spread] = rng.normal(0.1, 1.0, spread.sum())
+        else:
+            x = rng.normal(0.2, 1.2, n)
+            y = rng.normal(0.1, 1.0, n)
+        x, y = x + dx, y + dy
+        x[rng.random(n) < 0.02] = np.nan
+        y[rng.random(n) < 0.02] = np.nan
+        # Far outside every range, on each side.
+        x[:4] = [dx - 50, dx + 50, dx, dx]
+        y[:4] = [dy, dy, dy - 50, dy + 50]
+        keep = ~ambiguous(x, y, spec)
+        x, y = x[keep], y[keep]
+
+        bx, by = [], []
+        for px, py in boundary_points(spec, rng):
+            # Fill the free coordinate with a random one that is safe for every canvas.
+            for _ in range(1000):
+                cx = px if px is not None else rng.uniform(-1.0, 1.5) + dx
+                cy = py if py is not None else rng.uniform(-1.0, 1.5) + dy
+                if not ambiguous(np.array([cx]), np.array([cy]), spec)[0]:
+                    break
+            else:
+                raise RuntimeError(
+                    f"{name}: no safe position for boundary point {(px, py)}"
+                )
+            bx.append(cx)
+            by.append(cy)
+        x = np.concatenate([x, bx])
+        y = np.concatenate([y, by])
+        # The boundary points themselves must not sit near an interior edge either.
+        assert not ambiguous(x, y, spec).any(), name
+
+    m = len(x)
+    out = {"x": x, "y": y}
+    if spec["values"]:
+        v = rng.integers(-400, 800, m) / 8.0
+        v[rng.random(m) < 0.02] = np.nan
+        out["v"] = v
+    if spec["ncat"]:
+        c = rng.integers(0, spec["ncat"], m).astype(np.int32)
+        c[rng.random(m) < 0.03] = -1
+        out["c"] = c
+    return out
+
+
+def expected(data, spec, view, xr, yr, w, h, agg):
+    x, y = data["x"], data["y"]
+    v = data.get("v")
+    if view == "float32":
+        x, y, xr, yr = f32_view(x, y, xr, yr)
+        v = None if v is None else v.astype(np.float32)
+    df = pd.DataFrame({"x": x, "y": y})
+    if v is not None:
+        df["v"] = v
+    if agg == "count_cat":
+        # datashader counts code -1 (missing) in the last category; every backend here skips
+        # it instead, so the expectation leaves those rows out.
+        keep = data["c"] >= 0
+        df = df[keep].copy()
+        df["c"] = pd.Categorical.from_codes(
+            data["c"][keep], categories=list(range(spec["ncat"]))
+        )
+        red = ds.by("c", ds.count())
+    elif agg == "count":
+        red = ds.count("v") if v is not None else ds.count()
+    else:
+        red = getattr(ds, agg)("v")
+    cvs = ds.Canvas(plot_width=w, plot_height=h, x_range=xr, y_range=yr)
+    out = cvs.points(df, "x", "y", agg=red).values
+    if agg in ("count", "count_cat"):
+        return out.astype("<u4"), (xr, yr)
+    return out.astype("<f8"), (xr, yr)
+
+
+def sha256(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def load_committed(name):
+    """A dataset as committed: regenerating it can differ in the last bits across platforms,
+    since numpy's normal sampler goes through the platform's libm."""
+    cols = json.loads((HERE / "manifest.json").read_text())["datasets"][name]["columns"]
+    dtypes = {"float64": "<f8", "int32": "<i4"}
+    return {
+        k: np.fromfile(HERE / c["file"], dtype=dtypes[c["dtype"]])
+        for k, c in cols.items()
+    }
+
+
+def build(committed=False):
+    files = {}
+    manifest = {
+        "version": 1,
+        "generator": "tests/fixtures/parity/generate.py",
+        "datashader": ds.__version__,
+        "edge_margin": EDGE_MARGIN,
+        "datasets": {},
+        "cases": [],
+    }
+    for name, spec in DATASETS.items():
+        data = load_committed(name) if committed else make_dataset(name, spec)
+        cols = {}
+        for col, arr in data.items():
+            dtype = "<i4" if col == "c" else "<f8"
+            fname = f"data/{name}_{col}.{'i32' if col == 'c' else 'f64'}"
+            b = arr.astype(dtype).tobytes()
+            files[fname] = b
+            cols[col] = {
+                "file": fname,
+                "dtype": "int32" if col == "c" else "float64",
+                "sha256": sha256(b),
+            }
+        manifest["datasets"][name] = {
+            "n": len(data["x"]),
+            "ncat": spec["ncat"],
+            "origin": [finite_min(data["x"]), finite_min(data["y"])],
+            "columns": cols,
+        }
+        aggs = (REDUCTIONS if spec["values"] else ["count"]) + (
+            ["count_cat"] if spec["ncat"] else []
+        )
+        for xr, yr, w, h, label in canvases(spec):
+            for agg in aggs:
+                cid = f"{name}-{label}-{agg}"
+                case = {
+                    "id": cid,
+                    "dataset": name,
+                    "agg": agg,
+                    "width": w,
+                    "height": h,
+                    "x_range": list(xr),
+                    "y_range": list(yr),
+                    "expected": {},
+                }
+                for view in ["float64", "float32"]:
+                    arr, (vxr, vyr) = expected(data, spec, view, xr, yr, w, h, agg)
+                    shape = [h, w, spec["ncat"]] if agg == "count_cat" else [h, w]
+                    assert list(arr.shape) == shape, (cid, arr.shape)
+                    fname = f"expected/{cid}.{view}.{'u32' if arr.dtype.kind == 'u' else 'f64'}"
+                    b = arr.tobytes()
+                    files[fname] = b
+                    case["expected"][view] = {
+                        "file": fname,
+                        "dtype": "uint32" if arr.dtype.kind == "u" else "float64",
+                        "shape": shape,
+                        "sha256": sha256(b),
+                        # The ranges of this view's datashader call: for float32, shifted by
+                        # the dataset origin and rounded to float32.
+                        "x_range": list(vxr),
+                        "y_range": list(vyr),
+                    }
+                manifest["cases"].append(case)
+    files["manifest.json"] = (json.dumps(manifest, indent=1) + "\n").encode()
+    return files
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="recompute the aggregates of the committed datasets and compare instead of writing",
+    )
+    args = p.parse_args()
+    files = build(committed=args.check)
+    # This machine has flipped bits in RAM before: build twice and require identical bytes.
+    again = build(committed=args.check)
+    bad = [k for k in files if files[k] != again[k]]
+    if bad:
+        sys.exit(f"two builds differ in {bad[:5]}; rerun")
+    if args.check:
+        diff = [
+            k
+            for k, b in files.items()
+            if not (HERE / k).exists() or (HERE / k).read_bytes() != b
+        ]
+        if diff:
+            sys.exit(f"{len(diff)} files differ from a fresh build, e.g. {diff[:5]}")
+        print(f"{len(files)} files match")
+        return
+    for sub in ["data", "expected"]:
+        d = HERE / sub
+        d.mkdir(exist_ok=True)
+        for f in d.iterdir():
+            f.unlink()
+    for k, b in files.items():
+        (HERE / k).write_bytes(b)
+    m = json.loads(files["manifest.json"])
+    print(
+        f"{len(m['datasets'])} datasets, {len(m['cases'])} cases, {sum(map(len, files.values())) / 1e3:.0f} kB"
+    )
+
+
+if __name__ == "__main__":
+    main()

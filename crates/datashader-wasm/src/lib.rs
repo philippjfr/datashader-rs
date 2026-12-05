@@ -358,25 +358,23 @@ impl Points {
                 mb(memory_limit),
             ));
         }
-        // Bounds relative to the origin, subtracted in f64. For float32 points they are then
-        // rounded to float32 like the points themselves, as datashader.js does, so that a
-        // point on a bound stays inside instead of rounding past it.
-        let rel = |v: f64, o: f64| match self.coords {
-            Coords::F32(_) => (v - o) as f32 as f64,
-            Coords::F64(_) => v - o,
-        };
+        // Float32 points bin with datashader.js's float32 rule on their offsets, so WASM,
+        // the JS CPU loop, WebGPU and a server using the same origin agree cell for cell.
+        // Float64 points keep the core's float64 rule on bounds relative to the origin.
         let (ox, oy) = (self.origin_x, self.origin_y);
-        let canvas = Canvas::new(
-            (rel(x_range.0, ox), rel(x_range.1, ox)),
-            (rel(y_range.0, oy), rel(y_range.1, oy)),
-            width,
-            height,
-        )
+        let canvas = match self.coords {
+            Coords::F32(_) => Canvas::browser(x_range, y_range, width, height, (ox, oy)),
+            Coords::F64(_) => Canvas::new(
+                (x_range.0 - ox, x_range.1 - ox),
+                (y_range.0 - oy, y_range.1 - oy),
+                width,
+                height,
+            ),
+        }
         .map_err(|e| match e {
             datashader_core::Error::NoBins => "width and height must be positive".to_owned(),
             _ => format!(
-                "invalid ranges x ({}, {}), y ({}, {}): bounds must be finite with min < max \
-                 (and distinct in float32 relative to the origin for float32 points)",
+                "invalid ranges x ({}, {}), y ({}, {}): bounds must be finite with min < max",
                 num(x_range.0),
                 num(x_range.1),
                 num(y_range.0),

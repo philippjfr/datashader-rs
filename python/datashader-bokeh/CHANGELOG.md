@@ -19,3 +19,4 @@ First release.
 - `datashader_bokeh.resolver.resolve`, which decides whether a plot aggregates in the browser or on the server from the dataset's policy, the reduction and the browser's reported capabilities and bandwidth, with an `aggregation='auto'|'client'|'server'` override.
 - `ProgressiveStart`: a plot starts from server aggregates, streams its points to the browser in the background when the resolver allows it, and switches to client aggregation once they are all there, without a visible change. The browser reports `received_rows` after each stream.
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).
+- `DatashaderRenderer.origin`, the float64 point the browser offsets coordinates from. Set it to `AggregationService.origin` and server mode draws the same aggregate and pixels as client mode on the WASM and JS CPU backends.

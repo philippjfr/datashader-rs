@@ -33,6 +33,24 @@ pub(crate) fn for_each_pixel<T: Float>(
     ay: &Axis,
     mut f: impl FnMut(usize, usize, usize),
 ) {
+    // Two copies of the loop, so that the default float64 rule has no per-point branch on
+    // the axis kind.
+    if !ax.is_browser() && !ay.is_browser() {
+        for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+            if let (Some(px), Some(py)) = (ax.exact_pixel(x.to_f64()), ay.exact_pixel(y.to_f64())) {
+                f(i, px, py);
+            }
+        }
+        return;
+    }
+    if let (Some(rx), Some(ry)) = (ax.browser_rule(), ay.browser_rule()) {
+        for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+            if let (Some(px), Some(py)) = (rx.pixel(x.to_f64(), ax.n), ry.pixel(y.to_f64(), ay.n)) {
+                f(i, px, py);
+            }
+        }
+        return;
+    }
     for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
         if let (Some(px), Some(py)) = (ax.pixel(x.to_f64()), ay.pixel(y.to_f64())) {
             f(i, px, py);

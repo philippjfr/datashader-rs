@@ -162,6 +162,13 @@ class DatashaderRenderer(Renderer):
         help="Data extent (x0, x1, y0, y1) for auto-ranging; defaults to the extent of the source's points, "
         "so set it in server mode.",
     )
+    origin = Nullable(
+        Tuple(Float, Float),
+        help="Float64 (x, y) point the browser stores coordinates relative to, as float32 offsets; None uses the "
+        "data minimum. A point near a pixel edge can land in either pixel depending on it, so set it to "
+        "``AggregationService.origin`` to make server and client aggregates identical when the plot switches "
+        "between them, and keep it fixed while points stream in.",
+    )
     bandwidth_probe = Nullable(
         String,
         help="URL the browser downloads once and times for the bandwidth in ``capabilities``. Without it the "

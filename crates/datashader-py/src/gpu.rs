@@ -85,6 +85,7 @@ fn upload<'py, T: Float + numpy::Element>(
     y: &Bound<'py, PyAny>,
     values: Option<&Bound<'py, PyAny>>,
     codes: Option<&[i32]>,
+    origin: Option<(f64, f64)>,
 ) -> PyResult<datashader_wgpu::Points> {
     let x = x.extract::<PyReadonlyArray1<'py, T>>()?;
     let y = y.extract::<PyReadonlyArray1<'py, T>>()?;
@@ -94,7 +95,7 @@ fn upload<'py, T: Float + numpy::Element>(
     let (xs, ys) = (x.as_slice()?, y.as_slice()?);
     let vs = v.as_ref().map(|v| v.as_slice()).transpose()?;
     py.detach(|| {
-        let pts = datashader_wgpu::Points::new(ctx, xs, ys, vs)?;
+        let pts = datashader_wgpu::Points::with_origin(ctx, xs, ys, vs, origin)?;
         match codes {
             Some(c) => pts.with_codes(ctx, c),
             None => Ok(pts),
@@ -106,9 +107,9 @@ fn upload<'py, T: Float + numpy::Element>(
 /// Points resident on the GPU, uploaded once and aggregated onto any number of views.
 ///
 /// `x`, `y` and `values` are contiguous 1D arrays, all float32 or all float64; `codes` are
-/// int32 category codes for `count_cat`. Coordinates are stored as float32 offsets from the
-/// data minimum, plus their float32 residuals when those are not exact, so deep zooms keep
-/// their resolution.
+/// int32 category codes for `count_cat`. Coordinates are stored as float32 offsets from
+/// `origin` (default: the data minimum), plus their float32 residuals when those are not
+/// exact, so deep zooms keep their resolution.
 #[pyclass(module = "datashader_rs.gpu", frozen)]
 pub(crate) struct Points {
     ctx: Arc<Context>,
@@ -153,21 +154,22 @@ fn filter(mask: Option<&datashader_wgpu::Mask>, unselected: bool) -> datashader_
 #[pymethods]
 impl Points {
     #[new]
-    #[pyo3(signature = (x, y, values=None, codes=None))]
+    #[pyo3(signature = (x, y, values=None, codes=None, origin=None))]
     fn new<'py>(
         py: Python<'py>,
         x: &Bound<'py, PyAny>,
         y: &Bound<'py, PyAny>,
         values: Option<&Bound<'py, PyAny>>,
         codes: Option<PyReadonlyArray1<'py, i32>>,
+        origin: Option<(f64, f64)>,
     ) -> PyResult<Self> {
         let ctx = context(py)?;
         let cs = codes.as_ref().map(|c| c.as_slice()).transpose()?;
         let t = Instant::now();
         let inner = if x.extract::<PyReadonlyArray1<'py, f32>>().is_ok() {
-            upload::<f32>(py, &ctx, x, y, values, cs)?
+            upload::<f32>(py, &ctx, x, y, values, cs, origin)?
         } else if x.extract::<PyReadonlyArray1<'py, f64>>().is_ok() {
-            upload::<f64>(py, &ctx, x, y, values, cs)?
+            upload::<f64>(py, &ctx, x, y, values, cs, origin)?
         } else {
             return Err(PyTypeError::new_err(
                 "x must be a contiguous 1D float32 or float64 array",
@@ -345,7 +347,7 @@ fn points_aggregate<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     // Validate the view before paying for the upload.
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, values, None)?;
+    let pts = Points::new(py, x, y, values, None, None)?;
     let out = pts.aggregate(
         py, x_range, y_range, width, height, reduction, timings, None, false,
     )?;
@@ -373,7 +375,7 @@ fn points_count_cat<'py>(
     height: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, None, Some(codes))?;
+    let pts = Points::new(py, x, y, None, Some(codes), None)?;
     pts.count_cat(
         py, ncat, x_range, y_range, width, height, false, None, false,
     )

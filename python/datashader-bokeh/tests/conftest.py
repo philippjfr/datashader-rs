@@ -7,6 +7,7 @@ self-contained.
 
 import http.server
 import importlib.util
+import os
 import sys
 import threading
 from pathlib import Path
@@ -17,6 +18,13 @@ from playwright.sync_api import sync_playwright
 REPO = Path(__file__).resolve().parents[3]
 EXAMPLES = REPO / "examples" / "bokeh"
 sys.path.insert(0, str(EXAMPLES))
+
+# Server-side tests use datashader_rs. Without an install, take the in-tree build of
+# `pixi run -e rust build`, for this process and the Bokeh servers the tests start.
+RS_PYTHON = REPO / "crates" / "datashader-py" / "python"
+if importlib.util.find_spec("datashader_rs") is None and any((RS_PYTHON / "datashader_rs").glob("_native*")):
+    sys.path.insert(0, str(RS_PYTHON))
+    os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (str(RS_PYTHON), os.environ.get("PYTHONPATH")) if p)
 
 # The Chromium GPU flags and the software-adapter check are shared with the datashader-js suite.
 _spec = importlib.util.spec_from_file_location(
