@@ -1,24 +1,27 @@
 //! Datashader's 2D point aggregation on any GPU through [wgpu]: Vulkan, Metal and DX12 natively,
 //! WebGPU in the browser, with one set of WGSL kernels.
 //!
+//! The kernels are the WGSL of [`datashader_wgsl`], the same source datashader-js runs on
+//! WebGPU in the browser.
+//!
 //! Points are shifted to an `f64` origin (their minimum), converted to `f32` and uploaded once
-//! as [`Points`]; each [`aggregate`] or [`count_cat`] call then bins them with compute kernels
-//! and reads the grid back. The pixel mapping follows [`datashader_core::Axis`] but runs in
-//! `f32`, so a point within `f32` rounding of a bin edge may land one bin away from core.
-//! That rounding grows with the distance from the origin: a view whose bins are narrower than
-//! the `f32` spacing of its offset (a 1-unit window at 5e5 from the data minimum, say) collapses
-//! onto a few bins. Deep zooms far from the data minimum need the points re-uploaded closer to
-//! the view.
+//! as [`Points`], together with the `f32` residual of each offset when it is not exact. Each
+//! [`aggregate`] or [`count_cat`] call then bins them with compute kernels and reads the grid
+//! back. The pixel mapping follows [`datashader_core::Axis`] but runs in `f32` relative to the
+//! view, so a point within `f32` rounding of a bin edge may land one bin away from core. Views
+//! whose bins are narrower than the `f32` spacing of their offset from the origin (a 1-unit
+//! window at 5e5 from the data minimum, say) read the residuals, so deep zooms far from the
+//! data minimum keep their resolution.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), datashader_wgpu::Error> {
-//! use datashader_wgpu::{Canvas, Context, Points, Reduction, SumMode};
+//! use datashader_wgpu::{Canvas, Context, Points, Reduction};
 //!
 //! let ctx = Context::new()?;
 //! let (x, y, v) = ([0.25_f64, 0.75], [0.5_f64, 0.5], [1.0_f64, 3.0]);
 //! let points = Points::new(&ctx, &x, &y, Some(&v))?;
 //! let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 2, 1)?;
-//! let (grid, _report) = datashader_wgpu::aggregate(&ctx, &points, Reduction::Count, &canvas, SumMode::Fixed)?;
+//! let (grid, _report) = datashader_wgpu::aggregate(&ctx, &points, Reduction::Count, &canvas)?;
 //! assert_eq!(grid.data.as_u32(), Some(&[1, 1][..]));
 //! # Ok(())
 //! # }
@@ -26,14 +29,13 @@
 //!
 //! # Sums without float atomics
 //!
-//! WGSL has 32-bit integer atomics only. [`SumMode::Fixed`] (the default) quantizes each value
-//! to a 32-bit integer with a power-of-two scale chosen from the largest `|value|` at upload,
-//! and accumulates a 64-bit fixed-point sum from two `u32` atomics with a carry. The result is
-//! exact for the quantized values and independent of order; the quantization step is
-//! `max|value| / 2^30`. Infinite values are flagged per cell and give `inf`, `-inf`, or NaN
-//! when both signs meet, as on the CPU. [`SumMode::CasF32`] is the `f32` compare-and-swap loop of the
-//! datashader.js WebGPU backend: rounding grows with the points per cell, and under heavy
-//! contention updates that lose 64 races are dropped and reported in [`Report::dropped`].
+//! WGSL has 32-bit integer atomics only. Sums and means quantize each value to a 64-bit
+//! integer with a power-of-two scale chosen from the largest `|value|` at upload
+//! (`max|value| * 2^k < 2^62`) and accumulate a 96-bit fixed-point sum from three `u32`
+//! atomics with carries. The result is exact for the quantized values and independent of
+//! order, and values down to `max|value| * 2^-38` keep full `f32` precision, so one outlier
+//! does not coarsen every other cell. Infinite values are flagged per cell and give `inf`,
+//! `-inf`, or NaN when both signs meet, as on the CPU.
 //!
 //! # Safety limits
 //!
@@ -49,11 +51,10 @@ use std::sync::{Arc, Mutex};
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
 use wgpu::util::DeviceExt;
 
-const WORKGROUP: u32 = 256;
-/// Points per dispatch for the atomic-add kernels.
+use datashader_wgsl::{FLAG_HAS_VALUES, FLAG_PRECISE, SUM_STRIDE, WORKGROUP};
+
+/// Points per dispatch.
 const CHUNK_POINTS: u32 = 1 << 22;
-/// The CAS loop retries under contention, so its dispatches are smaller.
-const CHUNK_POINTS_CAS: u32 = 1 << 19;
 /// Dynamic uniform offsets must be aligned to this on every backend.
 const PARAMS_STRIDE: u64 = 256;
 /// Most categories a count_cat aggregate may have, as in datashader.js.
@@ -104,14 +105,6 @@ impl From<datashader_core::Error> for Error {
     }
 }
 
-/// How sums and means accumulate; see the crate docs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SumMode {
-    #[default]
-    Fixed,
-    CasF32,
-}
-
 /// What one aggregation did. Times are wall clock in milliseconds and 0 on wasm32.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Report {
@@ -121,8 +114,6 @@ pub struct Report {
     pub readback_ms: f64,
     /// GPU time of the compute pass from timestamp queries, when the adapter supports them.
     pub kernel_ms: Option<f64>,
-    /// Values dropped by [`SumMode::CasF32`] after losing every retry.
-    pub dropped: u32,
 }
 
 /// Timestamp queries around the compute pass.
@@ -133,6 +124,7 @@ struct Timer {
     period_ns: f64,
 }
 
+/// `Params` of aggregate.wgsl in datashader-wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -147,8 +139,12 @@ struct Params {
     ylo: f32,
     yhi: f32,
     yscale: f32,
-    vscale: f32,
-    has_values: u32,
+    vexp: i32,
+    xlo_lo: f32,
+    xhi_lo: f32,
+    ylo_lo: f32,
+    yhi_lo: f32,
+    flags: u32,
     _pad: [u32; 3],
 }
 
@@ -158,17 +154,15 @@ enum Kernel {
     CountCat,
     MinKey,
     MaxKey,
-    SumCas,
     SumFixed,
 }
 
 impl Kernel {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::Count,
         Self::CountCat,
         Self::MinKey,
         Self::MaxKey,
-        Self::SumCas,
         Self::SumFixed,
     ];
 
@@ -178,7 +172,6 @@ impl Kernel {
             Self::CountCat => "count_cat",
             Self::MinKey => "min_key",
             Self::MaxKey => "max_key",
-            Self::SumCas => "sum_cas",
             Self::SumFixed => "sum_fixed",
         }
     }
@@ -212,6 +205,9 @@ pub struct Context {
     limits: wgpu::Limits,
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
+    /// Bound in place of the residuals of points that have none (binding 6). Its own buffer:
+    /// the values placeholder is 4 bytes, under the 8 a `vec2<f32>` array needs.
+    no_residuals: wgpu::Buffer,
     allocated: Arc<AtomicUsize>,
     memory_limit: AtomicUsize,
     lost: Arc<Mutex<Option<String>>>,
@@ -282,7 +278,7 @@ impl Context {
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("datashader-wgpu kernels"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("kernels.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(datashader_wgsl::AGGREGATE.into()),
         });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -312,6 +308,7 @@ impl Context {
                 storage(3, true),
                 storage(4, true),
                 storage(5, false),
+                storage(6, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -333,6 +330,12 @@ impl Context {
             })
             .collect();
 
+        let no_residuals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("datashader-wgpu no residuals"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let ctx = Self {
             device,
             queue,
@@ -340,6 +343,7 @@ impl Context {
             limits,
             layout,
             pipelines,
+            no_residuals,
             allocated: Arc::new(AtomicUsize::new(0)),
             memory_limit: AtomicUsize::new(DEFAULT_MEMORY_LIMIT),
             lost,
@@ -578,10 +582,12 @@ pub struct Points {
     y: Tracked,
     values: Tracked,
     codes: Option<Tracked>,
+    /// (x, y) residuals of the f32 offsets, interleaved; None when every residual is 0.
+    residuals: Option<Tracked>,
     n: u32,
     origin: (f64, f64),
     has_values: bool,
-    vscale: f32,
+    vexp: i32,
 }
 
 impl fmt::Debug for Points {
@@ -680,21 +686,6 @@ fn max_abs_f32<T: Float>(s: &[T]) -> f32 {
     m as f32
 }
 
-/// Power of two `s` with `|v| * s < 2^31` for every finite value, so `round(v * s)` is an
-/// exact `i32` and sums of up to 2^32 of them fit in 64 bits.
-fn fixed_scale(max: f32) -> f32 {
-    if max == 0.0 {
-        return 1.0;
-    }
-    let e = max.log2().floor() as i32;
-    // max * 2^(30 - e) is in [2^30, 2^31); log2 rounding can be one off, so check.
-    let mut k = (30 - e).clamp(-126, 127);
-    while k > -126 && (max as f64) * 2f64.powi(k) >= 2f64.powi(31) {
-        k -= 1;
-    }
-    2f32.powi(k)
-}
-
 impl Points {
     /// Uploads `x`, `y` and optionally `values`. NaN coordinates are dropped by the kernels,
     /// NaN values skipped.
@@ -712,22 +703,57 @@ impl Points {
             .map_err(|_| Error::Unsupported("more than 2^32 - 1 points".into()))?;
         let bytes = x.len().max(1) * 4;
         let vbytes = if values.is_some() { bytes } else { 4 };
-        ctx.check()?;
-        ctx.check_budget(&[(bytes, true), (bytes, true), (vbytes, true), (4, true)])?;
-
         let origin = (nanmin(x), nanmin(y));
+        let residual = |v: &T, o: f64| datashader_wgsl::split(v.to_f64() - o).1;
+        let inexact = |s: &[T], o: f64| {
+            s.iter().any(|v| {
+                let r = residual(v, o);
+                r.is_finite() && r != 0.0
+            })
+        };
+        let has_residuals = inexact(x, origin.0) || inexact(y, origin.1);
+        let rbytes = if has_residuals { 2 * bytes } else { 0 };
+        ctx.check()?;
+        ctx.check_budget(&[
+            (bytes, true),
+            (bytes, true),
+            (vbytes, true),
+            (4, true),
+            (rbytes, true),
+        ])?;
+
         let nan = f32::NAN.to_bits();
         let shift = |o: f64| move |v: &T| ((v.to_f64() - o) as f32).to_bits();
         let to_f32 = |v: &T| (v.to_f64() as f32).to_bits();
+        let residuals = if has_residuals {
+            // Interleaved (x, y) as WGSL vec2<f32>; NaN and infinite coordinates are dropped by
+            // the kernels, so their residual is 0.
+            let finite = |r: f32| if r.is_finite() { r } else { 0.0 };
+            let pairs: Vec<[u32; 2]> = x
+                .iter()
+                .zip(y)
+                .map(|(a, b)| {
+                    [
+                        finite(residual(a, origin.0)).to_bits(),
+                        finite(residual(b, origin.1)).to_bits(),
+                    ]
+                })
+                .collect();
+            let words: &[u32] = bytemuck::cast_slice(&pairs);
+            Some(ctx.storage_from("residuals", words, 0, |&w| w)?)
+        } else {
+            None
+        };
         let pts = Self {
             x: ctx.storage_from("x", x, nan, shift(origin.0))?,
             y: ctx.storage_from("y", y, nan, shift(origin.1))?,
             values: ctx.storage_from("values", values.unwrap_or(&[]), nan, to_f32)?,
             codes: None,
+            residuals,
             n,
             origin,
             has_values: values.is_some(),
-            vscale: fixed_scale(max_abs_f32(values.unwrap_or(&[]))),
+            vexp: datashader_wgsl::fixed_exponent(max_abs_f32(values.unwrap_or(&[]))),
         };
         ctx.check()?;
         Ok(pts)
@@ -755,22 +781,47 @@ impl Points {
         self.origin
     }
 
+    /// Whether `canvas` reads the coordinate residuals (see [`datashader_wgsl::needs_precise`]).
+    pub fn precise(&self, canvas: &Canvas) -> bool {
+        let (x, y) = (canvas.x(), canvas.y());
+        let needs = |lo: f64, hi: f64, o: f64, scale: f64| {
+            datashader_wgsl::needs_precise((lo - o).abs().max((hi - o).abs()), 1.0 / scale)
+        };
+        self.residuals.is_some()
+            && (needs(x.lo(), x.hi(), self.origin.0, x.scale())
+                || needs(y.lo(), y.hi(), self.origin.1, y.scale()))
+    }
+
     fn params(&self, canvas: &Canvas, ncat: u32) -> Params {
         let (x, y) = (canvas.x(), canvas.y());
+        let (xlo, xlo_lo) = datashader_wgsl::split(x.lo() - self.origin.0);
+        let (xhi, xhi_lo) = datashader_wgsl::split(x.hi() - self.origin.0);
+        let (ylo, ylo_lo) = datashader_wgsl::split(y.lo() - self.origin.1);
+        let (yhi, yhi_lo) = datashader_wgsl::split(y.hi() - self.origin.1);
+        let flags = if self.has_values { FLAG_HAS_VALUES } else { 0 }
+            | if self.precise(canvas) {
+                FLAG_PRECISE
+            } else {
+                0
+            };
         Params {
             n: 0,
             offset: 0,
             width: x.bins() as u32,
             height: y.bins() as u32,
-            xlo: (x.lo() - self.origin.0) as f32,
-            xhi: (x.hi() - self.origin.0) as f32,
+            xlo,
+            xhi,
             xscale: x.scale() as f32,
             ncat,
-            ylo: (y.lo() - self.origin.1) as f32,
-            yhi: (y.hi() - self.origin.1) as f32,
+            ylo,
+            yhi,
             yscale: y.scale() as f32,
-            vscale: self.vscale,
-            has_values: self.has_values as u32,
+            vexp: self.vexp,
+            xlo_lo,
+            xhi_lo,
+            ylo_lo,
+            yhi_lo,
+            flags,
             _pad: [0; 3],
         }
     }
@@ -826,11 +877,7 @@ async fn run<T>(
     // Taken for the call like the scratch buffers, so concurrent calls never share it.
     let timer = ctx.timer.lock().unwrap().take();
 
-    let chunk = if kernel == Kernel::SumCas {
-        CHUNK_POINTS_CAS
-    } else {
-        CHUNK_POINTS
-    };
+    let chunk = CHUNK_POINTS;
     let max_groups = ctx.limits.max_compute_workgroups_per_dimension;
     let chunk = chunk
         .min(max_groups.saturating_mul(WORKGROUP))
@@ -855,6 +902,7 @@ async fn run<T>(
             usage: wgpu::BufferUsages::UNIFORM,
         });
     let codes = pts.codes.as_ref().unwrap_or(&pts.values);
+    let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
     let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("datashader-wgpu"),
         layout: &ctx.layout,
@@ -890,6 +938,10 @@ async fn run<T>(
                     offset: 0,
                     size: wgpu::BufferSize::new(bytes as u64),
                 }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: residuals.as_entire_binding(),
             },
         ],
     });
@@ -948,7 +1000,6 @@ async fn run<T>(
         aggregate_ms,
         readback_ms: ms(t1),
         kernel_ms,
-        dropped: 0,
     };
     Ok((data, report))
 }
@@ -971,9 +1022,8 @@ pub fn aggregate(
     pts: &Points,
     reduction: Reduction,
     canvas: &Canvas,
-    mode: SumMode,
 ) -> Result<(Grid, Report), Error> {
-    pollster::block_on(aggregate_async(ctx, pts, reduction, canvas, mode))
+    pollster::block_on(aggregate_async(ctx, pts, reduction, canvas))
 }
 
 /// See [`aggregate`].
@@ -982,7 +1032,6 @@ pub async fn aggregate_async(
     pts: &Points,
     reduction: Reduction,
     canvas: &Canvas,
-    mode: SumMode,
 ) -> Result<(Grid, Report), Error> {
     if reduction.needs_values() && !pts.has_values {
         return Err(datashader_core::Error::MissingValues(reduction).into());
@@ -990,83 +1039,50 @@ pub async fn aggregate_async(
     let cells = canvas.cells();
     check_cells(cells)?;
     let params = pts.params(canvas, 0);
-    let (kernel, words) = match (reduction, mode) {
-        (Reduction::Count, _) => (Kernel::Count, cells),
-        (Reduction::Min, _) => (Kernel::MinKey, cells),
-        (Reduction::Max, _) => (Kernel::MaxKey, cells),
-        (_, SumMode::Fixed) => (Kernel::SumFixed, cells.checked_mul(4).ok_or_else(too_big)?),
-        (_, SumMode::CasF32) => (Kernel::SumCas, 2 * cells + 1),
+    let stride = SUM_STRIDE as usize;
+    let (kernel, words) = match reduction {
+        Reduction::Count => (Kernel::Count, cells),
+        Reduction::Min => (Kernel::MinKey, cells),
+        Reduction::Max => (Kernel::MaxKey, cells),
+        Reduction::Sum | Reduction::Mean => (
+            Kernel::SumFixed,
+            cells.checked_mul(stride).ok_or_else(too_big)?,
+        ),
     };
     let mean = reduction == Reduction::Mean;
-    let inv = 1.0 / pts.vscale as f64;
-    let decode = |raw: &[u32]| -> (Output, u32) {
-        let f64s = |f: &dyn Fn(&[u32]) -> f64, stride: usize| {
-            raw[..stride * cells].chunks_exact(stride).map(f).collect()
+    let scale = datashader_wgsl::sum_scale(pts.vexp);
+    let decode = |raw: &[u32]| -> Output {
+        let keys = |invert: bool| {
+            raw[..cells]
+                .iter()
+                .map(|&w| match w {
+                    0 => f64::NAN,
+                    w if invert => key_to_f64(!w),
+                    w => key_to_f64(w),
+                })
+                .collect()
         };
         match kernel {
-            Kernel::Count => (Output::U32(raw[..cells].to_vec()), 0),
-            Kernel::MinKey => (
-                Output::F64(f64s(
-                    &|w| {
-                        if w[0] == 0 {
-                            f64::NAN
+            Kernel::Count => Output::U32(raw[..cells].to_vec()),
+            Kernel::MinKey => Output::F64(keys(true)),
+            Kernel::MaxKey => Output::F64(keys(false)),
+            Kernel::SumFixed => Output::F64(
+                raw[..stride * cells]
+                    .chunks_exact(stride)
+                    .map(|w| {
+                        let (s, n) = datashader_wgsl::decode_sum(w, scale);
+                        if mean {
+                            s / n as f64
                         } else {
-                            key_to_f64(!w[0])
+                            s
                         }
-                    },
-                    1,
-                )),
-                0,
+                    })
+                    .collect(),
             ),
-            Kernel::MaxKey => (
-                Output::F64(f64s(
-                    &|w| {
-                        if w[0] == 0 {
-                            f64::NAN
-                        } else {
-                            key_to_f64(w[0])
-                        }
-                    },
-                    1,
-                )),
-                0,
-            ),
-            Kernel::SumFixed => {
-                let cell = |w: &[u32]| {
-                    let s = match (w[2], w[3]) {
-                        (0, _) => return f64::NAN,
-                        (_, 1) => f64::INFINITY,
-                        (_, 2) => f64::NEG_INFINITY,
-                        (_, 3) => return f64::NAN,
-                        _ => ((w[1] as u64) << 32 | w[0] as u64) as i64 as f64 * inv,
-                    };
-                    if mean {
-                        s / w[2] as f64
-                    } else {
-                        s
-                    }
-                };
-                (Output::F64(f64s(&cell, 4)), 0)
-            }
-            Kernel::SumCas => {
-                let cell = |w: &[u32]| {
-                    if w[1] == 0 {
-                        return f64::NAN;
-                    }
-                    let s = f32::from_bits(w[0]) as f64;
-                    if mean {
-                        s / w[1] as f64
-                    } else {
-                        s
-                    }
-                };
-                (Output::F64(f64s(&cell, 2)), raw[2 * cells])
-            }
             Kernel::CountCat => unreachable!("count_cat has its own entry point"),
         }
     };
-    let ((data, dropped), mut report) = run(ctx, pts, kernel, params, words, decode).await?;
-    report.dropped = dropped;
+    let (data, report) = run(ctx, pts, kernel, params, words, decode).await?;
     Ok((
         Grid {
             data,
@@ -1128,9 +1144,9 @@ fn too_big() -> Error {
     Error::Unsupported("too many canvas cells".into())
 }
 
-/// Cell indices are u32 in the kernels; the factor 4 leaves room for the fixed-point layout.
+/// Cell indices are u32 in the kernels, with room for the fixed-point layout.
 fn check_cells(cells: usize) -> Result<(), Error> {
-    if cells.saturating_mul(4) >= u32::MAX as usize {
+    if cells.saturating_mul(SUM_STRIDE as usize) >= u32::MAX as usize {
         return Err(too_big());
     }
     Ok(())
@@ -1158,14 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_scale_bounds() {
-        for max in [1e-30_f32, 0.3, 1.0, 1.5, 2.0, 1000.0, 3e9, 1e38] {
-            let s = fixed_scale(max_abs_f32(&[max as f64, -max as f64 / 2.0, f64::NAN]));
-            let q = max as f64 * s as f64;
-            assert!(q < 2f64.powi(31), "{max}: {q}");
-            assert!(q >= 2f64.powi(29) || s == 2f32.powi(127), "{max}: {q}");
-        }
-        assert_eq!(fixed_scale(max_abs_f32(&[f64::NAN])), 1.0);
+    fn nanmin_skips_non_finite() {
         assert_eq!(nanmin(&[f64::NAN, 3.0, -1.0, f64::NEG_INFINITY]), -1.0);
     }
 }

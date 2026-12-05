@@ -252,9 +252,17 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "datashader-core",
+ "datashader-wgsl",
  "futures-channel",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "datashader-wgsl"
+version = "0.1.0"
+dependencies = [
+ "naga",
 ]
 
 [[package]]

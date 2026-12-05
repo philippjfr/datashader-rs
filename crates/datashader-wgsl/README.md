@@ -1,0 +1,22 @@
+# datashader-wgsl
+
+The WGSL kernels of datashader-rs's GPU paths, written once for two hosts: [datashader-js](../../js/datashader-js) on WebGPU in the browser and [datashader-wgpu](../datashader-wgpu) natively on Vulkan, Metal and DX12.
+
+| file | entry points | what |
+|---|---|---|
+| `src/aggregate.wgsl` | `count`, `count_cat`, `min_key`, `max_key`, `sum_fixed` | point aggregation, one thread per point |
+| `src/resolve.wgsl` | `resolve` | raw accumulators to one `f32` per cell |
+| `src/shade.wgsl` | `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade` | transfer function, eq_hist, colormaps, categorical colours |
+| `src/spread.wgsl` | `spread`, `density`, `choose_px`, `present` | spread, dynspread, background and present |
+
+Sizes are WGSL `const`s and the workgroup size of the aggregation kernels is an `override`, so the files are valid WGSL as they stand. The one substitution left is the present pass's storage texture format, which is part of the texture's type (`spread_for_format`).
+
+`cargo test -p datashader-wgsl` validates every file with naga and checks that `js/datashader-js/src/wgsl.js`, the module datashader-js imports, is up to date. After editing a shader, regenerate it:
+
+```sh
+cargo run -p datashader-wgsl --example generate
+```
+
+## License
+
+BSD-3-Clause
