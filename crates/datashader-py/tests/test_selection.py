@@ -5,9 +5,7 @@ import numpy as np
 import pytest
 from datashader_rs import Selection, select
 
-FIXTURE = (
-    Path(__file__).parents[2] / "datashader-core" / "tests" / "fixtures" / "selections.json"
-)
+FIXTURE = Path(__file__).parents[2] / "datashader-core" / "tests" / "fixtures" / "selections.json"
 
 
 def from_case(case):
