@@ -5,6 +5,10 @@
 //! as [`Points`]; each [`aggregate`] or [`count_cat`] call then bins them with compute kernels
 //! and reads the grid back. The pixel mapping follows [`datashader_core::Axis`] but runs in
 //! `f32`, so a point within `f32` rounding of a bin edge may land one bin away from core.
+//! That rounding grows with the distance from the origin: a view whose bins are narrower than
+//! the `f32` spacing of its offset (a 1-unit window at 5e5 from the data minimum, say) collapses
+//! onto a few bins. Deep zooms far from the data minimum need the points re-uploaded closer to
+//! the view.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), datashader_wgpu::Error> {

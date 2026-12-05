@@ -37,6 +37,7 @@ Against `datashader_core` with three canvases (64x48 on the unit square, 300x200
 - f32 inputs: count off by at most 10 points of 1e5 (the f32 casts move points back onto edges).
 - Sums and means with +inf or -inf in a cell match core in both modes. A cell with both is NaN, like numpy's nansum; core (like datashader) treats the NaN accumulator as empty and restarts at the next value, so its result there depends on point order.
 - Memory limit and the device's binding limit refuse requests before allocating.
+- Not covered by the tests: deep zooms. Coordinates are f32 offsets from the data minimum, so a view far from it whose bins are narrower than the f32 spacing there loses resolution. With 2e5 points evenly over x 500000..500001, one point at x = 0 and an 800-bin canvas on that window, core fills all 800 bins and the GPU 33 (f32 spacing at 5e5 is 1/32). datashader.js stores coordinates the same way. A native host serving interactive zooms needs an origin per view (re-upload, or keep the f64 data and re-offset on demand) or a hi/lo f32 pair per coordinate.
 
 The tests skip when there is no GPU adapter, as on the CI runners.
 
