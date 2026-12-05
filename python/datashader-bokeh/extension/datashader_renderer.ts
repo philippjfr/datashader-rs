@@ -14,7 +14,6 @@ import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
-import {decode_aggregate} from "./aggregate_wire"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n: number}
@@ -421,8 +420,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.decoding++
     try {
-      const {header, aggregate} = await decode_aggregate(buf)
-      const id = header.id ?? this.received_id
+      const aggregate = await ds.aggregateFromWire(buf)
+      // u64::MAX means no request id: a push from the server, drawn like the latest response.
+      const wire_id = aggregate.wire.id
+      const id = wire_id == NO_ID ? this.received_id : Number(wire_id)
       if (id < this.received_id || !this.server) {
         this.stats.stale++
         return
@@ -696,6 +697,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
 const MAX_LOSSES = 3
 const REQUEST_DEBOUNCE_MS = 50
+const NO_ID = 2n**64n - 1n
 const LOSS_WINDOW_MS = 10_000
 
 const TYPED_ARRAYS = [Float32Array, Float64Array, Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array]

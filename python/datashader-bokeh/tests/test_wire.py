@@ -1,13 +1,26 @@
 """The aggregate wire format and DatashaderRenderer's request handling, without a browser."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from datashader_bokeh import DatashaderRenderer
-from datashader_bokeh.wire import HEADER, MAGIC, decode_aggregate, encode_aggregate, read_header, with_id
+from datashader_bokeh.wire import (
+    DELTA,
+    HEADER,
+    MAGIC,
+    SHUFFLE,
+    decode_aggregate,
+    encode_aggregate,
+    read_header,
+    with_id,
+)
 
 
-@pytest.mark.parametrize("compression", ["none", "deflate"])
+@pytest.mark.parametrize("filters", [0, SHUFFLE, DELTA | SHUFFLE])
+@pytest.mark.parametrize("codec", ["none", "deflate"])
 @pytest.mark.parametrize(
     "agg,shape,dtype,size",
     [
@@ -17,7 +30,9 @@ from datashader_bokeh.wire import HEADER, MAGIC, decode_aggregate, encode_aggreg
         ("count_cat", (2, 3, 4), None, 4),
     ],
 )
-def test_round_trip(agg, shape, dtype, size, compression):
+def test_round_trip(agg, shape, dtype, size, codec, filters):
+    if filters & DELTA and not agg.startswith("count"):
+        filters = SHUFFLE
     rng = np.random.default_rng(0)
     arr = rng.integers(0, 100, shape).astype(np.uint32 if agg.startswith("count") else np.float64)
     if not agg.startswith("count"):
@@ -26,10 +41,10 @@ def test_round_trip(agg, shape, dtype, size, compression):
         # Wrapping deltas: a count below the one before it.
         arr.flat[-1] = 0
         arr.flat[-2] = 2**32 - 1
-    buf = encode_aggregate(arr, agg, (0, 1), (-2, 3.5), id=7, dtype=dtype, compression=compression)
+    buf = encode_aggregate(arr, agg, (0, 1), (-2, 3.5), id=7, dtype=dtype, codec=codec, filters=filters)
     assert buf[:4] == MAGIC and len(buf) >= HEADER.size == 96
     header, out = decode_aggregate(buf)
-    assert header["id"] == 7 and header["agg"] == agg and header["compression"] == compression
+    assert header["id"] == 7 and header["agg"] == agg and header["codec"] == codec and header["filters"] == filters
     assert (header["height"], header["width"], header["ncat"]) == (
         shape[0],
         shape[1],
@@ -82,3 +97,33 @@ def test_renderer_answers_requests():
     r.refresh()
     assert decode_aggregate(r.aggregate_response)[0]["id"] == 4
     assert len(seen) == 1
+
+
+FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
+MANIFEST = json.loads((FIXTURES / "manifest.json").read_text()) if FIXTURES.exists() else []
+
+
+@pytest.mark.parametrize("case", MANIFEST, ids=[c["name"] for c in MANIFEST])
+def test_shared_fixtures(case):
+    """The numpy decoder reads datashader_rs's fixtures, and re-encoding them round-trips."""
+    buf = (FIXTURES / case["file"]).read_bytes()
+    header, arr = decode_aggregate(buf)
+    assert header["id"] == case["id"] and header["agg"] == case["reduction"]
+    assert list(arr.shape) == case["shape"]
+    assert header["x_range"] == case["x_range"] and header["y_range"] == case["y_range"]
+    expected = np.array([np.nan if v is None else v for v in case["values"]], dtype=arr.dtype).reshape(arr.shape)
+    np.testing.assert_array_equal(arr, expected)
+    if case["signbit"] is not None:
+        assert np.signbit(arr).reshape(-1).tolist() == case["signbit"]
+    assert header["span"] == [np.nan if v is None else v for v in case["span"]] or case["span"] == [None, None]
+    again = encode_aggregate(
+        arr,
+        header["agg"],
+        header["x_range"],
+        header["y_range"],
+        id=header["id"],
+        dtype=arr.dtype,
+        codec=header["codec"],
+        filters=header["filters"],
+    )
+    assert again[:96] == buf[:80] + again[80:96] and np.array_equal(decode_aggregate(again)[1], arr, equal_nan=True)

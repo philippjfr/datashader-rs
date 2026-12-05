@@ -1,7 +1,8 @@
 """The aggregate wire format a server sends to a ``DatashaderRenderer`` in server mode.
 
-This is format v1 of ``datashader_rs`` (``datashader_rs.encode_aggregate`` writes the same
-bytes); datashader-bokeh carries a numpy encoder so that it does not need the Rust wheel.
+This is format v1 of ``datashader_rs`` (docs/aggregate-wire-format.md in the repository);
+datashader-bokeh carries a numpy encoder so that it does not need the Rust wheel, and the
+browser decodes with datashader-js.
 All integers and floats are little-endian. A 96-byte header:
 
 ====== ===== =================================================================
@@ -51,16 +52,19 @@ def _unshuffle(raw, size):
     return np.frombuffer(raw, np.uint8).reshape(size, -1).T.tobytes()
 
 
-def encode_aggregate(data, agg, x_range, y_range, id=None, dtype=None, compression="deflate", level=1):
+def encode_aggregate(data, agg, x_range, y_range, id=None, dtype=None, codec="deflate", level=1, filters=SHUFFLE):
     """Encodes a ``(height, width)`` or, for count_cat, ``(height, width, ncat)`` aggregate.
 
     ``data`` may be a numpy array or an xarray ``DataArray`` from ``ds.Canvas``, row 0 at the
     bottom. Counts are sent as u32; other reductions as f64, or as ``dtype="float32"``.
+    ``filters`` is a bitmask of ``DELTA`` (counts only) and ``SHUFFLE``.
     """
     if agg not in REDUCTIONS:
         raise ValueError(f"unknown agg {agg!r}")
-    if compression not in CODECS:
-        raise ValueError(f"unknown compression {compression!r}")
+    if codec not in CODECS:
+        raise ValueError(f"unknown codec {codec!r}")
+    if filters & ~(DELTA | SHUFFLE) or (filters & DELTA and agg not in ("count", "count_cat")):
+        raise ValueError(f"invalid filters {filters} for agg {agg!r}")
     arr = np.asarray(getattr(data, "values", data))
     if arr.ndim != (3 if agg == "count_cat" else 2):
         raise ValueError(f"a {agg} aggregate must have shape (height, width{', ncat' if agg == 'count_cat' else ''})")
@@ -72,17 +76,18 @@ def encode_aggregate(data, agg, x_range, y_range, id=None, dtype=None, compressi
     if counts:
         totals = arr.sum(axis=-1) if ncat else arr
         nonempty = totals[totals > 0]
-        flat = arr.reshape(-1)
-        stride = max(ncat, 1)
-        delta = flat.copy()
-        delta[stride:] = flat[stride:] - flat[:-stride]
-        raw, filters = delta.tobytes(), DELTA | SHUFFLE
     else:
         nonempty = arr[~np.isnan(arr)]
-        raw, filters = arr.tobytes(), SHUFFLE
+    raw = arr.reshape(-1)
+    if filters & DELTA:
+        stride = max(ncat, 1)
+        raw = raw.copy()
+        raw[stride:] = arr.reshape(-1)[stride:] - arr.reshape(-1)[:-stride]
     vmin, vmax = (float(nonempty.min()), float(nonempty.max())) if nonempty.size else (np.nan, np.nan)
-    body = _shuffle(raw, arr.itemsize)
-    if compression == "deflate":
+    body = raw.tobytes()
+    if filters & SHUFFLE:
+        body = _shuffle(body, arr.itemsize)
+    if codec == "deflate":
         body = zlib.compress(body, level)
     header = HEADER.pack(
         MAGIC,
@@ -90,7 +95,7 @@ def encode_aggregate(data, agg, x_range, y_range, id=None, dtype=None, compressi
         HEADER.size,
         REDUCTIONS.index(agg),
         code,
-        CODECS.index(compression),
+        CODECS.index(codec),
         filters,
         width,
         height,
@@ -122,7 +127,7 @@ def read_header(buf):
         "header_bytes": f[2],
         "agg": REDUCTIONS[f[3]],
         "dtype": DTYPES[f[4]],
-        "compression": CODECS[f[5]],
+        "codec": CODECS[f[5]],
         "filters": f[6],
         "width": f[7],
         "height": f[8],
@@ -141,7 +146,7 @@ def decode_aggregate(buf):
     header = read_header(buf)
     start = header["header_bytes"]
     body = bytes(memoryview(buf).cast("B")[start : start + header["payload_bytes"]])
-    if header["compression"] == "deflate":
+    if header["codec"] == "deflate":
         body = zlib.decompress(body)
     dtype = np.dtype(header["dtype"])
     if header["filters"] & SHUFFLE:

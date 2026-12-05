@@ -145,7 +145,7 @@ def test_stale_responses_are_dropped(browser, static_url):
         assert state["stats"]["frames"] == 1 and state["stats"]["responses"] == 1
         assert pg.evaluate(AGG_JS) == drawn
         # A second answer to the request drawn last replaces it (the server's data changed).
-        inject(pg, encode_aggregate(counts(7), "count", (2, 6), (0, 3), id=2, compression="none"))
+        inject(pg, encode_aggregate(counts(7), "count", (2, 6), (0, 3), id=2, codec="none"))
         pg.wait_for_function("() => window.__ds().r.stats.frames == 2", timeout=10000)
         assert pg.evaluate("() => window.__ds().r.aggregate.data[0]") == 7
         # A malformed response is reported and ignored.
