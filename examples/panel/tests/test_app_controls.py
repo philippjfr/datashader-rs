@@ -10,9 +10,9 @@ import time
 
 import pytest
 
-from conftest import EXAMPLE, JS_PACKAGE
+from conftest import EXAMPLE, JS_PACKAGE, free_port
 
-PORT = 5072
+PORT = free_port()
 
 SELECTS = [
     ("Aggregation", ["mean", "sum", "min", "max"]),

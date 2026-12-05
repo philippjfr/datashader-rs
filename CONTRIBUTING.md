@@ -18,7 +18,7 @@ The pixi environments are `rust` (the crates and datashader-rs), `wasm` (datasha
 
 An earlier GPU experiment crashed a development machine without a known cause, so the browser and GPU suites follow a few rules (also in [AGENTS.md](https://github.com/philippjfr/datashader-rs/blob/main/AGENTS.md)):
 
-- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds a machine-wide lock so at most one Chromium and one server run at a time, and wrap anything that could hang in `./to.sh SECONDS cmd...`.
+- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds one of a few machine-wide slots (3 on Linux, 1 on macOS; `--exclusive` takes all of them, for benchmarks), and wrap anything that could hang in `./to.sh SECONDS cmd...`.
 - Run `scripts/check-mem.sh 8` before anything above 1e6 points. Tests stay at or below 5e6 points.
 - WGSL and Metal kernels use bounded loops only and bounds-check every index.
 

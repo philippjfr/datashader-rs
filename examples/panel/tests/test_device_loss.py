@@ -14,10 +14,10 @@ import panel as pn
 import pytest
 from PIL import Image
 
-from conftest import EXAMPLE
+from conftest import EXAMPLE, free_port
 from datashader_panel import DatashaderPoints, _wasm_glue
 
-PORT = 5070
+PORT = free_port()
 
 FORCE = "async () => await window.__ds.module.forceDeviceLoss()"
 

@@ -5,6 +5,7 @@ file under another module name keeps one definition of the WebGPU launch flags.
 """
 
 import importlib.util
+import socket
 from pathlib import Path
 
 EXAMPLE = Path(__file__).resolve().parent.parent
@@ -22,3 +23,10 @@ static_server = _pkg.static_server
 ds_page = _pkg.ds_page
 webgpu_available = _pkg.webgpu_available
 require_webgpu = _pkg.require_webgpu
+
+
+def free_port():
+    """An unused localhost port, so concurrent runs of this suite don't collide."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
