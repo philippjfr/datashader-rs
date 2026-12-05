@@ -202,5 +202,5 @@ def test_assign_label_in_place():
         datashader_rs.assign_label(codes.astype(np.int64), sel, 1)
     frozen = codes.copy()
     frozen.flags.writeable = False
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError, match="writeable"):
         datashader_rs.assign_label(frozen, sel, 1)

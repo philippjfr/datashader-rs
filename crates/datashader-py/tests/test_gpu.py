@@ -156,7 +156,7 @@ def test_assign_label_matches_core(data):
         (datashader_rs.select(v, "lt", 0.0), 9),
         (datashader_rs.select(v, "isnan"), -1),
         (datashader_rs.Selection.full(len(x)), 0),
-        (datashader_rs.Selection.from_indices(len(x), np.arange(0, len(x), 7, dtype=np.uint32)), 3),
+        (datashader_rs.Selection.from_indices(len(x), np.arange(0, len(x), 7)), 3),
         (datashader_rs.Selection(len(x)), 5),
     ]
     for sel, label in edits:
