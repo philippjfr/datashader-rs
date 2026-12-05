@@ -111,7 +111,9 @@ fn where_matches_core() {
             .with_codes(ctx, &c)
             .unwrap();
         for p in predicates() {
-            let (got, _) = sel.select_where(ctx, &pts, WhereColumn::Values, &p).unwrap();
+            let (got, _) = sel
+                .select_where(ctx, &pts, WhereColumn::Values, &p)
+                .unwrap();
             assert_eq!(got, select(&v, &p, true), "values {p:?} n={n}");
             let (got, _) = sel.select_where(ctx, &pts, WhereColumn::Codes, &p).unwrap();
             assert_eq!(got, select(&c, &p, true), "codes {p:?} n={n}");
@@ -125,6 +127,8 @@ fn where_needs_the_column() {
     let x = [0.0f32, 1.0];
     let pts = Points::new(ctx, &x, &x, None).unwrap();
     let p = Predicate::Gt(0.0);
-    assert!(sel.select_where(ctx, &pts, WhereColumn::Values, &p).is_err());
+    assert!(sel
+        .select_where(ctx, &pts, WhereColumn::Values, &p)
+        .is_err());
     assert!(sel.select_where(ctx, &pts, WhereColumn::Codes, &p).is_err());
 }

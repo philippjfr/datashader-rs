@@ -64,20 +64,44 @@ struct WhereParams {
     _pad: u32,
 }
 
-/// The where.wgsl parameters and sorted member keys for `predicate` on an f32 column, or an i32
-/// one with `int`; `None` when no row can pass. datashader-js's `whereParams` is the port.
-pub fn where_params(
-    predicate: &Predicate,
-    int: bool,
-) -> Result<Option<(u32, u32, u32, Vec<u32>)>, Error> {
-    let range = |r: Option<(u32, u32)>| r.map(|(lo, hi)| (WHERE_RANGE, lo, hi, Vec::new()));
+/// What where.wgsl tests: a mode, the key range of `WHERE_RANGE` and the sorted member keys of
+/// `WHERE_IN`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhereTest {
+    pub mode: u32,
+    pub lo: u32,
+    pub hi: u32,
+    pub members: Vec<u32>,
+}
+
+impl WhereTest {
+    fn mode(mode: u32) -> Self {
+        Self {
+            mode,
+            lo: 0,
+            hi: 0,
+            members: Vec::new(),
+        }
+    }
+
+    fn range((lo, hi): (u32, u32)) -> Self {
+        Self {
+            lo,
+            hi,
+            ..Self::mode(WHERE_RANGE)
+        }
+    }
+}
+
+/// The where.wgsl test for `predicate` on an f32 column, or an i32 one with `int`; `None`
+/// when no row can pass. datashader-js's `whereTest` is the port.
+pub fn where_params(predicate: &Predicate, int: bool) -> Result<Option<WhereTest>, Error> {
+    let range = |r: Option<(u32, u32)>| r.map(WhereTest::range);
     Ok(match *predicate {
         Predicate::IsNan if int => None,
-        Predicate::NotNan if int => {
-            i32_key_range(i128::MIN, i128::MAX).map(|(lo, hi)| (WHERE_RANGE, lo, hi, Vec::new()))
-        }
-        Predicate::IsNan => Some((WHERE_ISNAN, 0, 0, Vec::new())),
-        Predicate::NotNan => Some((WHERE_NOTNAN, 0, 0, Vec::new())),
+        Predicate::NotNan if int => range(i32_key_range(i128::MIN, i128::MAX)),
+        Predicate::IsNan => Some(WhereTest::mode(WHERE_ISNAN)),
+        Predicate::NotNan => Some(WhereTest::mode(WHERE_NOTNAN)),
         Predicate::In(ref set) => {
             let mut keys: Vec<u32> = if int {
                 set.iter()
@@ -98,7 +122,10 @@ pub fn where_params(
                     "\"in\" with more than {WHERE_MAX_MEMBERS} members"
                 )));
             }
-            (!keys.is_empty()).then(|| (WHERE_IN, 0, 0, keys))
+            (!keys.is_empty()).then_some(WhereTest {
+                members: keys,
+                ..WhereTest::mode(WHERE_IN)
+            })
         }
         _ if int => range(
             predicate
@@ -540,7 +567,13 @@ impl Selector {
                 )))
             }
         };
-        let Some((mode, lo, hi, members)) = where_params(predicate, int)? else {
+        let Some(WhereTest {
+            mode,
+            lo,
+            hi,
+            members,
+        }) = where_params(predicate, int)?
+        else {
             return Ok((Selection::new(n), Report::default()));
         };
         let words = 2 * n.div_ceil(64);

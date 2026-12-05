@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
-pub use select::{where_params, Selector, Shape, WhereColumn};
+pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
 mod select;
 use wgpu::util::DeviceExt;
