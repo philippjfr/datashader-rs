@@ -115,7 +115,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let gpu_ms = time(|| got = Some(sel.select(&ctx, &pts, &shape).unwrap().0));
             let got = got.unwrap();
             let diff = (&got ^ &words).count();
-            assert!(diff <= 2 + n / 100_000, "{name}: {diff} rows differ from core");
+            assert!(
+                diff <= 2 + n / 100_000,
+                "{name}: {diff} rows differ from core"
+            );
             println!(
                 "| {n} | {name} | {} | {build:.1} | {core_ms:.2} | {gpu_ms:.2} | {:.2} |",
                 got.count(),
