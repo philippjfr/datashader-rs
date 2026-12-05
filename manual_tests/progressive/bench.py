@@ -1,7 +1,10 @@
 """Time to first frame of a Bokeh server plot: client mode against a progressive start.
 
     scripts/browser-lock.sh --exclusive ./to.sh 1800 pixi run -e bokeh python manual_tests/progressive/bench.py \
-        --rows 1000000 5000000 --backends webgpu wasm cpu
+        --rows 1000000 5000000 --backends webgpu wasm cpu --mbits 100
+
+Times are from navigation start. The network is throttled through the DevTools protocol as in the
+load target of benchmarks/targets.py.
 
 Client mode sends every point with the document and draws once they are uploaded. A progressive
 start draws the server's aggregate first and switches to the browser once the points have
@@ -84,9 +87,14 @@ def main():
     ap.add_argument("--rows", type=int, nargs="+", default=[1_000_000])
     ap.add_argument("--backends", nargs="+", default=["webgpu", "wasm", "cpu"])
     ap.add_argument("--repeat", type=int, default=3)
+    # The load target of benchmarks/targets.py: 100 Mbit/s each way, 20 ms latency. 0 is unthrottled.
+    ap.add_argument("--mbits", type=float, default=100)
+    ap.add_argument("--latency-ms", type=float, default=20)
     opts = ap.parse_args()
 
-    spec = importlib.util.spec_from_file_location("js_conftest", REPO / "js" / "datashader-js" / "tests" / "conftest.py")
+    spec = importlib.util.spec_from_file_location(
+        "js_conftest", REPO / "js" / "datashader-js" / "tests" / "conftest.py"
+    )
     js = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(js)
     sys.path.insert(0, str(TESTS))
@@ -107,7 +115,9 @@ def main():
     try:
         for _ in range(60):
             try:
-                urllib.request.urlopen(f"{url}?rows=10&mode=client&backend=cpu", timeout=5).close()
+                urllib.request.urlopen(
+                    f"{url}?rows=10&mode=client&backend=cpu", timeout=5
+                ).close()
                 break
             except OSError:
                 time.sleep(1)
@@ -117,15 +127,46 @@ def main():
                 for backend in opts.backends:
                     for mode in ("client", "progressive"):
                         for rep in range(opts.repeat):
-                            pg = browser.new_page(viewport={"width": 1000, "height": 800})
+                            pg = browser.new_page(
+                                viewport={"width": 1000, "height": 800}
+                            )
+                            if opts.mbits:
+                                cdp = pg.context.new_cdp_session(pg)
+                                cdp.send("Network.enable")
+                                rate = opts.mbits * 1e6 / 8
+                                cdp.send(
+                                    "Network.emulateNetworkConditions",
+                                    {
+                                        "offline": False,
+                                        "latency": opts.latency_ms,
+                                        "downloadThroughput": rate,
+                                        "uploadThroughput": rate,
+                                    },
+                                )
                             pg.goto(f"{url}?rows={rows}&mode={mode}&backend={backend}")
-                            pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=300_000)
+                            pg.wait_for_function(
+                                "window.Bokeh && Bokeh.index", timeout=300_000
+                            )
                             pg.evaluate(HELPER_JS)
-                            first = pg.wait_for_function(FIRST, timeout=300_000, polling=5).json_value()
-                            done = pg.wait_for_function(CLIENT, timeout=300_000, polling=5).json_value()
-                            active = pg.evaluate("() => window.__ds().r.model.active_backend")
-                            row = dict(rows=rows, backend=backend, active=active, mode=mode, rep=rep,
-                                       first_frame_ms=round(first), client_ms=round(done))
+                            first = pg.wait_for_function(
+                                FIRST, timeout=300_000, polling=5
+                            ).json_value()
+                            done = pg.wait_for_function(
+                                CLIENT, timeout=300_000, polling=5
+                            ).json_value()
+                            active = pg.evaluate(
+                                "() => window.__ds().r.model.active_backend"
+                            )
+                            row = dict(
+                                rows=rows,
+                                backend=backend,
+                                active=active,
+                                mode=mode,
+                                rep=rep,
+                                mbits=opts.mbits,
+                                first_frame_ms=round(first),
+                                client_ms=round(done),
+                            )
                             print(json.dumps(row), flush=True)
                             results.append(row)
                             pg.close()
