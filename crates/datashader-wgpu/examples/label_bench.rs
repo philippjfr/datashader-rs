@@ -76,11 +76,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let y: Vec<f64> = (0..n).map(|_| rng.uniform()).collect();
         let mut codes: Vec<i32> = (0..n).map(|i| (i % NCAT) as i32).collect();
         let pts = Points::new(&ctx, &x, &y, None)?.with_codes(&ctx, &codes)?;
+        let half: Vec<bool> = x.iter().map(|&v| v < 0.5).collect();
+        let lasso: Vec<bool> = x.iter().zip(&y).map(|(&a, &b)| a < 0.1 && b < 0.1).collect();
         let selections = [
-            ("half (x < 0.5)", Selection::from_bools(&x.iter().map(|&v| v < 0.5).collect::<Vec<_>>())),
-            ("lasso 1% (box)", Selection::from_bools(
-                &x.iter().zip(&y).map(|(&a, &b)| a < 0.1 && b < 0.1).collect::<Vec<_>>(),
-            )),
+            ("half (x < 0.5)", Selection::from_bools(&half)),
+            ("lasso 1% (box)", Selection::from_bools(&lasso)),
         ];
         let mut mask = Mask::new(&ctx, &selections[0].1)?;
         for (i, (name, sel)) in selections.iter().enumerate() {
@@ -89,15 +89,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 mask.update(&ctx, sel).unwrap();
                 ctx.finish().unwrap();
             });
-            let gpu = time_ms(|| drop(labeler.assign(&ctx, &pts, &mask, label).unwrap()));
+            let gpu = time_ms(|| {
+                labeler.assign(&ctx, &pts, &mask, label).unwrap();
+            });
             let mut scratch = codes.clone();
-            let cpu = time_ms(|| drop(assign_label(&mut scratch, sel, label).unwrap()));
+            let cpu = time_ms(|| {
+                assign_label(&mut scratch, sel, label).unwrap();
+            });
             assign_label(&mut codes, sel, label)?;
             // Without in-place labels the native host has no way to change codes but a new
             // upload of the points.
             let reupload = time_ms(|| {
-                let p = Points::new(&ctx, &x, &y, None).unwrap().with_codes(&ctx, &codes).unwrap();
-                drop(p);
+                let p = Points::new(&ctx, &x, &y, None).unwrap();
+                drop(p.with_codes(&ctx, &codes).unwrap());
                 ctx.finish().unwrap();
             });
             let render = time_ms(|| drop(count_cat(&ctx, &pts, NCAT, &canvas).unwrap()));

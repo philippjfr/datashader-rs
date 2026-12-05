@@ -86,8 +86,9 @@ impl Labeler {
 
     /// Sets the code of every row `mask` selects to `label`, in place on the GPU. It takes
     /// `&Points` because only buffer contents change; work submitted after it (a count_cat)
-    /// sees the new codes, work already in flight may not. The points need codes ([`Points::with_codes`]); negative labels, like negative codes, leave a row
-    /// out of count_cat, so `-1` works as "unlabeled". Blocks until the kernel has run.
+    /// sees the new codes, work already in flight may not. The points need codes
+    /// ([`Points::with_codes`]); negative labels, like negative codes, leave a row out of
+    /// count_cat, so `-1` works as "unlabeled". Blocks until the kernel has run.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn assign(
         &self,

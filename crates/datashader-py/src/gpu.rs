@@ -313,9 +313,7 @@ impl Points {
         label: i32,
     ) -> PyResult<f64> {
         if !self.has_codes {
-            return Err(PyValueError::new_err(
-                "assign_label needs points uploaded with codes",
-            ));
+            return Err(PyValueError::new_err("assign_label needs points uploaded with codes"));
         }
         let sel = &*selection;
         let report = py
