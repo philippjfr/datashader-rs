@@ -42,6 +42,10 @@ pub const FLAG_MASK_INVERT: u32 = 8;
 /// `Params::flags` bit: `count_cat` uses the mask bit as the category (ncat = 2,
 /// `[unselected, selected]`) instead of the codes.
 pub const FLAG_MASK_CATEGORY: u32 = 16;
+/// Coordinates are quantized codes in `aux` (see aggregate.wgsl).
+pub const FLAG_QUANT: u32 = 32;
+/// Coordinates are refined rows; `aux` maps each to its row.
+pub const FLAG_ROWS: u32 = 64;
 /// Bits the fixed-point sum quantizes the largest |value| to: |v| * 2^vexp < 2^FIXED_BITS.
 pub const FIXED_BITS: i32 = 62;
 /// Bins of the eq_hist histogram in [`SHADE`].

@@ -48,6 +48,7 @@ mod error;
 pub mod index;
 mod kernels;
 mod layout;
+pub mod quant;
 mod reduction;
 pub mod selection;
 pub mod shade;

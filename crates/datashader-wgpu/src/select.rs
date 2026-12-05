@@ -326,6 +326,11 @@ impl Selector {
         shape: &Shape<'_>,
     ) -> Result<(Selection, Report), Error> {
         ctx.check()?;
+        if pts.quant.is_some() {
+            return Err(Error::Unsupported(
+                "spatial selection on quantized points".into(),
+            ));
+        }
         let (ox, oy) = pts.origin;
         let mut params = SelectParams {
             flags: if pts.residuals.is_some() {
