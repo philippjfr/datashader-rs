@@ -66,7 +66,7 @@ jobs:
         run: pixi run -e rust check-wasm
       - name: ruff
         run: pixi run -e rust lint-python
-      # The Metal and wgpu tests skip when there is no device, and on the paravirtual device of
+      # The wgpu tests skip when there is no device, and on the paravirtual device of
       # GitHub's macOS VMs. On Linux the wgpu tests must run, on lavapipe.
       - name: datashader-rs pytest
         run: pixi run -e rust test -rs

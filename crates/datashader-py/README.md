@@ -58,18 +58,7 @@ grid = pts.aggregate((0.2, 0.4), (0.1, 0.3), 800, 600, "count")  # any view, any
 - Sums and means accumulate in 96-bit fixed point, so they are deterministic and exact for values quantized to `max|value| / 2^62`.
 - Requests larger than `dg.memory_limit()` (2 GiB by default) raise `ValueError` before allocating anything. `timings=True` returns `(grid, dict)` with upload, aggregate, readback and kernel seconds.
 
-## Metal (macOS)
-
-```python
-import datashader_rs.metal as dm
-
-grid = dm.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", v)
-
-pts = dm.GpuPoints(x, y, v)  # upload once
-grid = pts.aggregate((0.2, 0.4), (0.1, 0.3), 800, 600, "count")  # any view, any canvas
-```
-
-`datashader_rs.metal` exists only in macOS wheels and raises `ImportError` elsewhere; `dm.is_available()` tells whether a Metal device can be used. Inputs are float32 or float64 arrays and are aggregated in float32, so a point within float32 rounding of a pixel edge can land in the neighbouring pixel and sums carry float32 rounding. `mapping="offset"` (the default) shifts coordinates to the data's origin in float64 first, which keeps deep zooms precise. Requests larger than `dm.memory_limit()` (2 GiB by default) raise `ValueError` before allocating anything.
+`datashader_rs.metal`, the earlier Metal-only backend, has been removed: on macOS `datashader_rs.gpu` runs on Metal, and importing `datashader_rs.metal` raises an `ImportError` that says so.
 
 ## License
 

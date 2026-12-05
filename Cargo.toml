@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/datashader-core", "crates/datashader-cuda", "crates/datashader-metal", "crates/datashader-py", "crates/datashader-wasm", "crates/datashader-wgpu", "crates/datashader-wgsl"]
+members = ["crates/datashader-core", "crates/datashader-cuda", "crates/datashader-py", "crates/datashader-wasm", "crates/datashader-wgpu", "crates/datashader-wgsl"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,12 +13,8 @@ homepage = "https://github.com/philippjfr/datashader-rs"
 [workspace.dependencies]
 datashader-core = { path = "crates/datashader-core", version = "0.1.0", default-features = false }
 datashader-wgsl = { path = "crates/datashader-wgsl", version = "0.1.0" }
-datashader-metal = { path = "crates/datashader-metal", version = "0.1.0" }
 rayon = "1.10"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-metal = "0.3"
 pyo3 = "0.30"
 numpy = "0.30"
 wasm-bindgen = "0.2.118"

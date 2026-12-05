@@ -1,6 +1,5 @@
 # Builds datashader-rs wheels and the sdist and publishes them to PyPI with trusted publishing
-# for a tag datashader-rs-v<version>. The wheels are abi3 (CPython 3.10+), one per platform;
-# the Metal backend is compiled into the macOS wheels only.
+# for a tag datashader-rs-v<version>. The wheels are abi3 (CPython 3.10+), one per platform.
 name: Release datashader-rs
 
 on:

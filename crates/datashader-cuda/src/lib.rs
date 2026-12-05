@@ -4,7 +4,7 @@
 //! NVRTC libraries are loaded with `dlopen` on first use, so the crate builds without a CUDA
 //! toolkit and [`Gpu::get`] returns [`Error::Unavailable`] on machines without one.
 //!
-//! Unlike the Metal and WebGPU paths, coordinates are mapped in `f64` exactly like
+//! Unlike the WGSL paths (WebGPU and wgpu), coordinates are mapped in `f64` exactly like
 //! [`datashader_core::Axis::pixel`] (the kernels are compiled without FMA contraction), so
 //! bins, counts, minima and maxima match the core bit for bit. Sums and means use native
 //! `f64` atomics and match up to summation order.

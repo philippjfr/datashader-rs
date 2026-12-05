@@ -1,11 +1,11 @@
 # datashader-rs: rules for agents
 
-See PLAN.md for the layout and phases. Packages: crates datashader-core, datashader-metal, datashader-wasm; npm datashader-js, datashader-wasm; PyPI datashader-rs, datashader-bokeh.
+See PLAN.md for the layout and phases. Packages: crates datashader-core, datashader-wasm; npm datashader-js, datashader-wasm; PyPI datashader-rs, datashader-bokeh.
 
 ## Safety (an earlier CPU/GPU experiment crashed this machine; cause unknown)
 - Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, so only a few Chromium and server runs share the machine (3 slots on Linux, 1 on macOS; `DSW_LOCK_SLOTS` overrides). Use `scripts/browser-lock.sh --exclusive` for benchmarks and anything timing- or GPU-sensitive. Servers in tests bind free ports, never fixed ones. Wrap anything that could hang in `./to.sh SECS cmd...` (macOS has no `timeout`), e.g. `scripts/browser-lock.sh ./to.sh 600 pixi run pytest tests -v`.
 - Run `scripts/check-mem.sh 8` before any run above 1e6 points. Tests stay at or below 5e6 points (2e7 only for the Panel app demo).
-- WGSL and Metal kernels: bounded loops only, every index bounds-checked.
+- WGSL kernels: bounded loops only, every index bounds-checked.
 - Leave alone: unrelated chromium processes, any `tests/ui` pytest process, the Panel demo on port 5077 and the Bokeh server on 5078 (both run from the original directories in ~/development).
 - The original directories ~/development/datashader-{js,rs,metal,bokeh} are read-only references. Do not edit them.
 

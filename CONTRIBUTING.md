@@ -20,7 +20,7 @@ An earlier GPU experiment crashed a development machine without a known cause, s
 
 - Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds one of a few machine-wide slots (3 on Linux, 1 on macOS; `--exclusive` takes all of them, for benchmarks), and wrap anything that could hang in `./to.sh SECONDS cmd...`.
 - Run `scripts/check-mem.sh 8` before anything above 1e6 points. Tests stay at or below 5e6 points.
-- WGSL and Metal kernels use bounded loops only and bounds-check every index.
+- WGSL kernels use bounded loops only and bounds-check every index.
 
 ## Tests
 
@@ -43,8 +43,6 @@ The browser suites launch headless Chromium with the WebGPU flags for the platfo
 DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh ./to.sh 900 pixi run -e js test-js -m "not gpu"
 ```
 
-The Metal tests of datashader-rs skip without a Metal device and on the paravirtual device of virtualised macOS (GitHub's macOS runners); `DATASHADER_RS_TEST_METAL=1` runs them there anyway.
-
 ## Releasing
 
 Every package is released on its own by pushing a tag `<package>-v<version>`. The release workflow checks that the tag names the version in the package's manifests, builds, tests and publishes:
@@ -52,7 +50,6 @@ Every package is released on its own by pushing a tag `<package>-v<version>`. Th
 | Tag | Workflow | Registry |
 |---|---|---|
 | `datashader-core-v*` | `release-crates.yml` | crates.io |
-| `datashader-metal-v*` | `release-crates.yml` | crates.io |
 | `datashader-wasm-v*` | `release-crates.yml` and `release-npm.yml` | crates.io and npm |
 | `datashader-js-v*` | `release-npm.yml` | npm |
 | `datashader-rs-v*` | `release-datashader-rs.yml` | PyPI (wheels for Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64, and the sdist) |
@@ -62,7 +59,7 @@ Every package is released on its own by pushing a tag `<package>-v<version>`. Th
 
 Dependents resolve their siblings from the registry, so release in this order:
 
-1. `datashader-core`, then `datashader-metal` and `datashader-wasm` (both depend on the published core).
+1. `datashader-core`, then `datashader-wasm` (it depends on the published core).
 2. `datashader-wasm` on npm (the same tag) before `datashader-js`, which depends on it.
 3. `datashader-rs` and `datashader-bokeh` build from the sources in the repository and do not need the others on a registry, but release them after the packages they wrap so the versions line up.
 
@@ -82,7 +79,7 @@ Dependents resolve their siblings from the registry, so release in this order:
 
 ### One-time setup
 
-Publishing uses short-lived OIDC credentials, so the repository holds no registry tokens once this is done. In the GitHub repository settings, create one environment per package under Settings > Environments: `datashader-core`, `datashader-metal`, `datashader-wasm`, `datashader-js`, `datashader-rs` and `datashader-bokeh`. Restricting each to tags matching `<package>-v*` and adding a required reviewer keeps a stray tag from publishing.
+Publishing uses short-lived OIDC credentials, so the repository holds no registry tokens once this is done. In the GitHub repository settings, create one environment per package under Settings > Environments: `datashader-core`, `datashader-wasm`, `datashader-js`, `datashader-rs` and `datashader-bokeh`. Restricting each to tags matching `<package>-v*` and adding a required reviewer keeps a stray tag from publishing.
 
 **PyPI** supports trusted publishers for projects that do not exist yet. On pypi.org, under Account > Publishing, add a pending publisher for each project:
 
@@ -96,9 +93,9 @@ The first tagged release then creates the project.
 **crates.io** can only add a trusted publisher to a crate that exists, so the first version of each crate is published by hand:
 
 1. Create an API token at crates.io > Account Settings > API Tokens (scope `publish-new`) and run `cargo login`.
-2. From a clean checkout of the release commit: `cargo publish -p datashader-core`, then `cargo publish -p datashader-metal` and `cargo publish -p datashader-wasm`.
+2. From a clean checkout of the release commit: `cargo publish -p datashader-core`, then `cargo publish -p datashader-wasm`.
 3. For each crate, under its Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-rs`, workflow `release-crates.yml` and the environment named after the crate.
-4. Revoke the token, then push the three crate tags. `release-crates.yml` finds those versions on crates.io and skips the publish step; from the next version on, the tags publish.
+4. Revoke the token, then push the two crate tags. `release-crates.yml` finds those versions on crates.io and skips the publish step; from the next version on, the tags publish.
 
 **npm** also needs the package to exist before a trusted publisher can be added:
 

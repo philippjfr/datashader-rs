@@ -1,6 +1,6 @@
 # Backend architecture
 
-This note takes stock of the aggregation backends as of 2026-12-05 (main at `933d60f`), compares the ways to consolidate them and recommends one. Philipp's decision (T48) and the tasks that follow from it are at the end.
+This note takes stock of the aggregation backends as of 2026-12-05 (main at `933d60f`), compares the ways to consolidate them and recommends one. Philipp's decision (T48) and the tasks that follow from it are at the end. The Metal path described below has since been removed (T123); the tables are kept as the record of the comparison.
 
 ## The five paths today
 
@@ -205,4 +205,4 @@ Shared WGSL with two hosts (option c1): the browser keeps its JS host, Python ge
 
 ## Metal verdict (T68, K7)
 
-Measured on the laptop (Apple M5 Pro, `docs/notes/metal-vs-wgpu.md`): on resident data the native wgpu host on wgpu's Metal backend is within 1.5x of `datashader-metal` for every reduction at 1e6, 5e6 and 1e7 points on 800x600 and 1600x1200, from Rust and from Python. Count and max run at 0.7x to 1.1x of Metal's time; sum and mean at 1.0x to 1.5x, the cost of the exact 96-bit fixed-point sum against Metal's f32 atomics. Upload is about 3x slower (residuals for deep zoom) and a single hot cell 1.9x. By the 1.5x rule, `datashader-metal` is retired in favour of `datashader_rs.gpu`; removing the crate and `datashader_rs.metal` is a follow-up.
+Measured on the laptop (Apple M5 Pro, `docs/notes/metal-vs-wgpu.md`): on resident data the native wgpu host on wgpu's Metal backend is within 1.5x of `datashader-metal` for every reduction at 1e6, 5e6 and 1e7 points on 800x600 and 1600x1200, from Rust and from Python. Count and max run at 0.7x to 1.1x of Metal's time; sum and mean at 1.0x to 1.5x, the cost of the exact 96-bit fixed-point sum against Metal's f32 atomics. Upload is about 3x slower (residuals for deep zoom) and a single hot cell 1.9x. By the 1.5x rule, `datashader-metal` is retired in favour of `datashader_rs.gpu`. T123 removed the crate and the `datashader_rs.metal` module, which now raises an `ImportError` pointing at `datashader_rs.gpu`.

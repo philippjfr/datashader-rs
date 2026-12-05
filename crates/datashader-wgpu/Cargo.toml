@@ -23,6 +23,3 @@ pollster = "1.0"
 
 [dev-dependencies]
 datashader-core = { workspace = true, features = ["parallel"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-datashader-metal = { workspace = true }
