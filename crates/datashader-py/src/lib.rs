@@ -5,8 +5,10 @@
 mod cuda;
 mod shade;
 
+mod index;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
+mod selection;
 
 use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
@@ -127,6 +129,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
+    m.add_function(wrap_pyfunction!(selection::select, m)?)?;
+    m.add_class::<selection::Selection>()?;
+    m.add_class::<index::SpatialIndex>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     let tf = PyModule::new(m.py(), "_tf")?;
     shade::register(&tf)?;

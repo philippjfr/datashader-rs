@@ -33,6 +33,11 @@ pub enum Error {
     Invalid(String),
     /// [`parse_color`](crate::shade::parse_color) got neither `#rrggbb` nor a known name.
     InvalidColor(String),
+    /// A [`Selection`](crate::selection::Selection) could not be built or decoded.
+    InvalidSelection(String),
+    /// A spatial index or query got invalid input (non-finite query shapes, malformed
+    /// polygon rings, too many points).
+    InvalidQuery(String),
 }
 
 impl fmt::Display for Error {
@@ -49,7 +54,7 @@ impl fmt::Display for Error {
             } => write!(f, "{name} has length {len}, expected {expected}"),
             Self::MissingValues(r) => write!(f, "{r} requires values"),
             Self::UnknownReduction(name) => write!(f, "unknown reduction {name:?}"),
-            Self::InvalidStrategy(msg) => f.write_str(msg),
+            Self::InvalidStrategy(msg) | Self::InvalidQuery(msg) => f.write_str(msg),
             Self::BufferLimit {
                 round,
                 needed,
@@ -61,6 +66,7 @@ impl fmt::Display for Error {
             ),
             Self::Invalid(msg) => f.write_str(msg),
             Self::InvalidColor(c) => write!(f, "unknown color {c:?}"),
+            Self::InvalidSelection(msg) => f.write_str(msg),
         }
     }
 }

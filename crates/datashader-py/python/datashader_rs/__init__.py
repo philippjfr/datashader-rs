@@ -4,8 +4,28 @@
 explicit ranges and linear axes. On macOS, `datashader_rs.metal` runs the same aggregation
 on the GPU. `datashader_rs.tf` shades and spreads aggregates like
 ``datashader.transfer_functions``.
+
+`Selection` is a row bitmask with set operations and a compact wire encoding shared with
+datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
+polygon, radius and nearest-neighbour selection queries.
 """
 
-from ._native import __version__, auto_strategy, points_aggregate, points_count_cat
+from ._native import (
+    Selection,
+    SpatialIndex,
+    __version__,
+    auto_strategy,
+    points_aggregate,
+    points_count_cat,
+    select,
+)
 
-__all__ = ["__version__", "auto_strategy", "points_aggregate", "points_count_cat"]
+__all__ = [
+    "Selection",
+    "SpatialIndex",
+    "__version__",
+    "auto_strategy",
+    "points_aggregate",
+    "points_count_cat",
+    "select",
+]

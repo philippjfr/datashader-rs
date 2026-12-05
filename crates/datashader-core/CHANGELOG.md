@@ -8,3 +8,5 @@ First release.
 - `shade` and `spread` modules: `shade`, `shade_categorical`, `normalize`, `set_background`, `spread`, `spread_image`, `dynspread` and `dynspread_image`, with the same pixels as datashader's transfer functions.
 - Multi-threaded aggregation with rayon behind the default `parallel` feature, with an automatic choice between per-thread canvases and a tiled pass.
 - Without default features, no dependencies and support for `wasm32-unknown-unknown`.
+- `selection::Selection`, a row bitmask with set operations, iteration and a compact versioned wire encoding (`docs/selection-format.md`), and `selection::select` for predicate selections (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`) over float and integer columns.
+- `index::GridIndex`, a Morton-ordered grid spatial index with box, polygon (multipolygons with holes, even-odd rule), radius and k-nearest queries writing into a `u64` selection bitmask.
