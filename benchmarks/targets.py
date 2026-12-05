@@ -26,6 +26,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -300,18 +301,15 @@ def machine():
 
         info["cpu"] = sysctl("machdep.cpu.brand_string")
         info["ram_gb"] = round(int(sysctl("hw.memsize") or 0) / 2**30, 1)
-    smi = (
-        subprocess.run(
+    if shutil.which("nvidia-smi"):
+        smi = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
             capture_output=True,
             text=True,
             check=False,
         )
-        if sys.platform.startswith("linux")
-        else None
-    )
-    if smi and smi.returncode == 0:
-        info["gpu"] = smi.stdout.strip()
+        if smi.returncode == 0:
+            info["gpu"] = smi.stdout.strip()
     return info
 
 
