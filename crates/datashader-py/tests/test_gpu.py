@@ -211,3 +211,26 @@ def test_memory_limit_refuses_before_allocating(data):
     finally:
         dg.memory_limit(old)
     assert dg.memory_limit() == old
+
+
+def test_server_backend_keeps_columns_resident(data):
+    from datashader_rs import server
+
+    x, y, v, codes = data
+    assert "gpu" in server.backends()
+    cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
+    cols = {"v": v, "cat": cat}
+    gpu = server.AggregationService(x, y, cols, backend="gpu")
+    cpu = server.AggregationService(x, y, cols)
+    view = {"x_range": X_RANGE, "y_range": Y_RANGE, "width": W, "height": H}
+    for reduction, column in [("count", None), ("mean", "v"), ("max", "v"), ("count_cat", "cat")]:
+        req = {**view, "reduction": reduction, "column": column}
+        _assert_matches(gpu.aggregate(req), cpu.aggregate(req), reduction)
+    before = len(dg._resident_cache)
+    resident = dg._resident(gpu.x, gpu.y, values=gpu._values["v"])
+    gpu.aggregate({**view, "reduction": "sum", "column": "v"})
+    assert dg._resident(gpu.x, gpu.y, values=gpu._values["v"]) is resident
+    assert len(dg._resident_cache) == before
+    mask = np.arange(len(x)) % 3 == 0
+    req = {**view, "reduction": "count"}
+    np.testing.assert_array_equal(gpu.aggregate(req, mask=mask), cpu.aggregate(req, mask=mask))
