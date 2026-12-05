@@ -20,6 +20,9 @@ import {
   shadeToCanvas,
   capabilities,
   upload,
+  uploadArrow,
+  readArrow,
+  ArrowTable,
   type Backend,
   type BandwidthEstimate,
   type Capabilities,
@@ -42,6 +45,11 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const img: ImageData = shade(agg, opts);
   const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1, origin: [0, 0] });
   const gpuAgg = await cvs.points(pts, null, { agg: 'count_cat', keepOnGpu: true });
+  const table: ArrowTable = readArrow(new ArrayBuffer(0));
+  const codes: Int32Array = table.codes('cat');
+  const names: string[] | null = table.categories('cat');
+  const arrowPts: Points = await uploadArrow(table, { x: 'x', y: 'y', categories: 'cat', backend: 'webgpu' });
+  const catNames: string[] | null = arrowPts.categoryNames;
   const box: Selection = Selection.fromIndices(2, [1]);
   const split: Aggregate = await cvs.points(pts, null, { selection: box, selectionMode: 'split', keepOnGpu: true });
   const { shade_ms } = await shadeToCanvas(gpuAgg, canvas, { colorKey: ['#ff0000'], background: '#000000' });

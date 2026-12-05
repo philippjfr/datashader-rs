@@ -4,6 +4,7 @@
 
 First release.
 
+- `arrow::read_ipc` behind the `arrow` feature: a dependency-free Arrow IPC stream and file reader that locates each column's buffers without copying, with typed access (`Ipc::column`, `Ipc::codes`) that borrows single aligned chunks.
 - `aggregate` for `count`, `sum`, `mean`, `min` and `max` and `count_cat` for per-category counts over `f32` or `f64` points, with datashader's pixel mapping, so counts, minima and maxima match `ds.Canvas.points` exactly.
 - `shade` and `spread` modules: `shade`, `shade_categorical`, `normalize`, `set_background`, `spread`, `spread_image`, `dynspread` and `dynspread_image`, with the same pixels as datashader's transfer functions.
 - Multi-threaded aggregation with rayon behind the default `parallel` feature, with an automatic choice between per-thread canvases and a tiled pass, for `aggregate` and `count_cat` alike.

@@ -4,6 +4,7 @@
 
 First release.
 
+- `readArrow` and `uploadArrow`: Arrow IPC streams and files as typed-array views on the buffer (float32, float64, integers, and dictionary-encoded strings as category codes with `Points.categoryNames`), with no Arrow library.
 - `Canvas.points` for `count`, `sum`, `mean`, `min`, `max` and `count_cat` on WebGPU, with a JS CPU fallback, matching datashader cell for cell apart from points within float32 rounding of a pixel edge.
 - Resident points (`upload`) and GPU-resident aggregates for interactive pan and zoom without readback.
 - `upload(..., {capacity})` reserves rows that `Points.write` fills in place, for streaming without a full upload, on the WebGPU, WASM and JS CPU backends.
