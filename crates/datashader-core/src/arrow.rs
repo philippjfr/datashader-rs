@@ -685,8 +685,17 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
 // Typed access
 // ---------------------------------------------------------------------------
 
-/// A numeric type a column can be read as.
-pub trait Element: Copy + Default + 'static {
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for f32 {}
+    impl Sealed for f64 {}
+    impl Sealed for i32 {}
+}
+
+/// A numeric type a column can be read as: `f32`, `f64` or `i32`. Sealed, because
+/// [`Ipc::column`] reinterprets the input's bytes as `Self` and that is only sound for types
+/// valid for every bit pattern.
+pub trait Element: sealed::Sealed + Copy + Default + 'static {
     /// Converts one little-endian value of `ty`; `None` for a type this cannot hold.
     fn convert(ty: &DataType, bytes: &[u8]) -> Option<Self>;
     /// The value written for null rows.
@@ -788,8 +797,9 @@ impl Ipc {
         if let [chunk] = chunks.as_slice() {
             if *ty == T::NATIVE && chunk.null_count == 0 {
                 let raw = &bytes[chunk.data.offset..chunk.data.offset + chunk.len * width];
-                // SAFETY: T is f32, f64 or i32, valid for every bit pattern, and the slice
-                // is only reinterpreted when it is aligned and the input is little-endian.
+                // SAFETY: T is f32, f64 or i32 (Element is sealed), valid for every bit
+                // pattern, and the slice is only reinterpreted when it is aligned and the
+                // input is little-endian.
                 let (head, body, _) = unsafe { raw.align_to::<T>() };
                 if head.is_empty() && cfg!(target_endian = "little") && body.len() == chunk.len {
                     return Ok(Cow::Borrowed(body));
