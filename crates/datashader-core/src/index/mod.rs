@@ -350,6 +350,8 @@ impl GridIndex {
         if k == 0 || self.perm.is_empty() {
             return Ok(Vec::new());
         }
+        // `k` comes from callers unchecked: never reserve more than the points there are.
+        let k = k.min(self.perm.len());
         let mut best: BinaryHeap<Near> = BinaryHeap::with_capacity(k + 1);
         let mut blocks = BinaryHeap::new();
         blocks.push(std::cmp::Reverse(Block {

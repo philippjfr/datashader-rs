@@ -460,4 +460,6 @@ fn queries_accumulate_and_check_lengths() {
     assert!(GridIndex::new(&x, &y[1..]).is_err());
     assert!(index.nearest(&x, &y, f64::NAN, 0.0, 1, None).is_err());
     assert!(index.nearest(&x, &y, 0.0, 0.0, 1, Some(-1.0)).is_err());
+    let all = index.nearest(&x, &y, 0.0, 0.0, usize::MAX, None).unwrap();
+    assert_eq!(all.len(), index.indexed());
 }

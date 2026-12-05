@@ -95,6 +95,7 @@ def test_nearest(points):
     np.testing.assert_array_equal(got, expected)
     near = idx.nearest(1.5, -0.5, 1000, max_dist=0.1)
     np.testing.assert_array_equal(np.sort(near), np.flatnonzero(d2 <= 0.01))
+    assert len(idx.nearest(1.5, -0.5, 2**60)) == np.isfinite(d2).sum()
 
 
 def test_errors_and_empty():
