@@ -1783,6 +1783,7 @@
   "lz4.arrows": "compress",
   "replacement.arrows": "replacement",
   "deep_schema.arrows": "nested deeper",
+  "shared_children.arrows": "more fields than its metadata",
   "truncated.arrows": "past the end"
  },
  "sha256": {
@@ -1793,6 +1794,7 @@
   "int8_index.arrows": "0843bc0dd5bc26dd5addd8c60bd293ad15303cc9d4eaad1f46c01e6e44477f91",
   "lz4.arrows": "df4947fece2eefd000a0e334f69467381b14a0d1da89c6ce41db948ba5a3537d",
   "replacement.arrows": "8625a692fc4dcc674c127c59e152bfe8dec0a2f6518e11171f0ab87af4265011",
+  "shared_children.arrows": "10f9ffd8d779927ace3c4357b49191a7f793f51f4d53db2ba7868af3fbcf08b8",
   "single.arrow": "11287e27744f914b0dcdca568ed2d6009b0b2c908d8653ec65495829911a23c1",
   "single.arrows": "bc50ff4b7994d001a54912673f993eb5c11c91d973c1f8f5f7d5f6cbbbaf2dd3",
   "truncated.arrows": "2b2c9824ba976bb75e2e830e9074609cf34a0da3ebba05917ba476e5a649a3eb"
