@@ -1,0 +1,1167 @@
+//! Datashader's 2D point aggregation on any GPU through [wgpu]: Vulkan, Metal and DX12 natively,
+//! WebGPU in the browser, with one set of WGSL kernels.
+//!
+//! Points are shifted to an `f64` origin (their minimum), converted to `f32` and uploaded once
+//! as [`Points`]; each [`aggregate`] or [`count_cat`] call then bins them with compute kernels
+//! and reads the grid back. The pixel mapping follows [`datashader_core::Axis`] but runs in
+//! `f32`, so a point within `f32` rounding of a bin edge may land one bin away from core.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), datashader_wgpu::Error> {
+//! use datashader_wgpu::{Canvas, Context, Points, Reduction, SumMode};
+//!
+//! let ctx = Context::new()?;
+//! let (x, y, v) = ([0.25_f64, 0.75], [0.5_f64, 0.5], [1.0_f64, 3.0]);
+//! let points = Points::new(&ctx, &x, &y, Some(&v))?;
+//! let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 2, 1)?;
+//! let (grid, _report) = datashader_wgpu::aggregate(&ctx, &points, Reduction::Count, &canvas, SumMode::Fixed)?;
+//! assert_eq!(grid.data.as_u32(), Some(&[1, 1][..]));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Sums without float atomics
+//!
+//! WGSL has 32-bit integer atomics only. [`SumMode::Fixed`] (the default) quantizes each value
+//! to a 32-bit integer with a power-of-two scale chosen from the largest `|value|` at upload,
+//! and accumulates a 64-bit fixed-point sum from two `u32` atomics with a carry. The result is
+//! exact for the quantized values and independent of order; the quantization step is
+//! `max|value| / 2^30`. Infinite values are flagged per cell and give `inf`, `-inf`, or NaN
+//! when both signs meet, as on the CPU. [`SumMode::CasF32`] is the `f32` compare-and-swap loop of the
+//! datashader.js WebGPU backend: rounding grows with the points per cell, and under heavy
+//! contention updates that lose 64 races are dropped and reported in [`Report::dropped`].
+//!
+//! # Safety limits
+//!
+//! Every request whose buffers would exceed [`Context::memory_limit`] (2 GiB by default) or
+//! the device's buffer limits fails with [`Error::Memory`] before anything is allocated.
+//! Kernels run one thread per point with bounds-checked indices; points are dispatched in
+//! chunks so each dispatch stays far below the GPU watchdog.
+
+use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+use wgpu::util::DeviceExt;
+
+const WORKGROUP: u32 = 256;
+/// Points per dispatch for the atomic-add kernels.
+const CHUNK_POINTS: u32 = 1 << 22;
+/// The CAS loop retries under contention, so its dispatches are smaller.
+const CHUNK_POINTS_CAS: u32 = 1 << 19;
+/// Dynamic uniform offsets must be aligned to this on every backend.
+const PARAMS_STRIDE: u64 = 256;
+/// Most categories a count_cat aggregate may have, as in datashader.js.
+pub const MAX_CATEGORIES: usize = 256;
+pub const DEFAULT_MEMORY_LIMIT: usize = 2 << 30;
+
+/// Why a GPU aggregation could not run.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Error {
+    /// Invalid inputs, as reported by datashader-core.
+    Core(datashader_core::Error),
+    /// No adapter, no device, or a wgpu validation error.
+    Device(String),
+    /// The device was lost (driver reset, GPU removed); create a new [`Context`].
+    DeviceLost(String),
+    /// The request would exceed [`Context::memory_limit`] or what the device can hold.
+    /// Nothing was allocated.
+    Memory(String),
+    /// The request is outside what the kernels support.
+    Unsupported(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(e) => e.fmt(f),
+            Self::Device(m) => write!(f, "GPU device error: {m}"),
+            Self::DeviceLost(m) => write!(f, "GPU device lost: {m}"),
+            Self::Memory(m) => f.write_str(m),
+            Self::Unsupported(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Core(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<datashader_core::Error> for Error {
+    fn from(e: datashader_core::Error) -> Self {
+        Self::Core(e)
+    }
+}
+
+/// How sums and means accumulate; see the crate docs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SumMode {
+    #[default]
+    Fixed,
+    CasF32,
+}
+
+/// What one aggregation did. Times are wall clock in milliseconds and 0 on wasm32.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Clear, dispatch and wait for the kernels.
+    pub aggregate_ms: f64,
+    /// Copy to a mappable buffer, map, and decode into the output.
+    pub readback_ms: f64,
+    /// GPU time of the compute pass from timestamp queries, when the adapter supports them.
+    pub kernel_ms: Option<f64>,
+    /// Values dropped by [`SumMode::CasF32`] after losing every retry.
+    pub dropped: u32,
+}
+
+/// Timestamp queries around the compute pass.
+struct Timer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    period_ns: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    n: u32,
+    offset: u32,
+    width: u32,
+    height: u32,
+    xlo: f32,
+    xhi: f32,
+    xscale: f32,
+    ncat: u32,
+    ylo: f32,
+    yhi: f32,
+    yscale: f32,
+    vscale: f32,
+    has_values: u32,
+    _pad: [u32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kernel {
+    Count,
+    CountCat,
+    MinKey,
+    MaxKey,
+    SumCas,
+    SumFixed,
+}
+
+impl Kernel {
+    const ALL: [Self; 6] = [
+        Self::Count,
+        Self::CountCat,
+        Self::MinKey,
+        Self::MaxKey,
+        Self::SumCas,
+        Self::SumFixed,
+    ];
+
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::CountCat => "count_cat",
+            Self::MinKey => "min_key",
+            Self::MaxKey => "max_key",
+            Self::SumCas => "sum_cas",
+            Self::SumFixed => "sum_fixed",
+        }
+    }
+}
+
+/// A buffer counted against the context's memory budget while it lives.
+struct Tracked {
+    buf: wgpu::Buffer,
+    bytes: usize,
+    allocated: Arc<AtomicUsize>,
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.allocated.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.buf.destroy();
+    }
+}
+
+/// Output and staging buffers, kept between calls and grown when a request needs more.
+struct Scratch {
+    out: Tracked,
+    staging: Tracked,
+}
+
+/// A wgpu device with the compiled kernels.
+pub struct Context {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    info: wgpu::AdapterInfo,
+    limits: wgpu::Limits,
+    layout: wgpu::BindGroupLayout,
+    pipelines: Vec<wgpu::ComputePipeline>,
+    allocated: Arc<AtomicUsize>,
+    memory_limit: AtomicUsize,
+    lost: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Option<String>>>,
+    scratch: Mutex<Option<Scratch>>,
+    timer: Mutex<Option<Timer>>,
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("adapter", &self.info.name)
+            .field("backend", &self.info.backend)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Context {
+    /// Opens the default high-performance adapter. Blocks until the device is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new() -> Result<Self, Error> {
+        pollster::block_on(Self::new_async())
+    }
+
+    /// Opens the default high-performance adapter (the GL backend is not used).
+    pub async fn new_async() -> Result<Self, Error> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::PRIMARY;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| Error::Device(format!("no GPU adapter: {e}")))?;
+        Self::from_adapter(adapter).await
+    }
+
+    /// Opens a device on `adapter` with its full limits, so large point buffers can be bound.
+    pub async fn from_adapter(adapter: wgpu::Adapter) -> Result<Self, Error> {
+        let info = adapter.get_info();
+        let limits = adapter.limits();
+        let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("datashader-wgpu"),
+                required_limits: limits.clone(),
+                required_features: features,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| Error::Device(format!("request_device failed: {e}")))?;
+
+        let lost = Arc::new(Mutex::new(None));
+        let lost2 = lost.clone();
+        device.set_device_lost_callback(move |reason, msg| {
+            *lost2.lock().unwrap() = Some(format!("{reason:?}: {msg}"));
+        });
+        let error = Arc::new(Mutex::new(None::<String>));
+        let error2 = error.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let mut slot = error2.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(e.to_string());
+            }
+        }));
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("datashader-wgpu kernels"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("kernels.wgsl").into()),
+        });
+        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("datashader-wgpu"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<Params>() as u64),
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, true),
+                storage(3, true),
+                storage(4, true),
+                storage(5, false),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("datashader-wgpu"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipelines = Kernel::ALL
+            .iter()
+            .map(|k| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(k.entry()),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some(k.entry()),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+            .collect();
+
+        let ctx = Self {
+            device,
+            queue,
+            info,
+            limits,
+            layout,
+            pipelines,
+            allocated: Arc::new(AtomicUsize::new(0)),
+            memory_limit: AtomicUsize::new(DEFAULT_MEMORY_LIMIT),
+            lost,
+            error,
+            scratch: Mutex::new(None),
+            timer: Mutex::new(None),
+        };
+        let timer = features.contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
+            let buffer = |usage| {
+                ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("datashader-wgpu timestamps"),
+                    size: 16,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            Timer {
+                set: ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("datashader-wgpu timestamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 2,
+                }),
+                resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+                read: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+                period_ns: ctx.queue.get_timestamp_period() as f64,
+            }
+        });
+        *ctx.timer.lock().unwrap() = timer;
+        ctx.check()?;
+        Ok(ctx)
+    }
+
+    /// Adapter name, backend and driver.
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.info
+    }
+
+    /// Bytes this context may hold in GPU buffers at once (points, output and staging).
+    pub fn memory_limit(&self) -> usize {
+        self.memory_limit.load(Ordering::Relaxed)
+    }
+
+    pub fn set_memory_limit(&self, bytes: usize) {
+        self.memory_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Bytes currently held in buffers created by this context.
+    pub fn allocated(&self) -> usize {
+        self.allocated.load(Ordering::Relaxed)
+    }
+
+    /// Waits until all submitted GPU work, including pending uploads, has finished.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish(&self) -> Result<(), Error> {
+        self.queue.submit([]);
+        pollster::block_on(self.wait())
+    }
+
+    /// Drops the cached output and staging buffers.
+    pub fn release_scratch(&self) {
+        *self.scratch.lock().unwrap() = None;
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if let Some(m) = self.lost.lock().unwrap().clone() {
+            return Err(Error::DeviceLost(m));
+        }
+        if let Some(m) = self.error.lock().unwrap().take() {
+            return Err(Error::Device(m));
+        }
+        Ok(())
+    }
+
+    /// Refuses `sizes` (one new buffer each) when any exceeds the device's limits or all of
+    /// them together, on top of what is allocated, exceed the memory limit.
+    fn check_budget(&self, sizes: &[(usize, bool)]) -> Result<(), Error> {
+        let max_buffer = self.limits.max_buffer_size as usize;
+        let max_binding = self.limits.max_storage_buffer_binding_size as usize;
+        let mut total = self.allocated();
+        for &(bytes, bound) in sizes {
+            if bytes > max_buffer {
+                return Err(Error::Memory(format!(
+                    "a {bytes} byte buffer exceeds the device max_buffer_size of {max_buffer}"
+                )));
+            }
+            if bound && bytes > max_binding {
+                return Err(Error::Memory(format!(
+                    "a {bytes} byte storage buffer exceeds the device \
+                     max_storage_buffer_binding_size of {max_binding}"
+                )));
+            }
+            total = total.saturating_add(bytes);
+        }
+        let limit = self.memory_limit();
+        if total > limit {
+            return Err(Error::Memory(format!(
+                "GPU buffers of {total} bytes exceed the memory limit of {limit} bytes \
+                 (see Context::set_memory_limit)"
+            )));
+        }
+        Ok(())
+    }
+
+    fn tracked(&self, buf: wgpu::Buffer, bytes: usize) -> Tracked {
+        self.allocated.fetch_add(bytes, Ordering::Relaxed);
+        Tracked {
+            buf,
+            bytes,
+            allocated: self.allocated.clone(),
+        }
+    }
+
+    /// A storage buffer with `f` of each element of `src` (or just `empty` when `src` is
+    /// empty, since bindings cannot be empty), written straight into the mapping.
+    fn storage_from<S: Sync>(
+        &self,
+        label: &str,
+        src: &[S],
+        empty: u32,
+        f: impl Fn(&S) -> u32 + Sync,
+    ) -> Result<Tracked, Error> {
+        let bytes = src.len().max(1) * 4;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: true,
+        });
+        let buf = self.tracked(buf, bytes);
+        {
+            let mut view = buf
+                .buf
+                .slice(..)
+                .get_mapped_range_mut()
+                .map_err(|e| Error::Device(format!("get_mapped_range_mut failed: {e}")))?;
+            let dst = view.slice(..);
+            if src.is_empty() {
+                let mut dst = dst;
+                dst.copy_from_slice(&empty.to_ne_bytes());
+            } else {
+                par_write(dst, src, f);
+            }
+        }
+        buf.buf.unmap();
+        Ok(buf)
+    }
+
+    /// Output and staging buffers of at least `bytes`, taken out of the cache for the call so
+    /// no lock is held across an await. A concurrent call that finds the cache empty or too
+    /// small allocates its own.
+    fn take_scratch(&self, bytes: usize) -> Result<Scratch, Error> {
+        let cached = self.scratch.lock().unwrap().take();
+        if let Some(s) = cached.filter(|s| s.out.bytes >= bytes) {
+            return Ok(s);
+        }
+        self.check_budget(&[(bytes, true), (bytes, false)])?;
+        let out = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("datashader-wgpu out"),
+            size: bytes as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("datashader-wgpu staging"),
+            size: bytes as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Scratch {
+            out: self.tracked(out, bytes),
+            staging: self.tracked(staging, bytes),
+        })
+    }
+
+    /// Returns scratch buffers to the cache, keeping the larger set.
+    fn put_scratch(&self, s: Scratch) {
+        let mut slot = self.scratch.lock().unwrap();
+        if slot.as_ref().is_none_or(|c| c.out.bytes < s.out.bytes) {
+            *slot = Some(s);
+        }
+    }
+
+    async fn wait(&self) -> Result<(), Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error::Device(format!("poll failed: {e}")))?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            self.queue.on_submitted_work_done(move || {
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+        }
+        self.check()
+    }
+
+    /// Copies `bytes` of `src` into `staging` and decodes the `u32` words straight from the
+    /// mapping, which saves a copy of the whole grid.
+    async fn read<T>(
+        &self,
+        src: &wgpu::Buffer,
+        staging: &wgpu::Buffer,
+        bytes: usize,
+        decode: impl FnOnce(&[u32]) -> T,
+    ) -> Result<T, Error> {
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(src, 0, staging, 0, Some(bytes as u64));
+        self.queue.submit([enc.finish()]);
+        let slice = staging.slice(..bytes as u64);
+        let (tx, rx) = futures_channel::oneshot::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.wait().await?;
+        rx.await
+            .map_err(|_| Error::Device("buffer map was cancelled".into()))?
+            .map_err(|e| Error::Device(format!("buffer map failed: {e}")))?;
+        let words = {
+            let view = slice
+                .get_mapped_range()
+                .map_err(|e| Error::Device(format!("get_mapped_range failed: {e}")))?;
+            decode(bytemuck::cast_slice::<u8, u32>(&view))
+        };
+        staging.unmap();
+        Ok(words)
+    }
+}
+
+/// Points uploaded to the GPU once, as `f32` offsets from an `f64` origin.
+pub struct Points {
+    x: Tracked,
+    y: Tracked,
+    values: Tracked,
+    codes: Option<Tracked>,
+    n: u32,
+    origin: (f64, f64),
+    has_values: bool,
+    vscale: f32,
+}
+
+impl fmt::Debug for Points {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Points")
+            .field("n", &self.n)
+            .field("origin", &self.origin)
+            .field("has_values", &self.has_values)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Threads for the host-side conversions; one on wasm32.
+fn threads(len: usize) -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get());
+    #[cfg(target_arch = "wasm32")]
+    let n = 1;
+    n.min(len / (1 << 16)).max(1)
+}
+
+/// Writes `f(&src[i])` as the `i`-th `u32` of `dst`, split over threads. Mapped memory is
+/// write-only (it may be write-combining), so each thread converts blocks into a small
+/// buffer and copies them in.
+fn par_write<S: Sync>(dst: wgpu::WriteOnly<'_, [u8]>, src: &[S], f: impl Fn(&S) -> u32 + Sync) {
+    const BLOCK: usize = 4096;
+    let write = |mut dst: wgpu::WriteOnly<'_, [u8]>, src: &[S]| {
+        let mut tmp = [0u32; BLOCK];
+        for (i, s) in src.chunks(BLOCK).enumerate() {
+            tmp.iter_mut().zip(s).for_each(|(t, v)| *t = f(v));
+            let at = i * BLOCK * 4;
+            dst.slice(at..at + s.len() * 4)
+                .copy_from_slice(bytemuck::cast_slice(&tmp[..s.len()]));
+        }
+    };
+    let chunk = src.len().div_ceil(threads(src.len())).max(1);
+    let mut parts = Vec::new();
+    let mut rest = dst;
+    for s in src.chunks(chunk) {
+        let (head, tail) = rest.split_at(s.len() * 4);
+        parts.push((head, s));
+        rest = tail;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::scope(|scope| {
+        for (d, s) in parts {
+            let write = &write;
+            scope.spawn(move || write(d, s));
+        }
+    });
+    #[cfg(target_arch = "wasm32")]
+    parts.into_iter().for_each(|(d, s)| write(d, s));
+}
+
+/// Folds `f` over `src` on several threads and combines the partial results with `f` too.
+fn par_fold<T: Float>(src: &[T], init: f64, f: impl Fn(f64, f64) -> f64 + Sync) -> f64 {
+    let chunk = src.len().div_ceil(threads(src.len())).max(1);
+    let fold = |s: &[T]| s.iter().fold(init, |acc, v| f(acc, v.to_f64()));
+    #[cfg(not(target_arch = "wasm32"))]
+    let parts: Vec<f64> = std::thread::scope(|scope| {
+        let handles: Vec<_> = src
+            .chunks(chunk)
+            .map(|s| scope.spawn(move || fold(s)))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    #[cfg(target_arch = "wasm32")]
+    let parts: Vec<f64> = src.chunks(chunk).map(fold).collect();
+    parts.into_iter().fold(init, &f)
+}
+
+/// Smallest finite value, or 0 when there is none.
+fn nanmin<T: Float>(s: &[T]) -> f64 {
+    let m = par_fold(
+        s,
+        f64::INFINITY,
+        |m, v| if v.is_finite() && v < m { v } else { m },
+    );
+    if m.is_finite() {
+        m
+    } else {
+        0.0
+    }
+}
+
+/// Largest finite `|v|` after conversion to `f32`.
+fn max_abs_f32<T: Float>(s: &[T]) -> f32 {
+    let m = par_fold(s, 0.0, |m, v| {
+        let a = (v as f32).abs() as f64;
+        if a.is_finite() && a > m {
+            a
+        } else {
+            m
+        }
+    });
+    m as f32
+}
+
+/// Power of two `s` with `|v| * s < 2^31` for every finite value, so `round(v * s)` is an
+/// exact `i32` and sums of up to 2^32 of them fit in 64 bits.
+fn fixed_scale(max: f32) -> f32 {
+    if max == 0.0 {
+        return 1.0;
+    }
+    let e = max.log2().floor() as i32;
+    // max * 2^(30 - e) is in [2^30, 2^31); log2 rounding can be one off, so check.
+    let mut k = (30 - e).clamp(-126, 127);
+    while k > -126 && (max as f64) * 2f64.powi(k) >= 2f64.powi(31) {
+        k -= 1;
+    }
+    2f32.powi(k)
+}
+
+impl Points {
+    /// Uploads `x`, `y` and optionally `values`. NaN coordinates are dropped by the kernels,
+    /// NaN values skipped.
+    pub fn new<T: Float>(
+        ctx: &Context,
+        x: &[T],
+        y: &[T],
+        values: Option<&[T]>,
+    ) -> Result<Self, Error> {
+        check_len("y", y.len(), x.len())?;
+        if let Some(v) = values {
+            check_len("values", v.len(), x.len())?;
+        }
+        let n = u32::try_from(x.len())
+            .map_err(|_| Error::Unsupported("more than 2^32 - 1 points".into()))?;
+        let bytes = x.len().max(1) * 4;
+        let vbytes = if values.is_some() { bytes } else { 4 };
+        ctx.check()?;
+        ctx.check_budget(&[(bytes, true), (bytes, true), (vbytes, true), (4, true)])?;
+
+        let origin = (nanmin(x), nanmin(y));
+        let nan = f32::NAN.to_bits();
+        let shift = |o: f64| move |v: &T| ((v.to_f64() - o) as f32).to_bits();
+        let to_f32 = |v: &T| (v.to_f64() as f32).to_bits();
+        let pts = Self {
+            x: ctx.storage_from("x", x, nan, shift(origin.0))?,
+            y: ctx.storage_from("y", y, nan, shift(origin.1))?,
+            values: ctx.storage_from("values", values.unwrap_or(&[]), nan, to_f32)?,
+            codes: None,
+            n,
+            origin,
+            has_values: values.is_some(),
+            vscale: fixed_scale(max_abs_f32(values.unwrap_or(&[]))),
+        };
+        ctx.check()?;
+        Ok(pts)
+    }
+
+    /// Adds one category code per point for [`count_cat`]; codes outside `0..ncat` are skipped.
+    pub fn with_codes(mut self, ctx: &Context, codes: &[i32]) -> Result<Self, Error> {
+        check_len("codes", codes.len(), self.n as usize)?;
+        ctx.check_budget(&[(codes.len().max(1) * 4, true)])?;
+        self.codes = Some(ctx.storage_from("codes", codes, u32::MAX, |&c| c as u32)?);
+        ctx.check()?;
+        Ok(self)
+    }
+
+    pub fn len(&self) -> usize {
+        self.n as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// The `f64` point subtracted from every coordinate before conversion to `f32`.
+    pub fn origin(&self) -> (f64, f64) {
+        self.origin
+    }
+
+    fn params(&self, canvas: &Canvas, ncat: u32) -> Params {
+        let (x, y) = (canvas.x(), canvas.y());
+        Params {
+            n: 0,
+            offset: 0,
+            width: x.bins() as u32,
+            height: y.bins() as u32,
+            xlo: (x.lo() - self.origin.0) as f32,
+            xhi: (x.hi() - self.origin.0) as f32,
+            xscale: x.scale() as f32,
+            ncat,
+            ylo: (y.lo() - self.origin.1) as f32,
+            yhi: (y.hi() - self.origin.1) as f32,
+            yscale: y.scale() as f32,
+            vscale: self.vscale,
+            has_values: self.has_values as u32,
+            _pad: [0; 3],
+        }
+    }
+}
+
+fn check_len(name: &'static str, len: usize, expected: usize) -> Result<(), Error> {
+    if len == expected {
+        Ok(())
+    } else {
+        Err(datashader_core::Error::LengthMismatch {
+            name,
+            len,
+            expected,
+        }
+        .into())
+    }
+}
+
+/// Wall-clock start time; there is no clock without JS bindings on wasm32, so times are 0.
+#[derive(Clone, Copy)]
+struct Clock {
+    #[cfg(not(target_arch = "wasm32"))]
+    start: std::time::Instant,
+}
+
+fn now() -> Clock {
+    Clock {
+        #[cfg(not(target_arch = "wasm32"))]
+        start: std::time::Instant::now(),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+fn ms(since: Clock) -> f64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return since.start.elapsed().as_secs_f64() * 1e3;
+    #[cfg(target_arch = "wasm32")]
+    return 0.0;
+}
+
+/// Runs `kernel` over all points into a zeroed output of `words` u32s and decodes it.
+async fn run<T>(
+    ctx: &Context,
+    pts: &Points,
+    kernel: Kernel,
+    params: Params,
+    words: usize,
+    decode: impl FnOnce(&[u32]) -> T,
+) -> Result<(T, Report), Error> {
+    ctx.check()?;
+    let bytes = words.max(1) * 4;
+    let scratch = ctx.take_scratch(bytes)?;
+    // Taken for the call like the scratch buffers, so concurrent calls never share it.
+    let timer = ctx.timer.lock().unwrap().take();
+
+    let chunk = if kernel == Kernel::SumCas {
+        CHUNK_POINTS_CAS
+    } else {
+        CHUNK_POINTS
+    };
+    let max_groups = ctx.limits.max_compute_workgroups_per_dimension;
+    let chunk = chunk
+        .min(max_groups.saturating_mul(WORKGROUP))
+        .max(WORKGROUP);
+    let nchunks = pts.n.div_ceil(chunk).max(1);
+    let mut uniforms = vec![0u8; nchunks as usize * PARAMS_STRIDE as usize];
+    for i in 0..nchunks {
+        let offset = i * chunk;
+        let p = Params {
+            n: chunk.min(pts.n - offset.min(pts.n)),
+            offset,
+            ..params
+        };
+        let at = i as usize * PARAMS_STRIDE as usize;
+        uniforms[at..at + size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
+    }
+    let ubuf = ctx
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("datashader-wgpu params"),
+            contents: &uniforms,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+    let codes = pts.codes.as_ref().unwrap_or(&pts.values);
+    let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("datashader-wgpu"),
+        layout: &ctx.layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &ubuf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(size_of::<Params>() as u64),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: pts.x.buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: pts.y.buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: pts.values.buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: codes.buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &scratch.out.buf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(bytes as u64),
+                }),
+            },
+        ],
+    });
+
+    let t0 = now();
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    enc.clear_buffer(&scratch.out.buf, 0, Some(bytes as u64));
+    {
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(kernel.entry()),
+            timestamp_writes: timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites {
+                query_set: &t.set,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(1),
+            }),
+        });
+        pass.set_pipeline(&ctx.pipelines[kernel as usize]);
+        for i in 0..nchunks {
+            let n = chunk.min(pts.n - (i * chunk).min(pts.n));
+            if n == 0 {
+                continue;
+            }
+            pass.set_bind_group(0, &bind, &[(i as u64 * PARAMS_STRIDE) as u32]);
+            pass.dispatch_workgroups(n.div_ceil(WORKGROUP), 1, 1);
+        }
+    }
+    if let Some(t) = &timer {
+        enc.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
+    }
+    ctx.queue.submit([enc.finish()]);
+    ctx.wait().await?;
+    let aggregate_ms = ms(t0);
+    let kernel_ms = match &timer {
+        Some(t) => {
+            let ticks = ctx
+                .read(&t.resolve, &t.read, 16, |w| {
+                    let t0 = w[0] as u64 | (w[1] as u64) << 32;
+                    let t1 = w[2] as u64 | (w[3] as u64) << 32;
+                    t1.saturating_sub(t0)
+                })
+                .await?;
+            Some(ticks as f64 * t.period_ns * 1e-6)
+        }
+        None => None,
+    };
+
+    let t1 = now();
+    if let Some(t) = timer {
+        *ctx.timer.lock().unwrap() = Some(t);
+    }
+    let data = ctx
+        .read(&scratch.out.buf, &scratch.staging.buf, bytes, decode)
+        .await?;
+    ctx.put_scratch(scratch);
+    let report = Report {
+        aggregate_ms,
+        readback_ms: ms(t1),
+        kernel_ms,
+        dropped: 0,
+    };
+    Ok((data, report))
+}
+
+fn key_to_f64(key: u32) -> f64 {
+    let bits = if key & 0x8000_0000 != 0 {
+        key ^ 0x8000_0000
+    } else {
+        !key
+    };
+    f32::from_bits(bits) as f64
+}
+
+/// Aggregates `pts` onto `canvas`, like [`datashader_core::aggregate`]: `Count` gives
+/// [`Output::U32`], the others [`Output::F64`] with NaN for empty cells. `Count` on points
+/// with values counts the non-NaN values.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn aggregate(
+    ctx: &Context,
+    pts: &Points,
+    reduction: Reduction,
+    canvas: &Canvas,
+    mode: SumMode,
+) -> Result<(Grid, Report), Error> {
+    pollster::block_on(aggregate_async(ctx, pts, reduction, canvas, mode))
+}
+
+/// See [`aggregate`].
+pub async fn aggregate_async(
+    ctx: &Context,
+    pts: &Points,
+    reduction: Reduction,
+    canvas: &Canvas,
+    mode: SumMode,
+) -> Result<(Grid, Report), Error> {
+    if reduction.needs_values() && !pts.has_values {
+        return Err(datashader_core::Error::MissingValues(reduction).into());
+    }
+    let cells = canvas.cells();
+    check_cells(cells)?;
+    let params = pts.params(canvas, 0);
+    let (kernel, words) = match (reduction, mode) {
+        (Reduction::Count, _) => (Kernel::Count, cells),
+        (Reduction::Min, _) => (Kernel::MinKey, cells),
+        (Reduction::Max, _) => (Kernel::MaxKey, cells),
+        (_, SumMode::Fixed) => (Kernel::SumFixed, cells.checked_mul(4).ok_or_else(too_big)?),
+        (_, SumMode::CasF32) => (Kernel::SumCas, 2 * cells + 1),
+    };
+    let mean = reduction == Reduction::Mean;
+    let inv = 1.0 / pts.vscale as f64;
+    let decode = |raw: &[u32]| -> (Output, u32) {
+        let f64s = |f: &dyn Fn(&[u32]) -> f64, stride: usize| {
+            raw[..stride * cells].chunks_exact(stride).map(f).collect()
+        };
+        match kernel {
+            Kernel::Count => (Output::U32(raw[..cells].to_vec()), 0),
+            Kernel::MinKey => (
+                Output::F64(f64s(
+                    &|w| {
+                        if w[0] == 0 {
+                            f64::NAN
+                        } else {
+                            key_to_f64(!w[0])
+                        }
+                    },
+                    1,
+                )),
+                0,
+            ),
+            Kernel::MaxKey => (
+                Output::F64(f64s(
+                    &|w| {
+                        if w[0] == 0 {
+                            f64::NAN
+                        } else {
+                            key_to_f64(w[0])
+                        }
+                    },
+                    1,
+                )),
+                0,
+            ),
+            Kernel::SumFixed => {
+                let cell = |w: &[u32]| {
+                    let s = match (w[2], w[3]) {
+                        (0, _) => return f64::NAN,
+                        (_, 1) => f64::INFINITY,
+                        (_, 2) => f64::NEG_INFINITY,
+                        (_, 3) => return f64::NAN,
+                        _ => ((w[1] as u64) << 32 | w[0] as u64) as i64 as f64 * inv,
+                    };
+                    if mean {
+                        s / w[2] as f64
+                    } else {
+                        s
+                    }
+                };
+                (Output::F64(f64s(&cell, 4)), 0)
+            }
+            Kernel::SumCas => {
+                let cell = |w: &[u32]| {
+                    if w[1] == 0 {
+                        return f64::NAN;
+                    }
+                    let s = f32::from_bits(w[0]) as f64;
+                    if mean {
+                        s / w[1] as f64
+                    } else {
+                        s
+                    }
+                };
+                (Output::F64(f64s(&cell, 2)), raw[2 * cells])
+            }
+            Kernel::CountCat => unreachable!("count_cat has its own entry point"),
+        }
+    };
+    let ((data, dropped), mut report) = run(ctx, pts, kernel, params, words, decode).await?;
+    report.dropped = dropped;
+    Ok((
+        Grid {
+            data,
+            height: canvas.height(),
+            width: canvas.width(),
+        },
+        report,
+    ))
+}
+
+/// Counts points per category, like [`datashader_core::count_cat`]. The points need codes
+/// ([`Points::with_codes`]) and `ncat` is at most [`MAX_CATEGORIES`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn count_cat(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+) -> Result<(CategoricalGrid, Report), Error> {
+    pollster::block_on(count_cat_async(ctx, pts, ncat, canvas))
+}
+
+/// See [`count_cat`].
+pub async fn count_cat_async(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+) -> Result<(CategoricalGrid, Report), Error> {
+    if pts.codes.is_none() {
+        return Err(Error::Unsupported(
+            "count_cat needs category codes (Points::with_codes)".into(),
+        ));
+    }
+    if ncat == 0 || ncat > MAX_CATEGORIES {
+        return Err(Error::Unsupported(format!(
+            "ncat must be in 1..={MAX_CATEGORIES}, got {ncat}"
+        )));
+    }
+    let cells = canvas.cells();
+    check_cells(cells)?;
+    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
+    check_cells(words)?;
+    let params = pts.params(canvas, ncat as u32);
+    let decode = |raw: &[u32]| raw[..words].to_vec();
+    let (raw, report) = run(ctx, pts, Kernel::CountCat, params, words, decode).await?;
+    Ok((
+        CategoricalGrid {
+            data: raw,
+            height: canvas.height(),
+            width: canvas.width(),
+            ncat,
+        },
+        report,
+    ))
+}
+
+fn too_big() -> Error {
+    Error::Unsupported("too many canvas cells".into())
+}
+
+/// Cell indices are u32 in the kernels; the factor 4 leaves room for the fixed-point layout.
+fn check_cells(cells: usize) -> Result<(), Error> {
+    if cells.saturating_mul(4) >= u32::MAX as usize {
+        return Err(too_big());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_round_trip() {
+        fn f2key(f: f32) -> u32 {
+            let b = f.to_bits();
+            if b & 0x8000_0000 != 0 {
+                !b
+            } else {
+                b ^ 0x8000_0000
+            }
+        }
+        for v in [-3.5_f32, -0.0, 0.0, 1e-30, 2.0, f32::MAX, f32::MIN] {
+            assert_eq!(key_to_f64(f2key(v)), v as f64);
+            assert_eq!(key_to_f64(!!f2key(v)), v as f64);
+        }
+        assert!(f2key(-1.0) < f2key(0.5));
+    }
+
+    #[test]
+    fn fixed_scale_bounds() {
+        for max in [1e-30_f32, 0.3, 1.0, 1.5, 2.0, 1000.0, 3e9, 1e38] {
+            let s = fixed_scale(max_abs_f32(&[max as f64, -max as f64 / 2.0, f64::NAN]));
+            let q = max as f64 * s as f64;
+            assert!(q < 2f64.powi(31), "{max}: {q}");
+            assert!(q >= 2f64.powi(29) || s == 2f32.powi(127), "{max}: {q}");
+        }
+        assert_eq!(fixed_scale(max_abs_f32(&[f64::NAN])), 1.0);
+        assert_eq!(nanmin(&[f64::NAN, 3.0, -1.0, f64::NEG_INFINITY]), -1.0);
+    }
+}
