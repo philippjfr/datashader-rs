@@ -137,11 +137,12 @@ def test_tool_modes_and_escape(browser, tools_server, mode):
         canvas = pg.locator(".bk-Canvas, canvas").first.bounding_box()
         ox, oy = canvas["x"] + left, canvas["y"] + top
 
+        # Frame-relative points in data coordinates; the scales map canvas coordinates.
         def to_data(points):
             return pg.evaluate(
                 """(pts) => { const f = window.__ds().view.frame
                 return pts.map(([sx, sy]) => [f.x_scale.invert(sx), f.y_scale.invert(sy)]) }""",
-                [list(p) for p in points],
+                [[left + sx, top + sy] for sx, sy in points],
             )
 
         def box_mask(sx0, sy0, sx1, sy1):
