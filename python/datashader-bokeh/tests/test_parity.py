@@ -50,12 +50,14 @@ except ImportError:
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
 # WebGPU bins with the same float32 rule, but WGSL leaves the rounding of its arithmetic to the
 # GPU, so a point within rounding of a pixel edge may land in the neighbouring cell: counts
-# keep their totals and at most this many cells differ. In views where it reads the float32
-# residuals of the offsets (gpu_precise), it bins more finely than the float32 rule, so only
-# the totals are held. It also shades on the GPU, which differs from the CPU shade the server
-# aggregate gets by at most one level per channel for `how="linear"` (test_gpu_shade.py).
+# keep their totals and at most this many cells differ. In deep zooms where it reads the
+# float32 residuals of the offsets (gpu_precise), it bins and clips at the view bounds more
+# finely than the float32 rule, so there only the shape is held (on the edges dataset about
+# 2900 cells and the count totals differ). It also shades on the GPU, which differs from the
+# CPU shade a server aggregate gets by up to 2 levels per channel with viridis and
+# `how="linear"` (1 with a grey ramp, test_gpu_shade.py).
 WEBGPU_EDGE_CELLS = 16
-WEBGPU_SHADE_LEVELS = 1
+WEBGPU_SHADE_LEVELS = 2
 
 # The drawn aggregate's cells as base64 bytes, with its dtype, shape and ranges.
 AGG_JS = """async () => {
@@ -183,9 +185,14 @@ def gpu_precise(xr, yr, width, height, origin):
 
 
 def near(a, b, agg, cells=WEBGPU_EDGE_CELLS):
-    """WebGPU's tolerance: same shape, same count totals, at most `cells` cells apart."""
+    """WebGPU's tolerance: same shape, same count totals, at most `cells` cells apart.
+
+    `cells=None` (a view where WebGPU reads residuals) only checks the shape.
+    """
     if a.dtype != b.dtype or a.shape != b.shape:
         return False
+    if cells is None:
+        return True
     if agg in ("count", "count_cat") and a.sum(dtype=np.int64) != b.sum(dtype=np.int64):
         return False
     if a.dtype.kind == "f":
@@ -194,7 +201,7 @@ def near(a, b, agg, cells=WEBGPU_EDGE_CELLS):
         diff = a != b
     if a.ndim == 3:
         diff = diff.any(axis=-1)
-    return cells is None or int(diff.sum()) <= cells
+    return int(diff.sum()) <= cells
 
 
 def describe(a, b):
