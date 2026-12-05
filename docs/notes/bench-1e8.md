@@ -212,7 +212,7 @@ new data.
   reserves every row up front.
 - WebGPU still works at 3e8. Its limit is one 4-byte column per storage binding, so
   `maxStorageBufferBindingSize` stops it at about 5.4e8 points (the error is raised in
-  `GpuPoints` before allocating). I did not run that far: the largest Chromium process
+  `GpuPoints` before allocating). I did not run that far: the renderer
   already peaked at 18 GB of RSS at 3e8.
 - WebGPU mean is the f32 compare-and-swap loop, 7x slower than count at 1e8 and lossy under
   contention (see the native wgpu section for the same scheme dropping 1.8% of values).
@@ -222,7 +222,8 @@ new data.
   WASM ceiling nor the WebGPU per-column limit.
 - Shading the aggregate with `ds.shade` on the CPU (eq_hist) takes 25 to 75 ms at 800x600 and
   80 to 300 ms at 1600x1200, longer than the WebGPU count it follows.
-- Memory: the largest Chromium process peaked at 6.2 GB over the 1e7 to 1e8 sweep, 9.0 GB
+- Memory: the largest Chromium process (the tab's renderer; a 1e6 rerun with per-process
+  readings shows it at 2.3 GB against 0.4 GB for the GPU process) peaked at 6.2 GB over the 1e7 to 1e8 sweep, 9.0 GB
   for WASM at 2.5e8, and 15.4 and 18.4 GB for WebGPU at 2.5e8 and 3e8 (the fetched columns,
   their f32 offset copies and the mapped upload buffers all live in the tab).
 
