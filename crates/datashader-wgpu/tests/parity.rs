@@ -411,3 +411,38 @@ fn exact_offsets_without_residuals() {
     let (grid, _) = aggregate(ctx, &pts, Reduction::Sum, &canvas).unwrap();
     assert_eq!(grid.data.as_f64().unwrap()[0], 3.0);
 }
+
+#[test]
+fn fixed_sum_carries_every_word_under_contention() {
+    // Values near max|v| quantize to multiples of 2^32, so the low word and its carry only
+    // move for values far below the outlier that sets the scale.
+    let Some(ctx) = ctx() else { return };
+    let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 2, 2).unwrap();
+    let n = 2_000_000;
+    let mut rng = Rng(5);
+    let mut x = vec![0.1_f64; n];
+    let mut y = vec![0.1_f64; n];
+    // Both signs, from 1000 * 2^-35 to 2000, all exact after quantization against 4096.
+    let mut v: Vec<f64> = (0..n)
+        .map(|i| {
+            let e = (rng.next() * 35.0).floor() as i32;
+            let s = if i % 2 == 0 { 1.0 } else { -1.0 };
+            (s * (1.0 + rng.next()) * 2f64.powi(-e) * 1000.0) as f32 as f64
+        })
+        .collect();
+    x.push(0.9);
+    y.push(0.9);
+    v.push(4096.0);
+    let pts = Points::new(ctx, &x, &y, Some(&v)).unwrap();
+    let k = datashader_wgsl::fixed_exponent(4096.0);
+    let q: i128 = v[..n]
+        .iter()
+        .map(|&a| {
+            let s = a * 2f64.powi(k);
+            assert_eq!(s, s.round());
+            s as i128
+        })
+        .sum();
+    let (grid, _) = aggregate(ctx, &pts, Reduction::Sum, &canvas).unwrap();
+    assert_eq!(grid.data.as_f64().unwrap()[0], q as f64 * 2f64.powi(-k));
+}
