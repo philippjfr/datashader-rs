@@ -17,6 +17,7 @@ import * as styles from "@bokehjs/styles/tooltips.css"
 import {DatashaderRenderer} from "./datashader_renderer"
 import type {DatashaderRendererView, HoverCell} from "./datashader_renderer"
 import type {Aggregate} from "datashader-js"
+import type {HoverRows} from "./row_queries"
 
 type Row = {label: string, value: string, color?: string | null}
 // One cell value per renderer; a GPU-resident aggregate is read back one cell at a time, so
@@ -24,7 +25,8 @@ type Row = {label: string, value: string, color?: string | null}
 // The aggregate is held weakly so that a replaced one (with its CPU data) can be collected.
 type Cached = {aggregate: WeakRef<Aggregate>, col: number, row: number, value: number | Uint32Array}
 export type HoverStats = {
-  reads: number, cached: number, shown: number, hidden: number, last_read_ms: number | null, last_cell: [number, number] | null
+  reads: number, cached: number, shown: number, hidden: number, last_read_ms: number | null, last_cell: [number, number] | null,
+  last_row: number | null
 }
 
 export class DatashaderHoverToolView extends InspectToolView {
@@ -39,7 +41,7 @@ export class DatashaderHoverToolView extends InspectToolView {
   private current: [number, number] | null = null
   private readonly source = new ColumnDataSource()
   // Counters read by the tests.
-  readonly stats: HoverStats = {reads: 0, cached: 0, shown: 0, hidden: 0, last_read_ms: null, last_cell: null}
+  readonly stats: HoverStats = {reads: 0, cached: 0, shown: 0, hidden: 0, last_read_ms: null, last_cell: null, last_row: null}
 
   override children_views() {
     return [...super.children_views(), ...this.ttviews.values()]
@@ -153,12 +155,16 @@ export class DatashaderHoverToolView extends InspectToolView {
           this.stats.last_read_ms = performance.now() - t0
           this.cache.set(renderer, {aggregate: new WeakRef(cell.aggregate), col: cell.col, row: cell.row, value})
         }
+        let found: HoverRows | null = null
+        if (this.model.rows) {
+          found = await view.nearest_rows(cell.x, cell.y, this.max_dist(sx, sy))
+        }
         // The cursor left while the value was read.
         if (this.current == null) {
           tooltip.clear()
           continue
         }
-        this.show(view, tooltip, cell, value, sx, sy)
+        this.show(view, tooltip, cell, value, sx, sy, found)
       }
     } finally {
       this.reading = false
@@ -170,7 +176,18 @@ export class DatashaderHoverToolView extends InspectToolView {
     }
   }
 
-  private show(view: DatashaderRendererView, tooltip: Tooltip, cell: HoverCell, value: number | Uint32Array, sx: number, sy: number): void {
+  // row_radius in data units: the larger of the two axes' extents of that many screen pixels,
+  // since the index measures Euclidean distance in data coordinates.
+  private max_dist(sx: number, sy: number): number {
+    const {x_scale, y_scale} = this.plot_view.frame
+    const r = this.model.row_radius
+    const dx = Math.abs(x_scale.invert(sx + r) - x_scale.invert(sx))
+    const dy = Math.abs(y_scale.invert(sy + r) - y_scale.invert(sy))
+    return Math.max(dx, dy)
+  }
+
+  private show(view: DatashaderRendererView, tooltip: Tooltip, cell: HoverCell, value: number | Uint32Array, sx: number, sy: number,
+               found: HoverRows | null = null): void {
     const renderer = view.model
     const {agg} = cell.aggregate
     const data: Dict<number[]> = {}
@@ -189,15 +206,28 @@ export class DatashaderHoverToolView extends InspectToolView {
       data[agg] = [value]
     }
     data.value = [total]
+    const row = found != null && found.rows.length > 0 ? found.rows[0] : null
+    const row_columns: string[] = []
+    if (row != null) {
+      for (const [name, vals] of Object.entries(found!.data)) {
+        let v = vals[0]
+        if (name == renderer.category && typeof v == "number") {
+          v = renderer.categories?.[v] ?? v
+        }
+        data[name] = [v as number]
+        row_columns.push(name)
+      }
+    }
     this.stats.last_cell = [cell.col, cell.row]
+    this.stats.last_row = row
     // Empty cells: 0 for count and count_cat, NaN for the value reductions.
-    if (!(total > 0 || (agg != "count" && agg != "count_cat" && !Number.isNaN(total)))) {
+    if (row == null && !(total > 0 || (agg != "count" && agg != "count_cat" && !Number.isNaN(total)))) {
       this.stats.hidden++
       tooltip.clear()
       return
     }
     this.source.data = data
-    const vars = {x: cell.x, y: cell.y, sx, sy, col: cell.col, row: cell.row, index: 0, name: renderer.name}
+    const vars = {x: cell.x, y: cell.y, sx, sy, col: cell.col, row: cell.row, index: row ?? 0, name: renderer.name}
     const formatters = this.model.formatters as Formatters
     const {tooltips} = this.model
     const content = tooltip.content as HTMLElement
@@ -221,6 +251,12 @@ export class DatashaderHoverToolView extends InspectToolView {
         } else {
           const label = agg == "count" || renderer.values == null ? agg : `${agg}(${renderer.values})`
           rows.push({label, value: `@${agg}`})
+        }
+        if (row != null) {
+          rows.push({label: "row", value: "$index"})
+          for (const name of row_columns) {
+            rows.push({label: name, value: `@{${name}}`})
+          }
         }
       }
       const table = div({style: {display: "table", borderSpacing: "2px"}})
@@ -253,6 +289,8 @@ export namespace DatashaderHoverTool {
     renderers: p.Property<DatashaderRenderer[] | "auto">
     show_arrow: p.Property<boolean>
     attachment: p.Property<TooltipAttachment>
+    rows: p.Property<boolean>
+    row_radius: p.Property<number>
   }
 }
 
@@ -271,12 +309,14 @@ export class DatashaderHoverTool extends InspectTool {
   static {
     this.prototype.default_view = DatashaderHoverToolView
 
-    this.define<DatashaderHoverTool.Props>(({Bool, Str, List, Tuple, Dict, Or, Ref, Nullable, Auto}) => ({
+    this.define<DatashaderHoverTool.Props>(({Bool, Int, Str, List, Tuple, Dict, Or, Ref, Nullable, Auto}) => ({
       tooltips:   [ Nullable(Or(Str, List(Tuple(Str, Str)))), null ],
       formatters: [ Dict(Or(Ref(CustomJSHover), BuiltinFormatter)), {} ],
       renderers:  [ Or(List(Ref(DatashaderRenderer)), Auto), "auto" ],
       show_arrow: [ Bool, true ],
       attachment: [ TooltipAttachment, "horizontal" ],
+      rows:       [ Bool, false ],
+      row_radius: [ Int, 5 ],
     }))
   }
 

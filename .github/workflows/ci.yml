@@ -52,6 +52,12 @@ jobs:
           environments: rust
           locked: true
           cache: true
+      # lavapipe (Mesa's software Vulkan) gives the wgpu tests an adapter on Linux runners.
+      - name: lavapipe
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
       - name: fmt and clippy (default and --no-default-features)
         run: pixi run -e rust lint-rust
       - name: cargo test (workspace, and core with --no-default-features)
@@ -60,10 +66,12 @@ jobs:
         run: pixi run -e rust check-wasm
       - name: ruff
         run: pixi run -e rust lint-python
-      # The Metal tests skip when there is no Metal device, and on the paravirtual device of
-      # GitHub's macOS VMs.
+      # The Metal and wgpu tests skip when there is no device, and on the paravirtual device of
+      # GitHub's macOS VMs. On Linux the wgpu tests must run, on lavapipe.
       - name: datashader-rs pytest
         run: pixi run -e rust test -rs
+        env:
+          DATASHADER_RS_TEST_GPU: ${{ runner.os == 'Linux' && '1' || '0' }}
 
   wasm:
     name: datashader-wasm
