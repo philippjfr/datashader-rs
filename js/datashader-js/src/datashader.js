@@ -43,6 +43,8 @@ export { Selection, select } from './selection.js';
 // when both occur, as numpy's nansum).
 // Points per submission; keeps each GPU dispatch far below a second.
 const CHUNK_POINTS = 1 << 22;
+// Rows converted per queue.writeBuffer when points are uploaded or written to the GPU.
+const UPLOAD_CHUNK = 1 << 22;
 const MAX_DISPATCH_X = 65535;
 
 /**
@@ -163,12 +165,9 @@ function finiteMins(x, y) {
 // Codes may be Uint8Array, Int32Array or similar; negative or out-of-range codes mean
 // "missing" and are skipped. They wrap to large u32 values here, which the shader rejects
 // through `k >= ncat`.
-function toU32Codes(cats) {
-  if (cats instanceof Uint32Array) return cats;
-  // set() converts like Uint32Array.from without going through the iterator.
-  const out = new Uint32Array(cats.length);
-  out.set(cats);
-  return out;
+// Rows i..i+k of a numeric array, as a view when it is typed.
+function rows(a, i, k) {
+  return ArrayBuffer.isView(a) ? a.subarray(i, i + k) : Array.prototype.slice.call(a, i, i + k);
 }
 
 function maxAbsFinite(a) {
@@ -250,7 +249,8 @@ function writeOffsets(x, y, ox, oy, xf, yf, residuals = null) {
 function offsetColumns(x, y, ox, oy, withResiduals) {
   const xf = new Float32Array(x.length);
   const yf = new Float32Array(x.length);
-  const residuals = writeOffsets(x, y, ox, oy, xf, yf, withResiduals ? () => new Float32Array(2 * x.length) : null);
+  const alloc = withResiduals ? () => new Float32Array(2 * x.length) : null;
+  const residuals = writeOffsets(x, y, ox, oy, xf, yf, alloc);
   return { xf, yf, residuals };
 }
 
@@ -453,11 +453,8 @@ export class Points {
     throw new NotSupportedError('write', this.backend);
   }
 
-  /**
-   * Validate a write and convert its columns like {@link upload} does, with the residuals of
-   * the offsets when `withResiduals` (null when all are 0).
-   */
-  _prepareWrite(start, x, y, values, categories, withResiduals = false) {
+  /** Validate a write. */
+  _checkWrite(start, x, y, values, categories) {
     const k = x.length;
     if (y.length !== k || (this.hasValues && values?.length !== k) || (this.hasCats && categories?.length !== k)) {
       throw new Error('write: columns must have the same length');
@@ -465,9 +462,15 @@ export class Points {
     if (!(start >= 0 && start + k <= this.capacity)) {
       throw new Error(`write: rows ${start}..${start + k} exceed the capacity ${this.capacity}`);
     }
+  }
+
+  /** Validate a write and convert its columns like {@link upload} does. */
+  _prepareWrite(start, x, y, values, categories) {
+    this._checkWrite(start, x, y, values, categories);
+    const k = x.length;
     return {
       k,
-      ...offsetColumns(x, y, this.ox, this.oy, withResiduals),
+      ...offsetColumns(x, y, this.ox, this.oy, false),
       vf: this.hasValues ? (values instanceof Float32Array ? values : Float32Array.from(values)) : null,
       cats: this.hasCats ? categories : null,
     };
@@ -535,9 +538,8 @@ class CpuPoints extends Points {
   }
 }
 
-// Takes the columns as given and writes the offsets, residuals, values and codes straight into
-// buffers mapped at creation, so an upload converts each column once and allocates no
-// intermediate arrays.
+// Takes the columns as given and converts them chunk by chunk on the way to the GPU (see
+// _writeRows), for upload and write alike.
 class GpuPoints extends Points {
   constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
@@ -553,48 +555,22 @@ class GpuPoints extends Points {
           'use fewer points or the cpu backend',
       );
     }
-    // COPY_DST lets write() stream rows in with queue.writeBuffer.
+    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer.
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const mapped = (size = Math.max(16, bytes)) => ctx.buffer({ size, usage, mappedAtCreation: true });
-    this.xBuf = mapped();
-    this.yBuf = mapped();
+    const make = (size = Math.max(16, bytes)) => ctx.buffer({ size, usage });
+    this.xBuf = make();
+    this.yBuf = make();
+    this.vBuf = make(values ? undefined : 16);
+    // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
+    // indexing trivial and costs 80 MB at 2e7 points.
+    this.cBuf = make();
     // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
     // one; until then the kernels bind ctx.emptyStorage and never read them.
     this.rBuf = null;
-    writeOffsets(
-      x,
-      y,
-      ox,
-      oy,
-      new Float32Array(this.xBuf.getMappedRange()),
-      new Float32Array(this.yBuf.getMappedRange()),
-      () => {
-        const size = this._residualBytes();
-        if (!size) return null;
-        this.rBuf = mapped(size);
-        return new Float32Array(this.rBuf.getMappedRange());
-      },
-    );
-    this.xBuf.unmap();
-    this.yBuf.unmap();
-    this.rBuf?.unmap();
-    this.vBuf = mapped(values ? undefined : 16);
     // Upper bound on the finite |value|s ever written, which sets the fixed-point scale of sum
     // and mean. It only grows, so the scale stays valid when write() overwrites rows.
     this.maxAbs = 0;
-    if (values) {
-      // set() rounds any numeric array to float32, as Float32Array.from would.
-      const vf = new Float32Array(this.vBuf.getMappedRange(), 0, this.n);
-      vf.set(values);
-      this.maxAbs = maxAbsFinite(vf);
-    }
-    this.vBuf.unmap();
-    // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
-    // indexing trivial and costs 80 MB at 2e7 points. set() wraps negative codes like
-    // Uint32Array.from.
-    this.cBuf = mapped();
-    if (cats) new Uint32Array(this.cBuf.getMappedRange(), 0, this.n).set(cats);
-    this.cBuf.unmap();
+    this._writeRows(0, x, y, values, cats);
   }
 
   // Bytes of the residual buffer, or 0 when it would exceed the device limits: fewer than half
@@ -610,31 +586,57 @@ class GpuPoints extends Points {
   }
 
   write(start, x, y, values = null, categories = null) {
-    const { k, xf, yf, residuals, vf, cats } = this._prepareWrite(start, x, y, values, categories, true);
+    this._checkWrite(start, x, y, values, categories);
     this.ctx.assertAlive();
-    const { queue } = this.ctx.device;
-    const at = start * 4;
-    if (k > 0) {
-      queue.writeBuffer(this.xBuf, at, xf);
-      queue.writeBuffer(this.yBuf, at, yf);
-      if (vf) {
-        queue.writeBuffer(this.vBuf, at, vf);
-        this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(vf));
-      }
-      if (cats) queue.writeBuffer(this.cBuf, at, toU32Codes(cats));
-      if (residuals) this._writeResiduals(start, residuals);
-      else if (this.rBuf) queue.writeBuffer(this.rBuf, 2 * at, new Float32Array(2 * k));
-    }
-    this.n = Math.max(this.n, start + k);
+    this._writeRows(start, x, y, this.hasValues ? values : null, this.hasCats ? categories : null);
+    this.n = Math.max(this.n, start + x.length);
   }
 
-  _writeResiduals(start, residuals) {
-    if (!this.rBuf) {
-      const size = this._residualBytes();
-      if (!size) return;
-      this.rBuf = this.ctx.buffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  /**
+   * Convert rows into staging chunks and queue.writeBuffer each one, so an upload allocates no
+   * column-sized intermediate arrays and the GPU process can copy a chunk while the next is
+   * converted (a buffer mapped at creation only starts its copy at unmap). Much smaller chunks
+   * are slower: 2^18 rows took 4 s for 1e8 points against 0.75 s for 2^22.
+   */
+  _writeRows(start, x, y, values, cats) {
+    const { queue } = this.ctx.device;
+    const n = x.length;
+    const chunk = Math.min(n, UPLOAD_CHUNK);
+    const xs = new Float32Array(chunk);
+    const ys = new Float32Array(chunk);
+    let rs = null;
+    const residuals = () => {
+      if (!this.rBuf) {
+        const size = this._residualBytes();
+        if (!size) return null;
+        this.rBuf = this.ctx.buffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      }
+      if (rs) rs.fill(0);
+      else rs = new Float32Array(2 * chunk);
+      return rs;
+    };
+    const vs = values && !(values instanceof Float32Array) ? new Float32Array(chunk) : null;
+    const cs = cats && !(cats instanceof Uint32Array) ? new Uint32Array(chunk) : null;
+    for (let i = 0; i < n; i += chunk) {
+      const k = Math.min(chunk, n - i);
+      const at = (start + i) * 4;
+      const r = writeOffsets(rows(x, i, k), rows(y, i, k), this.ox, this.oy, xs, ys, residuals);
+      queue.writeBuffer(this.xBuf, at, xs, 0, k);
+      queue.writeBuffer(this.yBuf, at, ys, 0, k);
+      if (r) queue.writeBuffer(this.rBuf, 2 * at, r, 0, 2 * k);
+      else if (this.rBuf) queue.writeBuffer(this.rBuf, 2 * at, residuals(), 0, 2 * k);
+      if (values) {
+        // set() rounds any numeric array to float32, as Float32Array.from would.
+        const v = vs ? (vs.set(rows(values, i, k)), vs.subarray(0, k)) : values.subarray(i, i + k);
+        queue.writeBuffer(this.vBuf, at, v);
+        this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(v));
+      }
+      if (cats) {
+        // set() wraps negative codes to large u32s like Uint32Array.from.
+        if (cs) cs.set(rows(cats, i, k));
+        queue.writeBuffer(this.cBuf, at, cs ?? cats, cs ? 0 : i, k);
+      }
     }
-    this.ctx.device.queue.writeBuffer(this.rBuf, start * 8, residuals);
   }
 
   aggregate(width, height, xRange, yRange, agg, opts) {
