@@ -26,19 +26,24 @@ log = logging.getLogger(__name__)
 #: Bounds of the default chunk size; the default is a sixteenth of the rows within them.
 MIN_CHUNK_ROWS = 100_000
 MAX_CHUNK_ROWS = 2_000_000
+#: Largest float32 rounding error of a coordinate, as a fraction of its span, before it stays float64.
+COORDINATE_TOLERANCE = 2.0**-20
 
 
 def quantize(renderer, data):
     """The columns ``renderer`` needs from ``data``, as the browser stores them.
 
-    Coordinates and values become float32 (datashader-js aggregates float32 offsets and values),
-    category labels become int8 codes (int16 above 127 categories). Returns ``(columns, names)``
-    with ``names`` the category names in code order, or None.
+    Values become float32 (datashader-js aggregates float32 values), coordinates too unless that
+    loses precision the browser's float32 offsets keep (see ``_coordinates``), category labels
+    become int8 codes (int16 above 127 categories). Returns ``(columns, names)`` with ``names``
+    the category names in code order, or None.
     """
     columns = {}
-    for name in (renderer.x, renderer.y, renderer.values):
-        if name is not None and name not in columns:
-            columns[name] = np.ascontiguousarray(np.asarray(data[name]), dtype=np.float32)
+    for name in (renderer.x, renderer.y):
+        if name not in columns:
+            columns[name] = _coordinates(data[name])
+    if renderer.values is not None and renderer.values not in columns:
+        columns[renderer.values] = np.ascontiguousarray(np.asarray(data[renderer.values]), dtype=np.float32)
     names = renderer.categories
     if renderer.category is not None:
         codes, names = categorical_codes(data[renderer.category], renderer.categories)
@@ -50,6 +55,25 @@ def quantize(renderer, data):
         if len(col) != n:
             raise ValueError(f"column {name!r} has {len(col)} rows, expected {n}")
     return columns, names
+
+
+def _coordinates(col):
+    """A coordinate column as float32, or float64 when float32 would move points visibly.
+
+    The browser keeps float64 coordinates as float32 offsets from the data minimum, which holds
+    precision far from zero; rounding the absolute values to float32 first does not (a day of
+    epoch milliseconds keeps only a few hundred distinct values). Float32 is kept while it moves
+    no point by more than ``COORDINATE_TOLERANCE`` of the column's span.
+    """
+    col = np.asarray(col, dtype=np.float64)
+    f32 = col.astype(np.float32)
+    finite = np.isfinite(col)
+    if finite.any():
+        span = float(col[finite].max() - col[finite].min())
+        error = float(np.abs(f32[finite].astype(np.float64) - col[finite]).max())
+        if error > span * COORDINATE_TOLERANCE:
+            return np.ascontiguousarray(col)
+    return f32
 
 
 def _finite_range(col):
@@ -91,8 +115,9 @@ class ProgressiveStart:
     columns: the browser stores coordinates as float32 offsets from it, because the hand-over
     uploads every row at once. It defaults to a ``datashader_rs.AggregationService``.
 
-    ``aggregation``, ``client_rows_allowed``, ``limits`` and ``extra_bytes_per_row`` go to the
-    resolver; with ``client_rows_allowed=False`` no row ever leaves the server.
+    ``aggregation``, ``client_rows_allowed`` and ``limits`` go to the resolver, with the bytes of
+    the columns beyond what it assumes for the reduction (``extra_bytes_per_row``); with
+    ``client_rows_allowed=False`` no row ever leaves the server.
     ``chunk_rows`` is the number of rows per stream message (default: a sixteenth of the rows,
     between ``MIN_CHUNK_ROWS`` and ``MAX_CHUNK_ROWS``).
 

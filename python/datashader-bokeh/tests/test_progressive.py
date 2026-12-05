@@ -87,6 +87,16 @@ def test_streams_one_chunk_at_a_time_then_switches():
         assert r.source.data[k].dtype == col.dtype
 
 
+def test_coordinates_far_from_zero_stay_float64():
+    rng = np.random.default_rng(1)
+    day = 1.7e12 + rng.random(N) * 8.64e7  # one day of epoch milliseconds
+    r = DatashaderRenderer(x="x", y="y", agg="count")
+    p = ProgressiveStart(r, {"x": day, "y": rng.random(N)}, aggregate=no_aggregate)
+    assert p.columns["x"].dtype == np.float64 and p.columns["y"].dtype == np.float32
+    np.testing.assert_array_equal(p.columns["x"], day)
+    assert p.extra_bytes_per_row == 4
+
+
 def test_stays_on_server_when_the_resolver_says_so():
     r = renderer()
     p = ProgressiveStart(r, make(), aggregate=no_aggregate, limits=Limits(webgpu_rows=999))
