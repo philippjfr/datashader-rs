@@ -46,13 +46,35 @@ fn cell_bytes(red: Reduction, layout: LayoutKind) -> usize {
 
 pub(crate) fn choose<T: Float>(
     red: Reduction,
-    (xs, ys): (&[T], &[T]),
-    (ax, ay): (&Axis, &Axis),
+    points: (&[T], &[T]),
+    axes: (&Axis, &Axis),
     parallel: bool,
 ) -> (Kind, LayoutKind) {
-    let cells = ax.n * ay.n;
-    let layout = layout(red, cells);
-    let grid = (Kind::Grid, layout);
+    let layout = layout(red, axes.0.n * axes.1.n);
+    match kind(points, axes, cell_bytes(red, layout), parallel) {
+        Kind::Grid => (Kind::Grid, layout),
+        Kind::Tiled if red == Reduction::Mean => (Kind::Tiled, LayoutKind::Packed),
+        Kind::Tiled => (Kind::Tiled, LayoutKind::Separate),
+    }
+}
+
+/// `count_cat` keeps `ncat` u32 counters per cell.
+#[cfg(feature = "parallel")]
+pub(crate) fn choose_cat<T: Float>(
+    points: (&[T], &[T]),
+    axes: (&Axis, &Axis),
+    ncat: usize,
+    parallel: bool,
+) -> Kind {
+    kind(points, axes, 4 * ncat.max(1), parallel)
+}
+
+fn kind<T: Float>(
+    (xs, ys): (&[T], &[T]),
+    (ax, ay): (&Axis, &Axis),
+    cell_bytes: usize,
+    parallel: bool,
+) -> Kind {
     let threads = if parallel { threads() } else { 1 };
     let budget = if parallel {
         L2_BUDGET
@@ -60,29 +82,20 @@ pub(crate) fn choose<T: Float>(
         L2_BUDGET_SERIAL
     };
     let n = xs.len();
-    let bytes = cells * cell_bytes(red, layout);
+    let bytes = ax.n * ay.n * cell_bytes;
     if n < MIN_TILED_POINTS {
-        return grid;
+        return Kind::Grid;
     }
-    let tiled = (
-        Kind::Tiled,
-        if red == Reduction::Mean {
-            LayoutKind::Packed
-        } else {
-            LayoutKind::Separate
-        },
-    );
     if threads * bytes > GRID_BYTES_PER_POINT * n {
-        return tiled;
+        return Kind::Tiled;
     }
     if bytes <= budget {
-        return grid;
+        return Kind::Grid;
     }
-    let ws = working_set(xs, ys, (ax, ay), cell_bytes(red, layout), n / threads);
-    if ws > budget {
-        tiled
+    if working_set(xs, ys, (ax, ay), cell_bytes, n / threads) > budget {
+        Kind::Tiled
     } else {
-        grid
+        Kind::Grid
     }
 }
 

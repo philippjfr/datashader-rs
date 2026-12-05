@@ -4,11 +4,13 @@ scripts/browser-lock.sh ./to.sh 300 pixi run -e bokeh python examples/bokeh/manu
 """
 
 import sys
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5080/server_app"
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python" / "datashader-bokeh" / "tests"))
+from conftest import GPU_ARGS  # noqa: E402
 
 HELPER = """() => {
   window.__r = () => {

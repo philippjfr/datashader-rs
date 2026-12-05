@@ -3,7 +3,8 @@
 // The words are a Uint32Array of 32-bit halves, low half first, so bit i is bit (i & 31) of
 // words[i >> 5]: the same bytes as datashader-core's little-endian u64 words, a WebGPU
 // `array<u32>` storage buffer and datashader-wasm's `Selection.words()`. The array length is
-// always even (whole 64-bit words) and bits past `length` are always zero. `encode()` writes
+// always even (whole 64-bit words). Bits past `length` should stay zero; `words` is a public,
+// writable array, so the methods that read bits clear them first. `encode()` writes
 // the format of docs/selection-format.md, byte for byte as datashader-core does.
 
 const MAX_LEN = 0xffffffff;
@@ -163,6 +164,7 @@ export class Selection {
 
   /** The number of selected rows. */
   count() {
+    this.#clearTail();
     const w = this.words;
     let n = 0;
     for (let k = 0; k < w.length; k++) n += popcount(w[k]);
@@ -170,6 +172,7 @@ export class Selection {
   }
 
   any() {
+    this.#clearTail();
     return this.words.some((w) => w !== 0);
   }
 
@@ -226,12 +229,15 @@ export class Selection {
   /** @param {Selection} other */
   equals(other) {
     if (other.length !== this.length) return false;
+    this.#clearTail();
+    other.#clearTail();
     for (let k = 0; k < this.words.length; k++) if (this.words[k] !== other.words[k]) return false;
     return true;
   }
 
   /** The selected rows, ascending. */
   toIndices() {
+    this.#clearTail();
     const out = new Uint32Array(this.count());
     const w = this.words;
     let n = 0;
@@ -248,6 +254,7 @@ export class Selection {
 
   /** @returns {Generator<number>} */
   *[Symbol.iterator]() {
+    this.#clearTail();
     const w = this.words;
     for (let k = 0; k < w.length; k++) {
       let v = w[k];
@@ -265,11 +272,14 @@ export class Selection {
   }
 
   /**
-   * Reads the bytes of `encode()` from any implementation.
+   * Reads the bytes of `encode()` from any implementation. Throws, before allocating, if
+   * they describe more than `maxLength` rows: pass the row count of the data the selection
+   * applies to, since a few bytes can describe billions of rows.
    * @param {Uint8Array} bytes
+   * @param {number} maxLength
    */
-  static decode(bytes) {
-    return decode(bytes);
+  static decode(bytes, maxLength) {
+    return decode(bytes, maxLength);
   }
 }
 
@@ -435,8 +445,9 @@ function encode(sel) {
   return out.buf.slice(0, out.len);
 }
 
-/** @param {Uint8Array} bytes */
-function decode(bytes) {
+/** @param {Uint8Array} bytes @param {number} maxLength */
+function decode(bytes, maxLength) {
+  checkCount(maxLength, 'maxLength');
   const fail = (/** @type {string} */ msg) => {
     throw new RangeError(msg);
   };
@@ -446,8 +457,13 @@ function decode(bytes) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (dv.getUint32(12, true) !== 0) fail(`a selection holds at most ${MAX_LEN} rows`);
   const length = dv.getUint32(8, true);
+  if (length > maxLength) fail(`the selection has ${length} rows, more than the ${maxLength} allowed`);
   const chunks = Math.ceil(length / CHUNK_BITS);
-  if (chunks > bytes.length - HEADER) fail('truncated selection');
+  // One tag byte per chunk at least; a full chunk is one byte for 65536 rows, which is why
+  // maxLength bounds the allocation too.
+  if (chunks > bytes.length - HEADER) {
+    fail(`truncated selection: ${length} rows need at least ${chunks} chunk bytes, got ${bytes.length - HEADER}`);
+  }
   const sel = new Selection(length);
   const w = sel.words;
   let pos = HEADER;

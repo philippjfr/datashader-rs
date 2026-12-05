@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ds } from './load.mjs';
+import { ds, wasm } from './load.mjs';
 
 const fixture = JSON.parse(
   readFileSync(new URL('../../../datashader-core/tests/fixtures/selections.json', import.meta.url), 'utf8'),
@@ -22,7 +22,7 @@ test('encoding is byte-identical to datashader-core', () => {
     const s = fromCase(c);
     assert.equal(s.count(), c.count, c.name);
     assert.equal(hex(s.encode()), c.encoded, c.name);
-    const d = ds.Selection.decode(unhex(c.encoded));
+    const d = ds.Selection.decode(unhex(c.encoded), c.len);
     assert.ok(d.equals(s), c.name);
     assert.equal(d.length, c.len);
     s.free();
@@ -56,7 +56,7 @@ test('set operations and queries', () => {
   assert.throws(() => a.and(new ds.Selection(10)), /cannot be combined/);
   assert.throws(() => a.get(130), /out of range/);
   assert.throws(() => ds.Selection.fromIndices(3, [3]), /out of range/);
-  assert.throws(() => ds.Selection.decode(new Uint8Array([1, 2, 3])), /not an encoded selection/);
+  assert.throws(() => ds.Selection.decode(new Uint8Array([1, 2, 3]), 10), /not an encoded selection/);
 });
 
 test('word views are zero-copy and round trip', () => {
@@ -69,6 +69,45 @@ test('word views are zero-copy and round trip', () => {
   assert.ok(copy.equals(s));
   assert.throws(() => ds.Selection.fromWords(100, new Uint32Array(4).fill(0xffffffff)), /past the length/);
   assert.throws(() => ds.Selection.fromWords(100, new Uint32Array(2)), /32-bit words/);
+});
+
+test('decode rejects lengths past maxLength before allocating', () => {
+  const header = (len) => {
+    const b = new Uint8Array(16);
+    b.set([0x44, 0x53, 0x45, 0x4c, 1]);
+    new DataView(b.buffer).setBigUint64(8, BigInt(len), true);
+    return b;
+  };
+  assert.throws(() => ds.Selection.decode(header(2 ** 32), 2 ** 32 - 1), /at most/);
+  // 64 KB of 'full' chunks is a valid 2^32 - 1 row selection, 512 MB once decoded.
+  const full = new Uint8Array(16 + 65536).fill(1);
+  full.set(header(2 ** 32 - 1));
+  const before = wasm.memory.buffer.byteLength;
+  assert.throws(() => ds.Selection.decode(full, 5_000_000), /more than the 5000000 allowed/);
+  assert.ok(wasm.memory.buffer.byteLength - before < 1 << 20, 'decode grew WASM memory');
+  assert.throws(() => ds.Selection.decode(full, -1), /maxLength/);
+  const ok = ds.Selection.full(70_000);
+  const d = ds.Selection.decode(ok.encode(), 70_000);
+  assert.ok(d.equals(ok));
+  assert.throws(() => ds.Selection.decode(ok.encode(), 69_999), /allowed/);
+  ok.free();
+  d.free();
+});
+
+test('bits past the length written through a view are ignored', () => {
+  const s = ds.Selection.fromIndices(70, [1, 69]);
+  const clean = s.clone();
+  s.words()[3] = 0xffffffff;
+  assert.equal(s.count(), 2);
+  assert.ok(s.equals(clean) && clean.equals(s));
+  assert.deepEqual([...s.toIndices()], [1, 69]);
+  const tail = new ds.Selection(70);
+  tail.words()[2] |= ~0b111111;
+  assert.ok(tail.none() && !tail.any());
+  assert.equal(tail.toIndices().length, 0);
+  s.free();
+  clean.free();
+  tail.free();
 });
 
 test('predicates over point columns', () => {
