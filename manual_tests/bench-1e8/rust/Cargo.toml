@@ -1,0 +1,47 @@
+# Manual 1e8-point benchmarks, outside the workspace and the test suites. See ../README.md.
+[package]
+name = "bench-1e8"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+datashader-core = { path = "../../../crates/datashader-core" }
+datashader-cuda = { path = "../../../crates/datashader-cuda", optional = true }
+# PR branches (merged since), pinned to the commits that were measured.
+datashader-wgpu = { git = "https://github.com/philippjfr/datashader-rs", rev = "5916b3652547a7172c2ed832c31e802bfbc87ed0", optional = true }
+core-index = { package = "datashader-core", git = "https://github.com/philippjfr/datashader-rs", rev = "571aace1698e9530a74a956034119f06b0523a5d", optional = true }
+core-selection = { package = "datashader-core", git = "https://github.com/philippjfr/datashader-rs", rev = "3f965fedc9ff880bf96940aae0fd6f7589759fa1", optional = true }
+rayon = "1.10"
+
+[features]
+cuda = ["dep:datashader-cuda"]
+wgpu = ["dep:datashader-wgpu"]
+index = ["dep:core-index"]
+selection = ["dep:core-selection"]
+
+[[bin]]
+name = "cpu"
+
+[[bin]]
+name = "cuda"
+required-features = ["cuda"]
+
+[[bin]]
+name = "wgpu"
+required-features = ["wgpu"]
+
+[[bin]]
+name = "index"
+required-features = ["index"]
+
+[[bin]]
+name = "selection"
+required-features = ["selection"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

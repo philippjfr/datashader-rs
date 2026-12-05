@@ -11,19 +11,22 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app import MAX_POINTS, Demo  # noqa: E402
 
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS, free_port  # noqa: E402
+
+PORT = free_port()
 
 
 def main():
     demo = Demo()
     server = pn.serve(
-        demo, port=5075, show=False, threaded=True, websocket_max_message_size=1 << 30
+        demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30
     )
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(args=GPU_ARGS)
             page = browser.new_page(viewport={"width": 1400, "height": 900})
-            page.goto("http://localhost:5075/")
+            page.goto(f"http://localhost:{PORT}/")
             page.wait_for_function("() => window.__ds?.canvas.dataset.rendered")
             slider = page.get_by_role("slider").first
             print("slider count:", page.get_by_role("slider").count())

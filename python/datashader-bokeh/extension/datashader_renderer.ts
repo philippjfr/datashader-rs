@@ -115,6 +115,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.device_lost((ctx as {generation?: number}).generation ?? null)
     })
     this.model.document?.on_change(this._on_document_change)
+    void this.report_capabilities()
     const {properties: pr} = this.model
     this.connect_source(this.model.source)
     this.connect(pr.source.change, () => {
@@ -142,6 +143,22 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
                         pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px]) {
       this.connect(prop.change, () => this.request_paint())
+    }
+  }
+
+  // Probed once per model, so the server can decide whether to send points or aggregates.
+  private async report_capabilities(): Promise<void> {
+    const {model} = this
+    if (model.capabilities != null) {
+      return
+    }
+    try {
+      const caps = await ds.capabilities({bandwidthUrl: model.bandwidth_probe ?? undefined})
+      if (model.capabilities == null) {
+        model.capabilities = caps as unknown as Dict<unknown>
+      }
+    } catch (error) {
+      console.warn("DatashaderRenderer: capability probe failed", error)
     }
   }
 
@@ -780,6 +797,8 @@ export namespace DatashaderRenderer {
     aggregate_request: p.Property<AggregateRequest | null>
     aggregate_response: p.Property<ArrayBuffer | null>
     data_bounds: p.Property<[number, number, number, number] | null>
+    bandwidth_probe: p.Property<string | null>
+    capabilities: p.Property<Dict<unknown> | null>
   }
 }
 
@@ -798,7 +817,7 @@ export class DatashaderRenderer extends Renderer {
   static {
     this.prototype.default_view = DatashaderRendererView
 
-    this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum, Any, Bytes, Tuple}) => ({
+    this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum, Any, Bytes, Tuple, Unknown}) => ({
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],
@@ -824,6 +843,8 @@ export class DatashaderRenderer extends Renderer {
       aggregate_request:  [ Nullable(Any), null ],
       aggregate_response: [ Nullable(Bytes), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
+      bandwidth_probe: [ Nullable(Str), null ],
+      capabilities:   [ Nullable(Dict(Unknown)), null ],
     }))
 
     this.override<DatashaderRenderer.Props>({level: "image"})

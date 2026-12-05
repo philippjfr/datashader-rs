@@ -18,7 +18,7 @@ The pixi environments are `rust` (the crates and datashader-rs), `wasm` (datasha
 
 An earlier GPU experiment crashed a development machine without a known cause, so the browser and GPU suites follow a few rules (also in [AGENTS.md](https://github.com/philippjfr/datashader-rs/blob/main/AGENTS.md)):
 
-- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds a machine-wide lock so at most one Chromium and one server run at a time, and wrap anything that could hang in `./to.sh SECONDS cmd...`.
+- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds one of a few machine-wide slots (3 on Linux, 1 on macOS; `--exclusive` takes all of them, for benchmarks), and wrap anything that could hang in `./to.sh SECONDS cmd...`.
 - Run `scripts/check-mem.sh 8` before anything above 1e6 points. Tests stay at or below 5e6 points.
 - WGSL and Metal kernels use bounded loops only and bounds-check every index.
 
@@ -37,7 +37,7 @@ An earlier GPU experiment crashed a development machine without a known cause, s
 | datashader-bokeh build and browser suite | `scripts/browser-lock.sh ./to.sh 900 pixi run -e bokeh test-bokeh` |
 | GitHub workflows | `pixi exec -s actionlint -s shellcheck actionlint` |
 
-The browser suites launch headless Chromium with the WebGPU flags. Tests that need a WebGPU adapter are marked `gpu` and skip when there is none. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
+The browser suites launch headless Chromium with the WebGPU flags for the platform (ANGLE on Metal on macOS, ANGLE on Vulkan with the GPU blocklist ignored on Linux; see `gpu_args` in `js/datashader-js/tests/conftest.py`). Tests that need a WebGPU adapter are marked `gpu` and skip when there is none, and fail when Chromium hands out a software adapter (SwiftShader, llvmpipe) instead of the GPU; `DATASHADER_TEST_SOFTWARE_GPU=1` accepts one. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
 
 ```
 DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh ./to.sh 900 pixi run -e js test-js -m "not gpu"

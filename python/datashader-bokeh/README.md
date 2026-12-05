@@ -53,6 +53,8 @@ save(fig, "points.html")
 | `background` | `None` | Colour under empty pixels; `None` leaves them transparent. |
 | `backend` | `"auto"` | `auto` (WebGPU, then WASM, then the JS CPU loop), `webgpu`, `wasm` or `cpu`. |
 | `active_backend` | | Read-only, set by the browser after each upload: `webgpu`, `wasm` or `cpu`. |
+| `bandwidth_probe` | `None` | URL the browser downloads once and times for the bandwidth estimate in `capabilities`. |
+| `capabilities` | | Read-only, set by the browser on connect: what it can aggregate locally (WebGPU adapter and limits, `deviceMemory`, cores, WASM SIMD and threads, bandwidth). `renderer.client_capabilities` parses it into a `ClientCapabilities`. |
 
 Shading and spreading options (`how`, `cmap`, `color_key`, `alpha`, `min_alpha`, `color_baseline`, `spread`, `shape`, `dynspread`, `threshold`, `max_px`, `background`) re-shade the last aggregate without aggregating again. Switching `agg` aggregates again, and uploads only if the resident points lack its column. Changing the data, `x`, `y`, `values`, `category` or `backend` uploads the points again, and so does patching the source.
 

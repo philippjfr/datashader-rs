@@ -14,13 +14,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app import Demo  # noqa: E402
 
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS, free_port  # noqa: E402
+
+PORT = free_port()
 
 
 def main(rounds=3):
     demo = Demo()
     plot = demo._plot
-    server = pn.serve(demo, port=5071, show=False, threaded=True)
+    server = pn.serve(demo, port=PORT, show=False, threaded=True)
     try:
         with sync_playwright() as p:
             b = p.chromium.launch(args=GPU_ARGS)
@@ -31,7 +34,7 @@ def main(rounds=3):
                 lambda m: m.type in ("error", "warning") and errors.append((m.type, m.text[:300])),
             )
             page.on("pageerror", lambda e: errors.append(("pageerror", str(e)[-300:])))
-            page.goto("http://localhost:5071/")
+            page.goto(f"http://localhost:{PORT}/")
             page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=60000)
             page.evaluate(
                 """async () => {

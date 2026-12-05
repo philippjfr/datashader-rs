@@ -42,6 +42,7 @@ gpuAgg.destroy();
 - Named colormaps are the lists datashader and colorcet define, so a name shades as `tf.shade` does with that list: `viridis`, `inferno`, `Greys9`, `Hot` and `Elevation` from `datashader.colors`, and colorcet's `fire`, `bmy`, `bmw`, `bgy`, `kbc`, `kgy`, `blues`, `gray`, `rainbow` and `coolwarm`. matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`, and `magma` is matplotlib's.
 - Spreading: `spread: {mode: 'spread', px, shape, how}` or `{mode: 'dynspread', threshold, maxPx, shape, how}` in the shade options, as `tf.spread` and `tf.dynspread`. `spreadAggregate`, `dynspreadAggregate`, `spreadImage` and `dynspreadImage` work on arrays directly.
 - `normalize(agg, how, span)` exposes datashader's pre-colormap transform; `resolveColorKey` and `SETS1TO3` (the default category palette) cover categorical colours.
+- `capabilities({bandwidthUrl})` reports what this browser can aggregate locally, as versioned JSON for a server to decide where aggregation runs: the WebGPU adapter, its features and limits (without creating a device), `deviceMemory`, the JS heap limit, cores, WASM SIMD and threads, the registered backends, `navigator.connection` hints and a bandwidth estimate. The estimate times a fetch of `bandwidthUrl` when given (or `measureBandwidth(url)` directly), else the page's own larger downloads from resource timing.
 - `gpuInfo()` reports the WebGPU adapter and limits, or null. `onDeviceLost(fn)` is called when the GPU device is lost (GPU reset, driver crash). Operations in flight reject with `DeviceLostError`; the next call creates a new device, but resident points and GPU aggregates must be recreated.
 
 The generated declarations (`src/*.d.ts`) document every option.
@@ -49,6 +50,10 @@ The generated declarations (`src/*.d.ts`) document every option.
 ## Backends
 
 `backend` is `'auto'` (default), `'webgpu'`, `'wasm'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM when its entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` in float32, the CPU backends in float64.
+
+### JS CPU fallback
+
+The `'cpu'` backend is a plain typed-array loop with no WASM and no WebGPU, for pages whose Content Security Policy blocks WebAssembly (no `'wasm-unsafe-eval'`) and browsers without either. It is frozen at the 0.1 feature set: `count`, `sum`, `mean`, `min`, `max` and `count_cat` (listed in `CPU_REDUCTIONS`), resident points and `Points.write`. Features added later go into datashader-core, and so the WASM backend, and into WebGPU; on `'cpu'` they throw `NotSupportedError` (with `feature` and `backend` fields) instead of computing something different. Pages that can load WASM should import `datashader-js/wasm` so `'auto'` and `fallbackBackend()` prefer it.
 
 ### WASM
 
@@ -85,7 +90,7 @@ If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM k
 
 ### Custom backends
 
-Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`. `gpu: true` keeps a backend out of `fallbackBackend()`.
+Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`. `gpu: true` keeps a backend out of `fallbackBackend()`. A subclass that implements only some reductions overrides the `reductions` getter, and `Canvas.points` throws `NotSupportedError` for the rest.
 
 ## Browser requirements
 

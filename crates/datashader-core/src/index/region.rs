@@ -49,8 +49,9 @@ pub enum Coverage {
 /// already widened beyond the cells by more than the rounding of the cell assignment.
 ///
 /// [`Rect`], [`Circle`] and [`Polygon`] implement it; a great-circle radius on lon/lat
-/// coordinates would be another implementation.
-pub trait Region {
+/// coordinates would be another implementation. Regions are `Sync` because a large query
+/// classifies and tests from several threads.
+pub trait Region: Sync {
     /// Bounding box of the points that can be in the region, or `None` if unbounded.
     fn bounds(&self) -> Option<Rect>;
     fn classify(&self, rect: &Rect) -> Coverage;

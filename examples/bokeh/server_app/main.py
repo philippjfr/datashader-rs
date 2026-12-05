@@ -63,10 +63,29 @@ stream = Button(label="Stream 100k points (rollover 5M)", width=310)
 status = Div(text="", width=310)
 
 
+def describe_client(caps):
+    if caps is None:
+        return "pending"
+    gpu = caps.webgpu
+    parts = [
+        "no WebGPU"
+        if gpu is None
+        else f"WebGPU ({gpu.vendor or 'unknown'}{', software' if gpu.is_fallback_adapter else ''})"
+    ]
+    if caps.device_memory_gb is not None:
+        parts.append(f"{caps.device_memory_gb:g} GB")
+    if caps.hardware_concurrency is not None:
+        parts.append(f"{caps.hardware_concurrency} cores")
+    if caps.bandwidth is not None:
+        parts.append(f"{caps.bandwidth.mbps:,.0f} Mbps")
+    return ", ".join(parts)
+
+
 def update_status(n=None):
     n = len(source.data["x"]) if n is None else n
     status.text = (
         f"<b>backend:</b> {renderer.active_backend or 'pending'}<br><b>points:</b> {n:,}<br><b>agg:</b> {renderer.agg}"
+        f"<br><b>client:</b> {describe_client(renderer.client_capabilities)}"
     )
 
 
@@ -115,6 +134,7 @@ def on_backend(attr, old, new):
 
 
 renderer.on_change("active_backend", on_backend)
+renderer.on_change("capabilities", on_backend)
 agg.on_change("value", on_agg)
 how.on_change("value", on_how)
 cmap.on_change("value", on_cmap)

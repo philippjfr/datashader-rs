@@ -207,25 +207,32 @@ fn accumulate_cat<T: Float>(
 
 /// Per-category counts into a `(ay.n, ax.n, ncat)` row-major grid. Inputs are validated.
 pub(crate) fn count_cat<T: Float>(
-    xs: &[T],
-    ys: &[T],
-    codes: &[i32],
+    (xs, ys, codes): (&[T], &[T], &[i32]),
     ncat: usize,
-    ax: &Axis,
-    ay: &Axis,
+    (ax, ay): (&Axis, &Axis),
     parallel: bool,
-) -> Vec<u32> {
+    strategy: &Strategy,
+) -> Result<Vec<u32>, Error> {
     #[cfg(feature = "parallel")]
     if parallel {
-        return chunks(xs.len())
+        let kind = strategy
+            .kind
+            .unwrap_or_else(|| crate::auto::choose_cat((xs, ys), (ax, ay), ncat, parallel));
+        if kind == Kind::Tiled {
+            let tuning = &strategy.tuning;
+            if let Some(out) = crate::tiled::count_cat(xs, ys, codes, ncat, (ax, ay), tuning) {
+                return out;
+            }
+        }
+        return Ok(chunks(xs.len())
             .into_par_iter()
             .map(|r| accumulate_cat(&xs[r.clone()], &ys[r.clone()], &codes[r], ncat, ax, ay))
             .reduce_with(|mut a, b| {
                 a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
                 a
             })
-            .unwrap_or_else(|| vec![0; ax.n * ay.n * ncat]);
+            .unwrap_or_else(|| vec![0; ax.n * ay.n * ncat]));
     }
-    let _ = parallel;
-    accumulate_cat(xs, ys, codes, ncat, ax, ay)
+    let _ = (parallel, strategy);
+    Ok(accumulate_cat(xs, ys, codes, ncat, ax, ay))
 }

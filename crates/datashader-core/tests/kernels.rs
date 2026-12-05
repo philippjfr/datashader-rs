@@ -83,6 +83,44 @@ fn strategies_agree() {
 }
 
 #[test]
+fn count_cat_strategies_agree() {
+    let n = 3 * (1 << 16) + 17;
+    // Sorted x and clustered y, so stripes fill unevenly and some stay empty.
+    let xs: Vec<f64> = (0..n).map(|i| i as f64 / n as f64 * 11.0 - 0.5).collect();
+    let ys: Vec<f64> = (0..n)
+        .map(|i| {
+            if i % 3 == 0 {
+                7.3
+            } else {
+                (i % 997) as f64 / 99.0
+            }
+        })
+        .collect();
+    let codes: Vec<i32> = (0..n).map(|i| i % 13 - 2).collect();
+    for (w, h) in [(10, 5), (1, 1), (37, 129), (300, 7)] {
+        let c = Canvas::new((0.0, 10.0), (0.0, 10.0), w, h).unwrap();
+        for ncat in [0, 1, 3, 10] {
+            let want = count_cat(&xs, &ys, &codes, ncat, &c, &Options::serial()).unwrap();
+            assert_eq!(want.data.len(), w * h * ncat);
+            for name in [
+                "grid",
+                "tiled",
+                "tiled:stripes=1000,round=1000",
+                "tiled:stripes=3,tile_bytes=1,round=7",
+                "auto",
+            ] {
+                let strategy = Strategy::parse(name).unwrap();
+                for parallel in [false, true] {
+                    let opts = Options { parallel, strategy };
+                    let got = count_cat(&xs, &ys, &codes, ncat, &c, &opts).unwrap();
+                    assert_eq!(got, want, "{name} {w}x{h} ncat={ncat} {parallel}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn f32_matches_f64() {
     let c = canvas();
     let n = 5000;
@@ -183,6 +221,8 @@ fn tiled_buffer_limit_is_an_error() {
     let err = aggregate(Reduction::Count, &xs, &xs, None, &canvas(), &opts).unwrap_err();
     assert!(matches!(err, Error::BufferLimit { .. }));
     assert!(err.to_string().contains("limit"));
+    let err = count_cat(&xs, &xs, &[0; 1000], 2, &canvas(), &opts).unwrap_err();
+    assert!(matches!(err, Error::BufferLimit { .. }));
 }
 
 #[test]

@@ -18,7 +18,11 @@ sys.path.insert(0, str(ROOT))
 from app import Demo  # noqa: E402
 
 OUT = ROOT / "screenshots"
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS, free_port  # noqa: E402
+
+PORT = free_port()
+
 N = 20_000_000
 
 
@@ -54,7 +58,7 @@ def main():
     plot = demo._plot
     # Same limit as the pixi app task; pn.serve forwards it to Tornado.
     server = pn.serve(
-        demo, port=5075, show=False, threaded=True, websocket_max_message_size=1 << 30
+        demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30
     )
     results = []
     peak = {"free_gb_min": free_gb(), "server_rss_gb": 0.0, "browser_rss_gb": 0.0}
@@ -73,7 +77,7 @@ def main():
             page.on(
                 "console", lambda m: m.type == "error" and print("console error:", m.text[:300])
             )
-            page.goto("http://localhost:5075/")
+            page.goto(f"http://localhost:{PORT}/")
             wait_after(page, 0)
 
             def browser_procs():

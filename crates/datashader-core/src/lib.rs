@@ -45,6 +45,7 @@ pub mod index;
 mod kernels;
 mod layout;
 mod reduction;
+pub mod selection;
 mod strategy;
 #[cfg(feature = "parallel")]
 mod tiled;
@@ -203,7 +204,12 @@ pub fn aggregate<T: Float>(
 /// Counts points per category, like `ds.by('cat', ds.count())`.
 ///
 /// `codes` holds one category code per point; codes outside `0..ncat` (pandas uses -1 for
-/// missing) are skipped. Only [`Options::parallel`] is used from `options`.
+/// missing) are skipped. When parallel, [`Kind::Grid`] counts into one full grid per thread
+/// and [`Kind::Tiled`] has each thread own a band of rows, so no grids beyond the output are
+/// allocated; [`Strategy::AUTO`] picks between them as for `Count`. The layout is ignored.
+///
+/// Fails if the slices differ in length or an explicit tiled strategy would exceed
+/// [`Tuning::max_buffer_bytes`].
 pub fn count_cat<T: Float>(
     x: &[T],
     y: &[T],
@@ -215,7 +221,13 @@ pub fn count_cat<T: Float>(
     check_len("y", y.len(), x.len())?;
     check_len("codes", codes.len(), x.len())?;
     let parallel = options.parallel && cfg!(feature = "parallel");
-    let data = kernels::count_cat(x, y, codes, ncat, canvas.x(), canvas.y(), parallel);
+    let data = kernels::count_cat(
+        (x, y, codes),
+        ncat,
+        (canvas.x(), canvas.y()),
+        parallel,
+        &options.strategy,
+    )?;
     Ok(CategoricalGrid {
         data,
         height: canvas.height(),

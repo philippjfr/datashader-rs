@@ -66,6 +66,12 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
             arg=status,
             timeout=30000,
         )
+        # The capability report syncs to Python on connect and is parsed there.
+        pg.wait_for_function(
+            "() => [...Bokeh.documents[0].all_models].some(m => typeof m.text == 'string'"
+            " && /client:<\\/b> (no WebGPU|WebGPU \\().*cores/.test(m.text))",
+            timeout=30000,
+        )
         # A widget change goes to the server, whose callback sets values and agg on the renderer.
         uploads = geo["stats"]["uploads"]
         pg.evaluate(

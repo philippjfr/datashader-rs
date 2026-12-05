@@ -22,6 +22,7 @@ from bokeh.core.properties import (
 )
 from bokeh.models import ColumnDataSource, Renderer
 
+from .capabilities import ClientCapabilities
 from .wire import encode_aggregate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
@@ -153,6 +154,18 @@ class DatashaderRenderer(Renderer):
         help="Data extent (x0, x1, y0, y1) for auto-ranging; defaults to the extent of the source's points, "
         "so set it in server mode.",
     )
+    bandwidth_probe = Nullable(
+        String,
+        help="URL the browser downloads once and times for the bandwidth in ``capabilities``. Without it the "
+        "estimate comes from the page's own larger downloads, or the browser's network hint.",
+    )
+    capabilities = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="What the browser reported on connect (datashader-js ``capabilities()``): WebGPU adapter and limits, "
+        "deviceMemory, cores, WASM SIMD and threads, and a bandwidth estimate. None until it arrives; "
+        "``client_capabilities`` parses it.",
+    )
     level = Override(default="image")
 
     def __init__(self, *args, **kwargs):
@@ -198,6 +211,20 @@ class DatashaderRenderer(Renderer):
         else:
             buf = encode_aggregate(result, request["agg"], request["x_range"], request["y_range"], id=rid)
         self.aggregate_response = buf
+
+    @property
+    def client_capabilities(self):
+        """``capabilities`` as a :class:`ClientCapabilities`, or None before the browser reported.
+
+        Also None for a report without a valid version: the browser sets ``capabilities``, so a
+        caller deciding where to aggregate falls back to its defaults instead of raising.
+        """
+        if self.capabilities is None:
+            return None
+        try:
+            return ClientCapabilities.from_report(self.capabilities)
+        except (TypeError, ValueError):
+            return None
 
     def _encode_categories(self):
         """Replace a string or categorical ``category`` column in the source by int codes."""
