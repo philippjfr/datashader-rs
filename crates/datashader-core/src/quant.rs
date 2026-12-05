@@ -52,7 +52,7 @@ const STEP_LOW_BITS: u32 = 16;
 /// Smallest `f32` with 8 significant bits and `MAX_CODE * step >= extent`, so every code fits
 /// and every dequantized offset is exact.
 fn step_for(extent: f64) -> f32 {
-    if !(extent > 0.0) {
+    if extent.is_nan() || extent <= 0.0 {
         return 1.0;
     }
     let want = extent / MAX_CODE as f64;

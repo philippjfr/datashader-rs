@@ -1,10 +1,9 @@
 """Quantized coordinates: exact on the dequantized points, close to the originals, and the
 tiles a client refines cover every point of a deep-zoom view."""
 
+import datashader_rs as dsr
 import numpy as np
 import pytest
-
-import datashader_rs as dsr
 
 
 def data(n=50_000, seed=3):
