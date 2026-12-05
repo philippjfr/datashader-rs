@@ -81,13 +81,13 @@ def _finite_range(col):
     return (float(finite.min()), float(finite.max())) if len(finite) else None
 
 
-def _service_aggregate(renderer, columns, names):
-    """An aggregate callback on ``datashader_rs.AggregationService`` over ``columns``."""
+def _service(renderer, columns, names):
+    """A ``datashader_rs.AggregationService`` over ``columns``, the quantized columns."""
     try:
         from datashader_rs.server import AggregationService
     except ImportError as e:
         raise ImportError(
-            "ProgressiveStart aggregates with datashader_rs by default; install datashader-rs or pass aggregate="
+            "aggregating on the server needs datashader_rs; install datashader-rs or pass aggregate="
         ) from e
     extra = {}
     if renderer.values is not None:
@@ -98,8 +98,22 @@ def _service_aggregate(renderer, columns, names):
         codes = columns[renderer.category]
         cats = names if names is not None else [str(i) for i in range(int(codes.max(initial=-1)) + 1)]
         extra[renderer.category] = pd.Categorical.from_codes(codes.astype(np.int32), categories=cats)
-    service = AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32")
+    return AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32")
+
+
+def _service_aggregate(renderer, columns, names):
+    """An aggregate callback on ``datashader_rs.AggregationService`` over ``columns``."""
+    service = _service(renderer, columns, names)
     return lambda cols, request: service.handle(request)
+
+
+def extra_bytes_per_row(renderer, columns, limits=DEFAULT_LIMITS) -> int:
+    """Bytes per row ``columns`` take beyond what the resolver assumes for the renderer's reduction."""
+    assumed = 2 * limits.coordinate_bytes
+    assumed += limits.value_bytes * (renderer.agg in ("sum", "mean", "min", "max"))
+    assumed += limits.code_bytes * (renderer.agg == "count_cat")
+    sent = sum(col.dtype.itemsize for col in columns.values())
+    return max(sent - assumed, 0)
 
 
 class ProgressiveStart:
@@ -170,12 +184,7 @@ class ProgressiveStart:
     @property
     def extra_bytes_per_row(self) -> int:
         """Bytes per row the browser receives beyond what the resolver assumes for the reduction."""
-        r, lim = self.renderer, self.limits
-        assumed = 2 * lim.coordinate_bytes
-        assumed += lim.value_bytes * (r.agg in ("sum", "mean", "min", "max"))
-        assumed += lim.code_bytes * (r.agg == "count_cat")
-        sent = sum(col.dtype.itemsize for col in self.columns.values())
-        return max(sent - assumed, 0)
+        return extra_bytes_per_row(self.renderer, self.columns, self.limits)
 
     def _decide(self):
         if self.state != "server":

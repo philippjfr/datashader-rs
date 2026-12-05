@@ -17,5 +17,6 @@ from .capabilities import ClientCapabilities  # noqa: E402
 from .hover import DatashaderHoverTool  # noqa: E402
 from .progressive import ProgressiveStart  # noqa: E402
 from .renderer import DatashaderRenderer  # noqa: E402
+from .viewport import ViewportHybrid  # noqa: E402
 
-__all__ = ["ClientCapabilities", "DatashaderHoverTool", "DatashaderRenderer", "ProgressiveStart"]
+__all__ = ["ClientCapabilities", "DatashaderHoverTool", "DatashaderRenderer", "ProgressiveStart", "ViewportHybrid"]
