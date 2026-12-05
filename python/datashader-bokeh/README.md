@@ -140,6 +140,21 @@ The callback returns a `(height, width)` array (`(height, width, ncat)` for `cou
 
 The request comes from the browser, so the renderer checks it first and ignores one whose `agg`, `values`, `category` or `categories` differ from its own, whose ranges are not finite or whose size is above 16384 pixels a side. It also carries `column`, the column the reduction reads, so `datashader_rs.AggregationService(...).handle` can answer it directly.
 
+### Choosing client or server
+
+`datashader_bokeh.resolver.resolve` decides where a plot's aggregation runs. A dataset whose rows may not leave the server (`client_rows_allowed=False`) is always aggregated on the server, and so are reductions and geometries the browser cannot aggregate yet (std, first, last, lines, rasters, more than 256 categories). Otherwise the rows go to the browser when they fit its budget: about 1e7 rows on WebGPU, 5e6 on WASM and 2e6 on the JS CPU loop, lowered by `navigator.deviceMemory`, the WebGPU buffer limits, wasm32's 4 GiB and the time to send them at the measured bandwidth (at most 5 s). `aggregation="client"` or `"server"` overrides the budget, never the policy.
+
+```python
+from datashader_bokeh.resolver import resolve, resolve_for
+
+decision = resolve(len(df), reduction="mean", capabilities=renderer.client_capabilities)
+decision = resolve_for(renderer, len(df))  # the same, with the renderer's agg and categories
+decision.mode, decision.reason, decision.detail
+# ('server', 'budget', '30000000 rows against a budget of 10000000 on webgpu (limited by backend)')
+```
+
+Before the browser has reported its capabilities, up to 1e6 rows go to the client; resolve again when `capabilities` changes. With `server=False` (a static HTML export) data above 5e6 rows resolves to `'static'`, an image rendered at export time. The thresholds are fields of `resolver.Limits`.
+
 ## Pyodide
 
 The wheel is pure Python and carries the built extension, so it installs in [Pyodide](https://pyodide.org) with micropip:
