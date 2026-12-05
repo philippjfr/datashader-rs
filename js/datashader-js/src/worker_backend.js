@@ -237,7 +237,7 @@ export class WorkerPoints extends Points {
       const words = selection ? shardWords(selection, s) : null;
       return s.ch.call('aggregate', { h, agg, view, words, mode }, words ? [words.buffer] : []);
     };
-    if (this.shards.length === 1) return { data: await request(this.shards[0]), backend: 'worker' };
+    if (this.shards.length === 1) return { data: keep(this.shards[0].ch, await request(this.shards[0])), backend: 'worker' };
     // The shards merge their partial grids among themselves, pairwise in a binary tree over
     // the ports between workers, so only the finished aggregate comes back to this thread.
     const req = this.pool.nextRequest++;
@@ -249,7 +249,7 @@ export class WorkerPoints extends Points {
         return s.ch.call('reduce', { req, rank, size, kind, h, agg, view, words, mode }, words ? [words.buffer] : []);
       }),
     );
-    return { data: results[0], backend: 'worker' };
+    return { data: keep(this.shards[0].ch, results[0]), backend: 'worker' };
   }
 
   /**
@@ -303,6 +303,21 @@ export class WorkerPoints extends Points {
     for (const s of this.shards) s.ch.call('destroy', { h: this.handle }).catch(() => {});
     this.pool = null;
   }
+}
+
+/**
+ * A copy of an aggregate from a worker, whose buffer goes back to that worker for its next
+ * aggregate. Copying here is cheaper than the worker touching a fresh buffer every time: this
+ * thread's allocator gets the memory of dropped aggregates back, the worker's never does.
+ * @template {Uint32Array | Float32Array} T
+ * @param {Channel} ch
+ * @param {T} data
+ * @returns {T}
+ */
+function keep(ch, data) {
+  const copy = /** @type {T} */ (data.slice());
+  ch.call('recycle', { arrays: [data] }, [data.buffer]).catch(() => {});
+  return copy;
 }
 
 /**
