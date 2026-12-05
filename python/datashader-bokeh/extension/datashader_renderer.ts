@@ -127,6 +127,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // client aggregate replaces it.
   private handoff: Aggregate | null = null
   private received_timer: ReturnType<typeof setTimeout> | null = null
+  private received_replaced = false
   // Selections and row hovers: local on resident points, otherwise asked of the server.
   private readonly local_index = new LocalIndex(() => [this.column(this.model.x), this.column(this.model.y)])
   private readonly selections = new ServerQueries<ArrayBuffer>()
@@ -204,6 +205,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private _source: ColumnDataSource | null = null
   private readonly _on_data = () => {
     this.data_changed()
+    this.received_replaced = true
     this.report_received()
   }
   private readonly _on_stream = () => this.stream_changed()
@@ -245,6 +247,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.received_timer = setTimeout(() => {
       this.received_timer = null
       const n = this.model.source.get_length() ?? 0
+      // New data with as many rows as the data it replaced (a successor progressive start) must
+      // still reach the server as a change, or it never sees the acknowledgement.
+      if (this.received_replaced && this.model.received_rows === n) {
+        this.model.received_rows = null
+      }
+      this.received_replaced = false
       if (this.model.received_rows !== n) {
         this.model.received_rows = n
       }

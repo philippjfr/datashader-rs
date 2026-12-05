@@ -230,4 +230,11 @@ class ProgressiveStart:
             # No rows at all: switch once the browser has acknowledged the empty source.
             self._received(self.renderer.received_rows)
             return
-        self.renderer.source.stream({k: v[start:end] for k, v in self.columns.items()})
+        chunk = {k: v[start:end] for k, v in self.columns.items()}
+        if start == 0:
+            # Bokeh serializes the reset in __init__ only after the callback, by which time a stream
+            # has extended its columns, so a stream in the same callback (a successor started on a
+            # renderer that already has capabilities) would reach the browser twice.
+            self.renderer.source.data = chunk
+        else:
+            self.renderer.source.stream(chunk)
