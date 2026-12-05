@@ -40,9 +40,15 @@ export class WasmPoints extends Points {
     if (cats) pts.categories().set(cats);
     /** @type {any} */
     this.wasm = pts;
+    /** @type {any} */
+    this.mod = wasm;
   }
 
   get writable() {
+    return true;
+  }
+
+  get selectable() {
     return true;
   }
 
@@ -86,17 +92,38 @@ export class WasmPoints extends Points {
    * @param {[number, number]} xRange
    * @param {[number, number]} yRange
    * @param {string} agg One of {@link REDUCTIONS}.
-   * @param {{memoryLimit?: number}} [opts]
+   * @param {import('./datashader.js').AggregateOptions} [opts]
    */
-  aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT } = {}) {
+  aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected' } = {}) {
     const pts = this.live();
     checkRange(xRange, width, 'x');
     checkRange(yRange, height, 'y');
     // count_cat is checked against memoryLimit by Canvas.points; the cap here also covers the
     // float64 working grid of the other reductions, so a huge canvas fails with a message
     // instead of exhausting WASM memory.
-    const data = pts.aggregate(agg, xRange[0], xRange[1], yRange[0], yRange[1], width, height, memoryLimit);
-    return { data, backend: 'wasm' };
+    const view = [xRange[0], xRange[1], yRange[0], yRange[1], width, height, memoryLimit];
+    if (!selection) return { data: pts.aggregate(agg, ...view), backend: 'wasm' };
+    const sel = this.wasmSelection(selection);
+    try {
+      if (selectionMode === 'split') return { data: pts.countSplit(sel, ...view), backend: 'wasm' };
+      if (selectionMode === 'unselected') sel.invert();
+      return { data: pts.aggregateSelected(sel, agg, ...view), backend: 'wasm' };
+    } finally {
+      sel.free();
+    }
+  }
+
+  /**
+   * `selection` (n rows) as a datashader-wasm Selection over the `capacity` rows of the WASM
+   * columns. Rows past `n` hold NaN coordinates, so neither inverting it nor the unselected
+   * side of a split ever counts them.
+   * @param {import('./selection.js').Selection} selection
+   * @private
+   */
+  wasmSelection(selection) {
+    const words = new Uint32Array(2 * Math.ceil(this.capacity / 64));
+    words.set(selection.words);
+    return this.mod.Selection.fromWords(this.capacity, words);
   }
 
   // The selections run in datashader-core on the stored columns, with the spatial index built

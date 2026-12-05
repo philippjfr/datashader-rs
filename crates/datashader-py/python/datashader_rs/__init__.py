@@ -12,6 +12,7 @@ for clients that shade the aggregate themselves and encodes it in the aggregate 
 `RowOrder` reorders rows by location so that spatial selections encode compactly.
 `column_stats`, `category_counts` and `histogram` summarize the selected rows, and the
 ``selection`` argument of `points_aggregate` and `points_count_cat` aggregates only them.
+`points_count_split` counts selected and unselected rows as two categories per pixel.
 """
 
 from ._native import (
@@ -27,6 +28,7 @@ from ._native import (
     histogram,
     points_aggregate,
     points_count_cat,
+    points_count_split,
     query,
     select,
 )
@@ -46,6 +48,7 @@ __all__ = [
     "histogram",
     "points_aggregate",
     "points_count_cat",
+    "points_count_split",
     "query",
     "select",
 ]

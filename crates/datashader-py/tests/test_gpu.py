@@ -112,6 +112,40 @@ def test_count_cat_matches_core(data, points):
     np.testing.assert_array_equal(got, want)
 
 
+@pytest.mark.parametrize("reduction", REDUCTIONS)
+@pytest.mark.parametrize("unselected", [False, True])
+def test_selection_aggregates_match_core(data, points, reduction, unselected):
+    x, y, v, _ = data
+    sel = datashader_rs.select(v, "gt", 20.0)
+    rows = ~sel if unselected else sel
+    args = (X_RANGE, Y_RANGE, W, H)
+    got = points.aggregate(*args, reduction, selection=sel, unselected=unselected)
+    want = datashader_rs.points_aggregate(x, y, *args, reduction, values=v, selection=rows)
+    _assert_matches(got, want, reduction)
+
+
+def test_selection_count_cat_and_split_match_core(data, points):
+    x, y, v, codes = data
+    sel = datashader_rs.select(v, "lt", 0.0)
+    args = (X_RANGE, Y_RANGE, W, H)
+    for unselected, rows in [(False, sel), (True, ~sel)]:
+        got = points.count_cat(9, *args, selection=sel, unselected=unselected)
+        np.testing.assert_array_equal(
+            got, datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows)
+        )
+    split = points.count_split(sel, *args)
+    np.testing.assert_array_equal(split, datashader_rs.points_count_split(x, y, sel, *args))
+    assert split.shape == (H, W, 2)
+    # The two sides add up to the unfiltered count, and a new selection of the same length
+    # reuses the resident mask.
+    total = datashader_rs.points_aggregate(x, y, *args, "count")
+    np.testing.assert_array_equal(split.sum(axis=2), total)
+    other = points.count_split(~sel, *args)
+    np.testing.assert_array_equal(other, split[..., ::-1])
+    with pytest.raises(ValueError):
+        points.aggregate(*args, "count", selection=datashader_rs.Selection(len(x) + 1))
+
+
 def test_resident_points_serve_many_views(data, points):
     """Zooming and panning reuse the upload; each view matches core on its own canvas. The
     points have values, so count counts the non-NaN ones, as core does."""

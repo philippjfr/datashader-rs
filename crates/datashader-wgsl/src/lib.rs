@@ -6,7 +6,8 @@
 //! `cargo run -p datashader-wgsl --example generate` after editing a shader. `cargo test`
 //! validates every module with naga and fails when the generated module is stale.
 
-/// Point aggregation: entry points `count`, `count_cat`, `min_key`, `max_key` and `sum_fixed`.
+/// Point aggregation: entry points `count`, `count_cat`, `min_key`, `max_key` and `sum_fixed`,
+/// optionally restricted to the selected or unselected rows of a mask (binding 7).
 pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
 pub const RESOLVE: &str = include_str!("resolve.wgsl");
@@ -34,6 +35,13 @@ pub const SUM_STRIDE: u32 = 5;
 pub const FLAG_HAS_VALUES: u32 = 1;
 /// `Params::flags` bit: read the coordinate residuals (binding 6).
 pub const FLAG_PRECISE: u32 = 2;
+/// `Params::flags` bit: skip rows whose bit in the mask (binding 7) is clear.
+pub const FLAG_MASK: u32 = 4;
+/// `Params::flags` bit, with [`FLAG_MASK`]: skip rows whose bit is set instead.
+pub const FLAG_MASK_INVERT: u32 = 8;
+/// `Params::flags` bit: `count_cat` uses the mask bit as the category (ncat = 2,
+/// `[unselected, selected]`) instead of the codes.
+pub const FLAG_MASK_CATEGORY: u32 = 16;
 /// Bits the fixed-point sum quantizes the largest |value| to: |v| * 2^vexp < 2^FIXED_BITS.
 pub const FIXED_BITS: i32 = 62;
 /// Bins of the eq_hist histogram in [`SHADE`].
@@ -319,6 +327,9 @@ pub fn js_module() -> String {
         ("SUM_STRIDE", SUM_STRIDE as i64),
         ("FLAG_HAS_VALUES", FLAG_HAS_VALUES as i64),
         ("FLAG_PRECISE", FLAG_PRECISE as i64),
+        ("FLAG_MASK", FLAG_MASK as i64),
+        ("FLAG_MASK_INVERT", FLAG_MASK_INVERT as i64),
+        ("FLAG_MASK_CATEGORY", FLAG_MASK_CATEGORY as i64),
         ("FIXED_BITS", FIXED_BITS as i64),
         ("HIST_BINS", HIST_BINS as i64),
         ("SPREAD_MAX_PX", SPREAD_MAX_PX as i64),

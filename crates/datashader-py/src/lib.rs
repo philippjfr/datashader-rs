@@ -122,6 +122,37 @@ fn points_count_cat<'py>(
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
 
+/// Count every point by whether `selection` selects it: a `(height, width, 2)` uint32 grid
+/// of `[unselected, selected]` counts, for drawing a selection over a dimmed base from one
+/// aggregate. Same grid as `datashader_rs.gpu.Points.count_split`.
+#[pyfunction]
+#[pyo3(signature = (x, y, selection, x_range, y_range, width, height, parallel=false))]
+#[allow(clippy::too_many_arguments)]
+fn points_count_split<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray1<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    selection: PyRef<'py, selection::Selection>,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    parallel: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let canvas = canvas(x_range, y_range, width, height)?;
+    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+    let options = Options {
+        parallel,
+        ..Options::default()
+    };
+    let sel = &selection.0;
+    let grid = py
+        .detach(|| datashader_core::selection::count_split(xs, ys, sel, &canvas, &options))
+        .map_err(value_error)?;
+    let shape = grid.shape();
+    Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
+}
+
 /// The explicit strategy that `strategy="auto"` would run, e.g. `"tiled_packed"`.
 #[pyfunction]
 #[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, parallel=true))]
@@ -148,6 +179,7 @@ fn auto_strategy(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
+    m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
     m.add_function(wrap_pyfunction!(selection::select, m)?)?;
     m.add_function(wrap_pyfunction!(query::query, m)?)?;

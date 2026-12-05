@@ -71,6 +71,9 @@ impl Dtype {
 pub enum Agg {
     Reduce(Reduction),
     CountCat,
+    /// Every row counted by whether the selection holds it, `[unselected, selected]` per cell
+    /// (datashader-core's `count_split`). Needs a selection; not a name `parse` accepts.
+    CountSplit,
 }
 
 impl Agg {
@@ -331,6 +334,12 @@ impl Points {
                     format!("{height}x{width}x{}", self.ncat),
                 )
             }
+            Agg::CountSplit => {
+                if selection.is_none() {
+                    return Err("count_split needs a selection".into());
+                }
+                (8.0, format!("{height}x{width}x2"))
+            }
             Agg::Reduce(r) => {
                 if r.needs_values() && !self.has_values_column() {
                     return Err(format!("agg '{r}' needs points created with values"));
@@ -392,7 +401,7 @@ impl Points {
         selection: Option<&datashader_core::selection::Selection>,
         canvas: &Canvas,
     ) -> Result<Output, datashader_core::Error> {
-        use datashader_core::selection::{aggregate_selected, count_cat_selected};
+        use datashader_core::selection::{aggregate_selected, count_cat_selected, count_split};
         let opts = Options::serial();
         let values = c.values.as_deref();
         Ok(match (agg, selection) {
@@ -404,6 +413,10 @@ impl Points {
                 }?;
                 Output::U32(grid.data)
             }
+            (Agg::CountSplit, Some(s)) => {
+                Output::U32(count_split(&c.x, &c.y, s, canvas, &opts)?.data)
+            }
+            (Agg::CountSplit, None) => unreachable!("checked in run_selected"),
             (Agg::Reduce(r), Some(s)) => {
                 aggregate_selected(r, &c.x, &c.y, values, s, canvas, &opts)?.data
             }
@@ -711,7 +724,25 @@ impl Points {
         memory_limit: Option<f64>,
         selection: Option<&Selection>,
     ) -> Result<Cells, JsError> {
-        let agg = Agg::parse(agg).map_err(js_err)?;
+        self.aggregate_agg(
+            Agg::parse(agg).map_err(js_err)?,
+            [x_min, x_max, y_min, y_max],
+            width,
+            height,
+            memory_limit,
+            selection,
+        )
+    }
+
+    pub(crate) fn aggregate_agg(
+        &self,
+        agg: Agg,
+        [x_min, x_max, y_min, y_max]: [f64; 4],
+        width: f64,
+        height: f64,
+        memory_limit: Option<f64>,
+        selection: Option<&Selection>,
+    ) -> Result<Cells, JsError> {
         let width = to_usize("width", width)?;
         let height = to_usize("height", height)?;
         let limit = memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT);

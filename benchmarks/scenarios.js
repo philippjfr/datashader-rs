@@ -45,15 +45,18 @@ async function uploadCols(backend) {
  * aggregate on the device and shades straight onto a WebGPU canvas (resolves once the GPU is
  * done); the CPU backends read back, shade on the CPU and draw with putImageData.
  */
-async function frame(ds, pts, backend, view, target, agg) {
+async function frame(ds, pts, backend, view, target, agg, selection = null) {
   const cv = new ds.Canvas(view);
   const t0 = performance.now();
-  const a = await cv.points(pts, null, { agg, keepOnGpu: backend === 'webgpu' });
+  const a = await cv.points(pts, null, { agg, keepOnGpu: backend === 'webgpu', ...selection });
   const t1 = performance.now();
+  // A split draws the selection over a dimmed base.
+  const split = selection?.selectionMode === 'split';
+  const opts = split ? { colorKey: ['#3a3a3a', '#ff7f0e'] } : { cmap: 'fire', how: 'eq_hist' };
   if (backend === 'webgpu') {
-    await ds.shadeToCanvas(a, target.gpu, { cmap: 'fire', how: 'eq_hist' });
+    await ds.shadeToCanvas(a, target.gpu, opts);
   } else {
-    const img = ds.shade(a, agg === 'count_cat' ? {} : { cmap: 'fire', how: 'eq_hist' });
+    const img = ds.shade(a, agg === 'count_cat' && !split ? {} : opts);
     target.ctx2d.canvas.width = view.width;
     target.ctx2d.canvas.height = view.height;
     target.ctx2d.putImageData(img, 0, 0);
@@ -189,6 +192,75 @@ export async function lasso({ backend, polygon, repeats }) {
       encode_ms_median: med(enc),
       encoded_bytes: bytes.byteLength,
       bitmask_bytes: 8 * Math.ceil(n / 64),
+    };
+  } finally {
+    pts.destroy();
+  }
+}
+
+/**
+ * Selection redraw: a lasso and the frame that shows it, the selected rows over a dimmed base
+ * (selectionMode 'split', one two-category count of every row). The points stay resident; only
+ * the bitmask changes between frames. Also times the aggregate alone, plain, split and
+ * selected-only, so the cost of the mask is visible next to an unmasked frame.
+ */
+export async function selectionRender({ backend, width, height, extent, polygon, repeats }) {
+  const ds = window.ds;
+  if (backend !== 'wasm' && backend !== 'webgpu') throw new Error(`no selection on ${backend}`);
+  const pts = await uploadCols(backend);
+  const tgt = targets();
+  try {
+    const n = pts.n;
+    const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+    const coords = Float64Array.from(polygon);
+    let lassoOf;
+    if (backend === 'wasm') {
+      const wp = pts.wasm;
+      wp.buildIndex();
+      lassoOf = async () => ds.Selection.fromWords(n, wp.selectPolygon(coords).subarray(0, 2 * Math.ceil(n / 64)));
+    } else {
+      lassoOf = () => pts.selectPolygon(coords);
+    }
+    const sel = await lassoOf();
+    const split = { selection: sel, selectionMode: 'split' };
+    const only = { selection: sel, selectionMode: 'selected' };
+    for (let i = 0; i < 3; i++) {
+      (await frame(ds, pts, backend, view, tgt, 'count')).agg.destroy?.();
+      (await frame(ds, pts, backend, view, tgt, 'count', split)).agg.destroy?.();
+    }
+    const t = { plain: [], split: [], selected: [], splitFrame: [], redraw: [] };
+    for (let i = 0; i < repeats; i++) {
+      for (const [k, s] of [['plain', null], ['split', split], ['selected', only]]) {
+        const f = await frame(ds, pts, backend, view, tgt, 'count', s);
+        t[k].push(f.agg_ms);
+        if (k === 'split') t.splitFrame.push(f.frame_ms);
+        f.agg.destroy?.();
+      }
+      const t0 = performance.now();
+      const s = await lassoOf();
+      const f = await frame(ds, pts, backend, view, tgt, 'count', { selection: s, selectionMode: 'split' });
+      t.redraw.push(performance.now() - t0);
+      f.agg.destroy?.();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const cv = new ds.Canvas(view);
+    const counts = (await cv.points(pts, null, split)).data;
+    let off = 0;
+    let on = 0;
+    for (let c = 0; c < counts.length; c += 2) {
+      off += counts[c];
+      on += counts[c + 1];
+    }
+    return {
+      redraw_ms_median: med(t.redraw),
+      redraw_ms_max: Math.max(...t.redraw),
+      split_frame_ms_median: med(t.splitFrame),
+      plain_agg_ms_median: med(t.plain),
+      split_agg_ms_median: med(t.split),
+      selected_agg_ms_median: med(t.selected),
+      selected: sel.count(),
+      split_selected: on,
+      split_total: on + off,
     };
   } finally {
     pts.destroy();

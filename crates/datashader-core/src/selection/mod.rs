@@ -36,7 +36,8 @@ pub use encode::FORMAT_VERSION;
 pub use predicate::{select, select_within, Column, Predicate};
 pub use query::{ColumnRef, Query, Shape, Source, Table};
 pub use stats::{
-    aggregate_selected, category_counts, column_stats, count_cat_selected, histogram, ColumnStats,
+    aggregate_selected, category_counts, column_stats, count_cat_selected, count_split, histogram,
+    ColumnStats,
 };
 
 /// The largest number of rows a selection can hold; row indices are `u32`.

@@ -73,6 +73,12 @@ TARGETS = {
         "default_metric": ("lasso_ms_median", "ms"),
         "unsupported": {"cpu": "JS CPU is a frozen fallback"},
     },
+    "selection_render": {
+        "title": "Selection redraw (lasso + split frame)",
+        "sizes": {},
+        "default_metric": ("redraw_ms_median", "ms"),
+        "unsupported": {"cpu": "JS CPU is a frozen fallback"},
+    },
     "predicate": {
         "title": "Category predicate; lasso and predicate",
         "sizes": {},
@@ -414,6 +420,26 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     )
                     out["first_view_expected"] = ctx["finite"]
                     out["correct"] = out["first_view_count"] == ctx["finite"]
+                elif scenario == "selection_render":
+                    out = page.evaluate(
+                        "(a) => bench.selectionRender(a)",
+                        {
+                            "backend": backend,
+                            "width": args.width,
+                            "height": args.height,
+                            "extent": ctx["extent"],
+                            "polygon": ctx["polygon"],
+                            "repeats": args.repeats,
+                        },
+                    )
+                    exp = ctx["lasso_expected"]
+                    out["expected"] = exp
+                    # Every row in the view is counted once; the selected side is the lasso.
+                    out["correct"] = (
+                        out["split_total"] == ctx["finite"]
+                        and out["split_selected"] == out["selected"]
+                        and abs(out["selected"] - exp) <= max(2, n // 1_000_000)
+                    )
                 elif scenario == "predicate":
                     out = page.evaluate(
                         "(a) => bench.predicate(a)",
@@ -498,7 +524,7 @@ def suite(args):
             ctx = {"extent": ext, "finite": finite, "ncat": ncat, "polygon": poly}
             for scenario in args.targets:
                 spec = TARGETS[scenario]
-                if scenario in ("lasso", "predicate") and "inside" not in ctx:
+                if scenario in ("lasso", "selection_render", "predicate") and "inside" not in ctx:
                     x = np.asarray(cols["x_f32"][:n], np.float64)
                     y = np.asarray(cols["y_f32"][:n], np.float64)
                     ctx["inside"] = inside(x, y, poly)
