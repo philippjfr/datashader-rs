@@ -22,12 +22,14 @@
 //! cache lines scale poorly), the threads first partition the selected rows by row range,
 //! and then each range's words are set by one thread.
 
+mod order;
 mod polygon;
 mod region;
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+pub use order::RowOrder;
 pub use polygon::Polygon;
 pub use region::{Circle, Coverage, Rect, Region};
 

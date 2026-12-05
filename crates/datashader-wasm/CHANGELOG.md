@@ -16,3 +16,4 @@ First release.
 =======
 - `Selection` with set operations, live `Uint32Array`/`BigUint64Array` views of its words and the shared wire encoding (`Selection.decode(bytes, maxLength)`), and `Points.select` for predicates on the x, y, values and category columns.
 >>>>>>> fe46c10 (Bound selection decoding by a caller-supplied length, compare integer columns exactly, ignore dirty tail bits)
+- `RowOrder` (from `Points.rowOrder()` or `RowOrder.fromOrder`) to reorder columns by location so spatial selections encode compactly, with `apply` for typed arrays and `toOriginal`/`toSorted` for selections.

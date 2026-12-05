@@ -22,9 +22,11 @@ use datashader_core::{Canvas, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
+mod order;
 mod select;
 mod selection;
 
+pub use order::RowOrder;
 pub use selection::Selection;
 
 /// Default cap on the bytes of one aggregate, the same as datashader.js.
@@ -421,7 +423,7 @@ fn core_err(e: datashader_core::Error) -> String {
         }
         E::Invalid(msg) => msg,
         E::InvalidColor(c) => format!("unknown color {c:?}"),
-        E::InvalidSelection(msg) => msg,
+        E::InvalidSelection(msg) | E::InvalidQuery(msg) => msg,
         _ => "aggregation failed".to_owned(),
     }
 }

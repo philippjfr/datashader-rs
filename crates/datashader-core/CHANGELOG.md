@@ -10,3 +10,4 @@ First release.
 - Without default features, no dependencies and support for `wasm32-unknown-unknown`.
 - `selection::Selection`, a row bitmask with set operations, iteration and a compact versioned wire encoding (`docs/selection-format.md`) whose decoder rejects lengths above a caller-supplied row count before allocating, and `selection::select` for predicate selections (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`) over float and 8 to 64-bit integer columns, with exact integer comparisons.
 - `index::GridIndex`, a Morton-ordered grid spatial index with box, polygon (multipolygons with holes, even-odd rule), radius and k-nearest queries writing into a `u64` selection bitmask.
+- `index::RowOrder`, the Morton row permutation of a `GridIndex`: reorder columns at load with `apply` so spatial selections become runs and encode compactly (a 30% lasso over 1e8 rows: 12.5 MB to 55 KB), and translate selections with `to_original`/`to_sorted`.

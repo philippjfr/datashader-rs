@@ -9,9 +9,11 @@ on the GPU. `datashader_rs.tf` shades and spreads aggregates like
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
 polygon, radius and nearest-neighbour selection queries. `datashader_rs.server` aggregates
 for clients that shade the aggregate themselves and encodes it in the aggregate wire format.
+`RowOrder` reorders rows by location so that spatial selections encode compactly.
 """
 
 from ._native import (
+    RowOrder,
     Selection,
     SpatialIndex,
     __version__,
@@ -26,6 +28,7 @@ from .server import AggregationService
 
 __all__ = [
     "AggregationService",
+    "RowOrder",
     "Selection",
     "SpatialIndex",
     "__version__",
