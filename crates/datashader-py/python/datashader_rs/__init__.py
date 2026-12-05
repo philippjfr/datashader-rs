@@ -10,6 +10,8 @@ datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` ans
 polygon, radius and nearest-neighbour selection queries. `datashader_rs.server` aggregates
 for clients that shade the aggregate themselves and encodes it in the aggregate wire format.
 `RowOrder` reorders rows by location so that spatial selections encode compactly.
+`column_stats`, `category_counts` and `histogram` summarize the selected rows, and the
+``selection`` argument of `points_aggregate` and `points_count_cat` aggregates only them.
 """
 
 from ._native import (
@@ -18,8 +20,11 @@ from ._native import (
     SpatialIndex,
     __version__,
     auto_strategy,
+    category_counts,
+    column_stats,
     decode_aggregate,
     encode_aggregate,
+    histogram,
     points_aggregate,
     points_count_cat,
     select,
@@ -33,8 +38,11 @@ __all__ = [
     "SpatialIndex",
     "__version__",
     "auto_strategy",
+    "category_counts",
+    "column_stats",
     "decode_aggregate",
     "encode_aggregate",
+    "histogram",
     "points_aggregate",
     "points_count_cat",
     "select",
