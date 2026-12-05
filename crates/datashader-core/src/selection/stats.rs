@@ -283,7 +283,8 @@ fn word_chunks(sel: &Selection, grid_cells: usize, cell_bytes: usize) -> Vec<Ran
     let by_memory = GRID_BUDGET / (grid_cells * cell_bytes).max(1);
     let n = crate::kernels::threads().min(by_rows).min(by_memory).max(1);
     let size = nwords.div_ceil(n).max(1);
-    (0..nwords)
+    // At least one range, empty for an empty selection, so the caller still builds a grid.
+    (0..nwords.max(1))
         .step_by(size)
         .map(|s| s..(s + size).min(nwords))
         .collect()

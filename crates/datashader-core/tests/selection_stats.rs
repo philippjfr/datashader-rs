@@ -263,3 +263,34 @@ fn length_mismatches_fail() {
     assert!(aggregate_selected(Reduction::Sum, &a[..3], &a[..3], None, &s, &c, &o).is_err());
     assert!(count_cat_selected(&a[..3], &a[..3], &[0; 4], 1, &s, &c, &o).is_err());
 }
+
+#[test]
+fn empty_dataset_gives_a_full_size_grid() {
+    let c = Canvas::new((0.0, 1.0), (0.0, 1.0), 4, 3).unwrap();
+    let s = Selection::new(0);
+    let e: [f64; 0] = [];
+    for parallel in [false, true] {
+        let o = Options {
+            parallel,
+            ..Options::default()
+        };
+        for r in Reduction::ALL {
+            let g = aggregate_selected(r, &e, &e, Some(&e), &s, &c, &o).unwrap();
+            let n = match &g.data {
+                Output::U32(v) => v.len(),
+                Output::F64(v) => v.len(),
+            };
+            assert_eq!(n, 12, "parallel={parallel} {r}");
+        }
+        let g = count_cat_selected(&e, &e, &[], 2, &s, &c, &o).unwrap();
+        assert_eq!(g.data, vec![0; 24], "parallel={parallel}");
+        assert_eq!(
+            category_counts(&[0_i32; 0], 3, &s, parallel).unwrap(),
+            vec![0; 3]
+        );
+        assert_eq!(
+            histogram(&e, &s, 4, (0.0, 1.0), parallel).unwrap(),
+            vec![0; 4]
+        );
+    }
+}
