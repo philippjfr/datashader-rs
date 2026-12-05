@@ -233,7 +233,8 @@ def mixing(counts, agg):
         p = c / n[..., None]
         plogp = np.where(c > 0, p * np.log(np.where(c > 0, p, 1.0)), 0.0)
         h = -plogp.sum(axis=-1) / np.log(ncat) if ncat > 1 else np.zeros(n.shape)
-    return np.where(n > 0, np.clip(h, 0.0, 1.0), np.nan)
+    # + 0.0 turns the -0.0 of a pure pixel into 0.0.
+    return np.where(n > 0, np.clip(h, 0.0, 1.0) + 0.0, np.nan)
 
 
 def expected(data, spec, view, xr, yr, w, h, agg):
