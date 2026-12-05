@@ -28,6 +28,18 @@ for (const entry of entries) {
     assert.deepEqual(Array.from(cat.data), [1, 1, 0, 0, 0, 0, 1, 2]);
   });
 
+  test(`${entry}: CPU min and max rank -0 below 0 in either order`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([0.25, 0.25, 0.75, 0.75]);
+    const y = new Float64Array([0.5, 0.5, 0.5, 0.5]);
+    const v = new Float64Array([0, -0, -0, 0]);
+    const cv = new ds.Canvas({ width: 2, height: 1, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+    const min = await cv.points(x, y, { agg: 'min', values: v });
+    const max = await cv.points(x, y, { agg: 'max', values: v });
+    assert.ok(Array.from(min.data).every((t) => Object.is(t, -0)), String(Array.from(min.data)));
+    assert.ok(Array.from(max.data).every((t) => Object.is(t, 0)), String(Array.from(max.data)));
+  });
+
   test(`${entry}: upload with an explicit origin`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const x = new Float64Array([1e6 + 0.1, 1e6 + 0.6, NaN]);

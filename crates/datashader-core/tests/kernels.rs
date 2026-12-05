@@ -277,3 +277,75 @@ fn auto_picks_grids_for_small_canvases() {
     let s = auto_strategy(Reduction::Mean, &xs, &xs, &canvas(), true).unwrap();
     assert_eq!(s.to_string(), "grid_packed");
 }
+
+/// Runs `red` on `vs`, all in one cell, with every strategy, serial and parallel.
+fn one_cell(red: Reduction, vs: &[f64]) -> Vec<f64> {
+    let c = Canvas::new((0.0, 1.0), (0.0, 1.0), 1, 1).unwrap();
+    let xs = vec![0.5; vs.len()];
+    let mut out = vec![];
+    for name in STRATEGIES {
+        let strategy = Strategy::parse(name).unwrap();
+        for parallel in [false, true] {
+            let opts = Options { parallel, strategy };
+            match aggregate(red, &xs, &xs, Some(vs), &c, &opts).unwrap().data {
+                Output::F64(g) => out.push(g[0]),
+                Output::U32(_) => unreachable!(),
+            }
+        }
+    }
+    out
+}
+
+/// Enough points for several parallel chunks, with `head` first, `tail` last and `fill` between.
+fn spread(head: &[f64], fill: f64, tail: &[f64]) -> Vec<f64> {
+    let mut v = head.to_vec();
+    v.extend(std::iter::repeat_n(fill, 3 * (1 << 16)));
+    v.extend_from_slice(tail);
+    v
+}
+
+#[test]
+fn sum_of_both_infinities_is_nan_in_any_order() {
+    let inf = f64::INFINITY;
+    for vs in [
+        spread(&[inf, -inf], 2.0, &[]),
+        spread(&[inf], 2.0, &[-inf]),
+        spread(&[], 2.0, &[-inf, inf]),
+        vec![inf, -inf, 2.0],
+        vec![2.0, -inf, f64::NAN, inf, 5.0],
+    ] {
+        for red in [Reduction::Sum, Reduction::Mean] {
+            for got in one_cell(red, &vs) {
+                assert!(got.is_nan(), "{red:?} {got}");
+            }
+        }
+        assert!(one_cell(Reduction::Min, &vs).iter().all(|&g| g == -inf));
+        assert!(one_cell(Reduction::Max, &vs).iter().all(|&g| g == inf));
+    }
+    for got in one_cell(Reduction::Sum, &spread(&[inf], 2.0, &[inf])) {
+        assert_eq!(got, inf);
+    }
+}
+
+#[test]
+fn min_max_rank_negative_zero_below_zero() {
+    for vs in [
+        spread(&[-0.0], 0.0, &[]),
+        spread(&[0.0], -0.0, &[]),
+        spread(&[], 0.0, &[-0.0]),
+        vec![0.0, -0.0],
+        vec![-0.0, 0.0],
+    ] {
+        for got in one_cell(Reduction::Min, &vs) {
+            assert!(got == 0.0 && got.is_sign_negative(), "min {got}");
+        }
+        for got in one_cell(Reduction::Max, &vs) {
+            assert!(got == 0.0 && got.is_sign_positive(), "max {got}");
+        }
+    }
+    for red in [Reduction::Min, Reduction::Max, Reduction::Sum] {
+        for got in one_cell(red, &[-0.0, -0.0]) {
+            assert!(got == 0.0 && got.is_sign_negative(), "{red:?} {got}");
+        }
+    }
+}

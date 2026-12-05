@@ -52,7 +52,7 @@ fn run<T: Float>(
         dtype.as_str(),
     ) {
         (Output::U32(g), "uint32") => check_u32(&id, &g, &want),
-        (Output::F64(g), "float64") => check_f64(&id, &g, &want),
+        (Output::F64(g), "float64") => check_f64(&id, agg, &g, &want),
         _ => panic!("{id}: unexpected output type for {dtype}"),
     }
 }

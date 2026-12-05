@@ -48,7 +48,7 @@ const ULP32 = 2 ** -23;
  * Compares `got` (a typed array) with the expected aggregate of `view`, or returns an error
  * message. Counts, sum, min and max must be exact (the fixtures' values make them exact in
  * float32 in any order); a float32 mean may differ from the rounded float64 mean by one ulp,
- * since it can be computed as a float32 division.
+ * since it can be computed as a float32 division. Min and max also hold the sign of zero.
  */
 export function compare(c, view, got, want) {
   const id = `${c.id}:${view}`;
@@ -59,16 +59,17 @@ export function compare(c, view, got, want) {
   }
   if (got.length !== want.length) return `${id}: length ${got.length} != ${want.length}`;
   const f32 = got instanceof Float32Array;
+  const signed = c.agg === 'min' || c.agg === 'max';
   let bad = 0;
   let first = null;
   for (let i = 0; i < want.length; i++) {
     const a = got[i];
     const b = f32 ? Math.fround(want[i]) : want[i];
-    let ok = a === b || (Number.isNaN(a) && Number.isNaN(b));
+    let ok = (signed ? Object.is(a, b) : a === b) || (Number.isNaN(a) && Number.isNaN(b));
     if (!ok && f32 && c.agg === 'mean') ok = Math.abs(a - b) <= ULP32 * Math.abs(b);
     if (!ok) {
       bad++;
-      first ??= `[${i}] ${a} != ${b}`;
+      first ??= `[${i}] ${Object.is(a, -0) ? '-0' : a} != ${Object.is(b, -0) ? '-0' : b}`;
     }
   }
   return bad ? `${id}: ${bad} of ${want.length} cells differ, first ${first}` : null;
