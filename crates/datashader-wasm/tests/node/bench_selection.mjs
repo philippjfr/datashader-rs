@@ -43,7 +43,7 @@ for (const n of sizes) {
       gt: () => pts.select('values', 'gt', [7]),
       between: () => pts.select('values', 'between', [2, 4]),
       cats: () => pts.select('categories', 'in', [1, 5, 17, 33]),
-      decode: (b) => ds.Selection.decode(b),
+      decode: (b) => ds.Selection.decode(b, n),
     },
   };
   if (dsjs) {
@@ -52,7 +52,7 @@ for (const n of sizes) {
       gt: () => dsjs.select(values, 'gt', [7]),
       between: () => dsjs.select(values, 'between', [2, 4]),
       cats: () => dsjs.select(codes, 'in', [1, 5, 17, 33]),
-      decode: (b) => dsjs.Selection.decode(b),
+      decode: (b) => dsjs.Selection.decode(b, n),
     };
   }
   for (const [name, impl] of Object.entries(impls)) {

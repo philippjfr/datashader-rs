@@ -145,6 +145,10 @@ fn main() {
             .collect();
         let expr64: Vec<f64> = expr.iter().map(|&v| v as f64).collect();
         let codes: Vec<i32> = (0..n).map(|_| (rng.unit() * 40.0) as i32).collect();
+        let ints: Vec<i64> = (0..n).map(|_| (rng.unit() * 1e12) as i64).collect();
+        let uints: Vec<u64> = ints.iter().map(|&v| v as u64).collect();
+        let codes32: Vec<i32> = ints.iter().map(|&v| (v >> 10) as i32).collect();
+        let int_gt = Predicate::Gt(7e11);
         let gt = Predicate::Gt(7.0);
         let between = Predicate::Between(2.0, 4.0);
         let cats = Predicate::In(vec![1, 5, 17, 33]);
@@ -165,6 +169,18 @@ fn main() {
             row(
                 &format!("select i32 in (4 codes), {tag}"),
                 time(reps, || select(&codes, &cats, parallel)),
+            );
+            row(
+                &format!("select i32 gt, {tag}"),
+                time(reps, || select(&codes32, &Predicate::Gt(5e8), parallel)),
+            );
+            row(
+                &format!("select i64 gt, {tag}"),
+                time(reps, || select(&ints, &int_gt, parallel)),
+            );
+            row(
+                &format!("select u64 gt, {tag}"),
+                time(reps, || select(&uints, &int_gt, parallel)),
             );
         }
 
@@ -211,7 +227,7 @@ fn main() {
         );
         for (name, s) in &masks {
             let enc = s.encode();
-            assert_eq!(&Selection::decode(&enc).unwrap(), s);
+            assert_eq!(&Selection::decode(&enc, s.len()).unwrap(), s);
             println!(
                 "| {name} | {} | {} | {} | {} | {} | {:.3} | {:.3} |",
                 s.count(),
@@ -220,7 +236,7 @@ fn main() {
                 word_rle_size(s),
                 no_runs_size(s),
                 time(reps, || s.encode()),
-                time(reps, || Selection::decode(&enc).unwrap()),
+                time(reps, || Selection::decode(&enc, s.len()).unwrap()),
             );
         }
     }

@@ -66,5 +66,5 @@ export function selections(expr: Float32Array): Uint8Array {
   for (const row of high) console.log(row + n + words.length);
   // @ts-expect-error unknown predicate
   select(expr, 'eq', [1]);
-  return Selection.decode(high.encode()).encode();
+  return Selection.decode(high.encode(), high.length).encode();
 }

@@ -6,7 +6,8 @@ const pkg = process.env.DATASHADER_WASM_PKG
   ? pathToFileURL(process.env.DATASHADER_WASM_PKG.replace(/\/?$/, '/'))
   : new URL('../../pkg/', import.meta.url);
 export const ds = await import(new URL('datashader_wasm.js', pkg));
-ds.initSync({ module: readFileSync(new URL('datashader_wasm_bg.wasm', pkg)) });
+/** The instance's exports, for tests that check its memory. */
+export const wasm = ds.initSync({ module: readFileSync(new URL('datashader_wasm_bg.wasm', pkg)) });
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const jsPath = process.env.DATASHADER_JS ?? `${root}js/datashader-js/src/datashader.js`;
