@@ -1,5 +1,8 @@
 """A Bokeh renderer that aggregates and shades points in the browser with datashader-js."""
 
+import logging
+import math
+
 import numpy as np
 from bokeh.core.properties import (
     Any,
@@ -27,6 +30,10 @@ from .wire import encode_aggregate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
+#: Largest width or height, in device pixels, of an aggregate request answered in server mode.
+MAX_REQUEST_PX = 16384
+
+log = logging.getLogger(__name__)
 
 
 def categorical_codes(values, categories=None):
@@ -187,6 +194,13 @@ class DatashaderRenderer(Renderer):
         a ``(height, width)`` array (``(height, width, ncat)`` for count_cat) with row 0 at
         the bottom, such as a ``ds.Canvas`` aggregate, or bytes already encoded with
         ``datashader_bokeh.wire``. Returning None sends nothing.
+
+        The request comes from the browser, so it is checked first: ``agg``, ``values``,
+        ``category`` and ``categories`` must equal this renderer's, the ranges must be finite
+        and non-empty, and width and height at most ``MAX_REQUEST_PX``; other requests are
+        ignored. The dict also has ``column``, the column the reduction reads (``category``
+        for count_cat, otherwise ``values``), so ``datashader_rs.AggregationService.handle``
+        can answer it.
         """
         self._aggregate_callback = callback
         if not getattr(self, "_aggregate_watching", False):
@@ -198,9 +212,42 @@ class DatashaderRenderer(Renderer):
         if self.aggregate_request is not None:
             self._answer(self.aggregate_request)
 
+    def _checked_request(self, request):
+        """The browser's request rebuilt from checked fields, or None if it is invalid."""
+        try:
+            rid = request["id"]
+            width, height = request["width"], request["height"]
+            ranges = [[float(v) for v in request[k]] for k in ("x_range", "y_range")]
+            mine = {k: getattr(self, k) for k in ("agg", "values", "category", "categories")}
+            ok = (
+                isinstance(rid, int)
+                and 0 <= rid < 2**53
+                and all(isinstance(n, int) and 0 < n <= MAX_REQUEST_PX for n in (width, height))
+                and all(len(r) == 2 and r[0] != r[1] and all(map(math.isfinite, r)) for r in ranges)
+                and all(request.get(k) == v for k, v in mine.items())
+            )
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        if not ok:
+            log.warning("DatashaderRenderer: ignoring an invalid aggregate request %r", request)
+            return None
+        column = mine["category"] if mine["agg"] == "count_cat" else mine["values"]
+        return {
+            "id": rid,
+            "x_range": ranges[0],
+            "y_range": ranges[1],
+            "width": width,
+            "height": height,
+            **mine,
+            "column": column,
+        }
+
     def _answer(self, request):
         callback = getattr(self, "_aggregate_callback", None)
         if request is None or callback is None:
+            return
+        request = self._checked_request(request)
+        if request is None:
             return
         result = callback(request)
         if result is None:

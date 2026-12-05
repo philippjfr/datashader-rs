@@ -79,6 +79,71 @@ def set_view(pg, xr, yr):
     pg.wait_for_function(WAIT_SETTLED, arg=n, timeout=30000)
 
 
+# ---------------------------------------------------------------- request checks (no browser)
+
+
+def request(**kw):
+    req = {
+        "id": 3,
+        "x_range": [0, 4],
+        "y_range": [0, 3],
+        "width": 8,
+        "height": 6,
+        "agg": "count_cat",
+        "values": "v",
+        "category": "cat",
+        "categories": ["a", "b"],
+    }
+    return {**req, **kw}
+
+
+def answered(r, req):
+    seen = []
+    cat = req.get("agg") == "count_cat"
+    shape = (req.get("height"), req.get("width")) + ((2,) if cat else ())
+    r.on_aggregate_request(lambda q: seen.append(q) or np.zeros(shape, np.uint32 if cat else np.float64))
+    r.aggregate_response = None
+    r._answer(req)
+    return seen
+
+
+def test_request_gets_the_reduction_column():
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    [seen] = answered(r, request())
+    # count_cat reads the category column even when values is set, as AggregationService expects.
+    assert seen["column"] == "cat" and seen["id"] == 3
+    assert r.aggregate_response is not None
+    [seen] = answered(DatashaderRenderer(agg="mean", **kw), request(agg="mean"))
+    assert seen["column"] == "v"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"values": "secret"},
+        {"category": "secret"},
+        {"agg": "sum"},
+        {"categories": ["a"]},
+        {"width": 0},
+        {"height": 10**6},
+        {"width": 8.5},
+        {"x_range": [0, float("inf")]},
+        {"y_range": [3, 3]},
+        {"x_range": [0]},
+        {"id": -1},
+        {"id": "3"},
+        {"x_range": None},
+    ],
+)
+def test_invalid_requests_are_ignored(bad):
+    r = DatashaderRenderer(
+        aggregation="server", x="x", y="y", agg="count_cat", values="v", category="cat", categories=["a", "b"]
+    )
+    assert answered(r, request(**bad)) == []
+    assert r.aggregate_response is None
+
+
 # ---------------------------------------------------------------- static page, injected responses
 
 
