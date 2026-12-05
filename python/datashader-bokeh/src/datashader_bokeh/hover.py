@@ -1,7 +1,7 @@
 """A hover tool that reports the aggregate value under the cursor of a DatashaderRenderer."""
 
 from bokeh.core.enums import TooltipAttachment
-from bokeh.core.properties import Auto, Bool, Dict, Either, Enum, Instance, List, Nullable, String, Tuple
+from bokeh.core.properties import Auto, Bool, Dict, Either, Enum, Instance, Int, List, Nullable, String, Tuple
 from bokeh.models import CustomJSHover, InspectTool
 
 from .renderer import DatashaderRenderer
@@ -21,6 +21,11 @@ class DatashaderHoverTool(InspectTool):
     - ``@count``, ``@sum``, ``@mean``, ``@min``, ``@max``: the same value under the name of
       the reduction; ``count_cat`` sets ``@count`` to the total.
     - ``@{name}``: the count of category ``name`` (``count_cat``).
+
+    With ``rows=True`` the tooltip also shows the row nearest to the cursor within
+    ``row_radius`` pixels: ``$index`` is its row number and ``@{column}`` the values of the
+    renderer's ``hover_columns``. The row comes from the points in the browser in client mode
+    and from the server in server mode (``DatashaderRenderer.on_hover_request``).
     """
 
     __view_module__ = "datashader_bokeh"
@@ -40,3 +45,5 @@ class DatashaderHoverTool(InspectTool):
     )
     show_arrow = Bool(default=True, help="Draw an arrow from the tooltip to the cursor.")
     attachment = Enum(TooltipAttachment, default="horizontal", help="Where the tooltip sits relative to the cursor.")
+    rows = Bool(default=False, help="Also show the nearest row and its hover_columns values.")
+    row_radius = Int(default=5, help="How far from the cursor, in screen pixels, a row is looked for.")

@@ -3,8 +3,9 @@
 `AggregationService` holds the resident columns of one dataset and answers aggregate
 requests (ranges, width, height, reduction, column) with the aggregate wire format that
 datashader-js decodes (see ``docs/aggregate-wire-format.md``). Aggregation runs on a named
-backend; ``"cpu"`` is the Rust core on rayon, and other hosts (the native wgpu host)
-register themselves with `register_backend`.
+backend; ``"cpu"`` is the Rust core on rayon, ``"gpu"`` the native wgpu host of
+`datashader_rs.gpu` (in builds with it), and other hosts register themselves with
+`register_backend`.
 """
 
 from __future__ import annotations
@@ -15,7 +16,14 @@ from typing import Any
 
 import numpy as np
 
-from ._native import WIRE_VERSION, decode_aggregate, encode_aggregate, server_aggregate
+from ._native import (
+    WIRE_VERSION,
+    Selection,
+    SpatialIndex,
+    decode_aggregate,
+    encode_aggregate,
+    server_aggregate,
+)
 
 __all__ = [
     "REDUCTIONS",
@@ -58,6 +66,13 @@ def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, nca
 
 
 register_backend("cpu", _cpu)
+
+try:
+    from . import gpu as _gpu
+except ImportError:
+    pass
+else:
+    register_backend("gpu", _gpu._server_backend)
 
 
 def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
@@ -228,6 +243,7 @@ class AggregationService:
         if value_dtype not in ("float32", "float64"):
             raise ValueError(f"value_dtype must be float32 or float64, got {value_dtype!r}")
         self.value_dtype = np.dtype(value_dtype)
+        self._index: SpatialIndex | None = None
 
     def __len__(self) -> int:
         return len(self.x)
@@ -286,6 +302,55 @@ class AggregationService:
             codec=self.codec,
             level=self.level,
         )
+
+    @property
+    def index(self) -> SpatialIndex:
+        """The spatial index over ``x`` and ``y``, built on first use."""
+        if self._index is None:
+            self._index = SpatialIndex(self.x, self.y)
+        return self._index
+
+    def select(self, request: Mapping[str, Any]) -> Selection:
+        """The rows inside a polygon or box, as a `Selection` over all rows.
+
+        ``request`` is ``{"type": "polygon", "polygon": vertices}`` (an ``(n, 2)`` array, a
+        list of rings or of polygons, as `SpatialIndex.select_polygon`) or ``{"type": "box",
+        "x_range": (x0, x1), "y_range": (y0, y1)}``, as ``DatashaderRenderer.on_selection_request``
+        passes it. The query is the core index the browser runs on resident points, so both
+        give the same bitmask for the same coordinates.
+        """
+        kind = request.get("type")
+        if kind == "polygon":
+            words = self.index.select_polygon(np.asarray(request["polygon"], dtype=np.float64))
+        elif kind == "box":
+            words = self.index.select_box(tuple(request["x_range"]), tuple(request["y_range"]))
+        else:
+            raise ValueError(f"unknown selection type {kind!r}, expected 'polygon' or 'box'")
+        return Selection.from_words(len(self), words)
+
+    def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """The ``k`` rows nearest to ``(x, y)`` within ``max_dist``, with their column values.
+
+        ``request`` has ``x``, ``y``, optional ``k`` (1), ``max_dist`` and ``columns``, as
+        ``DatashaderRenderer.on_hover_request`` passes it. Returns ``{"rows": [...], "data":
+        {column: [...]}}``, nearest first; ``columns`` may name ``x``, ``y``, values columns
+        and categorical columns (as integer codes). Unknown columns are left out.
+        """
+        rows = self.index.nearest(
+            float(request["x"]),
+            float(request["y"]),
+            int(request.get("k", 1)),
+            request.get("max_dist"),
+        )
+        rows = rows.astype(np.int64)
+        cols = {
+            "x": self.x,
+            "y": self.y,
+            **self._values,
+            **{k: c for k, (c, _) in self._categories.items()},
+        }
+        data = {c: cols[c][rows].tolist() for c in request.get("columns") or () if c in cols}
+        return {"rows": rows.tolist(), "data": data}
 
 
 def _is_categorical(col: Any) -> bool:

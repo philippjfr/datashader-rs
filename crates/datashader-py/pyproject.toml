@@ -4,13 +4,13 @@ build-backend = "maturin"
 
 [project]
 name = "datashader-rs"
-description = "Fast datashader-compatible 2D point aggregation in Rust, with a Metal GPU backend on macOS"
+description = "Fast datashader-compatible 2D point aggregation in Rust, with GPU backends on wgpu (Vulkan, Metal, DX12) and Metal"
 readme = "README.md"
 license = "BSD-3-Clause"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.22"]
 dynamic = ["version"]
-keywords = ["datashader", "aggregation", "rasterization", "visualization", "gpu", "metal"]
+keywords = ["datashader", "aggregation", "rasterization", "visualization", "gpu", "wgpu", "vulkan", "metal"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
