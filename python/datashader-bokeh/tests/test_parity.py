@@ -169,6 +169,8 @@ def test_server_and_client_draw_the_same(browser, parity_server, name, agg, back
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=60000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=60000)
         assert client.evaluate(STATE_JS)["active_backend"] == backend
+        origin = client.evaluate("() => { const {r} = window.__ds(); return [r.points.ox, r.points.oy, r.model.origin] }")
+        assert origin[:2] == list(origin[2]), origin
         assert srv.evaluate(STATE_JS)["active_backend"] == "server"
         failures = []
         for i, (xr, yr) in enumerate(parity.views(name)):

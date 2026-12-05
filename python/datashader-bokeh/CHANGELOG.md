@@ -16,3 +16,4 @@ First release.
 - `aggregation="server"`: the browser asks the server for each view's aggregate (`aggregate_request`, answered through `on_aggregate_request`) and shades it with the same shading and hover as client mode, dropping stale responses. `datashader_bokeh.wire` encodes the aggregate wire format v1.
 - `datashader_bokeh.resolver.resolve`, which decides whether a plot aggregates in the browser or on the server from the dataset's policy, the reduction and the browser's reported capabilities and bandwidth, with an `aggregation='auto'|'client'|'server'` override.
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).
+- `DatashaderRenderer.origin`, the float64 point the browser offsets coordinates from. Set it to `AggregationService.origin` and server mode draws the same aggregate and pixels as client mode on the WASM and JS CPU backends.

@@ -140,6 +140,20 @@ The callback returns a `(height, width)` array (`(height, width, ncat)` for `cou
 
 The request comes from the browser, so the renderer checks it first and ignores one whose `agg`, `values`, `category` or `categories` differ from its own, whose ranges are not finite or whose size is above 16384 pixels a side. It also carries `column`, the column the reduction reads, so `datashader_rs.AggregationService(...).handle` can answer it directly.
 
+### Same picture in both modes
+
+A `ds.Canvas` aggregate follows datashader's float64 pixel rule, while the browser stores coordinates as float32 offsets from an origin and bins in float32, so a few points within float32 rounding of a pixel edge (3 to 5 in 1e5 on normally distributed data) land one pixel apart. For a plot that switches between server and client mode, aggregate with `AggregationService(..., origin="min")` and give the renderer the same origin; server-mode aggregates are then identical to the WASM and JS CPU backends' cell for cell, and the pixels with them:
+
+```python
+from datashader_rs import AggregationService
+
+svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, origin="min")
+renderer = DatashaderRenderer(aggregation="server", x="x", y="y", values="v", origin=svc.origin, ...)
+renderer.on_aggregate_request(svc.handle)
+```
+
+WebGPU bins with the same float32 rule but its arithmetic is up to the GPU, so it is held to the same totals and at most a few edge pixels apart.
+
 ### Choosing client or server
 
 `datashader_bokeh.resolver.resolve` decides where a plot's aggregation runs. A dataset whose rows may not leave the server (`client_rows_allowed=False`) is always aggregated on the server, and so are reductions and geometries the browser cannot aggregate yet (std, first, last, lines, rasters, more than 256 categories). Otherwise the rows go to the browser when they fit its budget: about 1e7 rows on WebGPU, 5e6 on WASM and 2e6 on the JS CPU loop, lowered by `navigator.deviceMemory`, the WebGPU buffer limits, wasm32's 4 GiB and the time to send them at the measured bandwidth (at most 5 s). `aggregation="client"` or `"server"` overrides the budget, never the policy.
