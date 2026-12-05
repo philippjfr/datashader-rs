@@ -23,6 +23,11 @@ def _num(value):
     return value
 
 
+def _pos(value):
+    value = _num(value)
+    return value if value is not None and value > 0 else None
+
+
 def _bool(value):
     return value if isinstance(value, bool) else None
 
@@ -49,7 +54,7 @@ class GpuAdapter:
 
     @classmethod
     def from_report(cls, report: Mapping[str, Any]) -> GpuAdapter:
-        limits = {k: v for k, v in _map(report.get("limits")).items() if isinstance(k, str) and _num(v) is not None}
+        limits = {k: v for k, v in _map(report.get("limits")).items() if isinstance(k, str) and _pos(v) is not None}
         features = report.get("features")
         return cls(
             vendor=_str(report.get("vendor")),
@@ -87,7 +92,7 @@ class Bandwidth:
         mbps = _num(report.get("mbps"))
         if mbps is None or mbps <= 0:
             return None
-        nbytes = _num(report.get("bytes"))
+        nbytes = _pos(report.get("bytes"))
         return cls(
             mbps=float(mbps),
             source=_str(report.get("source")) or "unknown",
@@ -137,13 +142,13 @@ class ClientCapabilities:
         gpu = report.get("webgpu")
         wasm = _map(report.get("wasm"))
         bandwidth = report.get("bandwidth")
-        heap = _num(report.get("js_heap_limit_bytes"))
-        cores = _num(report.get("hardware_concurrency"))
+        heap = _pos(report.get("js_heap_limit_bytes"))
+        cores = _pos(report.get("hardware_concurrency"))
         backends = report.get("backends")
         return cls(
             version=version,
             webgpu=GpuAdapter.from_report(gpu) if isinstance(gpu, Mapping) else None,
-            device_memory_gb=_num(report.get("device_memory_gb")),
+            device_memory_gb=_pos(report.get("device_memory_gb")),
             js_heap_limit_bytes=None if heap is None else int(heap),
             hardware_concurrency=None if cores is None else int(cores),
             cross_origin_isolated=_bool(report.get("cross_origin_isolated")),

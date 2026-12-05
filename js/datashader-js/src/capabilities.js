@@ -125,8 +125,10 @@ export async function capabilities({ bandwidthUrl, bandwidthTimeoutMs = 5000 } =
 }
 
 /**
- * Download `url` without the cache and return the throughput. The first byte is not timed,
- * so the result is not dominated by latency for responses of a few hundred KB and up.
+ * Download `url` without the cache and return the throughput, timed from the request to the
+ * last byte. A small probe that arrives in one chunk would otherwise read as near-instant;
+ * counting the round trip errs low instead, which keeps a resolver from shipping points on
+ * an inflated number. Probes of a few hundred KB and up are dominated by the transfer.
  * @param {string} url
  * @param {{timeoutMs?: number}} [options]
  * @returns {Promise<BandwidthEstimate | null>} Null when no bytes arrived.
@@ -135,14 +137,15 @@ export async function measureBandwidth(url, { timeoutMs = 5000 } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let bytes = 0;
-  let t0 = 0;
-  let t1 = 0;
+  const t0 = performance.now();
+  let t1 = t0;
   try {
     const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
-    if (!res.ok || !res.body) return null;
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      return null;
+    }
     const reader = res.body.getReader();
-    t0 = performance.now();
-    t1 = t0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -202,7 +205,8 @@ function wasmCapabilities(coi) {
 
 /**
  * Throughput of the page's own larger same-origin (or Timing-Allow-Origin) downloads that
- * were not served from the cache, timed from first to last byte.
+ * were not served from the cache, timed from the request to the last byte. Overlapping
+ * downloads are summed, which errs low.
  * @returns {BandwidthEstimate | null}
  */
 function resourceTimingBandwidth() {
@@ -212,9 +216,10 @@ function resourceTimingBandwidth() {
   let ms = 0;
   for (const type of ['navigation', 'resource']) {
     for (const e of perf.getEntriesByType(type)) {
-      if (!(e.transferSize >= MIN_TIMED_BYTES) || !(e.responseStart > 0)) continue;
+      // requestStart is 0 for cross-origin responses without Timing-Allow-Origin.
+      if (!(e.transferSize >= MIN_TIMED_BYTES) || !(e.requestStart > 0)) continue;
       bytes += e.transferSize;
-      ms += e.responseEnd - e.responseStart;
+      ms += e.responseEnd - e.requestStart;
     }
   }
   return bytes > 0 ? throughput(bytes, ms, 'resource-timing') : null;
