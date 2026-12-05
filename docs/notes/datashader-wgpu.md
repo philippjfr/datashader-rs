@@ -104,4 +104,6 @@ wgpu 31 accepts `parking_lot` 0.13, whose `lock_api` 0.5 does not compile with `
 
 ## wasm32
 
-`cargo build -p datashader-wgpu --target wasm32-unknown-unknown` builds with wgpu's WebGPU backend (no rayon, no pollster; `Context::new_async`, `aggregate_async` and `count_cat_async`, times reported as 0). It has not been run in a browser.
+`cargo build -p datashader-wgpu --target wasm32-unknown-unknown` builds with wgpu's WebGPU backend (no rayon, no pollster; `Context::new_async`, `aggregate_async` and `count_cat_async`, times reported as 0).
+
+A throwaway wasm-bindgen harness (not in the repo) ran the crate in headless Chromium through `scripts/browser-lock.sh`: 2e5 points on a 97x61 canvas, compared with datashader-core in the same wasm module. With `--enable-unsafe-webgpu --ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan` Chrome used the TITAN RTX (adapter vendor nvidia, architecture turing), and count, mean (fixed point) and count_cat matched core exactly. Without `--ignore-gpu-blocklist` and `DefaultANGLEVulkan` it falls back to SwiftShader; the results matched there too. The first browser run also found that Chrome's WGSL compiler (Tint) rejects a NaN in a constant expression, `bitcast<f32>(0x7fc00000u)`, which naga had accepted natively, so the kernels avoid NaN constants. No browser timings were taken.
