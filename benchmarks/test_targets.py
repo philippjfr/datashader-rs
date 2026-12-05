@@ -107,6 +107,8 @@ def test_pending_rows_name_their_task(doc):
     pending = [r for r in doc["results"] if r["status"] == "pending"]
     assert {r["target"] for r in pending} >= {"label_edit", "selection_to_python"}
     assert all(r["blocked_by"] for r in pending)
+    (cpu_lasso,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "cpu"]
+    assert cpu_lasso["status"] == "unsupported"
 
 
 def test_markdown_table(doc):

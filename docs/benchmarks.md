@@ -78,7 +78,7 @@ WebGPU).
   "config": {"sizes", "backends", "targets", "canvas", "frames", "runs", ...},
   "results": [
     {"target": "pan_zoom", "backend": "webgpu", "n": 1000000,
-     "status": "ok" | "wrong" | "error" | "skipped" | "pending",
+     "status": "ok" | "wrong" | "error" | "skipped" | "pending" | "unsupported",
      "metric": {"name": "fps_median", "value": 120.5, "unit": "fps", "runs": [...]},
      "goal": {"op": ">=", "value": 30, "unit": "fps", "met": true} | null,
      "runs": [{...every number the scenario measured...}],
@@ -88,7 +88,7 @@ WebGPU).
 ```
 
 `wrong` means the scenario ran but its correctness check failed; `skipped` means WebGPU had no
-hardware adapter. `goal` is null where the target table has none (other sizes, the JS CPU
+hardware adapter; `unsupported` marks a scenario a backend will not get (lasso on JS CPU). `goal` is null where the target table has none (other sizes, the JS CPU
 backend). New fields may be added within a version; renaming or removing one bumps it.
 
 ## Latest numbers

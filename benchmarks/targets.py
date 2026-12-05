@@ -70,7 +70,8 @@ TARGETS = {
             }
         },
         "default_metric": ("lasso_ms_median", "ms"),
-        "unsupported": {"webgpu": "T07", "cpu": "no JS CPU lasso (JS CPU is a frozen fallback)"},
+        "pending_for": {"webgpu": "T07"},
+        "unsupported": {"cpu": "JS CPU is a frozen fallback"},
     },
     "label_edit": {
         "title": "Label edit visible",
@@ -478,9 +479,12 @@ def suite(args):
                 for backend in args.backends:
                     if "pending" in spec:
                         r = result(scenario, backend, n, "pending", blocked_by=spec["pending"])
+                    elif backend in spec.get("pending_for", {}):
+                        why = spec["pending_for"][backend]
+                        r = result(scenario, backend, n, "pending", blocked_by=why)
                     elif backend in spec.get("unsupported", {}):
                         why = spec["unsupported"][backend]
-                        r = result(scenario, backend, n, "pending", blocked_by=why)
+                        r = result(scenario, backend, n, "unsupported", error=why)
                     elif backend == "webgpu" and gpu_skip:
                         r = result(scenario, backend, n, "skipped", error=gpu_skip)
                     else:
@@ -531,6 +535,8 @@ def fmt(r):
         return ""
     if r["status"] == "pending":
         return f"pending ({r['blocked_by']})"
+    if r["status"] == "unsupported":
+        return "not planned"
     if r["status"] != "ok":
         return f"{r['status']}: {r.get('error', 'wrong result')}"[:60]
     m = r["metric"]
