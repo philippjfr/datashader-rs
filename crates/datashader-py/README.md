@@ -25,6 +25,20 @@ means = datashader_rs.points_aggregate(
 - Inputs are contiguous float64 arrays. NaN or out-of-range coordinates are dropped and NaN values skipped. The pixel mapping is datashader's, so counts, minima and maxima match exactly; parallel sums and means differ only by summation order.
 - The GIL is released while aggregating. `parallel=True` uses all cores; `strategy="auto"` then picks between per-thread canvases and a tiled pass. `auto_strategy(...)` reports its choice.
 
+## Selections
+
+`SpatialIndex(x, y)` answers box, polygon (lasso), radius and nearest-neighbour queries, `select(values, op, *args)` tests one column (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`), and both return or build a `Selection` bitmask. `query(expr, columns, index=None)` combines them in one expression, the same dicts datashader-js's `Points.query` takes:
+
+```python
+sel = datashader_rs.query(
+    {"and": [{"polygon": lasso}, {"where": "GENE", "op": "gt", "args": [2.0]}]},
+    columns,  # a dict or DataFrame of numeric columns
+    index=datashader_rs.SpatialIndex(x, y),
+)
+```
+
+Parts are `{"where": column, "op": op, "args": [...]}`, `{"box": [x0, x1, y0, y1]}`, `{"radius": [cx, cy, r]}`, `{"polygon": coords}`, `{"rows": selection}`, `{"and": [...]}`, `{"or": [...]}` and `{"not": expr}`. The spatial parts of an `and` run first and its predicates then only test the 64-row blocks they left non-empty, which pays off when rows are stored in spatial order (`RowOrder`).
+
 ## Shading and spreading
 
 ```python

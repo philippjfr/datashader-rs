@@ -196,6 +196,42 @@ export async function lasso({ backend, polygon, repeats }) {
 }
 
 /**
+ * Predicate selection over resident points: the rows whose category is in `codes`, alone and
+ * combined with the lasso as one query. Every leaf runs where the points are (WebGPU: the
+ * where.wgsl pass and the lasso pass; WASM: datashader-core on the stored columns) and the
+ * bitmasks combine on the CPU. Both first calls (pipeline compilation, index build) are
+ * reported on their own.
+ */
+export async function predicate({ backend, polygon, codes, repeats }) {
+  if (backend !== 'wasm' && backend !== 'webgpu') throw new Error(`no predicate selection on ${backend}`);
+  const pts = await uploadCols(backend);
+  try {
+    const where = { where: 'categories', op: 'in', args: codes };
+    const query = { and: [{ polygon: Float64Array.from(polygon) }, where] };
+    const out = {};
+    const timed = async (f, key) => {
+      let t = performance.now();
+      let sel = await f();
+      out[`first_${key}_ms`] = performance.now() - t;
+      const times = [];
+      for (let i = 0; i < repeats; i++) {
+        t = performance.now();
+        sel = await f();
+        times.push(performance.now() - t);
+      }
+      out[`${key}_ms_median`] = med(times);
+      out[`${key}_ms_max`] = Math.max(...times);
+      out[`${key}_selected`] = sel.count();
+    };
+    await timed(() => pts.selectWhere('categories', 'in', codes), 'predicate');
+    await timed(() => pts.query(query), 'query');
+    return out;
+  } finally {
+    pts.destroy();
+  }
+}
+
+/**
  * Load: fetch x, y and the category column (the runner throttles the page's network), upload
  * and draw the first count_cat frame. Timed from before the first request.
  */

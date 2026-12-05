@@ -11,7 +11,8 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use datashader_core::selection::{select, Predicate, Selection};
+use datashader_core::index::{GridIndex, Polygon};
+use datashader_core::selection::{select, ColumnRef, Predicate, Query, Selection, Shape, Table};
 use rayon::prelude::*;
 
 struct Rng(u64);
@@ -97,6 +98,80 @@ fn par_count(a: &Selection) -> usize {
         .sum()
 }
 
+/// Morton key of a point in the unit square, 16 bits per axis.
+fn morton(x: f64, y: f64) -> u64 {
+    let spread = |v: f64| {
+        let mut v = (v.clamp(0.0, 1.0) * 65535.0) as u64;
+        v = (v | v << 16) & 0x0000_ffff_0000_ffff;
+        v = (v | v << 8) & 0x00ff_00ff_00ff_00ff;
+        v = (v | v << 4) & 0x0f0f_0f0f_0f0f_0f0f;
+        v = (v | v << 2) & 0x3333_3333_3333_3333;
+        (v | v << 1) & 0x5555_5555_5555_5555
+    };
+    spread(x) | spread(y) << 1
+}
+
+/// A lasso and a value predicate as one query against computing both masks and and-ing them,
+/// with rows in random order and in Morton order (as RowOrder lays them out): skipping the
+/// words the lasso left empty only pays when nearby points share words.
+fn query_bench(n: usize, reps: usize, rng: &mut Rng) {
+    let star: Vec<f64> = (0..24)
+        .flat_map(|k| {
+            let a = std::f64::consts::PI * k as f64 / 12.0;
+            let r = if k % 2 == 0 { 0.15 } else { 0.07 };
+            [0.4 + r * a.cos(), 0.6 + r * a.sin()]
+        })
+        .collect();
+    let lasso = Polygon::from_interleaved(&star, &[]).unwrap();
+    let pred = Predicate::Gt(0.5);
+    println!(
+        "\n| lasso and value > 0.5 | rows | lasso rows | selected | lasso + select + and ms \
+         | query ms | serial: lasso + select + and ms | serial: query ms |\n\
+         |---|---|---|---|---|---|---|---|"
+    );
+    let mut pts: Vec<(f64, f64, f32)> = (0..n)
+        .map(|_| (rng.unit(), rng.unit(), rng.unit() as f32))
+        .collect();
+    for order in ["random", "morton"] {
+        if order == "morton" {
+            pts.sort_by_key(|p| morton(p.0, p.1));
+        }
+        let x: Vec<f64> = pts.iter().map(|p| p.0).collect();
+        let y: Vec<f64> = pts.iter().map(|p| p.1).collect();
+        let v: Vec<f32> = pts.iter().map(|p| p.2).collect();
+        let index = GridIndex::new(&x, &y).unwrap();
+        let table = Table::new(n)
+            .column("v", ColumnRef::F32(&v))
+            .unwrap()
+            .coords(&x, &y, &index)
+            .unwrap();
+        let q = Query::And(vec![
+            Query::Within(Shape::Polygon(Box::new(lasso.clone()))),
+            Query::r#where("v", pred.clone()),
+        ]);
+        let separate = |parallel| {
+            let mut s = Selection::new(n);
+            index.select(&x, &y, &lasso, s.words_mut()).unwrap();
+            s.and_assign(&select(&v, &pred, parallel));
+            s
+        };
+        let want = separate(true);
+        let got = q.evaluate(&table, true).unwrap();
+        assert_eq!(got, want);
+        let mut in_lasso = Selection::new(n);
+        index.select(&x, &y, &lasso, in_lasso.words_mut()).unwrap();
+        println!(
+            "| {order} | {n} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |",
+            in_lasso.count(),
+            got.count(),
+            time(reps, || separate(true)),
+            time(reps, || q.evaluate(&table, true).unwrap()),
+            time(reps, || separate(false)),
+            time(reps, || q.evaluate(&table, false).unwrap()),
+        );
+    }
+}
+
 fn main() {
     let sizes: Vec<usize> = std::env::args()
         .skip(1)
@@ -114,6 +189,7 @@ fn main() {
         let b = random(n, 0.5, &mut rng);
         let reps = 21;
         println!("\n## n = {n}\n");
+        query_bench(n, reps, &mut rng);
         println!("| op | ms |\n|---|---|");
         let row = |name: &str, ms: f64| println!("| {name} | {ms:.3} |");
         row("and (by value)", time(reps, || &a & &b));

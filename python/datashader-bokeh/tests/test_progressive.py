@@ -132,6 +132,36 @@ def test_unparseable_report_uses_the_unknown_client_budget():
     assert p.decision.reason == "no-capabilities" and p.state == "server"
 
 
+def test_close_hands_the_renderer_to_another_start():
+    r = renderer(agg="count")
+    seen = []
+    first = ProgressiveStart(r, make(), aggregate=lambda cols, req: seen.append("first"), chunk_rows=300)
+    first.close()
+    assert first.state == "closed"
+    second = ProgressiveStart(r, make(500, seed=1), aggregate=lambda cols, req: seen.append("second"))
+    r.set_from_json("capabilities", REPORT)
+    assert first.decision is None and second.state == "streaming"
+    assert len(r.source.data["x"]) == 500
+    ack(r)
+    assert second.state == "client" and r.aggregation == "client"
+    second.close()
+    r.set_from_json(
+        "aggregate_request",
+        {
+            "id": 1,
+            "x_range": [0, 1],
+            "y_range": [0, 1],
+            "width": 4,
+            "height": 4,
+            "agg": "count",
+            "values": "v",
+            "category": "cat",
+            "categories": ["a", "b", "c"],
+        },
+    )
+    assert seen == []
+
+
 def test_answers_requests_from_the_quantized_columns():
     seen = []
     r = renderer(agg="count")
@@ -223,8 +253,11 @@ APP = textwrap.dedent(
 
 @pytest.fixture(scope="module")
 def app_url(tmp_path_factory):
-    d = tmp_path_factory.mktemp("progressive_app")
-    (d / "main.py").write_text(APP.format(tests=TESTS))
+    yield from serve_app(tmp_path_factory.mktemp("progressive_app"), APP.format(tests=TESTS), "?agg=count&backend=cpu")
+
+
+def serve_app(d, source, probe):
+    (d / "main.py").write_text(source)
     log = d / "bokeh.log"
     with socket.socket() as s:
         s.bind(("localhost", 0))
@@ -240,7 +273,7 @@ def app_url(tmp_path_factory):
             if proc.poll() is not None:
                 pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
             try:
-                urllib.request.urlopen(f"{url}?agg=count&backend=cpu", timeout=5).close()
+                urllib.request.urlopen(f"{url}{probe}", timeout=5).close()
                 break
             except OSError:
                 time.sleep(1)
@@ -296,6 +329,58 @@ def test_switch_to_client_is_invisible(browser, app_url, agg, backend):
         set_view(pg, (-0.5, 2.5), (-0.4, 2.1))
         state = pg.evaluate(STATE_JS)
         assert state["stats"]["requests"] == requests and state["stats"]["aggregations"] >= 2
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+# ---------------------------------------------------------------- Bokeh server, hand-over to a successor
+
+SUCCESSOR_APP = textwrap.dedent(
+    """
+    import numpy as np
+    from bokeh.io import curdoc
+    from bokeh.plotting import figure
+
+    from datashader_bokeh import DatashaderRenderer, ProgressiveStart
+
+    def points(seed):
+        rng = np.random.default_rng(seed)
+        return {{"x": rng.normal(0, 1, 5000), "y": rng.normal(0, 1, 5000)}}
+
+    fig = figure(width=400, height=300, x_range=(-4, 4), y_range=(-4, 4))
+    r = DatashaderRenderer(x="x", y="y", agg="count", backend="cpu")
+    starts = [ProgressiveStart(r, points(0), aggregate=lambda cols, req: None)]
+
+    def swap(attr, old, new):
+        if new == ["swap"]:
+            starts[-1].close()
+            starts.append(ProgressiveStart(r, points(1), aggregate=lambda cols, req: None))
+
+    def mark(attr, old, new):
+        r.name = f"{{len(starts)}}:{{starts[-1].state}}"
+
+    r.on_change("tags", swap)
+    r.on_change("aggregation", mark)
+    fig.renderers.append(r)
+    curdoc().add_root(fig)
+    """
+)
+
+
+@pytest.fixture(scope="module")
+def successor_url(tmp_path_factory):
+    yield from serve_app(tmp_path_factory.mktemp("successor_app"), SUCCESSOR_APP.format(), "")
+
+
+def test_successor_with_the_same_rows_reaches_client(browser, successor_url):
+    """A successor sends as many rows as its predecessor, so its acknowledgement repeats the last count."""
+    pg = open_raw(browser, successor_url)
+    try:
+        pg.wait_for_function("() => window.__ds().r.model.name == '1:client'", timeout=30000)
+        pg.evaluate('() => { window.__ds().r.model.tags = ["swap"] }')
+        pg.wait_for_function("() => window.__ds().r.model.name == '2:client'", timeout=30000)
+        assert pg.evaluate("() => window.__ds().r.model.received_rows") == 5000
         assert not pg.errors, pg.errors
     finally:
         pg.close()

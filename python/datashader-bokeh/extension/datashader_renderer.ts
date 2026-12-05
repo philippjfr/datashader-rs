@@ -9,7 +9,7 @@ import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
-import {color2hexrgb} from "@bokehjs/core/util/color"
+import {color2hexrgb, color2rgba} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
@@ -133,6 +133,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // client aggregate replaces it.
   private handoff: Aggregate | null = null
   private received_timer: ReturnType<typeof setTimeout> | null = null
+  private received_replaced = false
   // Selections and row hovers: local on resident points, otherwise asked of the server.
   private readonly local_index = new LocalIndex(() => [this.column(this.model.x), this.column(this.model.y)])
   private readonly selections = new ServerQueries<ArrayBuffer>()
@@ -211,6 +212,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private _source: ColumnDataSource | null = null
   private readonly _on_data = () => {
     this.data_changed()
+    this.received_replaced = true
     this.report_received()
   }
   private readonly _on_stream = () => this.stream_changed()
@@ -252,6 +254,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.received_timer = setTimeout(() => {
       this.received_timer = null
       const n = this.model.source.get_length() ?? 0
+      // New data with as many rows as the data it replaced (a successor progressive start) must
+      // still reach the server as a change, or it never sees the acknowledgement.
+      if (this.received_replaced && this.model.received_rows === n) {
+        this.model.received_rows = null
+      }
+      this.received_replaced = false
       if (this.model.received_rows !== n) {
         this.model.received_rows = n
       }
@@ -531,7 +539,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       colorKey = Object.fromEntries(entries.map(([k, c]) => [k, color2hexrgb(c)]))
     }
     return {
-      cmap: model.cmap,
+      cmap: typeof model.cmap == "string" ? model.cmap : model.cmap.map((c) => {
+        const [r, g, b] = color2rgba(c)
+        return [r, g, b] as [number, number, number]
+      }),
       how: model.how,
       background: this.background,
       colorKey,
@@ -1032,7 +1043,7 @@ export namespace DatashaderRenderer {
     categories: p.Property<string[] | null>
     agg: p.Property<Reduction>
     how: p.Property<How>
-    cmap: p.Property<string>
+    cmap: p.Property<string | Color[]>
     background: p.Property<Color | null>
     color_key: p.Property<Color[] | Dict<Color> | Map<string, Color> | null>
     alpha: p.Property<number>
@@ -1087,7 +1098,7 @@ export class DatashaderRenderer extends Renderer {
       categories:     [ Nullable(List(Str)), null ],
       agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat"), "count" ],
       how:            [ Enum("linear", "log", "cbrt", "eq_hist"), "eq_hist" ],
-      cmap:           [ Str, "viridis" ],
+      cmap:           [ Or(Str, List(Color)), "viridis" ],
       background:     [ Nullable(Color), null ],
       color_key:      [ Nullable(Or(List(Color), Dict(Color))), null ],
       alpha:          [ Int, 255 ],

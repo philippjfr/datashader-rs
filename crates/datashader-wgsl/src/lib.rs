@@ -18,6 +18,9 @@ pub const SPREAD: &str = include_str!("spread.wgsl");
 /// Spatial selection into a row bitmask: entry points `select_box`, `select_radius` and
 /// `select_polygon`. Polygons are packed by [`pack_polygon`].
 pub const SELECT: &str = include_str!("select.wgsl");
+/// Predicate selection on a resident f32 or i32 column into a row bitmask: entry point
+/// `select_where`. Thresholds become key ranges through [`f32_key_range`] and [`i32_key_range`].
+pub const WHERE: &str = include_str!("where.wgsl");
 
 /// The declaration of the present pass's target in [`SPREAD`]. A storage texture's format is
 /// part of its type and cannot be an override, so hosts substitute the target's format.
@@ -41,6 +44,69 @@ pub const SPREAD_MAX_PX: u32 = 16;
 pub const SELECT_MAX_EDGES: u32 = 65536;
 /// Most y strips [`pack_polygon`] buckets edges into.
 pub const SELECT_MAX_STRIPS: u32 = 4096;
+/// [`WHERE`] modes: keys in `lo..=hi`, keys in the sorted members, f32 NaN, f32 not NaN.
+pub const WHERE_RANGE: u32 = 0;
+pub const WHERE_IN: u32 = 1;
+pub const WHERE_ISNAN: u32 = 2;
+pub const WHERE_NOTNAN: u32 = 3;
+/// [`WHERE`] flags bit: the column holds i32 codes rather than f32 values.
+pub const WHERE_FLAG_INT: u32 = 1;
+/// Most members of an `in` test [`WHERE`] accepts.
+pub const WHERE_MAX_MEMBERS: u32 = 65536;
+
+/// The order-preserving key [`WHERE`] compares an f32 by: `a < b` iff `key(a) < key(b)` for
+/// non-NaN values, with `-0` and `+0` sharing a key and NaNs outside the range of the rest.
+pub fn key_f32(v: f32) -> u32 {
+    let w = v.to_bits();
+    if w == 0x8000_0000 {
+        0x8000_0000
+    } else if w & 0x8000_0000 != 0 {
+        !w
+    } else {
+        w | 0x8000_0000
+    }
+}
+
+/// The order-preserving key [`WHERE`] compares an i32 code by.
+pub fn key_i32(v: i32) -> u32 {
+    v as u32 ^ 0x8000_0000
+}
+
+/// The inclusive key range of the f32 values `v` with `lo <= v` (`lo < v` if `lo_open`) and
+/// `v <= hi` (`v < hi` if `hi_open`), compared exactly as f64 like datashader-core does, or
+/// `None` when no f32 passes. Pass `-inf` and `+inf` (closed) for a missing bound.
+pub fn f32_key_range(lo: f64, lo_open: bool, hi: f64, hi_open: bool) -> Option<(u32, u32)> {
+    const INF: u32 = 0xff80_0000; // key_f32(+inf)
+    const NEG_INF: u32 = 0x007f_ffff; // key_f32(-inf)
+    if lo.is_nan() || hi.is_nan() {
+        return None;
+    }
+    // Nearest f32, then one step past it if it fails the bound.
+    let c = lo as f32;
+    let mut klo = key_f32(c);
+    if (c as f64) < lo || (lo_open && c as f64 == lo) {
+        if klo >= INF {
+            return None;
+        }
+        klo += 1;
+    }
+    let c = hi as f32;
+    let mut khi = key_f32(c);
+    if (c as f64) > hi || (hi_open && c as f64 == hi) {
+        if khi <= NEG_INF {
+            return None;
+        }
+        khi -= 1;
+    }
+    (klo <= khi).then_some((klo, khi))
+}
+
+/// The key range of the i32 codes in `lo..=hi`, or `None` when none are.
+pub fn i32_key_range(lo: i128, hi: i128) -> Option<(u32, u32)> {
+    let lo = lo.max(i32::MIN as i128);
+    let hi = hi.min(i32::MAX as i128);
+    (lo <= hi).then(|| (key_i32(lo as i32), key_i32(hi as i32)))
+}
 
 /// [`SPREAD`] with the present pass writing a storage texture of `format` (a WGSL texel
 /// format such as `bgra8unorm`).
@@ -239,6 +305,7 @@ pub fn js_module() -> String {
         ("SHADE_WGSL", SHADE),
         ("SPREAD_WGSL", SPREAD),
         ("SELECT_WGSL", SELECT),
+        ("WHERE_WGSL", WHERE),
     ] {
         let body = src
             .replace('\\', "\\\\")
@@ -257,6 +324,12 @@ pub fn js_module() -> String {
         ("SPREAD_MAX_PX", SPREAD_MAX_PX as i64),
         ("SELECT_MAX_EDGES", SELECT_MAX_EDGES as i64),
         ("SELECT_MAX_STRIPS", SELECT_MAX_STRIPS as i64),
+        ("WHERE_RANGE", WHERE_RANGE as i64),
+        ("WHERE_IN", WHERE_IN as i64),
+        ("WHERE_ISNAN", WHERE_ISNAN as i64),
+        ("WHERE_NOTNAN", WHERE_NOTNAN as i64),
+        ("WHERE_FLAG_INT", WHERE_FLAG_INT as i64),
+        ("WHERE_MAX_MEMBERS", WHERE_MAX_MEMBERS as i64),
     ] {
         s += &format!("export const {name} = {v};\n");
     }
@@ -296,6 +369,73 @@ mod tests {
         assert_eq!(d(0, 1, 1, 0).0, f64::INFINITY);
         assert!(d(0, 2, 3, 0).0.is_nan());
         assert!(d(7, 0, 0, 0).0.is_nan());
+    }
+
+    #[test]
+    fn f32_key_ranges_are_exact() {
+        let vals = [
+            f32::NEG_INFINITY,
+            -f32::MAX,
+            -1.5,
+            -f32::from_bits(1),
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            0.1,
+            1.0,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+            -f32::NAN,
+        ];
+        let bounds = [
+            f64::NEG_INFINITY,
+            -1e300,
+            -1.5,
+            -1e-50,
+            0.0,
+            -0.0,
+            1e-50,
+            0.1,
+            0.1f32 as f64,
+            1.0,
+            3.5e38,
+            1e300,
+            f64::INFINITY,
+        ];
+        for &lo in &bounds {
+            for &hi in &bounds {
+                for lo_open in [false, true] {
+                    for hi_open in [false, true] {
+                        let r = f32_key_range(lo, lo_open, hi, hi_open);
+                        for &v in &vals {
+                            let f = v as f64;
+                            let want = (if lo_open { f > lo } else { f >= lo })
+                                && (if hi_open { f < hi } else { f <= hi });
+                            let k = key_f32(v);
+                            let got = r.is_some_and(|(a, b)| a <= k && k <= b);
+                            assert_eq!(got, want, "{v} in {lo} {lo_open} {hi} {hi_open}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(f32_key_range(f64::NAN, false, 1.0, false), None);
+    }
+
+    #[test]
+    fn i32_key_ranges() {
+        let r = i32_key_range(-1, 3).unwrap();
+        for c in [i32::MIN, -2, -1, 0, 3, 4, i32::MAX] {
+            let k = key_i32(c);
+            assert_eq!(r.0 <= k && k <= r.1, (-1..=3).contains(&c), "{c}");
+        }
+        assert_eq!(i32_key_range(5, 4), None);
+        assert_eq!(i32_key_range(1 << 40, i128::MAX), None);
+        assert_eq!(
+            i32_key_range(i128::MIN, i128::MAX),
+            Some((key_i32(i32::MIN), key_i32(i32::MAX)))
+        );
     }
 
     #[test]
