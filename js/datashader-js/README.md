@@ -50,6 +50,10 @@ The generated declarations (`src/*.d.ts`) document every option.
 
 `backend` is `'auto'` (default), `'webgpu'`, `'wasm'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM when its entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`), the CPU backends in float64.
 
+### JS CPU fallback
+
+The `'cpu'` backend is a plain typed-array loop with no WASM and no WebGPU, for pages whose Content Security Policy blocks WebAssembly (no `'wasm-unsafe-eval'`) and browsers without either. It is frozen at the 0.1 feature set: `count`, `sum`, `mean`, `min`, `max` and `count_cat` (listed in `CPU_REDUCTIONS`), resident points and `Points.write`. Features added later go into datashader-core, and so the WASM backend, and into WebGPU; on `'cpu'` they throw `NotSupportedError` (with `feature` and `backend` fields) instead of computing something different. Pages that can load WASM should import `datashader-js/wasm` so `'auto'` and `fallbackBackend()` prefer it.
+
 ### WASM
 
 The WASM backend runs [datashader-wasm](https://www.npmjs.com/package/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
@@ -85,7 +89,7 @@ If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM k
 
 ### Custom backends
 
-Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`. `gpu: true` keeps a backend out of `fallbackBackend()`.
+Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`. `gpu: true` keeps a backend out of `fallbackBackend()`. A subclass that implements only some reductions overrides the `reductions` getter, and `Canvas.points` throws `NotSupportedError` for the rest.
 
 ## Browser requirements
 

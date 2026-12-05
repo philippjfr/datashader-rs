@@ -39,15 +39,18 @@
 mod auto;
 mod axis;
 mod error;
+pub mod index;
 mod kernels;
 mod layout;
 mod reduction;
+pub mod selection;
 mod strategy;
 #[cfg(feature = "parallel")]
 mod tiled;
 
 pub use crate::axis::{Axis, Canvas};
 pub use crate::error::Error;
+pub use crate::index::GridIndex;
 pub use crate::layout::Output;
 pub use crate::reduction::Reduction;
 pub use crate::strategy::{Kind, LayoutKind, Strategy, Tuning};

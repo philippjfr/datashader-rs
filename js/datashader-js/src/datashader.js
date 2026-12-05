@@ -1,7 +1,8 @@
 // datashader.js: browser-side 2D point aggregation and shading.
 //
 // Backends: WebGPU compute (global atomics into storage buffers) and a typed-array CPU loop;
-// others plug in through registerBackend().
+// others plug in through registerBackend(). The CPU loop is frozen: it is the fallback for pages
+// that cannot load WASM, and features added after 0.1 throw NotSupportedError there.
 // Pixel mapping follows datashader's Point._build_extend: scale = n / (hi - lo), floor(),
 // inclusive bounds with the upper bound folded into the last pixel, NaN and out-of-range
 // points dropped. Row 0 of an Aggregate is y_min, as in datashader.
@@ -15,6 +16,8 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread, SPREAD_MAX_PX } from './gpu_spread.js';
+
+export { Selection, select } from './selection.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i32,
 // round(v * 2^k), with k chosen so max|v| * 2^k lies in [2^FIXED_BITS, 2^31), and add it into a
@@ -84,6 +87,36 @@ const MAX_DISPATCH_X = 65535;
  * @type {Reduction[]}
  */
 export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat'];
+
+/**
+ * Reductions of the JS CPU backend. The backend is frozen as the fallback for pages that cannot
+ * load WASM (a Content Security Policy without 'wasm-unsafe-eval', for example): reductions
+ * added to {@link REDUCTIONS} later throw {@link NotSupportedError} on it.
+ * @type {readonly Reduction[]}
+ */
+export const CPU_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'count_cat']);
+
+/**
+ * Thrown when a backend does not implement a feature, such as a reduction or
+ * {@link Points#write}. Catch it to retry on another backend.
+ */
+export class NotSupportedError extends Error {
+  /**
+   * @param {string} feature What was asked for, e.g. "agg 'std'".
+   * @param {string} backend
+   * @param {string} [hint] Appended to the message.
+   */
+  constructor(feature, backend, hint = '') {
+    super(`${feature} is not supported on the ${backend} backend${hint ? `; ${hint}` : ''}`);
+    this.name = 'NotSupportedError';
+    /** @type {string} */
+    this.feature = feature;
+    /** @type {string} */
+    this.backend = backend;
+  }
+}
+
+const CPU_FROZEN_HINT = 'the JS CPU backend is frozen as the no-WASM fallback, import datashader-js/wasm or use WebGPU';
 
 /** Default cap in bytes on the (height, width, ncat) aggregate; override with Canvas({memoryLimit}). */
 export const DEFAULT_MEMORY_LIMIT = 512 * 2 ** 20;
@@ -453,6 +486,15 @@ export class Points {
   }
 
   /**
+   * Reductions this backend implements; {@link Canvas#points} throws {@link NotSupportedError}
+   * for the others. Defaults to all of {@link REDUCTIONS}.
+   * @returns {readonly Reduction[]}
+   */
+  get reductions() {
+    return REDUCTIONS;
+  }
+
+  /**
    * Overwrite or append rows in place, starting at row `start`, for streaming without a full
    * upload. Coordinates are offset by the origin fixed at upload. `n` grows to cover the rows
    * written; `start + x.length` must not exceed `capacity`. Columns the points were uploaded
@@ -464,7 +506,7 @@ export class Points {
    * @param {CategoryCodes | null} [categories]
    */
   write(start, x, y, values = null, categories = null) {
-    throw new Error(`backend '${this.backend}' does not support write`);
+    throw new NotSupportedError('write', this.backend);
   }
 
   /** Validate a write and convert its columns like {@link upload} does. */
@@ -504,6 +546,8 @@ export class Points {
   destroy() {}
 }
 
+// Frozen as the no-WASM fallback: new features go into datashader-core (and so the WASM backend)
+// and WebGPU, and throw NotSupportedError here instead of growing a third implementation.
 class CpuPoints extends Points {
   constructor(x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'cpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
@@ -525,6 +569,10 @@ class CpuPoints extends Points {
 
   get writable() {
     return true;
+  }
+
+  get reductions() {
+    return CPU_REDUCTIONS;
   }
 
   write(start, x, y, values = null, categories = null) {
@@ -1055,6 +1103,9 @@ export class Canvas {
     if (!resident && cat && !categories) throw new Error("agg 'count_cat' needs categories");
     const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
     try {
+      if (!pts.reductions.includes(agg)) {
+        throw new NotSupportedError(`agg '${agg}'`, pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+      }
       if (agg !== 'count' && !cat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
       if (cat) {
         if (!pts.hasCats) throw new Error("agg 'count_cat' needs categories uploaded with the points");
@@ -1109,6 +1160,7 @@ function relativeView(pts, xRange, yRange, width, height) {
 // ---------------------------------------------------------------------------
 
 function aggregateCpu(pts, width, height, xRange, yRange, agg) {
+  if (!CPU_REDUCTIONS.includes(agg)) throw new NotSupportedError(`agg '${agg}'`, 'cpu', CPU_FROZEN_HINT);
   const view = relativeView(pts, xRange, yRange, width, height);
   const { x, y, values, n } = pts;
   const ncell = width * height;

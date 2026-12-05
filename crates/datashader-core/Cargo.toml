@@ -23,3 +23,6 @@ rayon = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true
+
+[dev-dependencies]
+rayon = { workspace = true }
