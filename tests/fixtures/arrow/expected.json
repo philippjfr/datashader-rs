@@ -1782,11 +1782,13 @@
  "errors": {
   "lz4.arrows": "compress",
   "replacement.arrows": "replacement",
+  "deep_schema.arrows": "nested deeper",
   "truncated.arrows": "past the end"
  },
  "sha256": {
   "chunked.arrow": "ebc4a21309b6c04a6b93cbbf59543880e1fa4d042b1abc64fe2ba539a7bf685a",
   "chunked.arrows": "2aa617ae613419dab3eaecf122b6895f39b5f4ee8a112f30ca7de89a3fb71e55",
+  "deep_schema.arrows": "d5c7cd9acdc468588bb7bc02d1fbf2ccae23db66c09e2dd4ed0d3ea4be774f61",
   "empty.arrows": "c0e87ba74fa72289af93d06902f9f0ad12fe7cec2da71b5eceb1d14f9943cba2",
   "int8_index.arrows": "0843bc0dd5bc26dd5addd8c60bd293ad15303cc9d4eaad1f46c01e6e44477f91",
   "lz4.arrows": "df4947fece2eefd000a0e334f69467381b14a0d1da89c6ce41db948ba5a3537d",

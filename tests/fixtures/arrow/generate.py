@@ -118,6 +118,14 @@ def main():
     b["cat"] = pa.DictionaryArray.from_arrays(pa.array([0] * 10, pa.int32()), pa.array(["zeta"]))
     write_stream(HERE / "replacement.arrows", [a, b])
     errors["replacement.arrows"] = "replacement"
+    # 100 levels of list<list<...>>: the readers stop at 64 instead of recursing on.
+    deep_type = pa.int32()
+    for _ in range(100):
+        deep_type = pa.list_(deep_type)
+    deep = pa.schema([("x", pa.float64()), ("deep", deep_type)])
+    with ipc.new_stream(HERE / "deep_schema.arrows", deep) as w:
+        w.write_table(deep.empty_table())
+    errors["deep_schema.arrows"] = "nested deeper"
     data = (HERE / "single.arrows").read_bytes()
     (HERE / "truncated.arrows").write_bytes(data[: len(data) // 2])
     errors["truncated.arrows"] = "past the end"

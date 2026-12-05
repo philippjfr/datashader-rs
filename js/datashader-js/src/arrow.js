@@ -131,10 +131,15 @@ function intType(t, dflt = 0) {
   return `${t.u8(1, 0) ? '' : 'u'}int${bits}`;
 }
 
-function parseNode(field) {
+// The deepest nesting of child fields accepted in a schema.
+const MAX_DEPTH = 64;
+
+function parseNode(field, depth, budget) {
+  if (depth > MAX_DEPTH) fail(`schema nested deeper than ${MAX_DEPTH} levels`);
+  if (--budget.left < 0) fail('schema lists more fields than its metadata can hold');
   const typeId = field.u8(2, 0);
   const ty = field.table(3);
-  const children = field.tables(5).map(parseNode);
+  const children = field.tables(5).map((c) => parseNode(c, depth + 1, budget));
   let type;
   let buffers;
   let variadic = false;
@@ -344,7 +349,10 @@ export function readArrow(source) {
     if (headerType === 1 && header) {
       if (header.i16(0, 0) !== 0) fail('big-endian Arrow data is not supported');
       const fs = header.tables(1);
-      nodes = fs.map(parseNode);
+      // A Field table takes at least 16 bytes, so this never limits a real schema, but a
+      // flatbuffer that lists the same child table many times cannot expand exponentially.
+      const budget = { left: Math.floor(len / 8) };
+      nodes = fs.map((f) => parseNode(f, 0, budget));
       fields.length = 0;
       fs.forEach((f, i) => fields.push({ name: f.string(0) ?? '', type: nodes[i].type, dictionary: nodes[i].dictionary }));
       chunks.length = 0;
