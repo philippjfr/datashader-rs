@@ -25,6 +25,21 @@ means = datashader_rs.points_aggregate(
 - Inputs are contiguous float64 arrays. NaN or out-of-range coordinates are dropped and NaN values skipped. The pixel mapping is datashader's, so counts, minima and maxima match exactly; parallel sums and means differ only by summation order.
 - The GIL is released while aggregating. `parallel=True` uses all cores; `strategy="auto"` then picks between per-thread canvases and a tiled pass. `auto_strategy(...)` reports its choice.
 
+## Shading and spreading
+
+```python
+from datashader.colors import viridis
+from datashader_rs import tf
+
+img = tf.shade(counts, cmap=viridis, how="eq_hist")  # (height, width) uint32 RGBA
+img = tf.dynspread(img, threshold=0.5, max_px=3, image=True)
+img = tf.set_background(img, "black")
+```
+
+- `tf.shade`, `tf.spread`, `tf.dynspread` and `tf.set_background` follow `datashader.transfer_functions` and produce the same pixels for uint32, float32 and float64 aggregates (numpy arrays or the xarray aggregates of `ds.Canvas`), including 3D `(height, width, ncat)` count aggregates mixed with a `color_key`. Images are uint32 arrays of packed RGBA like `tf.shade(...).data`.
+- `cmap` is a list of colours (names, `'#rrggbb'` or `(r, g, b)`) or a single colour for an alpha ramp; matplotlib colormaps are not supported.
+- `spread` and `dynspread` need `image=True` for images, since both images and counts are uint32. `parallel=True` uses all cores in `shade`, `spread` and `dynspread`, with the same result.
+
 ## GPU (macOS)
 
 ```python

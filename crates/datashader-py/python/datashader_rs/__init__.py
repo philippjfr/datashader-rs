@@ -2,7 +2,8 @@
 
 `points_aggregate` and `points_count_cat` give the same grids as ``ds.Canvas.points`` with
 explicit ranges and linear axes. On macOS, `datashader_rs.metal` runs the same aggregation
-on the GPU.
+on the GPU. `datashader_rs.tf` shades and spreads aggregates like
+``datashader.transfer_functions``.
 
 `Selection` is a row bitmask with set operations and a compact wire encoding shared with
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
