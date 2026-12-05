@@ -1,0 +1,90 @@
+//! Every shader parses and validates with naga (wgpu's compiler), without a GPU, and the JS
+//! module datashader-js imports is up to date.
+
+use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+fn validate(name: &str, src: &str) {
+    let module = naga::front::wgsl::parse_str(src)
+        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+    Validator::new(ValidationFlags::all(), Capabilities::empty())
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+}
+
+fn entries(src: &str) -> Vec<String> {
+    naga::front::wgsl::parse_str(src)
+        .unwrap()
+        .entry_points
+        .iter()
+        .map(|e| e.name.clone())
+        .collect()
+}
+
+#[test]
+fn shaders_validate() {
+    validate("aggregate.wgsl", datashader_wgsl::AGGREGATE);
+    validate("resolve.wgsl", datashader_wgsl::RESOLVE);
+    validate("shade.wgsl", datashader_wgsl::SHADE);
+    for format in ["rgba8unorm", "bgra8unorm"] {
+        validate(
+            &format!("spread.wgsl ({format})"),
+            &datashader_wgsl::spread_for_format(format),
+        );
+    }
+}
+
+#[test]
+fn entry_points() {
+    use datashader_wgsl::*;
+    assert_eq!(
+        entries(AGGREGATE),
+        ["count", "count_cat", "max_key", "min_key", "sum_fixed"]
+    );
+    assert_eq!(entries(RESOLVE), ["resolve"]);
+    assert_eq!(
+        entries(SHADE),
+        [
+            "reduce",
+            "histogram",
+            "scan",
+            "shade",
+            "totals",
+            "cat_shade"
+        ]
+    );
+    assert_eq!(
+        entries(SPREAD),
+        ["spread", "density", "choose_px", "present"]
+    );
+    assert!(spread_for_format("bgra8unorm").contains("texture_storage_2d<bgra8unorm, write>"));
+}
+
+#[test]
+fn constants_match_shaders() {
+    use datashader_wgsl::*;
+    let has = |src: &str, decl: String| assert!(src.contains(&decl), "missing `{decl}`");
+    for src in [AGGREGATE, RESOLVE] {
+        has(src, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
+        has(src, format!("const SUM_STRIDE: u32 = {SUM_STRIDE}u;"));
+    }
+    has(
+        AGGREGATE,
+        format!("const HAS_VALUES: u32 = {FLAG_HAS_VALUES}u;"),
+    );
+    has(AGGREGATE, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
+    has(SHADE, format!("const HIST_BINS = {HIST_BINS};"));
+    has(SPREAD, format!("const SPREAD_MAX_PX = {SPREAD_MAX_PX};"));
+}
+
+#[test]
+fn js_module_is_current() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../js/datashader-js/src/wgsl.js"
+    );
+    let on_disk = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        on_disk == datashader_wgsl::js_module(),
+        "{path} is stale: run `cargo run -p datashader-wgsl --example generate`"
+    );
+}

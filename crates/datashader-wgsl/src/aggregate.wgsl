@@ -1,0 +1,198 @@
+// Point aggregation kernels, shared by the browser host (datashader-js) and the native wgpu host
+// (datashader-wgpu). One thread per point of a chunk; every entry point uses the same bind group.
+//
+// Coordinates are f32 offsets from an f64 origin (hi), optionally with the f32 residual of that
+// rounding (lo) for views narrower than the f32 spacing of the hi part. Bounds-checked indices
+// and no loops, so a dispatch is O(points) whatever the data.
+
+// Layout (80 bytes) must match the hosts: `Params` in datashader-wgpu, `aggregateGpu` in datashader.js.
+struct Params {
+  n: u32,       // points in this chunk
+  offset: u32,  // first point of the chunk in the point buffers
+  width: u32,
+  height: u32,
+  // View bounds relative to the origin, split into an f32 and the f32 of the remainder, so
+  // xlo + xlo_lo is the f64 bound to about 48 bits. The lo parts are read only with PRECISE.
+  xlo: f32, xhi: f32, xscale: f32, ncat: u32,
+  ylo: f32, yhi: f32, yscale: f32, vexp: i32,  // vexp: fixed-point exponent of sum, see sum_fixed()
+  xlo_lo: f32, xhi_lo: f32, ylo_lo: f32, yhi_lo: f32,
+  flags: u32, _p0: u32, _p1: u32, _p2: u32,
+};
+
+// count counts non-NaN values instead of points, like ds.count('col').
+const HAS_VALUES: u32 = 1u;
+// Read the coordinate residuals in `lo`.
+const PRECISE: u32 = 2u;
+
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var<storage, read> xs: array<f32>;
+@group(0) @binding(2) var<storage, read> ys: array<f32>;
+// A placeholder when the points have no values.
+@group(0) @binding(3) var<storage, read> vs: array<f32>;
+// Category codes as u32; negative codes wrap to large values and are skipped by `k >= ncat`.
+@group(0) @binding(4) var<storage, read> codes: array<u32>;
+// count, count_cat: one counter per cell (count_cat cell-major, [cell][cat]).
+// min, max: one order-preserving key per cell, 0 = empty (see min_key()).
+// sum: SUM_STRIDE words per cell, see sum_fixed().
+@group(0) @binding(5) var<storage, read_write> out: array<atomic<u32>>;
+// (x, y) residuals: the f32 of (coordinate - origin - hi) per point; a placeholder unless PRECISE.
+@group(0) @binding(6) var<storage, read> lo: array<vec2<f32>>;
+
+override WORKGROUP: u32 = 256u;
+const SKIP: u32 = 0xFFFFFFFFu;
+const SUM_STRIDE: u32 = 5u;
+
+// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
+fn f2key(f: f32) -> u32 {
+  let b = bitcast<u32>(f);
+  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
+}
+
+// `v != v` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
+// away (NVIDIA's Vulkan driver does), so test the bits.
+fn is_nan(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
+
+fn is_inf(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7fffffffu) == 0x7f800000u;
+}
+
+// Index of this thread's point in the point buffers, or SKIP. Hosts may dispatch in 2D to stay
+// under the per-dimension workgroup limit.
+fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
+  let i = gid.y * nw.x * WORKGROUP + gid.x;
+  let g = P.offset + i;
+  if (i >= P.n || g >= arrayLength(&xs) || g >= arrayLength(&ys)) { return SKIP; }
+  return g;
+}
+
+// Row-major cell of point g, or SKIP when it is NaN or outside the view. Follows datashader's
+// Point._build_extend: inclusive bounds, floor((v - lo) * scale), the upper bound folded into
+// the last bin. The distance to each bound is (hi - bound) + (lo residual - bound residual):
+// near the view hi and the bound are within a factor of two, so their difference is exact,
+// and the residuals restore the bits that the f32 offsets lost far from the origin.
+fn cell(g: u32) -> u32 {
+  let x = xs[g];
+  let y = ys[g];
+  if (is_nan(x) || is_nan(y)) { return SKIP; }
+  // Without PRECISE both points and bounds are the rounded f32 offsets, so a point at a bound
+  // compares equal to it; the residuals of one without the other would break that.
+  var r = vec2<f32>(0.0);
+  var b = vec4<f32>(0.0);
+  if ((P.flags & PRECISE) != 0u && g < arrayLength(&lo)) {
+    r = lo[g];
+    b = vec4<f32>(P.xlo_lo, P.xhi_lo, P.ylo_lo, P.yhi_lo);
+  }
+  let dx = (x - P.xlo) + (r.x - b.x);
+  let ux = (x - P.xhi) + (r.x - b.y);
+  let dy = (y - P.ylo) + (r.y - b.z);
+  let uy = (y - P.yhi) + (r.y - b.w);
+  if (!(dx >= 0.0 && ux <= 0.0 && dy >= 0.0 && uy <= 0.0)) { return SKIP; }
+  // max() sends tiny negatives from rounding to 0; min() folds the upper bound into the last bin.
+  let xi = min(u32(max(floor(dx * P.xscale), 0.0)), P.width - 1u);
+  let yi = min(u32(max(floor(dy * P.yscale), 0.0)), P.height - 1u);
+  return yi * P.width + xi;
+}
+
+// Whether point g has a value that is not NaN; also bounds-checks g against `vs`.
+fn has_value(g: u32) -> bool {
+  return g < arrayLength(&vs) && !is_nan(vs[g]);
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn count(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP) { return; }
+  let c = cell(g);
+  if (c == SKIP || c >= arrayLength(&out)) { return; }
+  if ((P.flags & HAS_VALUES) != 0u && !has_value(g)) { return; }
+  atomicAdd(&out[c], 1u);
+}
+
+// Cell-major [cell][cat], so one pixel's categories are contiguous for the shade pass.
+@compute @workgroup_size(WORKGROUP)
+fn count_cat(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP || g >= arrayLength(&codes)) { return; }
+  let c = cell(g);
+  if (c == SKIP) { return; }
+  let k = codes[g];
+  if (k >= P.ncat) { return; }
+  let j = c * P.ncat + k;
+  if (j >= arrayLength(&out)) { return; }
+  atomicAdd(&out[j], 1u);
+}
+
+// Empty cells stay 0: max stores the key, min the inverted key, so both use atomicMax on a
+// zeroed buffer. Neither key can be 0 for a non-NaN value.
+@compute @workgroup_size(WORKGROUP)
+fn max_key(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP) { return; }
+  let c = cell(g);
+  if (c == SKIP || c >= arrayLength(&out) || !has_value(g)) { return; }
+  atomicMax(&out[c], f2key(vs[g]));
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn min_key(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP) { return; }
+  let c = cell(g);
+  if (c == SKIP || c >= arrayLength(&out) || !has_value(g)) { return; }
+  atomicMax(&out[c], ~f2key(vs[g]));
+}
+
+// Sum (and mean) in 96-bit fixed point from three u32 atomics, exact and independent of order.
+// WGSL has no float atomics; integer adds commute, so no update is lost under contention.
+//
+// The host picks vexp so that |v| * 2^vexp < 2^62 for every finite value, which makes
+// q = round(v * 2^vexp) an exact i64 (v * 2^vexp is exact in f32). q is split into two u32
+// words and added, sign-extended, into the 96-bit two's complement accumulator [w0, w1, w2]:
+// each word's carry goes into the next, and adds mod 2^96 commute, so the words are exact
+// once all threads finish. 2^32 values of magnitude below 2^62 cannot overflow 2^95. Values
+// down to max|v| * 2^-38 keep all 24 bits; smaller ones lose bits below max|v| * 2^-62.
+//
+// Cell c holds [w0, w1, w2, count, flags]. Infinite values set flag 1 (+inf) or 2 (-inf)
+// instead; hosts resolve both to NaN, like numpy's nansum.
+@compute @workgroup_size(WORKGROUP)
+fn sum_fixed(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP) { return; }
+  let c = cell(g);
+  if (c == SKIP || !has_value(g)) { return; }
+  let base = SUM_STRIDE * c;
+  if (base + 4u >= arrayLength(&out)) { return; }
+  let v = vs[g];
+  atomicAdd(&out[base + 3u], 1u);
+  if (is_inf(v)) {
+    atomicOr(&out[base + 4u], select(1u, 2u, (bitcast<u32>(v) & 0x80000000u) != 0u));
+    return;
+  }
+  let s = round(ldexp(v, P.vexp));
+  let a = abs(s);
+  // a < 2^62 has at most 24 significant bits, so the split into 2^32 * hi + lo is exact.
+  let hi_f = floor(a * 2.3283064365386963e-10);
+  let lo_f = a - hi_f * 4294967296.0;
+  var w0 = u32(lo_f);
+  var w1 = u32(hi_f);
+  let neg = s < 0.0;
+  if (neg) {
+    w0 = ~w0 + 1u;
+    w1 = ~w1 + select(0u, 1u, w0 == 0u);
+  }
+  let old0 = atomicAdd(&out[base], w0);
+  let c0 = select(0u, 1u, old0 + w0 < old0);
+  // w1 + c0 can wrap to 0, which carries one into w2 without touching w1.
+  let t = w1 + c0;
+  var c1 = select(0u, 1u, t < w1);
+  if (t != 0u) {
+    let old1 = atomicAdd(&out[base + 1u], t);
+    c1 = c1 + select(0u, 1u, old1 + t < old1);
+  }
+  let top = select(0u, 0xFFFFFFFFu, neg) + c1;
+  if (top != 0u) {
+    atomicAdd(&out[base + 2u], top);
+  }
+}

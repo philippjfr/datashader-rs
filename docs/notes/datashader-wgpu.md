@@ -4,9 +4,13 @@ Spike for PLAN.md K2: can the `wgpu` crate be the one GPU path (native Vulkan, M
 
 Machine: desktop, NVIDIA TITAN RTX (Turing, 24 GB, PCIe 3) through Vulkan with driver 580.178.04, AMD Ryzen 9 5900X (12 cores, 24 threads), wgpu 31, rustc 1.100.1. Benchmarks: `cargo run -p datashader-wgpu --release --example bench -- 1e6 5e6 1e7`.
 
+## Shared WGSL (K5)
+
+The kernels now live in `crates/datashader-wgsl` (`aggregate.wgsl`), the same source datashader-js runs in the browser, and this crate is one of its two hosts. Relative to the spike described below, the shared kernels sum in 96-bit fixed point (an i64 quantized to `max|v| / 2^62` over three u32 atomics, five words per cell), read the f32 residuals of the coordinate offsets for deep zooms, and drop `SumMode::CasF32`: the CAS loop loses updates under contention, so it was kept only for the comparison below, whose numbers stay here for reference.
+
 ## Kernels
 
-`src/kernels.wgsl` is ported from the WebGPU backend in `js/datashader-js/src/datashader.js`. What changed:
+The spike's `src/kernels.wgsl` was ported from the WebGPU backend in `js/datashader-js/src/datashader.js`. What changed:
 
 - One thread per point and a 1D dispatch per chunk (at most 2^22 points, 2^19 for the CAS loop) instead of the 2D index; per-chunk params live in one uniform buffer at 256-byte dynamic offsets.
 - One explicit bind group layout shared by all entry points, and one interleaved output buffer per reduction instead of `out0`/`out1`.
