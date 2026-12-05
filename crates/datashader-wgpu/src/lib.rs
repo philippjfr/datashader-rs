@@ -49,6 +49,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use select::{Selector, Shape};
+
+mod select;
 use wgpu::util::DeviceExt;
 
 use datashader_wgsl::{FLAG_HAS_VALUES, FLAG_PRECISE, SUM_STRIDE, WORKGROUP};
@@ -642,6 +645,29 @@ fn par_write<S: Sync>(dst: wgpu::WriteOnly<'_, [u8]>, src: &[S], f: impl Fn(&S) 
     parts.into_iter().for_each(|(d, s)| write(d, s));
 }
 
+/// `f` of each `stride`-word cell of `raw`, split over threads. Decoding the 5-word sums of a
+/// large canvas on one thread took longer than the kernel and the copy together.
+fn par_decode(raw: &[u32], stride: usize, f: impl Fn(&[u32]) -> f64 + Sync) -> Vec<f64> {
+    let cells = raw.len() / stride;
+    let mut out = vec![0.0; cells];
+    let chunk = cells.div_ceil(threads(raw.len())).max(1);
+    let decode = |dst: &mut [f64], src: &[u32]| {
+        dst.iter_mut()
+            .zip(src.chunks_exact(stride))
+            .for_each(|(d, w)| *d = f(w));
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::scope(|scope| {
+        for (d, s) in out.chunks_mut(chunk).zip(raw.chunks(chunk * stride)) {
+            let decode = &decode;
+            scope.spawn(move || decode(d, s));
+        }
+    });
+    #[cfg(target_arch = "wasm32")]
+    decode(&mut out, raw);
+    out
+}
+
 /// Folds `f` over `src` on several threads and combines the partial results with `f` too.
 fn par_fold<T: Float>(src: &[T], init: f64, f: impl Fn(f64, f64) -> f64 + Sync) -> f64 {
     let chunk = src.len().div_ceil(threads(src.len())).max(1);
@@ -1085,19 +1111,14 @@ pub async fn aggregate_async(
             Kernel::Count => Output::U32(raw[..cells].to_vec()),
             Kernel::MinKey => Output::F64(keys(true)),
             Kernel::MaxKey => Output::F64(keys(false)),
-            Kernel::SumFixed => Output::F64(
-                raw[..stride * cells]
-                    .chunks_exact(stride)
-                    .map(|w| {
-                        let (s, n) = datashader_wgsl::decode_sum(w, scale);
-                        if mean {
-                            s / n as f64
-                        } else {
-                            s
-                        }
-                    })
-                    .collect(),
-            ),
+            Kernel::SumFixed => Output::F64(par_decode(&raw[..stride * cells], stride, |w| {
+                let (s, n) = datashader_wgsl::decode_sum(w, scale);
+                if mean {
+                    s / n as f64
+                } else {
+                    s
+                }
+            })),
             Kernel::CountCat => unreachable!("count_cat has its own entry point"),
         }
     };

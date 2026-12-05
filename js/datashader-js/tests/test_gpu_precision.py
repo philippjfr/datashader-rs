@@ -87,6 +87,22 @@ def test_deep_zoom_far_from_origin(ds_page, require_webgpu, write):
     assert_matches(js, ref, x, y, 800, 4, xr, yr)
 
 
+@pytest.mark.parametrize("write", [False, True])
+def test_residuals_start_after_exact_rows(ds_page, require_webgpu, write):
+    """The residual buffer is created at the first inexact row: the exact and NaN rows before
+    it keep zero residuals and the later rows land at their own index."""
+    x, y = probe()
+    # Multiples of 1/32 near 500000 are exact float32 offsets from the origin at 0.
+    exact = 500_000 + np.arange(32) / 32
+    x = np.r_[0.0, exact, np.nan, x]
+    y = np.r_[0.5, np.linspace(0.1, 0.9, 32), np.nan, y]
+    xr, yr = (500_000, 500_001), (0, 1)
+    js = run_gpu(ds_page, x, y, 800, 4, xr, yr, write=write)
+    ref = reference(x, y, 800, 4, xr, yr)
+    assert (js.sum(axis=0) > 0).sum() == 800
+    assert_matches(js, ref, x, y, 800, 4, xr, yr)
+
+
 def test_full_view_unchanged(ds_page, require_webgpu):
     """The full extent needs no residuals and still matches datashader."""
     x, y = probe(50_000, seed=1)

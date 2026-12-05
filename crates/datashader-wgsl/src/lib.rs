@@ -15,6 +15,9 @@ pub const SHADE: &str = include_str!("shade.wgsl");
 /// Spread, dynspread and present: entry points `spread`, `density`, `choose_px` and `present`.
 /// The storage texture is declared as [`SPREAD_TEXTURE_DECL`]; see [`spread_for_format`].
 pub const SPREAD: &str = include_str!("spread.wgsl");
+/// Spatial selection into a row bitmask: entry points `select_box`, `select_radius` and
+/// `select_polygon`. Polygons are packed by [`pack_polygon`].
+pub const SELECT: &str = include_str!("select.wgsl");
 
 /// The declaration of the present pass's target in [`SPREAD`]. A storage texture's format is
 /// part of its type and cannot be an override, so hosts substitute the target's format.
@@ -34,6 +37,10 @@ pub const FIXED_BITS: i32 = 62;
 pub const HIST_BINS: u32 = 65536;
 /// Largest spread radius in [`SPREAD`].
 pub const SPREAD_MAX_PX: u32 = 16;
+/// Most polygon edges [`SELECT`] accepts.
+pub const SELECT_MAX_EDGES: u32 = 65536;
+/// Most y strips [`pack_polygon`] buckets edges into.
+pub const SELECT_MAX_STRIPS: u32 = 4096;
 
 /// [`SPREAD`] with the present pass writing a storage texture of `format` (a WGSL texel
 /// format such as `bgra8unorm`).
@@ -114,6 +121,111 @@ pub fn needs_precise(max_offset: f64, bin_width: f64) -> bool {
     max_offset * 2f64.powi(-24) > bin_width * 2f64.powi(-12)
 }
 
+/// A polygon in the buffers of [`SELECT`]'s `select_polygon`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PackedPolygon {
+    /// Two `vec4<f32>` per edge: `(ax, ay, by, bx - ax)` and `(ax_lo, ay_lo, by_lo, by - ay)`.
+    pub edges: Vec<f32>,
+    /// `nstrips + 1` offsets followed by the edge ids they index.
+    pub strips: Vec<u32>,
+    pub nedges: u32,
+    pub nstrips: u32,
+    pub sy0: f32,
+    pub sscale: f32,
+}
+
+/// Packs upward edges `[ax, ay, bx, by]` (`ay <= by`, absolute coordinates as datashader-core's
+/// `Polygon::edges` gives them) for `select_polygon` over points stored relative to `origin`.
+///
+/// Edges are bucketed into horizontal strips so a point tests the edges near its y rather than
+/// all of them. The kernel computes a point's strip in f32, so the strips are kept at least
+/// 2^-12 of the largest |y| tall and every edge is listed in the strips within 1/64 of a strip
+/// of its y range: the f32 error of the lookup stays far below that margin.
+/// datashader-js has the same function in `gpu_select.js`; keep them in step.
+pub fn pack_polygon(edges: &[[f64; 4]], origin: (f64, f64)) -> PackedPolygon {
+    let ne = edges.len();
+    let mut out = PackedPolygon {
+        nedges: ne as u32,
+        ..Default::default()
+    };
+    for e in edges {
+        let (ax, ax_lo) = split(e[0] - origin.0);
+        let (ay, ay_lo) = split(e[1] - origin.1);
+        let (by, by_lo) = split(e[3] - origin.1);
+        out.edges.extend([
+            ax,
+            ay,
+            by,
+            (e[2] - e[0]) as f32,
+            ax_lo,
+            ay_lo,
+            by_lo,
+            (e[3] - e[1]) as f32,
+        ]);
+    }
+    if ne == 0 {
+        out.strips = vec![0, 0];
+        return out;
+    }
+    let y0 = edges.iter().map(|e| e[1]).fold(f64::INFINITY, f64::min) - origin.1;
+    let y1 = edges.iter().map(|e| e[3]).fold(f64::NEG_INFINITY, f64::max) - origin.1;
+    let span = y1 - y0;
+    let min_height = y0.abs().max(y1.abs()) * 2f64.powi(-12);
+    let mut ns = (ne as u32).min(SELECT_MAX_STRIPS);
+    if span > 0.0 && min_height > 0.0 {
+        ns = ns.min((span / min_height).floor().max(1.0) as u32);
+    }
+    if span.is_nan() || span <= 0.0 {
+        ns = 1;
+    }
+    loop {
+        let sy0 = y0 as f32;
+        let sscale = if ns > 1 {
+            (ns as f64 / span) as f32
+        } else {
+            0.0
+        };
+        let range = |e: &[f64; 4]| {
+            let s = |y: f64, m: f64| {
+                let v = ((y - origin.1 - sy0 as f64) * sscale as f64 + m).floor();
+                v.clamp(0.0, (ns - 1) as f64) as usize
+            };
+            (s(e[1], -1.0 / 64.0), s(e[3], 1.0 / 64.0))
+        };
+        let total: usize = edges.iter().map(|e| range(e).1 - range(e).0 + 1).sum();
+        if ns > 1 && total > 8 * ne + 1024 {
+            ns = ns.div_ceil(2);
+            continue;
+        }
+        let mut counts = vec![0u32; ns as usize + 1];
+        for e in edges {
+            let (a, b) = range(e);
+            for s in a..=b {
+                counts[s + 1] += 1;
+            }
+        }
+        for s in 0..ns as usize {
+            counts[s + 1] += counts[s];
+        }
+        let base = ns + 1;
+        let mut strips: Vec<u32> = counts.iter().map(|c| c + base).collect();
+        let mut fill = strips.clone();
+        strips.resize((base + counts[ns as usize]) as usize, 0);
+        for (i, e) in edges.iter().enumerate() {
+            let (a, b) = range(e);
+            for s in a..=b {
+                strips[fill[s] as usize] = i as u32;
+                fill[s] += 1;
+            }
+        }
+        out.strips = strips;
+        out.nstrips = ns;
+        out.sy0 = sy0;
+        out.sscale = sscale;
+        return out;
+    }
+}
+
 /// The ES module datashader-js imports: every shader as a string constant plus the constants
 /// the JS host shares with them.
 pub fn js_module() -> String {
@@ -126,6 +238,7 @@ pub fn js_module() -> String {
         ("RESOLVE_WGSL", RESOLVE),
         ("SHADE_WGSL", SHADE),
         ("SPREAD_WGSL", SPREAD),
+        ("SELECT_WGSL", SELECT),
     ] {
         let body = src
             .replace('\\', "\\\\")
@@ -142,6 +255,8 @@ pub fn js_module() -> String {
         ("FIXED_BITS", FIXED_BITS as i64),
         ("HIST_BINS", HIST_BINS as i64),
         ("SPREAD_MAX_PX", SPREAD_MAX_PX as i64),
+        ("SELECT_MAX_EDGES", SELECT_MAX_EDGES as i64),
+        ("SELECT_MAX_STRIPS", SELECT_MAX_STRIPS as i64),
     ] {
         s += &format!("export const {name} = {v};\n");
     }

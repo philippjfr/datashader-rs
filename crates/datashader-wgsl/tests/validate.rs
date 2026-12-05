@@ -25,6 +25,7 @@ fn shaders_validate() {
     validate("aggregate.wgsl", datashader_wgsl::AGGREGATE);
     validate("resolve.wgsl", datashader_wgsl::RESOLVE);
     validate("shade.wgsl", datashader_wgsl::SHADE);
+    validate("select.wgsl", datashader_wgsl::SELECT);
     for format in ["rgba8unorm", "bgra8unorm"] {
         validate(
             &format!("spread.wgsl ({format})"),
@@ -56,6 +57,10 @@ fn entry_points() {
         entries(SPREAD),
         ["spread", "density", "choose_px", "present"]
     );
+    assert_eq!(
+        entries(SELECT),
+        ["select_box", "select_radius", "select_polygon"]
+    );
     assert!(spread_for_format("bgra8unorm").contains("texture_storage_2d<bgra8unorm, write>"));
 }
 
@@ -73,6 +78,12 @@ fn constants_match_shaders() {
     );
     has(AGGREGATE, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
     has(SHADE, format!("const HIST_BINS = {HIST_BINS};"));
+    has(SELECT, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
+    has(SELECT, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
+    has(
+        SELECT,
+        format!("const MAX_EDGES: u32 = {SELECT_MAX_EDGES}u;"),
+    );
     has(SPREAD, format!("const SPREAD_MAX_PX = {SPREAD_MAX_PX};"));
 }
 

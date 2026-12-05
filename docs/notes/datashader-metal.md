@@ -1,5 +1,7 @@
 # datashader-metal experiment notes
 
+The crate and `datashader_rs.metal` were removed after the K7 comparison (`metal-vs-wgpu.md`); the code and the scripts below are in the history up to commit `86aaed7`.
+
 Log of the experiment that became the `datashader-metal` crate and the `datashader_rs.metal`
 Python module (formerly `datashader_metal`). The scripts mentioned here now live in
 `crates/datashader-py/manual_tests` (`bench_metal.py`, `precision_metal.py`, `tune_metal.py`),

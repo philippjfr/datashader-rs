@@ -1,5 +1,5 @@
 # Publishes one crate to crates.io for a tag <crate>-v<version>, with trusted publishing.
-# Order: datashader-core first; datashader-metal and datashader-wasm depend on it.
+# Order: datashader-core first; datashader-wasm depends on it.
 # A datashader-wasm tag also runs release-npm.yml for the npm package.
 name: Release crates
 
@@ -7,7 +7,6 @@ on:
   push:
     tags:
       - "datashader-core-v*"
-      - "datashader-metal-v*"
       - "datashader-wasm-v*"
 
 permissions:
@@ -31,8 +30,7 @@ jobs:
   publish:
     name: Publish ${{ needs.check.outputs.crate }} to crates.io
     needs: check
-    # datashader-metal's code is macOS only; building it there checks the real crate.
-    runs-on: ${{ needs.check.outputs.crate == 'datashader-metal' && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     environment:
       name: ${{ needs.check.outputs.crate }}
       url: https://crates.io/crates/${{ needs.check.outputs.crate }}

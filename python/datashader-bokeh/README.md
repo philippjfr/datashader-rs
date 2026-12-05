@@ -187,6 +187,19 @@ decision.mode, decision.reason, decision.detail
 
 Before the browser has reported its capabilities, up to 1e6 rows go to the client; resolve again when `capabilities` changes. With `server=False` (a static HTML export) data above 5e6 rows resolves to `'static'`, an image rendered at export time. The thresholds are fields of `resolver.Limits`.
 
+### Progressive start
+
+`ProgressiveStart` gives a large plot its first frame from the server at once and moves aggregation to the browser in the background when the browser can take the rows:
+
+```python
+from datashader_bokeh import DatashaderRenderer, ProgressiveStart
+
+renderer = DatashaderRenderer(x="x", y="y", values="v", agg="mean")
+ProgressiveStart(renderer, df)  # aggregates with datashader_rs.AggregationService by default
+```
+
+The renderer starts in server mode. When the browser reports its capabilities, `resolve_for` decides where the plot belongs; if it is the client, the renderer's columns are streamed into its source in chunks (float32 values, int8 category codes, and float32 coordinates unless the data sits far from zero relative to its span, such as timestamps, where they stay float64), one chunk in flight at a time so that pan and zoom responses never wait behind megabytes of points. Once the browser has every row it switches to client mode, keeping the last server frame and hover on screen until its own first frame replaces it. The server aggregates the same columns it streams, and passes `origin` (the smallest x and y) with each request, so a server aggregator that bins like the browser makes the switch pixel-identical. With `client_rows_allowed=False` or a server decision nothing is streamed. Needs a Bokeh server.
+
 ## Pyodide
 
 The wheel is pure Python and carries the built extension, so it installs in [Pyodide](https://pyodide.org) with micropip:

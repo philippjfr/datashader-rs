@@ -18,6 +18,8 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread } from './gpu_spread.js';
+import { selectGpu } from './gpu_select.js';
+import { Selection } from './selection.js';
 import { decodeAggregate } from './aggregate_wire.js';
 import { AGGREGATE_WGSL, FIXED_BITS, FLAG_HAS_VALUES, FLAG_PRECISE, RESOLVE_WGSL, SUM_STRIDE, WORKGROUP } from './wgsl.js';
 
@@ -43,6 +45,8 @@ export { Selection, select } from './selection.js';
 // when both occur, as numpy's nansum).
 // Points per submission; keeps each GPU dispatch far below a second.
 const CHUNK_POINTS = 1 << 22;
+// Rows converted per queue.writeBuffer when points are uploaded or written to the GPU.
+const UPLOAD_CHUNK = 1 << 22;
 const MAX_DISPATCH_X = 65535;
 
 /**
@@ -147,18 +151,25 @@ function axisScale(lo, hi, n, name) {
   return scale;
 }
 
-function finiteMin(a) {
-  let lo = Infinity;
-  for (let i = 0; i < a.length; i++) if (a[i] < lo) lo = a[i];
-  return Number.isFinite(lo) ? lo : 0;
+// The finite minimum of x and of y (0 when there is none), the default origin.
+function finiteMins(x, y) {
+  let lx = Infinity;
+  let ly = Infinity;
+  for (let i = 0; i < x.length; i++) {
+    const a = x[i];
+    const b = y[i];
+    if (a < lx) lx = a;
+    if (b < ly) ly = b;
+  }
+  return [Number.isFinite(lx) ? lx : 0, Number.isFinite(ly) ? ly : 0];
 }
 
-// Subtract in float64, then round: keeps resolution for data far from zero.
 // Codes may be Uint8Array, Int32Array or similar; negative or out-of-range codes mean
 // "missing" and are skipped. They wrap to large u32 values here, which the shader rejects
 // through `k >= ncat`.
-function toU32Codes(cats) {
-  return cats instanceof Uint32Array ? cats : Uint32Array.from(cats);
+// Rows i..i+k of a numeric array, as a view when it is typed.
+function rows(a, i, k) {
+  return ArrayBuffer.isView(a) ? a.subarray(i, i + k) : Array.prototype.slice.call(a, i, i + k);
 }
 
 function maxAbsFinite(a) {
@@ -185,28 +196,64 @@ function fixedExponent(max) {
   return k;
 }
 
-function offsetF32(src, origin) {
-  const out = new Float32Array(src.length);
-  for (let i = 0; i < src.length; i++) out[i] = src[i] - origin;
-  return out;
+/**
+ * Write the float32 offsets of x and y from the float64 origin (ox, oy) into xf and yf, in one
+ * pass. Subtracting in float64 before rounding keeps resolution for data far from zero.
+ *
+ * The float32 rounding errors of the offsets (residuals) go into the array that `residuals()`
+ * returns, interleaved as WGSL vec2<f32>. It is called once, at the first row with a non-zero
+ * residual, so exact columns never allocate one; it must return a zero-filled Float32Array of
+ * at least 2 * x.length, or null to drop the residuals. Without `residuals` none are computed.
+ * @returns {Float32Array | null} The residuals, or null when all are 0 (or dropped).
+ */
+function writeOffsets(x, y, ox, oy, xf, yf, residuals = null) {
+  const n = x.length;
+  let i = 0;
+  if (residuals) {
+    for (; i < n; i++) {
+      const dx = x[i] - ox;
+      const dy = y[i] - oy;
+      const fx = Math.fround(dx);
+      const fy = Math.fround(dy);
+      xf[i] = fx;
+      yf[i] = fy;
+      const rx = dx - fx;
+      const ry = dy - fy;
+      // `r - r === 0` is a finiteness test: NaN and infinite coordinates are dropped by the
+      // kernels whatever the residual, so theirs stay 0.
+      if ((rx !== 0 && rx - rx === 0) || (ry !== 0 && ry - ry === 0)) break;
+    }
+  }
+  const r = residuals && i < n ? residuals() : null;
+  if (r) {
+    for (; i < n; i++) {
+      const dx = x[i] - ox;
+      const dy = y[i] - oy;
+      const fx = Math.fround(dx);
+      const fy = Math.fround(dy);
+      xf[i] = fx;
+      yf[i] = fy;
+      const rx = dx - fx;
+      const ry = dy - fy;
+      r[2 * i] = rx - rx === 0 ? rx : 0;
+      r[2 * i + 1] = ry - ry === 0 ? ry : 0;
+    }
+  } else {
+    for (; i < n; i++) {
+      xf[i] = x[i] - ox;
+      yf[i] = y[i] - oy;
+    }
+  }
+  return r;
 }
 
-/**
- * The float32 residuals of offsetF32 for x and y, interleaved as WGSL vec2<f32>, or null when
- * every residual is 0 (the float32 offsets are exact).
- */
-function offsetResiduals(x, y, xf, yf, ox, oy) {
-  const out = new Float32Array(2 * xf.length);
-  let any = false;
-  for (let i = 0; i < xf.length; i++) {
-    const rx = x[i] - ox - xf[i];
-    const ry = y[i] - oy - yf[i];
-    // NaN and infinite coordinates are dropped by the kernels whatever the residual.
-    out[2 * i] = Number.isFinite(rx) ? rx : 0;
-    out[2 * i + 1] = Number.isFinite(ry) ? ry : 0;
-    any ||= out[2 * i] !== 0 || out[2 * i + 1] !== 0;
-  }
-  return any ? out : null;
+/** {@link writeOffsets} into new arrays. */
+function offsetColumns(x, y, ox, oy, withResiduals) {
+  const xf = new Float32Array(x.length);
+  const yf = new Float32Array(x.length);
+  const alloc = withResiduals ? () => new Float32Array(2 * x.length) : null;
+  const residuals = writeOffsets(x, y, ox, oy, xf, yf, alloc);
+  return { xf, yf, residuals };
 }
 
 // A float64 number as a float32 and the float32 of the remainder.
@@ -408,8 +455,8 @@ export class Points {
     throw new NotSupportedError('write', this.backend);
   }
 
-  /** Validate a write and convert its columns like {@link upload} does. */
-  _prepareWrite(start, x, y, values, categories) {
+  /** Validate a write. */
+  _checkWrite(start, x, y, values, categories) {
     const k = x.length;
     if (y.length !== k || (this.hasValues && values?.length !== k) || (this.hasCats && categories?.length !== k)) {
       throw new Error('write: columns must have the same length');
@@ -417,10 +464,15 @@ export class Points {
     if (!(start >= 0 && start + k <= this.capacity)) {
       throw new Error(`write: rows ${start}..${start + k} exceed the capacity ${this.capacity}`);
     }
+  }
+
+  /** Validate a write and convert its columns like {@link upload} does. */
+  _prepareWrite(start, x, y, values, categories) {
+    this._checkWrite(start, x, y, values, categories);
+    const k = x.length;
     return {
       k,
-      xf: offsetF32(x, this.ox),
-      yf: offsetF32(y, this.oy),
+      ...offsetColumns(x, y, this.ox, this.oy, false),
       vf: this.hasValues ? (values instanceof Float32Array ? values : Float32Array.from(values)) : null,
       cats: this.hasCats ? categories : null,
     };
@@ -488,8 +540,10 @@ class CpuPoints extends Points {
   }
 }
 
+// Takes the columns as given and converts them chunk by chunk on the way to the GPU (see
+// _writeRows), for upload and write alike.
 class GpuPoints extends Points {
-  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0, residuals = null) {
+  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.ctx = ctx;
     this.capacity = Math.max(this.n, capacity);
@@ -503,37 +557,30 @@ class GpuPoints extends Points {
           'use fewer points or the cpu backend',
       );
     }
-    // COPY_DST lets write() stream rows in with queue.writeBuffer.
+    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer.
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const make = (arr, size = Math.max(16, bytes)) => {
-      const buf = ctx.buffer({
-        size,
-        usage,
-        mappedAtCreation: true,
-      });
-      new Float32Array(buf.getMappedRange()).set(arr);
-      buf.unmap();
-      return buf;
-    };
-    this.xBuf = make(x);
-    this.yBuf = make(y);
-    this.vBuf = values ? make(values) : make(new Float32Array(1), 16);
-    // Residuals of the float32 offsets (see offsetResiduals), allocated on the first non-zero
-    // ones; until then the kernels bind ctx.emptyStorage and never read them.
-    this.rBuf = null;
-    if (residuals) this._writeResiduals(0, residuals);
-    // Upper bound on the finite |value|s ever written, which sets the fixed-point scale of sum
-    // and mean. It only grows, so the scale stays valid when write() overwrites rows.
-    this.maxAbs = values ? maxAbsFinite(values) : 0;
+    const make = (size = Math.max(16, bytes)) => ctx.buffer({ size, usage });
+    this.xBuf = make();
+    this.yBuf = make();
+    this.vBuf = make(values ? undefined : 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
-    this.cBuf = ctx.buffer({
-      size: Math.max(16, bytes),
-      usage,
-      mappedAtCreation: true,
-    });
-    if (cats) new Uint32Array(this.cBuf.getMappedRange()).set(toU32Codes(cats));
-    this.cBuf.unmap();
+    this.cBuf = make();
+    // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
+    // one; until then the kernels bind ctx.emptyStorage and never read them.
+    this.rBuf = null;
+    // Upper bound on the finite |value|s ever written, which sets the fixed-point scale of sum
+    // and mean. It only grows, so the scale stays valid when write() overwrites rows.
+    this.maxAbs = 0;
+    this._writeRows(0, x, y, values, cats);
+  }
+
+  // Bytes of the residual buffer, or 0 when it would exceed the device limits: fewer than half
+  // the points of the coordinate columns fit, so those points keep float32 precision.
+  _residualBytes() {
+    const size = Math.max(16, this.capacity * 8);
+    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = this.ctx.device.limits;
+    return size > maxBind || size > maxBuf ? 0 : size;
   }
 
   get writable() {
@@ -541,40 +588,89 @@ class GpuPoints extends Points {
   }
 
   write(start, x, y, values = null, categories = null) {
-    const { k, xf, yf, vf, cats } = this._prepareWrite(start, x, y, values, categories);
+    this._checkWrite(start, x, y, values, categories);
     this.ctx.assertAlive();
-    const { queue } = this.ctx.device;
-    const at = start * 4;
-    if (k > 0) {
-      queue.writeBuffer(this.xBuf, at, xf);
-      queue.writeBuffer(this.yBuf, at, yf);
-      if (vf) {
-        queue.writeBuffer(this.vBuf, at, vf);
-        this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(vf));
-      }
-      if (cats) queue.writeBuffer(this.cBuf, at, toU32Codes(cats));
-      const residuals = offsetResiduals(x, y, xf, yf, this.ox, this.oy);
-      if (residuals) this._writeResiduals(start, residuals);
-      else if (this.rBuf) queue.writeBuffer(this.rBuf, 2 * at, new Float32Array(2 * k));
-    }
-    this.n = Math.max(this.n, start + k);
+    this._writeRows(start, x, y, this.hasValues ? values : null, this.hasCats ? categories : null);
+    this.n = Math.max(this.n, start + x.length);
   }
 
-  _writeResiduals(start, residuals) {
-    if (!this.rBuf) {
-      const size = Math.max(16, this.capacity * 8);
-      const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = this.ctx.device.limits;
-      if (size > maxBind || size > maxBuf) {
-        // Fewer than half the points of the coordinate columns fit; keep float32 precision.
-        return;
+  /**
+   * Convert rows into staging chunks and queue.writeBuffer each one, so an upload allocates no
+   * column-sized intermediate arrays and the GPU process can copy a chunk while the next is
+   * converted (a buffer mapped at creation only starts its copy at unmap). Much smaller chunks
+   * are slower: 2^18 rows took 4 s for 1e8 points against 0.75 s for 2^22.
+   */
+  _writeRows(start, x, y, values, cats) {
+    const { queue } = this.ctx.device;
+    const n = x.length;
+    const chunk = Math.min(n, UPLOAD_CHUNK);
+    const xs = new Float32Array(chunk);
+    const ys = new Float32Array(chunk);
+    let rs = null;
+    const residuals = () => {
+      if (!this.rBuf) {
+        const size = this._residualBytes();
+        if (!size) return null;
+        this.rBuf = this.ctx.buffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       }
-      this.rBuf = this.ctx.buffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      if (rs) rs.fill(0);
+      else rs = new Float32Array(2 * chunk);
+      return rs;
+    };
+    const vs = values && !(values instanceof Float32Array) ? new Float32Array(chunk) : null;
+    const cs = cats && !(cats instanceof Uint32Array) ? new Uint32Array(chunk) : null;
+    for (let i = 0; i < n; i += chunk) {
+      const k = Math.min(chunk, n - i);
+      const at = (start + i) * 4;
+      const r = writeOffsets(rows(x, i, k), rows(y, i, k), this.ox, this.oy, xs, ys, residuals);
+      queue.writeBuffer(this.xBuf, at, xs, 0, k);
+      queue.writeBuffer(this.yBuf, at, ys, 0, k);
+      if (r) queue.writeBuffer(this.rBuf, 2 * at, r, 0, 2 * k);
+      else if (this.rBuf) queue.writeBuffer(this.rBuf, 2 * at, residuals(), 0, 2 * k);
+      if (values) {
+        // set() rounds any numeric array to float32, as Float32Array.from would.
+        const v = vs ? (vs.set(rows(values, i, k)), vs.subarray(0, k)) : values.subarray(i, i + k);
+        queue.writeBuffer(this.vBuf, at, v);
+        this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(v));
+      }
+      if (cats) {
+        // set() wraps negative codes to large u32s like Uint32Array.from.
+        if (cs) cs.set(rows(cats, i, k));
+        queue.writeBuffer(this.cBuf, at, cs ?? cats, cs ? 0 : i, k);
+      }
     }
-    this.ctx.device.queue.writeBuffer(this.rBuf, start * 8, residuals);
   }
 
   aggregate(width, height, xRange, yRange, agg, opts) {
     return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  /**
+   * The rows inside the box `[xMin, xMax] x [yMin, yMax]` (bounds included), computed on the
+   * GPU without moving the points. Same rule as datashader-core's GridIndex.selectBox.
+   * @returns {Promise<Selection>}
+   */
+  selectBox(xMin, xMax, yMin, yMax) {
+    return selectGpu(this, { box: [xMin, xMax, yMin, yMax] });
+  }
+
+  /**
+   * The rows within distance `r` of `(cx, cy)` in data units, boundary included.
+   * @returns {Promise<Selection>}
+   */
+  selectRadius(cx, cy, r) {
+    return selectGpu(this, { radius: [cx, cy, r] });
+  }
+
+  /**
+   * The rows inside a polygon of interleaved `[x0, y0, x1, y1, ...]` data coordinates, with
+   * optional GeoArrow ring offsets for holes and multipolygons (even-odd rule).
+   * @param {ArrayLike<number>} coords
+   * @param {ArrayLike<number> | null} [ringOffsets]
+   * @returns {Promise<Selection>}
+   */
+  selectPolygon(coords, ringOffsets = null) {
+    return selectGpu(this, { polygon: coords, ringOffsets });
   }
 
   destroy() {
@@ -835,11 +931,16 @@ export async function gpuInfo() {
  * @typedef {object} Backend
  * @property {(x: Float32Array, y: Float32Array, values: Float32Array | null, ox: number,
  *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number,
- *   residuals: Float32Array | null) => Points} upload
+ *   residuals: Float32Array | null) => Points} [upload]
  *   `capacity` is the number of rows to reserve for {@link Points#write}; backends without
  *   write support ignore it. `residuals` holds the float32 rounding error of each (x, y)
  *   offset, interleaved, for backends that set `residuals: true`; null when all are 0.
  * @property {boolean} [residuals] Whether upload wants the residuals.
+ * @property {(x: NumericArray, y: NumericArray, values: NumericArray | null, ox: number,
+ *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number) => Points}
+ *   [uploadColumns] Used instead of `upload` when present (a backend has one of the two):
+ *   takes the validated columns as given, for backends that convert them straight into their
+ *   own memory (see writeOffsets).
  */
 
 /**
@@ -918,7 +1019,7 @@ registerBackend(
   'webgpu',
   async () => {
     const ctx = await getGpuContext();
-    return ctx && { upload: (...args) => new GpuPoints(ctx, ...args), residuals: true };
+    return ctx && { uploadColumns: (...args) => new GpuPoints(ctx, ...args) };
   },
   { auto: true, gpu: true },
 );
@@ -959,20 +1060,18 @@ export async function upload(
     throw new Error(`origin must be two finite numbers, got ${origin}`);
   }
   const impl = await resolveBackend(backend);
-  const ox = origin != null ? origin[0] : finiteMin(x);
-  const oy = origin != null ? origin[1] : finiteMin(y);
-  const xf = offsetF32(x, ox);
-  const yf = offsetF32(y, oy);
-  // Float32 values are used as is; other types are converted once.
-  const vf = values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
   if (categories) {
     if (categories.length !== x.length) throw new Error('categories must match x in length');
     if (!(ncat >= 1 && ncat <= MAX_CATEGORIES)) {
       throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
     }
   }
+  const [ox, oy] = origin != null ? origin : finiteMins(x, y);
+  if (impl.uploadColumns) return impl.uploadColumns(x, y, values, ox, oy, categories, ncat, capacity);
   // Only backends that read them get the float32 residuals of the offsets.
-  const residuals = impl.residuals ? offsetResiduals(x, y, xf, yf, ox, oy) : null;
+  const { xf, yf, residuals } = offsetColumns(x, y, ox, oy, !!impl.residuals);
+  // Float32 values are used as is; other types are converted once.
+  const vf = values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
   return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity, residuals);
 }
 
