@@ -334,6 +334,8 @@ pub fn js_module() -> String {
         ("FLAG_MASK", FLAG_MASK as i64),
         ("FLAG_MASK_INVERT", FLAG_MASK_INVERT as i64),
         ("FLAG_MASK_CATEGORY", FLAG_MASK_CATEGORY as i64),
+        ("FLAG_QUANT", FLAG_QUANT as i64),
+        ("FLAG_ROWS", FLAG_ROWS as i64),
         ("FIXED_BITS", FIXED_BITS as i64),
         ("HIST_BINS", HIST_BINS as i64),
         ("SPREAD_MAX_PX", SPREAD_MAX_PX as i64),

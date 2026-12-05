@@ -839,6 +839,7 @@ class GpuContext {
         { binding: 5, ...storage('storage') },
         { binding: 6, ...storage('read-only-storage') },
         { binding: 7, ...storage('read-only-storage') },
+        { binding: 8, ...storage('read-only-storage') },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.bindLayout] });
@@ -855,8 +856,8 @@ class GpuContext {
       layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
       compute: { module: device.createShaderModule({ code: RESOLVE_WGSL }), entryPoint: 'resolve' },
     });
-    // Bound in place of the residuals of points that have none (binding 6) and of the mask of
-    // an aggregation without a selection (binding 7).
+    // Bound in place of the residuals of points that have none (binding 6), of the mask of
+    // an aggregation without a selection (binding 7) and of the quantized codes (binding 8).
     this.emptyStorage = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
     // Debug counters: live buffers (leak checks) and mapAsync calls (readback checks).
     this.stats = { liveBuffers: 0, mapCalls: 0, buffersCreated: 0 };
@@ -1487,7 +1488,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   const entries = (bufs) => bufs.map((buffer, binding) => ({ binding, resource: { buffer } }));
   const bind = device.createBindGroup({
     layout: ctx.bindLayout,
-    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, pts.cBuf, out, pts.rBuf ?? ctx.emptyStorage, maskBuf]),
+    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, pts.cBuf, out, pts.rBuf ?? ctx.emptyStorage, maskBuf, ctx.emptyStorage]),
   });
 
   // Each chunk gets its own submission and is awaited so queued GPU work stays bounded.
