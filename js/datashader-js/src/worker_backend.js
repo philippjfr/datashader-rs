@@ -4,14 +4,14 @@
 //
 // Rows are split into contiguous shards, one per worker, each held by its own single-threaded
 // datashader-wasm instance. Every worker aggregates its shard and the partial grids are merged
-// in one worker. This uses every core without SharedArrayBuffer or WASM threads, so it works
-// on pages that are not cross-origin isolated. Shard starts are multiples of 64 rows, so a
-// shard's selection words are a contiguous slice of the whole bitmask.
+// pairwise in the workers. This uses every core without SharedArrayBuffer or WASM threads, so
+// it works on pages that are not cross-origin isolated. Shard starts are multiples of 64 rows,
+// so a shard's selection words are a contiguous slice of the whole bitmask.
 //
 // Datasets smaller than two shards of MIN_SHARD_ROWS stay in one worker and give exactly the
 // 'wasm' backend's aggregates. With several shards, count, count_cat, min, max and split are
-// still exact; sum and mean add float64 partial sums in shard order, which can differ from a
-// single pass in the last float32 bit.
+// still exact; sum and mean add float64 partial sums pairwise, which can differ from a single
+// pass in the last float32 bit.
 
 import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './datashader.js';
 
@@ -224,21 +224,33 @@ export class WorkerPoints extends Points {
     const view = [xRange[0], xRange[1], yRange[0], yRange[1], width, height, memoryLimit];
     const mode = selection ? selectionMode : null;
     const h = this.handle;
-    const run = (/** @type {string} */ a, /** @type {boolean} */ f64) =>
-      Promise.all(
-        this.shards.map((s) => {
-          const words = selection ? shardWords(selection, s) : null;
-          return s.ch.call('aggregate', { h, agg: a, view, words, mode, f64 }, words ? [words.buffer] : []);
-        }),
-      );
-    if (this.shards.length === 1) return { data: (await run(agg, false))[0], backend: 'worker' };
-    const sums = agg === 'sum' || agg === 'mean';
-    const [parts, counts] = await Promise.all([run(agg === 'mean' ? 'sum' : agg, sums), agg === 'mean' ? run('count', false) : null]);
-    // Merging in a worker keeps the per-cell loops (width * height * ncat per shard) off this
-    // thread; the partial grids are transferred, not copied.
-    const all = [...parts, ...(counts ?? [])];
-    const data = await this.pool.mergeChannel().call('merge', { agg, parts, counts }, all.map((p) => p.buffer));
-    return { data, backend: 'worker' };
+    const request = (/** @type {{ch: Channel, start: number, capacity: number}} */ s, /** @type {boolean} */ partial) => {
+      const words = selection ? shardWords(selection, s) : null;
+      return s.ch.call(partial ? 'partial' : 'aggregate', { h, agg, view, words, mode }, words ? [words.buffer] : []);
+    };
+    if (this.shards.length === 1) return { data: await request(this.shards[0], false), backend: 'worker' };
+    // Partial grids merge pairwise in the workers that made them, a pair as soon as both
+    // halves are done: log2(shards) rounds of one grid each instead of every grid in one
+    // worker. The grids are transferred, not copied.
+    const kind = selection && mode === 'split' ? 'count' : agg;
+    /** @type {{ch: Channel, part: Promise<any>}[]} */
+    let level = this.shards.map((s) => ({ ch: s.ch, part: request(s, true) }));
+    while (level.length > 1) {
+      const next = [];
+      for (let i = 0; i < level.length; i += 2) {
+        if (i + 1 === level.length) {
+          next.push(level[i]);
+          continue;
+        }
+        const { ch } = level[i];
+        const pair = Promise.all([level[i].part, level[i + 1].part]);
+        next.push({ ch, part: pair.then(([a, b]) => ch.call('combine', { kind, a, b }, [...partBuffers(a), ...partBuffers(b)])) });
+      }
+      level = next;
+    }
+    const [{ ch, part }] = level;
+    const done = await part;
+    return { data: await ch.call('finish', { kind, part: done }, partBuffers(done)), backend: 'worker' };
   }
 
   /**
@@ -292,6 +304,11 @@ export class WorkerPoints extends Points {
     for (const s of this.shards) s.ch.call('destroy', { h: this.handle }).catch(() => {});
     this.pool = null;
   }
+}
+
+/** The buffers of a partial aggregate (an object of typed arrays), to transfer. */
+function partBuffers(part) {
+  return Object.values(part).map((a) => a.buffer);
 }
 
 /**
@@ -365,11 +382,6 @@ class Pool {
   /** True when a worker has crashed, so the pool has to be replaced. */
   get broken() {
     return this.channels.some((ch) => ch.dead);
-  }
-
-  /** The worker that merges the next aggregate, round robin. */
-  mergeChannel() {
-    return this.channels[this.merges++ % this.channels.length];
   }
 
   /**

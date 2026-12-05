@@ -69,7 +69,7 @@ Without `--data`, the harness generates the synthetic dataset of `manual_tests/b
 rows, so a real dataset (a CELLxGENE Census subset, say) only needs converting to those three
 files. Columns listed in a `SHA256SUMS` file in that directory are verified before each run.
 `--backends`, `--targets`, `--width`/`--height`, `--frames`, `--mbits` and `--runs` change the
-setup; `--markdown FILE` prints the table for an earlier results file.
+setup, and `--workers N` sets the worker backend's pool size (default: the core count, at most 8); `--markdown FILE` prints the table for an earlier results file.
 
 `pixi run -e js test-bench` runs the harness at 2e4 points as a test (CI does this without
 WebGPU).
