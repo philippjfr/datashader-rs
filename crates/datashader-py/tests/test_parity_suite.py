@@ -55,6 +55,11 @@ def _check(case, got, want):
         np.testing.assert_array_equal(got, want, err_msg=case["id"])
     else:
         np.testing.assert_array_equal(got, want, err_msg=case["id"])
+        if case["agg"] in ("min", "max"):
+            zero = want == 0
+            np.testing.assert_array_equal(
+                np.signbit(got[zero]), np.signbit(want[zero]), err_msg=case["id"]
+            )
 
 
 def test_fixtures_match_datashader():
@@ -120,4 +125,31 @@ def test_gpu(case, dtype):
         got = dg.points_count_cat(x, y, c, ncat, xr, yr, w, h)
     else:
         got = dg.points_aggregate(x, y, xr, yr, w, h, case["agg"], values=v)
+    _check(case, got, want)
+
+
+def _cuda_skip_reason():
+    try:
+        import datashader_rs.cuda as dc
+    except ImportError:
+        return "datashader_rs.cuda not built"
+    return None if dc.is_available() else "no CUDA device"
+
+
+_CUDA_SKIP = _cuda_skip_reason()
+
+
+@pytest.mark.skipif(_CUDA_SKIP is not None, reason=_CUDA_SKIP or "")
+@pytest.mark.parametrize("view", ["float64", "float32"])
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_cuda(case, view):
+    import datashader_rs.cuda as dc
+
+    x, y, v, c, ncat, xr, yr, want = _view(case, view)
+    w, h = case["width"], case["height"]
+    if case["agg"] == "count_cat":
+        # count_cat takes float64 only; the float32 view's offsets convert exactly.
+        got = dc.points_count_cat(x.astype(np.float64), y.astype(np.float64), c, ncat, xr, yr, w, h)
+    else:
+        got = dc.points_aggregate(x, y, xr, yr, w, h, case["agg"], values=v)
     _check(case, got, want)
