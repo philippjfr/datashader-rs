@@ -88,13 +88,13 @@ _resident_cache = []
 _resident_lock = threading.Lock()
 
 
-def _resident(x, y, values=None, codes=None):
+def _resident(x, y, values=None, codes=None, origin=None):
     arrays = (x, y, values, codes)
 
     def same(refs):
-        return all(
+        return refs[1] == origin and all(
             (r is None and a is None) or (r is not None and r() is a)
-            for r, a in zip(refs, arrays, strict=True)
+            for r, a in zip(refs[0], arrays, strict=True)
         )
 
     with _resident_lock:
@@ -105,25 +105,39 @@ def _resident(x, y, values=None, codes=None):
         # Evict before uploading, so the evicted buffers are freed before the new upload is
         # checked against the memory limit.
         _resident_cache[:] = [
-            e for e in _resident_cache if all(r is None or r() is not None for r in e[0])
+            e for e in _resident_cache if all(r is None or r() is not None for r in e[0][0])
         ]
         del _resident_cache[: max(0, len(_resident_cache) - _RESIDENT_SLOTS + 1)]
     try:
-        pts = Points(x, y, values=values, codes=codes)
+        pts = Points(x, y, values=values, codes=codes, origin=origin)
     except ValueError:
         # Over the memory limit: drop every cached upload and try once more.
         with _resident_lock:
             _resident_cache.clear()
-        pts = Points(x, y, values=values, codes=codes)
-    refs = tuple(None if a is None else weakref.ref(a) for a in arrays)
+        pts = Points(x, y, values=values, codes=codes, origin=origin)
+    refs = (tuple(None if a is None else weakref.ref(a) for a in arrays), origin)
     with _resident_lock:
         _resident_cache.append((refs, pts))
         del _resident_cache[:-_RESIDENT_SLOTS]
     return pts
 
 
-def _server_backend(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat):
-    """The ``"gpu"`` backend of `datashader_rs.server`."""
+def _server_backend(
+    x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin=None
+):
+    """The ``"gpu"`` backend of `datashader_rs.server`.
+
+    With ``origin``, ``x`` and ``y`` are float32 offsets from it: they are uploaded as they
+    are (origin 0) and the ranges shifted by the origin in float64, so the kernels bin them
+    with the same float32 rule as datashader.js.
+    """
+    zero = None
+    if origin is not None:
+        x_range = (x_range[0] - origin[0], x_range[1] - origin[0])
+        y_range = (y_range[0] - origin[1], y_range[1] - origin[1])
+        zero = (0.0, 0.0)
     if reduction == "count_cat":
-        return _resident(x, y, codes=codes).count_cat(ncat, x_range, y_range, width, height)
-    return _resident(x, y, values=values).aggregate(x_range, y_range, width, height, reduction)
+        pts = _resident(x, y, codes=codes, origin=zero)
+        return pts.count_cat(ncat, x_range, y_range, width, height)
+    pts = _resident(x, y, values=values, origin=zero)
+    return pts.aggregate(x_range, y_range, width, height, reduction)
