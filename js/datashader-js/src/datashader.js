@@ -390,9 +390,46 @@ export class Aggregate {
     const offset = (row * this.width + col) * k;
     let cell;
     if (this.data) cell = this.data.subarray(offset, offset + k);
-    else if (this.gpu) cell = await readGpuCells(this, offset, k);
+    else if (this.gpu) cell = await readGpuRows(this, [offset], k);
     else throw new Error('the aggregate has been destroyed');
     return this.ncat > 0 ? Uint32Array.from(cell) : cell[0];
+  }
+
+  /**
+   * Values of the window of `width` x `height` cells starting at cell `(col, row)`, clamped to
+   * the aggregate, so the window may start at negative indices or run past the edges. `data`
+   * holds the clamped window row-major (row 0 = the lowest row), with `ncat` values per cell for
+   * `count_cat`; `col`, `row`, `width` and `height` describe the clamped window, with `width`
+   * and `height` 0 when it misses the aggregate. A GPU-resident aggregate reads back only the window, one copy
+   * per row into a single buffer and one mapAsync, submitted before this returns like
+   * {@link Aggregate#readCell}.
+   * @param {number} col
+   * @param {number} row
+   * @param {number} width
+   * @param {number} height
+   * @returns {Promise<{col: number, row: number, width: number, height: number, data: Uint32Array | Float32Array}>}
+   */
+  async readRect(col, row, width, height) {
+    if (![col, row, width, height].every(Number.isInteger) || width < 0 || height < 0) {
+      throw new RangeError(`window (${col}, ${row}, ${width}, ${height}) needs integer indices and sizes >= 0`);
+    }
+    const c0 = Math.max(col, 0);
+    const r0 = Math.max(row, 0);
+    const w = Math.max(Math.min(col + width, this.width) - c0, 0);
+    const h = Math.max(Math.min(row + height, this.height) - r0, 0);
+    const rect = { col: c0, row: r0, width: w && h ? w : 0, height: w && h ? h : 0 };
+    const k = Math.max(this.ncat, 1);
+    const span = rect.width * k;
+    const offsets = Array.from({ length: rect.height }, (_, i) => ((r0 + i) * this.width + c0) * k);
+    let data;
+    if (this.data) {
+      data = this.data instanceof Uint32Array ? new Uint32Array(span * rect.height) : new Float32Array(span * rect.height);
+      offsets.forEach((o, i) => data.set(this.data.subarray(o, o + span), i * span));
+    } else if (this.gpu) {
+      if (span * rect.height === 0) data = this.gpu.type === 'u32' ? new Uint32Array(0) : new Float32Array(0);
+      else data = await readGpuRows(this, offsets, span);
+    } else throw new Error('the aggregate has been destroyed');
+    return { ...rect, data };
   }
 
   /** Free the device buffer of a GPU-resident aggregate. */
@@ -1565,13 +1602,14 @@ async function readGpuAggregate(agg) {
   }
 }
 
-// Not async up to the submit, so the copy is queued before the caller can destroy the buffer.
-function readGpuCells(agg, offset, count) {
+// Rows of `span` values starting at each of `offsets`, packed into one readback. Not async up to
+// the submit, so the copies are queued before the caller can destroy the buffer.
+function readGpuRows(agg, offsets, span) {
   const { ctx, buffer, type } = agg.gpu;
-  const bytes = count * 4;
-  const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const bytes = span * 4;
+  const rb = ctx.buffer({ size: bytes * offsets.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const enc = ctx.device.createCommandEncoder();
-  enc.copyBufferToBuffer(buffer, offset * 4, rb, 0, bytes);
+  offsets.forEach((o, i) => enc.copyBufferToBuffer(buffer, o * 4, rb, i * bytes, bytes));
   ctx.device.queue.submit([enc.finish()]);
   return ctx.map(rb).then(
     () => {

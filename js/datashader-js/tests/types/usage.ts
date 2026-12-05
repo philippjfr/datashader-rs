@@ -38,6 +38,7 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const data: Uint32Array | Float32Array = await agg.read();
   const cell: { col: number; row: number } | null = agg.cellAt(0.5, 0.5);
   const value: number | Uint32Array = await agg.readCell(cell?.col ?? 0, cell?.row ?? 0);
+  const rect: { col: number; row: number; width: number; height: number; data: Uint32Array | Float32Array } = await agg.readRect(-2, -2, 5, 5);
   const opts: ShadeOptions = { cmap: 'fire', how: 'log', spread: { mode: 'dynspread', maxPx: 2 } };
   const img: ImageData = shade(agg, opts);
   const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1, origin: [0, 0] });

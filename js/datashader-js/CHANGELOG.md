@@ -13,7 +13,7 @@ First release.
 - An opt-in WASM CPU backend (`datashader-js/wasm`, or `datashader-js/wasm-inline` with the `.wasm` embedded) built on datashader-wasm, and a backend registry for custom backends.
 - Device-loss handling with `onDeviceLost` and `fallbackBackend`. A canvas that `shadeToCanvas` drew on before a loss keeps working on the new device.
 - `selectBox`, `selectRadius` and `selectPolygon` on WebGPU points: a `Selection` bitmask computed on the device in one compute pass, by datashader-core's rules.
-- `Aggregate.cellAt` and `Aggregate.readCell` to look up one cell, reading back 4 bytes per category from a GPU-resident aggregate.
+- `Aggregate.cellAt` and `Aggregate.readCell` to look up one cell, reading back 4 bytes per category from a GPU-resident aggregate, and `Aggregate.readRect` to read a window of cells (clamped to the aggregate) in one readback.
 - ES modules with TypeScript declarations, and self-contained bundles with and without the WASM backend. Every `exports` entry is a plain path, for resolvers that read nothing else.
 - `Selection` and `select`: row bitmasks in plain JavaScript, laid out like a WebGPU `array<u32>` and datashader-wasm's selection words, with the same wire encoding as datashader-core (`Selection.decode(bytes, maxLength)`).
 - `upload(..., {origin: [x, y]})` stores coordinates relative to that origin instead of the data minimum, so uploads of a subset or a server using the same origin bin every point into the same pixel.

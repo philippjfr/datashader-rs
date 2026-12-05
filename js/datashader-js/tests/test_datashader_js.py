@@ -142,6 +142,51 @@ def test_webgpu_matches_cpu(ds_page, require_webgpu, agg):
         assert bad.sum() <= budget
 
 
+@pytest.mark.parametrize("agg", ["count", "mean", "count_cat"])
+def test_webgpu_read_rect_matches_read(ds_page, require_webgpu, agg):
+    """readRect on a GPU-resident aggregate equals the same window of the full readback,
+    and readCell the same cell, for windows inside, across and outside the edges."""
+    res = ds_page.evaluate(
+        """async (agg) => {
+          const n = 20000, x = new Float64Array(n), y = new Float64Array(n), v = new Float64Array(n);
+          const c = new Uint8Array(n);
+          let s = 5; const r = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+          for (let i = 0; i < n; i++) { x[i] = r(); y[i] = r() * r(); v[i] = r(); c[i] = Math.floor(r() * 3); }
+          const pts = await ds.upload(x, y, v, {backend: 'webgpu', categories: c, ncat: 3});
+          const cv = new ds.Canvas({width: 37, height: 23, xRange: [0, 1], yRange: [0, 1], backend: 'webgpu'});
+          const a = await cv.points(pts, null, {agg, keepOnGpu: true});
+          const out = [];
+          for (const [col, row, w, h] of [[3, 4, 5, 6], [-3, -2, 7, 5], [34, 20, 9, 9], [0, 0, 37, 23], [40, 0, 3, 3]]) {
+            const rect = await a.readRect(col, row, w, h);
+            const cell = rect.width ? await a.readCell(rect.col, rect.row) : null;
+            out.push({...rect, data: Array.from(rect.data), type: rect.data.constructor.name,
+                      cell: cell == null ? null : Array.from(typeof cell == 'number' ? [cell] : cell)});
+          }
+          const full = Array.from(await a.read());
+          a.destroy();
+          pts.destroy();
+          return {out, full, ncat: a.ncat};
+        }""",
+        agg,
+    )
+    k = max(res["ncat"], 1)
+    full = np.array(res["full"], dtype=float).reshape(23, 37, k)
+    for rect in res["out"]:
+        c, r, w, h = rect["col"], rect["row"], rect["width"], rect["height"]
+        assert rect["type"] == ("Float32Array" if agg == "mean" else "Uint32Array")
+        expected = full[r : r + h, c : c + w].ravel()
+        np.testing.assert_array_equal(np.array(rect["data"], dtype=float), expected)
+        if w:
+            np.testing.assert_array_equal(np.array(rect["cell"], dtype=float), full[r, c])
+    assert [(o["col"], o["row"], o["width"], o["height"]) for o in res["out"]] == [
+        (3, 4, 5, 6),
+        (0, 0, 4, 3),
+        (34, 20, 3, 3),
+        (0, 0, 37, 23),
+        (40, 0, 0, 0),
+    ]
+
+
 @pytest.mark.parametrize("agg", AGGS)
 def test_wasm_matches_cpu(ds_page, agg):
     """WASM and the JS CPU loop agree except for float32 pixel-edge points.

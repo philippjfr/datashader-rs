@@ -299,3 +299,113 @@ def test_model_serializes():
     assert DatashaderHoverTool().renderers == "auto"
     with pytest.raises(ValueError):
         DatashaderHoverTool(renderers=[figure().scatter([0], [0])])
+    assert DatashaderHoverTool().radius == 5
+    with pytest.raises(ValueError):
+        DatashaderHoverTool(radius=-1)
+
+
+# Sparse points on a frame whose data units are CSS pixels, each a quarter pixel into its cell
+# so it bins into the same cell whether the browser rounds the cursor or not. L is alone; D1 and
+# D2 are one CSS pixel apart; T1 and T2 are six apart, with the cursor between them.
+SPARSE = {
+    "L": (50.25, 50.25),
+    "D1": (150.25, 50.25),
+    "D2": (151.25, 50.25),
+    "T1": (100.25, 20.25),
+    "T2": (100.25, 26.25),
+}
+SNAP_TIPS = [("col", "$col"), ("row", "$row"), ("x", "$x{%.4f}"), ("value", "@value")]
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
+def sparse_pages(request, server, pages_dir):
+    backend = request.param
+    xs, ys = zip(*SPARSE.values(), strict=True)
+    urls = {}
+    for radius in (5, 0):
+        fig = figure(
+            width=200, height=100, x_range=(0, 200), y_range=(0, 100), min_border=0, toolbar_location=None,
+            x_axis_location=None, y_axis_location=None, tools="",
+        )  # fmt: skip
+        source = ColumnDataSource({"x": np.array(xs), "y": np.array(ys)})
+        fig.renderers.append(DatashaderRenderer(source=source, x="x", y="y", backend=backend))
+        fig.add_tools(DatashaderHoverTool(radius=radius, tooltips=SNAP_TIPS, formatters={"$x": "printf"}))
+        name = f"hover_sparse_{backend}_{radius}.html"
+        (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
+        urls[radius] = f"{server}/{name}"
+    return urls
+
+
+@pytest.fixture(params=[1, 2], ids=["dpr1", "dpr2"])
+def dpr(request):
+    return request.param
+
+
+def hover_at(page, x, y):
+    """Move the mouse to data point (x, y) of the sparse frame and return the tooltip."""
+    geo = page.evaluate(FRAME_JS)
+    n0 = page.evaluate(HOVER_JS)["stats"]
+    box = page.locator(".bk-Figure").first.bounding_box()
+    page.mouse.move(box["x"] + geo["left"] + x, box["y"] + geo["top"] + geo["height"] - y)
+    page.wait_for_function(WAIT_HOVER, arg=n0["shown"] + n0["hidden"], timeout=10000)
+    return page.evaluate(HOVER_JS)
+
+
+def cell_of(name, dpr):
+    x, y = SPARSE[name]
+    return int(x * dpr), int(y * dpr)
+
+
+def test_snaps_to_a_lone_point(browser, sparse_pages, dpr):
+    """3 px off a lone point the tooltip describes the point's own cell; moving within the window
+    read for it reads nothing more."""
+    page = open_page(browser, sparse_pages[5], dpr=dpr)
+    try:
+        x, y = SPARSE["L"]
+        tip = hover_at(page, x + 3, y)
+        assert tip["visible"], tip
+        rows = dict(tip["rows"])
+        col, row = cell_of("L", dpr)
+        assert (int(rows["col"]), int(rows["row"])) == (col, row)
+        assert float(rows["x"]) == pytest.approx((col + 0.5) / dpr)
+        assert float(rows["value"]) == 1
+        assert tip["stats"]["snapped"] == 1
+        reads = tip["stats"]["reads"]
+        tip = hover_at(page, x - 2, y + 2)
+        assert tip["visible"] and tip["stats"]["last_cell"] == [col, row]
+        assert tip["stats"]["reads"] == reads
+        assert tip["stats"]["cached"] >= 1
+        # 8 px away is outside the radius.
+        assert not hover_at(page, x + 8, y)["visible"]
+        assert not page.errors, page.errors
+    finally:
+        page.close()
+
+
+def test_radius_zero_needs_the_exact_pixel(browser, sparse_pages, dpr):
+    page = open_page(browser, sparse_pages[0], dpr=dpr)
+    try:
+        x, y = SPARSE["L"]
+        assert not hover_at(page, x + 3, y)["visible"]
+        tip = hover_at(page, x, y)
+        assert tip["visible"] and tip["stats"]["last_cell"] == list(cell_of("L", dpr))
+        assert tip["stats"]["snapped"] == 0
+    finally:
+        page.close()
+
+
+def test_filled_pixels_report_their_own_cell(browser, sparse_pages, dpr):
+    """A non-empty pixel never snaps to a neighbour; between two points the nearer wins, and a
+    tie goes to the lower row."""
+    page = open_page(browser, sparse_pages[5], dpr=dpr)
+    try:
+        for name in ("D1", "D2"):
+            tip = hover_at(page, *SPARSE[name])
+            assert tip["visible"] and tip["stats"]["last_cell"] == list(cell_of(name, dpr)), (name, tip)
+        tip = hover_at(page, SPARSE["D1"][0] - 1, SPARSE["D1"][1])
+        assert tip["stats"]["last_cell"] == list(cell_of("D1", dpr))
+        tip = hover_at(page, SPARSE["T1"][0], (SPARSE["T1"][1] + SPARSE["T2"][1]) / 2)
+        assert tip["visible"] and tip["stats"]["last_cell"] == list(cell_of("T1", dpr))
+        assert tip["stats"]["snapped"] == 2
+    finally:
+        page.close()
