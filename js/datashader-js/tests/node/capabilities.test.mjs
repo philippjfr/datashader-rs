@@ -6,15 +6,17 @@ import { test } from 'node:test';
 
 const entries = ['../../src/datashader.js', '../../dist/datashader.mjs'];
 
-async function serve(bytes) {
+async function serve(bytes, delayMs = 0) {
   const body = new Uint8Array(bytes);
   const srv = createServer((req, res) => {
     if (req.url !== '/probe.bin') {
-      res.writeHead(404).end();
+      res.writeHead(404).end('missing');
       return;
     }
-    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length });
-    res.end(body);
+    setTimeout(() => {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length });
+      res.end(body);
+    }, delayMs);
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   return { url: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() };
@@ -51,6 +53,19 @@ test('measureBandwidth times a download and capabilities uses it', async () => {
     // A failed probe falls back instead of failing the report.
     const off = await ds.capabilities({ bandwidthUrl: 'http://127.0.0.1:1/probe.bin' });
     assert.notEqual(off.bandwidth?.source, 'measured');
+  } finally {
+    srv.close();
+  }
+});
+
+test('measureBandwidth counts the wait for a small probe that arrives in one chunk', async () => {
+  const ds = await import('../../src/datashader.js');
+  const srv = await serve(16 * 1024, 100);
+  try {
+    const bw = await ds.measureBandwidth(`${srv.url}/probe.bin`);
+    assert.ok(bw.ms >= 90, `ms=${bw.ms}`);
+    // 16 KB in at least 90 ms is under 1.5 Mbps, not a timer-resolution artefact.
+    assert.ok(bw.mbps < 1.5, `mbps=${bw.mbps}`);
   } finally {
     srv.close();
   }
