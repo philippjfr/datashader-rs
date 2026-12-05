@@ -1,0 +1,102 @@
+//! Statistics over the rows of a `Selection`: `column_stats`, `category_counts` and
+//! `histogram`. The per-pixel aggregates are the `selection` argument of `points_aggregate`
+//! and `points_count_cat`.
+
+use datashader_core::selection as core;
+use numpy::{PyArray1, PyArrayMethods};
+use pyo3::exceptions::PyTypeError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use crate::selection::Selection;
+use crate::value_error;
+
+const DTYPES: &str = "a 1D array of float32, float64, int8, int16, int32, int64, uint8, \
+                      uint16, uint32 or uint64";
+
+/// Evaluates `$body` with `$v` bound to the contiguous slice of `$values` for its dtype.
+macro_rules! with_column {
+    ($name:literal, $values:expr, |$v:ident| $body:expr) => {
+        (|| {
+            with_column!(@try $values, $v, $body, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
+            Err(PyTypeError::new_err(format!("{} must be {DTYPES}", $name)))
+        })()
+    };
+    (@try $values:expr, $v:ident, $body:expr, $($t:ty),*) => {$(
+        if let Ok(a) = $values.cast::<PyArray1<$t>>() {
+            let ro = a.readonly();
+            let $v = ro.as_slice()?;
+            return $body;
+        }
+    )*};
+}
+
+/// Summary of ``values`` over the selected rows: a dict with ``count`` (selected non-NaN
+/// values), ``nan_count``, ``sum``, ``mean``, ``min`` and ``max``. Mean, min and max are NaN
+/// when no selected value is non-NaN. Values are summed in float64, so integers past 2**53
+/// round.
+#[pyfunction]
+#[pyo3(signature = (values, selection, parallel=true))]
+pub fn column_stats<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyAny>,
+    selection: &Selection,
+    parallel: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let s: PyResult<core::ColumnStats> = with_column!("values", values, |v| py
+        .detach(|| core::column_stats(v, &selection.0, parallel))
+        .map_err(value_error));
+    let s = s?;
+    let d = PyDict::new(py);
+    d.set_item("count", s.count)?;
+    d.set_item("nan_count", s.nan_count)?;
+    d.set_item("sum", s.sum)?;
+    d.set_item("mean", s.mean())?;
+    d.set_item("min", s.min)?;
+    d.set_item("max", s.max)?;
+    Ok(d)
+}
+
+/// The number of selected rows per category as a uint64 array of length ``ncat``. Codes
+/// outside ``0..ncat`` (pandas uses -1 for missing) are not counted; float codes count only
+/// when they are whole numbers.
+#[pyfunction]
+#[pyo3(signature = (codes, ncat, selection, parallel=true))]
+pub fn category_counts<'py>(
+    py: Python<'py>,
+    codes: &Bound<'py, PyAny>,
+    ncat: usize,
+    selection: &Selection,
+    parallel: bool,
+) -> PyResult<Bound<'py, PyArray1<u64>>> {
+    let counts: PyResult<Vec<u64>> = with_column!("codes", codes, |v| py
+        .detach(|| core::category_counts(v, ncat, &selection.0, parallel))
+        .map_err(value_error));
+    Ok(PyArray1::from_vec(py, counts?))
+}
+
+/// Counts of the selected values in ``bins`` equal-width bins over ``range``, like
+/// ``numpy.histogram(values[mask], bins, range)[0]`` for float64 values: the last bin
+/// includes ``range[1]``, and NaN and values outside the range are not counted.
+#[pyfunction]
+#[pyo3(signature = (values, selection, bins, range, parallel=true))]
+pub fn histogram<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyAny>,
+    selection: &Selection,
+    bins: usize,
+    range: (f64, f64),
+    parallel: bool,
+) -> PyResult<Bound<'py, PyArray1<u64>>> {
+    let counts: PyResult<Vec<u64>> = with_column!("values", values, |v| py
+        .detach(|| core::histogram(v, &selection.0, bins, range, parallel))
+        .map_err(value_error));
+    Ok(PyArray1::from_vec(py, counts?))
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(column_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(category_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(histogram, m)?)?;
+    Ok(())
+}

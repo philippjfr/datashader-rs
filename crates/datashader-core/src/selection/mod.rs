@@ -23,6 +23,7 @@
 
 mod encode;
 mod predicate;
+mod stats;
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -32,6 +33,9 @@ use crate::Error;
 
 pub use encode::FORMAT_VERSION;
 pub use predicate::{select, Column, Predicate};
+pub use stats::{
+    aggregate_selected, category_counts, column_stats, count_cat_selected, histogram, ColumnStats,
+};
 
 /// The largest number of rows a selection can hold; row indices are `u32`.
 pub const MAX_LEN: usize = u32::MAX as usize;

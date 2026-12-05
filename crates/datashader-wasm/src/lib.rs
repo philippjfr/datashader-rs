@@ -25,6 +25,7 @@ use wasm_bindgen::prelude::*;
 mod order;
 mod select;
 mod selection;
+mod stats;
 
 pub use order::RowOrder;
 pub use selection::Selection;
@@ -305,6 +306,21 @@ impl Points {
         height: usize,
         memory_limit: f64,
     ) -> Result<Cells, String> {
+        self.run_selected(agg, None, x_range, y_range, width, height, memory_limit)
+    }
+
+    /// [`run`](Self::run) over the rows of `selection` only, or all rows for `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_selected(
+        &self,
+        agg: Agg,
+        selection: Option<&datashader_core::selection::Selection>,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        memory_limit: f64,
+    ) -> Result<Cells, String> {
         let (per_cell, what) = match agg {
             Agg::CountCat => {
                 if self.codes.is_none() {
@@ -358,38 +374,44 @@ impl Points {
                 num(y_range.1)
             ),
         })?;
-        let opts = Options::serial();
-        let out = match (&self.coords, agg) {
-            (Coords::F32(c), Agg::CountCat) => {
-                let codes = self.codes.as_deref().unwrap_or_default();
-                Output::U32(
-                    datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, &canvas, &opts)
-                        .map_err(core_err)?
-                        .data,
-                )
-            }
-            (Coords::F64(c), Agg::CountCat) => {
-                let codes = self.codes.as_deref().unwrap_or_default();
-                Output::U32(
-                    datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, &canvas, &opts)
-                        .map_err(core_err)?
-                        .data,
-                )
-            }
-            (Coords::F32(c), Agg::Reduce(r)) => {
-                datashader_core::aggregate(r, &c.x, &c.y, c.values.as_deref(), &canvas, &opts)
-                    .map_err(core_err)?
-                    .data
-            }
-            (Coords::F64(c), Agg::Reduce(r)) => {
-                datashader_core::aggregate(r, &c.x, &c.y, c.values.as_deref(), &canvas, &opts)
-                    .map_err(core_err)?
-                    .data
-            }
-        };
+        let out = match &self.coords {
+            Coords::F32(c) => self.reduce(agg, c, selection, &canvas),
+            Coords::F64(c) => self.reduce(agg, c, selection, &canvas),
+        }
+        .map_err(core_err)?;
         Ok(match out {
             Output::U32(v) => Cells::U32(v),
             Output::F64(v) => Cells::F64(v),
+        })
+    }
+}
+
+impl Points {
+    fn reduce<T: datashader_core::Float>(
+        &self,
+        agg: Agg,
+        c: &Columns<T>,
+        selection: Option<&datashader_core::selection::Selection>,
+        canvas: &Canvas,
+    ) -> Result<Output, datashader_core::Error> {
+        use datashader_core::selection::{aggregate_selected, count_cat_selected};
+        let opts = Options::serial();
+        let values = c.values.as_deref();
+        Ok(match (agg, selection) {
+            (Agg::CountCat, sel) => {
+                let codes = self.codes.as_deref().unwrap_or_default();
+                let grid = match sel {
+                    Some(s) => count_cat_selected(&c.x, &c.y, codes, self.ncat, s, canvas, &opts),
+                    None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
+                }?;
+                Output::U32(grid.data)
+            }
+            (Agg::Reduce(r), Some(s)) => {
+                aggregate_selected(r, &c.x, &c.y, values, s, canvas, &opts)?.data
+            }
+            (Agg::Reduce(r), None) => {
+                datashader_core::aggregate(r, &c.x, &c.y, values, canvas, &opts)?.data
+            }
         })
     }
 }
@@ -633,17 +655,18 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells =
-            self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
-        Ok(match cells {
-            Cells::U32(v) => u32_copy(&v),
-            Cells::F64(v) => {
-                let narrow: Vec<f32> = v.iter().map(|&c| c as f32).collect();
-                let out = Float32Array::new_with_length(narrow.len() as u32);
-                out.copy_from(&narrow);
-                out.into()
-            }
-        })
+        let cells = self.aggregate_cells(
+            agg,
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+            width,
+            height,
+            memory_limit,
+            None,
+        )?;
+        Ok(cells_f32(cells))
     }
 
     /// Like `aggregate`, but float reductions return a Float64Array, the precision
@@ -661,16 +684,18 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells =
-            self.aggregate_cells(agg, x_min, x_max, y_min, y_max, width, height, memory_limit)?;
-        Ok(match cells {
-            Cells::U32(v) => u32_copy(&v),
-            Cells::F64(v) => {
-                let out = Float64Array::new_with_length(v.len() as u32);
-                out.copy_from(&v);
-                out.into()
-            }
-        })
+        let cells = self.aggregate_cells(
+            agg,
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+            width,
+            height,
+            memory_limit,
+            None,
+        )?;
+        Ok(cells_f64(cells))
     }
 }
 
@@ -686,13 +711,48 @@ impl Points {
         width: f64,
         height: f64,
         memory_limit: Option<f64>,
+        selection: Option<&Selection>,
     ) -> Result<Cells, JsError> {
         let agg = Agg::parse(agg).map_err(js_err)?;
         let width = to_usize("width", width)?;
         let height = to_usize("height", height)?;
         let limit = memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT);
-        self.run(agg, (x_min, x_max), (y_min, y_max), width, height, limit)
-            .map_err(js_err)
+        let sel = selection.map(|s| &s.0);
+        self.run_selected(
+            agg,
+            sel,
+            (x_min, x_max),
+            (y_min, y_max),
+            width,
+            height,
+            limit,
+        )
+        .map_err(js_err)
+    }
+}
+
+/// Counts as a `Uint32Array`, values narrowed to a `Float32Array`.
+fn cells_f32(cells: Cells) -> JsValue {
+    match cells {
+        Cells::U32(v) => u32_copy(&v),
+        Cells::F64(v) => {
+            let narrow: Vec<f32> = v.iter().map(|&c| c as f32).collect();
+            let out = Float32Array::new_with_length(narrow.len() as u32);
+            out.copy_from(&narrow);
+            out.into()
+        }
+    }
+}
+
+/// Counts as a `Uint32Array`, values as a `Float64Array`.
+fn cells_f64(cells: Cells) -> JsValue {
+    match cells {
+        Cells::U32(v) => u32_copy(&v),
+        Cells::F64(v) => {
+            let out = Float64Array::new_with_length(v.len() as u32);
+            out.copy_from(&v);
+            out.into()
+        }
     }
 }
 

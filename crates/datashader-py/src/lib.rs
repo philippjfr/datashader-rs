@@ -11,6 +11,7 @@ mod metal;
 mod order;
 mod selection;
 mod server;
+mod stats;
 
 use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
@@ -43,9 +44,10 @@ pub(crate) fn grid_to_numpy<'py>(
 /// Aggregate 2D points onto a `(height, width)` grid like `ds.Canvas.points`.
 ///
 /// `reduction` is one of count, sum, min, max, mean. `count` returns uint32 and the
-/// others float64 with NaN for empty bins. Arrays must be contiguous float64.
+/// others float64 with NaN for empty bins. Arrays must be contiguous float64. With a
+/// `selection`, only the selected rows are aggregated (`strategy` is then ignored).
 #[pyfunction]
-#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, parallel=false, strategy="auto"))]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, parallel=false, strategy="auto", selection=None))]
 #[allow(clippy::too_many_arguments)]
 fn points_aggregate<'py>(
     py: Python<'py>,
@@ -59,6 +61,7 @@ fn points_aggregate<'py>(
     values: Option<PyReadonlyArray1<'py, f64>>,
     parallel: bool,
     strategy: &str,
+    selection: Option<PyRef<'py, selection::Selection>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let red = self::reduction(reduction)?;
     let strategy = Strategy::parse(strategy).map_err(value_error)?;
@@ -66,8 +69,14 @@ fn points_aggregate<'py>(
     let (xs, ys) = (x.as_slice()?, y.as_slice()?);
     let vs = values.as_ref().map(|v| v.as_slice()).transpose()?;
     let options = Options { parallel, strategy };
+    let sel = selection.as_deref().map(|s| &s.0);
     let grid = py
-        .detach(|| datashader_core::aggregate(red, xs, ys, vs, &canvas, &options))
+        .detach(|| match sel {
+            Some(s) => datashader_core::selection::aggregate_selected(
+                red, xs, ys, vs, s, &canvas, &options,
+            ),
+            None => datashader_core::aggregate(red, xs, ys, vs, &canvas, &options),
+        })
         .map_err(value_error)?;
     let shape = grid.shape();
     grid_to_numpy(py, grid.data, shape)
@@ -75,9 +84,10 @@ fn points_aggregate<'py>(
 
 /// Per-category count into a `(height, width, ncat)` uint32 grid.
 ///
-/// `codes` are int32 category codes; negative or `>= ncat` codes are skipped.
+/// `codes` are int32 category codes; negative or `>= ncat` codes are skipped. With a
+/// `selection`, only the selected rows are counted.
 #[pyfunction]
-#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, parallel=false))]
+#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, parallel=false, selection=None))]
 #[allow(clippy::too_many_arguments)]
 fn points_count_cat<'py>(
     py: Python<'py>,
@@ -90,6 +100,7 @@ fn points_count_cat<'py>(
     width: usize,
     height: usize,
     parallel: bool,
+    selection: Option<PyRef<'py, selection::Selection>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let canvas = canvas(x_range, y_range, width, height)?;
     let (xs, ys, cs) = (x.as_slice()?, y.as_slice()?, codes.as_slice()?);
@@ -97,8 +108,14 @@ fn points_count_cat<'py>(
         parallel,
         ..Options::default()
     };
+    let sel = selection.as_deref().map(|s| &s.0);
     let grid = py
-        .detach(|| datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options))
+        .detach(|| match sel {
+            Some(s) => datashader_core::selection::count_cat_selected(
+                xs, ys, cs, ncat, s, &canvas, &options,
+            ),
+            None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
+        })
         .map_err(value_error)?;
     let shape = grid.shape();
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
@@ -137,6 +154,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<order::RowOrder>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;
+    stats::register(m)?;
     let tf = PyModule::new(m.py(), "_tf")?;
     shade::register(&tf)?;
     m.add_submodule(&tf)?;
