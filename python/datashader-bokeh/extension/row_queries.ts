@@ -111,10 +111,18 @@ export class ServerQueries<T> {
   private answered = -1
   private readonly waiting = new Map<number, (value: T | null) => void>()
 
-  request(send: (id: number) => void): Promise<T | null> {
+  // With `timeout_ms`, resolves with null if no answer arrives in time.
+  request(send: (id: number) => void, timeout_ms?: number): Promise<T | null> {
     const id = this.next_id++
     return new Promise((resolve) => {
       this.waiting.set(id, resolve)
+      if (timeout_ms != null) {
+        setTimeout(() => {
+          if (this.waiting.delete(id)) {
+            resolve(null)
+          }
+        }, timeout_ms)
+      }
       send(id)
     })
   }

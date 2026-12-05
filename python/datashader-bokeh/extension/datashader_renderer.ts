@@ -397,9 +397,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return {rows, data}
     }
     this.stats.hover_requests++
+    // The hover tool waits for this; without an answer (no on_hover_request callback, or one
+    // that failed) it would never show another tooltip.
     return this.hovers.request((id) => {
       this.model.hover_request = {id, x, y, max_dist, k} satisfies HoverRequest
-    })
+    }, HOVER_TIMEOUT_MS)
   }
 
   private on_hover_response(): void {
@@ -858,6 +860,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
 const MAX_LOSSES = 3
 const REQUEST_DEBOUNCE_MS = 50
+const HOVER_TIMEOUT_MS = 1000
 const NO_ID = 2n**64n - 1n
 // Python is trusted to send selections of its own dataset, so the bound is the format's.
 const MAX_SELECTION_ROWS = 2**32 - 1

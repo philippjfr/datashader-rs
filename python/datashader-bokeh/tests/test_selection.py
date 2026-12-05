@@ -476,3 +476,28 @@ def test_older_server_answers_are_dropped(browser, static_url):
         assert not errors, errors
     finally:
         pg.close()
+
+
+def test_unanswered_hover_request_times_out(browser, static_url):
+    # No Python answers on a static page; the hover tool awaits nearest_rows, so it must resolve.
+    pg = browser.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        pg.goto(static_url)
+        pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=30000)
+        pg.evaluate(HELPER_JS)
+        pg.wait_for_function("() => window.__ds() != null", timeout=30000)
+        out = pg.evaluate(
+            """async () => {
+          const {r} = window.__ds()
+          const t0 = performance.now()
+          const rows = await r.nearest_rows(1, 1, 0.1)
+          return {rows, ms: performance.now() - t0, requests: r.stats.hover_requests}
+        }"""
+        )
+        assert out["rows"] is None and out["requests"] == 1
+        assert 500 < out["ms"] < 5000
+        assert not errors, errors
+    finally:
+        pg.close()
