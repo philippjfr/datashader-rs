@@ -49,3 +49,36 @@ def aggregate(data, request, x="x", y="y"):
     out = out.astype(f)
     out[cnt == 0] = np.nan
     return out.reshape(h, w)
+
+
+def inside_polygon(xs, ys, polygon):
+    """Even-odd point-in-polygon for every point, as datashader-core's index fills rings."""
+    px, py = np.asarray(polygon, dtype=np.float64).T
+    inside = np.zeros(len(xs), dtype=bool)
+    for i in range(len(px)):
+        x0, y0, x1, y1 = px[i - 1], py[i - 1], px[i], py[i]
+        crosses = (y0 > ys) != (y1 > ys)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xc = x0 + (ys - y0) * (x1 - x0) / (y1 - y0)
+        inside ^= crosses & (xs < xc)
+    return inside
+
+
+def select(data, request, x="x", y="y"):
+    """The rows a checked selection request selects, as a boolean mask."""
+    xs = np.asarray(data[x], dtype=np.float64)
+    ys = np.asarray(data[y], dtype=np.float64)
+    if request["type"] == "box":
+        (x0, x1), (y0, y1) = request["x_range"], request["y_range"]
+        return (x0 <= xs) & (xs <= x1) & (y0 <= ys) & (ys <= y1)
+    return inside_polygon(xs, ys, request["polygon"])
+
+
+def nearest_rows(data, request, x="x", y="y"):
+    """The nearest rows to a checked hover request, nearest first and ties by row."""
+    xs = np.asarray(data[x], dtype=np.float64)
+    ys = np.asarray(data[y], dtype=np.float64)
+    d2 = (xs - request["x"]) ** 2 + (ys - request["y"]) ** 2
+    order = np.lexsort((np.arange(len(xs)), d2))[: request["k"]]
+    rows = order[d2[order] <= request["max_dist"] ** 2]
+    return {"rows": rows.tolist(), "data": {c: np.asarray(data[c])[rows].tolist() for c in request["columns"]}}

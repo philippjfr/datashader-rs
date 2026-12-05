@@ -111,7 +111,13 @@ DatashaderHoverTool(
 
 `show_arrow` and `attachment` place the tooltip as on `HoverTool`.
 
-On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes. The tool does not report the original rows under the cursor.
+On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes.
+
+With `rows=True` the tooltip also shows the row nearest to the cursor within `row_radius` screen pixels (default 5): `$index` is its row number and `@{column}` the value of each column in the renderer's `hover_columns`. The lookup runs on datashader-core's spatial index in the browser in client mode and on the server in server mode (see below).
+
+### Selections
+
+Bokeh's `BoxSelectTool`, `LassoSelectTool` and `PolySelectTool` select the rows of a `DatashaderRenderer` in the figure. The renderer's `selection` holds them as a bitmask in the selection wire format shared with datashader-core and `datashader_rs.Selection`; `renderer.selection_mask(n)` decodes it to a boolean array and `renderer.set_selection(mask)` sets it from Python. In client mode the query runs in the browser on datashader-core's spatial index (compiled to WASM); in server mode the geometry goes to the server and the answer comes back as the same bitmask.
 
 ## Server aggregation
 
@@ -140,19 +146,31 @@ The callback returns a `(height, width)` array (`(height, width, ncat)` for `cou
 
 The request comes from the browser, so the renderer checks it first and ignores one whose `agg`, `values`, `category` or `categories` differ from its own, whose ranges are not finite or whose size is above 16384 pixels a side. It also carries `column`, the column the reduction reads, so `datashader_rs.AggregationService(...).handle` can answer it directly.
 
+Selections and row hover need the server too, since the rows are not in the browser. `datashader_rs.AggregationService` answers both with the same core index the browser uses in client mode, so a lasso selects the same rows, byte for byte, in either mode:
+
+```python
+from datashader_rs import AggregationService
+
+svc = AggregationService(df["x"], df["y"], {"v": df["v"]})
+renderer.on_aggregate_request(svc.handle)
+renderer.on_selection_request(svc.select)
+renderer.on_hover_request(svc.nearest_rows)
+renderer.hover_columns = ["v"]  # the only row values that leave the server
+```
+
+`on_selection_request` gets `{"id", "type": "polygon", "polygon"}` (an `(n, 2)` vertex array) or `{"id", "type": "box", "x_range", "y_range"}` and returns a `Selection`, a boolean array or encoded bytes. `on_hover_request` gets `{"id", "x", "y", "max_dist", "k", "columns"}` and returns `{"rows": [...], "data": {column: [...]}}`; columns outside `hover_columns` are dropped before anything is sent.
+
 ### Same picture in both modes
 
 A `ds.Canvas` aggregate follows datashader's float64 pixel rule, while the browser stores coordinates as float32 offsets from an origin and bins in float32, so a few points within float32 rounding of a pixel edge (3 to 5 in 1e5 on normally distributed data) land one pixel apart. For a plot that switches between server and client mode, aggregate with `AggregationService(..., origin="min")` and give the renderer the same origin; server-mode aggregates are then identical to the WASM and JS CPU backends' cell for cell, and the pixels with them:
 
 ```python
-from datashader_rs import AggregationService
-
 svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, origin="min")
 renderer = DatashaderRenderer(aggregation="server", x="x", y="y", values="v", origin=svc.origin, ...)
 renderer.on_aggregate_request(svc.handle)
 ```
 
-WebGPU bins with the same float32 rule but its arithmetic is up to the GPU, so it is held to the same totals and at most a few edge pixels apart.
+WebGPU bins with the same float32 rule, but the rounding of its arithmetic is up to the GPU and it shades on the GPU, so it keeps the count totals with at most a few edge cells moved and pixels within 2 levels. In deep zooms where it reads the float32 residuals of the offsets it bins more finely than the server does.
 
 ### Choosing client or server
 

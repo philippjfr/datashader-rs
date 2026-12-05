@@ -14,6 +14,8 @@ First release.
 - Streaming appends only the new rows to the resident points on every backend, with rollover handled as a ring buffer.
 - A prebuilt BokehJS extension that bundles datashader-js, so saved HTML is self-contained and installing needs no Node.js. Built for Bokeh 3.10.
 - `aggregation="server"`: the browser asks the server for each view's aggregate (`aggregate_request`, answered through `on_aggregate_request`) and shades it with the same shading and hover as client mode, dropping stale responses. `datashader_bokeh.wire` encodes the aggregate wire format v1.
+- Box, lasso and polygon select tools set `selection`, a row bitmask in the shared selection wire format, the same in both modes: computed in the browser on datashader-core's index (WASM) in client mode, and through `selection_request`/`on_selection_request` in server mode. `datashader_bokeh.selection` encodes and decodes the format with numpy.
+- `DatashaderHoverTool(rows=True)` shows the nearest row and its `hover_columns`, from the browser in client mode and through `hover_request`/`on_hover_request` in server mode.
 - `datashader_bokeh.resolver.resolve`, which decides whether a plot aggregates in the browser or on the server from the dataset's policy, the reduction and the browser's reported capabilities and bandwidth, with an `aggregation='auto'|'client'|'server'` override.
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).
 - `DatashaderRenderer.origin`, the float64 point the browser offsets coordinates from. Set it to `AggregationService.origin` and server mode draws the same aggregate and pixels as client mode on the WASM and JS CPU backends.

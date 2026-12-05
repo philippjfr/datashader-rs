@@ -5,7 +5,7 @@ import datashader as ds
 import numpy as np
 import pandas as pd
 import pytest
-from datashader_rs import AggregationService, decode_aggregate, encode_aggregate, server
+from datashader_rs import AggregationService, Selection, decode_aggregate, encode_aggregate, server
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
 WIDTH, HEIGHT = 41, 27
@@ -339,3 +339,54 @@ def test_backend_without_origin_support(edges):
     finally:
         server._BACKENDS.pop("no_origin")
         server._BACKENDS.pop("plain")
+
+
+# ---------------------------------------------------------------- selections and hover rows
+
+
+def _even_odd(xs, ys, poly):
+    px, py = np.asarray(poly, dtype=np.float64).T
+    inside = np.zeros(len(xs), dtype=bool)
+    for i in range(len(px)):
+        x0, y0, x1, y1 = px[i - 1], py[i - 1], px[i], py[i]
+        crosses = (y0 > ys) != (y1 > ys)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xc = x0 + (ys - y0) * (x1 - x0) / (y1 - y0)
+        inside ^= crosses & (xs < xc)
+    return inside
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_service_select_matches_brute_force(dtype):
+    rng = np.random.default_rng(11)
+    x = rng.normal(0, 1, 50_000).astype(dtype)
+    y = rng.normal(0, 1, 50_000).astype(dtype)
+    svc = AggregationService(x, y)
+    lasso = [(-2.0, -1.5), (1.5, 1.0), (-0.5, 2.0), (0.2, -1.0), (2.0, 0.2), (-1.8, 0.8)]
+    sel = svc.select({"type": "polygon", "polygon": np.array(lasso)})
+    assert isinstance(sel, Selection) and len(sel) == len(x)
+    expected = _even_odd(x.astype(np.float64), y.astype(np.float64), lasso)
+    assert np.array_equal(sel.to_bools(), expected) and expected.sum() > 1000
+    box = svc.select({"type": "box", "x_range": (-0.5, 1.0), "y_range": (0.0, 2.0)})
+    xs, ys = x.astype(np.float64), y.astype(np.float64)
+    assert np.array_equal(box.to_bools(), (-0.5 <= xs) & (xs <= 1.0) & (0 <= ys) & (ys <= 2))
+    with pytest.raises(ValueError):
+        svc.select({"type": "circle"})
+
+
+def test_service_nearest_rows():
+    x = np.array([0.0, 1.0, 2.0, 1.0])
+    y = np.array([0.0, 0.0, 0.0, 0.0])
+    svc = AggregationService(
+        x,
+        y,
+        {
+            "v": np.array([1.0, 2.0, 3.0, 4.0]),
+            "cat": pd.Categorical.from_codes([0, 1, 1, 0], ["a", "b"]),
+        },
+    )
+    out = svc.nearest_rows(
+        {"x": 0.9, "y": 0.1, "k": 2, "max_dist": 1.5, "columns": ["v", "cat", "x", "secret"]}
+    )
+    assert out == {"rows": [1, 3], "data": {"v": [2.0, 4.0], "cat": [1, 0], "x": [1.0, 1.0]}}
+    assert svc.nearest_rows({"x": 10, "y": 10, "max_dist": 1.0}) == {"rows": [], "data": {}}

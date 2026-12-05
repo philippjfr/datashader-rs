@@ -37,6 +37,7 @@ EXT_INPUTS = [
     "index.ts",
     "datashader_renderer.ts",
     "datashader_hover_tool.ts",
+    "row_queries.ts",
     "package.json",
     "tsconfig.json",
     "bokeh.ext.json",
