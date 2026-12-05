@@ -279,9 +279,10 @@ function partBuffers(part) {
 }
 
 /**
- * Merges partial `b` into `a` cell by cell and returns `a`. Counts add; sums add with NaN
- * for a cell neither has; min and max keep the extreme non-NaN value. One loop per array
- * type keeps each loop monomorphic, which V8 runs several times faster.
+ * Merges partial `b` into `a` cell by cell and returns `a`, with the core's rules: counts add;
+ * sums add with IEEE arithmetic (so +inf and -inf give NaN) and skip empty cells; min and max
+ * keep the extreme value and rank -0 below 0. One loop per array type keeps each loop
+ * monomorphic, which V8 runs several times faster.
  */
 function combine(kind, a, b) {
   if (a.s) {
@@ -298,14 +299,20 @@ function addCounts(a, b) {
   for (let i = 0; i < a.length; i++) a[i] += b[i];
 }
 
+// datashader-wasm marks an empty float64 sum cell with this NaN payload (little-endian words),
+// so a cell whose sum is NaN stays distinct from one without points.
+const EMPTY_LO = 0xe3b70001;
+const EMPTY_HI = 0x7ff80000;
+
 /** @param {Float64Array} a @param {Float64Array} b */
 function addSums(a, b) {
+  const aw = new Uint32Array(a.buffer, a.byteOffset, a.length * 2);
+  const bw = new Uint32Array(b.buffer, b.byteOffset, b.length * 2);
   for (let i = 0; i < a.length; i++) {
     const v = b[i];
-    if (v === v) {
-      const o = a[i];
-      a[i] = o === o ? o + v : v;
-    }
+    if (v !== v && bw[2 * i] === EMPTY_LO && bw[2 * i + 1] === EMPTY_HI) continue;
+    const o = a[i];
+    a[i] = o !== o && aw[2 * i] === EMPTY_LO && aw[2 * i + 1] === EMPTY_HI ? v : o + v;
   }
 }
 
@@ -314,7 +321,7 @@ function minInto(a, b) {
   for (let i = 0; i < a.length; i++) {
     const v = b[i];
     const o = a[i];
-    if (o !== o || v < o) a[i] = v;
+    if (o !== o || v < o || (v === 0 && o === 0 && 1 / v < 0)) a[i] = v;
   }
 }
 
@@ -323,7 +330,7 @@ function maxInto(a, b) {
   for (let i = 0; i < a.length; i++) {
     const v = b[i];
     const o = a[i];
-    if (o !== o || v > o) a[i] = v;
+    if (o !== o || v > o || (v === 0 && o === 0 && 1 / v > 0)) a[i] = v;
   }
 }
 

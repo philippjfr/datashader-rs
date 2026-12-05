@@ -103,6 +103,42 @@ test('sharded aggregates match wasm, with and without ranges', { skip }, async (
   odd.wasm.destroy();
 });
 
+test('infinite sums and signed zeros merge across shards like wasm', { skip }, async () => {
+  // Four shards of 640 rows. Cell 0 gets +inf and -inf from different shards, cell 1 both in
+  // one shard and a 3 in another, cells 2 and 3 a 0 and a -0 from different shards in both
+  // orders. Every other row lies outside the view.
+  const n = 4 * MIN_SHARD;
+  const x = new Float64Array(n).fill(10);
+  const y = new Float64Array(n).fill(0.5);
+  const v = new Float64Array(n).fill(1);
+  const put = (row, cell, value) => {
+    x[row] = cell + 0.5;
+    v[row] = value;
+  };
+  put(1, 0, Infinity);
+  put(n - 2, 0, -Infinity);
+  put(2, 1, Infinity);
+  put(3, 1, -Infinity);
+  put(2 * MIN_SHARD + 1, 1, 3);
+  put(4, 2, 0);
+  put(n - 3, 2, -0);
+  put(5, 3, -0);
+  put(n - 4, 3, 0);
+  const pw = await ds.upload(x, y, v, { backend: 'worker' });
+  const pa = await ds.upload(x, y, v, { backend: 'wasm' });
+  assert.equal(pw.shards.length, 4);
+  const cv = new ds.Canvas({ width: 5, height: 1, xRange: [0, 5], yRange: [0, 1] });
+  const show = (a) => Array.from(a, (z) => (Object.is(z, -0) ? '-0' : String(z)));
+  for (const agg of ['sum', 'mean', 'min', 'max']) {
+    const a = show((await cv.points(pw, null, { agg })).data);
+    assert.deepEqual(a, show((await cv.points(pa, null, { agg })).data), agg);
+    if (agg === 'sum' || agg === 'mean') assert.deepEqual(a.slice(0, 2), ['NaN', 'NaN'], agg);
+    assert.equal(a[4], 'NaN', `${agg}: empty cell`);
+  }
+  assert.deepEqual(show((await cv.points(pw, null, { agg: 'min' })).data).slice(2, 4), ['-0', '-0']);
+  assert.deepEqual(show((await cv.points(pw, null, { agg: 'max' })).data).slice(2, 4), ['0', '0']);
+});
+
 test('selections and selected aggregation match wasm across shards', { skip }, async () => {
   const { worker, wasm } = await both(9_001);
   const sels = [
