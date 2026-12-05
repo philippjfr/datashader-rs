@@ -42,6 +42,8 @@ SIZES = [(37, 23), (32, 24), (1, 1), (3, 70)]
 ZOOM = ((-0.45, 0.8), (0.31, 1.07), (32, 24))
 
 REDUCTIONS = ["count", "sum", "min", "max", "mean"]
+# Reductions of the count_cat aggregate that datashader does not have; see `mixing`.
+MIXING = ["entropy", "purity"]
 
 
 def shifted(rng_, dx, dy):
@@ -216,7 +218,28 @@ def make_dataset(name, spec):
     return out
 
 
+def mixing(counts, agg):
+    """The numpy reference for entropy and purity of a (height, width, ncat) count aggregate.
+
+    entropy: -sum(p ln p) / ln(ncat) over the non-zero shares p = c / n of each pixel, 0 for
+    ncat == 1. purity: max(c) / n. Both are NaN where n == 0.
+    """
+    c = counts.astype(np.float64)
+    n = c.sum(axis=-1)
+    ncat = counts.shape[-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if agg == "purity":
+            return c.max(axis=-1) / n
+        p = c / n[..., None]
+        plogp = np.where(c > 0, p * np.log(np.where(c > 0, p, 1.0)), 0.0)
+        h = -plogp.sum(axis=-1) / np.log(ncat) if ncat > 1 else np.zeros(n.shape)
+    return np.where(n > 0, np.clip(h, 0.0, 1.0), np.nan)
+
+
 def expected(data, spec, view, xr, yr, w, h, agg):
+    if agg in MIXING:
+        counts, ranges = expected(data, spec, view, xr, yr, w, h, "count_cat")
+        return mixing(counts, agg).astype("<f8"), ranges
     x, y = data["x"], data["y"]
     v = data.get("v")
     if view == "float32":
@@ -290,7 +313,7 @@ def build(committed=False):
             "columns": cols,
         }
         aggs = (REDUCTIONS if spec["values"] else ["count"]) + (
-            ["count_cat"] if spec["ncat"] else []
+            ["count_cat", *MIXING] if spec["ncat"] else []
         )
         for xr, yr, w, h, label in canvases(spec):
             for agg in aggs:

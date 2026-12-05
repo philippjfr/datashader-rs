@@ -19,6 +19,8 @@ RUN_JS = """async (backend) => {
   const failures = [];
   const backends = new Set();
   for (const c of suite.cases) {
+    // The frozen CPU backend has no reductions added after 0.1 (entropy, purity).
+    if (backend === 'cpu' && !ds.CPU_REDUCTIONS.includes(c.agg)) continue;
     const d = suite.datasets[c.dataset];
     resident[c.dataset] ??= await ds.upload(d.x, d.y, d.values, {
       backend, categories: d.categories, ncat: d.ncat,

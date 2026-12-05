@@ -48,11 +48,12 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Mixing, Output, Reduction};
 #[cfg(not(target_arch = "wasm32"))]
-pub use mask::{aggregate_filtered, count_cat_filtered, count_split};
+pub use mask::{aggregate_filtered, count_cat_filtered, count_split, mixing_filtered};
 pub use mask::{
-    aggregate_filtered_async, count_cat_filtered_async, count_split_async, Filter, Mask,
+    aggregate_filtered_async, count_cat_filtered_async, count_split_async,
+    mixing_filtered_async, Filter, Mask,
 };
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
@@ -123,6 +124,25 @@ pub struct Report {
     pub readback_ms: f64,
     /// GPU time of the compute pass from timestamp queries, when the adapter supports them.
     pub kernel_ms: Option<f64>,
+}
+
+/// `MP` of mixing.wgsl in datashader-wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct MixParams {
+    n: u32,
+    ncat: u32,
+    mode: u32,
+    nan_bits: u32,
+}
+
+/// A second pass that turns the count_cat counters into one f32 per cell (mixing.wgsl) before
+/// readback, so only `cells` words come back.
+#[derive(Clone, Copy, Debug)]
+struct MixPass {
+    measure: Mixing,
+    ncat: u32,
+    cells: usize,
 }
 
 /// Timestamp queries around the compute pass.
@@ -214,6 +234,8 @@ pub struct Context {
     limits: wgpu::Limits,
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
+    mix_layout: wgpu::BindGroupLayout,
+    mix_pipeline: wgpu::ComputePipeline,
     /// Bound in place of the residuals of points that have none (binding 6). Its own buffer:
     /// the values placeholder is 4 bytes, under the 8 a `vec2<f32>` array needs.
     no_residuals: wgpu::Buffer,
@@ -340,6 +362,40 @@ impl Context {
             })
             .collect();
 
+        let mix_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("datashader-wgpu mixing"),
+            source: wgpu::ShaderSource::Wgsl(datashader_wgsl::MIXING.into()),
+        });
+        let mix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("datashader-wgpu mixing"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<MixParams>() as u64),
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, false),
+            ],
+        });
+        let mix_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("mix"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("datashader-wgpu mixing"),
+                bind_group_layouts: &[Some(&mix_layout)],
+                immediate_size: 0,
+            })),
+            module: &mix_module,
+            entry_point: Some("mix"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         let no_residuals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("datashader-wgpu no residuals"),
             size: 16,
@@ -353,6 +409,8 @@ impl Context {
             limits,
             layout,
             pipelines,
+            mix_layout,
+            mix_pipeline,
             no_residuals,
             allocated: Arc::new(AtomicUsize::new(0)),
             memory_limit: AtomicUsize::new(DEFAULT_MEMORY_LIMIT),
@@ -922,11 +980,30 @@ async fn run<T>(
     params: Params,
     mask: Option<&Mask>,
     words: usize,
+    mix: Option<MixPass>,
     decode: impl FnOnce(&[u32]) -> T,
 ) -> Result<(T, Report), Error> {
     ctx.check()?;
     let bytes = words.max(1) * 4;
     let scratch = ctx.take_scratch(bytes)?;
+    // The mixing result: one f32 per cell, read back instead of the counters.
+    let mixed = match mix {
+        Some(m) => {
+            let mbytes = m.cells.max(1) * 4;
+            if let Err(e) = ctx.check_budget(&[(mbytes, true)]) {
+                ctx.put_scratch(scratch);
+                return Err(e);
+            }
+            let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("datashader-wgpu mixing"),
+                size: mbytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            Some((m, ctx.tracked(buf, mbytes)))
+        }
+        None => None,
+    };
     // Taken for the call like the scratch buffers, so concurrent calls never share it.
     let timer = ctx.timer.lock().unwrap().take();
 
@@ -1027,10 +1104,63 @@ async fn run<T>(
             pass.dispatch_workgroups(n.div_ceil(WORKGROUP), 1, 1);
         }
     }
+    let mut mix_uniform = None;
+    if let Some((m, res)) = &mixed {
+        let params = MixParams {
+            n: m.cells as u32,
+            ncat: m.ncat,
+            mode: match m.measure {
+                Mixing::Entropy => datashader_wgsl::MIX_ENTROPY,
+                Mixing::Purity => datashader_wgsl::MIX_PURITY,
+            },
+            nan_bits: 0x7fc0_0000,
+        };
+        let ubuf = ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("datashader-wgpu mixing params"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("datashader-wgpu mixing"),
+            layout: &ctx.mix_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &scratch.out.buf,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(bytes as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: res.buf.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("mix"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&ctx.mix_pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        let groups = (m.cells as u32).div_ceil(WORKGROUP).max(1);
+        let gx = groups.min(max_groups);
+        pass.dispatch_workgroups(gx, groups.div_ceil(gx), 1);
+        drop(pass);
+        mix_uniform = Some(ubuf);
+    }
     if let Some(t) = &timer {
         enc.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
     }
     ctx.queue.submit([enc.finish()]);
+    drop(mix_uniform);
     ctx.wait().await?;
     let aggregate_ms = ms(t0);
     let kernel_ms = match &timer {
@@ -1051,9 +1181,16 @@ async fn run<T>(
     if let Some(t) = timer {
         *ctx.timer.lock().unwrap() = Some(t);
     }
-    let data = ctx
-        .read(&scratch.out.buf, &scratch.staging.buf, bytes, decode)
-        .await?;
+    let data = match &mixed {
+        Some((m, res)) => {
+            ctx.read(&res.buf, &scratch.staging.buf, m.cells.max(1) * 4, decode)
+                .await?
+        }
+        None => {
+            ctx.read(&scratch.out.buf, &scratch.staging.buf, bytes, decode)
+                .await?
+        }
+    };
     ctx.put_scratch(scratch);
     let report = Report {
         aggregate_ms,
@@ -1148,7 +1285,7 @@ async fn aggregate_impl(
             Kernel::CountCat => unreachable!("count_cat has its own entry point"),
         }
     };
-    let (data, report) = run(ctx, pts, kernel, params, mask, words, decode).await?;
+    let (data, report) = run(ctx, pts, kernel, params, mask, words, None, decode).await?;
     Ok((
         Grid {
             data,
@@ -1203,13 +1340,92 @@ async fn count_cat_impl(
     let mut params = pts.params(canvas, ncat as u32);
     params.flags |= flags;
     let decode = |raw: &[u32]| raw[..words].to_vec();
-    let (raw, report) = run(ctx, pts, Kernel::CountCat, params, mask, words, decode).await?;
+    let (raw, report) =
+        run(ctx, pts, Kernel::CountCat, params, mask, words, None, decode).await?;
     Ok((
         CategoricalGrid {
             data: raw,
             height: canvas.height(),
             width: canvas.width(),
             ncat,
+        },
+        report,
+    ))
+}
+
+/// The [`Mixing`] measure of every pixel of the points' count_cat aggregate, like
+/// [`CategoricalGrid::mixing`] of [`count_cat`]: an [`Output::F64`] grid with NaN for empty
+/// pixels. The counters stay on the device; a second kernel reduces them in `f32`, within
+/// about 1e-6 of datashader-core.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mixing(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+) -> Result<(Grid, Report), Error> {
+    pollster::block_on(mixing_async(ctx, pts, ncat, canvas, measure))
+}
+
+/// See [`mixing`].
+pub async fn mixing_async(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+) -> Result<(Grid, Report), Error> {
+    mixing_filtered_async(ctx, pts, ncat, canvas, measure, Filter::All).await
+}
+
+async fn mixing_impl(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+    mask: Option<&Mask>,
+    flags: u32,
+) -> Result<(Grid, Report), Error> {
+    if ncat == 0 || ncat > MAX_CATEGORIES {
+        return Err(Error::Unsupported(format!(
+            "ncat must be in 1..={MAX_CATEGORIES}, got {ncat}"
+        )));
+    }
+    let cells = canvas.cells();
+    check_cells(cells)?;
+    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
+    check_cells(words)?;
+    let mut params = pts.params(canvas, ncat as u32);
+    params.flags |= flags;
+    let mix = MixPass {
+        measure,
+        ncat: ncat as u32,
+        cells,
+    };
+    let decode = |raw: &[u32]| {
+        raw[..cells]
+            .iter()
+            .map(|&w| f32::from_bits(w) as f64)
+            .collect::<Vec<f64>>()
+    };
+    let (data, report) = run(
+        ctx,
+        pts,
+        Kernel::CountCat,
+        params,
+        mask,
+        words,
+        Some(mix),
+        decode,
+    )
+    .await?;
+    Ok((
+        Grid {
+            data: Output::F64(data),
+            height: canvas.height(),
+            width: canvas.width(),
         },
         report,
     ))

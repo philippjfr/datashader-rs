@@ -43,12 +43,15 @@ export async function loadSuite(read) {
 }
 
 const ULP32 = 2 ** -23;
+/** Reductions of the count_cat aggregate, compared within a tolerance. */
+export const MIXING = ['entropy', 'purity'];
 
 /**
  * Compares `got` (a typed array) with the expected aggregate of `view`, or returns an error
  * message. Counts, sum, min and max must be exact (the fixtures' values make them exact in
  * float32 in any order); a float32 mean may differ from the rounded float64 mean by one ulp,
- * since it can be computed as a float32 division.
+ * since it can be computed as a float32 division. entropy and purity may differ by 2e-6 in
+ * float32 and 1e-12 in float64.
  */
 export function compare(c, view, got, want) {
   const id = `${c.id}:${view}`;
@@ -66,6 +69,9 @@ export function compare(c, view, got, want) {
     const b = f32 ? Math.fround(want[i]) : want[i];
     let ok = a === b || (Number.isNaN(a) && Number.isNaN(b));
     if (!ok && f32 && c.agg === 'mean') ok = Math.abs(a - b) <= ULP32 * Math.abs(b);
+    // entropy and purity take logarithms and divisions that round differently per backend;
+    // WebGPU computes them in float32.
+    if (!ok && MIXING.includes(c.agg)) ok = Math.abs(a - b) <= (f32 ? 2e-6 : 1e-12);
     if (!ok) {
       bad++;
       first ??= `[${i}] ${a} != ${b}`;

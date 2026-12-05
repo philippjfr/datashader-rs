@@ -298,6 +298,45 @@ impl Points {
         with_timings(py, out, timings.then_some((None, report)))
     }
 
+    /// How mixed the categories of each pixel are, like `datashader_rs.mixing` of
+    /// `count_cat`: a `(height, width)` float64 grid, NaN for empty pixels. `measure` is
+    /// `"entropy"` or `"purity"`. The counts stay on the GPU and are reduced there in float32,
+    /// within about 1e-6 of the CPU. `selection` and `unselected` restrict the rows as in
+    /// `aggregate`.
+    #[pyo3(signature = (
+        ncat, x_range, y_range, width, height, measure, timings=false, selection=None,
+        unselected=false,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn mixing<'py>(
+        &self,
+        py: Python<'py>,
+        ncat: usize,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        measure: &str,
+        timings: bool,
+        selection: Option<PyRef<'py, Selection>>,
+        unselected: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let m = crate::mixing_measure(measure)?;
+        let canvas = canvas(x_range, y_range, width, height)?;
+        let sel = selection.as_deref();
+        let (grid, report) = py
+            .detach(|| {
+                self.with_mask(sel, |mask| {
+                    let f = filter(mask, unselected);
+                    datashader_wgpu::mixing_filtered(&self.ctx, &self.inner, ncat, &canvas, m, f)
+                })
+            })
+            .map_err(py_err)?;
+        let shape = grid.shape();
+        let out = grid_to_numpy(py, grid.data, shape)?;
+        with_timings(py, out, timings.then_some((None, report)))
+    }
+
     /// Counts every point by whether `selection` selects it: a `(height, width, 2)` uint32
     /// grid of `[unselected, selected]` counts, like `datashader_rs.count_split`, for drawing
     /// the selection over a dimmed base from one aggregate. The points need no codes.
@@ -381,6 +420,30 @@ fn points_count_cat<'py>(
     )
 }
 
+/// Upload and compute a mixing measure in one call. See `Points.mixing`.
+#[pyfunction]
+#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, measure))]
+#[allow(clippy::too_many_arguments)]
+fn points_mixing<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
+    codes: PyReadonlyArray1<'py, i32>,
+    ncat: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    measure: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    crate::mixing_measure(measure)?;
+    canvas(x_range, y_range, width, height)?;
+    let pts = Points::new(py, x, y, None, Some(codes), None)?;
+    pts.mixing(
+        py, ncat, x_range, y_range, width, height, measure, false, None, false,
+    )
+}
+
 /// Adapter name, backend, device type and driver, the memory limit and current allocation.
 #[pyfunction]
 fn device_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
@@ -414,6 +477,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Points>()?;
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
+    m.add_function(wrap_pyfunction!(points_mixing, m)?)?;
     m.add_function(wrap_pyfunction!(device_info, m)?)?;
     m.add_function(wrap_pyfunction!(memory_limit, m)?)?;
     m.add("MAX_CATEGORIES", datashader_wgpu::MAX_CATEGORIES)?;

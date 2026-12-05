@@ -41,6 +41,7 @@ __all__ = [
     "memory_limit",
     "points_aggregate",
     "points_count_cat",
+    "points_mixing",
 ]
 
 
@@ -82,6 +83,25 @@ def points_count_cat(x, y, codes, ncat, x_range, y_range, width, height):
     """
     return _native.points_count_cat(
         x, y, codes, ncat, tuple(map(float, x_range)), tuple(map(float, y_range)), width, height
+    )
+
+
+def points_mixing(x, y, codes, ncat, x_range, y_range, width, height, measure):
+    """Entropy or purity of the categories of each pixel on the GPU, ``(height, width)`` float64.
+
+    The same measures as `datashader_rs.mixing`, computed in float32 on the device from the
+    per-category counts, which are not read back. NaN marks empty pixels.
+    """
+    return _native.points_mixing(
+        x,
+        y,
+        codes,
+        ncat,
+        tuple(map(float, x_range)),
+        tuple(map(float, y_range)),
+        width,
+        height,
+        measure,
     )
 
 
