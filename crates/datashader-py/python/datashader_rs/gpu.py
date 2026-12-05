@@ -102,12 +102,21 @@ def _resident(x, y, values=None, codes=None):
             if same(refs):
                 _resident_cache.append(_resident_cache.pop(i))
                 return pts
-    pts = Points(x, y, values=values, codes=codes)
-    refs = tuple(None if a is None else weakref.ref(a) for a in arrays)
-    with _resident_lock:
+        # Evict before uploading, so the evicted buffers are freed before the new upload is
+        # checked against the memory limit.
         _resident_cache[:] = [
             e for e in _resident_cache if all(r is None or r() is not None for r in e[0])
         ]
+        del _resident_cache[: max(0, len(_resident_cache) - _RESIDENT_SLOTS + 1)]
+    try:
+        pts = Points(x, y, values=values, codes=codes)
+    except ValueError:
+        # Over the memory limit: drop every cached upload and try once more.
+        with _resident_lock:
+            _resident_cache.clear()
+        pts = Points(x, y, values=values, codes=codes)
+    refs = tuple(None if a is None else weakref.ref(a) for a in arrays)
+    with _resident_lock:
         _resident_cache.append((refs, pts))
         del _resident_cache[:-_RESIDENT_SLOTS]
     return pts

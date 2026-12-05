@@ -234,3 +234,29 @@ def test_server_backend_keeps_columns_resident(data):
     mask = np.arange(len(x)) % 3 == 0
     req = {**view, "reduction": "count"}
     np.testing.assert_array_equal(gpu.aggregate(req, mask=mask), cpu.aggregate(req, mask=mask))
+
+
+def test_server_backend_evicts_before_hitting_the_memory_limit():
+    """Each value column is its own resident upload; once those fill the memory limit, a new
+    column evicts older uploads instead of failing."""
+    from datashader_rs import server
+
+    rng = np.random.default_rng(2)
+    n = 200_000
+    x, y = rng.uniform(0, 1, n), rng.uniform(0, 1, n)
+    cols = {f"v{i}": rng.uniform(0, 1, n).astype(np.float32).astype(np.float64) for i in range(6)}
+    gpu = server.AggregationService(x, y, cols, backend="gpu")
+    cpu = server.AggregationService(x, y, cols)
+    view = {"x_range": (0, 1), "y_range": (0, 1), "width": 32, "height": 32}
+    old = dg.memory_limit()
+    dg._resident_cache.clear()
+    try:
+        gpu.aggregate({**view, "reduction": "sum", "column": "v0"})
+        # Room for about two uploads: the cache must evict, not just trim after uploading.
+        dg.memory_limit(int(dg.device_info()["allocated"] * 2.5))
+        for name in cols:
+            req = {**view, "reduction": "sum", "column": name}
+            _assert_matches(gpu.aggregate(req), cpu.aggregate(req), "sum")
+    finally:
+        dg._resident_cache.clear()
+        dg.memory_limit(old)
