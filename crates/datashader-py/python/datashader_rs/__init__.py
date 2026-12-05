@@ -6,10 +6,12 @@ on the GPU.
 
 `Selection` is a row bitmask with set operations and a compact wire encoding shared with
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
-polygon, radius and nearest-neighbour selection queries.
+polygon, radius and nearest-neighbour selection queries. `RowOrder` reorders rows by
+location so that spatial selections encode compactly.
 """
 
 from ._native import (
+    RowOrder,
     Selection,
     SpatialIndex,
     __version__,
@@ -20,6 +22,7 @@ from ._native import (
 )
 
 __all__ = [
+    "RowOrder",
     "Selection",
     "SpatialIndex",
     "__version__",
