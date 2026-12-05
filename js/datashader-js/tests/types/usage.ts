@@ -5,6 +5,7 @@ import {
   CMAPS,
   DeviceLostError,
   Points,
+  Selection,
   aggregateFromWire,
   decodeAggregate,
   dynspreadAggregate,
@@ -12,6 +13,7 @@ import {
   normalize,
   onDeviceLost,
   registerBackend,
+  select,
   shade,
   shadeToCanvas,
   upload,
@@ -65,4 +67,14 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const span: [number, number] = served.wire.span;
   shade(served);
   void id, values, span;
+}
+
+export function selections(expr: Float32Array): Uint8Array {
+  const high: Selection = select(expr, 'gt', [1.5]);
+  const n: number = high.and(Selection.full(expr.length)).invert().count();
+  const words: Uint32Array = high.words;
+  for (const row of high) console.log(row + n + words.length);
+  // @ts-expect-error unknown predicate
+  select(expr, 'eq', [1]);
+  return Selection.decode(high.encode()).encode();
 }
