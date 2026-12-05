@@ -1,0 +1,170 @@
+// Selections and nearest-row lookups for a DatashaderRenderer, the same in either aggregation
+// mode: with the points resident (client mode) they run here on datashader-core's GridIndex
+// through datashader-wasm, otherwise the geometry or cursor goes to the server, which answers
+// from the same core index (datashader_rs.AggregationService). Either way the result is a
+// selection bitmask in the shared wire format, or row numbers.
+
+import {Selection} from "datashader-js"
+import type {Dict} from "@bokehjs/core/types"
+
+// A Bokeh select tool's geometry in data coordinates (SelectionGeometry.geometry).
+export type Geometry =
+  {type: "rect", x0: number, x1: number, y0: number, y1: number} |
+  {type: "poly", x: ArrayLike<number>, y: ArrayLike<number>}
+
+export type SelectionRequest = {id: number, geometry: Geometry}
+export type HoverRequest = {id: number, x: number, y: number, max_dist: number, k: number}
+export type HoverRows = {rows: number[], data: Dict<unknown[]>}
+
+type WasmPoints = {
+  free(): void
+  setX(src: ArrayLike<number>): void
+  setY(src: ArrayLike<number>): void
+  selectBox(xMin: number, xMax: number, yMin: number, yMax: number): Uint32Array
+  selectPolygon(coords: ArrayLike<number>): Uint32Array
+  nearest(x: number, y: number, k: number, maxDist?: number): Uint32Array
+}
+type WasmModule = {Points: new (length: number, dtype: string) => WasmPoints}
+
+let wasm_module: Promise<WasmModule> | null = null
+
+// The inline datashader-wasm build the extension bundles for the aggregation backend; init
+// runs once per page.
+function load_wasm(): Promise<WasmModule> {
+  wasm_module ??= import("datashader-wasm/inline").then(async (mod) => {
+    await mod.default()
+    return mod as unknown as WasmModule
+  })
+  return wasm_module
+}
+
+export const MAX_HOVER_ROWS = 16
+
+// The index over the resident rows: float64 copies of the source's coordinates without an
+// origin shift, so a query sees exactly the numbers the server's index sees.
+export class LocalIndex {
+  private points: WasmPoints | null = null
+  private building: Promise<WasmPoints> | null = null
+
+  constructor(private readonly columns: () => [ArrayLike<number>, ArrayLike<number>]) {}
+
+  get length(): number {
+    return this.columns()[0].length
+  }
+
+  invalidate(): void {
+    this.building = null
+    this.points?.free()
+    this.points = null
+  }
+
+  private async ensure(): Promise<WasmPoints> {
+    if (this.points != null) {
+      return this.points
+    }
+    const building = this.building ??= (async () => {
+      const mod = await load_wasm()
+      const [x, y] = this.columns()
+      const pts = new mod.Points(x.length, "float64")
+      pts.setX(x)
+      pts.setY(y)
+      return pts
+    })()
+    const pts = await building
+    if (this.building !== building) {
+      // Invalidated while building: the data changed, build again.
+      pts.free()
+      return this.ensure()
+    }
+    this.points = pts
+    return pts
+  }
+
+  async select(geometry: Geometry): Promise<Selection> {
+    const pts = await this.ensure()
+    let words: Uint32Array
+    if (geometry.type == "rect") {
+      const {x0, x1, y0, y1} = geometry
+      words = pts.selectBox(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1))
+    } else {
+      const {x, y} = geometry
+      const coords = new Float64Array(2*x.length)
+      for (let i = 0; i < x.length; i++) {
+        coords[2*i] = x[i]
+        coords[2*i + 1] = y[i]
+      }
+      words = pts.selectPolygon(coords)
+    }
+    return Selection.fromWords(this.length, words)
+  }
+
+  async nearest(x: number, y: number, k: number, max_dist: number): Promise<number[]> {
+    const pts = await this.ensure()
+    return Array.from(pts.nearest(x, y, k, max_dist))
+  }
+}
+
+// Pending server queries: each request gets an id, and an answer older than the last one
+// answered is dropped.
+export class ServerQueries<T> {
+  private next_id = 0
+  private answered = -1
+  private readonly waiting = new Map<number, (value: T | null) => void>()
+
+  request(send: (id: number) => void): Promise<T | null> {
+    const id = this.next_id++
+    return new Promise((resolve) => {
+      this.waiting.set(id, resolve)
+      send(id)
+    })
+  }
+
+  // An id for a query answered here rather than by the server; server answers to older
+  // requests are dropped from now on.
+  reserve(): number {
+    const id = this.next_id++
+    this.answered = id
+    this.cancel()
+    return id
+  }
+
+  get last_id(): number {
+    return this.next_id - 1
+  }
+
+  // Resolves the request `id` with `value`, and every older one still waiting with null.
+  answer(id: number, value: T): boolean {
+    if (id < this.answered || !this.waiting.has(id)) {
+      return false
+    }
+    this.answered = id
+    for (const [k, resolve] of this.waiting) {
+      if (k <= id) {
+        this.waiting.delete(k)
+        resolve(k == id ? value : null)
+      }
+    }
+    return true
+  }
+
+  cancel(): void {
+    for (const resolve of this.waiting.values()) {
+      resolve(null)
+    }
+    this.waiting.clear()
+  }
+
+  get pending(): number {
+    return this.waiting.size
+  }
+}
+
+// Bokeh sends a select tool's geometry with typed arrays or plain lists; the request needs
+// plain numbers to serialize as JSON.
+export function plain_geometry(geometry: Geometry): Geometry {
+  if (geometry.type == "rect") {
+    const {x0, x1, y0, y1} = geometry
+    return {type: "rect", x0, x1, y0, y1}
+  }
+  return {type: "poly", x: Array.from(geometry.x), y: Array.from(geometry.y)}
+}

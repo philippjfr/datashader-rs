@@ -26,6 +26,7 @@ from bokeh.core.properties import (
 from bokeh.models import ColumnDataSource, Renderer
 
 from .capabilities import ClientCapabilities
+from .selection import check_hover_request, check_selection_request, decode_selection, encode_selection, hover_response
 from .wire import encode_aggregate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
@@ -173,6 +174,37 @@ class DatashaderRenderer(Renderer):
         "deviceMemory, cores, WASM SIMD and threads, and a bandwidth estimate. None until it arrives; "
         "``client_capabilities`` parses it.",
     )
+    selection = Nullable(
+        Bytes,
+        help="The current selection as a bitmask over the rows, in the selection wire format v1 "
+        "(``datashader_bokeh.selection``). Set by the browser when a box or lasso ran on resident points, "
+        "and by Python when it answered a ``selection_request``; ``selection_mask`` decodes it.",
+    )
+    selection_id = Int(
+        default=-1,
+        help="Id of the selection request ``selection`` answers; the browser ignores answers older than "
+        "the last selection it made.",
+    )
+    selection_request = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="Set by the browser when a select tool finishes and the points are not resident: id and the "
+        "tool's geometry in data coordinates. See :meth:`on_selection_request`.",
+    )
+    hover_request = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="Set by the browser for a DatashaderHoverTool with rows=True when the points are not "
+        "resident: id, x, y, max_dist (data units) and k. See :meth:`on_hover_request`.",
+    )
+    hover_response = Nullable(
+        Dict(String, Any), help="The server's answer to hover_request: id, rows and data (columns to lists)."
+    )
+    hover_columns = Nullable(
+        List(String),
+        help="Columns whose values a row hover may show. In server mode only these leave the server; "
+        "None allows none, so only the row number is shown.",
+    )
     level = Override(default="image")
 
     def __init__(self, *args, **kwargs):
@@ -206,6 +238,84 @@ class DatashaderRenderer(Renderer):
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
+
+    def on_selection_request(self, callback):
+        """Answers the browser's selection requests (server mode) with ``callback(request)``.
+
+        ``request`` is checked first (see ``datashader_bokeh.selection.check_selection_request``):
+        ``{"id", "type": "polygon", "polygon"}`` with an ``(n, 2)`` vertex array, or
+        ``{"id", "type": "box", "x_range", "y_range"}``. ``callback`` returns the selected rows
+        as a ``datashader_rs.Selection``, a boolean array or encoded bytes, which become
+        ``selection``; None sends nothing. ``datashader_rs.AggregationService.select`` answers
+        it with the same spatial index the browser uses for resident points.
+        """
+        self._selection_callback = callback
+        if not getattr(self, "_selection_watching", False):
+            self._selection_watching = True
+            self.on_change("selection_request", lambda attr, old, new: self._answer_selection(new))
+
+    def on_hover_request(self, callback):
+        """Answers the browser's nearest-row hover requests (server mode) with ``callback(request)``.
+
+        ``request`` is ``{"id", "x", "y", "max_dist", "k", "columns"}``, with ``columns`` this
+        renderer's ``hover_columns``. ``callback`` returns ``{"rows": [...], "data": {column:
+        [...]}}`` for the nearest rows, nearest first, or None; columns outside
+        ``hover_columns`` are dropped. ``datashader_rs.AggregationService.nearest_rows``
+        answers it.
+        """
+        self._hover_callback = callback
+        if not getattr(self, "_hover_watching", False):
+            self._hover_watching = True
+            self.on_change("hover_request", lambda attr, old, new: self._answer_hover(new))
+
+    def selection_mask(self, length):
+        """``selection`` as a boolean array of ``length`` rows, or None without a selection."""
+        if self.selection is None:
+            return None
+        mask = decode_selection(self.selection, length)
+        if len(mask) != length:
+            raise ValueError(f"the selection has {len(mask)} rows, expected {length}")
+        return mask
+
+    def set_selection(self, mask):
+        """Sets ``selection`` from Python: a boolean array, ``datashader_rs.Selection`` or bytes."""
+        self.selection_id = -1
+        self.selection = bytes(mask) if isinstance(mask, bytes | bytearray | memoryview) else encode_selection(mask)
+
+    def _answer_selection(self, request):
+        callback = getattr(self, "_selection_callback", None)
+        if request is None or callback is None:
+            return
+        try:
+            request = check_selection_request(request)
+        except ValueError as e:
+            log.warning("DatashaderRenderer: ignoring %s", e)
+            return
+        result = callback(request)
+        if result is None:
+            return
+        if hasattr(result, "encode") and not isinstance(result, bytes | bytearray | memoryview):
+            buf = result.encode()
+        elif isinstance(result, bytes | bytearray | memoryview):
+            buf = bytes(result)
+        else:
+            buf = encode_selection(result)
+        # selection_id first: the browser reads it when selection changes.
+        self.selection_id = request["id"]
+        self.selection = buf
+
+    def _answer_hover(self, request):
+        callback = getattr(self, "_hover_callback", None)
+        if request is None or callback is None:
+            return
+        try:
+            request = check_hover_request(request, self.hover_columns)
+        except ValueError as e:
+            log.warning("DatashaderRenderer: ignoring %s", e)
+            return
+        result = callback(request)
+        rows = {"rows": []} if result is None else result
+        self.hover_response = hover_response(request["id"], rows, self.hover_columns)
 
     def refresh(self):
         """Answers the last aggregate request again, after the server's data changed."""

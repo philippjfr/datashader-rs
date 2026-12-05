@@ -14,6 +14,10 @@ import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
+import {SelectionGeometry} from "@bokehjs/core/bokeh_events"
+
+import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, plain_geometry} from "./row_queries"
+import type {Geometry, HoverRequest, HoverRows, SelectionRequest} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n: number}
@@ -61,6 +65,15 @@ export type RenderStats = {
   // The frame count of the last frame drawn onto Bokeh's canvas.
   drawn: number
   last_ms: {aggregate?: number, shade_and_snapshot?: number, total?: number}
+  // Selections computed here on resident points, asked of the server, answered by it, and
+  // server answers dropped as older than the selection made last; the same for row hovers.
+  local_selections: number
+  selection_requests: number
+  server_selections: number
+  stale_selections: number
+  local_hovers: number
+  hover_requests: number
+  server_hovers: number
 }
 
 export class DatashaderRendererView extends RendererView implements Record<typeof auto_ranged, true> {
@@ -72,6 +85,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   readonly stats: RenderStats = {
     uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, shades: 0,
     requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
+    local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
+    local_hovers: 0, hover_requests: 0, server_hovers: 0,
   }
 
   busy = false
@@ -108,6 +123,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Counts accepted server aggregates, so that each one is shaded once.
   private server_seq = 0
   private shade_pending = false
+  // Selections and row hovers: local on resident points, otherwise asked of the server.
+  private readonly local_index = new LocalIndex(() => [this.column(this.model.x), this.column(this.model.y)])
+  private readonly selections = new ServerQueries<ArrayBuffer>()
+  private readonly hovers = new ServerQueries<HoverRows>()
+  // The selection this view made or accepted last, written back if an older answer lands.
+  private current_selection: {id: number, buf: ArrayBuffer} | null = null
+  private torn_down = false
 
   override connect_signals(): void {
     super.connect_signals()
@@ -127,6 +149,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
     this.connect(pr.aggregate_response.change, () => void this.on_response())
+    this.connect(pr.selection.change, () => this.on_selection())
+    this.connect(pr.hover_response.change, () => this.on_hover_response())
+    // Select tools only hit-test glyph renderers, but every one of them reports its final
+    // geometry on the plot; on_event needs the plot subscribed to the document's events.
+    const plot = this.plot_view.model
+    plot.on_event(SelectionGeometry, (event: SelectionGeometry) => {
+      if (!this.torn_down && event.final && (event.geometry.type == "rect" || event.geometry.type == "poly")) {
+        void this.select_geometry(event.geometry as Geometry)
+      }
+    })
+    this.model.document?.event_manager.subscribed_models.add(plot)
     this.connect(pr.data_bounds.change, () => {
       this._bounds = null
     })
@@ -193,6 +226,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private stream_changed(): void {
+    this.local_index.invalidate()
     this.streaming = true
     this.streams.push({k: null, rollover: null})
     this._bounds = null
@@ -204,6 +238,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private aggregation_changed(): void {
+    this.local_index.invalidate()
+    this.selections.cancel()
+    this.hovers.cancel()
     this.cancel_request()
     this.request_key = null
     this.drop_aggregate()
@@ -218,6 +255,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private data_changed(): void {
+    this.local_index.invalidate()
     this.data_dirty = true
     this._bounds = null
     this.request_paint()
@@ -277,6 +315,102 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const y = y_scale.invert(sy)
     const cell = aggregate.cellAt(x, y)
     return cell == null ? null : {aggregate, x, y, ...cell}
+  }
+
+  // Whether the source holds the rows, so selections and row hovers run here.
+  get rows_resident(): boolean {
+    if (this.server) {
+      return false
+    }
+    const x = this.model.source.get_column(this.model.x)
+    return x != null && x.length > 0
+  }
+
+  // Selects the rows inside a select tool's geometry (data coordinates) and sets `selection`:
+  // here on resident points, otherwise through selection_request. Resolves to the selection,
+  // or null if a later one replaced it first.
+  async select_geometry(geometry: Geometry): Promise<ds.Selection | null> {
+    geometry = plain_geometry(geometry)
+    if (this.rows_resident) {
+      const id = this.selections.reserve()
+      const sel = await this.local_index.select(geometry)
+      if (id != this.selections.last_id) {
+        return null
+      }
+      this.stats.local_selections++
+      const bytes = sel.encode()
+      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+      this.current_selection = {id, buf}
+      this.model.setv({selection_id: id, selection: buf})
+      return sel
+    }
+    this.stats.selection_requests++
+    const buf = await this.selections.request((id) => {
+      this.model.selection_request = {id, geometry} satisfies SelectionRequest
+    })
+    return buf == null ? null : ds.Selection.decode(new Uint8Array(buf), MAX_SELECTION_ROWS)
+  }
+
+  // A selection set by Python: an answer to selection_request, or with id -1 one made there.
+  private on_selection(): void {
+    const {selection: buf, selection_id: id} = this.model
+    const current = this.current_selection
+    if (buf == null) {
+      this.current_selection = null
+      return
+    }
+    if (current != null && current.buf === buf) {
+      return
+    }
+    if (id < 0 || this.selections.answer(id, buf)) {
+      this.stats.server_selections += id < 0 ? 0 : 1
+      this.current_selection = {id, buf}
+    } else if (current != null && id < current.id) {
+      // An answer that a later selection overtook: put the later one back.
+      this.stats.stale_selections++
+      this.model.setv({selection_id: current.id, selection: current.buf})
+    }
+  }
+
+  // The rows nearest to data point (x, y) within max_dist, nearest first, with the values of
+  // hover_columns: from resident points, otherwise asked of the server. Null when a later
+  // request replaced this one.
+  async nearest_rows(x: number, y: number, max_dist: number, k: number = 1): Promise<HoverRows | null> {
+    k = Math.max(1, Math.min(MAX_HOVER_ROWS, Math.floor(k)))
+    const columns = this.model.hover_columns ?? []
+    if (this.rows_resident) {
+      const rows = await this.local_index.nearest(x, y, k, max_dist)
+      this.stats.local_hovers++
+      const data: Dict<unknown[]> = {}
+      for (const c of columns) {
+        const col = this.model.source.get_column(c)
+        if (col != null) {
+          data[c] = rows.map((r) => col[r])
+        }
+      }
+      return {rows, data}
+    }
+    this.stats.hover_requests++
+    return this.hovers.request((id) => {
+      this.model.hover_request = {id, x, y, max_dist, k} satisfies HoverRequest
+    })
+  }
+
+  private on_hover_response(): void {
+    const response = this.model.hover_response
+    if (response == null) {
+      return
+    }
+    const plain = (o: unknown): Record<string, unknown> =>
+      o instanceof Map ? Object.fromEntries(o.entries()) : (o ?? {}) as Record<string, unknown>
+    const fields = plain(response)
+    const rows = {
+      rows: Array.from((fields.rows ?? []) as ArrayLike<number>),
+      data: plain(fields.data) as Dict<unknown[]>,
+    }
+    if (this.hovers.answer(fields.id as number, rows)) {
+      this.stats.server_hovers++
+    }
   }
 
   category_names(ncat: number): string[] {
@@ -702,6 +836,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   override remove(): void {
+    this.torn_down = true
+    this.local_index.invalidate()
+    this.selections.cancel()
+    this.hovers.cancel()
     this.cancel_request()
     this.stop_loss_listener?.()
     this.model.document?.remove_on_change(this._on_document_change)
@@ -715,6 +853,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 const MAX_LOSSES = 3
 const REQUEST_DEBOUNCE_MS = 50
 const NO_ID = 2n**64n - 1n
+// Python is trusted to send selections of its own dataset, so the bound is the format's.
+const MAX_SELECTION_ROWS = 2**32 - 1
 const LOSS_WINDOW_MS = 10_000
 
 const TYPED_ARRAYS = [Float32Array, Float64Array, Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array]
@@ -799,6 +939,12 @@ export namespace DatashaderRenderer {
     data_bounds: p.Property<[number, number, number, number] | null>
     bandwidth_probe: p.Property<string | null>
     capabilities: p.Property<Dict<unknown> | null>
+    selection: p.Property<ArrayBuffer | null>
+    selection_id: p.Property<number>
+    selection_request: p.Property<SelectionRequest | null>
+    hover_request: p.Property<HoverRequest | null>
+    hover_response: p.Property<unknown>
+    hover_columns: p.Property<string[] | null>
   }
 }
 
@@ -845,6 +991,12 @@ export class DatashaderRenderer extends Renderer {
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],
       capabilities:   [ Nullable(Dict(Unknown)), null ],
+      selection:      [ Nullable(Bytes), null ],
+      selection_id:   [ Int, -1 ],
+      selection_request: [ Nullable(Any), null ],
+      hover_request:  [ Nullable(Any), null ],
+      hover_response: [ Nullable(Any), null ],
+      hover_columns:  [ Nullable(List(Str)), null ],
     }))
 
     this.override<DatashaderRenderer.Props>({level: "image"})
