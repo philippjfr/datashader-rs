@@ -25,7 +25,7 @@ twine = "*"
 [feature.rust.tasks]
 build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
 test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["build"] }
-cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release"
+cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire --release"
 check-wasm = "cargo build -p datashader-core --no-default-features --target wasm32-unknown-unknown --release"
 lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
 lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/datashader-py" }

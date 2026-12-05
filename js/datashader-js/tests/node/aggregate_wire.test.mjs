@@ -1,0 +1,67 @@
+// The aggregate wire format against the shared fixtures in tests/fixtures/aggregate-wire,
+// which the Rust and Python tests decode and re-encode too.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { deflateSync } from 'node:zlib';
+
+import { aggregateFromWire, decodeAggregate, readAggregateHeader } from '../../src/datashader.js';
+
+const fixtures = new URL('../../../../tests/fixtures/aggregate-wire/', import.meta.url);
+const manifest = JSON.parse(readFileSync(new URL('manifest.json', fixtures), 'utf8'));
+const asNumbers = (a) => Array.from(a, (v) => (Number.isNaN(v) ? null : v));
+
+for (const c of manifest) {
+  test(`fixture ${c.name}`, async () => {
+    const bytes = readFileSync(new URL(c.file, fixtures));
+    const d = await decodeAggregate(bytes);
+    assert.equal(d.reduction, c.reduction);
+    assert.equal(d.dtype, c.dtype);
+    assert.deepEqual(c.shape, d.ncat ? [d.height, d.width, d.ncat] : [d.height, d.width]);
+    assert.equal(d.id, BigInt(c.id));
+    assert.deepEqual(d.xRange, c.x_range);
+    assert.deepEqual(d.yRange, c.y_range);
+    assert.deepEqual(asNumbers(d.span), c.span);
+    const ctor = { uint32: Uint32Array, float32: Float32Array, float64: Float64Array }[c.dtype];
+    assert.ok(d.data instanceof ctor);
+    const expected = ctor.from(c.values, (v) => (v === null ? NaN : v));
+    assert.deepEqual(asNumbers(d.data), asNumbers(expected));
+    if (c.signbit) {
+      assert.deepEqual(Array.from(d.data, (v) => v < 0 || Object.is(v, -0)), c.signbit);
+    }
+  });
+}
+
+test('aggregateFromWire gives an Aggregate in float32', async () => {
+  const c = manifest.find((m) => m.name === 'mean_f64');
+  const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));
+  assert.equal(agg.backend, 'server');
+  assert.equal(agg.agg, 'mean');
+  assert.ok(agg.data instanceof Float32Array);
+  assert.deepEqual(asNumbers(agg.data), asNumbers(Float32Array.from(c.values, (v) => (v === null ? NaN : v))));
+  assert.equal(agg.wire.id, BigInt(c.id));
+});
+
+test('rejects malformed buffers', async () => {
+  const good = readFileSync(new URL('count.dsag', fixtures));
+  assert.throws(() => readAggregateHeader(new Uint8Array(100)), /DSAG/);
+  await assert.rejects(decodeAggregate(good.subarray(0, 60)), /truncated/);
+  await assert.rejects(decodeAggregate(good.subarray(0, good.length - 1)), /truncated/);
+  const version = Uint8Array.from(good);
+  version[4] = 2;
+  await assert.rejects(decodeAggregate(version), /version/);
+  const huge = Uint8Array.from(good);
+  new DataView(huge.buffer).setUint32(12, 0xffffffff, true);
+  await assert.rejects(decodeAggregate(huge), /raw_bytes/);
+  const corrupt = Uint8Array.from(good);
+  corrupt[corrupt.length - 3] ^= 0xff;
+  await assert.rejects(decodeAggregate(corrupt), /deflate|decodes/);
+  // A valid header whose stream inflates past raw_bytes stops at the limit.
+  const bomb = Uint8Array.from(good.subarray(0, 96));
+  const big = deflateSync(new Uint8Array(1 << 20));
+  const withBomb = new Uint8Array(96 + big.length);
+  withBomb.set(bomb);
+  withBomb.set(big, 96);
+  new DataView(withBomb.buffer).setBigUint64(88, BigInt(big.length), true);
+  await assert.rejects(decodeAggregate(withBomb), /more than/);
+});
