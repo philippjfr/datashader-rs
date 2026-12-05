@@ -99,9 +99,7 @@ def _service_aggregate(renderer, columns, names, origin):
         codes = columns[renderer.category]
         cats = names if names is not None else [str(i) for i in range(int(codes.max(initial=-1)) + 1)]
         extra[renderer.category] = pd.Categorical.from_codes(codes.astype(np.int32), categories=cats)
-    service = AggregationService(
-        columns[renderer.x], columns[renderer.y], extra, value_dtype="float32", origin=origin
-    )
+    service = AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32", origin=origin)
     return lambda cols, request: service.handle(request)
 
 

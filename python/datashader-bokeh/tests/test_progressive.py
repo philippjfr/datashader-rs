@@ -5,6 +5,7 @@ Bokeh server test checks that the frame and aggregate drawn from the server befo
 identical to the ones the browser draws after it.
 """
 
+import importlib.util
 import os
 import socket
 import subprocess
@@ -12,8 +13,6 @@ import sys
 import textwrap
 import time
 import urllib.request
-
-import importlib.util
 
 import numpy as np
 import pandas as pd
