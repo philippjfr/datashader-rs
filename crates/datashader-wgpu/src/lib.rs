@@ -205,6 +205,9 @@ pub struct Context {
     limits: wgpu::Limits,
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
+    /// Bound in place of the residuals of points that have none (binding 6). Its own buffer:
+    /// the values placeholder is 4 bytes, under the 8 a `vec2<f32>` array needs.
+    no_residuals: wgpu::Buffer,
     allocated: Arc<AtomicUsize>,
     memory_limit: AtomicUsize,
     lost: Arc<Mutex<Option<String>>>,
@@ -327,6 +330,12 @@ impl Context {
             })
             .collect();
 
+        let no_residuals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("datashader-wgpu no residuals"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let ctx = Self {
             device,
             queue,
@@ -334,6 +343,7 @@ impl Context {
             limits,
             layout,
             pipelines,
+            no_residuals,
             allocated: Arc::new(AtomicUsize::new(0)),
             memory_limit: AtomicUsize::new(DEFAULT_MEMORY_LIMIT),
             lost,
@@ -892,8 +902,7 @@ async fn run<T>(
             usage: wgpu::BufferUsages::UNIFORM,
         });
     let codes = pts.codes.as_ref().unwrap_or(&pts.values);
-    // Not read unless the view is precise; any storage buffer satisfies the layout.
-    let residuals = pts.residuals.as_ref().unwrap_or(&pts.values);
+    let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
     let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("datashader-wgpu"),
         layout: &ctx.layout,
@@ -932,7 +941,7 @@ async fn run<T>(
             },
             wgpu::BindGroupEntry {
                 binding: 6,
-                resource: residuals.buf.as_entire_binding(),
+                resource: residuals.as_entire_binding(),
             },
         ],
     });

@@ -396,3 +396,18 @@ fn small_negative_sum() {
     let (grid, _) = aggregate(ctx, &pts, Reduction::Sum, &canvas).unwrap();
     assert_eq!(grid.data.as_f64().unwrap(), &[-0.5, 1e6][..]);
 }
+
+#[test]
+fn exact_offsets_without_residuals() {
+    // Integer coordinates are exact f32 offsets, so no residual buffer is uploaded; with no
+    // values (or a single one) the kernels must still get a valid binding 6.
+    let Some(ctx) = ctx() else { return };
+    let canvas = Canvas::new((0.0, 2.0), (0.0, 2.0), 2, 2).unwrap();
+    let x = [0.0_f64, 1.0, 2.0];
+    let pts = Points::new(ctx, &x, &x, None).unwrap();
+    let (grid, _) = aggregate(ctx, &pts, Reduction::Count, &canvas).unwrap();
+    assert_eq!(grid.data.as_u32(), Some(&[1, 0, 0, 2][..]));
+    let pts = Points::new(ctx, &x[..1], &x[..1], Some(&[3.0])).unwrap();
+    let (grid, _) = aggregate(ctx, &pts, Reduction::Sum, &canvas).unwrap();
+    assert_eq!(grid.data.as_f64().unwrap()[0], 3.0);
+}
