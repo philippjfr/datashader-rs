@@ -10,7 +10,7 @@ from panel.custom import JSComponent
 HERE = Path(__file__).parent
 
 # Inlined in dependency order into the component's single module scope.
-MODULES = ("cmaps.js", "gpu_shade.js", "gpu_spread.js", "datashader.js", "wasm_backend.js")
+MODULES = ("cmaps.js", "wgsl.js", "gpu_shade.js", "gpu_spread.js", "datashader.js", "wasm_backend.js")
 # The inline build of datashader-wasm (the .wasm embedded as base64), built by wasm-pack.
 WASM_GLUE = "datashader_wasm_inline.js"
 # The packaged datashader-js bundle with the WASM backend registered and the .wasm embedded

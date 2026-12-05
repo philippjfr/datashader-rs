@@ -1,0 +1,217 @@
+// In-page scenarios for benchmarks/targets.py. Every scenario uses the public datashader.js API
+// (and the public datashader-wasm Points methods for selection), so internal rewrites of the
+// backends do not break the harness. Each returns plain JSON for the runner.
+
+const med = (a) => a.slice().sort((p, q) => p - q)[a.length >> 1];
+const pct = (a, q) => a.slice().sort((p, r) => p - r)[Math.min(a.length - 1, Math.floor(q * a.length))];
+
+async function column(base, name, n, Ctor) {
+  const res = await fetch(`${base}/_data/${name}?n=${n}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`fetching ${name}: HTTP ${res.status}`);
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength !== n * Ctor.BYTES_PER_ELEMENT) {
+    throw new Error(`${name}: expected ${n * Ctor.BYTES_PER_ELEMENT} bytes, got ${buf.byteLength}`);
+  }
+  return new Ctor(buf);
+}
+
+/** Loads datashader.js (and the WASM backend) as window.ds. */
+export async function init() {
+  const ds = await import('/src/datashader.js');
+  await import('/src/wasm.js');
+  window.ds = ds;
+  return { backends: ds.backends() };
+}
+
+/** Fetches the columns into window.cols (untimed, used by every scenario except load). */
+export async function fetchColumns({ n, ncat }) {
+  const t0 = performance.now();
+  const [x, y, c] = await Promise.all([
+    column('', 'x_f32', n, Float32Array),
+    column('', 'y_f32', n, Float32Array),
+    column('', 'cat_u8', n, Uint8Array),
+  ]);
+  window.cols = { x, y, c, ncat };
+  return { fetch_ms: performance.now() - t0 };
+}
+
+async function uploadCols(backend) {
+  const { x, y, c, ncat } = window.cols;
+  return window.ds.upload(x, y, null, { backend, categories: c, ncat });
+}
+
+/**
+ * One rendered frame: aggregate the view and put pixels on a visible canvas. WebGPU keeps the
+ * aggregate on the device and shades straight onto a WebGPU canvas (resolves once the GPU is
+ * done); the CPU backends read back, shade on the CPU and draw with putImageData.
+ */
+async function frame(ds, pts, backend, view, target, agg) {
+  const cv = new ds.Canvas(view);
+  const t0 = performance.now();
+  const a = await cv.points(pts, null, { agg, keepOnGpu: backend === 'webgpu' });
+  const t1 = performance.now();
+  if (backend === 'webgpu') {
+    await ds.shadeToCanvas(a, target.gpu, { cmap: 'fire', how: 'eq_hist' });
+  } else {
+    const img = ds.shade(a, agg === 'count_cat' ? {} : { cmap: 'fire', how: 'eq_hist' });
+    target.ctx2d.canvas.width = view.width;
+    target.ctx2d.canvas.height = view.height;
+    target.ctx2d.putImageData(img, 0, 0);
+  }
+  const t2 = performance.now();
+  return { agg: a, agg_ms: t1 - t0, frame_ms: t2 - t0 };
+}
+
+function targets() {
+  const mk = () => {
+    const c = document.createElement('canvas');
+    document.body.appendChild(c);
+    return c;
+  };
+  return { gpu: mk(), ctx2d: mk().getContext('2d') };
+}
+
+/** A pan then a zoom in and back out, `frames` views in all, starting from the full extent. */
+function path(extent, frames) {
+  const [x0, x1, y0, y1] = extent;
+  const w = x1 - x0;
+  const h = y1 - y0;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const views = [];
+  for (let i = 0; i < frames; i++) {
+    const t = i / Math.max(1, frames - 1);
+    // First half: pan right by a quarter of the width. Second half: zoom in 4x and back out.
+    const pan = Math.min(t, 0.5) * 2 * 0.25 * w;
+    const zoom = t <= 0.5 ? 1 : 1 + 3 * Math.sin((t - 0.5) * 2 * Math.PI);
+    const hw = w / 2 / Math.max(zoom, 1);
+    const hh = h / 2 / Math.max(zoom, 1);
+    views.push([cx + pan - hw, cx + pan + hw, cy - hh, cy + hh]);
+  }
+  return views;
+}
+
+/**
+ * Pan/zoom re-aggregation: a scripted path of `frames` views over resident points, each a full
+ * frame (aggregate + shade + draw). The first view is also checked: its count total must
+ * equal `expectedTotal` (computed by the runner with numpy).
+ */
+export async function panZoom({ backend, width, height, extent, frames, warmup, agg }) {
+  const ds = window.ds;
+  const pts = await uploadCols(backend);
+  const tgt = targets();
+  try {
+    const views = path(extent, frames);
+    const at = (v) => ({ width, height, xRange: [v[0], v[1]], yRange: [v[2], v[3]] });
+    let total = 0;
+    {
+      const cv = new ds.Canvas(at(views[0]));
+      const a = await cv.points(pts, null, { agg: 'count' });
+      for (const q of a.data) total += q;
+      a.destroy?.();
+    }
+    for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, at(views[i % views.length]), tgt, agg)).agg.destroy?.();
+    const aggMs = [];
+    const frameMs = [];
+    const t0 = performance.now();
+    for (const v of views) {
+      const f = await frame(ds, pts, backend, at(v), tgt, agg);
+      aggMs.push(f.agg_ms);
+      frameMs.push(f.frame_ms);
+      f.agg.destroy?.();
+      // Yield to the event loop like an animation frame would, without waiting for vsync.
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const wall = performance.now() - t0;
+    return {
+      frames,
+      frame_ms_median: med(frameMs),
+      frame_ms_p95: pct(frameMs, 0.95),
+      agg_ms_median: med(aggMs),
+      fps_median: 1000 / med(frameMs),
+      fps_sustained: (1000 * frames) / wall,
+      first_view_count: total,
+    };
+  } finally {
+    pts.destroy();
+  }
+}
+
+/**
+ * Lasso over resident WASM points: the bitmask of the rows inside `polygon` (interleaved data
+ * coordinates). The spatial index is built once per dataset, so its build is timed on its own
+ * and every lasso after it reuses it. Also times turning the bitmask into the wire format.
+ */
+export async function lasso({ backend, polygon, repeats }) {
+  const ds = window.ds;
+  if (backend !== 'wasm') throw new Error(`no lasso selection on ${backend}`);
+  const pts = await uploadCols(backend);
+  try {
+    const n = pts.n;
+    // WasmPoints.wasm is the datashader-wasm Points; buildIndex and selectPolygon are public.
+    const wp = pts.wasm;
+    const coords = Float64Array.from(polygon);
+    let t = performance.now();
+    wp.buildIndex();
+    const indexMs = performance.now() - t;
+    let words = null;
+    const times = [];
+    for (let i = 0; i < repeats; i++) {
+      t = performance.now();
+      words = wp.selectPolygon(coords);
+      times.push(performance.now() - t);
+    }
+    const sel = ds.Selection.fromWords(n, words.subarray(0, 2 * Math.ceil(n / 64)));
+    const enc = [];
+    let bytes = null;
+    for (let i = 0; i < 3; i++) {
+      t = performance.now();
+      bytes = sel.encode();
+      enc.push(performance.now() - t);
+    }
+    return {
+      index_build_ms: indexMs,
+      index_bytes: wp.indexByteLength,
+      lasso_ms_median: med(times),
+      lasso_ms_max: Math.max(...times),
+      selected: sel.count(),
+      encode_ms_median: med(enc),
+      encoded_bytes: bytes.byteLength,
+      bitmask_bytes: 8 * Math.ceil(n / 64),
+    };
+  } finally {
+    pts.destroy();
+  }
+}
+
+/**
+ * Load: fetch x, y and the category column (the runner throttles the page's network), upload
+ * and draw the first count_cat frame. Timed from before the first request.
+ */
+export async function load({ backend, n, ncat, width, height, extent }) {
+  const ds = window.ds;
+  const t0 = performance.now();
+  const [x, y, c] = await Promise.all([
+    column('', 'x_f32', n, Float32Array),
+    column('', 'y_f32', n, Float32Array),
+    column('', 'cat_u8', n, Uint8Array),
+  ]);
+  const t1 = performance.now();
+  const pts = await ds.upload(x, y, null, { backend, categories: c, ncat });
+  const t2 = performance.now();
+  try {
+    const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+    const f = await frame(ds, pts, backend, view, targets(), 'count_cat');
+    f.agg.destroy?.();
+    const t3 = performance.now();
+    return {
+      total_ms: t3 - t0,
+      fetch_ms: t1 - t0,
+      upload_ms: t2 - t1,
+      first_frame_ms: t3 - t2,
+      bytes: x.byteLength + y.byteLength + c.byteLength,
+    };
+  } finally {
+    pts.destroy();
+  }
+}

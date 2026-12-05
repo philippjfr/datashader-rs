@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use datashader_core::{self as core, Options};
-use datashader_wgpu::{aggregate, count_cat, Canvas, Context, Points, Reduction, SumMode};
+use datashader_wgpu::{aggregate, count_cat, Canvas, Context, Points, Reduction};
 
 const RUNS: usize = 15;
 
@@ -119,19 +119,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("| {n:.0e} | | upload (f64 to f32, x y v codes) | | | | | {upload:.2} | |");
         for (w, h) in [(800, 600), (1600, 1200)] {
             let canvas = Canvas::new((-8.0, 8.0), (-8.0, 8.0), w, h)?;
-            let cases: [(&str, Option<Reduction>, SumMode); 5] = [
-                ("count", Some(Reduction::Count), SumMode::Fixed),
-                ("sum (fixed point)", Some(Reduction::Sum), SumMode::Fixed),
-                ("mean (fixed point)", Some(Reduction::Mean), SumMode::Fixed),
-                ("mean (f32 CAS)", Some(Reduction::Mean), SumMode::CasF32),
-                ("count_cat (10)", None, SumMode::Fixed),
+            // A window 1/1600 of the data's width at the blob centre: its bins are narrower
+            // than the f32 spacing of the offsets, so the kernels read the residuals.
+            let zoom = Canvas::new((0.0, 0.01), (0.0, 0.01), w, h)?;
+            assert!(pts.precise(&zoom) && !pts.precise(&canvas));
+            let cases: [(&str, Option<Reduction>, &Canvas); 5] = [
+                ("count", Some(Reduction::Count), &canvas),
+                (
+                    "count, deep zoom (residuals)",
+                    Some(Reduction::Count),
+                    &zoom,
+                ),
+                ("sum", Some(Reduction::Sum), &canvas),
+                ("mean", Some(Reduction::Mean), &canvas),
+                ("count_cat (10)", None, &canvas),
             ];
-            for (name, red, mode) in cases {
-                let (mut agg, mut rb, mut tot, mut kern, mut dropped) =
-                    (vec![], vec![], vec![], vec![], 0);
+            for (name, red, canvas) in cases {
+                let (mut agg, mut rb, mut tot, mut kern) = (vec![], vec![], vec![], vec![]);
                 let run = || match red {
-                    Some(r) => aggregate(&ctx, &pts, r, &canvas, mode).map(|g| g.1),
-                    None => count_cat(&ctx, &pts, 10, &canvas).map(|g| g.1),
+                    Some(r) => aggregate(&ctx, &pts, r, canvas).map(|g| g.1),
+                    None => count_cat(&ctx, &pts, 10, canvas).map(|g| g.1),
                 };
                 warm_up(|| run().map(drop))?;
                 for _ in 0..RUNS {
@@ -141,60 +148,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     agg.push(rep.aggregate_ms);
                     kern.push(rep.kernel_ms.unwrap_or(f64::NAN));
                     rb.push(rep.readback_ms);
-                    dropped = dropped.max(rep.dropped);
                 }
                 let cpu = match red {
                     Some(r) => {
                         let vals = (r != Reduction::Count).then_some(&v[..]);
                         time(RUNS, || {
-                            core::aggregate(r, &x, &y, vals, &canvas, &Options::parallel()).unwrap()
+                            core::aggregate(r, &x, &y, vals, canvas, &Options::parallel()).unwrap()
                         })
                     }
                     None => time(RUNS, || {
-                        core::count_cat(&x, &y, &c, 10, &canvas, &Options::parallel()).unwrap()
+                        core::count_cat(&x, &y, &c, 10, canvas, &Options::parallel()).unwrap()
                     }),
                 };
                 let (agg, rb, tot, kern) = (median(agg), median(rb), median(tot), median(kern));
                 println!(
-                    "| {n:.0e} | {w}x{h} | {name} | {cpu:.2} | {kern:.2} | {agg:.2} | {rb:.2} | {tot:.2} | {:.1}x |{}",
+                    "| {n:.0e} | {w}x{h} | {name} | {cpu:.2} | {kern:.2} | {agg:.2} | {rb:.2} | {tot:.2} | {:.1}x |",
                     cpu / tot,
-                    if dropped > 0 { format!(" dropped {dropped}") } else { String::new() }
                 );
             }
         }
-        // Worst case for the CAS loop: every point in one cell.
+        // Worst case for contention: every point in one cell.
         let canvas = Canvas::new((-8.0, 8.0), (-8.0, 8.0), 800, 600)?;
         let x1 = vec![0.0_f64; n];
         let hot = Points::new(&ctx, &x1, &x1, Some(&v))?;
-        for (name, mode) in [
-            ("mean, all in one cell (fixed)", SumMode::Fixed),
-            ("mean, all in one cell (f32 CAS)", SumMode::CasF32),
-        ] {
-            let cpu = time(RUNS, || {
-                core::aggregate(
-                    Reduction::Mean,
-                    &x1,
-                    &x1,
-                    Some(&v),
-                    &canvas,
-                    &Options::parallel(),
-                )
-                .unwrap()
-            });
-            let (mut agg, mut tot, mut kern, mut dropped) = (vec![], vec![], vec![], 0);
-            warm_up(|| aggregate(&ctx, &hot, Reduction::Mean, &canvas, mode).map(drop))?;
-            for _ in 0..RUNS {
-                let t = Instant::now();
-                let rep = aggregate(&ctx, &hot, Reduction::Mean, &canvas, mode)?.1;
-                tot.push(t.elapsed().as_secs_f64() * 1e3);
-                agg.push(rep.aggregate_ms);
-                kern.push(rep.kernel_ms.unwrap_or(f64::NAN));
-                dropped = dropped.max(rep.dropped);
-            }
-            let (agg, tot, kern) = (median(agg), median(tot), median(kern));
-            println!("| {n:.0e} | 800x600 | {name} | {cpu:.2} | {kern:.2} | {agg:.2} | | {tot:.2} | {:.1}x |{}", cpu / tot,
-                if dropped > 0 { format!(" dropped {dropped}") } else { String::new() });
+        let cpu = time(RUNS, || {
+            core::aggregate(
+                Reduction::Mean,
+                &x1,
+                &x1,
+                Some(&v),
+                &canvas,
+                &Options::parallel(),
+            )
+            .unwrap()
+        });
+        let (mut agg, mut tot, mut kern) = (vec![], vec![], vec![]);
+        warm_up(|| aggregate(&ctx, &hot, Reduction::Mean, &canvas).map(drop))?;
+        for _ in 0..RUNS {
+            let t = Instant::now();
+            let rep = aggregate(&ctx, &hot, Reduction::Mean, &canvas)?.1;
+            tot.push(t.elapsed().as_secs_f64() * 1e3);
+            agg.push(rep.aggregate_ms);
+            kern.push(rep.kernel_ms.unwrap_or(f64::NAN));
         }
+        let (agg, tot, kern) = (median(agg), median(tot), median(kern));
+        println!(
+            "| {n:.0e} | 800x600 | mean, all in one cell | {cpu:.2} | {kern:.2} | {agg:.2} | | {tot:.2} | {:.1}x |",
+            cpu / tot
+        );
         drop(hot);
         drop(pts);
         ctx.release_scratch();
