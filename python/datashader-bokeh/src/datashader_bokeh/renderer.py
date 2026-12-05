@@ -81,6 +81,7 @@ class DatashaderRenderer(Renderer):
     With ``aggregation="server"`` the points stay on the server: on every range or size change
     the browser sends an ``aggregate_request`` and draws the aggregate the server answers
     with (see :meth:`on_aggregate_request`), with the same shading, spreading and hover.
+    With a ``resident_region`` as well, views inside it are aggregated from the source's points.
     """
 
     __view_module__ = "datashader_bokeh"
@@ -158,6 +159,13 @@ class DatashaderRenderer(Renderer):
         Bytes,
         help="The server's encoded aggregate (datashader_bokeh.wire) for an aggregate_request. A response "
         "older than the one drawn last is dropped.",
+    )
+    resident_region = Nullable(
+        Tuple(Float, Float, Float, Float),
+        help="Server mode only: the box (x0, x1, y0, y1) whose points the source holds, all of them. Views "
+        "inside it are aggregated in the browser from the source; views outside it send aggregate_request. "
+        "Set by datashader_bokeh.viewport.ViewportHybrid; the source's rows are not the dataset's, so "
+        "selections and row hovers still go to the server.",
     )
     data_bounds = Nullable(
         Tuple(Float, Float, Float, Float),

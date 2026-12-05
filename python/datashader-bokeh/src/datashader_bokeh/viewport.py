@@ -1,0 +1,193 @@
+"""Viewport hybrid: server aggregates for wide views, the browser for views it holds the points of.
+
+:class:`ViewportHybrid` keeps a :class:`~datashader_bokeh.DatashaderRenderer` in server mode
+over a dataset too large to send. On every aggregate request it counts the points in the
+requested view widened by a margin with the dataset's spatial index; while that is more than the
+browser's row budget it answers with the server's aggregate, as plain server mode does. Once a
+view holds few enough points, it still answers that request with an aggregate, so the frame
+arrives at once, and then sends just those points and the box they cover as the renderer's
+``resident_region``. Pans and zooms that stay inside the box are aggregated in the browser
+without a round trip; leaving it sends the next aggregate request, which ships a new box or goes
+back to server aggregates.
+
+The browser's rows are a subset of the dataset, so their positions are not the dataset's rows:
+selections and row hovers keep going to the server (``on_selection_request``,
+``on_hover_request``) while the renderer is in server mode, and give the same bitmask over the
+whole dataset. When a box holds every row, the renderer switches to client mode instead.
+
+Works in a Bokeh server session.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+
+from .progressive import _finite_range, _service, extra_bytes_per_row, quantize
+from .resolver import DEFAULT_LIMITS, client_budget
+
+log = logging.getLogger(__name__)
+
+#: Default share of the view's width and height added on each side of the box that is shipped.
+DEFAULT_MARGIN = 0.5
+
+
+def _rows(words, n):
+    """Sorted row numbers of the bits set in a uint64 bitmask over ``n`` rows."""
+    try:
+        from datashader_rs import Selection
+    except ImportError:
+        bits = np.unpackbits(np.asarray(words, dtype=np.uint64).view(np.uint8), bitorder="little")[:n]
+        return np.flatnonzero(bits)
+    return np.asarray(Selection.from_words(n, np.ascontiguousarray(words, dtype=np.uint64)).to_indices())
+
+
+def _widen(r, margin):
+    lo, hi = min(r), max(r)
+    pad = (hi - lo) * margin
+    return (lo - pad, hi + pad)
+
+
+class ViewportHybrid:
+    """Aggregate ``data`` on the server for wide views and in the browser for small ones.
+
+    ``data`` maps column names to arrays (a dict or a DataFrame) and must hold the renderer's
+    ``x``, ``y``, ``values`` and ``category`` columns. They are quantized as for a progressive
+    start (:func:`datashader_bokeh.progressive.quantize`), and both the server's aggregates and
+    the rows sent to the browser come from the quantized columns.
+
+    ``budget`` is the most rows sent to the browser at once; by default the resolver's
+    :func:`~datashader_bokeh.resolver.client_budget` for the browser's capability report (and its
+    default for an unknown browser until the report arrives). ``margin`` widens the requested
+    view by that share of its width and height on each side; when the widened box holds more
+    than ``budget`` rows the view alone is tried. ``client_rows_allowed=False`` never sends rows,
+    which is plain server mode.
+
+    ``aggregate(columns, request)`` and ``index`` default to a ``datashader_rs``
+    ``AggregationService`` over the quantized columns and its ``SpatialIndex``; ``index`` needs
+    ``count_box(x_range, y_range, limit)`` and ``select_box(x_range, y_range)`` (a uint64
+    bitmask). The service also answers selection and hover requests when ``serve_rows`` is true
+    (the default when it is the built-in one). Requests carry ``origin``, the renderer's
+    ``origin`` (the smallest finite x and y when it is None): the browser stores every region's
+    rows as float32 offsets from it, and the service bins from it with the browser's rule.
+
+    ``region`` is the box the browser holds, or None; ``shipped`` counts the boxes sent and
+    ``shipped_rows`` their rows.
+    """
+
+    def __init__(
+        self,
+        renderer,
+        data,
+        *,
+        aggregate=None,
+        index=None,
+        budget: int | None = None,
+        margin: float = DEFAULT_MARGIN,
+        client_rows_allowed: bool = True,
+        serve_rows: bool | None = None,
+        limits=DEFAULT_LIMITS,
+    ):
+        if margin < 0:
+            raise ValueError(f"margin must be non-negative, got {margin}")
+        if budget is not None and budget < 0:
+            raise ValueError(f"budget must be non-negative, got {budget}")
+        self.renderer = renderer
+        self.columns, names = quantize(renderer, data)
+        if renderer.category is not None:
+            renderer.categories = names
+        self.rows = len(self.columns[renderer.x])
+        self.budget = budget
+        self.margin = float(margin)
+        self.client_rows_allowed = client_rows_allowed
+        self.limits = limits
+        self.region = None
+        self.shipped = 0
+        self.shipped_rows = 0
+        self._pending = None
+
+        xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
+        if renderer.origin is not None:
+            self.origin = tuple(renderer.origin)
+        else:
+            # Every region's rows are uploaded from this origin, so the server bins them alike.
+            self.origin = None if xr is None or yr is None else (xr[0], yr[0])
+            renderer.origin = self.origin
+        if renderer.data_bounds is None and xr is not None and yr is not None:
+            renderer.data_bounds = (*xr, *yr)
+
+        service = None
+        if aggregate is None or index is None:
+            service = _service(renderer, self.columns, names, self.origin)
+        self._aggregate = aggregate or (lambda cols, request: service.handle(request))
+        self.index = index if index is not None else service.index
+        renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
+        renderer.resident_region = None
+        renderer.aggregation = "server"
+        renderer.on_aggregate_request(self._answer)
+        # Registered after the renderer's own aggregate_request callback, so the rows follow the
+        # aggregate that answers the same request.
+        renderer.on_change("aggregate_request", lambda attr, old, new: self._ship())
+        if serve_rows is None:
+            serve_rows = service is not None and index is None
+        if serve_rows and service is not None:
+            renderer.on_selection_request(service.select)
+            renderer.on_hover_request(service.nearest_rows)
+
+    @property
+    def max_rows(self) -> int:
+        """Rows the browser may receive at once: ``budget``, or the resolver's budget."""
+        if self.budget is not None:
+            return int(self.budget)
+        r = self.renderer
+        extra = extra_bytes_per_row(r, self.columns, self.limits)
+        return client_budget(r.client_capabilities, r.agg, extra_bytes_per_row=extra, limits=self.limits).max_rows
+
+    def box_for(self, x_range, y_range):
+        """The box to send for a view and its row count, or None when no box fits the budget."""
+        if not self.client_rows_allowed:
+            return None
+        limit = self.max_rows
+        for margin in dict.fromkeys((self.margin, 0.0)):
+            box = (_widen(x_range, margin), _widen(y_range, margin))
+            n = int(self.index.count_box(*box, limit=limit))
+            if n <= limit:
+                return box, n
+        return None
+
+    def _answer(self, request):
+        self._pending = None
+        found = self.box_for(request["x_range"], request["y_range"])
+        if found is not None:
+            box, n = found
+            rows = _rows(self.index.select_box(*box), self.rows)
+            if len(rows) != n:
+                raise RuntimeError(f"the index counted {n} rows in {box} but selected {len(rows)}")
+            self._pending = (box, {k: v[rows] for k, v in self.columns.items()})
+            log.debug("ViewportHybrid: sending %d rows in %s", n, box)
+        return self._aggregate(self.columns, {**request, "origin": self.origin})
+
+    def _ship(self):
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        box, subset = pending
+        r = self.renderer
+        n = len(subset[r.x])
+        self.shipped += 1
+        self.shipped_rows += n
+        if n == self.rows:
+            # Every row fits: the browser's positions are the dataset's, so selections and hovers
+            # can run there too.
+            self.region = None
+            r.source.data = subset
+            r.resident_region = None
+            r.aggregation = "client"
+            return
+        # Cleared first: the old box must never be drawn from the new rows, or the new box from
+        # the old ones.
+        r.resident_region = None
+        r.source.data = subset
+        self.region = (box[0][0], box[0][1], box[1][0], box[1][1])
+        r.resident_region = self.region

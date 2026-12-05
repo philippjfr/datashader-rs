@@ -52,6 +52,22 @@ def test_box_and_radius(points):
     np.testing.assert_array_equal(got, (xf - 1) ** 2 + (yf - 2) ** 2 <= 16)
 
 
+def test_count_box(points):
+    x, y = points
+    idx = SpatialIndex(x, y)
+    boxes = [
+        ((-3.0, 4.0), (-2.0, 6.5)),
+        ((-100.0, 100.0), (-100.0, 100.0)),
+        ((50.0, 60.0), (0.0, 1.0)),
+    ]
+    for xr, yr in boxes:
+        n = int(mask(idx.select_box(xr, yr), len(x)).sum())
+        assert idx.count_box(xr, yr) == n
+        assert idx.count_box(xr, yr, limit=n) == n
+        if n:
+            assert n // 2 < idx.count_box(xr, yr, limit=n // 2) <= n
+
+
 def test_polygon_and_multipolygon(points):
     x, y = points
     idx = SpatialIndex(x, y)

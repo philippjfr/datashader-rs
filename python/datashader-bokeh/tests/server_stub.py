@@ -13,7 +13,8 @@ def aggregate(data, request, x="x", y="y"):
     f = np.float32
     xs = np.asarray(data[x], dtype=np.float64)
     ys = np.asarray(data[y], dtype=np.float64)
-    ox, oy = xs.min(), ys.min()
+    # The renderer's origin when the request carries it, as the browser offsets coordinates from it.
+    ox, oy = request.get("origin") or (xs.min(), ys.min())
     px, py = (xs - ox).astype(f), (ys - oy).astype(f)
     (x0, x1), (y0, y1) = request["x_range"], request["y_range"]
     w, h, agg = request["width"], request["height"], request["agg"]
@@ -82,3 +83,26 @@ def nearest_rows(data, request, x="x", y="y"):
     order = np.lexsort((np.arange(len(xs)), d2))[: request["k"]]
     rows = order[d2[order] <= request["max_dist"] ** 2]
     return {"rows": rows.tolist(), "data": {c: np.asarray(data[c])[rows].tolist() for c in request["columns"]}}
+
+
+class ScanIndex:
+    """A numpy stand-in for ``datashader_rs.SpatialIndex``'s box queries, by full scans."""
+
+    def __init__(self, x, y):
+        self.x = np.asarray(x, dtype=np.float64)
+        self.y = np.asarray(y, dtype=np.float64)
+        self.limits = []
+
+    def _mask(self, x_range, y_range):
+        (x0, x1), (y0, y1) = x_range, y_range
+        return (x0 <= self.x) & (self.x <= x1) & (y0 <= self.y) & (self.y <= y1)
+
+    def count_box(self, x_range, y_range, limit=None):
+        self.limits.append(limit)
+        return int(self._mask(x_range, y_range).sum())
+
+    def select_box(self, x_range, y_range):
+        mask = self._mask(x_range, y_range)
+        bits = np.packbits(mask, bitorder="little")
+        bits = np.concatenate([bits, np.zeros(-len(bits) % 8, np.uint8)])
+        return bits.view(np.uint64)

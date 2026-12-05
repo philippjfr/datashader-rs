@@ -193,6 +193,35 @@ impl SpatialIndex {
         Ok(query(py, self, &rect, out)?.0)
     }
 
+    /// Number of points with ``x0 <= x <= x1`` and ``y0 <= y <= y1``, without selecting them.
+    ///
+    /// With ``limit``, counting stops once the count exceeds it and some number above
+    /// ``limit`` is returned, so checking a view against a row budget stays cheap however
+    /// many points it holds.
+    #[pyo3(signature = (x_range, y_range, limit=None))]
+    fn count_box(
+        &self,
+        py: Python<'_>,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        limit: Option<usize>,
+    ) -> PyResult<usize> {
+        let rect = Rect::new(x_range.0, y_range.0, x_range.1, y_range.1);
+        match &self.coords {
+            Coords::F32(xa, ya) => {
+                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
+                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
+                self.index.count(xs, ys, &rect, limit)
+            }
+            Coords::F64(xa, ya) => {
+                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
+                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
+                self.index.count(xs, ys, &rect, limit)
+            }
+        }
+        .map_err(value_error)
+    }
+
     /// Rows inside a polygon, as a uint64 bitmask.
     ///
     /// ``polygon`` is an ``(n, 2)`` array of vertices, a list of rings or a list of polygons

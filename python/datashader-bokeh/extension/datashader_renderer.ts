@@ -117,6 +117,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private request_key: string | null = null
   private request_timer: ReturnType<typeof setTimeout> | null = null
   private next_request_id = 0
+  // Responses to requests sent before the last switch between the server and the resident
+  // region are dropped.
+  private min_response_id = 0
+  // Server mode with a resident_region that contains the view: the view is aggregated here from
+  // the source's points. Set by each paint.
+  private local = false
   private requested_id = -1
   private received_id = -1
   private decoding = 0
@@ -153,6 +159,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.connect(prop.change, () => this.data_changed())
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
+    this.connect(pr.resident_region.change, () => this.request_paint())
     this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.selection.change, () => this.on_selection(false))
@@ -267,11 +274,39 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.request_paint()
   }
 
+  // Whether the current view is drawn from server aggregates.
   private get server(): boolean {
-    return this.model.aggregation == "server"
+    return this.model.aggregation == "server" && !this.local
+  }
+
+  // Switches between server aggregates and the points of the resident region as the view
+  // enters or leaves it. The last frame stays on screen until the next one replaces it.
+  private update_local(view: View): void {
+    const local = this.model.aggregation == "server" && inside(view, this.model.resident_region)
+    if (local == this.local) {
+      return
+    }
+    this.local = local
+    this.cancel_request()
+    this.request_key = null
+    this.min_response_id = this.next_request_id
+    this.last_key = null
+    this.drop_handoff()
+    if (local) {
+      // The server's aggregate answers hover until the first local frame.
+      this.handoff = this.aggregate
+      this.aggregate = null
+      this.agg_key = null
+      if (this.points != null && this.model.active_backend != this.points.backend) {
+        this.model.active_backend = this.points.backend
+      }
+    } else {
+      this.drop_aggregate()
+    }
   }
 
   private aggregation_changed(): void {
+    this.local = false
     this.local_index.invalidate()
     this.selections.cancel()
     this.hovers.cancel()
@@ -301,6 +336,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private data_changed(): void {
+    if (this.server && !this.busy && this.points != null) {
+      // New rows for a resident region: the old ones are not drawn again.
+      this.points.destroy()
+      this.points = null
+      this.resident = null
+    }
     this.local_index.invalidate()
     this.data_dirty = true
     this._bounds = null
@@ -364,8 +405,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   // Whether the source holds the rows, so selections and row hovers run here.
+  // Never in server mode: the rows of a resident region are not the dataset's rows.
   get rows_resident(): boolean {
-    if (this.server) {
+    if (this.model.aggregation == "server") {
       return false
     }
     const x = this.model.source.get_column(this.model.x)
@@ -549,6 +591,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.drawn = r.n
     }
 
+    this.update_local(view)
     if (this.server) {
       this.paint_server(view)
       return
@@ -631,7 +674,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
       const wire_id = aggregate.wire.id
       const id = wire_id == NO_ID ? this.received_id : Number(wire_id)
-      if (id < this.received_id || !this.server) {
+      if (id < this.received_id || (wire_id != NO_ID && id < this.min_response_id) || !this.server) {
         this.stats.stale++
         return
       }
@@ -968,6 +1011,17 @@ function is_int_array(a: unknown): a is CategoryCodes {
     a instanceof Uint16Array || a instanceof Int32Array || a instanceof Uint32Array
 }
 
+// Whether the view lies within region (x0, x1, y0, y1).
+function inside(view: View, region: [number, number, number, number] | null): boolean {
+  if (region == null) {
+    return false
+  }
+  const [x0, x1, y0, y1] = region
+  const {xr, yr} = view
+  return Math.min(x0, x1) <= Math.min(...xr) && Math.max(...xr) <= Math.max(x0, x1) &&
+    Math.min(y0, y1) <= Math.min(...yr) && Math.max(...yr) <= Math.max(y0, y1)
+}
+
 function minmax(a: ArrayLike<unknown>): [number, number] {
   let lo = Infinity, hi = -Infinity
   for (let i = 0; i < a.length; i++) {
@@ -1005,6 +1059,7 @@ export namespace DatashaderRenderer {
     aggregation: p.Property<"client" | "server">
     aggregate_request: p.Property<AggregateRequest | null>
     aggregate_response: p.Property<ArrayBuffer | null>
+    resident_region: p.Property<[number, number, number, number] | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
@@ -1059,6 +1114,7 @@ export class DatashaderRenderer extends Renderer {
       aggregation:    [ Enum("client", "server"), "client" ],
       aggregate_request:  [ Nullable(Any), null ],
       aggregate_response: [ Nullable(Bytes), null ],
+      resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],

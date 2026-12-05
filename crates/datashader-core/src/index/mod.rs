@@ -524,6 +524,41 @@ impl GridIndex {
         Ok(count)
     }
 
+    /// How many points are in `region`, without selecting them.
+    ///
+    /// Blocks fully inside the region are counted without visiting their points, so the cost
+    /// is the number of points near its boundary. With `limit`, counting stops as soon as the
+    /// count exceeds it and a number above `limit` (not the exact count) is returned: enough to
+    /// decide whether the rows in a view fit a budget without walking all of them.
+    pub fn count<T: Float, R: Region + ?Sized>(
+        &self,
+        x: &[T],
+        y: &[T],
+        region: &R,
+        limit: Option<usize>,
+    ) -> Result<usize, Error> {
+        check_len("x", x.len(), self.len)?;
+        check_len("y", y.len(), self.len)?;
+        if self.perm.is_empty() {
+            return Ok(0);
+        }
+        if let Some(b) = region.bounds() {
+            if b.disjoint(&self.extent) {
+                return Ok(0);
+            }
+        }
+        let mut c = Counter {
+            index: self,
+            x,
+            y,
+            region,
+            limit: limit.unwrap_or(usize::MAX),
+            count: 0,
+        };
+        c.visit(0, self.kx + self.ky);
+        Ok(c.count)
+    }
+
     /// Rows of the `k` points nearest to `(px, py)` by Euclidean distance, nearest first,
     /// ties broken by row. With `max_dist`, only points at most that far away.
     pub fn nearest<T: Float>(
@@ -693,6 +728,44 @@ impl<T: Float, R: Region + ?Sized, S: Sink> Query<'_, T, R, S> {
                     hit
                 }));
                 self.count += n;
+            }
+            Coverage::Partial => {
+                let half = 1u32 << (bits - 1);
+                self.visit(start, bits - 1);
+                self.visit(start + half, bits - 1);
+            }
+        }
+    }
+}
+
+struct Counter<'a, T, R: ?Sized> {
+    index: &'a GridIndex,
+    x: &'a [T],
+    y: &'a [T],
+    region: &'a R,
+    limit: usize,
+    count: usize,
+}
+
+impl<T: Float, R: Region + ?Sized> Counter<'_, T, R> {
+    /// Recursion depth is at most `kx + ky <= 24`; returns early once over the limit.
+    fn visit(&mut self, start: u32, bits: u32) {
+        if self.count > self.limit {
+            return;
+        }
+        let (lo, hi) = self.index.range(start, bits);
+        if lo == hi {
+            return;
+        }
+        match self.region.classify(&self.index.block_rect(start, bits)) {
+            Coverage::Outside => {}
+            Coverage::Inside => self.count += (hi - lo) as usize,
+            Coverage::Partial if bits == 0 || hi - lo <= LEAF_POINTS => {
+                let (x, y, region) = (self.x, self.y, self.region);
+                self.count += self.index.perm[lo as usize..hi as usize]
+                    .iter()
+                    .filter(|&&i| region.contains(x[i as usize].to_f64(), y[i as usize].to_f64()))
+                    .count();
             }
             Coverage::Partial => {
                 let half = 1u32 << (bits - 1);

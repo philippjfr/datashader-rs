@@ -78,6 +78,16 @@ fn check<R: Region + ?Sized, T: Float>(index: &GridIndex, x: &[T], y: &[T], regi
     let (ws, cs) = scan(x, y, region);
     assert_eq!(c, cs);
     assert_eq!(w, ws);
+    assert_eq!(index.count(x, y, region, None).unwrap(), c);
+    assert_eq!(index.count(x, y, region, Some(c)).unwrap(), c);
+    if c > 0 {
+        let over = index.count(x, y, region, Some(c / 2)).unwrap();
+        assert!(
+            over > c / 2 && over <= c,
+            "count with limit {} gave {over} of {c}",
+            c / 2
+        );
+    }
     c
 }
 
