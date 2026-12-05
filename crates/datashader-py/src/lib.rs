@@ -3,10 +3,12 @@
 
 #[cfg(feature = "cuda")]
 mod cuda;
+mod shade;
 
 mod index;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
+mod order;
 mod selection;
 mod server;
 
@@ -132,8 +134,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(selection::select, m)?)?;
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
+    m.add_class::<order::RowOrder>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;
+    let tf = PyModule::new(m.py(), "_tf")?;
+    shade::register(&tf)?;
+    m.add_submodule(&tf)?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
         let sub = PyModule::new(m.py(), "_metal")?;

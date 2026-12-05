@@ -29,6 +29,10 @@ pub enum Error {
         needed: usize,
         limit: usize,
     },
+    /// A shading or spreading parameter is out of range or unknown.
+    Invalid(String),
+    /// [`parse_color`](crate::shade::parse_color) got neither `#rrggbb` nor a known name.
+    InvalidColor(String),
     /// A [`Selection`](crate::selection::Selection) could not be built or decoded.
     InvalidSelection(String),
     /// A spatial index or query got invalid input (non-finite query shapes, malformed
@@ -60,6 +64,8 @@ impl fmt::Display for Error {
                 "tiled round of {round} points needs up to {needed} bytes of buffers, \
                  above the limit of {limit}"
             ),
+            Self::Invalid(msg) => f.write_str(msg),
+            Self::InvalidColor(c) => write!(f, "unknown color {c:?}"),
             Self::InvalidSelection(msg) => f.write_str(msg),
         }
     }

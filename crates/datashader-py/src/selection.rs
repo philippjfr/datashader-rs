@@ -15,7 +15,7 @@ use crate::value_error;
 /// the same length, in place too.
 #[pyclass(module = "datashader_rs", name = "Selection", eq)]
 #[derive(Clone, PartialEq)]
-pub struct Selection(core::Selection);
+pub struct Selection(pub(crate) core::Selection);
 
 fn check_len(len: usize) -> PyResult<usize> {
     if len > core::MAX_LEN {

@@ -13,4 +13,5 @@ First release.
 - `DatashaderHoverTool`, a Bokeh tooltip with the aggregate value of the pixel under the cursor (per-category counts for `count_cat`), configured with HoverTool's `tooltips` and `formatters`. On WebGPU it reads back only the hovered cell.
 - Streaming appends only the new rows to the resident points on every backend, with rollover handled as a ring buffer.
 - A prebuilt BokehJS extension that bundles datashader-js, so saved HTML is self-contained and installing needs no Node.js. Built for Bokeh 3.10.
+- `aggregation="server"`: the browser asks the server for each view's aggregate (`aggregate_request`, answered through `on_aggregate_request`) and shades it with the same shading and hover as client mode, dropping stale responses. `datashader_bokeh.wire` encodes the aggregate wire format v1.
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).

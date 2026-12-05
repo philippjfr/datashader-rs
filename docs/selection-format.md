@@ -56,6 +56,9 @@ consecutive selected rows and `words = ceil(rows / 64)`:
 Maximal runs means two runs never touch: a run ends at a row that is not selected or at the end
 of the chunk.
 
+Spatial selections only compress well when nearby points have nearby row numbers; reorder rows
+with `RowOrder` at load for that (see `docs/notes/row-order.md`).
+
 ## Versioning
 
 A decoder rejects a version it does not know. A change to the bytes written for any selection

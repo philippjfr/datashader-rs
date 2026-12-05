@@ -7,7 +7,9 @@ datashader-rs on PyPI.
 First release.
 
 - `points_aggregate` and `points_count_cat` over numpy arrays with datashader's pixel mapping, single-threaded or parallel, with the GIL released.
+- `datashader_rs.tf`: `shade`, `spread`, `dynspread` and `set_background` with the same pixels as `datashader.transfer_functions`, optionally multi-threaded.
 - `datashader_rs.metal` in the macOS wheels: Metal GPU aggregation and resident `GpuPoints`.
 - abi3 wheels for CPython 3.10 and later on Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64).
 - `Selection`, a row bitmask with `&`, `|`, `^`, `-` and `~`, a zero-copy uint64 view of its words and the shared wire encoding (`Selection.decode(data, max_len)`), and `select` for predicates over numpy columns, including exact comparisons on int64 and uint64.
 - `SpatialIndex` for box, polygon (GeoJSON-style rings and multipolygons), radius and nearest-neighbour queries over numpy coordinates.
+- `RowOrder.morton(x, y)` to reorder columns by location so spatial selections encode compactly, with `apply` for columns and `to_original`/`to_sorted` for selections.
