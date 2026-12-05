@@ -15,6 +15,15 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread, SPREAD_MAX_PX } from './gpu_spread.js';
+import { decodeAggregate } from './aggregate_wire.js';
+
+export {
+  AGGREGATE_WIRE_HEADER_BYTES,
+  AGGREGATE_WIRE_MAX_BYTES,
+  AGGREGATE_WIRE_VERSION,
+  decodeAggregate,
+  readAggregateHeader,
+} from './aggregate_wire.js';
 
 export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
@@ -392,6 +401,29 @@ export class Aggregate {
     this.gpu?.destroy();
     this.gpu = null;
   }
+}
+
+/**
+ * Decodes a server-computed aggregate (the aggregate wire format, see `decodeAggregate`)
+ * into an `Aggregate` with backend 'server', ready for `shade`. float64 payloads are
+ * narrowed to float32, the precision every shading path works in; the decoded header,
+ * including the request `id` and the value `span`, is on `agg.wire`.
+ * @param {ArrayBuffer | ArrayBufferView} buf
+ * @returns {Promise<Aggregate & {wire: import('./aggregate_wire.js').AggregateWireHeader}>}
+ */
+export async function aggregateFromWire(buf) {
+  const { data, ...wire } = await decodeAggregate(buf);
+  const agg = new Aggregate({
+    data: data instanceof Float64Array ? Float32Array.from(data) : data,
+    width: wire.width,
+    height: wire.height,
+    agg: wire.reduction,
+    xRange: wire.xRange,
+    yRange: wire.yRange,
+    backend: 'server',
+    ncat: wire.ncat,
+  });
+  return Object.assign(agg, { wire });
 }
 
 // ---------------------------------------------------------------------------
