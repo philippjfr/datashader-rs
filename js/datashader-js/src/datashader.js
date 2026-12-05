@@ -1286,8 +1286,10 @@ export class Canvas {
           );
         }
       }
-      const xRange = this.xRange ?? dataRange(pts, 'x');
-      const yRange = this.yRange ?? dataRange(pts, 'y');
+      // Backends that hold the points elsewhere (the worker pool) report their bounds.
+      const bounds = (!this.xRange || !this.yRange) && pts.bounds ? await pts.bounds() : null;
+      const xRange = this.xRange ?? (bounds ? [bounds[0], bounds[1]] : dataRange(pts, 'x'));
+      const yRange = this.yRange ?? (bounds ? [bounds[2], bounds[3]] : dataRange(pts, 'y'));
       const t0 = performance.now();
       const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode };
       const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, opts);
