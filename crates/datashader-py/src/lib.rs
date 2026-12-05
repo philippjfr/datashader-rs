@@ -8,6 +8,7 @@ mod index;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
 mod selection;
+mod server;
 
 use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
@@ -132,6 +133,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    server::register(m)?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
         let sub = PyModule::new(m.py(), "_metal")?;

@@ -7,6 +7,8 @@ import {
   DeviceLostError,
   Points,
   Selection,
+  aggregateFromWire,
+  decodeAggregate,
   dynspreadAggregate,
   gpuInfo,
   measureBandwidth,
@@ -66,6 +68,14 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   await cvs.points(x, y, { agg: 'median' });
   // @ts-expect-error unknown normalization
   shade(agg, { how: 'sqrt' });
+
+  const wire = await decodeAggregate(new ArrayBuffer(96));
+  const id: bigint = wire.id;
+  const values: Uint32Array | Float32Array | Float64Array = wire.data;
+  const served = await aggregateFromWire(new Uint8Array(96));
+  const span: [number, number] = served.wire.span;
+  shade(served);
+  void id, values, span;
 }
 
 export function selections(expr: Float32Array): Uint8Array {

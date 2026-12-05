@@ -1,0 +1,78 @@
+# Aggregate wire format (v1)
+
+The format a server uses to send an aggregate to a browser that shades it itself. The
+server aggregates with `datashader_rs` and encodes with `datashader_rs.encode_aggregate` (or
+`AggregationService.handle`); the browser decodes with `decodeAggregate` or
+`aggregateFromWire` from datashader-js. The reference implementation is the Rust core's
+`wire` module (feature `wire`); Python and the browser read the same bytes, checked against
+the shared fixtures in `tests/fixtures/aggregate-wire`.
+
+## Layout
+
+A fixed header, then the payload. All integers and floats are little-endian.
+
+| Offset | Type     | Field           | Meaning |
+|-------:|----------|-----------------|---------|
+| 0      | 4 bytes  | magic           | `DSAG` |
+| 4      | u16      | version         | 1 |
+| 6      | u16      | header_bytes    | Offset of the payload; 96 in v1. Readers skip to it, so later versions can append header fields. |
+| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat |
+| 9      | u8       | dtype           | 0 uint32, 1 float32, 2 float64 |
+| 10     | u8       | codec           | 0 none, 1 deflate (zlib stream, RFC 1950) |
+| 11     | u8       | filters         | Bitmask: 1 delta, 2 byte shuffle |
+| 12     | u32      | width           | |
+| 16     | u32      | height          | |
+| 20     | u32      | ncat            | 0 for a `(height, width)` grid; the number of categories for count_cat |
+| 24     | u64      | id              | Request id, echoed so the client can drop stale responses |
+| 32     | f64 x 2  | x_range         | Range covered by the columns |
+| 48     | f64 x 2  | y_range         | Range covered by the rows; row 0 is `y_range[0]` (datashader orientation) |
+| 64     | f64 x 2  | span            | Min and max over non-empty cells, NaN if every cell is empty |
+| 80     | u64      | raw_bytes       | Size of the decoded payload: `height * width * max(ncat, 1) * dtype size` |
+| 88     | u64      | payload_bytes   | Size of the payload as stored |
+| 96     | bytes    | payload         | |
+
+Values are row-major `(height, width)`, or `(height, width, ncat)` for count_cat with the
+categories of one pixel contiguous, as `ds.Canvas.points(...).values` and datashader-js
+`Aggregate.data` lay them out.
+
+count and count_cat are uint32 with 0 for empty cells. sum, min, max and mean are float32 or
+float64 with NaN for empty cells; the server sends float64 by default (bit-exact against
+datashader) and float32 with `AggregationService(value_dtype="float32")`. Any other
+reduction/dtype pairing is invalid.
+
+A cell is non-empty for `span` when its count is above 0, its float value is not NaN, or,
+for count_cat, the sum of its categories is above 0. The span lets the client set up a
+linear or log colormap before it has read the payload.
+
+## Filters and codec
+
+The encoder applies delta first, then shuffle, then the codec; the decoder inverts them in
+reverse order.
+
+- **delta** (uint32 only): each element minus the one `max(ncat, 1)` elements before it,
+  wrapping modulo 2^32, so count_cat compares the same category in neighbouring pixels.
+- **shuffle**: byte `b` of element `i` moves to `b * n + i` (n elements, 4 or 8 planes).
+- **deflate**: a zlib stream, which the browser reads natively with
+  `DecompressionStream('deflate')`.
+
+The encoder default is shuffle and deflate at level 1 for every dtype. Delta is in the
+format but off by default: on the sparse grids typical of point data it turns runs of zeros
+into noise and makes the payload 1.5-3x larger (numbers in
+`docs/notes/aggregate-wire-format.md`). The decoded values are bit-identical to the encoded
+ones whichever filters are used, NaN payloads and -0.0 included.
+
+## Validation
+
+Decoders reject a buffer whose magic, version, codes or filter bits are unknown, whose
+reduction and dtype do not match, whose `ncat` is non-zero for anything but count_cat (or 0
+for count_cat), whose `raw_bytes` does not equal the size implied by the shape and dtype,
+whose payload is shorter than `payload_bytes`, or whose payload does not inflate to exactly
+`raw_bytes`. Payloads above 2^31 bytes are rejected before any allocation, and inflation
+stops as soon as the output passes `raw_bytes`.
+
+## Versioning
+
+Readers check `version` and refuse versions they do not know. Fields appended to the header
+keep version 1 and raise `header_bytes`, which v1 readers skip; a new codec (zstd is the
+candidate: 3-10x faster to encode at a similar size, but it needs a JS decoder) gets a new
+codec code, which older readers reject with a clear error.
