@@ -8,6 +8,21 @@ Machine: desktop, NVIDIA TITAN RTX (Turing, 24 GB, PCIe 3) through Vulkan with d
 
 The kernels now live in `crates/datashader-wgsl` (`aggregate.wgsl`), the same source datashader-js runs in the browser, and this crate is one of its two hosts. Relative to the spike described below, the shared kernels sum in 96-bit fixed point (an i64 quantized to `max|v| / 2^62` over three u32 atomics, five words per cell), read the f32 residuals of the coordinate offsets for deep zooms, and drop `SumMode::CasF32`: the CAS loop loses updates under contention, so it was kept only for the comparison below, whose numbers stay here for reference.
 
+Measured on the desktop (TITAN RTX, Vulkan), five-blob data, GPU time of the compute pass from timestamp queries, two runs each, identical to 0.01 ms between runs; `main` is the spike's 64-bit kernel:
+
+| points | canvas | reduction | main | shared WGSL |
+|---|---|---|---|---|
+| 1e6 | 800x600 | count | 0.05 | 0.05 |
+| 1e6 | 800x600 | sum, mean | 0.19 | 0.29 |
+| 1e6 | 800x600 | mean, all in one cell | 1.27 | 2.04 |
+| 5e6 | 800x600 | count | 0.30 | 0.24 |
+| 5e6 | 800x600 | sum, mean | 0.98 | 1.54 |
+| 5e6 | 1600x1200 | sum, mean | 1.62 | 2.17 |
+| 5e6 | 800x600 | count_cat (10) | 1.05 | 1.10 |
+| 5e6 | 800x600 | mean, all in one cell | 6.34 | 10.15 |
+
+The 96-bit sum costs about 1.5x the 64-bit kernel: positive values now always touch the middle word (the 64-bit kernel quantized to 31 bits and skipped the high word for them), and a cell is five words instead of four. Counts are unchanged. A deep zoom that reads the residuals (a window 1/1600 of the data's width) ran count in 0.14 ms at 5e6 points, against 0.24 ms for the full view, so reading 8 more bytes per point costs less than the atomics it skips. In the browser (datashader-js `bench_sum.py` and `bench_backends.py`, Chromium on the same GPU) WebGPU aggregate and frame times are unchanged within noise except the all-in-one-cell sum (13.2 to 16.4 ms at 5e6), and upload grows by 10 to 30 ms at 1e6 to 5e6 points for computing and uploading the residuals.
+
 ## Kernels
 
 The spike's `src/kernels.wgsl` was ported from the WebGPU backend in `js/datashader-js/src/datashader.js`. What changed:
