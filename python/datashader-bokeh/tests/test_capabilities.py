@@ -121,6 +121,9 @@ def test_renderer_property_is_readonly_and_parsed():
     # What the browser's document patch does.
     r.set_from_json("capabilities", REPORT)
     assert r.client_capabilities == ClientCapabilities.from_report(REPORT)
+    # A report the browser sent without a valid version reads as no report.
+    r.set_from_json("capabilities", {"version": "1"})
+    assert r.client_capabilities is None
 
 
 def test_page_reports_capabilities(browser, server, pages_dir):

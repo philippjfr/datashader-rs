@@ -147,8 +147,17 @@ class DatashaderRenderer(Renderer):
 
     @property
     def client_capabilities(self):
-        """``capabilities`` as a :class:`ClientCapabilities`, or None before the browser reported."""
-        return None if self.capabilities is None else ClientCapabilities.from_report(self.capabilities)
+        """``capabilities`` as a :class:`ClientCapabilities`, or None before the browser reported.
+
+        Also None for a report without a valid version: the browser sets ``capabilities``, so a
+        caller deciding where to aggregate falls back to its defaults instead of raising.
+        """
+        if self.capabilities is None:
+            return None
+        try:
+            return ClientCapabilities.from_report(self.capabilities)
+        except (TypeError, ValueError):
+            return None
 
     def _encode_categories(self):
         """Replace a string or categorical ``category`` column in the source by int codes."""
