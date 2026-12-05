@@ -43,6 +43,7 @@ pub mod index;
 mod kernels;
 mod layout;
 mod reduction;
+pub mod selection;
 mod strategy;
 #[cfg(feature = "parallel")]
 mod tiled;

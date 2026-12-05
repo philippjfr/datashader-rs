@@ -15,6 +15,9 @@ use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
 mod select;
+mod selection;
+
+pub use selection::Selection;
 
 /// Default cap on the bytes of one aggregate, the same as datashader.js.
 pub const DEFAULT_MEMORY_LIMIT: f64 = (512u64 << 20) as f64;
@@ -408,6 +411,7 @@ fn core_err(e: datashader_core::Error) -> String {
         E::BufferLimit { needed, limit, .. } => {
             format!("aggregation needs {needed} bytes of buffers, above the limit of {limit}")
         }
+        E::InvalidSelection(msg) => msg,
         _ => "aggregation failed".to_owned(),
     }
 }
