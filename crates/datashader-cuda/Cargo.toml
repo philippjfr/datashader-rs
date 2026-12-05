@@ -1,0 +1,21 @@
+[package]
+name = "datashader-cuda"
+description = "Prototype: datashader's 2D point aggregation on NVIDIA GPUs through CUDA (NVRTC)"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+datashader-core = { workspace = true }
+# The driver and NVRTC are loaded with dlopen at first use, so the crate builds and its
+# tests skip on machines without CUDA, and no nvcc is needed at build time.
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12030"] }
+
+[dev-dependencies]
+datashader-core = { workspace = true, features = ["parallel"] }
+
+[[example]]
+name = "bench"
