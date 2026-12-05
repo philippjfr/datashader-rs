@@ -226,6 +226,7 @@ pub fn normalize(
         ..ShadeOptions::default()
     };
     opts.validate()?;
+    check_eq_hist_finite(cells, how)?;
     Ok(transform(cells, &opts).map(|t| Normalized {
         values: t.values,
         span: t.span,
@@ -246,6 +247,7 @@ pub fn shade(
 ) -> Result<Image, Error> {
     crate::check_len("agg", cells.len(), height * width)?;
     opts.validate()?;
+    check_eq_hist_finite(cells, opts.how)?;
     if let Colormap::Ramp(stops) = cmap {
         if stops.is_empty() {
             return Err(Error::Invalid("cmap needs at least one colour".into()));
@@ -458,6 +460,21 @@ pub fn set_background(image: &mut [u32], color: Rgb) {
     }
 }
 
+/// `np.histogram` refuses an infinite range, so datashader's `eq_hist` raises on infinite values.
+fn check_eq_hist_finite(cells: Cells<'_>, how: How) -> Result<(), Error> {
+    let infinite = match cells {
+        Cells::U32(_) => false,
+        Cells::F32(d) => d.iter().any(|v| v.is_infinite()),
+        Cells::F64(d) => d.iter().any(|v| v.is_infinite()),
+    };
+    if how == How::EqHist && infinite {
+        return Err(Error::Invalid(
+            "eq_hist needs finite values; the aggregate has infinite ones".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The transformed data, its colormap span and whether the span is `f32` (datashader keeps
 /// `float32` aggregates in `float32` through linear, log and cbrt).
 struct Transformed {
@@ -667,6 +684,9 @@ fn eq_hist_uint(d: &[u64], mask: &[bool], par: bool) -> (Vec<f64>, usize) {
             vmax = vmax.max(v);
         }
     }
+    if vmin > vmax {
+        return (vec![f64::NAN; d.len()], 0);
+    }
     if vmax - vmin >= EQ_HIST_BINS as u64 {
         let f: Vec<f64> = d.iter().map(|&v| v as f64).collect();
         return eq_hist_real(&f, mask, par);
@@ -844,7 +864,11 @@ fn locate(x: f64, xp: &[f64]) -> Loc {
     if x == xp[n - 1] {
         return Loc::At(n - 1);
     }
-    let j = xp.partition_point(|&e| e <= x) - 1;
+    // A NaN `xp[0]` (from an infinite or overflowing span) fails every comparison above;
+    // numpy's search then lands on the first interval.
+    let Some(j) = xp.partition_point(|&e| e <= x).checked_sub(1) else {
+        return if n == 1 { Loc::At(0) } else { Loc::Between(0) };
+    };
     if xp[j] == x {
         Loc::At(j)
     } else {

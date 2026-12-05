@@ -160,3 +160,25 @@ fn background() {
         ]
     );
 }
+
+#[test]
+fn infinite_values_do_not_panic() {
+    let data = [f64::NAN, 1.0, f64::INFINITY, 3.0];
+    let cmap = Colormap::Ramp(vec![[255, 255, 255], [0, 0, 0]]);
+    for how in [How::Linear, How::Log, How::Cbrt] {
+        shade(Cells::F64(&data), 2, 2, &cmap, &opts(how)).unwrap();
+    }
+    assert!(shade(Cells::F64(&data), 2, 2, &cmap, &opts(How::EqHist)).is_err());
+    assert!(normalize(Cells::F64(&data), How::EqHist, None, false).is_err());
+    // Finite f32 values whose difference overflows to infinity.
+    let wide = [-3e38f32, f32::NAN, 3e38, f32::NAN];
+    for how in [How::Linear, How::EqHist] {
+        shade(Cells::F32(&wide), 2, 2, &cmap, &opts(how)).unwrap();
+    }
+}
+
+#[test]
+fn empty_categorical() {
+    let img = shade_categorical(&[], 0, 0, 3, &[[255, 0, 0]; 3], None, &opts(How::EqHist));
+    assert!(img.unwrap().data.is_empty());
+}

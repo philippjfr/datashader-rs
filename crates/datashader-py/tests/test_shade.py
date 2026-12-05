@@ -280,3 +280,14 @@ def test_errors():
         tf.spread(a, how="over")
     with pytest.raises(ValueError, match="threshold"):
         tf.dynspread(a, threshold=2)
+
+
+def test_infinite_values():
+    a = np.full((4, 4), np.nan)
+    a[0, 0], a[1, 1], a[2, 2] = 1.0, np.inf, 3.0
+    for how in ["linear", "log", "cbrt"]:
+        tf.shade(a, how=how)
+    with pytest.raises(ValueError, match="finite"):
+        tf.shade(a, how="eq_hist")
+    with pytest.raises(ValueError, match="finite"):
+        tf.normalize(a, how="eq_hist")
