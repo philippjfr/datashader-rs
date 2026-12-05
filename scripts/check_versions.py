@@ -6,6 +6,10 @@
 Each package's version is read from every place that states it (manifests, lockfiles, the
 runtime __version__, sibling dependency pins). Packages are released independently, so their
 versions may differ from each other; only the statements about one package must agree.
+
+It also checks that exactly the crates in PUBLISHED_CRATES can be published to crates.io, and
+that each package's CHANGELOG.md has a section for its version. With --tag that section must be
+dated, not "(unreleased)".
 """
 
 import argparse
@@ -24,6 +28,22 @@ def toml(path):
 
 def jsonf(path):
     return json.loads((ROOT / path).read_text())
+
+
+# The crates released on crates.io. The other workspace members are publish = false:
+# datashader-py ships as the datashader-rs wheel, datashader-wgpu and datashader-wgsl are
+# compiled into that wheel (and wgsl.js into datashader-js), and datashader-cuda is a benchmark
+# reference.
+PUBLISHED_CRATES = ("datashader-core", "datashader-wasm")
+
+CHANGELOGS = {
+    "crate datashader-core": "crates/datashader-core/CHANGELOG.md",
+    "crate datashader-wasm": "crates/datashader-wasm/CHANGELOG.md",
+    "npm datashader-wasm": "crates/datashader-wasm/CHANGELOG.md",
+    "npm datashader-js": "js/datashader-js/CHANGELOG.md",
+    "pypi datashader-rs": "crates/datashader-py/CHANGELOG.md",
+    "pypi datashader-bokeh": "python/datashader-bokeh/CHANGELOG.md",
+}
 
 
 def crate_version(crate):
@@ -50,7 +70,7 @@ def statements():
     ws_deps = toml("Cargo.toml")["workspace"]["dependencies"]
     npm_lock = jsonf("package-lock.json")["packages"]
     out = {}
-    for crate in ("datashader-core", "datashader-wasm"):
+    for crate in PUBLISHED_CRATES:
         rows = [(f"crates/{crate}/Cargo.toml", crate_version(crate))]
         rows += [("Cargo.lock", v) for v in cargo_lock(crate)]
         if crate in ws_deps:
@@ -99,6 +119,29 @@ TAGS = {
 }
 
 
+def publish_flags():
+    """Problems with which workspace members cargo would publish."""
+    problems = []
+    for member in toml("Cargo.toml")["workspace"]["members"]:
+        name = toml(f"{member}/Cargo.toml")["package"]["name"]
+        publishable = toml(f"{member}/Cargo.toml")["package"].get("publish", True) is not False
+        if publishable != (name in PUBLISHED_CRATES):
+            want = "publishable" if name in PUBLISHED_CRATES else "publish = false"
+            problems.append(f"{member}/Cargo.toml should be {want}")
+    return problems
+
+
+def changelog_section(path, version):
+    """The heading of the section for ``version`` in a CHANGELOG, or a problem description."""
+    text = (ROOT / path).read_text()
+    if re.search(r"^(<<<<<<<|=======|>>>>>>>)", text, re.M):
+        return None, f"{path} has merge conflict markers"
+    m = re.search(rf"^## {re.escape(version)}\b(.*)$", text, re.M)
+    if not m:
+        return None, f"{path} has no section '## {version}'"
+    return m.group(1).strip(), None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tag", help="a release tag such as datashader-js-v0.1.0 (refs/tags/ allowed)")
@@ -115,6 +158,22 @@ def main():
         if len(found) > 1:
             for where, v in rows:
                 print(f"{'':8}   {v:12} {where}")
+
+    for problem in publish_flags():
+        ok = False
+        print(f"MISMATCH {problem}")
+
+    released = None
+    if args.tag:
+        m = re.fullmatch(r"(datashader-[a-z]+)-v.*", args.tag.removeprefix("refs/tags/"))
+        released = set(TAGS.get(m.group(1), [])) if m else set()
+    for package, path in CHANGELOGS.items():
+        heading, problem = changelog_section(path, versions[package])
+        if problem is None and package in (released or ()) and "unreleased" in heading:
+            problem = f"{path} still marks {versions[package]} as {heading}; date it before tagging"
+        if problem:
+            ok = False
+            print(f"MISMATCH {problem}")
 
     if args.tag:
         tag = args.tag.removeprefix("refs/tags/")
