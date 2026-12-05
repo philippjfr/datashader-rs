@@ -174,6 +174,13 @@ class DatashaderRenderer(Renderer):
         "deviceMemory, cores, WASM SIMD and threads, and a bandwidth estimate. None until it arrives; "
         "``client_capabilities`` parses it.",
     )
+    received_rows = Readonly(
+        Nullable(Int),
+        default=None,
+        help="Rows the browser's copy of ``source`` holds, reported after every change and stream. "
+        "A progressive start (datashader_bokeh.progressive) sends the next chunk of points when it "
+        "catches up.",
+    )
     selection = Nullable(
         Bytes,
         help="The current selection as a bitmask over the rows, in the selection wire format v1 "

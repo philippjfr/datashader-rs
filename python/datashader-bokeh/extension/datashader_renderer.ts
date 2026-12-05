@@ -123,6 +123,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Counts accepted server aggregates, so that each one is shaded once.
   private server_seq = 0
   private shade_pending = false
+  // The server's last aggregate after a switch to client mode, read by hover until the first
+  // client aggregate replaces it.
+  private handoff: Aggregate | null = null
+  private received_timer: ReturnType<typeof setTimeout> | null = null
   // Selections and row hovers: local on resident points, otherwise asked of the server.
   private readonly local_index = new LocalIndex(() => [this.column(this.model.x), this.column(this.model.y)])
   private readonly selections = new ServerQueries<ArrayBuffer>()
@@ -148,6 +152,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.connect(prop.change, () => this.data_changed())
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
+    this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.selection.change, () => this.on_selection(false))
     this.connect(pr.selection_id.change, () => this.on_selection(true))
@@ -197,7 +202,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private _source: ColumnDataSource | null = null
-  private readonly _on_data = () => this.data_changed()
+  private readonly _on_data = () => {
+    this.data_changed()
+    this.report_received()
+  }
   private readonly _on_stream = () => this.stream_changed()
 
   private connect_source(source: ColumnDataSource): void {
@@ -223,7 +231,24 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         last.k = col?.length ?? null
         last.rollover = event.rollover ?? null
       }
+      this.report_received()
     }
+  }
+
+  // Tells the server how many rows the source holds, so it can send the next chunk of a
+  // progressive start or switch to client mode. Deferred: a change made while the document
+  // applies the server's patch would not be sent back.
+  private report_received(): void {
+    if (this.received_timer != null) {
+      return
+    }
+    this.received_timer = setTimeout(() => {
+      this.received_timer = null
+      const n = this.model.source.get_length() ?? 0
+      if (this.model.received_rows !== n) {
+        this.model.received_rows = n
+      }
+    }, 0)
   }
 
   private stream_changed(): void {
@@ -244,7 +269,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.hovers.cancel()
     this.cancel_request()
     this.request_key = null
-    this.drop_aggregate()
+    this.drop_handoff()
+    if (this.server) {
+      this.drop_aggregate()
+    } else {
+      // The last frame stays on screen until the first client frame replaces it; its aggregate
+      // keeps answering hover meanwhile.
+      this.handoff = this.aggregate
+      this.aggregate = null
+      this.agg_key = null
+      // Rows streamed in server mode are uploaded at once; only later streams grow the buffers.
+      this.streams = []
+      this.streaming = false
+    }
     this.last_key = null
     if (this.server) {
       // Resident points are not used in server mode; free them, and upload again on return.
@@ -307,7 +344,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // The cell of the kept aggregate under screen point (sx, sy). The aggregate is the one drawn
   // last, or for a few milliseconds the one whose frame is being shaded.
   hover_cell(sx: number, sy: number): HoverCell | null {
-    const {aggregate} = this
+    const aggregate = this.aggregate ?? this.handoff
     if (aggregate == null) {
       return null
     }
@@ -644,6 +681,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.agg_key = null
   }
 
+  private drop_handoff(): void {
+    this.handoff?.destroy()
+    this.handoff = null
+  }
+
   private async ensure_points(): Promise<Points> {
     const {model} = this
     if (this.fallback_pending) {
@@ -821,6 +863,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         bitmap = await createImageBitmap(ds.shade(aggregate, opts))
       }
       this.stats.shades++
+      if (!this.server) {
+        this.drop_handoff()
+      }
       const t2 = performance.now()
       this.stats.last_ms = {aggregate: t1 - t0, shade_and_snapshot: t2 - t1, total: t2 - t0}
       this.result?.bitmap.close()
@@ -849,6 +894,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.selections.cancel()
     this.hovers.cancel()
     this.cancel_request()
+    if (this.received_timer != null) {
+      clearTimeout(this.received_timer)
+    }
+    this.drop_handoff()
     this.stop_loss_listener?.()
     this.model.document?.remove_on_change(this._on_document_change)
     this.drop_aggregate()
@@ -948,6 +997,7 @@ export namespace DatashaderRenderer {
     data_bounds: p.Property<[number, number, number, number] | null>
     bandwidth_probe: p.Property<string | null>
     capabilities: p.Property<Dict<unknown> | null>
+    received_rows: p.Property<number | null>
     selection: p.Property<ArrayBuffer | null>
     selection_id: p.Property<number>
     selection_request: p.Property<SelectionRequest | null>
@@ -1000,6 +1050,7 @@ export class DatashaderRenderer extends Renderer {
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],
       capabilities:   [ Nullable(Dict(Unknown)), null ],
+      received_rows:  [ Nullable(Int), null ],
       selection:      [ Nullable(Bytes), null ],
       selection_id:   [ Int, -1 ],
       selection_request: [ Nullable(Any), null ],
