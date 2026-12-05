@@ -233,6 +233,12 @@ impl Polygon {
         self.edges.len()
     }
 
+    /// The edges as `[ax, ay, bx, by]` with `ay <= by`, for hosts that run the same test
+    /// elsewhere (the GPU selection kernels).
+    pub fn edges(&self) -> &[[f64; 4]] {
+        &self.edges
+    }
+
     /// The even-odd test against every edge, without the strips: the reference the strip
     /// lookup is tested against.
     pub fn contains_scan(&self, x: f64, y: f64) -> bool {
