@@ -15,6 +15,8 @@ let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
 - NaN or out-of-range coordinates are dropped and NaN values are skipped. `count` returns `u32` cells; the other reductions return `f64` with NaN for empty cells.
 - `count_cat` counts per category from integer codes into a `(height, width, ncat)` grid, like `ds.by('cat', ds.count())`.
 
+The `shade` and `spread` modules turn aggregates into images like datashader's `tf.shade` (linear, log, cbrt and eq_hist with colormaps or alpha ramps, and categorical colour mixing), `tf.spread`, `tf.dynspread` and `tf.set_background`, following numpy's arithmetic so the pixels match datashader's.
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.

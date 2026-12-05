@@ -8,7 +8,15 @@
 //! (row-major, row 0 is the bottom of the y range): `Uint32Array` counts with 0 for empty
 //! cells, and `Float32Array` (or `Float64Array`) values with NaN for empty cells.
 //!
+//! `shade`, `shadeCategorical`, `spreadImage`, `spreadAggregate`, `dynspreadImage`,
+//! `dynspreadAggregate` and `setBackground` turn aggregates into images like datashader's
+//! transfer functions.
+//!
 //! Everything runs on the calling thread. Errors are thrown as JavaScript `Error`s.
+
+mod shade;
+
+pub use crate::shade::*;
 
 use datashader_core::{Canvas, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
@@ -413,6 +421,8 @@ fn core_err(e: datashader_core::Error) -> String {
         E::BufferLimit { needed, limit, .. } => {
             format!("aggregation needs {needed} bytes of buffers, above the limit of {limit}")
         }
+        E::Invalid(msg) => msg,
+        E::InvalidColor(c) => format!("unknown color {c:?}"),
         E::InvalidSelection(msg) | E::InvalidQuery(msg) => msg,
         _ => "aggregation failed".to_owned(),
     }

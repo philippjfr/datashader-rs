@@ -59,6 +59,19 @@ for (let i = 0; i < n; i++) xs[i] = x[i] - pts.originX;
 - `count_cat` returns a `Uint32Array` of `height * width * ncat` counts with the categories of one pixel next to each other.
 - `memoryLimit` caps the size of the aggregate in bytes (default `defaultMemoryLimit()`, 512 MiB, the same as datashader.js).
 
+### Shading and spreading
+
+```js
+import init, { shade, dynspreadImage, setBackground } from 'datashader-wasm';
+
+const rgba = shade(counts, width, height, cmap, 'eq_hist'); // cmap: Uint8Array of r, g, b bytes
+const { data, px } = dynspreadImage(rgba, width, height, 0.5, 3);
+const img = setBackground(data, 'black');
+```
+
+- `shade`, `shadeCategorical`, `spreadImage`, `spreadAggregate`, `dynspreadImage`, `dynspreadAggregate` and `setBackground` produce the same pixels as datashader's `tf.shade`, `tf.spread`, `tf.dynspread` and `tf.set_background`.
+- Images are `Uint32Array`s of packed straight-alpha RGBA (the byte order of `ImageData`), with row 0 at the bottom of the y range like the aggregates.
+
 Invalid input throws an `Error` with a message saying what is wrong.
 
 ### Loading
