@@ -84,5 +84,6 @@ test('stats on an empty selection', () => {
   assert.ok(Number.isNaN(s.mean) && Number.isNaN(s.min) && Number.isNaN(s.max));
   assert.throws(() => pts.categoryCounts(new ds.Selection(100)), /categories/);
   assert.throws(() => pts.columnStats('z', new ds.Selection(100)), /unknown column/);
+  assert.throws(() => pts.histogram('values', new ds.Selection(100), 2 ** 29, 0, 1), /memory limit/);
   pts.free();
 });

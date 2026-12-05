@@ -5,7 +5,10 @@ use datashader_core::selection::{self as core, Column};
 use js_sys::{Float64Array, Object, Reflect};
 use wasm_bindgen::prelude::*;
 
-use crate::{cells_f32, cells_f64, core_err, js_err, to_usize, Coords, Points, Selection};
+use crate::{
+    cells_f32, cells_f64, core_err, js_err, to_usize, Coords, Points, Selection,
+    DEFAULT_MEMORY_LIMIT,
+};
 
 /// One stored column, borrowed with its type.
 enum Col<'a> {
@@ -122,6 +125,11 @@ impl Points {
         hi: f64,
     ) -> Result<Float64Array, JsError> {
         let bins = to_usize("bins", bins)?;
+        if bins as f64 * 8.0 > DEFAULT_MEMORY_LIMIT {
+            return Err(js_err(format!(
+                "{bins} bins need more than the {DEFAULT_MEMORY_LIMIT} byte memory limit"
+            )));
+        }
         let (col, origin) = self.column(column)?;
         let range = (lo - origin, hi - origin);
         let counts = match col {
