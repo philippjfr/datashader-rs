@@ -7,6 +7,7 @@ pyarrow. Regenerate with any pyarrow >= 12: python tests/fixtures/arrow/generate
 import hashlib
 import json
 import math
+import struct
 from pathlib import Path
 
 import pyarrow as pa
@@ -88,6 +89,43 @@ def expected(path):
     return {"num_rows": tbl.num_rows, "columns": cols}
 
 
+def nested_schema(path, depth, fanout):
+    """A schema-only stream of float16 fields nested `depth` deep, each listing its child
+    `fanout` times (one table, so the file stays small). pyarrow never shares tables, so it
+    cannot write these."""
+    u32 = struct.Struct("<I").pack
+    meta = bytearray(u32(0))
+    field_vt = len(meta)  # name, nullable, type_type at +4, type, dictionary, children at +8
+    meta += struct.pack("<8H", 16, 12, 0, 0, 4, 0, 0, 8)
+    msg_vt = len(meta)  # version at +4, header_type at +6, header at +8
+    meta += struct.pack("<6H", 10, 12, 4, 6, 8, 0)
+    schema_vt = len(meta)  # fields at +4
+    meta += struct.pack("<4H", 8, 8, 0, 4)
+
+    def link(slot, target):
+        struct.pack_into("<I", meta, slot, target - slot)
+
+    msg = len(meta)
+    link(0, msg)
+    meta += struct.pack("<ihBx", msg - msg_vt, 4, 1) + u32(0)
+    schema = len(meta)
+    link(msg + 8, schema)
+    meta += struct.pack("<i", schema - schema_vt) + u32(0)
+    link(schema + 4, len(meta))
+    meta += u32(1) + u32(0)
+    slots = [len(meta) - 4]
+    for level in range(depth):
+        field = len(meta)
+        for slot in slots:
+            link(slot, field)
+        meta += struct.pack("<iB3x", field - field_vt, 3) + u32(0)
+        link(field + 8, len(meta))
+        n = fanout if level < depth - 1 else 0
+        meta += u32(n) + u32(0) * n
+        slots = [len(meta) - 4 * (n - k) for k in range(n)]
+    meta += bytes(-len(meta) % 8)
+    path.write_bytes(u32(0xFFFFFFFF) + u32(len(meta)) + meta + u32(0xFFFFFFFF) + u32(0))
+
 def main():
     cases = {}
     cases["single.arrows"] = expected(write_stream(HERE / "single.arrows", [frame(0, 40)]))
@@ -126,6 +164,10 @@ def main():
     with ipc.new_stream(HERE / "deep_schema.arrows", deep) as w:
         w.write_table(deep.empty_table())
     errors["deep_schema.arrows"] = "nested deeper"
+    # 40 tables, each listed twice as its parent's children: 2^40 paths unless the field
+    # budget stops the walk.
+    nested_schema(HERE / "shared_children.arrows", 40, 2)
+    errors["shared_children.arrows"] = "more fields than its metadata"
     data = (HERE / "single.arrows").read_bytes()
     (HERE / "truncated.arrows").write_bytes(data[: len(data) // 2])
     errors["truncated.arrows"] = "past the end"
