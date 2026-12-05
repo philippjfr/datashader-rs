@@ -276,3 +276,48 @@ def test_tools_are_bokeh_select_tools():
     assert isinstance(box, BoxSelectTool) and box.datashader_renderers == [r]
     assert isinstance(DatashaderLassoSelectTool(), LassoSelectTool)
     assert DatashaderLassoSelectTool().datashader_renderers == "auto"
+
+
+def test_tool_selects_only_its_renderers_and_inverts_and_clears(browser, server, pages_dir):
+    rng = np.random.default_rng(7)
+    data = {"x": rng.uniform(0, 1, 20_000), "y": rng.uniform(0, 1, 20_000)}
+    fig = figure(width=400, height=300, x_range=(0, 1), y_range=(0, 1), tools="")
+    r1 = DatashaderRenderer(source=ColumnDataSource(data), x="x", y="y", backend="wasm")
+    r2 = DatashaderRenderer(source=ColumnDataSource(data), x="x", y="y", backend="wasm")
+    tool = DatashaderBoxSelectTool(datashader_renderers=[r1])
+    fig.add_tools(tool)
+    fig.toolbar.active_drag = tool
+    fig.renderers.extend([r1, r2])
+    (pages_dir / "two_renderers.html").write_text(file_html(fig, INLINE, "test"))
+    pg = open_page(browser, f"{server}/two_renderers.html")
+    try:
+        state = f"""() => {{
+          const {{view}} = window.__ds()
+          const [a, b] = [...view.renderer_views.values()].filter((v) => v.stats != null)
+          const dec = ({B64})
+          return [a, b].map((v) => ({{b64: dec(v.model.selection), n: v.stats.local_selections}}))
+        }}"""
+        left, top, width, height = pg.evaluate(
+            "() => { const b = window.__ds().view.frame.bbox; return [b.left, b.top, b.width, b.height] }"
+        )
+        canvas = pg.locator(".bk-Canvas, canvas").first.bounding_box()
+        ox, oy = canvas["x"] + left, canvas["y"] + top
+        drag(pg, [(ox + 0.2 * width, oy + 0.2 * height), (ox + 0.6 * width, oy + 0.7 * height)])
+        pg.wait_for_function(f"() => ({state})()[0].n >= 1", timeout=10000)
+        (a, b) = pg.evaluate(state)
+        selected = decode_selection(base64.b64decode(a["b64"]), 20_000)
+        assert 1000 < selected.sum() < 10_000
+        assert b["b64"] is None and b["n"] == 0, b
+
+        invert = """() => { const t = window.__ds().view.model.toolbar.tools[0]; t.invert.emit() }"""
+        pg.evaluate(invert)
+        (a, b) = pg.evaluate(state)
+        assert np.array_equal(decode_selection(base64.b64decode(a["b64"]), 20_000), ~selected)
+        assert b["b64"] is None
+
+        pg.evaluate("() => { window.__ds().view.model.toolbar.tools[0].clear.emit() }")
+        (a, b) = pg.evaluate(state)
+        assert a["b64"] is None and b["b64"] is None
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()

@@ -45,8 +45,9 @@ function data_geometry(plot_view: PlotView, geometry: ScreenGeometry): Geometry 
 function select(plot_view: PlotView, target: Target, geometry: ScreenGeometry, final: boolean, mode: SelectionMode,
                 base: () => void): void {
   const views = target_views(plot_view, target)
-  // The base tool's SelectionGeometry event would select again in replace mode.
-  tool_selecting.renderers = new Set(views.map((v) => v.model))
+  // The base tool's SelectionGeometry event would select again in replace mode, and would
+  // select on the DatashaderRenderers left out of datashader_renderers.
+  tool_selecting.renderers = new Set(plot_view.model.renderers.filter((r) => r instanceof DatashaderRenderer))
   try {
     base()
   } finally {
