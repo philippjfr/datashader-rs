@@ -29,6 +29,7 @@ import * as bundle from 'datashader-js/bundle';
 import * as bundleWasm from 'datashader-js/bundle-wasm';
 import { WasmPoints, registerWasmBackend } from 'datashader-js/wasm';
 import * as wasmInline from 'datashader-js/wasm-inline';
+import { WorkerPoints, registerWorkerBackend, terminateWorkers, workerInfo, type WorkerInfo } from 'datashader-js/worker';
 
 export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const x = new Float64Array([0, 1]);
@@ -64,7 +65,12 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   wasmInline.registerWasmBackend({ auto: false });
   const sameClass: boolean = wasmInline.WasmPoints === WasmPoints;
   const fallback: string = await bundleWasm.fallbackBackend();
-  void [data, value, img, split, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback];
+  registerWorkerBackend({ workers: 2, module: '/datashader_wasm.js', wasm: '/datashader_wasm_bg.wasm', auto: false });
+  const tpts = await upload(x, y, null, { backend: 'worker' });
+  const tinfo: WorkerInfo | null = tpts instanceof WorkerPoints ? tpts.info : await workerInfo();
+  const capability: string | undefined = tinfo?.capability;
+  await terminateWorkers();
+  void [data, value, img, split, shade_ms, lo, hi, spread, info, unsubscribe, fire, err, isWasm, sameClass, fallback, capability];
 
   // @ts-expect-error unknown reduction
   await cvs.points(x, y, { agg: 'median' });

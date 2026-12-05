@@ -7,7 +7,7 @@ datashader-wasm `Points.buildIndex`/`selectPolygon`), so backend rewrites do not
 
 ## Targets
 
-| target | points | WebGPU | WASM |
+| target | points | WebGPU | WASM and worker |
 |---|---:|---|---|
 | Pan/zoom re-aggregate | 1e6 | >= 30 fps | report |
 | Pan/zoom re-aggregate | 1e7 | < 100 ms per frame | report |
@@ -18,8 +18,9 @@ datashader-wasm `Points.buildIndex`/`selectPolygon`), so backend rewrites do not
 
 The JS CPU backend is reported alongside, without goals. A target whose feature does not
 exist yet is reported as `pending` with the task that adds it: WebGPU lasso (T07), label
-editing (T16) and selections reaching Python (T18, T23). WASM runs on the page's main thread
-until the worker backend (T14) lands.
+editing (T16) and selections reaching Python (T18, T23). `wasm` runs datashader-wasm on the
+page's main thread, `worker` the same code in a pool of Web Workers with the rows split
+between them (`datashader-js/worker`).
 
 ## What each scenario measures
 
@@ -44,6 +45,10 @@ until the worker backend (T14) lands.
   bytes per point), uploads them and draws the first `count_cat` frame. `wire_floor_ms` is the
   transfer time of those bytes at the nominal bandwidth: at 1e7 points it is 7.2 s, so the 5 s
   target needs a smaller encoding than raw float32.
+
+Pan/zoom and load also record `main_stall_ms`, the longest stretch in which the page's main
+thread ran no timer: how long the page would have been frozen. Load counts it from the upload
+on, so the throttled fetch is not part of it.
 
 Each scenario runs in `--runs` fresh pages (default 2); the metric is the median over runs and
 every run's numbers are kept.
