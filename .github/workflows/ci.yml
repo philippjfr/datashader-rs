@@ -122,6 +122,9 @@ jobs:
       - run: pixi run -e js playwright install --with-deps chromium
       - name: browser suite (CPU and WASM backends, headless Chromium)
         run: pixi run -e js test-js -m "not gpu" -rs
+      - run: pixi run -e js lint-bench
+      - name: benchmark harness (small size, CPU and WASM backends)
+        run: pixi run -e js test-bench -rs
 
   bokeh:
     name: datashader-bokeh
