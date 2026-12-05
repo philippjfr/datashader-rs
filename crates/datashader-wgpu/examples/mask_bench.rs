@@ -34,6 +34,15 @@ fn time_ms(mut f: impl FnMut()) -> f64 {
     )
 }
 
+/// Runs `f` for at least 300 ms so the GPU is back at full clocks after the CPU work; a few
+/// short calls are not enough (see the bench example).
+fn warm_up(mut f: impl FnMut()) {
+    let t = Instant::now();
+    while t.elapsed().as_millis() < 300 {
+        f();
+    }
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -116,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ("unselected", Filter::Unselected(&mask), Some(&not)),
             ];
             for (name, filter, rows) in cases {
+                warm_up(|| drop(aggregate_filtered(&ctx, &pts, red, &canvas, filter).unwrap()));
                 let mut kernel = vec![];
                 let call = time_ms(|| {
                     let (_, r): (_, Report) =
@@ -138,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("| {n:.0e} | {red} {name} | {k:.2} | {call:.2} | {cpu:.2} |");
             }
         }
+        warm_up(|| drop(count_split(&ctx, &pts, &canvas, &mask).unwrap()));
         let mut kernel = vec![];
         let call = time_ms(|| {
             let (_, r) = count_split(&ctx, &pts, &canvas, &mask).unwrap();

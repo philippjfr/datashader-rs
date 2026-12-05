@@ -95,7 +95,9 @@ def test_masked_aggregates_match_wasm(ds_page, require_webgpu):
         if r["mode"] == "split":
             assert (r["aggOut"], r["ncat"]) == ("count_cat", 2), what
         if r["agg"] in ("sum", "mean"):
-            np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-4, equal_nan=True, err_msg=what)
+            np.testing.assert_allclose(
+                got, want, rtol=1e-5, atol=1e-4, equal_nan=True, err_msg=what
+            )
         else:
             np.testing.assert_array_equal(got, want, err_msg=what)
     by = {(r["name"], r["mode"], r["agg"]): np.array(r["gpu"]) for r in res["out"]}
