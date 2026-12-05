@@ -257,13 +257,22 @@ const TYPE_NAMES: [&str; 27] = [
     "large_list_view",
 ];
 
-fn parse_node(field: &Table<'_>) -> Result<Node, Error> {
+/// Deepest nesting of child fields accepted in a schema.
+const MAX_DEPTH: usize = 64;
+
+fn parse_node(field: &Table<'_>, depth: usize, budget: &mut usize) -> Result<Node, Error> {
+    if depth > MAX_DEPTH {
+        return Err(err(format!("schema nested deeper than {MAX_DEPTH} levels")));
+    }
+    *budget = budget
+        .checked_sub(1)
+        .ok_or_else(|| err("schema lists more fields than its metadata can hold"))?;
     let type_id = field.u8(2, 0)? as usize;
     let ty = field.table(3)?;
     let children = field
         .tables(5)?
         .iter()
-        .map(parse_node)
+        .map(|c| parse_node(c, depth + 1, budget))
         .collect::<Result<Vec<_>, _>>()?;
     let (data_type, buffers, variadic) = match type_id {
         2 => {
@@ -586,9 +595,13 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
                     return Err(err("big-endian Arrow data is not supported"));
                 }
                 let fields = s.tables(1)?;
+                // A Field table takes at least 16 bytes, so this never limits a real schema,
+                // but a flatbuffer that lists the same child table many times cannot expand
+                // exponentially.
+                let mut budget = meta.len() / 8;
                 let nodes = fields
                     .iter()
-                    .map(parse_node)
+                    .map(|f| parse_node(f, 0, &mut budget))
                     .collect::<Result<Vec<_>, _>>()?;
                 ipc.fields = fields
                     .iter()
