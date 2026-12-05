@@ -26,6 +26,7 @@ fn shaders_validate() {
     validate("resolve.wgsl", datashader_wgsl::RESOLVE);
     validate("shade.wgsl", datashader_wgsl::SHADE);
     validate("select.wgsl", datashader_wgsl::SELECT);
+    validate("where.wgsl", datashader_wgsl::WHERE);
     for format in ["rgba8unorm", "bgra8unorm"] {
         validate(
             &format!("spread.wgsl ({format})"),
@@ -61,6 +62,7 @@ fn entry_points() {
         entries(SELECT),
         ["select_box", "select_radius", "select_polygon"]
     );
+    assert_eq!(entries(WHERE), ["select_where"]);
     assert!(spread_for_format("bgra8unorm").contains("texture_storage_2d<bgra8unorm, write>"));
 }
 
@@ -78,6 +80,16 @@ fn constants_match_shaders() {
     );
     has(AGGREGATE, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
     has(SHADE, format!("const HIST_BINS = {HIST_BINS};"));
+    has(WHERE, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
+    has(WHERE, format!("const RANGE: u32 = {WHERE_RANGE}u;"));
+    has(WHERE, format!("const IN: u32 = {WHERE_IN}u;"));
+    has(WHERE, format!("const ISNAN: u32 = {WHERE_ISNAN}u;"));
+    has(WHERE, format!("const NOTNAN: u32 = {WHERE_NOTNAN}u;"));
+    has(WHERE, format!("const INT: u32 = {WHERE_FLAG_INT}u;"));
+    has(
+        WHERE,
+        format!("const MAX_MEMBERS: u32 = {WHERE_MAX_MEMBERS}u;"),
+    );
     has(SELECT, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
     has(SELECT, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
     has(
