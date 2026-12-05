@@ -310,7 +310,7 @@ Vega: a custom mark is awkward because Vega marks render through its scenegraph,
 - GPU eq_hist on floats is binned in float32 and can differ from datashader by up to 3 levels near bin edges.
 - Hover and value lookup are not implemented; `agg.read()` is the hook for them.
 - Only count, sum, mean, min, max with a single float value column, plus categorical count; no spreading, no antialiasing, no log axes.
-- Sum and mean on WebGPU are fixed point with a scale set by the largest `|value|`, so values many orders of magnitude below it lose relative precision.
+- Sum and mean on WebGPU are fixed point with a scale set by the largest finite `|value|` of all resident points, not just those in view, so a single outlier coarsens every cell: with one value of 1e9 anywhere, each value is rounded to a multiple of 0.5, and a cell of 0.3s has mean 0.5 (the CPU backend gives 0.3). Data with heavy tails or outliers should use the WASM or CPU backend for sum and mean, or clip the values first.
 - Device loss is recovered automatically (see Device loss); a loss during a frame drops that frame and redraws, and the aggregate of an in-flight `keepOnGpu` call is lost with the device.
 - The component inlines `datashader.js` into the ESM string. A bundled static file with `_importmap` would avoid the string transform but needs `--static-dirs`.
 - `width` and `height` are Panel layout params, so the aggregate size params are `canvas_width` and `canvas_height`.

@@ -48,7 +48,7 @@ The generated declarations (`src/*.d.ts`) document every option.
 
 ## Backends
 
-`backend` is `'auto'` (default), `'webgpu'`, `'wasm'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM when its entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`), the CPU backends in float64.
+`backend` is `'auto'` (default), `'webgpu'`, `'wasm'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM when its entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`, so one large outlier costs precision in every cell), the CPU backends in float64.
 
 ### JS CPU fallback
 
