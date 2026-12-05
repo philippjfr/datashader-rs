@@ -49,6 +49,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use select::{Selector, Shape};
+
+mod select;
 use wgpu::util::DeviceExt;
 
 use datashader_wgsl::{FLAG_HAS_VALUES, FLAG_PRECISE, SUM_STRIDE, WORKGROUP};

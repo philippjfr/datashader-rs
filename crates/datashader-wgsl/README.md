@@ -7,6 +7,7 @@ The WGSL kernels of datashader-rs's GPU paths, written once for two hosts: [data
 | `src/aggregate.wgsl` | `count`, `count_cat`, `min_key`, `max_key`, `sum_fixed` | point aggregation, one thread per point |
 | `src/resolve.wgsl` | `resolve` | raw accumulators to one `f32` per cell |
 | `src/shade.wgsl` | `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade` | transfer function, eq_hist, colormaps, categorical colours |
+| `src/select.wgsl` | `select_box`, `select_radius`, `select_polygon` | rows inside a box, circle or polygon into a selection bitmask |
 | `src/spread.wgsl` | `spread`, `density`, `choose_px`, `present` | spread, dynspread, background and present |
 
 Sizes are WGSL `const`s and the workgroup size of the aggregation kernels is an `override`, so the files are valid WGSL as they stand. The one substitution left is the present pass's storage texture format, which is part of the texture's type (`spread_for_format`).

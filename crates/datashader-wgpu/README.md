@@ -16,6 +16,7 @@ let (grid, report) = aggregate(&ctx, &points, Reduction::Mean, &canvas)?;
 - The pixel mapping follows datashader, computed in `f32` on the GPU relative to the view after shifting coordinates to the data's minimum in `f64`. A point within `f32` rounding of a bin edge can land one bin away from datashader's result. Each offset's `f32` residual is uploaded too (when not exact) and read for views whose bins are narrower than the `f32` spacing of their offset, so deep zooms far from the data's minimum keep their resolution. Counts, `count_cat`, minima and maxima are otherwise exact.
 - WGSL has no float atomics, so sums and means accumulate in 96-bit fixed point from three `u32` atomics: exact for the values quantized to `max|value| / 2^62`, and the same on every run. Values down to `max|value| * 2^-38` keep full `f32` precision.
 - Requests that would exceed `Context::memory_limit()` (2 GiB by default) or the device's buffer limits fail with `Error::Memory` before anything is allocated. Points are dispatched in chunks of at most 2^22.
+- `Selector::select` gives the rows of resident `Points` inside a box, circle or polygon (datashader-core's `Rect`, `Circle` and `Polygon`, same rules) as a `Selection`, one compute pass per query. Polygons have at most 65536 edges.
 - On wasm32 use the `_async` functions; the blocking ones need `pollster` and exist natively only.
 
 This crate is an experiment for the backend decision and is not published.

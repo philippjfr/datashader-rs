@@ -109,9 +109,18 @@ def test_wasm_lasso_matches_numpy(doc):
     assert run["bitmask_bytes"] == 8 * -(-N // 64)
 
 
+def test_webgpu_lasso_matches_numpy(doc):
+    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "webgpu"]
+    if r["status"] == "skipped":
+        pytest.skip(r["error"])
+    assert r["status"] == "ok", r
+    run = r["runs"][0]
+    assert abs(run["selected"] - run["expected"]) <= 2
+
+
 def test_webgpu_runs_or_says_why_not(doc):
     for r in doc["results"]:
-        if r["backend"] == "webgpu" and r["target"] in ("pan_zoom", "load"):
+        if r["backend"] == "webgpu" and r["target"] in ("pan_zoom", "load", "lasso"):
             assert r["status"] in ("ok", "skipped"), r
             if r["status"] == "skipped":
                 assert r["error"]
