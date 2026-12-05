@@ -206,12 +206,12 @@ def test_interactive_path_has_no_readback(ds_page):
         }"""
     )
     # Each shade frame maps one 16-byte timestamp buffer when the device has timestamp-query;
-    # that is timing data, not the aggregate. Mean adds the 4-byte dropped-updates counter.
+    # that is timing data, not the aggregate.
     ts = 5 if res["timestamps"] else 0
     assert res["count/eq_hist"] == ts, res
     assert res["count/log"] == ts, res
     assert res["min/cbrt"] == ts, res
-    assert res["mean/linear"] == 5 + ts, res
+    assert res["mean/linear"] == ts, res
 
 
 def test_no_buffer_leak_across_frames(ds_page):
