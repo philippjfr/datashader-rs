@@ -1,6 +1,6 @@
 [package]
 name = "datashader-py"
-description = "Python bindings for datashader-core and datashader-metal (PyPI: datashader-rs)"
+description = "Python bindings for datashader-core, datashader-wgpu and datashader-metal (PyPI: datashader-rs)"
 readme = "README.md"
 publish = false
 version.workspace = true
@@ -15,7 +15,10 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [features]
-default = ["metal"]
+default = ["metal", "gpu"]
+# The datashader_rs.gpu submodule: any GPU through wgpu (Vulkan, Metal, DX12) on the
+# shared WGSL kernels of datashader-wgsl.
+gpu = ["dep:datashader-wgpu"]
 # The datashader_rs.metal submodule; only has an effect on macOS.
 metal = ["dep:datashader-metal"]
 # The datashader_rs.cuda submodule (prototype, off by default): NVIDIA GPUs through CUDA,
@@ -28,6 +31,7 @@ extension-module = ["pyo3/extension-module"]
 datashader-core = { workspace = true, features = ["parallel", "wire"] }
 numpy = { workspace = true }
 datashader-cuda = { path = "../datashader-cuda", optional = true }
+datashader-wgpu = { path = "../datashader-wgpu", optional = true }
 pyo3 = { workspace = true, features = ["abi3-py310"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
