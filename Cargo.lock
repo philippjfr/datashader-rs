@@ -232,6 +232,7 @@ dependencies = [
  "datashader-core",
  "datashader-cuda",
  "datashader-metal",
+ "datashader-wgpu",
  "numpy",
  "pyo3",
 ]

@@ -1,0 +1,129 @@
+"""Datashader's 2D point aggregation on any GPU through wgpu: Vulkan, Metal or DX12.
+
+The kernels are the WGSL shared with datashader-js's WebGPU backend in the browser. `Points`
+keeps data resident on the GPU for any number of views; `points_aggregate` and
+`points_count_cat` upload, aggregate and drop the points in one call. Counts, ``count_cat``,
+minima and maxima match `datashader_rs.points_aggregate` except for points within float32
+rounding of a bin edge, which may land one bin away. Sums and means accumulate in 96-bit
+fixed point and are deterministic.
+
+Present in builds with the ``gpu`` cargo feature (the default); importing it otherwise
+raises ImportError. `is_available` reports whether a device can be opened. Set
+``VK_ICD_FILENAMES`` to pick a Vulkan driver, e.g. lavapipe for software rendering.
+
+`datashader_rs.server` registers this module as ``backend="gpu"``; the columns of an
+`AggregationService` then stay resident on the GPU between requests.
+"""
+
+import threading
+import weakref
+
+try:
+    from ._native import _gpu as _native
+except ImportError:
+    raise ImportError("datashader_rs.gpu requires a build with the 'gpu' feature") from None
+
+MAX_CATEGORIES = _native.MAX_CATEGORIES
+Points = _native.Points
+device_info = _native.device_info
+memory_limit = _native.memory_limit
+
+__all__ = [
+    "MAX_CATEGORIES",
+    "Points",
+    "device_info",
+    "is_available",
+    "memory_limit",
+    "points_aggregate",
+    "points_count_cat",
+]
+
+
+def is_available():
+    """True if a GPU adapter can be opened."""
+    try:
+        device_info()
+    except RuntimeError:
+        return False
+    return True
+
+
+def points_aggregate(x, y, x_range, y_range, width, height, reduction, values=None, timings=False):
+    """Aggregate points on the GPU onto a ``(height, width)`` grid.
+
+    ``x``, ``y`` and ``values`` are contiguous 1D arrays, all float32 or all float64.
+    ``reduction`` is count, sum, min, max or mean; ``count`` returns uint32, the others
+    float64 with NaN for empty bins. With ``timings`` returns ``(grid, dict)`` with upload,
+    aggregate, readback and (when the adapter supports timestamps) kernel seconds.
+    """
+    return _native.points_aggregate(
+        x,
+        y,
+        tuple(map(float, x_range)),
+        tuple(map(float, y_range)),
+        width,
+        height,
+        reduction,
+        values,
+        timings,
+    )
+
+
+def points_count_cat(x, y, codes, ncat, x_range, y_range, width, height):
+    """Per-category count on the GPU into a ``(height, width, ncat)`` uint32 grid.
+
+    ``codes`` are int32; negative or ``>= ncat`` codes are skipped. ``ncat`` is at most
+    `MAX_CATEGORIES`.
+    """
+    return _native.points_count_cat(
+        x, y, codes, ncat, tuple(map(float, x_range)), tuple(map(float, y_range)), width, height
+    )
+
+
+# Points uploaded for server requests, most recently used last. Entries hold weak references
+# to the source arrays, so a hit means the very same arrays are still alive; arrays changed in
+# place are not detected.
+_RESIDENT_SLOTS = 4
+_resident_cache = []
+_resident_lock = threading.Lock()
+
+
+def _resident(x, y, values=None, codes=None):
+    arrays = (x, y, values, codes)
+
+    def same(refs):
+        return all(
+            (r is None and a is None) or (r is not None and r() is a)
+            for r, a in zip(refs, arrays, strict=True)
+        )
+
+    with _resident_lock:
+        for i, (refs, pts) in enumerate(_resident_cache):
+            if same(refs):
+                _resident_cache.append(_resident_cache.pop(i))
+                return pts
+        # Evict before uploading, so the evicted buffers are freed before the new upload is
+        # checked against the memory limit.
+        _resident_cache[:] = [
+            e for e in _resident_cache if all(r is None or r() is not None for r in e[0])
+        ]
+        del _resident_cache[: max(0, len(_resident_cache) - _RESIDENT_SLOTS + 1)]
+    try:
+        pts = Points(x, y, values=values, codes=codes)
+    except ValueError:
+        # Over the memory limit: drop every cached upload and try once more.
+        with _resident_lock:
+            _resident_cache.clear()
+        pts = Points(x, y, values=values, codes=codes)
+    refs = tuple(None if a is None else weakref.ref(a) for a in arrays)
+    with _resident_lock:
+        _resident_cache.append((refs, pts))
+        del _resident_cache[:-_RESIDENT_SLOTS]
+    return pts
+
+
+def _server_backend(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat):
+    """The ``"gpu"`` backend of `datashader_rs.server`."""
+    if reduction == "count_cat":
+        return _resident(x, y, codes=codes).count_cat(ncat, x_range, y_range, width, height)
+    return _resident(x, y, values=values).aggregate(x_range, y_range, width, height, reduction)

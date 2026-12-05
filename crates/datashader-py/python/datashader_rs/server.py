@@ -3,8 +3,9 @@
 `AggregationService` holds the resident columns of one dataset and answers aggregate
 requests (ranges, width, height, reduction, column) with the aggregate wire format that
 datashader-js decodes (see ``docs/aggregate-wire-format.md``). Aggregation runs on a named
-backend; ``"cpu"`` is the Rust core on rayon, and other hosts (the native wgpu host)
-register themselves with `register_backend`.
+backend; ``"cpu"`` is the Rust core on rayon, ``"gpu"`` the native wgpu host of
+`datashader_rs.gpu` (in builds with it), and other hosts register themselves with
+`register_backend`.
 """
 
 from __future__ import annotations
@@ -58,6 +59,13 @@ def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, nca
 
 
 register_backend("cpu", _cpu)
+
+try:
+    from . import gpu as _gpu
+except ImportError:
+    pass
+else:
+    register_backend("gpu", _gpu._server_backend)
 
 
 def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:

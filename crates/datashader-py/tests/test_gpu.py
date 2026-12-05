@@ -1,0 +1,262 @@
+"""Parity of the wgpu host (datashader_rs.gpu) with the Rust core and datashader.
+
+The GPU maps pixels in float32 relative to the view, so a point within float32 rounding of
+a bin edge may land one bin away. The parity data keeps every point at least 0.05 bins from
+an edge so grids must match exactly; `test_random_points_close_to_core` bounds the
+difference on unfiltered data.
+
+With DATASHADER_RS_TEST_GPU=1 (set on CI, which runs on lavapipe) a missing adapter fails
+instead of skipping.
+"""
+
+import os
+
+import datashader as ds
+import datashader_rs
+import numpy as np
+import pandas as pd
+import pytest
+
+dg = pytest.importorskip("datashader_rs.gpu", exc_type=ImportError)
+
+
+def _skip_reason():
+    forced = os.environ.get("DATASHADER_RS_TEST_GPU") == "1"
+    if not dg.is_available():
+        if forced:
+            raise RuntimeError("DATASHADER_RS_TEST_GPU=1 but no wgpu adapter is available")
+        return "no wgpu adapter"
+    # GitHub's macOS runners expose an "Apple Paravirtual device" that is not a real GPU.
+    if "Paravirtual" in dg.device_info()["name"] and not forced:
+        return "paravirtual GPU"
+    return None
+
+
+_SKIP = _skip_reason()
+pytestmark = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
+
+W, H = 157, 93
+X_RANGE = (-1250.0, 3750.0)
+Y_RANGE = (1e4, 1.2e4)
+REDUCTIONS = ["count", "sum", "min", "max", "mean"]
+
+
+def _away_from_edges(rng, n, lo, hi, bins):
+    """Coordinates spanning 5% beyond [lo, hi] on each side, at least 0.05 bins from an edge."""
+    width = (hi - lo) / bins
+    cell = rng.integers(-bins // 20, bins + bins // 20, n)
+    return lo + (cell + rng.uniform(0.05, 0.95, n)) * width
+
+
+@pytest.fixture(scope="module")
+def data():
+    rng = np.random.default_rng(11)
+    n = 300_000
+    x = _away_from_edges(rng, n, *X_RANGE, W)
+    y = _away_from_edges(rng, n, *Y_RANGE, H)
+    x[::97] = np.nan
+    y[5::211] = np.inf
+    # float32-exact values so sums and means match core to float64 rounding.
+    v = rng.uniform(-50, 100, n).astype(np.float32).astype(np.float64)
+    v[::31] = np.nan
+    codes = rng.integers(-1, 9, n).astype(np.int32)
+    return x, y, v, codes
+
+
+@pytest.fixture(scope="module")
+def points(data):
+    x, y, v, codes = data
+    return dg.Points(x, y, values=v, codes=codes)
+
+
+def _assert_matches(got, want, reduction):
+    assert got.shape == want.shape and got.dtype == want.dtype
+    if reduction in ("sum", "mean"):
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9, equal_nan=True)
+    else:
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("reduction", REDUCTIONS)
+def test_resident_points_match_core(data, points, reduction):
+    x, y, v, _ = data
+    want = datashader_rs.points_aggregate(x, y, X_RANGE, Y_RANGE, W, H, reduction, values=v)
+    got = points.aggregate(X_RANGE, Y_RANGE, W, H, reduction)
+    _assert_matches(got, want, reduction)
+
+
+@pytest.mark.parametrize("reduction", REDUCTIONS)
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_one_shot_matches_datashader(data, reduction, dtype):
+    x, y, v = (a.astype(dtype) for a in data[:3])
+    df = pd.DataFrame({"x": x, "y": y, "v": v})
+    cvs = ds.Canvas(plot_width=W, plot_height=H, x_range=X_RANGE, y_range=Y_RANGE)
+    agg = ds.count() if reduction == "count" else getattr(ds, reduction)("v")
+    want = cvs.points(df, "x", "y", agg).values
+    values = None if reduction == "count" else v
+    got = dg.points_aggregate(x, y, X_RANGE, Y_RANGE, W, H, reduction, values=values)
+    assert got.shape == want.shape
+    if reduction == "count":
+        np.testing.assert_array_equal(got, want)
+    elif reduction in ("min", "max"):
+        np.testing.assert_array_equal(got, want.astype(np.float64))
+    else:
+        np.testing.assert_allclose(got, want, rtol=1e-5, equal_nan=True)
+
+
+def test_count_cat_matches_core(data, points):
+    x, y, _, codes = data
+    want = datashader_rs.points_count_cat(x, y, codes, 8, X_RANGE, Y_RANGE, W, H)
+    np.testing.assert_array_equal(points.count_cat(8, X_RANGE, Y_RANGE, W, H), want)
+    got = dg.points_count_cat(x, y, codes, 8, X_RANGE, Y_RANGE, W, H)
+    np.testing.assert_array_equal(got, want)
+
+
+def test_resident_points_serve_many_views(data, points):
+    """Zooming and panning reuse the upload; each view matches core on its own canvas. The
+    points have values, so count counts the non-NaN ones, as core does."""
+    x, y, v, _ = data
+    rng = np.random.default_rng(3)
+    for _ in range(6):
+        x0, x1 = np.sort(rng.uniform(*X_RANGE, 2))
+        y0, y1 = np.sort(rng.uniform(*Y_RANGE, 2))
+        w, h = (int(a) for a in rng.integers(1, 300, 2))
+        view = ((x0, x1), (y0, y1), w, h)
+        want = datashader_rs.points_aggregate(x, y, *view, "count", values=v)
+        got = points.aggregate(*view, "count")
+        # These views have arbitrary edges, so allow the points within float32 rounding of
+        # one to move; totals stay exact.
+        assert got.sum() == pytest.approx(want.sum(), abs=4)
+        assert np.abs(got.astype(np.int64) - want).sum() <= 2e-5 * len(x) + 4
+
+
+def test_random_points_close_to_core():
+    rng = np.random.default_rng(5)
+    n = 500_000
+    x = rng.normal(0.3, 0.2, n)
+    y = rng.uniform(-1, 1, n)
+    want = datashader_rs.points_aggregate(x, y, (0.0, 1.0), (-1.0, 1.0), 640, 480, "count")
+    got = dg.points_aggregate(x, y, (0.0, 1.0), (-1.0, 1.0), 640, 480, "count")
+    diff = np.abs(got.astype(np.int64) - want).sum()
+    # Each misplaced point changes two cells; about 1 in 4e4 lies within float32 rounding of
+    # an edge at this scale.
+    assert got.sum() == want.sum()
+    assert diff <= 1e-4 * n, diff
+
+
+def test_deep_zoom_far_from_origin():
+    """2e5 points over x 500000..500001 plus one at x = 0, the data minimum and so the
+    float32 origin, binned into 800 columns over the narrow window. With plain float32 offsets
+    the window has about 33 representable values; the residuals restore every bin."""
+    n, bins = 200_000, 800
+    i = np.arange(n)
+    x = np.concatenate([500_000.0 + ((i % bins) + 0.5) / bins, [0.0]])
+    y = np.concatenate([(i % 7 + 0.5) / 7, [0.5]])
+    view = ((500_000.0, 500_001.0), (0.0, 1.0), bins, 7)
+    want = datashader_rs.points_aggregate(x, y, *view, "count")
+    got = dg.points_aggregate(x, y, *view, "count")
+    assert np.count_nonzero(want.sum(axis=0)) == bins
+    np.testing.assert_array_equal(got, want)
+
+
+def test_float32_inputs_and_timings(data):
+    x, y, v = (a.astype(np.float32) for a in data[:3])
+    pts = dg.Points(x, y, values=v)
+    assert len(pts) == len(x) and pts.has_values and not pts.has_codes
+    assert pts.upload_seconds > 0
+    grid, t = pts.aggregate(X_RANGE, Y_RANGE, W, H, "max", timings=True)
+    assert grid.shape == (H, W)
+    assert {"aggregate", "readback", "kernel"} <= set(t)
+    _, t = dg.points_aggregate(x, y, X_RANGE, Y_RANGE, 8, 8, "count", timings=True)
+    assert set(t) >= {"upload", "aggregate", "readback"}
+
+
+def test_errors(data, points):
+    x, y, v, codes = data
+    with pytest.raises(TypeError):
+        dg.Points(np.arange(len(x)), y)
+    with pytest.raises(TypeError):
+        dg.Points(x, y.astype(np.float32))
+    with pytest.raises(ValueError):
+        dg.Points(x, y[:-1])
+    with pytest.raises(ValueError):
+        dg.Points(x, y).aggregate(X_RANGE, Y_RANGE, 8, 8, "mean")
+    with pytest.raises(ValueError):
+        dg.Points(x, y).count_cat(4, X_RANGE, Y_RANGE, 8, 8)
+    with pytest.raises(ValueError):
+        points.aggregate(X_RANGE, Y_RANGE, 8, 8, "median")
+    with pytest.raises(ValueError):
+        points.aggregate((1.0, 0.0), Y_RANGE, 8, 8)
+    with pytest.raises(ValueError):
+        points.count_cat(dg.MAX_CATEGORIES + 1, X_RANGE, Y_RANGE, 8, 8)
+
+
+def test_empty_points():
+    e = np.empty(0)
+    got = dg.points_aggregate(e, e, (0, 1), (0, 1), 4, 3, "mean", values=e)
+    assert got.shape == (3, 4) and np.isnan(got).all()
+    assert dg.points_aggregate(e, e, (0, 1), (0, 1), 4, 3, "count").sum() == 0
+
+
+def test_memory_limit_refuses_before_allocating(data):
+    x, y, _, _ = data
+    old = dg.memory_limit()
+    before = dg.device_info()["allocated"]
+    try:
+        assert dg.memory_limit(1 << 10) == 1 << 10
+        assert dg.device_info()["memory_limit"] == 1 << 10
+        with pytest.raises(ValueError, match="limit"):
+            dg.Points(x, y)
+        assert dg.device_info()["allocated"] == before
+    finally:
+        dg.memory_limit(old)
+    assert dg.memory_limit() == old
+
+
+def test_server_backend_keeps_columns_resident(data):
+    from datashader_rs import server
+
+    x, y, v, codes = data
+    assert "gpu" in server.backends()
+    cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
+    cols = {"v": v, "cat": cat}
+    gpu = server.AggregationService(x, y, cols, backend="gpu")
+    cpu = server.AggregationService(x, y, cols)
+    view = {"x_range": X_RANGE, "y_range": Y_RANGE, "width": W, "height": H}
+    for reduction, column in [("count", None), ("mean", "v"), ("max", "v"), ("count_cat", "cat")]:
+        req = {**view, "reduction": reduction, "column": column}
+        _assert_matches(gpu.aggregate(req), cpu.aggregate(req), reduction)
+    before = len(dg._resident_cache)
+    resident = dg._resident(gpu.x, gpu.y, values=gpu._values["v"])
+    gpu.aggregate({**view, "reduction": "sum", "column": "v"})
+    assert dg._resident(gpu.x, gpu.y, values=gpu._values["v"]) is resident
+    assert len(dg._resident_cache) == before
+    mask = np.arange(len(x)) % 3 == 0
+    req = {**view, "reduction": "count"}
+    np.testing.assert_array_equal(gpu.aggregate(req, mask=mask), cpu.aggregate(req, mask=mask))
+
+
+def test_server_backend_evicts_before_hitting_the_memory_limit():
+    """Each value column is its own resident upload; once those fill the memory limit, a new
+    column evicts older uploads instead of failing."""
+    from datashader_rs import server
+
+    rng = np.random.default_rng(2)
+    n = 200_000
+    x, y = rng.uniform(0, 1, n), rng.uniform(0, 1, n)
+    cols = {f"v{i}": rng.uniform(0, 1, n).astype(np.float32).astype(np.float64) for i in range(6)}
+    gpu = server.AggregationService(x, y, cols, backend="gpu")
+    cpu = server.AggregationService(x, y, cols)
+    view = {"x_range": (0, 1), "y_range": (0, 1), "width": 32, "height": 32}
+    old = dg.memory_limit()
+    dg._resident_cache.clear()
+    try:
+        gpu.aggregate({**view, "reduction": "sum", "column": "v0"})
+        # Room for about two uploads: the cache must evict, not just trim after uploading.
+        dg.memory_limit(int(dg.device_info()["allocated"] * 2.5))
+        for name in cols:
+            req = {**view, "reduction": "sum", "column": name}
+            _assert_matches(gpu.aggregate(req), cpu.aggregate(req), "sum")
+    finally:
+        dg._resident_cache.clear()
+        dg.memory_limit(old)
