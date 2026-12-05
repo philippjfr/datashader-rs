@@ -143,6 +143,31 @@
      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
    }
+  },
+  "edge_values": {
+   "n": 20,
+   "ncat": 0,
+   "origin": [
+    0.5,
+    0.5
+   ],
+   "columns": {
+    "x": {
+     "file": "data/edge_values_x.f64",
+     "dtype": "float64",
+     "sha256": "5cc0c7188fa2badd9f6731e7780cb6bf7b41bd653a3284d54764083550d3a0cc"
+    },
+    "y": {
+     "file": "data/edge_values_y.f64",
+     "dtype": "float64",
+     "sha256": "a25bbfbd5d694e837fda1972f5d841a340e4b9f5a6068b27895e848697a85638"
+    },
+    "v": {
+     "file": "data/edge_values_v.f64",
+     "dtype": "float64",
+     "sha256": "6d13f0b4facf10c3a1881188c822daf3a1a767b72e26f0634a8753720f6f2a11"
+    }
+   }
   }
  },
  "cases": [
@@ -5582,6 +5607,261 @@
      "y_range": [
       -1.5,
       2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "edge_values-10x1-count",
+   "dataset": "edge_values",
+   "agg": "count",
+   "width": 10,
+   "height": 1,
+   "x_range": [
+    0.0,
+    10.0
+   ],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/edge_values-10x1-count.float64.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      10
+     ],
+     "sha256": "00fec3b701115717d7b72363b33f2b34b5546225f7d115a3b68686e2b2526f22",
+     "x_range": [
+      0.0,
+      10.0
+     ],
+     "y_range": [
+      0.0,
+      1.0
+     ]
+    },
+    "float32": {
+     "file": "expected/edge_values-10x1-count.float32.u32",
+     "dtype": "uint32",
+     "shape": [
+      1,
+      10
+     ],
+     "sha256": "00fec3b701115717d7b72363b33f2b34b5546225f7d115a3b68686e2b2526f22",
+     "x_range": [
+      -0.5,
+      9.5
+     ],
+     "y_range": [
+      -0.5,
+      0.5
+     ]
+    }
+   }
+  },
+  {
+   "id": "edge_values-10x1-sum",
+   "dataset": "edge_values",
+   "agg": "sum",
+   "width": 10,
+   "height": 1,
+   "x_range": [
+    0.0,
+    10.0
+   ],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/edge_values-10x1-sum.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      10
+     ],
+     "sha256": "62cad3fcb04049d2ed2e21b618b9a3538bf9dc479975bc0d5f75fcace1999bdd",
+     "x_range": [
+      0.0,
+      10.0
+     ],
+     "y_range": [
+      0.0,
+      1.0
+     ]
+    },
+    "float32": {
+     "file": "expected/edge_values-10x1-sum.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      10
+     ],
+     "sha256": "62cad3fcb04049d2ed2e21b618b9a3538bf9dc479975bc0d5f75fcace1999bdd",
+     "x_range": [
+      -0.5,
+      9.5
+     ],
+     "y_range": [
+      -0.5,
+      0.5
+     ]
+    }
+   }
+  },
+  {
+   "id": "edge_values-10x1-mean",
+   "dataset": "edge_values",
+   "agg": "mean",
+   "width": 10,
+   "height": 1,
+   "x_range": [
+    0.0,
+    10.0
+   ],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/edge_values-10x1-mean.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      10
+     ],
+     "sha256": "e247036bc8fcd80b376bfa29460ec2aea018f4fe6c7d01ad0d7c884d59215b9d",
+     "x_range": [
+      0.0,
+      10.0
+     ],
+     "y_range": [
+      0.0,
+      1.0
+     ]
+    },
+    "float32": {
+     "file": "expected/edge_values-10x1-mean.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      10
+     ],
+     "sha256": "e247036bc8fcd80b376bfa29460ec2aea018f4fe6c7d01ad0d7c884d59215b9d",
+     "x_range": [
+      -0.5,
+      9.5
+     ],
+     "y_range": [
+      -0.5,
+      0.5
+     ]
+    }
+   }
+  },
+  {
+   "id": "edge_values-9x1-right-min",
+   "dataset": "edge_values",
+   "agg": "min",
+   "width": 9,
+   "height": 1,
+   "x_range": [
+    1.0,
+    10.0
+   ],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/edge_values-9x1-right-min.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      9
+     ],
+     "sha256": "dc6d5ae3af7097e061cfcc019c6212b34c857e9b4d96d0b9d41b628c58151682",
+     "x_range": [
+      1.0,
+      10.0
+     ],
+     "y_range": [
+      0.0,
+      1.0
+     ]
+    },
+    "float32": {
+     "file": "expected/edge_values-9x1-right-min.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      9
+     ],
+     "sha256": "dc6d5ae3af7097e061cfcc019c6212b34c857e9b4d96d0b9d41b628c58151682",
+     "x_range": [
+      0.5,
+      9.5
+     ],
+     "y_range": [
+      -0.5,
+      0.5
+     ]
+    }
+   }
+  },
+  {
+   "id": "edge_values-9x1-left-max",
+   "dataset": "edge_values",
+   "agg": "max",
+   "width": 9,
+   "height": 1,
+   "x_range": [
+    0.0,
+    9.0
+   ],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/edge_values-9x1-left-max.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      9
+     ],
+     "sha256": "80213eefc4347fecf3d26f95872ce57adbd1f1461056d9b63a86e7db22ba00a7",
+     "x_range": [
+      0.0,
+      9.0
+     ],
+     "y_range": [
+      0.0,
+      1.0
+     ]
+    },
+    "float32": {
+     "file": "expected/edge_values-9x1-left-max.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      9
+     ],
+     "sha256": "80213eefc4347fecf3d26f95872ce57adbd1f1461056d9b63a86e7db22ba00a7",
+     "x_range": [
+      -0.5,
+      8.5
+     ],
+     "y_range": [
+      -0.5,
+      0.5
      ]
     }
    }

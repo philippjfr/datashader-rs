@@ -16,6 +16,14 @@ within 1e-3 pixels of an interior pixel edge, and values are multiples of 1/8 wh
 exact in float32, so every backend must match cell for cell. The one tolerance is a float32
 mean, which may be one ulp from the rounded float64 mean.
 
+The hand-placed `edge_values` dataset pins two rules every backend follows: a sum or mean
+over a cell holding both +inf and -inf is NaN, and min/max rank -0.0 below 0.0, so the sign of
+zero is compared for those two reductions. Both answers are independent of point order, which
+the GPU backends need. Datashader's CPU path depends on order there (it restarts a NaN sum at
+the next value and keeps the first of two zeros), so the cells are ordered for its answer to
+agree, and the min and max cases cover different columns. The sign of a zero sum or mean is
+not compared: the fixed-point GPU sum cannot produce -0.0.
+
 Code -1 (missing) is skipped by `count_cat` on every backend, while datashader counts it in
 the last category, so the expected `count_cat` aggregates leave those rows out.
 
@@ -23,6 +31,7 @@ the last category, so the expected `count_cat` aggregates leave those rows out.
 | --- | --- | --- |
 | datashader-core, every strategy, serial and parallel | `crates/datashader-core/tests/parity_suite.rs` | float64 for f64 input, float32 for f32 offsets |
 | PyO3 module (`datashader_rs`) | `crates/datashader-py/tests/test_parity_suite.py` | both views |
+| CUDA prototype (`datashader_rs.cuda`, needs an NVIDIA GPU) | `test_parity_suite.py::test_cuda` | both views |
 | Native wgpu host (Rust and `datashader_rs.gpu`) | `crates/datashader-wgpu/tests/parity_suite.rs`, `test_parity_suite.py` | float32, for float64 and float32 input |
 | datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` | float32 for dtype float32, float64 for dtype float64 |
 | datashader.js CPU in Node | `js/datashader-js/tests/node/parity_suite.test.mjs` | float32 |
