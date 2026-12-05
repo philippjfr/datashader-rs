@@ -8,6 +8,7 @@ mode on the same data.
 
 import base64
 import os
+import socket
 import subprocess
 import sys
 import textwrap
@@ -186,7 +187,6 @@ def test_hover_reads_server_aggregate(browser, static_url):
 
 # ---------------------------------------------------------------- Bokeh server, parity with client mode
 
-PORT = int(os.environ.get("DSB_AGG_TEST_PORT", "5082"))
 APP = textwrap.dedent(
     """
     import sys
@@ -233,9 +233,12 @@ def agg_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("agg_app")
     (d / "main.py").write_text(APP.format(tests=TESTS))
     log = d / "bokeh.log"
-    url = f"http://localhost:{PORT}/{d.name}"
+    with socket.socket() as s:
+        s.bind(("localhost", 0))
+        port = s.getsockname()[1]
+    url = f"http://localhost:{port}/{d.name}"
     proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(PORT)],
+        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
         stdout=log.open("w"),
         stderr=subprocess.STDOUT,
     )
