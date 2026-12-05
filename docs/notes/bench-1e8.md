@@ -14,7 +14,8 @@ points); the scripts are in `manual_tests/bench-1e8`.
 - Data: 1e8 points, five Gaussian blobs (90%) plus uniform noise over [-8, 8]^2 in random row
   order, x/y as f64 and f32, one f64 value column, 10 category codes. Canvas range [-8, 8]^2.
 - Branches: core and CUDA from `main` (2d1b526); native wgpu from PR #13 (5916b36); spatial
-  index from PR #9 (571aace); selection bitmask from PR #12 (3f965fe).
+  index from PR #9 (571aace); selection bitmask from PR #12 (3f965fe). Those three PRs have
+  since merged; the benchmark crate still pins the commits that were measured.
 - Times are the median of 5 after a warm-up, in ms. Every Rust binary was built twice
   (separate target directories) and both builds were run; the tables show the mean of the
   two. They agree within 10% except where noted.

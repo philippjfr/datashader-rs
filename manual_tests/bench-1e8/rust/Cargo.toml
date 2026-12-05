@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 datashader-core = { path = "../../../crates/datashader-core" }
 datashader-cuda = { path = "../../../crates/datashader-cuda", optional = true }
-# Open PR branches, pinned to the commits that were measured.
+# PR branches (merged since), pinned to the commits that were measured.
 datashader-wgpu = { git = "https://github.com/philippjfr/datashader-rs", rev = "5916b3652547a7172c2ed832c31e802bfbc87ed0", optional = true }
 core-index = { package = "datashader-core", git = "https://github.com/philippjfr/datashader-rs", rev = "571aace1698e9530a74a956034119f06b0523a5d", optional = true }
 core-selection = { package = "datashader-core", git = "https://github.com/philippjfr/datashader-rs", rev = "3f965fedc9ff880bf96940aae0fd6f7589759fa1", optional = true }
