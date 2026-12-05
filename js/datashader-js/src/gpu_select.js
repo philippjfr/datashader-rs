@@ -7,7 +7,20 @@
 // row can only disagree with core when it is within float32 rounding of the boundary.
 
 import { Selection } from './selection.js';
-import { FLAG_PRECISE, SELECT_MAX_EDGES, SELECT_MAX_STRIPS, SELECT_WGSL, WORKGROUP } from './wgsl.js';
+import {
+  FLAG_PRECISE,
+  SELECT_MAX_EDGES,
+  SELECT_MAX_STRIPS,
+  SELECT_WGSL,
+  WHERE_FLAG_INT,
+  WHERE_IN,
+  WHERE_ISNAN,
+  WHERE_MAX_MEMBERS,
+  WHERE_NOTNAN,
+  WHERE_RANGE,
+  WHERE_WGSL,
+  WORKGROUP,
+} from './wgsl.js';
 
 const SELECT_CHUNK = 1 << 22;
 const SELECT_PARAMS_BYTES = 64;
@@ -247,6 +260,221 @@ export async function selectGpu(pts, shape) {
     for (let i = 0; i < nchunks; i++) {
       pass.setBindGroup(0, bind, [i * SELECT_PARAMS_STRIDE]);
       pass.dispatchWorkgroups(Math.ceil(Math.min(SELECT_CHUNK, n - i * SELECT_CHUNK) / WORKGROUP));
+    }
+    pass.end();
+    enc.copyBufferToBuffer(mask, 0, staging, 0, bytes);
+    device.queue.submit([enc.finish()]);
+    await ctx.map(staging);
+    const out = new Uint32Array(staging.getMappedRange().slice(0));
+    staging.unmap();
+    return Selection.fromWords(n, out);
+  } finally {
+    for (const b of owned) b.destroy();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Predicate selection (where.wgsl)
+// ---------------------------------------------------------------------------
+
+const WHERE_PARAMS_BYTES = 32;
+const bits32 = new Float32Array(1);
+const bitsU32 = new Uint32Array(bits32.buffer);
+const F32_KEY_INF = 0xff800000;
+const F32_KEY_NEG_INF = 0x007fffff;
+
+/** The order-preserving key where.wgsl compares an f32 by; port of datashader_wgsl::key_f32. */
+export function keyF32(v) {
+  bits32[0] = v;
+  const w = bitsU32[0];
+  if (w === 0x80000000) return w;
+  return w & 0x80000000 ? ~w >>> 0 : (w | 0x80000000) >>> 0;
+}
+
+/** @param {number} c */
+export function keyI32(c) {
+  return ((c | 0) ^ 0x80000000) >>> 0;
+}
+
+/**
+ * Inclusive key range of the f32 values passing `lo <= v` (`<` if `loOpen`) and `v <= hi`
+ * (`<` if `hiOpen`), compared exactly as float64; null when none pass. Port of
+ * datashader_wgsl::f32_key_range.
+ */
+export function f32KeyRange(lo, loOpen, hi, hiOpen) {
+  if (Number.isNaN(lo) || Number.isNaN(hi)) return null;
+  let c = Math.fround(lo);
+  let klo = keyF32(c);
+  if (c < lo || (loOpen && c === lo)) {
+    if (klo >= F32_KEY_INF) return null;
+    klo += 1;
+  }
+  c = Math.fround(hi);
+  let khi = keyF32(c);
+  if (c > hi || (hiOpen && c === hi)) {
+    if (khi <= F32_KEY_NEG_INF) return null;
+    khi -= 1;
+  }
+  return klo <= khi ? [klo, khi] : null;
+}
+
+/** Key range of the i32 codes in `lo..=hi`, or null. */
+export function i32KeyRange(lo, hi) {
+  lo = Math.max(lo, -(2 ** 31));
+  hi = Math.min(hi, 2 ** 31 - 1);
+  return lo <= hi ? [keyI32(lo), keyI32(hi)] : null;
+}
+
+/**
+ * The where.wgsl test of predicate `op` with `args` on an f32 column, or an i32 one with
+ * `int`, as `{mode, lo, hi, members}`; null when no row can pass. Port of
+ * datashader_wgpu::where_params, with the same arity checks as select().
+ * @param {string} op
+ * @param {ArrayLike<number>} args
+ * @param {boolean} int
+ */
+export function whereTest(op, args, int) {
+  const arity = { gt: 1, ge: 1, lt: 1, le: 1, between: 2, isnan: 0, notnan: 0 }[op];
+  if (op !== 'in' && arity === undefined) {
+    throw new RangeError(`unknown predicate ${JSON.stringify(op)}, expected one of gt, ge, lt, le, between, isnan, notnan, in`);
+  }
+  if (arity !== undefined && args.length !== arity) {
+    throw new RangeError(`predicate ${JSON.stringify(op)} takes ${arity} argument(s), got ${args.length}`);
+  }
+  const range = (r) => (r ? { mode: WHERE_RANGE, lo: r[0], hi: r[1], members: null } : null);
+  const [a, b] = [args[0], args[1]];
+  if (op === 'isnan') return int ? null : { mode: WHERE_ISNAN, lo: 0, hi: 0, members: null };
+  if (op === 'notnan') return int ? range(i32KeyRange(-Infinity, Infinity)) : { mode: WHERE_NOTNAN, lo: 0, hi: 0, members: null };
+  if (op === 'in') {
+    const keys = new Set();
+    for (let k = 0; k < args.length; k++) {
+      const m = args[k];
+      if (!Number.isSafeInteger(m)) throw new RangeError('predicate "in" takes integers');
+      if (int ? m >= -(2 ** 31) && m < 2 ** 31 : Math.fround(m) === m) keys.add(int ? keyI32(m) : keyF32(m));
+    }
+    if (keys.size > WHERE_MAX_MEMBERS) {
+      throw new RangeError(`"in" with more than ${WHERE_MAX_MEMBERS} members is not supported on WebGPU`);
+    }
+    if (keys.size === 0) return null;
+    const members = Uint32Array.from(keys).sort();
+    return { mode: WHERE_IN, lo: 0, hi: 0, members };
+  }
+  if (int) {
+    // Integer bounds as datashader-core's int_range: NaN thresholds pass nothing.
+    if (Number.isNaN(a) || (op === 'between' && Number.isNaN(b))) return null;
+    const bounds = {
+      gt: [Math.floor(a) + 1, Infinity],
+      ge: [Math.ceil(a), Infinity],
+      lt: [-Infinity, Math.ceil(a) - 1],
+      le: [-Infinity, Math.floor(a)],
+      between: [Math.ceil(a), Math.floor(b)],
+    }[op];
+    return range(i32KeyRange(bounds[0], bounds[1]));
+  }
+  return range(
+    {
+      gt: () => f32KeyRange(a, true, Infinity, false),
+      ge: () => f32KeyRange(a, false, Infinity, false),
+      lt: () => f32KeyRange(-Infinity, false, a, true),
+      le: () => f32KeyRange(-Infinity, false, a, false),
+      between: () => f32KeyRange(a, false, b, false),
+    }[op](),
+  );
+}
+
+class GpuWhere {
+  constructor(ctx) {
+    const { device } = ctx;
+    const storage = (binding, type = 'read-only-storage') => ({
+      binding,
+      visibility: GPUShaderStage.COMPUTE,
+      buffer: { type },
+    });
+    this.layout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        storage(1),
+        storage(2),
+        storage(3, 'storage'),
+      ],
+    });
+    this.pipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+      compute: { module: device.createShaderModule({ code: WHERE_WGSL }), entryPoint: 'select_where' },
+    });
+  }
+}
+
+/**
+ * The rows of WebGPU points whose `column` ('values' or 'categories') passes predicate `op`
+ * (see select() for the operators), computed on the GPU without moving the points. Exactly
+ * datashader-core's select on the float32 values or int32 codes the points hold.
+ * @param {any} pts WebGPU Points from upload()
+ * @param {'values' | 'categories'} column
+ * @param {string} op
+ * @param {ArrayLike<number>} [args]
+ * @returns {Promise<Selection>}
+ */
+export async function selectWhereGpu(pts, column, op, args = []) {
+  const int = column === 'categories';
+  if (column !== 'values' && !int) throw new RangeError(`unknown column ${JSON.stringify(column)}, expected values or categories`);
+  if (int ? !pts.hasCats : !pts.hasValues) throw new RangeError(`these points were uploaded without ${column}`);
+  const test = whereTest(op, args, int);
+  const { ctx } = pts;
+  ctx.assertAlive();
+  const n = pts.n;
+  if (n === 0 || test === null) return new Selection(n);
+  const { device } = ctx;
+  if (ctx.where?.device !== device) ctx.where = Object.assign(new GpuWhere(ctx), { device });
+  const kernel = ctx.where;
+  const bytes = 8 * Math.ceil(n / 64);
+  const { maxStorageBufferBindingSize: maxBind } = device.limits;
+  if (bytes > maxBind) throw new RangeError(`the selection of ${n} rows exceeds maxStorageBufferBindingSize=${maxBind}`);
+  const owned = [];
+  const make = (desc) => {
+    const b = ctx.buffer(desc);
+    owned.push(b);
+    return b;
+  };
+  try {
+    const mask = make({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const staging = make({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const members = test.members ?? new Uint32Array(1);
+    const mbuf = make({ size: Math.max(16, members.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(mbuf, 0, members);
+    const params = new Uint32Array(WHERE_PARAMS_BYTES / 4);
+    const nchunks = Math.ceil(n / SELECT_CHUNK);
+    const uniforms = new Uint8Array(nchunks * SELECT_PARAMS_STRIDE);
+    for (let i = 0; i < nchunks; i++) {
+      params.set([
+        Math.min(SELECT_CHUNK, n - i * SELECT_CHUNK),
+        i * SELECT_CHUNK,
+        test.mode,
+        int ? WHERE_FLAG_INT : 0,
+        test.lo,
+        test.hi,
+        test.members?.length ?? 0,
+        0,
+      ]);
+      uniforms.set(new Uint8Array(params.buffer), i * SELECT_PARAMS_STRIDE);
+    }
+    const ubuf = make({ size: uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ubuf, 0, uniforms);
+    const buffers = [ubuf, int ? pts.cBuf : pts.vBuf, mbuf, mask];
+    const bind = device.createBindGroup({
+      layout: kernel.layout,
+      entries: buffers.map((buffer, binding) => ({
+        binding,
+        resource: binding === 0 ? { buffer, size: WHERE_PARAMS_BYTES } : { buffer },
+      })),
+    });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(kernel.pipeline);
+    for (let i = 0; i < nchunks; i++) {
+      pass.setBindGroup(0, bind, [i * SELECT_PARAMS_STRIDE]);
+      // One thread per 32 rows.
+      pass.dispatchWorkgroups(Math.ceil(Math.min(SELECT_CHUNK, n - i * SELECT_CHUNK) / (32 * WORKGROUP)));
     }
     pass.end();
     enc.copyBufferToBuffer(mask, 0, staging, 0, bytes);

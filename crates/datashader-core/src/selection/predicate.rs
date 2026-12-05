@@ -135,6 +135,18 @@ impl Predicate {
     }
 }
 
+impl Predicate {
+    /// The inclusive integer bounds of the values a comparison (`Gt` to `Between` and
+    /// `IntBetween`) passes on an integer column, `None` when none pass. For hosts that test
+    /// integer columns elsewhere, such as GPU kernels.
+    ///
+    /// # Panics
+    /// For `IsNan`, `NotNan` and `In`, which are not comparisons.
+    pub fn int_bounds(&self) -> Option<(i128, i128)> {
+        int_range(self).filter(|(lo, hi)| lo <= hi)
+    }
+}
+
 /// Integer set membership: a bit table for small non-negative members (category codes) and
 /// a sorted list for the rest.
 struct Members {
@@ -212,25 +224,46 @@ impl Members {
 #[cfg(feature = "parallel")]
 const BLOCK_WORDS: usize = 4096;
 
-fn fill<T: Column>(values: &[T], parallel: bool, test: impl Fn(T) -> bool + Sync) -> Selection {
+/// Packs `test` over `values` into a selection. With `within`, only words where it has a bit
+/// are tested and the result is limited to its rows, so a predicate after a small spatial
+/// selection reads a fraction of the column.
+fn fill<T: Column>(
+    values: &[T],
+    within: Option<&[u64]>,
+    parallel: bool,
+    test: impl Fn(T) -> bool + Sync,
+) -> Selection {
     check_len(values.len());
     let mut sel = Selection::new(values.len());
-    let fill_block = |words: &mut [u64], values: &[T]| {
-        for (w, chunk) in words.iter_mut().zip(values.chunks(64)) {
-            *w = pack(chunk.iter().map(|&v| test(v)));
+    let fill_block = |words: &mut [u64], values: &[T], within: Option<&[u64]>| match within {
+        None => {
+            for (w, chunk) in words.iter_mut().zip(values.chunks(64)) {
+                *w = pack(chunk.iter().map(|&v| test(v)));
+            }
+        }
+        Some(m) => {
+            for ((w, chunk), &m) in words.iter_mut().zip(values.chunks(64)).zip(m) {
+                if m != 0 {
+                    *w = pack(chunk.iter().map(|&v| test(v))) & m;
+                }
+            }
         }
     };
     #[cfg(feature = "parallel")]
     if parallel && values.len() > BLOCK_WORDS * 64 {
         use rayon::prelude::*;
-        sel.words
+        let blocks = sel
+            .words
             .par_chunks_mut(BLOCK_WORDS)
             .zip(values.par_chunks(BLOCK_WORDS * 64))
-            .for_each(|(w, v)| fill_block(w, v));
+            .enumerate();
+        blocks.for_each(|(b, (w, v))| {
+            fill_block(w, v, within.map(|m| &m[b * BLOCK_WORDS..][..w.len()]))
+        });
         return sel;
     }
     let _ = parallel;
-    fill_block(&mut sel.words, values);
+    fill_block(&mut sel.words, values, within);
     sel
 }
 
@@ -240,32 +273,64 @@ fn fill<T: Column>(values: &[T], parallel: bool, test: impl Fn(T) -> bool + Sync
 /// # Panics
 /// If `values.len() > MAX_LEN`.
 pub fn select<T: Column>(values: &[T], predicate: &Predicate, parallel: bool) -> Selection {
+    select_impl(values, predicate, None, parallel)
+}
+
+/// The rows of `within` where `predicate` holds: `select(values, predicate) & within`, but
+/// only the 64-row words in which `within` has a row are tested.
+///
+/// # Panics
+/// If `within.len() != values.len()` or `values.len() > MAX_LEN`.
+pub fn select_within<T: Column>(
+    values: &[T],
+    predicate: &Predicate,
+    within: &Selection,
+    parallel: bool,
+) -> Selection {
+    assert_eq!(
+        within.len(),
+        values.len(),
+        "within must have one row per value"
+    );
+    select_impl(values, predicate, Some(&within.words), parallel)
+}
+
+pub(super) fn select_impl<T: Column>(
+    values: &[T],
+    predicate: &Predicate,
+    within: Option<&[u64]>,
+    parallel: bool,
+) -> Selection {
     if T::INTEGER {
-        return select_int(values, predicate, parallel);
+        return select_int(values, predicate, within, parallel);
     }
     let f = |v: T| v.to_f64();
     match *predicate {
-        Predicate::Gt(t) => fill(values, parallel, |v| f(v) > t),
-        Predicate::Ge(t) => fill(values, parallel, |v| f(v) >= t),
-        Predicate::Lt(t) => fill(values, parallel, |v| f(v) < t),
-        Predicate::Le(t) => fill(values, parallel, |v| f(v) <= t),
-        Predicate::Between(lo, hi) => fill(values, parallel, |v| (lo <= f(v)) & (f(v) <= hi)),
-        Predicate::IsNan => fill(values, parallel, |v| f(v).is_nan()),
-        Predicate::NotNan => fill(values, parallel, |v| !f(v).is_nan()),
+        Predicate::Gt(t) => fill(values, within, parallel, |v| f(v) > t),
+        Predicate::Ge(t) => fill(values, within, parallel, |v| f(v) >= t),
+        Predicate::Lt(t) => fill(values, within, parallel, |v| f(v) < t),
+        Predicate::Le(t) => fill(values, within, parallel, |v| f(v) <= t),
+        Predicate::Between(lo, hi) => {
+            fill(values, within, parallel, |v| (lo <= f(v)) & (f(v) <= hi))
+        }
+        Predicate::IsNan => fill(values, within, parallel, |v| f(v).is_nan()),
+        Predicate::NotNan => fill(values, within, parallel, |v| !f(v).is_nan()),
         Predicate::In(ref set) => {
             let m = Members::new(set);
             if m.others.is_empty() {
-                fill(values, parallel, |v| m.in_table(f(v)))
+                fill(values, within, parallel, |v| m.in_table(f(v)))
             } else {
-                fill(values, parallel, |v| m.in_table(f(v)) || m.in_others(f(v)))
+                fill(values, within, parallel, |v| {
+                    m.in_table(f(v)) || m.in_others(f(v))
+                })
             }
         }
-        Predicate::IntBetween(lo, hi) => fill(values, parallel, |v| {
+        Predicate::IntBetween(lo, hi) => fill(values, within, parallel, |v| {
             let v = f(v);
-            // Exact: v >= lo iff ceil(v) >= lo for integer lo, and `as` saturates the
+            // Exact: v >= lo iff floor(v) >= lo for integer lo, and `as` saturates the
             // infinities onto the right side of every i128 bound. NaN casts to 0, hence the
             // explicit test.
-            !v.is_nan() && v.ceil() as i128 >= lo && v.floor() as i128 <= hi
+            !v.is_nan() && v.floor() as i128 >= lo && v.ceil() as i128 <= hi
         }),
     }
 }
@@ -293,17 +358,24 @@ fn int_range(predicate: &Predicate) -> Option<(i128, i128)> {
 }
 
 /// [`select`] for integer columns: every test is exact, with no round trip through `f64`.
-fn select_int<T: Column>(values: &[T], predicate: &Predicate, parallel: bool) -> Selection {
+fn select_int<T: Column>(
+    values: &[T],
+    predicate: &Predicate,
+    within: Option<&[u64]>,
+    parallel: bool,
+) -> Selection {
     match *predicate {
-        Predicate::IsNan => fill(values, parallel, |_| false),
-        Predicate::NotNan => fill(values, parallel, |_| true),
+        Predicate::IsNan => fill(values, within, parallel, |_| false),
+        Predicate::NotNan => fill(values, within, parallel, |_| true),
         Predicate::In(ref set) => {
             let m = Members::new(set);
             if m.others.is_empty() {
                 // Values outside i64 (u64 above 2^63) wrap to negative and miss the table.
-                fill(values, parallel, |v| m.in_table_int(v.to_i128() as i64))
+                fill(values, within, parallel, |v| {
+                    m.in_table_int(v.to_i128() as i64)
+                })
             } else {
-                fill(values, parallel, |v| m.contains_int(v.to_i128()))
+                fill(values, within, parallel, |v| m.contains_int(v.to_i128()))
             }
         }
         _ => match int_range(predicate) {
@@ -311,9 +383,9 @@ fn select_int<T: Column>(values: &[T], predicate: &Predicate, parallel: bool) ->
                 // Clamped to the column's type, the bounds compare natively.
                 let lo = T::from_i128(lo.max(T::MIN));
                 let hi = T::from_i128(hi.min(T::MAX));
-                fill(values, parallel, |v| (lo <= v) & (v <= hi))
+                fill(values, within, parallel, |v| (lo <= v) & (v <= hi))
             }
-            _ => fill(values, parallel, |_| false),
+            _ => fill(values, within, parallel, |_| false),
         },
     }
 }
@@ -424,9 +496,14 @@ mod tests {
             f64::INFINITY,
             -f64::INFINITY,
             9.3e18,
+            3.5,
+            1.5,
+            -0.5,
         ];
         let p = Predicate::IntBetween(2, 3);
         assert_eq!(rows(&select(&v, &p, false)), [1, 2, 3]);
+        let p = Predicate::IntBetween(-1, 1);
+        assert_eq!(rows(&select(&v, &p, false)), [9]);
         let p = Predicate::IntBetween(i64::MAX as i128, i128::MAX);
         assert_eq!(rows(&select(&v, &p, false)), [4, 6]);
     }
