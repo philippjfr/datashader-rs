@@ -16,6 +16,9 @@ import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread, SPREAD_MAX_PX } from './gpu_spread.js';
 
+export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
+/** @typedef {import('./capabilities.js').Capabilities} Capabilities */
+/** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, select } from './selection.js';
 
 // Retry bound for the float32 compare-and-swap add. Under extreme contention (many points

@@ -2,6 +2,7 @@
 
 import numpy as np
 from bokeh.core.properties import (
+    Any,
     Bool,
     Color,
     Dict,
@@ -17,6 +18,8 @@ from bokeh.core.properties import (
     String,
 )
 from bokeh.models import ColumnDataSource, Renderer
+
+from .capabilities import ClientCapabilities
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
@@ -116,6 +119,18 @@ class DatashaderRenderer(Renderer):
     active_backend = Readonly(
         Nullable(String), default=None, help="Backend the browser used for the last upload: 'webgpu', 'wasm' or 'cpu'."
     )
+    bandwidth_probe = Nullable(
+        String,
+        help="URL the browser downloads once and times for the bandwidth in ``capabilities``. Without it the "
+        "estimate comes from the page's own larger downloads, or the browser's network hint.",
+    )
+    capabilities = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="What the browser reported on connect (datashader-js ``capabilities()``): WebGPU adapter and limits, "
+        "deviceMemory, cores, WASM SIMD and threads, and a bandwidth estimate. None until it arrives; "
+        "``client_capabilities`` parses it.",
+    )
     level = Override(default="image")
 
     def __init__(self, *args, **kwargs):
@@ -129,6 +144,11 @@ class DatashaderRenderer(Renderer):
         super().__setattr__(name, value)
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
+
+    @property
+    def client_capabilities(self):
+        """``capabilities`` as a :class:`ClientCapabilities`, or None before the browser reported."""
+        return None if self.capabilities is None else ClientCapabilities.from_report(self.capabilities)
 
     def _encode_categories(self):
         """Replace a string or categorical ``category`` column in the source by int codes."""
