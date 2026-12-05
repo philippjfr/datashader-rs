@@ -1,5 +1,7 @@
 """The capability report a page sends its server: adapter limits, memory, WASM and bandwidth."""
 
+import math
+
 
 def test_capabilities_report(ds_page):
     caps = ds_page.evaluate("() => ds.capabilities()")
@@ -9,8 +11,8 @@ def test_capabilities_report(ds_page):
     assert caps["cross_origin_isolated"] is False
     assert caps["wasm"]["threads"] is False
     assert caps["hardware_concurrency"] >= 1
-    # Chromium rounds deviceMemory down to a power of two and caps it at 8.
-    assert caps["device_memory_gb"] in (0.25, 0.5, 1, 2, 4, 8)
+    # Chromium rounds deviceMemory to a power of two and caps it (at 8 in older releases).
+    assert math.log2(caps["device_memory_gb"]).is_integer()
     assert caps["js_heap_limit_bytes"] > 0
     assert "cpu" in caps["backends"]
     assert caps["user_agent"].startswith("Mozilla/")

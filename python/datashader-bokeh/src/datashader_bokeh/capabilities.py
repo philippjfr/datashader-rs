@@ -164,7 +164,7 @@ class ClientCapabilities:
 
     @property
     def device_memory_bytes(self) -> int | None:
-        """``navigator.deviceMemory`` in bytes: a lower bound, since browsers cap it at 8 GiB."""
+        """``navigator.deviceMemory`` in bytes: a lower bound, since browsers cap it (at 8 GiB in older Chromium)."""
         gb = self.device_memory_gb
         return None if gb is None else int(gb * 2**30)
 

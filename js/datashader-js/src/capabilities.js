@@ -58,7 +58,8 @@ const MIN_TIMED_BYTES = 64 * 1024;
  * @property {string | null} user_agent
  * @property {GpuCapabilities | null} webgpu Null when WebGPU or an adapter is unavailable.
  * @property {number | null} device_memory_gb `navigator.deviceMemory`: approximate RAM in
- *   GiB, rounded down to a power of two and capped at 8 (Chromium only).
+ *   GiB, rounded to a power of two and capped by the browser, so a lower bound on large
+ *   machines (Chromium only).
  * @property {number | null} js_heap_limit_bytes `performance.memory.jsHeapSizeLimit`
  *   (Chromium only).
  * @property {number | null} hardware_concurrency Logical cores.

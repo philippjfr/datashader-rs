@@ -1,6 +1,7 @@
 """The browser's capability report: parsing in Python and the report a rendered page produces."""
 
 import json
+import math
 
 import numpy as np
 import pytest
@@ -144,7 +145,7 @@ def test_page_reports_capabilities(browser, server, pages_dir):
         assert caps.version == CAPABILITIES_VERSION
         assert caps.wasm and caps.wasm_simd
         assert caps.hardware_concurrency >= 1
-        assert caps.device_memory_gb in (0.25, 0.5, 1, 2, 4, 8)
+        assert math.log2(caps.device_memory_gb).is_integer()
         # The extension bundles the inline WASM build, so the backend is registered.
         assert "wasm" in caps.backends
         assert caps.bandwidth.source == "measured" and caps.bandwidth.bytes == 1 << 20
