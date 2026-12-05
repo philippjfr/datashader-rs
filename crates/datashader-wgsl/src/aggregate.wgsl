@@ -105,6 +105,11 @@ fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   return g;
 }
 
+fn selected(g: u32) -> bool {
+  let w = g >> 5u;
+  return w < arrayLength(&mask) && ((mask[w] >> (g & 31u)) & 1u) != 0u;
+}
+
 // Whether tile t is refined; tiles past the bitmask are not.
 fn refined(t: u32) -> bool {
   let w = P.tiles + (t >> 5u);

@@ -67,7 +67,11 @@ fn quantized_matches_float32_path_on_dequantized_coordinates() {
                 &Options::default(),
             )
             .unwrap();
-            assert_eq!(format!("{:?}", got), format!("{:?}", want), "{red:?} {xr:?}");
+            assert_eq!(
+                format!("{:?}", got),
+                format!("{:?}", want),
+                "{red:?} {xr:?}"
+            );
         }
         let got = quant::count_cat(&q, &c, 5, &canvas, &Options::parallel()).unwrap();
         let want = count_cat(&dx, &dy, &c, 5, &canvas, &Options::default()).unwrap();
@@ -90,7 +94,9 @@ fn quantized_moves_points_at_most_one_bin_at_full_extent() {
     let (ox, oy) = q.origin();
     let (dx, dy) = q.dequantize();
     let (fx, fy) = (offsets(&x, ox), offsets(&y, oy));
-    let canvas = q.canvas((ox, ox + 36.0), (oy, oy + 16.0), 1200, 800).unwrap();
+    let canvas = q
+        .canvas((ox, ox + 36.0), (oy, oy + 16.0), 1200, 800)
+        .unwrap();
     let (sx, sy) = q.steps_per_pixel(&canvas);
     assert!(!q.needs_refinement(&canvas, DEFAULT_MIN_STEPS), "{sx} {sy}");
     let (a, b) = (cells(&dx, &dy, &canvas), cells(&fx, &fy, &canvas));
@@ -157,7 +163,9 @@ fn visible_tiles_cover_every_point_in_view() {
     let (ox, oy) = q.origin();
     let (dx, dy) = q.dequantize();
     let (fx, fy) = (offsets(&x, ox), offsets(&y, oy));
-    let canvas = q.canvas((ox + 21.0, ox + 21.3), (oy + 6.0, oy + 6.1), 64, 64).unwrap();
+    let canvas = q
+        .canvas((ox + 21.0, ox + 21.3), (oy + 6.0, oy + 6.1), 64, 64)
+        .unwrap();
     let tiles = q.visible_tiles(&canvas);
     let set = quant::TileSet::from_ids(&tiles);
     let (a, b) = (cells(&dx, &dy, &canvas), cells(&fx, &fy, &canvas));
@@ -166,7 +174,9 @@ fn visible_tiles_cover_every_point_in_view() {
             assert!(set.contains(q.tile_of(i).unwrap()), "{i}");
         }
     }
-    let off = q.canvas((ox - 10.0, ox - 5.0), (oy, oy + 1.0), 8, 8).unwrap();
+    let off = q
+        .canvas((ox - 10.0, ox - 5.0), (oy, oy + 1.0), 8, 8)
+        .unwrap();
     assert!(q.visible_tiles(&off).is_empty());
 }
 

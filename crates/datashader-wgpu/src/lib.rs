@@ -939,7 +939,9 @@ impl Points {
         check_len("x", x.len(), rows.len())?;
         check_len("y", y.len(), rows.len())?;
         if let Some(&r) = rows.iter().find(|&&r| r >= n) {
-            return Err(Error::Unsupported(format!("row {r} is past the {n} points")));
+            return Err(Error::Unsupported(format!(
+                "row {r} is past the {n} points"
+            )));
         }
         if let Some(&t) = tiles.iter().find(|&&t| t >= datashader_core::quant::TILES) {
             return Err(Error::Unsupported(format!("tile {t} does not exist")));
@@ -1171,10 +1173,7 @@ async fn run<T>(
             v
         }
     };
-    let nchunks: Vec<u32> = passes
-        .iter()
-        .map(|p| p.n.div_ceil(chunk).max(1))
-        .collect();
+    let nchunks: Vec<u32> = passes.iter().map(|p| p.n.div_ceil(chunk).max(1)).collect();
     let total: u32 = nchunks.iter().sum();
     let mut uniforms = vec![0u8; total as usize * PARAMS_STRIDE as usize];
     let mut slot = 0usize;
@@ -1203,7 +1202,11 @@ async fn run<T>(
         .iter()
         .map(|p| {
             let Pass {
-                x, y, residuals, aux, ..
+                x,
+                y,
+                residuals,
+                aux,
+                ..
             } = *p;
             ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("datashader-wgpu"),

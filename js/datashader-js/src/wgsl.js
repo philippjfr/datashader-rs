@@ -108,27 +108,15 @@ fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   return g;
 }
 
+fn selected(g: u32) -> bool {
+  let w = g >> 5u;
+  return w < arrayLength(&mask) && ((mask[w] >> (g & 31u)) & 1u) != 0u;
+}
+
 // Whether tile t is refined; tiles past the bitmask are not.
 fn refined(t: u32) -> bool {
   let w = P.tiles + (t >> 5u);
   return w < arrayLength(&aux) && ((aux[w] >> (t & 31u)) & 1u) != 0u;
-}
-
-// Dequantized offsets of the point at pc, NaN when missing or in a refined tile.
-fn dequantize() -> vec2<f32> {
-  let w = aux[pc];
-  let qx = w & 0xFFFFu;
-  let qy = w >> 16u;
-  let nan = bitcast<f32>(0x7fc00000u);
-  if (qx == MISSING || qy == MISSING) { return vec2<f32>(nan); }
-  if (refined((qy >> TILE_SHIFT) * 256u + (qx >> TILE_SHIFT))) { return vec2<f32>(nan); }
-  // One correctly rounded f32 multiply each, so the bits match datashader_core::quant::offset.
-  return vec2<f32>(f32(qx) * bitcast<f32>(P.qstep_x), f32(qy) * bitcast<f32>(P.qstep_y));
-}
-
-fn selected(g: u32) -> bool {
-  let w = g >> 5u;
-  return w < arrayLength(&mask) && ((mask[w] >> (g & 31u)) & 1u) != 0u;
 }
 
 // Row-major cell of point g, or SKIP when it is NaN or outside the view. Follows datashader's
@@ -140,9 +128,15 @@ fn cell(g: u32) -> u32 {
   var x: f32;
   var y: f32;
   if ((P.flags & QUANT) != 0u) {
-    let q = dequantize();
-    x = q.x;
-    y = q.y;
+    let w = aux[pc];
+    let qx = w & 0xFFFFu;
+    let qy = w >> 16u;
+    if (qx == MISSING || qy == MISSING) { return SKIP; }
+    if (refined((qy >> TILE_SHIFT) * 256u + (qx >> TILE_SHIFT))) { return SKIP; }
+    // The step has at most 8 significant bits, so these products are exact: no rounding for
+    // a fused multiply-add to skip, and the bits match datashader_core::quant::offset.
+    x = f32(qx) * bitcast<f32>(P.qstep_x);
+    y = f32(qy) * bitcast<f32>(P.qstep_y);
   } else {
     x = xs[pc];
     y = ys[pc];

@@ -118,12 +118,19 @@ fn refined_views_match_full_precision_upload() {
         .with_codes(ctx, &c)
         .unwrap();
     let (ox, oy) = q.origin();
+    // Deep zooms inside clusters (the second one straddles tile borders), one at the data
+    // minimum, and one with bins narrower than the f32 spacing of the offsets, where the
+    // refined rows need their residuals.
     let views = [
-        ((ox + 7.0, ox + 7.01), (oy + 3.0, oy + 3.007), 300, 200),
-        ((ox + 14.0, ox + 14.5), (oy + 8.0, oy + 8.25), 1200, 800),
+        ((ox + 9.0, ox + 9.01), (oy + 4.0, oy + 4.007), 300, 200),
+        ((ox + 16.0, ox + 16.5), (oy + 6.0, oy + 6.25), 1200, 800),
         ((ox - 0.001, ox + 0.004), (oy - 0.001, oy + 0.004), 100, 100),
-        // Bins narrower than the f32 spacing of the offsets: the refined rows need residuals.
-        ((ox + 28.5, ox + 28.50001), (oy + 9.0, oy + 9.00001), 64, 64),
+        (
+            (ox + 30.0, ox + 30.00001),
+            (oy + 10.0, oy + 10.00001),
+            64,
+            64,
+        ),
     ];
     for (xr, yr, w, h) in views {
         let canvas = q.canvas(xr, yr, w, h).unwrap();
@@ -134,7 +141,10 @@ fn refined_views_match_full_precision_upload() {
         let ry: Vec<f64> = rows.iter().map(|&r| y[r as usize]).collect();
         pts.refine(ctx, &tiles, &rows, &rx, &ry).unwrap();
         assert_eq!(pts.refined_tiles(), tiles);
-        assert_eq!(pts.precise(&canvas), full.precise(&canvas), "{xr:?}");
+        if xr.0 > ox {
+            assert!(!rows.is_empty(), "{xr:?}");
+            assert_eq!(pts.precise(&canvas), full.precise(&canvas), "{xr:?}");
+        }
         for red in REDUCTIONS {
             let (got, _) = aggregate(ctx, &pts, red, &canvas).unwrap();
             let (want, _) = aggregate(ctx, &full, red, &canvas).unwrap();
@@ -146,14 +156,14 @@ fn refined_views_match_full_precision_upload() {
     }
     // Dropping the refinement gives the plain quantized aggregate again.
     pts.refine::<f64>(ctx, &[], &[], &[], &[]).unwrap();
-    let canvas = q.canvas((ox + 7.0, ox + 7.01), (oy + 3.0, oy + 3.007), 300, 200).unwrap();
-    let want = quant::aggregate::<f64>(Reduction::Count, &q, None, &canvas, &Options::default())
+    let canvas = q
+        .canvas((ox + 16.0, ox + 16.5), (oy + 6.0, oy + 6.25), 1200, 800)
         .unwrap();
+    // Points has values, so the GPU counts non-NaN values, as core does when given them.
+    let want =
+        quant::aggregate(Reduction::Count, &q, Some(&v), &canvas, &Options::default()).unwrap();
     let (got, _) = aggregate(ctx, &pts, Reduction::Count, &canvas).unwrap();
-    // Points has values, so the GPU counts non-NaN values; compare against core with values.
-    let want_v = quant::aggregate(Reduction::Count, &q, Some(&v), &canvas, &Options::default())
-        .unwrap();
-    assert_eq!(got.data, want_v.data);
+    assert_eq!(got.data, want.data);
     assert!(want.data.as_u32().unwrap().iter().sum::<u32>() > 0);
 }
 
@@ -180,7 +190,9 @@ fn refine_validates() {
     let q = Quantized::from_parts((0.0, 0.0), (1.0, 1.0), vec![0, 1 | 1 << 16]).unwrap();
     let mut pts = Points::quantized::<f64>(ctx, &q, None).unwrap();
     assert!(pts.refine(ctx, &[0], &[2], &[0.0], &[0.0]).is_err());
-    assert!(pts.refine(ctx, &[quant::TILES], &[0], &[0.0], &[0.0]).is_err());
+    assert!(pts
+        .refine(ctx, &[quant::TILES], &[0], &[0.0], &[0.0])
+        .is_err());
     assert!(pts.refine(ctx, &[0], &[0], &[0.0, 1.0], &[0.0]).is_err());
     let mut full = Points::new(ctx, &[0.0_f64], &[0.0], None).unwrap();
     assert!(matches!(

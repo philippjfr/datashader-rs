@@ -352,7 +352,10 @@ mod tests {
             let s = step_for(extent);
             assert_eq!(s.to_bits() & ((1 << STEP_LOW_BITS) - 1), 0);
             assert!(MAX_CODE as f64 * s as f64 >= extent, "{extent}");
-            assert!((s as f64) < extent / MAX_CODE as f64 * 1.008, "{extent}: {s}");
+            assert!(
+                (s as f64) < extent / MAX_CODE as f64 * 1.008,
+                "{extent}: {s}"
+            );
             for q in [1u16, 255, 4097, 40000, MAX_CODE] {
                 assert_eq!(offset(q, s) as f64, q as f64 * s as f64, "{extent} {q}");
             }
@@ -378,7 +381,11 @@ mod tests {
 
     #[test]
     fn non_finite_points_are_missing() {
-        let q = quantize(&[0.0, f64::NAN, 1.0, f64::INFINITY], &[0.0, 1.0, f64::NAN, 1.0]).unwrap();
+        let q = quantize(
+            &[0.0, f64::NAN, 1.0, f64::INFINITY],
+            &[0.0, 1.0, f64::NAN, 1.0],
+        )
+        .unwrap();
         assert_eq!(q.codes()[0], 0);
         assert_eq!(&q.codes()[1..], &[u32::MAX; 3]);
         assert_eq!(q.tile_of(1), None);
