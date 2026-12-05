@@ -9,5 +9,3 @@ First release.
 - `Points` columns allocated in WASM memory (`float32` offsets from a `float64` origin, or `float64`), with optional values and category codes, written in chunks or through live views.
 - `aggregate` for `count`, `sum`, `mean`, `min`, `max` and `count_cat`, returning typed arrays, plus `aggregateF64`.
 - A `--target web` module for browsers, bundlers and Node, and a `datashader-wasm/inline` entry with the `.wasm` embedded.
-- `Selection` with set operations, live `Uint32Array`/`BigUint64Array` views of its words and the shared wire encoding, and `Points.select` for predicates on the x, y, values and category columns.
-- Spatial selection on `Points`: `selectBox`, `selectPolygon` (rings with GeoArrow offsets), `selectRadius` into a `Uint32Array` bitmask, and `nearest`.

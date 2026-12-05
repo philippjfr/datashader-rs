@@ -4,17 +4,15 @@
 #[cfg(feature = "cuda")]
 mod cuda;
 
-mod index;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
-mod selection;
 
 use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-pub(crate) fn value_error(e: Error) -> PyErr {
+fn value_error(e: Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
@@ -128,9 +126,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
-    m.add_function(wrap_pyfunction!(selection::select, m)?)?;
-    m.add_class::<selection::Selection>()?;
-    m.add_class::<index::SpatialIndex>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {

@@ -5,13 +5,11 @@ import {
   CMAPS,
   DeviceLostError,
   Points,
-  Selection,
   dynspreadAggregate,
   gpuInfo,
   normalize,
   onDeviceLost,
   registerBackend,
-  select,
   shade,
   shadeToCanvas,
   upload,
@@ -57,14 +55,4 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   await cvs.points(x, y, { agg: 'median' });
   // @ts-expect-error unknown normalization
   shade(agg, { how: 'sqrt' });
-}
-
-export function selections(expr: Float32Array): Uint8Array {
-  const high: Selection = select(expr, 'gt', [1.5]);
-  const n: number = high.and(Selection.full(expr.length)).invert().count();
-  const words: Uint32Array = high.words;
-  for (const row of high) console.log(row + n + words.length);
-  // @ts-expect-error unknown predicate
-  select(expr, 'eq', [1]);
-  return Selection.decode(high.encode()).encode();
 }

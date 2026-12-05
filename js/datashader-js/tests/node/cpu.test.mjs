@@ -88,39 +88,3 @@ test('CPU points: write appends and overwrites rows in reserved capacity', async
   assert.equal(plain.capacity, 1);
   assert.equal(plain.writable, true);
 });
-
-test('CPU backend is frozen: reductions added later throw NotSupportedError', async () => {
-  const ds = await import('../../src/datashader.js');
-  assert.ok(Object.isFrozen(ds.CPU_REDUCTIONS));
-  assert.deepEqual([...ds.CPU_REDUCTIONS], ds.REDUCTIONS);
-  const pts = await ds.upload(new Float64Array([0.1, 0.9]), new Float64Array([0.1, 0.9]), new Float64Array([1, 2]), {
-    backend: 'cpu',
-  });
-  assert.equal(pts.reductions, ds.CPU_REDUCTIONS);
-  const cv = new ds.Canvas({ width: 2, height: 2, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
-  // Stands in for a reduction that lands in core and WebGPU after the freeze.
-  ds.REDUCTIONS.push('first');
-  try {
-    for (const x of [pts, new Float64Array([0.1, 0.9])]) {
-      await assert.rejects(cv.points(x, new Float64Array([0.1, 0.9]), { agg: 'first', values: [1, 2] }), (e) => {
-        assert.ok(e instanceof ds.NotSupportedError);
-        assert.equal(e.feature, "agg 'first'");
-        assert.equal(e.backend, 'cpu');
-        assert.match(e.message, /^agg 'first' is not supported on the cpu backend; .*datashader-js\/wasm/);
-        return true;
-      });
-    }
-    // Backends that do not override `reductions` accept every registered reduction.
-    const other = new ds.Points({ backend: 'other', n: 0, ox: 0, oy: 0, hasValues: false, hasCats: false, ncat: 0 });
-    assert.ok(other.reductions.includes('first'));
-  } finally {
-    ds.REDUCTIONS.pop();
-  }
-  assert.deepEqual(Array.from((await cv.points(pts, null)).data), [1, 0, 0, 1]);
-});
-
-test('Points without write support throw NotSupportedError', async () => {
-  const ds = await import('../../src/datashader.js');
-  const pts = new ds.Points({ backend: 'other', n: 0, ox: 0, oy: 0, hasValues: false, hasCats: false, ncat: 0 });
-  assert.throws(() => pts.write(0, [0], [0]), { name: 'NotSupportedError', message: 'write is not supported on the other backend' });
-});

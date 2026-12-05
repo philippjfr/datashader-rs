@@ -9,9 +9,7 @@ First release.
 - `upload(..., {capacity})` reserves rows that `Points.write` fills in place, for streaming without a full upload, on the WebGPU, WASM and JS CPU backends.
 - `shade` and `shadeToCanvas` with datashader's `eq_hist`, `linear`, `log` and `cbrt` normalizations, colormaps and categorical colour keys, plus `spread` and `dynspread`.
 - Named colormaps are datashader's and colorcet's lists (`viridis`, `inferno`, `Greys9`, `Hot`, `fire`, `bmy`, `kbc`, `blues`, ...), so they shade as `tf.shade` does with those lists. `viridis`, `inferno` and `blues` used to be matplotlib's tables: `blues` now changes visibly (colorcet's light grey to mid blue instead of matplotlib's white to navy), `viridis` and `inferno` by at most one level per channel. matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`.
-- The JS CPU backend is frozen as the fallback for pages without WASM: reductions and features added after 0.1 throw `NotSupportedError` on it. `CPU_REDUCTIONS` lists what it supports and `Points.reductions` what any backend supports.
 - An opt-in WASM CPU backend (`datashader-js/wasm`, or `datashader-js/wasm-inline` with the `.wasm` embedded) built on datashader-wasm, and a backend registry for custom backends.
 - Device-loss handling with `onDeviceLost` and `fallbackBackend`. A canvas that `shadeToCanvas` drew on before a loss keeps working on the new device.
 - `Aggregate.cellAt` and `Aggregate.readCell` to look up one cell, reading back 4 bytes per category from a GPU-resident aggregate.
 - ES modules with TypeScript declarations, and self-contained bundles with and without the WASM backend. Every `exports` entry is a plain path, for resolvers that read nothing else.
-- `Selection` and `select`: row bitmasks in plain JavaScript, laid out like a WebGPU `array<u32>` and datashader-wasm's selection words, with the same wire encoding as datashader-core.
