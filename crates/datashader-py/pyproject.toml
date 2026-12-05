@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "datashader-rs"
-description = "Fast datashader-compatible 2D point aggregation in Rust, with GPU backends on wgpu (Vulkan, Metal, DX12) and Metal"
+description = "Fast datashader-compatible 2D point aggregation in Rust, with a GPU backend on wgpu (Vulkan, Metal, DX12)"
 readme = "README.md"
 license = "BSD-3-Clause"
 requires-python = ">=3.10"

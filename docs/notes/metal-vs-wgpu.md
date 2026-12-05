@@ -4,7 +4,7 @@ PLAN.md K7: is the native wgpu host on the shared WGSL within about 1.5x of `dat
 
 Machine: laptop, Apple M5 Pro (unified memory, 48 GB), macOS, wgpu 31 on its Metal backend, rustc 1.94. Data: the five gaussian blobs of the datashader-wgpu bench example, float64 x, y and values, both sides uploading with an f64 origin offset (`Mapping::Offset` for Metal). Each call is timed wall clock from request to a decoded host grid, median of 21 after 300 ms of warm-up; GPU is kernel time (wgpu timestamp queries, Metal `GPUEndTime - GPUStartTime`); upload is the median of 5. "Cells off core" counts cells that differ from `datashader_core::aggregate` (counts exactly, floats beyond 1e-3 relative): both GPU paths bin in f32, so a point within f32 rounding of an edge lands one bin away, and the two agree with each other.
 
-Reproduce: `cargo run -p datashader-wgpu --release --example metal -- 1e6 5e6 1e7` (run `scripts/check-mem.sh 4` first).
+Reproduce at commit `86aaed7` (the example and datashader-metal were removed afterwards): `cargo run -p datashader-wgpu --release --example metal -- 1e6 5e6 1e7` (run `scripts/check-mem.sh 4` first).
 
 ## Rust, resident points
 

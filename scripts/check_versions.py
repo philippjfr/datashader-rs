@@ -50,7 +50,7 @@ def statements():
     ws_deps = toml("Cargo.toml")["workspace"]["dependencies"]
     npm_lock = jsonf("package-lock.json")["packages"]
     out = {}
-    for crate in ("datashader-core", "datashader-metal", "datashader-wasm"):
+    for crate in ("datashader-core", "datashader-wasm"):
         rows = [(f"crates/{crate}/Cargo.toml", crate_version(crate))]
         rows += [("Cargo.lock", v) for v in cargo_lock(crate)]
         if crate in ws_deps:
@@ -92,7 +92,6 @@ def statements():
 # Tag prefix -> the packages that tag releases (datashader-wasm goes to crates.io and npm).
 TAGS = {
     "datashader-core": ["crate datashader-core"],
-    "datashader-metal": ["crate datashader-metal"],
     "datashader-wasm": ["crate datashader-wasm", "npm datashader-wasm"],
     "datashader-js": ["npm datashader-js"],
     "datashader-rs": ["pypi datashader-rs"],
