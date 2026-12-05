@@ -21,7 +21,18 @@ import { GpuSpread } from './gpu_spread.js';
 import { selectGpu } from './gpu_select.js';
 import { Selection } from './selection.js';
 import { decodeAggregate } from './aggregate_wire.js';
-import { AGGREGATE_WGSL, FIXED_BITS, FLAG_HAS_VALUES, FLAG_PRECISE, RESOLVE_WGSL, SUM_STRIDE, WORKGROUP } from './wgsl.js';
+import {
+  AGGREGATE_WGSL,
+  FIXED_BITS,
+  FLAG_HAS_VALUES,
+  FLAG_MASK,
+  FLAG_MASK_CATEGORY,
+  FLAG_MASK_INVERT,
+  FLAG_PRECISE,
+  RESOLVE_WGSL,
+  SUM_STRIDE,
+  WORKGROUP,
+} from './wgsl.js';
 
 export {
   AGGREGATE_WIRE_HEADER_BYTES,
@@ -138,6 +149,22 @@ const CPU_FROZEN_HINT = 'the JS CPU backend is frozen as the no-WASM fallback, i
 export const DEFAULT_MEMORY_LIMIT = 512 * 2 ** 20;
 /** Most categories a count_cat aggregate may have (the shader loops are bounded by it). */
 export const MAX_CATEGORIES = 256;
+
+/**
+ * How {@link Canvas#points} applies a `selection`: aggregate the 'selected' rows, the
+ * 'unselected' rows, or 'split' every row into a two-category count `[unselected, selected]`.
+ * @typedef {'selected' | 'unselected' | 'split'} SelectionMode
+ */
+export const SELECTION_MODES = Object.freeze(['selected', 'unselected', 'split']);
+
+/**
+ * Options {@link Canvas#points} passes to {@link Points#aggregate}.
+ * @typedef {object} AggregateOptions
+ * @property {boolean} [keepOnGpu]
+ * @property {number} [memoryLimit]
+ * @property {Selection | null} [selection] Validated: `n` rows, on a backend that is `selectable`.
+ * @property {SelectionMode} [selectionMode]
+ */
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -431,6 +458,11 @@ export class Points {
     return false;
   }
 
+  /** True when {@link Canvas#points} accepts a `selection` for these points. */
+  get selectable() {
+    return false;
+  }
+
   /**
    * Reductions this backend implements; {@link Canvas#points} throws {@link NotSupportedError}
    * for the others. Defaults to all of {@link REDUCTIONS}.
@@ -486,7 +518,7 @@ export class Points {
    * @param {Range} xRange
    * @param {Range} yRange
    * @param {Reduction} agg
-   * @param {{keepOnGpu?: boolean, memoryLimit?: number}} [opts]
+   * @param {AggregateOptions} [opts]
    * @returns {Promise<Partial<Aggregate>> | Partial<Aggregate>}
    */
   aggregate(width, height, xRange, yRange, agg, opts) {
@@ -641,6 +673,10 @@ class GpuPoints extends Points {
     }
   }
 
+  get selectable() {
+    return true;
+  }
+
   aggregate(width, height, xRange, yRange, agg, opts) {
     return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
   }
@@ -737,6 +773,7 @@ class GpuContext {
         { binding: 4, ...storage('read-only-storage') },
         { binding: 5, ...storage('storage') },
         { binding: 6, ...storage('read-only-storage') },
+        { binding: 7, ...storage('read-only-storage') },
       ],
     });
     this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.bindLayout] });
@@ -753,7 +790,8 @@ class GpuContext {
       layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
       compute: { module: device.createShaderModule({ code: RESOLVE_WGSL }), entryPoint: 'resolve' },
     });
-    // Bound in place of the residuals of points that have none (binding 6).
+    // Bound in place of the residuals of points that have none (binding 6) and of the mask of
+    // an aggregation without a selection (binding 7).
     this.emptyStorage = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
     // Debug counters: live buffers (leak checks) and mapAsync calls (readback checks).
     this.stats = { liveBuffers: 0, mapCalls: 0, buffersCreated: 0 };
@@ -1119,10 +1157,31 @@ export class Canvas {
    * @param {boolean} [options.keepOnGpu=false]
    * @param {CategoryCodes | null} [options.categories] Needed by count_cat.
    * @param {number} [options.ncat=0]
+   * @param {Selection | null} [options.selection] Rows to aggregate, `n` rows long (webgpu
+   *   and wasm points). With `selectionMode` 'selected' (the default) only the selected rows
+   *   are aggregated, with 'unselected' only the others, and with 'split' (agg 'count')
+   *   every row is counted by whether it is selected, a count_cat aggregate with ncat 2 whose
+   *   categories are `[unselected, selected]`. On WebGPU the selection is uploaded as a
+   *   bitmask (n / 8 bytes) that every kernel reads; the points are not uploaded again.
+   * @param {SelectionMode} [options.selectionMode='selected']
    * @returns {Promise<Aggregate>}
    */
-  async points(x, y, { agg = 'count', values = null, keepOnGpu = false, categories = null, ncat = 0 } = {}) {
+  async points(
+    x,
+    y,
+    { agg = 'count', values = null, keepOnGpu = false, categories = null, ncat = 0, selection = null, selectionMode = 'selected' } = {},
+  ) {
     if (!REDUCTIONS.includes(agg)) throw new Error(`unknown agg '${agg}'`);
+    if (selection !== null) {
+      if (!(selection instanceof Selection)) throw new TypeError('selection must be a Selection');
+      if (!SELECTION_MODES.includes(selectionMode)) {
+        throw new Error(`unknown selectionMode '${selectionMode}', expected one of ${SELECTION_MODES.join(', ')}`);
+      }
+      if (selectionMode === 'split' && agg !== 'count') {
+        throw new Error(`selectionMode 'split' counts rows; use agg 'count', not '${agg}'`);
+      }
+    }
+    const split = selection !== null && selectionMode === 'split';
     const resident = x instanceof Points;
     const cat = agg === 'count_cat';
     if (!resident && agg !== 'count' && !cat && !values) throw new Error(`agg '${agg}' needs values`);
@@ -1133,6 +1192,12 @@ export class Canvas {
         throw new NotSupportedError(`agg '${agg}'`, pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
       }
       if (agg !== 'count' && !cat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
+      if (selection !== null) {
+        if (!pts.selectable) throw new NotSupportedError('selection', pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+        if (selection.length !== pts.n) {
+          throw new RangeError(`the selection has ${selection.length} rows, the points ${pts.n}`);
+        }
+      }
       if (cat) {
         if (!pts.hasCats) throw new Error("agg 'count_cat' needs categories uploaded with the points");
         const bytes = this.width * this.height * pts.ncat * 4;
@@ -1147,9 +1212,19 @@ export class Canvas {
       const xRange = this.xRange ?? dataRange(pts, 'x');
       const yRange = this.yRange ?? dataRange(pts, 'y');
       const t0 = performance.now();
-      const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, { keepOnGpu, memoryLimit: this.memoryLimit });
+      const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode };
+      const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, opts);
       const timings = { aggregate_ms: performance.now() - t0 };
-      return new Aggregate({ ...res, width: this.width, height: this.height, agg, xRange, yRange, timings, ncat: cat ? pts.ncat : 0 });
+      return new Aggregate({
+        ...res,
+        width: this.width,
+        height: this.height,
+        agg: split ? 'count_cat' : agg,
+        xRange,
+        yRange,
+        timings,
+        ncat: split ? 2 : cat ? pts.ncat : 0,
+      });
     } finally {
       if (!resident) pts.destroy();
     }
@@ -1270,12 +1345,16 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg) {
 const ENTRY_POINT = { count: 'count', count_cat: 'count_cat', min: 'min_key', max: 'max_key', sum: 'sum_fixed', mean: 'sum_fixed' };
 const PARAMS_BYTES = 80;
 
-async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu = false } = {}) {
+async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) {
+  const { keepOnGpu = false, selection = null, selectionMode = 'selected' } = opts;
   const { ctx } = pts;
   const { device } = ctx;
   const view = relativeView(pts, xRange, yRange, width, height);
   const ncell = width * height;
-  const ncat = agg === 'count_cat' ? pts.ncat : 0;
+  const split = selection !== null && selectionMode === 'split';
+  // The split is count_cat with the selected bit as the category.
+  if (split) agg = 'count_cat';
+  const ncat = split ? 2 : agg === 'count_cat' ? pts.ncat : 0;
   // A categorical aggregate holds ncat counters per cell.
   const cellBytes = ncell * Math.max(ncat, 1) * 4;
   const isSum = agg === 'sum' || agg === 'mean';
@@ -1314,12 +1393,24 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu
   f32.set([ylo, yhi, view.yscale], 8);
   new Int32Array(params)[11] = k;
   f32.set([xloLo, xhiLo, yloLo, yhiLo], 12);
-  u32[16] = (pts.hasValues ? FLAG_HAS_VALUES : 0) | (precise ? FLAG_PRECISE : 0);
+  const maskFlags = !selection
+    ? 0
+    : split
+      ? FLAG_MASK_CATEGORY
+      : FLAG_MASK | (selectionMode === 'unselected' ? FLAG_MASK_INVERT : 0);
+  u32[16] = (pts.hasValues ? FLAG_HAS_VALUES : 0) | (precise ? FLAG_PRECISE : 0) | maskFlags;
+  // A mask per call (n / 8 bytes): calls on the same points may overlap between the awaits of
+  // their chunks, so a shared one could change under a running aggregation.
+  let maskBuf = ctx.emptyStorage;
+  if (selection) {
+    maskBuf = ctx.buffer({ size: Math.max(16, selection.words.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(maskBuf, 0, selection.words);
+  }
   const paramBuf = ctx.buffer({ size: PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const entries = (bufs) => bufs.map((buffer, binding) => ({ binding, resource: { buffer } }));
   const bind = device.createBindGroup({
     layout: ctx.bindLayout,
-    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, pts.cBuf, out, pts.rBuf ?? ctx.emptyStorage]),
+    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, pts.cBuf, out, pts.rBuf ?? ctx.emptyStorage, maskBuf]),
   });
 
   // Each chunk gets its own submission and is awaited so queued GPU work stays bounded.
@@ -1337,6 +1428,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, { keepOnGpu
     await ctx.workDone();
   }
   paramBuf.destroy();
+  if (selection) maskBuf.destroy();
 
   // Resolve the raw accumulators into one value buffer: u32 for count, f32 (NaN = empty)
   // otherwise. Shading and readback both consume this single buffer.

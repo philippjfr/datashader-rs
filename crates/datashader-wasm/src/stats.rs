@@ -173,6 +173,33 @@ impl Points {
         Ok(cells_f32(cells))
     }
 
+    /// Counts every row by whether `selection` holds it: a Uint32Array of
+    /// `height * width * 2` with `[unselected, selected]` per cell, for drawing a selection
+    /// over a dimmed base from one aggregate. Rows are counted whatever their values.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = countSplit, unchecked_return_type = "Uint32Array")]
+    pub fn count_split(
+        &self,
+        selection: &Selection,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+        #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
+    ) -> Result<JsValue, JsError> {
+        let cells = self.aggregate_agg(
+            crate::Agg::CountSplit,
+            [x_min, x_max, y_min, y_max],
+            width,
+            height,
+            memory_limit,
+            Some(selection),
+        )?;
+        Ok(cells_f32(cells))
+    }
+
     /// Like `aggregateSelected`, but float reductions return a Float64Array.
     #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(
@@ -248,6 +275,32 @@ mod tests {
                     assert_eq!(c.iter().sum::<u32>(), 6);
                 }
             }
+            let (xr, yr) = ((1e6, 1e6 + 1.0), (0.0, 1.0));
+            let split = all.run_selected(Agg::CountSplit, Some(&sel), xr, yr, 8, 6, 1e9);
+            let Cells::U32(split) = split.unwrap() else {
+                panic!("count_split gives counts")
+            };
+            let count = |s: &Selection| match all.run_selected(
+                Agg::Reduce(Reduction::Count),
+                Some(s),
+                xr,
+                yr,
+                8,
+                6,
+                1e9,
+            ) {
+                Ok(Cells::U32(c)) => c,
+                _ => panic!("count gives counts"),
+            };
+            let (on, off) = (count(&sel), count(&sel.not()));
+            for c in 0..48 {
+                assert_eq!(
+                    [split[2 * c], split[2 * c + 1]],
+                    [off[c], on[c]],
+                    "{dtype:?}"
+                );
+            }
+            assert!(all.run(Agg::CountSplit, xr, yr, 8, 6, 1e9).is_err());
         }
     }
 }

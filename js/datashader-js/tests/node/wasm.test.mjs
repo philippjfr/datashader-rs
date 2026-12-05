@@ -215,3 +215,49 @@ test('src: wasm streamed appends and ring-buffer rollover match the cpu backend'
   for (const pts of Object.values(streamed)) pts.destroy();
   full.destroy();
 });
+
+test('src: wasm aggregates a selection like the gathered rows', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  const { x, y, v, c } = data(5_001, 7);
+  const n = x.length;
+  const flags = Array.from({ length: n }, (_, i) => (i * 2654435761) % 7 < 3);
+  const sel = ds.Selection.fromBools(flags);
+  const gather = (a, keep) => a.filter((_, i) => flags[i] === keep);
+  const opts = { categories: c, ncat: 4 };
+  // Spare capacity: rows past n must never count, even for the unselected rows.
+  const w = await ds.upload(x, y, v, { backend: 'wasm', capacity: n + 100, ...opts });
+  const cv = new ds.Canvas({ width: 31, height: 17, xRange: [1e6, 1e6 + 1], yRange: [0, 1] });
+  for (const [mode, keep] of [['selected', true], ['unselected', false]]) {
+    const g = await ds.upload(gather(x, keep), gather(y, keep), gather(v, keep), {
+      backend: 'wasm',
+      categories: gather(c, keep),
+      ncat: 4,
+    });
+    for (const agg of AGGS) {
+      const a = await cv.points(w, null, { agg, selection: sel, selectionMode: mode });
+      const b = await cv.points(g, null, { agg });
+      same(a.data, b.data);
+    }
+    g.destroy();
+  }
+  const split = await cv.points(w, null, { selection: sel, selectionMode: 'split' });
+  assert.equal(split.agg, 'count_cat');
+  assert.equal(split.ncat, 2);
+  // The split counts rows, so compare with points that have no values (count would skip NaN).
+  const wc = await ds.upload(x, y, null, { backend: 'wasm' });
+  const on = await cv.points(wc, null, { selection: sel });
+  const off = await cv.points(wc, null, { selection: sel, selectionMode: 'unselected' });
+  wc.destroy();
+  for (let i = 0; i < on.data.length; i++) {
+    assert.equal(split.data[2 * i], off.data[i]);
+    assert.equal(split.data[2 * i + 1], on.data[i]);
+  }
+  await assert.rejects(cv.points(w, null, { selection: new ds.Selection(n + 1) }), /rows/);
+  await assert.rejects(cv.points(w, null, { agg: 'sum', selection: sel, selectionMode: 'split' }), /split/);
+  await assert.rejects(cv.points(w, null, { selection: sel, selectionMode: 'both' }), /selectionMode/);
+  const j = await ds.upload(x, y, v, { backend: 'cpu' });
+  await assert.rejects(cv.points(j, null, { selection: sel }), ds.NotSupportedError);
+  w.destroy();
+});
