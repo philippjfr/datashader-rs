@@ -22,8 +22,22 @@ means = datashader_rs.points_aggregate(
 
 - `points_aggregate(x, y, x_range, y_range, width, height, reduction, values=None, parallel=False, strategy="auto")` returns a `(height, width)` array. `reduction` is `count`, `sum`, `min`, `max` or `mean`. `count` returns uint32 with 0 for empty pixels; the others float64 with NaN. `count` with `values` counts only non-NaN values, like `ds.count('v')`.
 - `points_count_cat(x, y, codes, ncat, x_range, y_range, width, height, parallel=False)` returns a `(height, width, ncat)` uint32 array from int32 category codes, like `ds.by('cat', ds.count())`. Codes outside `0..ncat` (pandas uses -1 for missing) are skipped.
-- Inputs are contiguous float64 arrays. NaN or out-of-range coordinates are dropped and NaN values skipped. The pixel mapping is datashader's, so counts, minima and maxima match exactly; parallel sums and means differ only by summation order.
+- Inputs are contiguous float32 or float64 arrays; when x, y and values are all float32 they are aggregated without a conversion. NaN or out-of-range coordinates are dropped and NaN values skipped. The pixel mapping is datashader's, so counts, minima and maxima match exactly; parallel sums and means differ only by summation order.
 - The GIL is released while aggregating. `parallel=True` uses all cores; `strategy="auto"` then picks between per-thread canvases and a tiled pass. `auto_strategy(...)` reports its choice.
+
+## Arrow IPC
+
+`read_ipc(source)` reads an Arrow IPC stream or file (bytes, any buffer, or a path, which is memory-mapped) without pyarrow. Columns are numpy arrays that view the input when they are one record batch without nulls, so float32 coordinates go into `points_aggregate` with no copy at all:
+
+```python
+table = datashader_rs.read_ipc("cells.arrows")
+agg = datashader_rs.points_count_cat(
+    table["umap_x"], table["umap_y"], table.codes("cell_type"),
+    len(table.categories("cell_type")), (-12, 12), (-12, 12), 800, 600,
+)
+```
+
+Dictionary-encoded string columns read as int32 codes with `table.categories(name)` for the strings; nulls become NaN in float columns and -1 in codes. Other column types are listed in `table.names` but raise `TypeError` when read, and compressed IPC is not supported.
 
 ## Selections
 

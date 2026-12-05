@@ -18,6 +18,8 @@ default = ["parallel"]
 parallel = ["dep:rayon"]
 # The aggregate wire format (`wire` module): header, filters and deflate compression.
 wire = ["dep:flate2"]
+# The `arrow` module: an Arrow IPC reader with no dependencies.
+arrow = []
 
 [dependencies]
 rayon = { workspace = true, optional = true }

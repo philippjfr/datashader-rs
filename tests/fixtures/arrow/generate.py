@@ -1,0 +1,132 @@
+"""Write the Arrow IPC fixtures and expected.json with pyarrow.
+
+The fixtures are committed, so the readers' tests (Rust core, Python, datashader.js) need no
+pyarrow. Regenerate with any pyarrow >= 12: python tests/fixtures/arrow/generate.py
+"""
+
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.ipc as ipc
+
+HERE = Path(__file__).parent
+NAMES = ["alpha", "beta", "gamma", "delta", "épsilon"]
+
+
+def frame(start, n, nulls=False, ndict=4):
+    rows = range(start, start + n)
+    x = [i * 0.25 - 3.0 for i in rows]
+    y = [math.sin(i) * 10.0 for i in rows]
+    v = [None if nulls and i % 7 == 3 else (i % 11) * 0.125 for i in rows]
+    codes = [None if nulls and i % 5 == 4 else i % ndict for i in rows]
+    cat = pa.DictionaryArray.from_arrays(pa.array(codes, pa.int32()), pa.array(NAMES[:ndict]))
+    return {
+        "x": pa.array(x, pa.float64()),
+        "tags": pa.array([[i, i + 1] for i in rows], pa.list_(pa.int32())),
+        "y": pa.array(y, pa.float32()),
+        "flag": pa.array([i % 2 == 0 for i in rows], pa.bool_()),
+        "label": pa.array([f"row{i}" for i in rows], pa.string()),
+        "v": pa.array(v, pa.float32()),
+        "cat": cat,
+        "code8": pa.array([i % 3 for i in rows], pa.int8()),
+        "u16": pa.array([i * 3 for i in rows], pa.uint16()),
+        "i64": pa.array([None if nulls and i % 6 == 0 else i - 10 for i in rows], pa.int64()),
+    }
+
+
+def table(batches):
+    return pa.Table.from_batches([pa.RecordBatch.from_arrays(list(b.values()), names=list(b)) for b in batches])
+
+
+def write_stream(path, batches, **options):
+    tbl = table(batches)
+    with ipc.new_stream(path, tbl.schema, options=ipc.IpcWriteOptions(**options)) as w:
+        for b in tbl.to_batches():
+            w.write_batch(b)
+    return path
+
+
+def write_file(path, batches):
+    tbl = table(batches).unify_dictionaries()
+    with ipc.new_file(path, tbl.schema) as w:
+        w.write_table(tbl)
+    return path
+
+
+def py(v):
+    if isinstance(v, float) and math.isnan(v):
+        return None
+    return v
+
+
+def expected(path):
+    """What pyarrow reads back from `path`, so the readers are held to the bytes on disk."""
+    data = path.read_bytes()
+    tbl = (ipc.open_file if data.startswith(b"ARROW1") else ipc.open_stream)(data).read_all()
+    cols = {}
+    for name in tbl.column_names:
+        col = tbl.column(name)
+        if pa.types.is_dictionary(col.type):
+            # Deltas only grow the dictionary, so the last chunk's holds every code.
+            dictionary = col.chunks[-1].dictionary.to_pylist() if col.num_chunks else []
+            cols[name] = {
+                "type": "dictionary",
+                "codes": [
+                    -1 if c is None else c
+                    for chunk in col.chunks
+                    for c in chunk.indices.to_pylist()
+                ],
+                "categories": dictionary,
+            }
+        elif pa.types.is_floating(col.type) or pa.types.is_integer(col.type):
+            cols[name] = {"type": str(col.type), "values": [py(v) for v in col.to_pylist()]}
+        else:
+            cols[name] = {"type": "unsupported"}
+    return {"num_rows": tbl.num_rows, "columns": cols}
+
+
+def main():
+    cases = {}
+    cases["single.arrows"] = expected(write_stream(HERE / "single.arrows", [frame(0, 40)]))
+    cases["single.arrow"] = expected(write_file(HERE / "single.arrow", [frame(0, 40)]))
+    # The dictionary grows from batch to batch, written as deltas in the stream.
+    chunked = [
+        frame(0, 17, nulls=True, ndict=3),
+        frame(17, 23, nulls=True, ndict=4),
+        frame(40, 9, nulls=True, ndict=5),
+    ]
+    cases["chunked.arrows"] = expected(
+        write_stream(HERE / "chunked.arrows", chunked, emit_dictionary_deltas=True)
+    )
+    cases["chunked.arrow"] = expected(write_file(HERE / "chunked.arrow", chunked))
+    cases["empty.arrows"] = expected(write_stream(HERE / "empty.arrows", [frame(0, 0)]))
+    small = frame(0, 30, ndict=5)
+    small["cat"] = pa.DictionaryArray.from_arrays(
+        pa.array([i % 5 for i in range(30)], pa.int8()), pa.array(NAMES, pa.large_string())
+    )
+    cases["int8_index.arrows"] = expected(write_stream(HERE / "int8_index.arrows", [small]))
+
+    errors = {}
+    write_stream(HERE / "lz4.arrows", [frame(0, 40)], compression="lz4")
+    errors["lz4.arrows"] = "compress"
+    # Batches whose dictionaries differ and are not deltas: a replacement mid-stream.
+    a = frame(0, 10)
+    b = frame(10, 10)
+    b["cat"] = pa.DictionaryArray.from_arrays(pa.array([0] * 10, pa.int32()), pa.array(["zeta"]))
+    write_stream(HERE / "replacement.arrows", [a, b])
+    errors["replacement.arrows"] = "replacement"
+    data = (HERE / "single.arrows").read_bytes()
+    (HERE / "truncated.arrows").write_bytes(data[: len(data) // 2])
+    errors["truncated.arrows"] = "past the end"
+
+    files = sorted(list(cases) + list(errors))
+    sha = {f: hashlib.sha256((HERE / f).read_bytes()).hexdigest() for f in files}
+    out = {"pyarrow": pa.__version__, "cases": cases, "errors": errors, "sha256": sha}
+    (HERE / "expected.json").write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()
