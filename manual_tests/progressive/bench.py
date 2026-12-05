@@ -24,6 +24,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
@@ -63,7 +64,11 @@ APP = textwrap.dedent(
             import server_stub
             aggregate = server_stub.aggregate
             print("server: numpy stand-in", flush=True)
-        ProgressiveStart(r, data, aggregate=aggregate)
+        p = ProgressiveStart(r, data, aggregate=aggregate)
+        r.on_change(
+            "capabilities",
+            lambda attr, old, new: print(f"decision: {{p.decision.mode}} ({{p.decision.detail}})", flush=True),
+        )
     fig.renderers.append(r)
     curdoc().add_root(fig)
     """
@@ -90,6 +95,12 @@ def main():
     # The load target of benchmarks/targets.py: 100 Mbit/s each way, 20 ms latency. 0 is unthrottled.
     ap.add_argument("--mbits", type=float, default=100)
     ap.add_argument("--latency-ms", type=float, default=20)
+    ap.add_argument(
+        "--wait-s",
+        type=float,
+        default=120,
+        help="Longest wait for the switch to the client.",
+    )
     opts = ap.parse_args()
 
     spec = importlib.util.spec_from_file_location(
@@ -151,22 +162,28 @@ def main():
                             first = pg.wait_for_function(
                                 FIRST, timeout=300_000, polling=5
                             ).json_value()
-                            done = pg.wait_for_function(
-                                CLIENT, timeout=300_000, polling=5
-                            ).json_value()
+                            try:
+                                done = round(
+                                    pg.wait_for_function(
+                                        CLIENT, timeout=opts.wait_s * 1000, polling=5
+                                    ).json_value()
+                                )
+                            except PlaywrightTimeout:
+                                # The resolver kept the plot on the server (see "decision:").
+                                done = None
                             active = pg.evaluate(
                                 "() => window.__ds().r.model.active_backend"
                             )
-                            row = dict(
-                                rows=rows,
-                                backend=backend,
-                                active=active,
-                                mode=mode,
-                                rep=rep,
-                                mbits=opts.mbits,
-                                first_frame_ms=round(first),
-                                client_ms=round(done),
-                            )
+                            row = {
+                                "rows": rows,
+                                "backend": backend,
+                                "active": active,
+                                "mode": mode,
+                                "rep": rep,
+                                "mbits": opts.mbits,
+                                "first_frame_ms": round(first),
+                                "client_ms": done,
+                            }
                             print(json.dumps(row), flush=True)
                             results.append(row)
                             pg.close()
