@@ -2,6 +2,7 @@
 complete. Run under the browser lock (pixi run -e js test-bench)."""
 
 import json
+import socket
 import sys
 from pathlib import Path
 
@@ -42,6 +43,19 @@ def test_checksum_mismatch_stops_the_run(tmp_path):
     np.save(tmp_path / "x_f32.npy", arr)
     with pytest.raises(SystemExit, match="SHA256SUMS"):
         targets.open_data(tmp_path, 1000, tmp_path)
+
+
+def test_server_stays_inside_its_roots():
+    srv, _ = targets.server({})
+    try:
+        for path in ("/_wasm/" + "../" * 12 + "etc/hostname", "/" + "../" * 12 + "etc/hostname"):
+            with socket.create_connection(srv.server_address) as s:
+                s.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+                status = s.makefile("rb").readline()
+            assert b" 404 " in status, (path, status)
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 @pytest.fixture(scope="module")

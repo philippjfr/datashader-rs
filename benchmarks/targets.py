@@ -231,7 +231,9 @@ def server(cols):
         def translate_path(self, path):
             path = path.split("?")[0]
             if path.startswith("/_wasm/"):
-                return str(WASM_PKG / path.removeprefix("/_wasm/"))
+                # Resolved and checked, so "/_wasm/../.." cannot reach files outside the pkg.
+                p = (WASM_PKG / path.removeprefix("/_wasm/")).resolve()
+                return str(p) if p.is_relative_to(WASM_PKG.resolve()) else ""
             if path.startswith("/_bench/"):
                 return str(HERE / Path(path).name)
             return super().translate_path(path)
