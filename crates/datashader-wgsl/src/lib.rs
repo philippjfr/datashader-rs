@@ -63,20 +63,41 @@ pub fn fixed_exponent(max: f32) -> i32 {
     k
 }
 
-/// Decodes one `sum_fixed` cell `[w0, w1, w2, count, flags]` accumulated with exponent `k`:
-/// `(sum, count)` with NaN for an empty cell or one with both infinities.
-pub fn decode_sum(w: &[u32], k: i32) -> (f64, u32) {
+/// Decodes one `sum_fixed` cell `[w0, w1, w2, count, flags]` accumulated with exponent `k`
+/// (pass `scale = 2^-k`, see [`sum_scale`]): `(sum, count)` with NaN for an empty cell or one
+/// with both infinities. The 96-bit integer is converted in f64 with at most two roundings,
+/// far below the f32 the kernels quantized from.
+#[inline]
+pub fn decode_sum(w: &[u32], scale: f64) -> (f64, u32) {
     let n = w[3];
     let s = match (n, w[4]) {
         (0, _) | (_, 3) => f64::NAN,
         (_, 1) => f64::INFINITY,
         (_, 2) => f64::NEG_INFINITY,
         _ => {
-            let q = ((w[2] as i32 as i128) << 64) | ((w[1] as i128) << 32) | w[0] as i128;
-            q as f64 * 2f64.powi(-k)
+            // Convert the magnitude, so small negative sums do not cancel between words.
+            let lo = (w[1] as u64) << 32 | w[0] as u64;
+            let neg = w[2] & 0x8000_0000 != 0;
+            let (lo, hi) = if neg {
+                let l = (!lo).wrapping_add(1);
+                (l, (!w[2]).wrapping_add((l == 0) as u32))
+            } else {
+                (lo, w[2])
+            };
+            let m = hi as f64 * 18446744073709551616.0 + lo as f64;
+            if neg {
+                -m * scale
+            } else {
+                m * scale
+            }
         }
     };
     (s, n)
+}
+
+/// `2^-k`, the factor [`decode_sum`] applies for fixed-point exponent `k`.
+pub fn sum_scale(k: i32) -> f64 {
+    2f64.powi(-k)
 }
 
 /// Splits `v` (a coordinate minus the origin, in f64) into the f32 `hi` the kernels read and
@@ -150,11 +171,16 @@ mod tests {
             let u = q as u128;
             [u as u32, (u >> 32) as u32, (u >> 64) as u32, n, f]
         };
-        assert_eq!(decode_sum(&words(-3 << 10, 2, 0), 10), (-3.0, 2));
-        assert_eq!(decode_sum(&words(5 << 70, 1, 0), 70), (5.0, 1));
-        assert_eq!(decode_sum(&words(0, 1, 1), 0).0, f64::INFINITY);
-        assert!(decode_sum(&words(0, 2, 3), 0).0.is_nan());
-        assert!(decode_sum(&words(7, 0, 0), 0).0.is_nan());
+        let d = |q, n, f, k| decode_sum(&words(q, n, f), sum_scale(k));
+        assert_eq!(d(-3 << 10, 2, 0, 10), (-3.0, 2));
+        assert_eq!(d(5 << 70, 1, 0, 70), (5.0, 1));
+        assert_eq!(
+            d(-(1 << 93) - (1 << 40), 1, 0, 40),
+            (-(2f64.powi(53)) - 1.0, 1)
+        );
+        assert_eq!(d(0, 1, 1, 0).0, f64::INFINITY);
+        assert!(d(0, 2, 3, 0).0.is_nan());
+        assert!(d(7, 0, 0, 0).0.is_nan());
     }
 
     #[test]

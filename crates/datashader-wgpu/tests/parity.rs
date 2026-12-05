@@ -384,3 +384,15 @@ fn deep_zoom_far_from_origin() {
     let full = Canvas::new((0.0, 500_001.0), (0.0, 1.0), 800, 4).unwrap();
     assert!(!pts.precise(&full));
 }
+
+/// A small negative sum is the 96-bit two's complement of a small magnitude, with every high
+/// bit set; decoding the signed words directly cancels to the wrong value.
+#[test]
+fn small_negative_sum() {
+    let Some(ctx) = ctx() else { return };
+    let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 2, 1).unwrap();
+    let (x, y, v) = ([0.1, 0.1, 0.9], [0.5; 3], [1.0, -1.5, 1e6]);
+    let pts = Points::new(ctx, &x, &y, Some(&v)).unwrap();
+    let (grid, _) = aggregate(ctx, &pts, Reduction::Sum, &canvas).unwrap();
+    assert_eq!(grid.data.as_f64().unwrap(), &[-0.5, 1e6][..]);
+}

@@ -1041,7 +1041,7 @@ pub async fn aggregate_async(
         ),
     };
     let mean = reduction == Reduction::Mean;
-    let vexp = pts.vexp;
+    let scale = datashader_wgsl::sum_scale(pts.vexp);
     let decode = |raw: &[u32]| -> Output {
         let keys = |invert: bool| {
             raw[..cells]
@@ -1061,7 +1061,7 @@ pub async fn aggregate_async(
                 raw[..stride * cells]
                     .chunks_exact(stride)
                     .map(|w| {
-                        let (s, n) = datashader_wgsl::decode_sum(w, vexp);
+                        let (s, n) = datashader_wgsl::decode_sum(w, scale);
                         if mean {
                             s / n as f64
                         } else {
