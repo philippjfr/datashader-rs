@@ -1,0 +1,210 @@
+import json
+from pathlib import Path
+
+import datashader as ds
+import numpy as np
+import pandas as pd
+import pytest
+from datashader_rs import AggregationService, decode_aggregate, encode_aggregate, server
+
+FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
+WIDTH, HEIGHT = 41, 27
+X_RANGE, Y_RANGE = (-2.5, 3.0), (1.0, 4.25)
+
+
+@pytest.fixture(scope="module")
+def df():
+    rng = np.random.default_rng(3)
+    n = 30_000
+    x = rng.uniform(X_RANGE[0] - 0.5, X_RANGE[1] + 0.5, n)
+    y = rng.uniform(Y_RANGE[0] - 0.5, Y_RANGE[1] + 0.5, n)
+    v = rng.normal(size=n)
+    for arr in (x, y, v):
+        arr[rng.choice(n, n // 25, replace=False)] = np.nan
+    cat = pd.Categorical.from_codes(rng.integers(-1, 5, n), list("abcde"))
+    return pd.DataFrame({"x": x, "y": y, "v": v, "cat": cat})
+
+
+def canvas():
+    return ds.Canvas(plot_width=WIDTH, plot_height=HEIGHT, x_range=X_RANGE, y_range=Y_RANGE)
+
+
+def request(reduction, column=None, id=7):
+    return {
+        "id": id,
+        "x_range": list(X_RANGE),
+        "y_range": list(Y_RANGE),
+        "width": WIDTH,
+        "height": HEIGHT,
+        "reduction": reduction,
+        "column": column,
+    }
+
+
+def assert_matches(got, expected, exact):
+    assert got.shape == expected.shape
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))
+    if exact:
+        np.testing.assert_array_equal(got, expected)
+    else:
+        np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("reduction", ["count", "sum", "min", "max", "mean"])
+def test_service_matches_datashader(df, reduction):
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]})
+    column = None if reduction == "count" else "v"
+    payload = svc.handle(request(reduction, column))
+    agg, header = decode_aggregate(payload)
+    agg_fn = getattr(ds, reduction)
+    expected = canvas().points(df, "x", "y", agg_fn() if column is None else agg_fn("v")).values
+    if reduction == "count":
+        assert agg.dtype == np.uint32
+        np.testing.assert_array_equal(agg, expected)
+    else:
+        assert_matches(agg, expected, exact=reduction in ("min", "max"))
+    assert header["id"] == 7
+    assert header["reduction"] == reduction
+    assert header["x_range"] == X_RANGE and header["y_range"] == Y_RANGE
+    nonempty = agg[agg > 0] if reduction == "count" else agg[~np.isnan(agg)]
+    assert header["span"] == (nonempty.min(), nonempty.max())
+
+
+def test_service_count_cat_matches_datashader(df):
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]})
+    agg, header = decode_aggregate(svc.handle(request("count_cat", "cat")))
+    # Datashader counts missing categories (code -1) in the last category; the core skips them.
+    expected = canvas().points(df[df["cat"].notna()], "x", "y", ds.by("cat", ds.count())).values
+    assert agg.shape == (HEIGHT, WIDTH, 5) and header["ncat"] == 5
+    np.testing.assert_array_equal(agg, expected)
+    totals = agg.sum(axis=2)
+    assert header["span"] == (totals[totals > 0].min(), totals.max())
+
+
+def test_float32_columns_match_float64_mapping(df):
+    x32, y32 = df["x"].to_numpy(np.float32), df["y"].to_numpy(np.float32)
+    got = server.aggregate(x32, y32, x_range=X_RANGE, y_range=Y_RANGE, width=WIDTH, height=HEIGHT)
+    f32 = pd.DataFrame({"x": x32, "y": y32})
+    np.testing.assert_array_equal(got, canvas().points(f32, "x", "y", ds.count()).values)
+
+
+def test_mask_restricts_rows(df):
+    mask = df["v"].to_numpy() > 0
+    got = server.aggregate(
+        df["x"],
+        df["y"],
+        x_range=X_RANGE,
+        y_range=Y_RANGE,
+        width=WIDTH,
+        height=HEIGHT,
+        mask=mask,
+    )
+    expected = canvas().points(df[mask], "x", "y", ds.count()).values
+    np.testing.assert_array_equal(got, expected)
+
+
+def test_arrow_columns(df):
+    pa = pytest.importorskip("pyarrow")
+    svc = AggregationService(
+        pa.array(df["x"]),
+        pa.chunked_array([pa.array(df["y"])]),
+        {"cat": pa.DictionaryArray.from_pandas(df["cat"])},
+    )
+    agg, _ = decode_aggregate(svc.handle(request("count_cat", "cat")))
+    expected = canvas().points(df[df["cat"].notna()], "x", "y", ds.by("cat", ds.count())).values
+    np.testing.assert_array_equal(agg, expected)
+
+
+def test_backend_hook(df):
+    calls = []
+
+    def fake(x, y, **kw):
+        calls.append(kw)
+        return np.zeros((kw["height"], kw["width"]), np.uint32)
+
+    server.register_backend("fake", fake)
+    try:
+        svc = AggregationService(df["x"], df["y"], backend="fake")
+        agg, _ = decode_aggregate(svc.handle(request("count")))
+        assert agg.sum() == 0 and calls[0]["reduction"] == "count"
+        assert "fake" in server.backends()
+    finally:
+        server._BACKENDS.pop("fake")
+    with pytest.raises(ValueError, match="unknown backend"):
+        AggregationService(df["x"], df["y"], backend="nope").aggregate(request("count"))
+
+
+def test_service_rejects_bad_requests(df):
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, max_cells=1000)
+    with pytest.raises(ValueError, match="max_cells"):
+        svc.aggregate(request("count"))
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]})
+    for req, match in [
+        (request("mean"), "needs a values column"),
+        (request("mean", "w"), "unknown values column"),
+        (request("count_cat", "v"), "categorical"),
+        (request("median", "v"), "unknown reduction"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            svc.aggregate(req)
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.float32, np.float64])
+@pytest.mark.parametrize("codec,filters", [("deflate", None), ("none", 0), ("deflate", 2)])
+def test_encode_round_trip(dtype, codec, filters):
+    rng = np.random.default_rng(0)
+    reduction = "count" if dtype == np.uint32 else "mean"
+    agg = rng.integers(0, 50, (13, 17)).astype(dtype)
+    if dtype != np.uint32:
+        agg[agg < 10] = np.nan
+    data = encode_aggregate(agg, reduction, (0, 1), (2, 3), id=2**40, codec=codec, filters=filters)
+    got, header = decode_aggregate(data)
+    assert got.dtype == dtype and header["id"] == 2**40 and header["codec"] == codec
+    np.testing.assert_array_equal(got.view(np.uint8), agg.view(np.uint8))
+
+
+def test_encode_rejects_mismatches():
+    with pytest.raises(ValueError, match="cannot be float64"):
+        encode_aggregate(np.zeros((2, 2)), "count", (0, 1), (0, 1))
+    with pytest.raises(ValueError, match="ncat"):
+        encode_aggregate(np.zeros((2, 2, 3), np.uint32), "count", (0, 1), (0, 1))
+    with pytest.raises(ValueError, match="C-contiguous"):
+        encode_aggregate(np.zeros((4, 4), np.uint32)[:, ::2], "count", (0, 1), (0, 1))
+    with pytest.raises(ValueError, match="DSAG"):
+        decode_aggregate(b"nope" * 30)
+
+
+def fixture_cases():
+    return json.loads((FIXTURES / "manifest.json").read_text())
+
+
+@pytest.mark.parametrize("case", fixture_cases(), ids=lambda c: c["name"])
+def test_shared_fixtures(case):
+    data = (FIXTURES / case["file"]).read_bytes()
+    agg, header = decode_aggregate(data)
+    expected = np.array(
+        [np.nan if v is None else v for v in case["values"]], dtype=case["dtype"]
+    ).reshape(case["shape"])
+    assert agg.dtype == expected.dtype and header["id"] == case["id"]
+    np.testing.assert_array_equal(agg.view(np.uint8), expected.view(np.uint8))
+    span = tuple(np.nan if v is None else v for v in case["span"])
+    np.testing.assert_array_equal(header["span"], span)
+    again = encode_aggregate(
+        agg,
+        case["reduction"],
+        tuple(case["x_range"]),
+        tuple(case["y_range"]),
+        id=case["id"],
+        **case["options"],
+    )
+    assert again == data
+
+
+def test_request_aliases_and_float32_payload(df):
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, value_dtype="float32")
+    req = request("mean", "v")
+    alias = {**req, "agg": req.pop("reduction"), "values": req.pop("column"), "category": None}
+    got, header = decode_aggregate(svc.handle(alias))
+    assert header["dtype"] == "float32" and header["reduction"] == "mean"
+    expected = canvas().points(df, "x", "y", ds.mean("v")).values.astype(np.float32)
+    np.testing.assert_array_equal(got, expected)

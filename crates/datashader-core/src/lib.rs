@@ -38,6 +38,8 @@
 //!   [`Options::parallel`] is set, choosing between per-thread grids and tiling (see
 //!   [`Strategy`]). Without it every call runs on the calling thread and the crate has no
 //!   dependencies, which is what `wasm32-unknown-unknown` builds use.
+//! - `wire`: the [`wire`] module, which encodes and decodes aggregates for sending to a
+//!   client that shades them (pulls in `flate2` with its pure-Rust backend).
 
 mod auto;
 mod axis;
@@ -53,6 +55,8 @@ pub mod spread;
 mod strategy;
 #[cfg(feature = "parallel")]
 mod tiled;
+#[cfg(feature = "wire")]
+pub mod wire;
 
 pub use crate::axis::{Axis, Canvas};
 pub use crate::error::Error;

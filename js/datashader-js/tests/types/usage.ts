@@ -1,21 +1,28 @@
 // Compile-only check that the generated declarations describe the public API usefully.
 import {
   Aggregate,
+  CAPABILITIES_VERSION,
   Canvas,
   CMAPS,
   DeviceLostError,
   Points,
   Selection,
+  aggregateFromWire,
+  decodeAggregate,
   dynspreadAggregate,
   gpuInfo,
+  measureBandwidth,
   normalize,
   onDeviceLost,
   registerBackend,
   select,
   shade,
   shadeToCanvas,
+  capabilities,
   upload,
   type Backend,
+  type BandwidthEstimate,
+  type Capabilities,
   type ShadeOptions,
 } from 'datashader-js';
 import * as bundle from 'datashader-js/bundle';
@@ -39,6 +46,10 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const { lo, hi } = normalize(agg as { data: Float32Array }, 'eq_hist');
   const spread: { data: Float32Array; px: number } = dynspreadAggregate(new Float32Array(4), 2, 2);
   const info = await gpuInfo();
+  const caps: Capabilities = await capabilities({ bandwidthUrl: '/probe.bin', bandwidthTimeoutMs: 2000 });
+  const maxBind: number | undefined = caps.webgpu?.limits.max_storage_buffer_binding_size;
+  const simd: boolean = caps.wasm.simd && caps.version === CAPABILITIES_VERSION;
+  const bw: BandwidthEstimate | null = await measureBandwidth('/probe.bin');
   const unsubscribe: () => boolean = onDeviceLost(({ reason }) => console.log(reason));
   const backend: Backend = { upload: (xs, ys, values, ox, oy) => new Points({ backend: 'mine', n: xs.length, ox, oy, hasValues: values !== null, hasCats: false, ncat: 0 }) };
   registerBackend('mine', () => backend, { auto: false });
@@ -57,6 +68,14 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   await cvs.points(x, y, { agg: 'median' });
   // @ts-expect-error unknown normalization
   shade(agg, { how: 'sqrt' });
+
+  const wire = await decodeAggregate(new ArrayBuffer(96));
+  const id: bigint = wire.id;
+  const values: Uint32Array | Float32Array | Float64Array = wire.data;
+  const served = await aggregateFromWire(new Uint8Array(96));
+  const span: [number, number] = served.wire.span;
+  shade(served);
+  void id, values, span;
 }
 
 export function selections(expr: Float32Array): Uint8Array {

@@ -7,7 +7,8 @@ on the GPU. `datashader_rs.tf` shades and spreads aggregates like
 
 `Selection` is a row bitmask with set operations and a compact wire encoding shared with
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
-polygon, radius and nearest-neighbour selection queries.
+polygon, radius and nearest-neighbour selection queries. `datashader_rs.server` aggregates
+for clients that shade the aggregate themselves and encodes it in the aggregate wire format.
 """
 
 from ._native import (
@@ -15,16 +16,22 @@ from ._native import (
     SpatialIndex,
     __version__,
     auto_strategy,
+    decode_aggregate,
+    encode_aggregate,
     points_aggregate,
     points_count_cat,
     select,
 )
+from .server import AggregationService
 
 __all__ = [
+    "AggregationService",
     "Selection",
     "SpatialIndex",
     "__version__",
     "auto_strategy",
+    "decode_aggregate",
+    "encode_aggregate",
     "points_aggregate",
     "points_count_cat",
     "select",

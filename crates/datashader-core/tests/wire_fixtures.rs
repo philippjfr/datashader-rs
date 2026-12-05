@@ -1,0 +1,96 @@
+//! Decodes the shared fixtures in tests/fixtures/aggregate-wire (also read by the Python and
+//! JS tests) and checks that encoding the decoded values reproduces the same bytes.
+#![cfg(feature = "wire")]
+
+use std::path::PathBuf;
+
+use datashader_core::wire::{decode, encode, Codec, Data, EncodeOptions, Meta};
+use serde_json::Value;
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/aggregate-wire")
+}
+
+fn pair(v: &Value) -> (f64, f64) {
+    (v[0].as_f64().unwrap(), v[1].as_f64().unwrap())
+}
+
+fn same(a: f64, expected: &Value) -> bool {
+    match expected.as_f64() {
+        Some(e) => a == e,
+        None => a.is_nan(),
+    }
+}
+
+#[test]
+fn shared_fixtures_round_trip() {
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixtures().join("manifest.json")).unwrap())
+            .unwrap();
+    let cases = manifest.as_array().unwrap();
+    assert!(cases.len() >= 5);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let bytes = std::fs::read(fixtures().join(case["file"].as_str().unwrap())).unwrap();
+        let d = decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let h = d.header;
+        assert_eq!(h.reduction.name(), case["reduction"], "{name}");
+        assert_eq!(h.dtype.name(), case["dtype"], "{name}");
+        let shape: Vec<usize> = case["shape"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .collect();
+        assert_eq!(h.shape(), shape, "{name}");
+        assert_eq!(h.id, case["id"].as_u64().unwrap());
+        assert_eq!(h.x_range, pair(&case["x_range"]));
+        assert_eq!(h.y_range, pair(&case["y_range"]));
+        assert!(
+            same(h.span.0, &case["span"][0]) && same(h.span.1, &case["span"][1]),
+            "{name}"
+        );
+
+        let expected = case["values"].as_array().unwrap();
+        let got: Vec<f64> = match &d.data {
+            Data::U32(v) => v.iter().map(|&x| x as f64).collect(),
+            Data::F32(v) => v.iter().map(|&x| x as f64).collect(),
+            Data::F64(v) => v.clone(),
+        };
+        assert_eq!(got.len(), expected.len(), "{name}");
+        for (i, (g, e)) in got.iter().zip(expected).enumerate() {
+            assert!(same(*g, e), "{name}[{i}]: {g} vs {e}");
+            if let Some(sb) = case["signbit"].as_array() {
+                assert_eq!(
+                    g.is_sign_negative(),
+                    sb[i].as_bool().unwrap(),
+                    "{name}[{i}]"
+                );
+            }
+        }
+
+        let opts = &case["options"];
+        let options = EncodeOptions {
+            codec: opts["codec"]
+                .as_str()
+                .map(|c| Codec::from_name(c).unwrap())
+                .unwrap_or(Codec::Deflate),
+            level: opts["level"].as_u64().unwrap_or(1) as u32,
+            filters: opts["filters"].as_u64().map(|f| f as u8),
+        };
+        let meta = Meta {
+            reduction: h.reduction,
+            width: h.width,
+            height: h.height,
+            ncat: h.ncat,
+            id: h.id,
+            x_range: h.x_range,
+            y_range: h.y_range,
+        };
+        assert_eq!(
+            encode(&meta, d.data.as_ref(), &options).unwrap(),
+            bytes,
+            "{name}"
+        );
+    }
+}

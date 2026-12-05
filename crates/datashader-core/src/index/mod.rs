@@ -13,6 +13,14 @@
 //! Selections are written into a bitmask of little-endian `u64` words, bit `i` of word
 //! `i / 64` standing for row `i`, which is the layout of the selection bitmask type. Queries
 //! only set bits, so several queries into the same words take their union.
+//!
+//! With the `parallel` feature, large builds and queries use rayon's thread pool: the build
+//! is a two-level parallel counting sort, and a query walks the top of the block tree on
+//! the calling thread, then hands the blocks it found (fully inside runs, split into
+//! pieces, and boundary subtrees) to the pool. The rows of a block are scattered over the
+//! whole bitmask, so rather than have every thread OR into every word (atomics on shared
+//! cache lines scale poorly), the threads first partition the selected rows by row range,
+//! and then each range's words are set by one thread.
 
 mod polygon;
 mod region;
@@ -34,6 +42,38 @@ pub const DEFAULT_POINTS_PER_CELL: usize = 8;
 /// Most cells (and `u32` offsets) a grid gets: 2^24 cells, 64 MB of offsets.
 const MAX_CELL_BITS: u32 = 24;
 
+/// Fewest indexed points for a parallel build.
+#[cfg(feature = "parallel")]
+const PAR_BUILD_MIN: usize = 1 << 18;
+
+/// Fewest indexed points for a parallel query.
+#[cfg(feature = "parallel")]
+const PAR_QUERY_MIN: usize = 1 << 16;
+
+/// Least estimated work for a parallel query, in rows of fully inside runs: below it, the
+/// pool's overhead (waking threads, partitioning rows) is more than it saves.
+#[cfg(feature = "parallel")]
+const PAR_QUERY_WORK: usize = 1 << 20;
+
+/// Cost of a point in a boundary block relative to one in a fully inside run: it may be
+/// tested against the region, and its coordinates are read from scattered rows.
+#[cfg(feature = "parallel")]
+const BOUNDARY_WEIGHT: usize = 8;
+
+/// A parallel query plans blocks down to `2^PLAN_LEVELS` blocks below the root; deeper
+/// boundary blocks are walked by the pool.
+#[cfg(feature = "parallel")]
+const PLAN_LEVELS: u32 = 12;
+
+/// Fully inside runs are cut into pieces of at most this many rows for the pool.
+#[cfg(feature = "parallel")]
+const PAR_RUN: u32 = 1 << 14;
+
+/// About this many row ranges in a parallel query's partition, so each range's words
+/// (at 1e8 rows, 48 KB) stay in cache while they are set.
+#[cfg(feature = "parallel")]
+const PAR_RANGE_BITS: u32 = 8;
+
 /// Number of `u64` words a bitmask over `len` rows needs.
 pub const fn words_for(len: usize) -> usize {
     len.div_ceil(64)
@@ -42,6 +82,54 @@ pub const fn words_for(len: usize) -> usize {
 #[inline(always)]
 fn set_bit(words: &mut [u64], i: u32) {
     words[(i >> 6) as usize] |= 1u64 << (i & 63);
+}
+
+/// Where a query puts the rows it selects.
+trait Sink {
+    fn set(&mut self, rows: impl Iterator<Item = u32>);
+}
+
+/// Sets the bits directly, one OR per run of rows in the same word.
+impl Sink for &mut [u64] {
+    #[inline]
+    fn set(&mut self, rows: impl Iterator<Item = u32>) {
+        let (mut word, mut mask) = (usize::MAX, 0u64);
+        for i in rows {
+            let w = (i >> 6) as usize;
+            if w != word {
+                if mask != 0 {
+                    self[word] |= mask;
+                }
+                (word, mask) = (w, 0);
+            }
+            mask |= 1u64 << (i & 63);
+        }
+        if mask != 0 {
+            self[word] |= mask;
+        }
+    }
+}
+
+/// One worker's selected rows, split by row range (`row >> shift`).
+#[cfg(feature = "parallel")]
+struct Partition {
+    shift: u32,
+    lists: Vec<Vec<u32>>,
+}
+
+#[cfg(feature = "parallel")]
+impl Sink for Partition {
+    #[inline]
+    fn set(&mut self, rows: impl Iterator<Item = u32>) {
+        for i in rows {
+            self.lists[(i >> self.shift) as usize].push(i);
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn use_pool(work: usize, min: usize) -> bool {
+    work >= min && rayon::current_num_threads() > 1
 }
 
 /// Points bucketed into a Morton-ordered uniform grid. See the [module docs](self).
@@ -83,21 +171,7 @@ impl GridIndex {
                 "the index holds fewer than 2^32 - 1 points, got {len}"
             )));
         }
-        let mut extent = Rect::new(
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for (xi, yi) in x.iter().zip(y) {
-            let (xi, yi) = (xi.to_f64(), yi.to_f64());
-            if xi.is_finite() && yi.is_finite() {
-                extent.x0 = extent.x0.min(xi);
-                extent.x1 = extent.x1.max(xi);
-                extent.y0 = extent.y0.min(yi);
-                extent.y1 = extent.y1.max(yi);
-            }
-        }
+        let extent = extent_of(x, y);
         let (w, h) = (extent.x1 - extent.x0, extent.y1 - extent.y0);
         let (kx, ky) = if extent.x0 > extent.x1 {
             (0, 0)
@@ -141,28 +215,14 @@ impl GridIndex {
 
     /// Counting sort of the finite points by cell key.
     fn sort<T: Float>(&mut self, x: &[T], y: &[T]) {
-        let ncells = 1usize << (self.kx + self.ky);
         let keys = self.keys(x, y);
-        let mut offsets = vec![0u32; ncells + 1];
-        for &k in &keys {
-            if k != u32::MAX {
-                offsets[k as usize + 1] += 1;
-            }
+        let bits = self.kx + self.ky;
+        #[cfg(feature = "parallel")]
+        if use_pool(keys.len(), PAR_BUILD_MIN) {
+            (self.perm, self.offsets) = counting_sort_par(&keys, bits);
+            return;
         }
-        for c in 0..ncells {
-            offsets[c + 1] += offsets[c];
-        }
-        let mut fill = offsets[..ncells].to_vec();
-        let mut perm = vec![0u32; offsets[ncells] as usize];
-        for (i, &k) in keys.iter().enumerate() {
-            if k != u32::MAX {
-                let f = &mut fill[k as usize];
-                perm[*f as usize] = i as u32;
-                *f += 1;
-            }
-        }
-        self.perm = perm;
-        self.offsets = offsets;
+        (self.perm, self.offsets) = counting_sort(&keys, bits);
     }
 
     /// Cell key of every point, `u32::MAX` for points left out.
@@ -290,16 +350,150 @@ impl GridIndex {
                 return Ok(0);
             }
         }
+        #[cfg(feature = "parallel")]
+        if self.perm.len() >= PAR_QUERY_MIN && rayon::current_num_threads() > 1 {
+            return Ok(self.select_par(x, y, region, words, PAR_QUERY_WORK));
+        }
         let mut q = Query {
             index: self,
             x,
             y,
             region,
-            words,
+            sink: words,
             count: 0,
         };
         q.visit(0, self.kx + self.ky);
         Ok(q.count)
+    }
+
+    /// Plans the top of the block tree, then runs the plan on the pool if it holds enough
+    /// candidate points and on this thread otherwise.
+    #[cfg(feature = "parallel")]
+    fn select_par<T: Float, R: Region + ?Sized>(
+        &self,
+        x: &[T],
+        y: &[T],
+        region: &R,
+        words: &mut [u64],
+        min_work: usize,
+    ) -> usize {
+        use rayon::prelude::*;
+
+        let bits = self.kx + self.ky;
+        let mut plan = Vec::new();
+        self.plan(region, 0, bits, bits.saturating_sub(PLAN_LEVELS), &mut plan);
+        let work: usize = plan.iter().map(|t| t.work(self)).sum();
+        if !use_pool(work, min_work) {
+            let mut q = Query {
+                index: self,
+                x,
+                y,
+                region,
+                sink: words,
+                count: 0,
+            };
+            for t in plan {
+                q.run(t);
+            }
+            return q.count;
+        }
+        let mut tasks = Vec::with_capacity(plan.len());
+        for t in plan {
+            match t {
+                Task::Run(lo, hi) => {
+                    let mut a = lo;
+                    while a < hi {
+                        let b = hi.min(a.saturating_add(PAR_RUN));
+                        tasks.push(Task::Run(a, b));
+                        a = b;
+                    }
+                }
+                Task::Block(..) => tasks.push(t),
+            }
+        }
+        // Ranges of `2^shift` rows, a whole number of words each.
+        let shift = (usize::BITS - (self.len - 1).leading_zeros())
+            .saturating_sub(PAR_RANGE_BITS)
+            .max(6);
+        let ranges = ((self.len - 1) >> shift) + 1;
+        // One partition per group of tasks with about equal work: rayon's `fold` would make
+        // one per split, each with its own `ranges` lists to grow.
+        let groups = 2 * rayon::current_num_threads();
+        let per_group = work.div_ceil(groups).max(1);
+        let mut bounds = vec![0];
+        let mut acc = 0;
+        for (j, t) in tasks.iter().enumerate() {
+            acc += t.work(self);
+            if acc >= per_group {
+                bounds.push(j + 1);
+                acc = 0;
+            }
+        }
+        if *bounds.last().unwrap() != tasks.len() {
+            bounds.push(tasks.len());
+        }
+        let parts: Vec<(Partition, usize)> = bounds
+            .par_windows(2)
+            .map(|b| {
+                let mut q = Query {
+                    index: self,
+                    x,
+                    y,
+                    region,
+                    sink: Partition {
+                        shift,
+                        lists: vec![Vec::new(); ranges],
+                    },
+                    count: 0,
+                };
+                for &t in &tasks[b[0]..b[1]] {
+                    q.run(t);
+                }
+                (q.sink, q.count)
+            })
+            .collect();
+        let words = &mut words[..words_for(self.len)];
+        words
+            .par_chunks_mut(1 << (shift - 6))
+            .enumerate()
+            .for_each(|(r, ws)| {
+                let base = r << (shift - 6);
+                for (part, _) in &parts {
+                    for &i in &part.lists[r] {
+                        ws[(i >> 6) as usize - base] |= 1u64 << (i & 63);
+                    }
+                }
+            });
+        parts.iter().map(|(_, c)| c).sum()
+    }
+
+    /// Classifies blocks down to `cut` bits: fully inside ones become runs, boundary blocks
+    /// at `cut` (or small enough to test point by point) become subtrees to walk.
+    #[cfg(feature = "parallel")]
+    fn plan<R: Region + ?Sized>(
+        &self,
+        region: &R,
+        start: u32,
+        bits: u32,
+        cut: u32,
+        out: &mut Vec<Task>,
+    ) {
+        let (lo, hi) = self.range(start, bits);
+        if lo == hi {
+            return;
+        }
+        match region.classify(&self.block_rect(start, bits)) {
+            Coverage::Outside => {}
+            Coverage::Inside => out.push(Task::Run(lo, hi)),
+            Coverage::Partial if bits <= cut || hi - lo <= LEAF_POINTS => {
+                out.push(Task::Block(start, bits))
+            }
+            Coverage::Partial => {
+                let half = 1u32 << (bits - 1);
+                self.plan(region, start, bits - 1, cut, out);
+                self.plan(region, start + half, bits - 1, cut, out);
+            }
+        }
     }
 
     /// The reference `select` is tested and benchmarked against: every point tested.
@@ -431,16 +625,50 @@ impl GridIndex {
     }
 }
 
-struct Query<'a, T, R: ?Sized> {
+/// A unit of a parallel query: a range of `perm` fully inside the region, or a boundary
+/// block (`start`, `bits`) to walk.
+#[cfg(feature = "parallel")]
+#[derive(Clone, Copy, Debug)]
+enum Task {
+    Run(u32, u32),
+    Block(u32, u32),
+}
+
+#[cfg(feature = "parallel")]
+impl Task {
+    fn work(&self, index: &GridIndex) -> usize {
+        match *self {
+            Task::Run(lo, hi) => (hi - lo) as usize,
+            Task::Block(start, bits) => {
+                let (lo, hi) = index.range(start, bits);
+                BOUNDARY_WEIGHT * (hi - lo) as usize
+            }
+        }
+    }
+}
+
+struct Query<'a, T, R: ?Sized, S> {
     index: &'a GridIndex,
     x: &'a [T],
     y: &'a [T],
     region: &'a R,
-    words: &'a mut [u64],
+    sink: S,
     count: usize,
 }
 
-impl<T: Float, R: Region + ?Sized> Query<'_, T, R> {
+impl<T: Float, R: Region + ?Sized, S: Sink> Query<'_, T, R, S> {
+    #[cfg(feature = "parallel")]
+    fn run(&mut self, task: Task) {
+        match task {
+            Task::Run(lo, hi) => {
+                self.sink
+                    .set(self.index.perm[lo as usize..hi as usize].iter().copied());
+                self.count += (hi - lo) as usize;
+            }
+            Task::Block(start, bits) => self.visit(start, bits),
+        }
+    }
+
     /// Recursion depth is at most `kx + ky <= 24`.
     fn visit(&mut self, start: u32, bits: u32) {
         let (lo, hi) = self.index.range(start, bits);
@@ -451,19 +679,18 @@ impl<T: Float, R: Region + ?Sized> Query<'_, T, R> {
         match self.region.classify(&self.index.block_rect(start, bits)) {
             Coverage::Outside => {}
             Coverage::Inside => {
-                for &i in rows {
-                    set_bit(self.words, i);
-                }
+                self.sink.set(rows.iter().copied());
                 self.count += rows.len();
             }
             Coverage::Partial if bits == 0 || hi - lo <= LEAF_POINTS => {
-                for &i in rows {
-                    let (xi, yi) = (self.x[i as usize].to_f64(), self.y[i as usize].to_f64());
-                    if self.region.contains(xi, yi) {
-                        set_bit(self.words, i);
-                        self.count += 1;
-                    }
-                }
+                let (x, y, region) = (self.x, self.y, self.region);
+                let mut n = 0;
+                self.sink.set(rows.iter().copied().filter(|&i| {
+                    let hit = region.contains(x[i as usize].to_f64(), y[i as usize].to_f64());
+                    n += hit as usize;
+                    hit
+                }));
+                self.count += n;
             }
             Coverage::Partial => {
                 let half = 1u32 << (bits - 1);
@@ -522,6 +749,204 @@ impl PartialOrd for Near {
 impl Ord for Near {
     fn cmp(&self, other: &Self) -> Ordering {
         self.d2.total_cmp(&other.d2).then(self.row.cmp(&other.row))
+    }
+}
+
+/// Extent of the points with finite coordinates; inverted (`x0 > x1`) if there are none.
+fn extent_of<T: Float>(x: &[T], y: &[T]) -> Rect {
+    let empty = Rect::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let fold = |mut e: Rect, (xi, yi): (&T, &T)| {
+        let (xi, yi) = (xi.to_f64(), yi.to_f64());
+        if xi.is_finite() && yi.is_finite() {
+            e.x0 = e.x0.min(xi);
+            e.x1 = e.x1.max(xi);
+            e.y0 = e.y0.min(yi);
+            e.y1 = e.y1.max(yi);
+        }
+        e
+    };
+    #[cfg(feature = "parallel")]
+    if use_pool(x.len(), PAR_BUILD_MIN) {
+        use rayon::prelude::*;
+        return x.par_iter().zip(y.par_iter()).fold(|| empty, fold).reduce(
+            || empty,
+            |a, b| {
+                Rect::new(
+                    a.x0.min(b.x0),
+                    a.y0.min(b.y0),
+                    a.x1.max(b.x1),
+                    a.y1.max(b.y1),
+                )
+            },
+        );
+    }
+    x.iter().zip(y).fold(empty, fold)
+}
+
+/// Stable counting sort of the rows by key (`u32::MAX` left out) into `2^bits` cells:
+/// returns the rows in key order and the `2^bits + 1` cell offsets.
+fn counting_sort(keys: &[u32], bits: u32) -> (Vec<u32>, Vec<u32>) {
+    let ncells = 1usize << bits;
+    let mut offsets = vec![0u32; ncells + 1];
+    for &k in keys {
+        if k != u32::MAX {
+            offsets[k as usize + 1] += 1;
+        }
+    }
+    for c in 0..ncells {
+        offsets[c + 1] += offsets[c];
+    }
+    let mut fill = offsets[..ncells].to_vec();
+    let mut perm = vec![0u32; offsets[ncells] as usize];
+    for (i, &k) in keys.iter().enumerate() {
+        if k != u32::MAX {
+            let f = &mut fill[k as usize];
+            perm[*f as usize] = i as u32;
+            *f += 1;
+        }
+    }
+    (perm, offsets)
+}
+
+/// [`counting_sort`] on the pool, with the same result.
+///
+/// A full per-thread histogram would be `2^bits` counts per thread (64 MB each at 2^24
+/// cells), so the sort runs in two levels: rows are scattered by the top bits of their key
+/// into coarse buckets (per-chunk histograms, prefix sum, scatter), then each bucket is
+/// counting-sorted by the remaining bits on its own. Both levels keep row order within a
+/// key, so the permutation matches the serial sort exactly.
+#[cfg(feature = "parallel")]
+fn counting_sort_par(keys: &[u32], bits: u32) -> (Vec<u32>, Vec<u32>) {
+    use rayon::prelude::*;
+
+    let coarse_bits = bits.min(12);
+    let shift = bits - coarse_bits;
+    let nb = 1usize << coarse_bits;
+    let chunk = keys
+        .len()
+        .div_ceil(4 * rayon::current_num_threads())
+        .max(1 << 14);
+
+    // Per chunk, then turned into each chunk's first position in each bucket.
+    let mut starts: Vec<Vec<u32>> = keys
+        .par_chunks(chunk)
+        .map(|ks| {
+            let mut h = vec![0u32; nb];
+            for &k in ks {
+                if k != u32::MAX {
+                    h[(k >> shift) as usize] += 1;
+                }
+            }
+            h
+        })
+        .collect();
+    let mut bucket_start = vec![0u32; nb + 1];
+    let mut total = 0u32;
+    for b in 0..nb {
+        bucket_start[b] = total;
+        for h in starts.iter_mut() {
+            let c = h[b];
+            h[b] = total;
+            total += c;
+        }
+    }
+    bucket_start[nb] = total;
+    let n = total as usize;
+
+    let mut perm = vec![0u32; n];
+    let mut sorted_keys = vec![0u32; n];
+    {
+        let out = Scatter {
+            perm: perm.as_mut_ptr(),
+            keys: sorted_keys.as_mut_ptr(),
+            len: n,
+        };
+        keys.par_chunks(chunk)
+            .zip(starts.par_iter_mut())
+            .enumerate()
+            .for_each(|(c, (ks, pos))| {
+                let base = (c * chunk) as u32;
+                for (j, &k) in ks.iter().enumerate() {
+                    if k != u32::MAX {
+                        let p = &mut pos[(k >> shift) as usize];
+                        out.write(*p as usize, base + j as u32, k);
+                        *p += 1;
+                    }
+                }
+            });
+    }
+
+    let ncells = 1usize << bits;
+    let mut offsets = vec![0u32; ncells + 1];
+    offsets[ncells] = total;
+    let mut perm_parts = Vec::with_capacity(nb);
+    let mut key_parts = Vec::with_capacity(nb);
+    let (mut p_rest, mut k_rest) = (perm.as_mut_slice(), sorted_keys.as_slice());
+    for b in 0..nb {
+        let len = (bucket_start[b + 1] - bucket_start[b]) as usize;
+        let (p, pr) = p_rest.split_at_mut(len);
+        let (k, kr) = k_rest.split_at(len);
+        perm_parts.push(p);
+        key_parts.push(k);
+        (p_rest, k_rest) = (pr, kr);
+    }
+    let mask = (1u32 << shift) - 1;
+    offsets[..ncells]
+        .par_chunks_mut(1 << shift)
+        .zip(perm_parts.into_par_iter())
+        .zip(key_parts.into_par_iter())
+        .zip(bucket_start[..nb].par_iter())
+        .for_each(|(((offs, rows), ks), &base)| {
+            offs.fill(0);
+            for &k in ks {
+                offs[(k & mask) as usize] += 1;
+            }
+            let mut acc = base;
+            for o in offs.iter_mut() {
+                let c = *o;
+                *o = acc;
+                acc += c;
+            }
+            let mut fill: Vec<u32> = offs.iter().map(|&o| o - base).collect();
+            let src = rows.to_vec();
+            for (&i, &k) in src.iter().zip(ks) {
+                let f = &mut fill[(k & mask) as usize];
+                rows[*f as usize] = i;
+                *f += 1;
+            }
+        });
+    (perm, offsets)
+}
+
+/// Output of the coarse scatter: every (chunk, bucket) pair owns a disjoint range of
+/// positions, so the chunks write without synchronization.
+#[cfg(feature = "parallel")]
+struct Scatter {
+    perm: *mut u32,
+    keys: *mut u32,
+    len: usize,
+}
+
+// SAFETY: see `Scatter`; the positions come from one prefix sum over the chunk histograms,
+// so no two writes share an index.
+#[cfg(feature = "parallel")]
+unsafe impl Sync for Scatter {}
+
+#[cfg(feature = "parallel")]
+impl Scatter {
+    #[inline(always)]
+    fn write(&self, at: usize, row: u32, key: u32) {
+        assert!(at < self.len);
+        // SAFETY: in bounds (checked above) and written by one chunk only.
+        unsafe {
+            *self.perm.add(at) = row;
+            *self.keys.add(at) = key;
+        }
     }
 }
 
@@ -606,6 +1031,9 @@ fn demorton(key: u32, kx: u32, ky: u32) -> (u32, u32) {
     }
     (cx, cy)
 }
+
+#[cfg(all(test, feature = "parallel"))]
+mod par_tests;
 
 #[cfg(test)]
 mod tests {
