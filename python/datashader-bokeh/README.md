@@ -160,6 +160,18 @@ renderer.hover_columns = ["v"]  # the only row values that leave the server
 
 `on_selection_request` gets `{"id", "type": "polygon", "polygon"}` (an `(n, 2)` vertex array) or `{"id", "type": "box", "x_range", "y_range"}` and returns a `Selection`, a boolean array or encoded bytes. `on_hover_request` gets `{"id", "x", "y", "max_dist", "k", "columns"}` and returns `{"rows": [...], "data": {column: [...]}}`; columns outside `hover_columns` are dropped before anything is sent.
 
+### Same picture in both modes
+
+A `ds.Canvas` aggregate follows datashader's float64 pixel rule, while the browser stores coordinates as float32 offsets from an origin and bins in float32, so a few points within float32 rounding of a pixel edge (3 to 5 in 1e5 on normally distributed data) land one pixel apart. For a plot that switches between server and client mode, aggregate with `AggregationService(..., origin="min")` and give the renderer the same origin; server-mode aggregates are then identical to the WASM and JS CPU backends' cell for cell, and the pixels with them:
+
+```python
+svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, origin="min")
+renderer = DatashaderRenderer(aggregation="server", x="x", y="y", values="v", origin=svc.origin, ...)
+renderer.on_aggregate_request(svc.handle)
+```
+
+WebGPU bins with the same float32 rule, but the rounding of its arithmetic is up to the GPU and it shades on the GPU, so it keeps the count totals with at most a few edge cells moved and pixels within 2 levels. In deep zooms where it reads the float32 residuals of the offsets it bins more finely than the server does.
+
 ### Choosing client or server
 
 `datashader_bokeh.resolver.resolve` decides where a plot's aggregation runs. A dataset whose rows may not leave the server (`client_rows_allowed=False`) is always aggregated on the server, and so are reductions and geometries the browser cannot aggregate yet (std, first, last, lines, rasters, more than 256 categories). Otherwise the rows go to the browser when they fit its budget: about 1e7 rows on WebGPU, 5e6 on WASM and 2e6 on the JS CPU loop, lowered by `navigator.deviceMemory`, the WebGPU buffer limits, wasm32's 4 GiB and the time to send them at the measured bandwidth (at most 5 s). `aggregation="client"` or `"server"` overrides the budget, never the policy.

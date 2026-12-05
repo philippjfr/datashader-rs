@@ -56,8 +56,12 @@ fn columns<'py>(
 ///
 /// `reduction` is count, sum, min, max, mean or count_cat. count_cat takes int32 `codes`
 /// and `ncat` and returns a `(height, width, ncat)` uint32 grid.
+///
+/// With `origin`, `x` and `y` are float32 offsets from that float64 origin and the points are
+/// binned with datashader.js's float32 rule (`Canvas::browser`), so the aggregate equals the
+/// browser's for points uploaded with the same origin.
 #[pyfunction]
-#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, codes=None, ncat=None, parallel=true))]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, codes=None, ncat=None, parallel=true, origin=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn server_aggregate<'py>(
     py: Python<'py>,
@@ -72,13 +76,23 @@ pub fn server_aggregate<'py>(
     codes: Option<PyReadonlyArray1<'py, i32>>,
     ncat: Option<usize>,
     parallel: bool,
+    origin: Option<(f64, f64)>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let canvas = Canvas::new(x_range, y_range, width, height).map_err(value_error)?;
+    let canvas = match origin {
+        Some(o) => Canvas::browser(x_range, y_range, width, height, o),
+        None => Canvas::new(x_range, y_range, width, height),
+    }
+    .map_err(value_error)?;
     let options = Options {
         parallel,
         ..Options::default()
     };
     let cols = columns(x, y, values)?;
+    if origin.is_some() && matches!(cols, Columns::F64(..)) {
+        return Err(PyValueError::new_err(
+            "with an origin, x and y must be float32 offsets from it",
+        ));
+    }
     if reduction == "count_cat" {
         let (codes, ncat) = match (codes, ncat) {
             (Some(c), Some(n)) => (c, n),

@@ -5,6 +5,7 @@ Bokeh server test checks that the frame and aggregate drawn from the server befo
 identical to the ones the browser draws after it.
 """
 
+import importlib.util
 import os
 import socket
 import subprocess
@@ -25,6 +26,9 @@ from helpers import BACKENDS, grab_frame
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 N = 1000
+# The app aggregates with the default AggregationService when datashader_rs is importable,
+# otherwise with server_stub.
+HAS_RS = importlib.util.find_spec("datashader_rs") is not None
 
 
 def make(n=N, seed=0):
@@ -152,7 +156,7 @@ def test_answers_requests_from_the_quantized_columns():
     )
     [(columns, request)] = seen
     assert columns is p.columns and request["width"] == 4
-    assert request["origin"] == (p.columns["x"].min(), p.columns["y"].min()) == p.origin
+    assert request["origin"] == (p.columns["x"].min(), p.columns["y"].min()) == p.origin == r.origin
     assert r.aggregate_response is not None
 
 
@@ -186,6 +190,12 @@ APP = textwrap.dedent(
     from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer, ProgressiveStart
     import server_stub
 
+    try:
+        import datashader_rs  # noqa: F401
+        aggregate = None  # the default AggregationService
+    except ImportError:
+        aggregate = server_stub.aggregate
+
     N = 200_000
     rng = np.random.default_rng(5)
     centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
@@ -199,7 +209,7 @@ APP = textwrap.dedent(
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
     r = DatashaderRenderer(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg,
                            how="linear", backend=backend)
-    p = ProgressiveStart(r, data, aggregate=server_stub.aggregate, chunk_rows=40_000)
+    p = ProgressiveStart(r, data, aggregate=aggregate, chunk_rows=40_000)
     # The test holds the hand-over back until it has read the server frame.
     decide = p._decide
     p._decide = lambda: decide() if r.tags == ["go"] else None
@@ -272,14 +282,14 @@ def test_switch_to_client_is_invisible(browser, app_url, agg, backend):
         after_px, _ = grab_frame(pg)
         diff = np.abs(before_px.astype(int) - after_px.astype(int)).max(axis=-1)
         print(f"{agg} {backend}: {int((diff > 0).sum())} of {diff.size} pixels differ, by at most {diff.max()}")
-        if backend == "cpu":
-            # server_stub bins exactly as the JS CPU loop, from the same float32 columns and origin.
+        if backend == "cpu" or (backend == "wasm" and HAS_RS):
+            # The service bins with the browser's float32 rule from the renderer's origin, as the
+            # JS CPU loop and WASM do (server_stub copies the JS CPU loop).
             assert before_agg == pg.evaluate(AGG_JS)
             assert (diff == 0).all()
         else:
-            # WASM bins with core's float64 rule, so a point on a cell edge can land one cell over
-            # until core gets the browser's float32 rule (H9). WebGPU shades count_cat on the GPU,
-            # which rounds some colours 1/255 away from the CPU shading of the server aggregate.
+            # WebGPU may move a point within rounding of a cell edge and shades count_cat on the
+            # GPU, which rounds some colours 1/255 away from the CPU shading of the server aggregate.
             assert (diff > 1).mean() < 1e-3
         # Later views aggregate locally and send no more requests.
         requests = state["stats"]["requests"]

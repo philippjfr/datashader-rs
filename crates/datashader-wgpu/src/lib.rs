@@ -721,6 +721,25 @@ impl Points {
         y: &[T],
         values: Option<&[T]>,
     ) -> Result<Self, Error> {
+        Self::with_origin(ctx, x, y, values, None)
+    }
+
+    /// [`new`](Self::new) with the coordinates offset from `origin` instead of their minimum,
+    /// so that points uploaded elsewhere with the same origin bin the same way.
+    pub fn with_origin<T: Float>(
+        ctx: &Context,
+        x: &[T],
+        y: &[T],
+        values: Option<&[T]>,
+        origin: Option<(f64, f64)>,
+    ) -> Result<Self, Error> {
+        if let Some((ox, oy)) = origin {
+            if !(ox.is_finite() && oy.is_finite()) {
+                return Err(Error::Unsupported(format!(
+                    "origin ({ox}, {oy}) is not finite"
+                )));
+            }
+        }
         check_len("y", y.len(), x.len())?;
         if let Some(v) = values {
             check_len("values", v.len(), x.len())?;
@@ -729,7 +748,7 @@ impl Points {
             .map_err(|_| Error::Unsupported("more than 2^32 - 1 points".into()))?;
         let bytes = x.len().max(1) * 4;
         let vbytes = if values.is_some() { bytes } else { 4 };
-        let origin = (nanmin(x), nanmin(y));
+        let origin = origin.unwrap_or_else(|| (nanmin(x), nanmin(y)));
         let residual = |v: &T, o: f64| datashader_wgsl::split(v.to_f64() - o).1;
         let inexact = |s: &[T], o: f64| {
             s.iter().any(|v| {
