@@ -18,8 +18,10 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread } from './gpu_spread.js';
-import { selectGpu } from './gpu_select.js';
-import { Selection } from './selection.js';
+import { selectGpu, selectWhereGpu } from './gpu_select.js';
+import { Selection, evaluateQuery } from './selection.js';
+/** @typedef {import('./selection.js').Query} Query */
+/** @typedef {import('./selection.js').PredicateOp} PredicateOp */
 import { decodeAggregate } from './aggregate_wire.js';
 import {
   AGGREGATE_WGSL,
@@ -45,7 +47,7 @@ export {
 export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
-export { Selection, select } from './selection.js';
+export { Selection, evaluateQuery, select } from './selection.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
 // round(v * 2^k), with k chosen so max|v| * 2^k < 2^FIXED_BITS (2^62), and add it into a 96-bit
@@ -525,6 +527,65 @@ export class Points {
     throw new Error(`backend '${this.backend}' does not implement aggregate`);
   }
 
+  /**
+   * The rows inside the box `[xMin, xMax] x [yMin, yMax]` (bounds included), in data
+   * coordinates. Same rule as datashader-core's GridIndex.select_box.
+   * @param {number} xMin
+   * @param {number} xMax
+   * @param {number} yMin
+   * @param {number} yMax
+   * @returns {Promise<Selection>}
+   */
+  async selectBox(xMin, xMax, yMin, yMax) {
+    throw new NotSupportedError('selectBox', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The rows within distance `r` of `(cx, cy)` in data units, boundary included.
+   * @param {number} cx
+   * @param {number} cy
+   * @param {number} r
+   * @returns {Promise<Selection>}
+   */
+  async selectRadius(cx, cy, r) {
+    throw new NotSupportedError('selectRadius', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The rows inside a polygon of interleaved `[x0, y0, x1, y1, ...]` data coordinates, with
+   * optional GeoArrow ring offsets for holes and multipolygons (even-odd rule).
+   * @param {ArrayLike<number>} coords
+   * @param {ArrayLike<number> | null} [ringOffsets]
+   * @returns {Promise<Selection>}
+   */
+  async selectPolygon(coords, ringOffsets = null) {
+    throw new NotSupportedError('selectPolygon', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The rows whose resident `column` ('values' or 'categories') passes predicate `op` with
+   * `args` (see {@link select}), exactly as datashader-core's select on the float32 values
+   * and int32 codes the points hold.
+   * @param {'values' | 'categories'} column
+   * @param {PredicateOp} op
+   * @param {ArrayLike<number>} [args]
+   * @returns {Promise<Selection>}
+   */
+  async selectWhere(column, op, args = []) {
+    throw new NotSupportedError('selectWhere', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The rows a selection expression picks: predicates, shapes and given rows combined with
+   * and, or and not (see {@link Query}), e.g.
+   * `{and: [{polygon: lasso}, {where: 'values', op: 'gt', args: [2]}]}`.
+   * @param {Query} query
+   * @returns {Promise<Selection>}
+   */
+  query(query) {
+    return evaluateQuery(this, query);
+  }
+
   /** Free backend resources (device buffers, WASM memory). */
   destroy() {}
 }
@@ -707,6 +768,10 @@ class GpuPoints extends Points {
    */
   selectPolygon(coords, ringOffsets = null) {
     return selectGpu(this, { polygon: coords, ringOffsets });
+  }
+
+  selectWhere(column, op, args = []) {
+    return selectWhereGpu(this, column, op, args);
   }
 
   destroy() {

@@ -23,6 +23,7 @@
 
 mod encode;
 mod predicate;
+mod query;
 mod stats;
 
 use std::fmt;
@@ -32,7 +33,8 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, N
 use crate::Error;
 
 pub use encode::FORMAT_VERSION;
-pub use predicate::{select, Column, Predicate};
+pub use predicate::{select, select_within, Column, Predicate};
+pub use query::{ColumnRef, Query, Shape, Source, Table};
 pub use stats::{
     aggregate_selected, category_counts, column_stats, count_cat_selected, count_split, histogram,
     ColumnStats,

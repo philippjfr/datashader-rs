@@ -1,0 +1,284 @@
+//! `datashader_rs.query`: datashader-core's selection expressions over NumPy columns and a
+//! `SpatialIndex`, in the dict shape datashader-js's `Points.query` takes.
+
+use std::collections::BTreeMap;
+
+use datashader_core::index::{Circle, Polygon, Rect};
+use datashader_core::selection::{ColumnRef, Query, Shape, Table};
+use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyTuple};
+
+use crate::index::{rings, Coords, SpatialIndex};
+use crate::selection::{predicate, Arg, Selection};
+use crate::value_error;
+
+/// A borrowed contiguous NumPy column of any type `select` takes.
+enum Column<'py> {
+    F32(PyReadonlyArray1<'py, f32>),
+    F64(PyReadonlyArray1<'py, f64>),
+    I8(PyReadonlyArray1<'py, i8>),
+    I16(PyReadonlyArray1<'py, i16>),
+    I32(PyReadonlyArray1<'py, i32>),
+    I64(PyReadonlyArray1<'py, i64>),
+    U8(PyReadonlyArray1<'py, u8>),
+    U16(PyReadonlyArray1<'py, u16>),
+    U32(PyReadonlyArray1<'py, u32>),
+    U64(PyReadonlyArray1<'py, u64>),
+}
+
+macro_rules! columns {
+    ($($t:ty => $var:ident),*) => {
+        impl<'py> Column<'py> {
+            fn from_array(name: &str, a: &Bound<'py, PyAny>) -> PyResult<Self> {
+                $(
+                    if let Ok(arr) = a.cast::<PyArray1<$t>>() {
+                        if !arr.is_contiguous() {
+                            return Err(PyValueError::new_err(format!(
+                                "column {name:?} must be contiguous"
+                            )));
+                        }
+                        return Ok(Self::$var(arr.readonly()));
+                    }
+                )*
+                Err(PyTypeError::new_err(format!(
+                    "column {name:?} must be a 1D array of float32, float64, int8, int16, \
+                     int32, int64, uint8, uint16, uint32 or uint64"
+                )))
+            }
+
+            fn as_ref(&self) -> PyResult<ColumnRef<'_>> {
+                Ok(match self {
+                    $(Self::$var(a) => ColumnRef::$var(a.as_slice()?),)*
+                })
+            }
+
+            fn integer(&self) -> bool {
+                !matches!(self, Self::F32(_) | Self::F64(_))
+            }
+        }
+    };
+}
+
+columns!(f32 => F32, f64 => F64, i8 => I8, i16 => I16, i32 => I32, i64 => I64, u8 => U8,
+         u16 => U16, u32 => U32, u64 => U64);
+
+fn part<'py>(q: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    q.cast::<PyDict>()
+        .cloned()
+        .map_err(|_| PyTypeError::new_err("a query part must be a dict"))
+}
+
+fn get<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
+    d.get_item(key)
+}
+
+fn items<'py>(v: &Bound<'py, PyAny>, key: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    if !(v.is_instance_of::<PyList>() || v.is_instance_of::<PyTuple>()) {
+        return Err(PyTypeError::new_err(format!(
+            "{key:?} takes a list of query parts"
+        )));
+    }
+    v.try_iter()?.collect()
+}
+
+/// The names of the columns the query's `where` parts test.
+fn column_names(q: &Bound<'_, PyAny>, out: &mut Vec<String>, depth: usize) -> PyResult<()> {
+    if depth > 64 {
+        return Err(PyValueError::new_err("query nesting is too deep"));
+    }
+    let d = part(q)?;
+    for key in ["and", "or"] {
+        if let Some(v) = get(&d, key)? {
+            for p in items(&v, key)? {
+                column_names(&p, out, depth + 1)?;
+            }
+        }
+    }
+    if let Some(v) = get(&d, "not")? {
+        column_names(&v, out, depth + 1)?;
+    }
+    if let Some(v) = get(&d, "where")? {
+        out.push(v.extract()?);
+    }
+    Ok(())
+}
+
+fn polygon(d: &Bound<'_, PyDict>, v: &Bound<'_, PyAny>) -> PyResult<Polygon> {
+    // A flat list of interleaved coordinates with optional ring offsets, as datashader-js
+    // takes it, or the nested rings SpatialIndex.select_polygon takes.
+    if let Ok(coords) = v.extract::<Vec<f64>>() {
+        let offsets = match get(d, "ringOffsets")?.or(get(d, "ring_offsets")?) {
+            Some(o) if !o.is_none() => o.extract::<Vec<u32>>()?,
+            _ => Vec::new(),
+        };
+        return Polygon::from_interleaved(&coords, &offsets).map_err(value_error);
+    }
+    let mut rs = Vec::new();
+    rings(v, 0, &mut rs)?;
+    Polygon::from_rings(rs).map_err(value_error)
+}
+
+fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<Query> {
+    let d = part(q)?;
+    if let Some(v) = get(&d, "and")? {
+        let parts = items(&v, "and")?;
+        return Ok(Query::And(
+            parts
+                .iter()
+                .map(|p| parse(p, cols))
+                .collect::<PyResult<_>>()?,
+        ));
+    }
+    if let Some(v) = get(&d, "or")? {
+        let parts = items(&v, "or")?;
+        return Ok(Query::Or(
+            parts
+                .iter()
+                .map(|p| parse(p, cols))
+                .collect::<PyResult<_>>()?,
+        ));
+    }
+    if let Some(v) = get(&d, "not")? {
+        return Ok(Query::Not(Box::new(parse(&v, cols)?)));
+    }
+    if let Some(v) = get(&d, "rows")? {
+        let rows = v
+            .extract::<PyRef<'_, Selection>>()
+            .map_err(|_| PyTypeError::new_err("\"rows\" takes a datashader_rs.Selection"))?;
+        return Ok(Query::Rows(rows.0.clone()));
+    }
+    if let Some(v) = get(&d, "box")? {
+        let [x0, x1, y0, y1] = v
+            .extract::<[f64; 4]>()
+            .map_err(|_| PyValueError::new_err("\"box\" takes [x_min, x_max, y_min, y_max]"))?;
+        return Ok(Query::Within(Shape::Box(Rect::new(x0, y0, x1, y1))));
+    }
+    if let Some(v) = get(&d, "radius")? {
+        let [cx, cy, r] = v
+            .extract::<[f64; 3]>()
+            .map_err(|_| PyValueError::new_err("\"radius\" takes [cx, cy, r]"))?;
+        let c = Circle::new(cx, cy, r).map_err(value_error)?;
+        return Ok(Query::Within(Shape::Radius(c)));
+    }
+    if let Some(v) = get(&d, "polygon")? {
+        return Ok(Query::Within(Shape::Polygon(Box::new(polygon(&d, &v)?))));
+    }
+    if let Some(v) = get(&d, "where")? {
+        let column: String = v.extract()?;
+        let op: String = get(&d, "op")?
+            .ok_or_else(|| PyValueError::new_err("a \"where\" part needs an \"op\""))?
+            .extract()?;
+        let args = match get(&d, "args")? {
+            Some(a) if !a.is_none() => a
+                .try_iter()?
+                .map(|a| Arg::extract(&a?))
+                .collect::<PyResult<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
+        let integer = cols.get(&column).is_some_and(Column::integer);
+        return Ok(Query::r#where(column, predicate(&op, &args, integer)?));
+    }
+    let keys: Vec<String> = d.keys().extract()?;
+    Err(PyValueError::new_err(format!(
+        "unknown query part with keys {keys:?}, expected one of and, or, not, rows, box, \
+         radius, polygon or where"
+    )))
+}
+
+/// The rows a selection expression picks, as a ``Selection``.
+///
+/// ``expr`` is a dict, the same shape ``Points.query`` takes in datashader-js:
+///
+/// - ``{"where": column, "op": op, "args": [...]}``: a predicate as in ``select`` on
+///   ``columns[column]``; ``"x"`` and ``"y"`` default to the coordinates of ``index``.
+/// - ``{"box": [x_min, x_max, y_min, y_max]}``, ``{"radius": [cx, cy, r]}`` and
+///   ``{"polygon": coords}``, where ``coords`` is either interleaved ``[x0, y0, x1, ...]``
+///   with optional ``"ringOffsets"`` or the rings ``SpatialIndex.select_polygon`` takes.
+///   Shapes need ``index``.
+/// - ``{"rows": selection}``: given rows, such as an earlier selection.
+/// - ``{"and": [...]}``, ``{"or": [...]}``, ``{"not": expr}``. ``{"and": []}`` is every row,
+///   ``{"or": []}`` none, and ``not`` the complement within all rows (NaN values included).
+///
+/// ``columns`` maps names to contiguous 1D arrays (a dict, or anything indexable by name
+/// whose values ``numpy.asarray`` accepts without copying, such as a DataFrame of numeric
+/// columns). Spatial and given-row parts of an ``and`` run first, and later predicates only
+/// test the 64-row blocks they left non-empty, so "this lasso and GENE above X" reads a
+/// fraction of the column.
+#[pyfunction]
+#[pyo3(signature = (expr, columns=None, index=None, parallel=true))]
+pub fn query(
+    py: Python<'_>,
+    expr: &Bound<'_, PyAny>,
+    columns: Option<&Bound<'_, PyAny>>,
+    index: Option<PyRef<'_, SpatialIndex>>,
+    parallel: bool,
+) -> PyResult<Selection> {
+    let mut names = Vec::new();
+    column_names(expr, &mut names, 0)?;
+    names.sort();
+    names.dedup();
+    let np = py.import("numpy")?;
+    let mut cols = BTreeMap::new();
+    for name in names {
+        let found = match columns {
+            Some(c) => match c.get_item(&name) {
+                Ok(v) => Some(np.call_method1("asarray", (v,))?),
+                Err(e) if e.is_instance_of::<PyKeyError>(py) => None,
+                Err(e) => return Err(e),
+            },
+            None => None,
+        };
+        let col = match (found, &index, name.as_str()) {
+            (Some(a), _, _) => Column::from_array(&name, &a)?,
+            (None, Some(ix), axis @ ("x" | "y")) => {
+                let pick = |a: usize| match &ix.coords {
+                    Coords::F32(x, y) => Column::F32([x, y][a].bind(py).readonly()),
+                    Coords::F64(x, y) => Column::F64([x, y][a].bind(py).readonly()),
+                };
+                pick(usize::from(axis == "y"))
+            }
+            _ => return Err(PyKeyError::new_err(format!("no column {name:?} to test"))),
+        };
+        cols.insert(name, col);
+    }
+
+    let coords = index.as_ref().map(|ix| match &ix.coords {
+        Coords::F32(x, y) => (
+            Column::F32(x.bind(py).readonly()),
+            Column::F32(y.bind(py).readonly()),
+        ),
+        Coords::F64(x, y) => (
+            Column::F64(x.bind(py).readonly()),
+            Column::F64(y.bind(py).readonly()),
+        ),
+    });
+    let len = match (&index, cols.values().next()) {
+        (Some(ix), _) => ix.index.len(),
+        (None, Some(c)) => c.as_ref()?.len(),
+        (None, None) => {
+            return Err(PyValueError::new_err(
+                "query needs an index or at least one column to know the number of rows",
+            ))
+        }
+    };
+    let q = parse(expr, &cols)?;
+
+    let mut table = Table::new(len);
+    for (name, col) in &cols {
+        table = table.column(name, col.as_ref()?).map_err(value_error)?;
+    }
+    if let (Some(ix), Some((x, y))) = (&index, &coords) {
+        table = match (x.as_ref()?, y.as_ref()?) {
+            (ColumnRef::F32(x), ColumnRef::F32(y)) => table.coords(x, y, &ix.index),
+            (ColumnRef::F64(x), ColumnRef::F64(y)) => table.coords(x, y, &ix.index),
+            _ => unreachable!("an index holds two coordinate arrays of one type"),
+        }
+        .map_err(value_error)?;
+    }
+    let sel = py
+        .detach(|| q.evaluate(&table, parallel))
+        .map_err(value_error)?;
+    Ok(Selection(sel))
+}

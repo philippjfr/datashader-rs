@@ -267,13 +267,13 @@ impl Selection {
 
 /// A predicate argument: Python and NumPy integers stay exact, anything else is a float.
 #[derive(Clone, Copy)]
-enum Arg {
+pub(crate) enum Arg {
     Int(i128),
     Float(f64),
 }
 
 impl Arg {
-    fn extract(a: &Bound<'_, PyAny>) -> PyResult<Self> {
+    pub(crate) fn extract(a: &Bound<'_, PyAny>) -> PyResult<Self> {
         if a.is_instance_of::<pyo3::types::PyFloat>() {
             return Ok(Arg::Float(a.extract()?));
         }
@@ -295,7 +295,7 @@ impl Arg {
 
 /// The predicate for ``op`` and its arguments. On integer columns, integer arguments make
 /// exact integer comparisons and members, without rounding through float64.
-fn predicate(op: &str, args: &[Arg], integer_column: bool) -> PyResult<Predicate> {
+pub(crate) fn predicate(op: &str, args: &[Arg], integer_column: bool) -> PyResult<Predicate> {
     let ints: Option<Vec<i128>> = args
         .iter()
         .map(|a| match *a {

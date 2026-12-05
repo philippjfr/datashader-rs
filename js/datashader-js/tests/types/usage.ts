@@ -91,3 +91,13 @@ export function selections(expr: Float32Array): Uint8Array {
   select(expr, 'eq', [1]);
   return Selection.decode(high.encode(), high.length).encode();
 }
+
+export async function queries(pts: Points, lasso: Float64Array, earlier: Selection): Promise<number> {
+  const high: Selection = await pts.selectWhere('values', 'gt', [2]);
+  const sel: Selection = await pts.query({
+    and: [{ polygon: lasso }, { where: 'categories', op: 'in', args: [0, 3] }, { not: { rows: earlier } }],
+  });
+  // @ts-expect-error columns are 'values' or 'categories'
+  await pts.selectWhere('gene', 'gt', [2]);
+  return high.count() + sel.count();
+}

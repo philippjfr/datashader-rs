@@ -9,6 +9,7 @@ mod shade;
 
 mod index;
 mod order;
+mod query;
 mod selection;
 mod server;
 mod stats;
@@ -181,6 +182,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
     m.add_function(wrap_pyfunction!(selection::select, m)?)?;
+    m.add_function(wrap_pyfunction!(query::query, m)?)?;
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
     m.add_class::<order::RowOrder>()?;

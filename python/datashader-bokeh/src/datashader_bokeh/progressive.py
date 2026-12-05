@@ -166,11 +166,31 @@ class ProgressiveStart:
         self._aggregate = aggregate or _service_aggregate(renderer, self.columns, names, self.origin)
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.aggregation = "server"
-        renderer.on_aggregate_request(lambda request: self._aggregate(self.columns, {**request, "origin": self.origin}))
-        renderer.on_change("capabilities", lambda attr, old, new: self._decide())
-        renderer.on_change("received_rows", lambda attr, old, new: self._received(new))
+        renderer.on_aggregate_request(self._answer)
+        self._watchers = {
+            "capabilities": lambda attr, old, new: self._decide(),
+            "received_rows": lambda attr, old, new: self._received(new),
+        }
+        for attr, callback in self._watchers.items():
+            renderer.on_change(attr, callback)
         if renderer.capabilities is not None:
             self._decide()
+
+    def close(self):
+        """Stops answering and streaming for the renderer, so another ``ProgressiveStart`` can take it over.
+
+        The renderer keeps its source, mode and last aggregate; ``state`` becomes 'closed'.
+        """
+        if self.state == "closed":
+            return
+        for attr, callback in self._watchers.items():
+            self.renderer.remove_on_change(attr, callback)
+        if getattr(self.renderer, "_aggregate_callback", None) == self._answer:
+            self.renderer._aggregate_callback = None
+        self.state = "closed"
+
+    def _answer(self, request):
+        return self._aggregate(self.columns, {**request, "origin": self.origin})
 
     @property
     def extra_bytes_per_row(self) -> int:
@@ -215,4 +235,11 @@ class ProgressiveStart:
             # No rows at all: switch once the browser has acknowledged the empty source.
             self._received(self.renderer.received_rows)
             return
-        self.renderer.source.stream({k: v[start:end] for k, v in self.columns.items()})
+        chunk = {k: v[start:end] for k, v in self.columns.items()}
+        if start == 0:
+            # Bokeh serializes the reset in __init__ only after the callback, by which time a stream
+            # has extended its columns, so a stream in the same callback (a successor started on a
+            # renderer that already has capabilities) would reach the browser twice.
+            self.renderer.source.data = chunk
+        else:
+            self.renderer.source.stream(chunk)

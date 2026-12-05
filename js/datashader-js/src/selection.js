@@ -587,3 +587,120 @@ export function select(values, op, args = []) {
   }
   return s;
 }
+
+/**
+ * A selection expression over resident points, the same shape as datashader_rs.query in
+ * Python:
+ * - `{where: column, op, args}`: a predicate (see {@link select}) on `'values'`,
+ *   `'categories'`, `'x'` or `'y'`. Coordinate predicates (`gt`, `ge`, `lt`, `le`, `between`,
+ *   `notnan`) run as unbounded boxes, so like every spatial part they only select points with
+ *   both coordinates finite.
+ * - `{box: [xMin, xMax, yMin, yMax]}`, `{radius: [cx, cy, r]}`,
+ *   `{polygon: coords, ringOffsets?}`: spatial parts in data coordinates.
+ * - `{rows: selection}`: given rows, such as an earlier selection.
+ * - `{and: [...]}`, `{or: [...]}`, `{not: expr}`. `{and: []}` is every row and `{or: []}`
+ *   none; `not` is the complement within all rows, so it includes NaN values.
+ * @typedef {{where: string, op: PredicateOp, args?: ArrayLike<number>}
+ *   | {box: number[]} | {radius: number[]}
+ *   | {polygon: ArrayLike<number>, ringOffsets?: ArrayLike<number> | null}
+ *   | {rows: Selection} | {and: Query[]} | {or: Query[]} | {not: Query}} Query
+ */
+
+const f64 = new Float64Array(1);
+const f64Bits = new BigInt64Array(f64.buffer);
+
+/** The next float64 above `v` (or below, with `dir` -1). */
+function nextAfter(v, dir) {
+  if (v === 0) return dir * Number.MIN_VALUE;
+  f64[0] = v;
+  f64Bits[0] += (v > 0) === (dir > 0) ? 1n : -1n;
+  return f64[0];
+}
+
+/**
+ * A coordinate predicate as an unbounded box, or null when it passes nothing.
+ * @returns {number[] | null}
+ */
+function coordinateBox(axis, op, args) {
+  const arity = { gt: 1, ge: 1, lt: 1, le: 1, between: 2, notnan: 0 }[op];
+  if (arity === undefined) {
+    throw new RangeError(`predicate ${JSON.stringify(op)} is not supported on ${axis}, expected one of gt, ge, lt, le, between, notnan`);
+  }
+  if (args.length !== arity) throw new RangeError(`predicate ${JSON.stringify(op)} takes ${arity} argument(s), got ${args.length}`);
+  const [a, b] = [args[0], args[1]];
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  // Strict bounds move to the next float64, which is exact for float64 coordinates.
+  const open = (v, dir) => {
+    if (Math.abs(v) !== Infinity) return nextAfter(v, dir);
+    return v * dir > 0 ? null : -dir * Number.MAX_VALUE;
+  };
+  let range;
+  if (op === 'gt') range = [open(a, 1), Infinity];
+  else if (op === 'ge') range = [a, Infinity];
+  else if (op === 'lt') range = [-Infinity, open(a, -1)];
+  else if (op === 'le') range = [-Infinity, a];
+  else if (op === 'between') range = [a, b];
+  else range = [-Infinity, Infinity];
+  if (range[0] === null || range[1] === null || !(range[0] <= range[1])) return null;
+  const all = [-Infinity, Infinity];
+  return axis === 'x' ? [...range, ...all] : [...all, ...range];
+}
+
+// Order of the parts of an `and`: given rows, then spatial parts, nested expressions and
+// predicates, so that an empty result stops before the column scans.
+function cost(q) {
+  if ('rows' in q) return 0;
+  if ('box' in q || 'radius' in q || 'polygon' in q) return 1;
+  if ('and' in q || 'or' in q || 'not' in q) return 2;
+  return 3;
+}
+
+/**
+ * Evaluate `query` (see {@link Query}) on resident points through their `selectBox`,
+ * `selectRadius`, `selectPolygon` and `selectWhere` methods.
+ * @param {{n: number, selectBox: Function, selectRadius: Function, selectPolygon: Function,
+ *   selectWhere: Function}} points
+ * @param {Query} query
+ * @returns {Promise<Selection>}
+ */
+export async function evaluateQuery(points, query) {
+  const n = points.n;
+  const run = async (/** @type {any} */ q) => {
+    if (q === null || typeof q !== 'object') throw new TypeError('a query part must be an object');
+    if ('and' in q) {
+      const parts = [...q.and].sort((a, b) => cost(a) - cost(b));
+      let acc = null;
+      for (const p of parts) {
+        const s = await run(p);
+        acc = acc ? acc.and(s) : s;
+        if (acc.none()) break;
+      }
+      return acc ?? Selection.full(n);
+    }
+    if ('or' in q) {
+      const acc = new Selection(n);
+      for (const p of q.or) acc.or(await run(p));
+      return acc;
+    }
+    if ('not' in q) return (await run(q.not)).invert();
+    if ('rows' in q) {
+      if (!(q.rows instanceof Selection) || q.rows.length !== n) {
+        throw new RangeError(`rows must be a Selection of ${n} rows`);
+      }
+      return q.rows.clone();
+    }
+    if ('box' in q) return points.selectBox(...q.box);
+    if ('radius' in q) return points.selectRadius(...q.radius);
+    if ('polygon' in q) return points.selectPolygon(q.polygon, q.ringOffsets ?? null);
+    if ('where' in q) {
+      const args = q.args ?? [];
+      if (q.where === 'x' || q.where === 'y') {
+        const box = coordinateBox(q.where, q.op, args);
+        return box ? points.selectBox(...box) : new Selection(n);
+      }
+      return points.selectWhere(q.where, q.op, args);
+    }
+    throw new TypeError(`unknown query part with keys ${JSON.stringify(Object.keys(q))}`);
+  };
+  return run(query);
+}

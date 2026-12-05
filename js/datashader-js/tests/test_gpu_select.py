@@ -212,3 +212,137 @@ def test_empty_and_errors(ds_page, require_webgpu):
         "nan": "RangeError",
         "radius": "RangeError",
     }
+
+
+WHERE = """async ({n, preds, queries}) => {
+  const get = async (k, T) => new T(await (await fetch(`/_cols/${k}`)).arrayBuffer());
+  const [x, y, v] = [await get('x', Float64Array), await get('y', Float64Array), await get('v', Float32Array)];
+  const c = await get('c', Int32Array);
+  const pts = await ds.upload(x, y, v, {backend: 'webgpu', categories: c, ncat: 8});
+  const wp = await ds.upload(x, y, v, {backend: 'wasm', categories: c, ncat: 8});
+  const diff = (a, b) => a.clone().xor(b).count();
+  const out = {preds: [], queries: []};
+  try {
+    for (const [op, args] of preds) {
+      const gv = await pts.selectWhere('values', op, args);
+      const gc = await pts.selectWhere('categories', op, args);
+      out.preds.push({
+        op, args,
+        values: diff(gv, ds.select(v, op, args)),
+        categories: diff(gc, ds.select(c, op, args)),
+        wasm: diff(gv, await wp.selectWhere('values', op, args)) + diff(gc, await wp.selectWhere('categories', op, args)),
+        count: gv.count() + gc.count(),
+      });
+    }
+    for (const q of queries) {
+      const g = await pts.query(q);
+      out.queries.push({count: g.count(), wasm: diff(g, await wp.query(q))});
+    }
+  } finally {
+    pts.destroy();
+    wp.destroy();
+  }
+  return {backend: pts.backend, out};
+}"""
+
+SPECIAL = np.array(
+    [np.nan, -0.0, 0.0, np.inf, -np.inf, 1e-45, -1e-45, 3.4e38, 0.1, 3.0, -3.0, 16777216.0],
+    np.float32,
+)
+
+
+def where_columns(n, seed=11):
+    rng = np.random.default_rng(seed)
+    x, y = points(n, 1.0e6, -2.0e5, 10.0, seed)
+    v = (rng.random(n) * 20 - 10).astype(np.float32)
+    special = rng.random(n) < 0.15
+    v[special] = rng.choice(SPECIAL, special.sum())
+    c = rng.integers(-1, 8, n).astype(np.int32)
+    c[rng.random(n) < 0.01] = 2**31 - 1
+    return x, y, v, c
+
+
+def where_predicates():
+    preds = [
+        ["isnan", []],
+        ["notnan", []],
+        ["in", [0, 3, -1, 16777216, 2**31 - 1]],
+        ["in", []],
+        ["between", [float("nan"), 1]],
+    ]
+    for t in [0.0, -0.0, 0.1, -2.5, 1e-50, 3.0, 1e300, float("inf"), float("-inf")]:
+        preds += [
+            ["gt", [t]],
+            ["ge", [t]],
+            ["lt", [t]],
+            ["le", [t]],
+            ["between", [-abs(t), abs(t)]],
+        ]
+    return preds
+
+
+def test_where_matches_core_and_wasm(ds_page, require_webgpu):
+    """selectWhere is exact on the float32 values and int32 codes the points hold."""
+    enable_wasm(ds_page)
+    # Past the 2^22-row chunk of the kernels, ending mid-word.
+    n = (1 << 22) + 77
+    x, y, v, c = where_columns(n)
+    lasso = star(1.0e6 + 5, -2.0e5 + 5, 4, 7)
+    queries = [
+        {"and": [{"polygon": lasso}, {"where": "values", "op": "gt", "args": [2]}]},
+        {
+            "or": [
+                {
+                    "and": [
+                        {"box": [1.0e6 + 1, 1.0e6 + 3, -2.0e5, -2.0e5 + 10]},
+                        {"where": "categories", "op": "in", "args": [1, 4]},
+                    ]
+                },
+                {"not": {"where": "values", "op": "le", "args": [9]}},
+            ]
+        },
+        {
+            "and": [
+                {"where": "x", "op": "gt", "args": [1.0e6 + 5]},
+                {"where": "y", "op": "le", "args": [-2.0e5 + 5]},
+            ]
+        },
+    ]
+    cols = {"x": x.tobytes(), "y": y.tobytes(), "v": v.tobytes(), "c": c.tobytes()}
+    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
+    try:
+        res = ds_page.evaluate(WHERE, dict(n=n, preds=where_predicates(), queries=queries))
+    finally:
+        ds_page.unroute("**/_cols/*")
+    assert res["backend"] == "webgpu"
+    for r in res["out"]["preds"]:
+        assert (r["values"], r["categories"], r["wasm"]) == (0, 0, 0), r
+    assert sum(r["count"] for r in res["out"]["preds"]) > n
+    for q, r in zip(queries, res["out"]["queries"], strict=True):
+        # Spatial parts differ from WASM only within float32 rounding of a boundary.
+        assert r["wasm"] <= 5, (q, r)
+        assert r["count"] > 100, (q, r)
+
+
+def test_where_errors(ds_page, require_webgpu):
+    res = ds_page.evaluate(
+        """async () => {
+          const pts = await ds.upload(new Float64Array([0, 1]), new Float64Array([0, 1]), null,
+                                      {backend: 'webgpu', categories: new Int32Array([0, 1]), ncat: 2});
+          const out = {};
+          for (const [k, f] of [['novalues', () => pts.selectWhere('values', 'gt', [0])],
+                                ['column', () => pts.selectWhere('gene', 'gt', [0])],
+                                ['op', () => pts.selectWhere('categories', 'eq', [0])],
+                                ['xin', () => pts.query({where: 'x', op: 'in', args: [0]})]]) {
+            try { await f(); out[k] = 'no error'; } catch (e) { out[k] = e.message; }
+          }
+          out.empty = (await pts.query({or: []})).count();
+          pts.destroy();
+          return out;
+        }"""
+    )
+    assert "without values" in res["novalues"]
+    assert "unknown column" in res["column"]
+    assert "unknown predicate" in res["op"]
+    assert "not supported on x" in res["xin"]
+    assert res["empty"] == 0

@@ -35,6 +35,10 @@ until the worker backend (T14) lands.
   is the metric. The selected count is checked against an even-odd point-in-polygon test in
   numpy, and the time and size of the compressed wire encoding (`Selection.encode`) are
   recorded.
+- **Predicate**: the rows whose category is one of three codes (`selectWhere`), then the same
+  predicate and the lasso as one `query`. Both medians of 10 calls are recorded, with the first
+  call of each on its own; the predicate count must match numpy exactly. There is no target
+  for it in the table.
 - **Load**: a fresh page with its network throttled through the DevTools protocol (100 Mbit/s
   down and up, 20 ms latency) fetches x and y as float32 and the category codes as uint8 (9
   bytes per point), uploads them and draws the first `count_cat` frame. `wire_floor_ms` is the

@@ -54,7 +54,7 @@ pub use mask::{aggregate_filtered, count_cat_filtered, count_split};
 pub use mask::{
     aggregate_filtered_async, count_cat_filtered_async, count_split_async, Filter, Mask,
 };
-pub use select::{Selector, Shape};
+pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
 mod mask;
 mod select;

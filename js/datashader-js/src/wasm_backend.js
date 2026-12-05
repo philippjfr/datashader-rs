@@ -3,7 +3,7 @@
 // entry passes its own loader, so a bundler that links dynamic imports statically only sees
 // the build that entry asked for.
 
-import { DEFAULT_MEMORY_LIMIT, Points, registerBackend } from './datashader.js';
+import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './datashader.js';
 
 /**
  * Points resident in WASM memory: the same float32 offset columns and float64 origin as the
@@ -67,6 +67,7 @@ export class WasmPoints extends Points {
     if (vf) pts.values().set(vf, start);
     if (cats) pts.categories().set(cats, start);
     this.n = Math.max(this.n, start + k);
+    this._writes = (this._writes ?? 0) + 1;
   }
 
   /** @returns {Float32Array} Live view of the stored x offsets (used for the default data range). */
@@ -123,6 +124,64 @@ export class WasmPoints extends Points {
     const words = new Uint32Array(2 * Math.ceil(this.capacity / 64));
     words.set(selection.words);
     return this.mod.Selection.fromWords(this.capacity, words);
+  }
+
+  // The selections run in datashader-core on the stored columns, with the spatial index built
+  // by the first spatial query. They are synchronous but return promises like WebGPU's.
+
+  /**
+   * The first `n` rows of a bitmask over the allocated `capacity` rows: the spare rows hold
+   * NaN coordinates and -1 codes, which predicates such as `notnan` on categories still pass.
+   * @param {Uint32Array} words
+   */
+  _selection(words) {
+    const out = new Selection(this.n);
+    out.words.set(words.subarray(0, out.words.length));
+    const n = this.n;
+    for (let k = Math.floor(n / 32); k < out.words.length; k++) {
+      const bits = n - 32 * k;
+      out.words[k] &= bits <= 0 ? 0 : (1 << bits) - 1;
+    }
+    return out;
+  }
+
+  async selectBox(xMin, xMax, yMin, yMax) {
+    this._indexed();
+    return this._selection(this.live().selectBox(xMin, xMax, yMin, yMax));
+  }
+
+  async selectRadius(cx, cy, r) {
+    this._indexed();
+    return this._selection(this.live().selectRadius(cx, cy, r));
+  }
+
+  async selectPolygon(coords, ringOffsets = null) {
+    this._indexed();
+    return this._selection(this.live().selectPolygon(coords, ringOffsets ?? undefined));
+  }
+
+  async selectWhere(column, op, args = []) {
+    if (column !== 'values' && column !== 'categories') {
+      throw new RangeError(`unknown column ${JSON.stringify(column)}, expected values or categories`);
+    }
+    const sel = this.live().select(column, op, Array.from(args));
+    try {
+      return this._selection(sel.words());
+    } finally {
+      sel.free();
+    }
+  }
+
+  /**
+   * Rebuild the index when rows were written since it was built: writes go through the
+   * column views, which do not drop it.
+   * @private
+   */
+  _indexed() {
+    if (this._indexedAt !== this._writes) {
+      this.live().buildIndex();
+      this._indexedAt = this._writes;
+    }
   }
 
   destroy() {

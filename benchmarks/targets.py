@@ -79,6 +79,12 @@ TARGETS = {
         "default_metric": ("redraw_ms_median", "ms"),
         "unsupported": {"cpu": "JS CPU is a frozen fallback"},
     },
+    "predicate": {
+        "title": "Category predicate; lasso and predicate",
+        "sizes": {},
+        "default_metric": ("predicate_ms_median", "ms"),
+        "unsupported": {"cpu": "JS CPU is a frozen fallback"},
+    },
     "label_edit": {
         "title": "Label edit visible",
         "sizes": {10_000_000: {"goal": {"webgpu": ("<", 100), "wasm": ("<", 100)}}},
@@ -101,6 +107,9 @@ TARGETS = {
         "pending": "T18, T23",
     },
 }
+
+# Categories of the predicate scenario: one blob's two codes and a noise-only code.
+PREDICATE_CODES = [2, 3, 9]
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
@@ -431,6 +440,24 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                         and out["split_selected"] == out["selected"]
                         and abs(out["selected"] - exp) <= max(2, n // 1_000_000)
                     )
+                elif scenario == "predicate":
+                    out = page.evaluate(
+                        "(a) => bench.predicate(a)",
+                        {
+                            "backend": backend,
+                            "polygon": ctx["polygon"],
+                            "codes": PREDICATE_CODES,
+                            "repeats": args.repeats,
+                        },
+                    )
+                    exp, exp_q = ctx["predicate_expected"]
+                    out["predicate_expected"] = exp
+                    out["query_expected"] = exp_q
+                    # The predicate is exact; the lasso part can differ within float32
+                    # rounding of an edge.
+                    out["correct"] = out["predicate_selected"] == exp and abs(
+                        out["query_selected"] - exp_q
+                    ) <= max(2, n // 1_000_000)
                 else:
                     out = page.evaluate(
                         "(a) => bench.lasso(a)",
@@ -497,10 +524,14 @@ def suite(args):
             ctx = {"extent": ext, "finite": finite, "ncat": ncat, "polygon": poly}
             for scenario in args.targets:
                 spec = TARGETS[scenario]
-                if scenario in ("lasso", "selection_render") and "lasso_expected" not in ctx:
+                if scenario in ("lasso", "selection_render", "predicate") and "inside" not in ctx:
                     x = np.asarray(cols["x_f32"][:n], np.float64)
                     y = np.asarray(cols["y_f32"][:n], np.float64)
-                    ctx["lasso_expected"] = int(inside(x, y, poly).sum())
+                    ctx["inside"] = inside(x, y, poly)
+                    ctx["lasso_expected"] = int(ctx["inside"].sum())
+                if scenario == "predicate" and "predicate_expected" not in ctx:
+                    hit = np.isin(cols["cat_u8"][:n], PREDICATE_CODES)
+                    ctx["predicate_expected"] = (int(hit.sum()), int((hit & ctx["inside"]).sum()))
                 for backend in args.backends:
                     if "pending" in spec:
                         r = result(scenario, backend, n, "pending", blocked_by=spec["pending"])

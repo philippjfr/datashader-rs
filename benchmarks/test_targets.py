@@ -132,6 +132,18 @@ def test_selection_render_counts_every_row(doc, backend):
     assert run["redraw_ms_median"] > 0 and run["split_agg_ms_median"] > 0
 
 
+@pytest.mark.parametrize("backend", ["wasm", "webgpu"])
+def test_predicate_matches_numpy(doc, backend):
+    (r,) = [r for r in doc["results"] if r["target"] == "predicate" and r["backend"] == backend]
+    if r["status"] == "skipped":
+        pytest.skip(r["error"])
+    assert r["status"] == "ok", r
+    run = r["runs"][0]
+    assert 0 < run["predicate_selected"] == run["predicate_expected"] < N
+    assert 0 < run["query_expected"] < run["predicate_expected"]
+    assert abs(run["query_selected"] - run["query_expected"]) <= 2
+
+
 def test_webgpu_runs_or_says_why_not(doc):
     for r in doc["results"]:
         if r["backend"] == "webgpu" and r["target"] in (
@@ -139,6 +151,7 @@ def test_webgpu_runs_or_says_why_not(doc):
             "load",
             "lasso",
             "selection_render",
+            "predicate",
         ):
             assert r["status"] in ("ok", "skipped"), r
             if r["status"] == "skipped":

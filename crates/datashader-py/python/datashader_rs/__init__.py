@@ -29,6 +29,7 @@ from ._native import (
     points_aggregate,
     points_count_cat,
     points_count_split,
+    query,
     select,
 )
 from .server import AggregationService
@@ -48,5 +49,6 @@ __all__ = [
     "points_aggregate",
     "points_count_cat",
     "points_count_split",
+    "query",
     "select",
 ]
