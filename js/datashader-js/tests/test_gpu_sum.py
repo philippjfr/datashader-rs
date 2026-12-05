@@ -225,3 +225,12 @@ def test_dense_1e6_matches_cpu_backend(ds_page, require_webgpu, layout):
         # A moved point changes two cells by a whole value, so only check when none moved.
         if res["count"]["moved"] == 0:
             assert r["worst"] < 1e-6, res
+
+
+def test_mean_near_float32_max(ds_page, require_webgpu):
+    """A mean of values near the float32 maximum does not overflow through the sum."""
+    x = np.array([0.1, 0.1, 0.1])
+    y = np.array([0.1, 0.1, 0.1])
+    v = np.array([3e38, 3e38, 3e38])
+    js = run_gpu(ds_page, x, y, v, "mean", 2, 2, (0, 1), (0, 1))
+    assert js[0, 0] == pytest.approx(3e38, rel=1e-6)

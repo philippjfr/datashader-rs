@@ -249,8 +249,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
       // Built from the uniform: a constant infinity is a shader creation error.
       v = bitcast<f32>((P._a & 0x7f800000u) | select(0u, 0x80000000u, inf == 2u));
     } else {
-      let s = ldexp(fixed_to_f32(raw[3u * i], raw[3u * i + 1u]), -P.k);
-      v = select(s, s / f32(n), P.mode == 1u);
+      // Divide before scaling so a mean of values near the float32 maximum cannot overflow.
+      let s = fixed_to_f32(raw[3u * i], raw[3u * i + 1u]);
+      v = ldexp(select(s, s / f32(n), P.mode == 1u), -P.k);
     }
   }
   res[i] = v;
