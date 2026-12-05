@@ -10,13 +10,12 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app import Demo  # noqa: E402
-from tests.conftest import free_port  # noqa: E402
-
-PORT = free_port()
 
 OUT = ROOT / "screenshots"
 sys.path.insert(0, str(ROOT / "tests"))
-from conftest import GPU_ARGS  # noqa: E402
+from conftest import GPU_ARGS, free_port  # noqa: E402
+
+PORT = free_port()
 
 
 def wait_rendered(page, after, timeout=90):

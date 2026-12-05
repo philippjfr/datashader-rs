@@ -10,12 +10,11 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from app import MAX_POINTS, Demo  # noqa: E402
-from tests.conftest import free_port  # noqa: E402
-
-PORT = free_port()
 
 sys.path.insert(0, str(ROOT / "tests"))
-from conftest import GPU_ARGS  # noqa: E402
+from conftest import GPU_ARGS, free_port  # noqa: E402
+
+PORT = free_port()
 
 
 def main():
