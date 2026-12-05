@@ -113,6 +113,33 @@ DatashaderHoverTool(
 
 On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes. The tool does not report the original rows under the cursor.
 
+## Server aggregation
+
+With `aggregation="server"` the points stay on the server and the browser only shades. On every pan, zoom or resize (debounced by 50 ms) the renderer sets `aggregate_request` to the view's ranges and size in device pixels, and the server answers with the aggregate for it. Shading, spreading, the colorbar and `DatashaderHoverTool` work exactly as in client mode, and a response older than the one drawn last is dropped. This needs a Bokeh server.
+
+```python
+import datashader as ds
+
+renderer = DatashaderRenderer(aggregation="server", x="x", y="y", data_bounds=(x0, x1, y0, y1))
+
+
+def aggregate(request):
+    cvs = ds.Canvas(
+        plot_width=request["width"],
+        plot_height=request["height"],
+        x_range=request["x_range"],
+        y_range=request["y_range"],
+    )
+    return cvs.points(df, "x", "y", ds.count())
+
+
+renderer.on_aggregate_request(aggregate)
+```
+
+The callback returns a `(height, width)` array (`(height, width, ncat)` for `count_cat`) with row 0 at the bottom, or bytes already in the aggregate wire format of `datashader_rs` (`datashader_bokeh.wire` encodes and decodes it with numpy). `renderer.refresh()` answers the last request again after the data changed.
+
+The request comes from the browser, so the renderer checks it first and ignores one whose `agg`, `values`, `category` or `categories` differ from its own, whose ranges are not finite or whose size is above 16384 pixels a side. It also carries `column`, the column the reduction reads, so `datashader_rs.AggregationService(...).handle` can answer it directly.
+
 ## Pyodide
 
 The wheel is pure Python and carries the built extension, so it installs in [Pyodide](https://pyodide.org) with micropip:

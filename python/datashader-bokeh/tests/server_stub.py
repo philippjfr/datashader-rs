@@ -1,0 +1,51 @@
+"""A numpy stand-in for the server aggregation service, binning exactly as datashader-js does.
+
+datashader-js stores coordinates as float32 offsets from the data minimum and bins them with
+float32 arithmetic; reproducing that here makes server-mode aggregates equal to client-mode
+ones cell for cell, so the parity tests can ask for identical pixels.
+"""
+
+import numpy as np
+
+
+def aggregate(data, request, x="x", y="y"):
+    """The aggregate a DatashaderRenderer request asks for, as a (height, width[, ncat]) array."""
+    f = np.float32
+    xs = np.asarray(data[x], dtype=np.float64)
+    ys = np.asarray(data[y], dtype=np.float64)
+    ox, oy = xs.min(), ys.min()
+    px, py = (xs - ox).astype(f), (ys - oy).astype(f)
+    (x0, x1), (y0, y1) = request["x_range"], request["y_range"]
+    w, h, agg = request["width"], request["height"], request["agg"]
+    xlo, xhi, ylo, yhi = f(x0 - ox), f(x1 - ox), f(y0 - oy), f(y1 - oy)
+    sx, sy = f(w / (x1 - x0)), f(h / (y1 - y0))
+    keep = (xlo <= px) & (px <= xhi) & (ylo <= py) & (py <= yhi)
+    values = None
+    if request.get("values") is not None:
+        values = np.asarray(data[request["values"]], dtype=f)
+        if agg != "count_cat":
+            keep &= ~np.isnan(values)
+    if agg == "count_cat":
+        codes = np.asarray(data[request["category"]]).astype(np.int64)
+        ncat = len(request["categories"])
+        keep &= (codes >= 0) & (codes < ncat)
+    xi = np.clip(np.floor((px[keep] - xlo) * sx), 0, w - 1).astype(np.int64)
+    yi = np.clip(np.floor((py[keep] - ylo) * sy), 0, h - 1).astype(np.int64)
+    cell = yi * w + xi
+    if agg == "count":
+        return np.bincount(cell, minlength=w * h).astype(np.uint32).reshape(h, w)
+    if agg == "count_cat":
+        idx = cell * ncat + codes[keep]
+        return np.bincount(idx, minlength=w * h * ncat).astype(np.uint32).reshape(h, w, ncat)
+    v = values[keep]
+    cnt = np.bincount(cell, minlength=w * h)
+    if agg in ("sum", "mean"):
+        # Float64 sums in point order, as datashader-js's CPU loop.
+        acc = np.bincount(cell, weights=v.astype(np.float64), minlength=w * h)
+        out = acc / np.maximum(cnt, 1) if agg == "mean" else acc
+    else:
+        out = np.full(w * h, np.inf if agg == "min" else -np.inf)
+        (np.minimum if agg == "min" else np.maximum).at(out, cell, v)
+    out = out.astype(f)
+    out[cnt == 0] = np.nan
+    return out.reshape(h, w)

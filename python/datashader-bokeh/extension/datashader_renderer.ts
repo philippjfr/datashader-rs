@@ -29,6 +29,19 @@ type Stream = {k: number | null, rollover: number | null}
 // oldest row is at `start`, and each stream overwrites the oldest rows. Aggregation does
 // not depend on the order of the points, so the ring never has to be rotated.
 type Resident = {rows: number, start: number, ring: number | null, ncat: number}
+// What the browser asks the server to aggregate in server mode. width and height are in device
+// pixels; id grows with every request, and the response echoes it.
+export type AggregateRequest = {
+  id: number
+  x_range: [number, number]
+  y_range: [number, number]
+  width: number
+  height: number
+  agg: Reduction
+  values: string | null
+  category: string | null
+  categories: string[] | null
+}
 
 export type RenderStats = {
   uploads: number
@@ -39,6 +52,11 @@ export type RenderStats = {
   // GPU device losses this view recovered from.
   device_losses: number
   shades: number
+  // Server mode: requests sent, responses drawn and responses dropped as older than the one
+  // drawn last.
+  requests: number
+  responses: number
+  stale: number
   frames: number
   // The frame count of the last frame drawn onto Bokeh's canvas.
   drawn: number
@@ -51,7 +69,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   readonly [auto_ranged] = true
 
   // Counters read by the tests.
-  readonly stats: RenderStats = {uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, shades: 0, frames: 0, drawn: 0, last_ms: {}}
+  readonly stats: RenderStats = {
+    uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, shades: 0,
+    requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
+  }
 
   busy = false
   private gpu = false
@@ -76,6 +97,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private result: Frame | null = null
   private last_key: string | null = null
   private _bounds: Rect | null = null
+  // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
+  // last changed; responses older than the one drawn last are dropped.
+  private request_key: string | null = null
+  private request_timer: ReturnType<typeof setTimeout> | null = null
+  private next_request_id = 0
+  private requested_id = -1
+  private received_id = -1
+  private decoding = 0
+  // Counts accepted server aggregates, so that each one is shaded once.
+  private server_seq = 0
+  private shade_pending = false
 
   override connect_signals(): void {
     super.connect_signals()
@@ -93,6 +125,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend]) {
       this.connect(prop.change, () => this.data_changed())
     }
+    this.connect(pr.aggregation.change, () => this.aggregation_changed())
+    this.connect(pr.aggregate_response.change, () => void this.on_response())
+    this.connect(pr.data_bounds.change, () => {
+      this._bounds = null
+    })
     // agg only needs a new upload when the resident points lack its column.
     this.connect(pr.agg.change, () => {
       const pts = this.points
@@ -162,6 +199,24 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.request_paint()
   }
 
+  private get server(): boolean {
+    return this.model.aggregation == "server"
+  }
+
+  private aggregation_changed(): void {
+    this.cancel_request()
+    this.request_key = null
+    this.drop_aggregate()
+    this.last_key = null
+    if (this.server) {
+      // Resident points are not used in server mode; free them, and upload again on return.
+      this.points?.destroy()
+      this.points = null
+      this.resident = null
+    }
+    this.data_changed()
+  }
+
   private data_changed(): void {
     this.data_dirty = true
     this._bounds = null
@@ -169,6 +224,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   bounds(): Rect {
+    const {data_bounds} = this.model
+    if (data_bounds != null) {
+      const [x0, x1, y0, y1] = data_bounds
+      return {x0, x1, y0, y1}
+    }
     if (this._bounds == null) {
       const [x0, x1] = minmax(this.model.source.get_column(this.model.x) ?? [])
       const [y0, y1] = minmax(this.model.source.get_column(this.model.y) ?? [])
@@ -299,6 +359,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.drawn = r.n
     }
 
+    if (this.server) {
+      this.paint_server(view)
+      return
+    }
+
     const key = JSON.stringify([view, this.model.agg, this.shade_options()])
     if (key == this.last_key && !this.data_dirty && this.streams.length == 0) {
       this.mark_finished()
@@ -310,6 +375,87 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this._has_finished = false
     if (!this.busy) {
       void this.ds_render(view, key)
+    }
+  }
+
+  // Server mode: asks for the aggregate of a changed view, and shades a newly received
+  // aggregate or the current one again after a style change.
+  private paint_server(view: View): void {
+    if (this.model.active_backend != "server") {
+      this.model.active_backend = "server"
+    }
+    const {agg, values, category, categories} = this.model
+    const request = {x_range: view.xr, y_range: view.yr, width: view.w, height: view.h, agg, values, category, categories}
+    const request_key = JSON.stringify(request)
+    if (request_key != this.request_key) {
+      this.request_key = request_key
+      this.schedule_request(request)
+    }
+    const key = JSON.stringify([this.server_seq, this.shade_options()])
+    this.shade_pending = this.aggregate != null && key != this.last_key
+    if (this.shade_pending && !this.busy) {
+      void this.ds_render(view, key)
+    }
+  }
+
+  // RendererView.paint() marks the view finished after every paint; in server mode it is
+  // not finished while a request is debounced or unanswered or a received aggregate is not
+  // drawn yet.
+  override has_finished(): boolean {
+    if (!super.has_finished()) {
+      return false
+    }
+    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null || this.decoding > 0 ||
+      this.received_id < this.requested_id)
+  }
+
+  private schedule_request(request: Omit<AggregateRequest, "id">): void {
+    this.cancel_request()
+    this.request_timer = setTimeout(() => {
+      this.request_timer = null
+      const id = this.next_request_id++
+      this.requested_id = id
+      this.stats.requests++
+      this.model.aggregate_request = {id, ...request}
+    }, REQUEST_DEBOUNCE_MS)
+  }
+
+  private cancel_request(): void {
+    if (this.request_timer != null) {
+      clearTimeout(this.request_timer)
+      this.request_timer = null
+    }
+  }
+
+  // An aggregate from the server. The response to the latest request may overtake an older
+  // one; the older one is then dropped. A response with the id drawn last replaces it (the
+  // server's data changed).
+  private async on_response(): Promise<void> {
+    const buf = this.model.aggregate_response
+    if (buf == null || !this.server) {
+      return
+    }
+    this.decoding++
+    try {
+      const aggregate = await ds.aggregateFromWire(buf)
+      // u64::MAX means no request id: a push from the server, drawn like the latest response.
+      const wire_id = aggregate.wire.id
+      const id = wire_id == NO_ID ? this.received_id : Number(wire_id)
+      if (id < this.received_id || !this.server) {
+        this.stats.stale++
+        return
+      }
+      this.received_id = id
+      this.drop_aggregate()
+      this.aggregate = aggregate
+      this.server_seq++
+      this.stats.responses++
+    } catch (error) {
+      console.error("DatashaderRenderer: invalid aggregate from the server:", error)
+    } finally {
+      this.decoding--
+      this.request_paint()
+      this.notify_finished_after_paint()
     }
   }
 
@@ -500,10 +646,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.busy = true
     const {model} = this
     try {
-      const points = await this.ensure_points()
+      // In server mode the aggregate is the one received last, for the view it was requested for.
+      const points = this.server ? null : await this.ensure_points()
       const t0 = performance.now()
       const agg_key = JSON.stringify([view, model.agg])
-      if (this.aggregate == null || this.agg_key != agg_key) {
+      if (points != null && (this.aggregate == null || this.agg_key != agg_key)) {
         this.drop_aggregate()
         const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
         this.aggregate = await canvas.points(points, null, {agg: model.agg, keepOnGpu: this.gpu})
@@ -511,6 +658,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.aggregations++
       }
       const aggregate = this.aggregate
+      if (aggregate == null) {
+        return
+      }
       const t1 = performance.now()
       const opts = this.shade_options()
       let bitmap: ImageBitmap
@@ -533,7 +683,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.last_ms = {aggregate: t1 - t0, shade_and_snapshot: t2 - t1, total: t2 - t0}
       this.result?.bitmap.close()
       this.stats.frames++
-      this.result = {bitmap, xr: view.xr, yr: view.yr, n: this.stats.frames}
+      this.result = {bitmap, xr: aggregate.xRange, yr: aggregate.yRange, n: this.stats.frames}
       this.last_key = key
     } catch (error) {
       if (error instanceof ds.DeviceLostError) {
@@ -552,6 +702,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   override remove(): void {
+    this.cancel_request()
     this.stop_loss_listener?.()
     this.model.document?.remove_on_change(this._on_document_change)
     this.drop_aggregate()
@@ -562,6 +713,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 }
 
 const MAX_LOSSES = 3
+const REQUEST_DEBOUNCE_MS = 50
+const NO_ID = 2n**64n - 1n
 const LOSS_WINDOW_MS = 10_000
 
 const TYPED_ARRAYS = [Float32Array, Float64Array, Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array]
@@ -640,6 +793,10 @@ export namespace DatashaderRenderer {
     max_px: p.Property<number>
     backend: p.Property<string>
     active_backend: p.Property<string | null>
+    aggregation: p.Property<"client" | "server">
+    aggregate_request: p.Property<AggregateRequest | null>
+    aggregate_response: p.Property<ArrayBuffer | null>
+    data_bounds: p.Property<[number, number, number, number] | null>
     bandwidth_probe: p.Property<string | null>
     capabilities: p.Property<Dict<unknown> | null>
   }
@@ -660,7 +817,7 @@ export class DatashaderRenderer extends Renderer {
   static {
     this.prototype.default_view = DatashaderRendererView
 
-    this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum, Unknown}) => ({
+    this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum, Any, Bytes, Tuple, Unknown}) => ({
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],
@@ -682,6 +839,10 @@ export class DatashaderRenderer extends Renderer {
       max_px:         [ Int, 3 ],
       backend:        [ Str, "auto" ],
       active_backend: [ Nullable(Str), null ],
+      aggregation:    [ Enum("client", "server"), "client" ],
+      aggregate_request:  [ Nullable(Any), null ],
+      aggregate_response: [ Nullable(Bytes), null ],
+      data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],
       capabilities:   [ Nullable(Dict(Unknown)), null ],
     }))

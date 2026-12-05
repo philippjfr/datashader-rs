@@ -1,0 +1,396 @@
+"""Server mode: the browser asks for each view's aggregate and shades what the server sends.
+
+The static-page tests inject encoded aggregates from the page to check request debouncing,
+stale responses and decoding. The Bokeh server test pans and zooms a server-mode plot whose
+aggregates come from server_stub and checks that every frame and hover value equals client
+mode on the same data.
+"""
+
+import base64
+import os
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+import urllib.request
+
+import numpy as np
+import pytest
+from bokeh.embed import file_html
+from bokeh.plotting import figure
+from bokeh.resources import INLINE
+
+from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+from datashader_bokeh.wire import encode_aggregate
+from helpers import FRAME_JS, HELPER_JS, grab_frame
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+
+# Settled: no frame in flight, the last one drawn, and (server mode) no request outstanding.
+WAIT_SETTLED = """(n) => {
+  const d = window.__ds()
+  return d != null && d.r.stats.frames > n && !d.r.busy && d.r.stats.drawn == d.r.stats.frames && d.r.has_finished()
+}"""
+INJECT_JS = """(b64) => {
+  const bin = atob(b64)
+  const buf = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+  window.__ds().r.model.aggregate_response = buf.buffer
+}"""
+STATE_JS = """() => {
+  const {r} = window.__ds()
+  return {stats: {...r.stats}, request: r.model.aggregate_request, active_backend: r.model.active_backend,
+          finished: r.has_finished()}
+}"""
+# FNV-1a over the bytes of the drawn aggregate, its shape and ranges.
+AGG_JS = """() => {
+  const a = window.__ds().r.aggregate
+  const bytes = new Uint8Array(a.data.buffer, a.data.byteOffset, a.data.byteLength)
+  let h = 0x811c9dc5
+  for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193) >>> 0 }
+  return {hash: h, width: a.width, height: a.height, ncat: a.ncat, xRange: a.xRange, yRange: a.yRange}
+}"""
+
+
+def open_raw(browser, url):
+    pg = browser.new_page(viewport={"width": 1000, "height": 800})
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg.goto(url)
+    pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=30000)
+    pg.evaluate(HELPER_JS)
+    pg.wait_for_function("() => window.__ds() != null", timeout=30000)
+    pg.errors = errors
+    return pg
+
+
+def set_view(pg, xr, yr):
+    n = pg.evaluate("() => window.__ds().r.stats.frames")
+    pg.evaluate(
+        """([xr, yr]) => {
+      const {view} = window.__ds()
+      view.frame.x_range.setv({start: xr[0], end: xr[1]})
+      view.frame.y_range.setv({start: yr[0], end: yr[1]})
+    }""",
+        [list(xr), list(yr)],
+    )
+    pg.wait_for_function(WAIT_SETTLED, arg=n, timeout=30000)
+
+
+# ---------------------------------------------------------------- request checks (no browser)
+
+
+def request(**kw):
+    req = {
+        "id": 3,
+        "x_range": [0, 4],
+        "y_range": [0, 3],
+        "width": 8,
+        "height": 6,
+        "agg": "count_cat",
+        "values": "v",
+        "category": "cat",
+        "categories": ["a", "b"],
+    }
+    return {**req, **kw}
+
+
+def answered(r, req):
+    seen = []
+    cat = req.get("agg") == "count_cat"
+    shape = (req.get("height"), req.get("width")) + ((2,) if cat else ())
+    r.on_aggregate_request(lambda q: seen.append(q) or np.zeros(shape, np.uint32 if cat else np.float64))
+    r.aggregate_response = None
+    r._answer(req)
+    return seen
+
+
+def test_request_gets_the_reduction_column():
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    [seen] = answered(r, request())
+    # count_cat reads the category column even when values is set, as AggregationService expects.
+    assert seen["column"] == "cat" and seen["id"] == 3
+    assert r.aggregate_response is not None
+    [seen] = answered(DatashaderRenderer(agg="mean", **kw), request(agg="mean"))
+    assert seen["column"] == "v"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"values": "secret"},
+        {"category": "secret"},
+        {"agg": "sum"},
+        {"categories": ["a"]},
+        {"width": 0},
+        {"height": 10**6},
+        {"width": 8.5},
+        {"x_range": [0, float("inf")]},
+        {"y_range": [3, 3]},
+        {"x_range": [0]},
+        {"id": -1},
+        {"id": "3"},
+        {"x_range": None},
+    ],
+)
+def test_invalid_requests_are_ignored(bad):
+    r = DatashaderRenderer(
+        aggregation="server", x="x", y="y", agg="count_cat", values="v", category="cat", categories=["a", "b"]
+    )
+    assert answered(r, request(**bad)) == []
+    assert r.aggregate_response is None
+
+
+# ---------------------------------------------------------------- static page, injected responses
+
+
+@pytest.fixture(scope="module")
+def static_url(pages_dir, server):
+    fig = figure(width=400, height=300, x_range=(0, 4), y_range=(0, 3), tools="pan,wheel_zoom")
+    fig.renderers.append(DatashaderRenderer(aggregation="server", x="x", y="y", data_bounds=(0, 4, 0, 3)))
+    fig.add_tools(DatashaderHoverTool(tooltips=[("value", "@value{%.9g}")], formatters={"@value": "printf"}))
+    (pages_dir / "server_mode.html").write_text(file_html(fig, INLINE, "test"))
+    return f"{server}/server_mode.html"
+
+
+def counts(value, w=4, h=3):
+    return np.full((h, w), value, np.uint32)
+
+
+def inject(pg, buf):
+    pg.evaluate(INJECT_JS, base64.b64encode(buf).decode())
+
+
+def test_requests_are_debounced(browser, static_url):
+    pg = open_raw(browser, static_url)
+    try:
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        state = pg.evaluate(STATE_JS)
+        geo = pg.evaluate(FRAME_JS)
+        req = state["request"]
+        assert req["id"] == 0 and req["agg"] == "count"
+        assert (req["width"], req["height"]) == (round(geo["width"]), round(geo["height"]))
+        assert req["x_range"] == [0, 4] and req["y_range"] == [0, 3]
+        assert state["active_backend"] == "server" and not state["finished"]
+        assert state["stats"]["uploads"] == 0 and state["stats"]["frames"] == 0
+        # Ten range changes in quick succession send one request, for the last view.
+        pg.evaluate(
+            """() => { const {view} = window.__ds()
+            for (let i = 1; i <= 10; i++) view.frame.x_range.setv({start: i/10, end: 4 + i/10}) }"""
+        )
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 2", timeout=10000)
+        pg.wait_for_timeout(200)
+        state = pg.evaluate(STATE_JS)
+        assert state["stats"]["requests"] == 2
+        assert state["request"]["id"] == 1 and state["request"]["x_range"] == [1, 5]
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+def test_stale_responses_are_dropped(browser, static_url):
+    pg = open_raw(browser, static_url)
+    try:
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        # Ask for two more views so that request ids 1 and 2 are outstanding.
+        for i in (1, 2):
+            pg.evaluate(f"() => window.__ds().view.frame.x_range.setv({{start: {i}, end: {4 + i}}})")
+            pg.wait_for_function(f"() => window.__ds().r.stats.requests == {i + 1}", timeout=10000)
+        inject(pg, encode_aggregate(counts(5), "count", (2, 6), (0, 3), id=2))
+        pg.wait_for_function("() => window.__ds().r.stats.frames == 1 && window.__ds().r.has_finished()", timeout=10000)
+        drawn = pg.evaluate(AGG_JS)
+        assert drawn["xRange"] == [2, 6]
+        # The answer to request 1 arrives late and is dropped.
+        inject(pg, encode_aggregate(counts(9), "count", (1, 5), (0, 3), id=1))
+        pg.wait_for_function("() => window.__ds().r.stats.stale == 1", timeout=10000)
+        pg.wait_for_timeout(100)
+        state = pg.evaluate(STATE_JS)
+        assert state["stats"]["frames"] == 1 and state["stats"]["responses"] == 1
+        assert pg.evaluate(AGG_JS) == drawn
+        # A second answer to the request drawn last replaces it (the server's data changed).
+        inject(pg, encode_aggregate(counts(7), "count", (2, 6), (0, 3), id=2, codec="none"))
+        pg.wait_for_function("() => window.__ds().r.stats.frames == 2", timeout=10000)
+        assert pg.evaluate("() => window.__ds().r.aggregate.data[0]") == 7
+        # A malformed response is reported and ignored.
+        inject(pg, b"DSAG" + bytes(8))
+        pg.wait_for_timeout(200)
+        assert pg.evaluate("() => window.__ds().r.stats.frames") == 2
+        assert any("invalid aggregate" in e for e in pg.errors)
+    finally:
+        pg.close()
+
+
+def test_hover_reads_server_aggregate(browser, static_url):
+    pg = open_raw(browser, static_url)
+    try:
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        arr = np.arange(12, dtype=np.uint32).reshape(3, 4) + 1
+        inject(pg, encode_aggregate(arr, "count", (0, 4), (0, 3), id=0))
+        pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=10000)
+        geo = pg.evaluate(FRAME_JS)
+        box = pg.locator(".bk-Figure").first.bounding_box()
+        # Data (2.5, 0.5) is cell col 2, row 0 (row 0 at the bottom).
+        sx = geo["left"] + 2.5 / 4 * geo["width"]
+        sy = geo["top"] + (3 - 0.5) / 3 * geo["height"]
+        pg.mouse.move(box["x"] + sx, box["y"] + sy)
+        pg.wait_for_function(
+            """() => [...window.__ds().view.tool_views.values()].some(t => t.ttmodels != null
+              && [...t.ttmodels.values()].some(tt => tt.position != null))""",
+            timeout=10000,
+        )
+        text = pg.evaluate(
+            """() => { const tv = [...window.__ds().view.tool_views.values()].find(t => t.ttmodels != null)
+            return [...tv.ttmodels.values()][0].content.textContent }"""
+        )
+        assert f"value: {arr[0, 2]}" in text, text
+    finally:
+        pg.close()
+
+
+# ---------------------------------------------------------------- Bokeh server, parity with client mode
+
+APP = textwrap.dedent(
+    """
+    import sys
+    sys.path.insert(0, {tests!r})
+    import numpy as np
+    from bokeh.io import curdoc
+    from bokeh.models import ColumnDataSource
+    from bokeh.plotting import figure
+
+    from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+    import server_stub
+
+    N = 200_000
+    rng = np.random.default_rng(5)
+    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
+    idx = rng.integers(0, 3, N)
+    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    data = {{
+        "x": pts[:, 0],
+        "y": pts[:, 1],
+        "v": (np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0)).astype(np.float32),
+        "cat": idx.astype(np.int16),
+    }}
+
+    args = curdoc().session_context.request.arguments
+    mode = args["mode"][0].decode()
+    agg = args["agg"][0].decode()
+    fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
+    kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear")
+    if mode == "server":
+        r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), **kw)
+        r.on_aggregate_request(lambda request: server_stub.aggregate(data, request))
+    else:
+        r = DatashaderRenderer(source=ColumnDataSource(data), backend="cpu", **kw)
+    fig.renderers.append(r)
+    fig.add_tools(DatashaderHoverTool(tooltips=[("value", "@value{{%.9g}}")], formatters={{"@value": "printf"}}))
+    curdoc().add_root(fig)
+    """
+)
+
+
+@pytest.fixture(scope="module")
+def agg_server(tmp_path_factory):
+    d = tmp_path_factory.mktemp("agg_app")
+    (d / "main.py").write_text(APP.format(tests=TESTS))
+    log = d / "bokeh.log"
+    with socket.socket() as s:
+        s.bind(("localhost", 0))
+        port = s.getsockname()[1]
+    url = f"http://localhost:{port}/{d.name}"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
+        stdout=log.open("w"),
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        for _ in range(60):
+            if proc.poll() is not None:
+                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
+            try:
+                urllib.request.urlopen(f"{url}?mode=client&agg=count", timeout=5).close()
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            pytest.fail("bokeh server did not start")
+        yield url, log
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(10)
+    assert "Error running application handler" not in log.read_text(), log.read_text()
+    assert "Traceback" not in log.read_text(), log.read_text()
+
+
+VIEWS = [((-4, 4), (-3, 4)), ((-0.5, 2.5), (-0.4, 2.1)), ((0.3, 3.3), (0.1, 2.6)), ((-2.7, -0.9), (-2.2, -0.1))]
+
+
+def hover_text(pg, sx, sy):
+    """The tooltip text at frame point (sx, sy), once the tool has read the cell under it."""
+    tool = "[...window.__ds().view.tool_views.values()].find(t => t.ttmodels != null)"
+    n = pg.evaluate(f"() => {{ const tv = {tool}; return tv.stats.shown + tv.stats.hidden }}")
+    box = pg.locator(".bk-Figure").first.bounding_box()
+    pg.mouse.move(box["x"] + sx, box["y"] + sy)
+    pg.wait_for_function(
+        f"""(n) => {{ const tv = {tool}
+        return !tv.reading && tv.pending == null && tv.stats.shown + tv.stats.hidden > n }}""",
+        arg=n,
+        timeout=10000,
+    )
+    return pg.evaluate(
+        f"""() => {{ const tv = {tool}
+        const [tt] = tv.ttmodels.values(); return tt.position == null ? null : tt.content.textContent }}"""
+    )
+
+
+@pytest.mark.parametrize("agg", ["count", "mean", "count_cat"])
+def test_server_mode_matches_client_mode(browser, agg_server, agg):
+    url, _ = agg_server
+    client = open_raw(browser, f"{url}?mode=client&agg={agg}")
+    srv = open_raw(browser, f"{url}?mode=server&agg={agg}")
+    try:
+        client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        assert srv.evaluate(STATE_JS)["active_backend"] == "server"
+        shown = 0
+        for i, (xr, yr) in enumerate(VIEWS):
+            if i:
+                set_view(client, xr, yr)
+                set_view(srv, xr, yr)
+            a, b = client.evaluate(AGG_JS), srv.evaluate(AGG_JS)
+            assert a == b, (i, a, b)
+            pc, gc = grab_frame(client)
+            ps, gs = grab_frame(srv)
+            assert gc["xr"] == gs["xr"] and gc["yr"] == gs["yr"]
+            assert pc.shape == ps.shape
+            diff = np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1)
+            assert (diff == 0).all(), (i, int((diff > 0).sum()))
+            # Hover on the densest blob's centre and on one more point gives the same text.
+            for dx, dy in ((1.2, 0.8), (-1.5, -1.0), (-1.4, -0.9)):
+                if not (xr[0] < dx < xr[1] and yr[0] < dy < yr[1]):
+                    continue
+                sx = gs["left"] + (dx - xr[0]) / (xr[1] - xr[0]) * gs["width"]
+                sy = gs["top"] + (yr[1] - dy) / (yr[1] - yr[0]) * gs["height"]
+                tc, ts = hover_text(client, sx, sy), hover_text(srv, sx, sy)
+                # None where the cell is empty, in both modes.
+                assert tc == ts, (i, tc, ts)
+                shown += tc is not None
+                client.mouse.move(0, 0)
+                srv.mouse.move(0, 0)
+        assert shown >= 3
+        stats = srv.evaluate(STATE_JS)["stats"]
+        assert stats["uploads"] == 0 and stats["aggregations"] == 0
+        assert stats["responses"] >= len(VIEWS) and stats["requests"] == stats["responses"] + stats["stale"]
+        assert not client.errors, client.errors
+        assert not srv.errors, srv.errors
+    finally:
+        client.close()
+        srv.close()
