@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 
 use crate::value_error;
 
-enum Coords {
+pub(crate) enum Coords {
     F32(Py<PyArray1<f32>>, Py<PyArray1<f32>>),
     F64(Py<PyArray1<f64>>, Py<PyArray1<f64>>),
 }
@@ -26,8 +26,8 @@ enum Coords {
 /// the rows into an existing bitmask instead.
 #[pyclass(module = "datashader_rs", frozen)]
 pub struct SpatialIndex {
-    index: GridIndex,
-    coords: Coords,
+    pub(crate) index: GridIndex,
+    pub(crate) coords: Coords,
 }
 
 fn contiguous<'py, T: numpy::Element>(
@@ -98,7 +98,11 @@ fn run<T: Float + numpy::Element, R: Region>(
 
 /// Rings from a polygon given as an `(n, 2)` array, a list of rings or a list of polygons
 /// (lists of rings), as in GeoJSON `Polygon` and `MultiPolygon` coordinates.
-fn rings(obj: &Bound<'_, PyAny>, depth: usize, out: &mut Vec<Vec<[f64; 2]>>) -> PyResult<()> {
+pub(crate) fn rings(
+    obj: &Bound<'_, PyAny>,
+    depth: usize,
+    out: &mut Vec<Vec<[f64; 2]>>,
+) -> PyResult<()> {
     if depth > 3 {
         return Err(PyValueError::new_err("polygon nesting is too deep"));
     }

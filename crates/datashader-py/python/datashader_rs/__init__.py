@@ -27,6 +27,7 @@ from ._native import (
     histogram,
     points_aggregate,
     points_count_cat,
+    query,
     select,
 )
 from .server import AggregationService
@@ -45,5 +46,6 @@ __all__ = [
     "histogram",
     "points_aggregate",
     "points_count_cat",
+    "query",
     "select",
 ]
