@@ -53,6 +53,18 @@ for (const entry of entries) {
     }
   });
 
+  test(`${entry}: bits past the length do not reach the encoding`, { skip }, async () => {
+    const { Selection } = await import(url);
+    for (const n of [70, 65536 + 70]) {
+      const s = Selection.fromIndices(n, [n - 1]);
+      const clean = s.encode();
+      s.words[s.words.length - 1] = 0xffffffff;
+      s.words[s.words.length - 2] |= 0x80000000;
+      assert.equal(hex(s.encode()), hex(clean));
+      assert.equal(Selection.decode(s.encode()).count(), 1);
+    }
+  });
+
   test(`${entry}: set operations match a boolean model`, { skip }, async () => {
     const { Selection } = await import(url);
     const r = rng(12345);

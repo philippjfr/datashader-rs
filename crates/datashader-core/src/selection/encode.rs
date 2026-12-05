@@ -35,6 +35,17 @@ fn run_count(words: &[u64]) -> usize {
 }
 
 pub(super) fn encode(sel: &Selection) -> Vec<u8> {
+    // Bits past the length can be set through `words_mut` or a live view in the bindings;
+    // encode as if they were clear so the bytes always decode.
+    if sel
+        .words
+        .last()
+        .is_some_and(|w| w & !tail_mask(sel.len) != 0)
+    {
+        let mut clean = sel.clone();
+        clean.clear_tail();
+        return encode(&clean);
+    }
     let mut out = Vec::with_capacity(HEADER + 64);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&[FORMAT_VERSION, 0, 0, 0]);
@@ -306,6 +317,22 @@ mod tests {
             s.set_range(r, true);
         }
         roundtrip(&s);
+    }
+
+    #[test]
+    fn ignores_bits_past_the_length() {
+        for len in [70, CHUNK_BITS + 70] {
+            let mut s = Selection::new(len);
+            s.insert(len - 1);
+            let want = s.encode();
+            *s.words_mut().last_mut().unwrap() = !0;
+            let b = s.encode();
+            let mut clean = s.clone();
+            clean.clear_tail();
+            assert_eq!(b, clean.encode());
+            assert_eq!(Selection::decode(&b).unwrap(), clean);
+            assert_ne!(b, want);
+        }
     }
 
     #[test]

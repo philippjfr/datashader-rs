@@ -372,6 +372,15 @@ function writeRuns(w, k0, k1, out) {
 
 /** @param {Selection} sel */
 function encode(sel) {
+  // `words` is a public, writable array; encode as if bits past the length were clear so
+  // the bytes always decode.
+  for (let k = Math.floor(sel.length / 32); k < sel.words.length; k++) {
+    if (sel.words[k] & ~validMask(sel.length, k)) {
+      const clean = sel.clone();
+      for (let j = k; j < clean.words.length; j++) clean.words[j] &= validMask(sel.length, j);
+      return encode(clean);
+    }
+  }
   const out = new Writer();
   for (const b of MAGIC) out.u8(b);
   out.u8(VERSION);
