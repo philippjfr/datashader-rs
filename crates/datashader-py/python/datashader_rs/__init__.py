@@ -2,7 +2,8 @@
 
 `points_aggregate` and `points_count_cat` give the same grids as ``ds.Canvas.points`` with
 explicit ranges and linear axes. On macOS, `datashader_rs.metal` runs the same aggregation
-on the GPU.
+on the GPU. `datashader_rs.tf` shades and spreads aggregates like
+``datashader.transfer_functions``.
 """
 
 from ._native import __version__, auto_strategy, points_aggregate, points_count_cat

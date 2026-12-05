@@ -3,6 +3,7 @@
 
 #[cfg(feature = "cuda")]
 mod cuda;
+mod shade;
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
@@ -12,7 +13,7 @@ use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-fn value_error(e: Error) -> PyErr {
+pub(crate) fn value_error(e: Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
@@ -127,6 +128,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    let tf = PyModule::new(m.py(), "_tf")?;
+    shade::register(&tf)?;
+    m.add_submodule(&tf)?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
         let sub = PyModule::new(m.py(), "_metal")?;

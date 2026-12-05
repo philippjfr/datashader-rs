@@ -7,5 +7,6 @@ datashader-rs on PyPI.
 First release.
 
 - `points_aggregate` and `points_count_cat` over numpy arrays with datashader's pixel mapping, single-threaded or parallel, with the GIL released.
+- `datashader_rs.tf`: `shade`, `spread`, `dynspread` and `set_background` with the same pixels as `datashader.transfer_functions`, optionally multi-threaded.
 - `datashader_rs.metal` in the macOS wheels: Metal GPU aggregation and resident `GpuPoints`.
 - abi3 wheels for CPython 3.10 and later on Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64).

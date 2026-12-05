@@ -1,0 +1,998 @@
+//! Shading: datashader's `tf.shade` and `tf.set_background`.
+//!
+//! The arithmetic follows datashader and numpy step by step (`np.linspace`, `np.interp`,
+//! `np.histogram` and the `uint8` truncation), including the precision each step runs in, so
+//! that `u32` and `f64` aggregates shade to the same pixels as `tf.shade`. `f32` aggregates
+//! are transformed in `f32` as datashader does; `log1p` and `pow` come from the platform's
+//! libm, so on some targets a channel can differ by one.
+
+use std::str::FromStr;
+
+use crate::color_names::NAMED;
+pub use crate::color_names::SETS1TO3;
+use crate::Error;
+
+/// An RGB colour.
+pub type Rgb = [u8; 3];
+
+/// Number of bins `eq_hist` uses, as datashader's `eq_hist(nbins=256*256)`.
+pub const EQ_HIST_BINS: usize = 256 * 256;
+
+/// Parses `'#rrggbb'` or a colour name from `datashader.colors.color_lookup`, like
+/// `datashader.colors.rgb`.
+pub fn parse_color(s: &str) -> Result<Rgb, Error> {
+    if let Some(hex) = s.strip_prefix('#') {
+        let bad = || Error::InvalidColor(s.to_owned());
+        if hex.len() != 6 || !hex.is_ascii() {
+            return Err(bad());
+        }
+        let ch = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
+        return Ok([ch(0)?, ch(2)?, ch(4)?]);
+    }
+    NAMED
+        .binary_search_by(|(name, _)| (*name).cmp(s))
+        .map(|i| NAMED[i].1)
+        .map_err(|_| Error::InvalidColor(s.to_owned()))
+}
+
+/// The transform applied before colormapping (datashader's `how`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum How {
+    Linear,
+    /// `log1p`
+    Log,
+    /// `x ** (1/3)`
+    Cbrt,
+    /// Histogram equalization over [`EQ_HIST_BINS`] bins, exact for integer data spanning
+    /// fewer values.
+    #[default]
+    EqHist,
+}
+
+impl How {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Log => "log",
+            Self::Cbrt => "cbrt",
+            Self::EqHist => "eq_hist",
+        }
+    }
+}
+
+impl FromStr for How {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
+        match s {
+            "linear" => Ok(Self::Linear),
+            "log" => Ok(Self::Log),
+            "cbrt" => Ok(Self::Cbrt),
+            "eq_hist" => Ok(Self::EqHist),
+            _ => Err(Error::Invalid(format!(
+                "unknown how {s:?}, expected linear, log, cbrt or eq_hist"
+            ))),
+        }
+    }
+}
+
+/// A 2D aggregate to shade: counts with 0 for empty cells, or floats with NaN for empty cells.
+#[derive(Clone, Copy, Debug)]
+pub enum Cells<'a> {
+    U32(&'a [u32]),
+    F32(&'a [f32]),
+    F64(&'a [f64]),
+}
+
+impl Cells<'_> {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::U32(d) => d.len(),
+            Self::F32(d) => d.len(),
+            Self::F64(d) => d.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<'a> From<&'a crate::Output> for Cells<'a> {
+    fn from(out: &'a crate::Output) -> Self {
+        match out {
+            crate::Output::U32(v) => Self::U32(v),
+            crate::Output::F64(v) => Self::F64(v),
+        }
+    }
+}
+
+/// How values map to colours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Colormap {
+    /// Interpolate between these colours (a list `cmap` in datashader); alpha is the fixed
+    /// `alpha` for every non-empty cell.
+    Ramp(Vec<Rgb>),
+    /// One colour with alpha ramping from `min_alpha` to `alpha` (a single colour `cmap`).
+    Alpha(Rgb),
+}
+
+/// Parameters of [`shade`] and [`shade_categorical`], with datashader's defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadeOptions {
+    pub how: How,
+    /// Alpha of non-empty cells, in `[0, 255]`.
+    pub alpha: f64,
+    /// Lowest alpha of non-empty cells when alpha encodes the value, in `[0, 255]`.
+    pub min_alpha: f64,
+    /// Fixed data range instead of the data's own; not valid with [`How::EqHist`].
+    pub span: Option<(f64, f64)>,
+    /// With [`How::EqHist`] and few distinct values, raise the lower end of the colormap so
+    /// low values are not washed out.
+    pub rescale_discrete_levels: bool,
+    /// Transform and colormap the cells on rayon's thread pool. Ignored without the
+    /// `parallel` feature; the result is the same either way.
+    pub parallel: bool,
+}
+
+impl Default for ShadeOptions {
+    fn default() -> Self {
+        Self {
+            how: How::EqHist,
+            alpha: 255.0,
+            min_alpha: 40.0,
+            span: None,
+            rescale_discrete_levels: false,
+            parallel: false,
+        }
+    }
+}
+
+impl ShadeOptions {
+    fn validate(&self) -> Result<(), Error> {
+        let ok = |v: f64| (0.0..=255.0).contains(&v);
+        if !(ok(self.alpha) && ok(self.min_alpha)) {
+            return Err(Error::Invalid(
+                "min_alpha and alpha must be between 0 and 255".into(),
+            ));
+        }
+        if self.span.is_some() && self.how == How::EqHist {
+            return Err(Error::Invalid(
+                "span is not (yet) valid to use with eq_hist".into(),
+            ));
+        }
+        if let Some((lo, hi)) = self.span {
+            if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+                return Err(Error::Invalid("span must be finite with lo <= hi".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn rescale(&self) -> bool {
+        self.rescale_discrete_levels && self.how == How::EqHist
+    }
+}
+
+/// A shaded image: `height * width` packed straight-alpha RGBA pixels
+/// (`r | g << 8 | b << 16 | a << 24`), row-major with row 0 at the bottom of the y range,
+/// like `tf.shade(...).data`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub data: Vec<u32>,
+    pub height: usize,
+    pub width: usize,
+}
+
+impl Image {
+    /// `[height, width]`.
+    pub fn shape(&self) -> [usize; 2] {
+        [self.height, self.width]
+    }
+}
+
+/// Packs straight-alpha RGBA into the `u32` layout of [`Image`].
+#[inline]
+pub fn pack(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    r as u32 | (g as u32) << 8 | (b as u32) << 16 | (a as u32) << 24
+}
+
+/// The output of [`normalize`]: the transformed values (NaN for empty cells) and the span
+/// that maps onto the colormap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Normalized {
+    pub values: Vec<f64>,
+    pub span: (f64, f64),
+    /// Distinct levels found by `eq_hist`, `None` for the other transforms.
+    pub discrete_levels: Option<usize>,
+}
+
+/// Datashader's pre-colormap transform (`_interpolate` up to the colormap lookup).
+///
+/// Without `span` the data is offset by its minimum and the output span is the min and max of
+/// the transformed data; with `span = (lo, hi)` the data is clipped to it, offset by `lo` and
+/// the output span is `how` applied to `(0, hi - lo)`. Returns `None` when every cell is
+/// empty.
+pub fn normalize(
+    cells: Cells<'_>,
+    how: How,
+    span: Option<(f64, f64)>,
+    rescale_discrete_levels: bool,
+) -> Result<Option<Normalized>, Error> {
+    let opts = ShadeOptions {
+        how,
+        span,
+        rescale_discrete_levels,
+        ..ShadeOptions::default()
+    };
+    opts.validate()?;
+    Ok(transform(cells, &opts).map(|t| Normalized {
+        values: t.values,
+        span: t.span,
+        discrete_levels: t.levels,
+    }))
+}
+
+/// Shades a 2D aggregate like `tf.shade(agg, cmap, how=..., alpha=..., ...)`.
+///
+/// Empty cells (0 counts, NaN floats) are transparent. With [`Colormap::Ramp`] they are 0;
+/// with [`Colormap::Alpha`] they keep the colour with alpha 0, as datashader does.
+pub fn shade(
+    cells: Cells<'_>,
+    height: usize,
+    width: usize,
+    cmap: &Colormap,
+    opts: &ShadeOptions,
+) -> Result<Image, Error> {
+    crate::check_len("agg", cells.len(), height * width)?;
+    opts.validate()?;
+    if let Colormap::Ramp(stops) = cmap {
+        if stops.is_empty() {
+            return Err(Error::Invalid("cmap needs at least one colour".into()));
+        }
+    }
+    let Some(t) = transform(cells, opts) else {
+        return Ok(Image {
+            data: vec![0; height * width],
+            height,
+            width,
+        });
+    };
+    let data = match cmap {
+        Colormap::Ramp(stops) => {
+            let xp = t.linspace(stops.len());
+            let ch: [Vec<f64>; 3] =
+                std::array::from_fn(|c| stops.iter().map(|s| s[c] as f64).collect());
+            let alpha = opts.alpha as u8;
+            pmap(t.values.len(), opts.parallel, |i| {
+                let v = t.values[i];
+                if v.is_nan() {
+                    return 0;
+                }
+                let at = locate(v, &xp);
+                let [r, g, b] =
+                    std::array::from_fn(|c| to_u8(interp_at(at, v, &xp, &ch[c], 255.0, None)));
+                pack(r, g, b, alpha)
+            })
+        }
+        Colormap::Alpha(color) => {
+            // np.arange(min_alpha, alpha + 1)
+            let n = ((opts.alpha + 1.0 - opts.min_alpha).ceil()).max(0.0) as usize;
+            let aspan: Vec<f64> = (0..n).map(|k| opts.min_alpha + k as f64).collect();
+            let xp = t.linspace(n);
+            let [r, g, b] = *color;
+            pmap(t.values.len(), opts.parallel, |i| {
+                let a = if n == 0 {
+                    0
+                } else {
+                    to_u8(interp(t.values[i], &xp, &aspan, 0.0, Some(255.0)))
+                };
+                pack(r, g, b, a)
+            })
+        }
+    };
+    Ok(Image {
+        data,
+        height,
+        width,
+    })
+}
+
+/// Shades per-category counts (`height * width * ncat`, as [`crate::CategoricalGrid`]) like
+/// `tf.shade` on a `ds.by(..., ds.count())` aggregate.
+///
+/// Each pixel's colour is the mean of `colors` weighted by `count - color_baseline`
+/// (truncated to `u8`), and its alpha is `opts.how` applied to the pixel's total count,
+/// mapped onto `[min_alpha, alpha]`. `color_baseline` defaults to the smallest count anywhere;
+/// an explicit baseline clips weights at 0. Empty pixels have alpha 0.
+pub fn shade_categorical(
+    counts: &[u32],
+    height: usize,
+    width: usize,
+    ncat: usize,
+    colors: &[Rgb],
+    color_baseline: Option<f64>,
+    opts: &ShadeOptions,
+) -> Result<Image, Error> {
+    crate::check_len("agg", counts.len(), height * width * ncat)?;
+    opts.validate()?;
+    let n = height * width;
+    if ncat == 0 {
+        return Ok(Image {
+            data: vec![0; n],
+            height,
+            width,
+        });
+    }
+    if colors.len() < ncat {
+        return Err(Error::Invalid(format!(
+            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
+            colors.len()
+        )));
+    }
+    let colors = &colors[..ncat];
+    let baseline = match color_baseline {
+        Some(b) => b,
+        None => counts.iter().copied().min().unwrap_or(0) as f64,
+    };
+    // _colorize's float32 matmul: the products and sums of integer counts and colours are
+    // exact in f32 below 2**24, so the order of the sums does not matter there.
+    let mut mean = [0f32; 3];
+    for c in colors {
+        for k in 0..3 {
+            mean[k] += c[k] as f32;
+        }
+    }
+    let fallback: [u8; 3] = std::array::from_fn(|k| (mean[k] / ncat as f32) as u8);
+    let mixed = pmap(n, opts.parallel, |i| {
+        let px = &counts[i * ncat..(i + 1) * ncat];
+        let (mut sum, mut total, mut count) = ([0f32; 3], 0f32, 0u64);
+        for (&v, c) in px.iter().zip(colors) {
+            let w = if color_baseline.is_some() {
+                (v as f64 - baseline).max(0.0) as f32
+            } else {
+                (v as f64 - baseline) as f32
+            };
+            total += w;
+            for k in 0..3 {
+                sum[k] += w * c[k] as f32;
+            }
+            count += v as u64;
+        }
+        let rgb = if total == 0.0 {
+            fallback
+        } else {
+            std::array::from_fn(|k| (sum[k] / total) as u8)
+        };
+        (rgb, count)
+    });
+    let (rgb, totals): (Vec<[u8; 3]>, Vec<u64>) = mixed.into_iter().unzip();
+    let alpha = categorical_alpha(&totals, opts);
+    let data = rgb
+        .iter()
+        .zip(&alpha)
+        .map(|(c, &a)| pack(c[0], c[1], c[2], a))
+        .collect();
+    Ok(Image {
+        data,
+        height,
+        width,
+    })
+}
+
+/// Datashader's `_interpolate_alpha` for per-pixel totals of counts.
+fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
+    let any_zero = totals.contains(&0);
+    let mask: Vec<bool> = totals.iter().map(|&t| t == 0).collect();
+    if any_zero && mask.iter().all(|&m| m) {
+        return vec![0; totals.len()];
+    }
+    let (scaled, span): (Vec<f64>, (f64, f64)) = match opts.span {
+        None => {
+            let offset = totals.iter().copied().filter(|&t| t > 0).min().unwrap_or(0);
+            let t = if any_zero {
+                // The totals become float64 with NaN for empty pixels.
+                let d: Vec<f64> = totals
+                    .iter()
+                    .map(|&t| {
+                        if t == 0 {
+                            f64::NAN
+                        } else {
+                            (t - offset) as f64
+                        }
+                    })
+                    .collect();
+                transform_float(&d, &mask, opts.how, opts.parallel)
+            } else {
+                let d: Vec<u64> = totals.iter().map(|&t| t - offset).collect();
+                transform_uint(&d, &vec![false; d.len()], opts.how, opts.parallel)
+            };
+            let mut span = nan_min_max(&t.values);
+            if opts.rescale() {
+                if let Some(levels) = t.levels {
+                    span = rescale_discrete_levels(levels, span);
+                }
+            }
+            (t.values, span)
+        }
+        Some((lo, hi)) => {
+            // np.array(span, dtype=uint32)[0]
+            let offset = lo as u32 as f64;
+            let d: Vec<f64> = totals
+                .iter()
+                .map(|&t| {
+                    if any_zero && t == 0 {
+                        return f64::NAN;
+                    }
+                    let mut v = t as f64;
+                    if v < lo {
+                        v = lo;
+                    } else if v > hi {
+                        v = hi;
+                    }
+                    if !any_zero {
+                        // masked_clip_2d writes the bounds into a uint64 array.
+                        v = v as u64 as f64;
+                    }
+                    v - offset
+                })
+                .collect();
+            let mask: Vec<bool> = d.iter().map(|v| v.is_nan()).collect();
+            let t = transform_float(&d, &mask, opts.how, opts.parallel);
+            let s = how_scalar(opts.how, hi - lo);
+            (t.values, (how_scalar(opts.how, 0.0), s))
+        }
+    };
+    let xp = [span.0, span.1];
+    let fp = [opts.min_alpha, opts.alpha];
+    pmap(scaled.len(), opts.parallel, |i| {
+        to_u8(interp(scaled[i], &xp, &fp, 0.0, Some(255.0)))
+    })
+}
+
+/// Composites `image` over an opaque `color`, like `tf.set_background`.
+pub fn set_background(image: &mut [u32], color: Rgb) {
+    let bg = pack(color[0], color[1], color[2], 255);
+    for px in image {
+        *px = crate::spread::over(*px, bg);
+    }
+}
+
+/// The transformed data, its colormap span and whether the span is `f32` (datashader keeps
+/// `float32` aggregates in `float32` through linear, log and cbrt).
+struct Transformed {
+    values: Vec<f64>,
+    span: (f64, f64),
+    single: bool,
+    levels: Option<usize>,
+}
+
+impl Transformed {
+    /// `np.linspace(span[0], span[1], n)` in the span's precision.
+    fn linspace(&self, n: usize) -> Vec<f64> {
+        if self.single {
+            linspace(self.span.0 as f32, self.span.1 as f32, n)
+                .into_iter()
+                .map(|v| v as f64)
+                .collect()
+        } else {
+            linspace(self.span.0, self.span.1, n)
+        }
+    }
+}
+
+fn transform(cells: Cells<'_>, opts: &ShadeOptions) -> Option<Transformed> {
+    let mut t = match cells {
+        Cells::U32(d) => transform_u32(d, opts)?,
+        Cells::F32(d) => transform_real(d, opts)?,
+        Cells::F64(d) => transform_real(d, opts)?,
+    };
+    if opts.rescale() {
+        if let Some(levels) = t.levels {
+            t.span = rescale_discrete_levels(levels, t.span);
+        }
+    }
+    Some(t)
+}
+
+fn transform_u32(data: &[u32], opts: &ShadeOptions) -> Option<Transformed> {
+    let mask: Vec<bool> = data.iter().map(|&v| v == 0).collect();
+    let offset = match opts.span {
+        None => data.iter().copied().filter(|&v| v != 0).min()?,
+        Some(_) if mask.iter().all(|&m| m) => return None,
+        Some((lo, _)) => lo as u32,
+    };
+    let shifted: Vec<u64> = data
+        .iter()
+        .map(|&v| {
+            let mut v = v;
+            if let Some((lo, hi)) = opts.span {
+                if v != 0 {
+                    if (v as f64) < lo {
+                        v = lo as u32;
+                    } else if (v as f64) > hi {
+                        v = hi as u32;
+                    }
+                }
+            }
+            v.wrapping_sub(offset) as u64
+        })
+        .collect();
+    let mut t = transform_uint(&shifted, &mask, opts.how, opts.parallel);
+    if let Some((lo, hi)) = opts.span {
+        t.span = (how_scalar(opts.how, 0.0), how_scalar(opts.how, hi - lo));
+    }
+    Some(t)
+}
+
+/// `how` on unsigned integer data already offset (and clipped): float64 output, the integer
+/// branch of `eq_hist`.
+fn transform_uint(d: &[u64], mask: &[bool], how: How, par: bool) -> Transformed {
+    if how == How::EqHist {
+        let (values, levels) = eq_hist_uint(d, mask, par);
+        let span = nan_min_max(&values);
+        return Transformed {
+            values,
+            span,
+            single: false,
+            levels: Some(levels),
+        };
+    }
+    let f: Vec<f64> = d
+        .iter()
+        .zip(mask)
+        .map(|(&v, &m)| if m { f64::NAN } else { v as f64 })
+        .collect();
+    transform_float(&f, mask, how, par)
+}
+
+/// `how` on float64 data already offset, NaN where masked.
+fn transform_float(d: &[f64], mask: &[bool], how: How, par: bool) -> Transformed {
+    let (values, levels) = match how {
+        How::EqHist => {
+            let (v, l) = eq_hist_real(d, mask, par);
+            (v, Some(l))
+        }
+        _ => (
+            pmap(d.len(), par, |i| {
+                if mask[i] {
+                    f64::NAN
+                } else {
+                    apply(how, d[i])
+                }
+            }),
+            None,
+        ),
+    };
+    let span = nan_min_max(&values);
+    Transformed {
+        values,
+        span,
+        single: false,
+        levels,
+    }
+}
+
+fn transform_real<T: Real>(data: &[T], opts: &ShadeOptions) -> Option<Transformed> {
+    let mask: Vec<bool> = data.iter().map(|v| v.is_nan()).collect();
+    if mask.iter().all(|&m| m) {
+        return None;
+    }
+    let offset = match opts.span {
+        None => data
+            .iter()
+            .copied()
+            .filter(|v| !v.is_nan())
+            .reduce(|a, b| if b < a { b } else { a })?,
+        Some((lo, _)) => T::from_f64(lo),
+    };
+    let shifted: Vec<T> = data
+        .iter()
+        .map(|&v| {
+            let mut v = v;
+            if let Some((lo, hi)) = opts.span {
+                let f = v.to_f64();
+                if f < lo {
+                    v = T::from_f64(lo);
+                } else if f > hi {
+                    v = T::from_f64(hi);
+                }
+            }
+            v - offset
+        })
+        .collect();
+    let (values, span_t, levels) = match opts.how {
+        How::EqHist => {
+            let (v, levels) = eq_hist_real(&shifted, &mask, opts.parallel);
+            (v, None, Some(levels))
+        }
+        how => {
+            let t: Vec<T> = pmap(shifted.len(), opts.parallel, |i| {
+                if mask[i] {
+                    T::nan()
+                } else {
+                    shifted[i].apply(how)
+                }
+            });
+            let span = nan_min_max(&t);
+            let v = t.iter().map(|v| v.to_f64()).collect();
+            (v, Some(span), None)
+        }
+    };
+    let (span, single) = match (opts.span, span_t) {
+        (Some((lo, hi)), _) => (
+            (how_scalar(opts.how, 0.0), how_scalar(opts.how, hi - lo)),
+            false,
+        ),
+        (None, Some((a, b))) => ((a.to_f64(), b.to_f64()), T::SINGLE),
+        (None, None) => (nan_min_max(&values), false),
+    };
+    Some(Transformed {
+        values,
+        span,
+        single,
+        levels,
+    })
+}
+
+fn apply(how: How, v: f64) -> f64 {
+    v.apply(how)
+}
+
+/// `how` on a Python float, as datashader transforms an explicit span.
+fn how_scalar(how: How, v: f64) -> f64 {
+    v.apply(how)
+}
+
+/// `_rescale_discrete_levels`.
+fn rescale_discrete_levels(levels: usize, span: (f64, f64)) -> (f64, f64) {
+    let m = -0.5 / 98.0;
+    let c = 1.5 - 2.0 * m;
+    let multiple = m * levels as f64 + c;
+    if multiple > 1.0 {
+        let lower = (span.1 - multiple * (span.1 - span.0)).max(0.0);
+        (lower, 1.0)
+    } else {
+        span
+    }
+}
+
+/// `eq_hist` on unsigned data: exact value counts when the data spans fewer than
+/// [`EQ_HIST_BINS`] values, otherwise the float histogram.
+fn eq_hist_uint(d: &[u64], mask: &[bool], par: bool) -> (Vec<f64>, usize) {
+    let (mut vmin, mut vmax) = (u64::MAX, 0u64);
+    for (&v, &m) in d.iter().zip(mask) {
+        if !m {
+            vmin = vmin.min(v);
+            vmax = vmax.max(v);
+        }
+    }
+    if vmax - vmin >= EQ_HIST_BINS as u64 {
+        let f: Vec<f64> = d.iter().map(|&v| v as f64).collect();
+        return eq_hist_real(&f, mask, par);
+    }
+    let mut hist = vec![0u64; (vmax - vmin + 1) as usize];
+    for (&v, &m) in d.iter().zip(mask) {
+        if !m {
+            hist[(v - vmin) as usize] += 1;
+        }
+    }
+    let levels = hist.iter().filter(|&&h| h > 0).count();
+    let cdf = cdf(&hist);
+    // Every value is a bin centre, where np.interp returns the cdf exactly.
+    let values = d
+        .iter()
+        .zip(mask)
+        .map(|(&v, &m)| {
+            if m {
+                f64::NAN
+            } else {
+                cdf[(v - vmin) as usize]
+            }
+        })
+        .collect();
+    (values, levels)
+}
+
+fn cdf(hist: &[u64]) -> Vec<f64> {
+    let mut run = 0u64;
+    let cum: Vec<u64> = hist
+        .iter()
+        .map(|&h| {
+            run += h;
+            run
+        })
+        .collect();
+    let total = run as f64;
+    cum.iter().map(|&c| c as f64 / total).collect()
+}
+
+/// `eq_hist` on float data through `np.histogram(data[~mask], bins=EQ_HIST_BINS)`, in the
+/// data's precision.
+fn eq_hist_real<T: Real>(d: &[T], mask: &[bool], par: bool) -> (Vec<f64>, usize) {
+    let nbins = EQ_HIST_BINS;
+    let mut first = T::nan();
+    let mut last = T::nan();
+    for (&v, &m) in d.iter().zip(mask) {
+        if !m {
+            if first.is_nan() || v < first {
+                first = v;
+            }
+            if last.is_nan() || v > last {
+                last = v;
+            }
+        }
+    }
+    if first == last {
+        first = first - T::from_f64(0.5);
+        last = last + T::from_f64(0.5);
+    }
+    let edges = linspace(first, last, nbins + 1);
+    let denom = last - first;
+    let n = T::from_f64(nbins as f64);
+    let mut hist = vec![0u64; nbins];
+    for (&v, &m) in d.iter().zip(mask) {
+        if m {
+            continue;
+        }
+        let mut i = (((v - first) / denom) * n).to_f64() as isize;
+        if i == nbins as isize {
+            i -= 1;
+        }
+        let mut i = i.clamp(0, nbins as isize - 1) as usize;
+        if v < edges[i] && i > 0 {
+            i -= 1;
+        }
+        if v >= edges[i + 1] && i != nbins - 1 {
+            i += 1;
+        }
+        hist[i] += 1;
+    }
+    let half = T::from_f64(2.0);
+    let mut centers = Vec::new();
+    let mut kept = Vec::new();
+    for (k, &h) in hist.iter().enumerate() {
+        if h > 0 {
+            centers.push(((edges[k] + edges[k + 1]) / half).to_f64());
+            kept.push(h);
+        }
+    }
+    let levels = kept.len();
+    let cdf = cdf(&kept);
+    let values = pmap(d.len(), par, |i| {
+        if mask[i] {
+            f64::NAN
+        } else {
+            interp(d[i].to_f64(), &centers, &cdf, cdf[0], None)
+        }
+    });
+    (values, levels)
+}
+
+fn nan_min_max<T: Real>(v: &[T]) -> (T, T) {
+    let mut lo = T::nan();
+    let mut hi = T::nan();
+    for &x in v {
+        if x.is_nan() {
+            continue;
+        }
+        if lo.is_nan() || x < lo {
+            lo = x;
+        }
+        if hi.is_nan() || x > hi {
+            hi = x;
+        }
+    }
+    (lo, hi)
+}
+
+/// `np.linspace(start, stop, n)` with `endpoint=True`, in `T`.
+pub(crate) fn linspace<T: Real>(start: T, stop: T, n: usize) -> Vec<T> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let div = n - 1;
+    let delta = stop - start;
+    let mut y: Vec<T> = (0..n).map(|i| T::from_f64(i as f64)).collect();
+    if div > 0 {
+        let d = T::from_f64(div as f64);
+        let step = delta / d;
+        if step == T::from_f64(0.0) {
+            for v in &mut y {
+                *v = (*v / d) * delta;
+            }
+        } else {
+            for v in &mut y {
+                *v = *v * step;
+            }
+        }
+    } else {
+        for v in &mut y {
+            *v = *v * delta;
+        }
+    }
+    for v in &mut y {
+        *v = *v + start;
+    }
+    if n > 1 {
+        y[n - 1] = stop;
+    }
+    y
+}
+
+/// Where `x` falls in `xp`, as `np.interp` decides it.
+#[derive(Clone, Copy)]
+enum Loc {
+    Nan,
+    Left,
+    Right,
+    At(usize),
+    Between(usize),
+}
+
+fn locate(x: f64, xp: &[f64]) -> Loc {
+    let n = xp.len();
+    if x.is_nan() {
+        return Loc::Nan;
+    }
+    if x > xp[n - 1] {
+        return Loc::Right;
+    }
+    if x < xp[0] {
+        return Loc::Left;
+    }
+    if x == xp[n - 1] {
+        return Loc::At(n - 1);
+    }
+    let j = xp.partition_point(|&e| e <= x) - 1;
+    if xp[j] == x {
+        Loc::At(j)
+    } else {
+        Loc::Between(j)
+    }
+}
+
+fn interp_at(at: Loc, x: f64, xp: &[f64], fp: &[f64], left: f64, right: Option<f64>) -> f64 {
+    match at {
+        Loc::Nan => f64::NAN,
+        Loc::Left => left,
+        Loc::Right => right.unwrap_or(fp[fp.len() - 1]),
+        Loc::At(j) => fp[j],
+        Loc::Between(j) => {
+            let slope = (fp[j + 1] - fp[j]) / (xp[j + 1] - xp[j]);
+            let mut r = slope * (x - xp[j]) + fp[j];
+            if r.is_nan() {
+                r = slope * (x - xp[j + 1]) + fp[j + 1];
+                if r.is_nan() && fp[j] == fp[j + 1] {
+                    r = fp[j];
+                }
+            }
+            r
+        }
+    }
+}
+
+/// `np.interp(x, xp, fp, left, right)` for one value; `right` defaults to `fp[-1]`.
+pub(crate) fn interp(x: f64, xp: &[f64], fp: &[f64], left: f64, right: Option<f64>) -> f64 {
+    interp_at(locate(x, xp), x, xp, fp, left, right)
+}
+
+/// `(0..n).map(f).collect()`, on rayon when `parallel`.
+fn pmap<U: Send>(n: usize, parallel: bool, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
+    #[cfg(feature = "parallel")]
+    if parallel {
+        use rayon::prelude::*;
+        return (0..n)
+            .into_par_iter()
+            .with_min_len(1 << 14)
+            .map(f)
+            .collect();
+    }
+    let _ = parallel;
+    (0..n).map(f).collect()
+}
+
+/// `np.nan_to_num(v).astype(np.uint8)` for values in `[0, 255]`.
+#[inline]
+fn to_u8(v: f64) -> u8 {
+    if v.is_nan() {
+        0
+    } else {
+        v as u8
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for f32 {}
+    impl Sealed for f64 {}
+}
+
+/// `f32` or `f64` arithmetic, so the transforms run in the aggregate's precision.
+pub(crate) trait Real:
+    Copy
+    + PartialOrd
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Mul<Output = Self>
+    + std::ops::Div<Output = Self>
+    + Send
+    + Sync
+    + sealed::Sealed
+{
+    const SINGLE: bool;
+    fn nan() -> Self;
+    fn is_nan(self) -> bool;
+    fn from_f64(v: f64) -> Self;
+    fn to_f64(self) -> f64;
+    fn apply(self, how: How) -> Self;
+}
+
+macro_rules! real {
+    ($t:ty, $single:expr) => {
+        impl Real for $t {
+            const SINGLE: bool = $single;
+            #[inline]
+            fn nan() -> Self {
+                <$t>::NAN
+            }
+            #[inline]
+            fn is_nan(self) -> bool {
+                <$t>::is_nan(self)
+            }
+            #[inline]
+            fn from_f64(v: f64) -> Self {
+                v as $t
+            }
+            #[inline]
+            fn to_f64(self) -> f64 {
+                self as f64
+            }
+            #[inline]
+            fn apply(self, how: How) -> Self {
+                match how {
+                    How::Linear | How::EqHist => self,
+                    How::Log => self.ln_1p(),
+                    // datashader computes `d ** (1/3.)`, not cbrt.
+                    How::Cbrt => self.powf((1.0f64 / 3.0) as $t),
+                }
+            }
+        }
+    };
+}
+
+real!(f32, true);
+real!(f64, false);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linspace_matches_numpy() {
+        assert_eq!(linspace(0.0, 1.0, 5), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(linspace(2.0, 2.0, 3), vec![2.0, 2.0, 2.0]);
+        assert_eq!(linspace(1.0, 3.0, 1), vec![1.0]);
+    }
+
+    #[test]
+    fn interp_matches_numpy() {
+        let xp = [0.0, 1.0, 2.0];
+        let fp = [0.0, 10.0, 30.0];
+        assert_eq!(interp(0.5, &xp, &fp, -1.0, None), 5.0);
+        assert_eq!(interp(1.5, &xp, &fp, -1.0, None), 20.0);
+        assert_eq!(interp(-1.0, &xp, &fp, -1.0, None), -1.0);
+        assert_eq!(interp(3.0, &xp, &fp, -1.0, Some(99.0)), 99.0);
+        assert_eq!(interp(2.0, &xp, &fp, -1.0, Some(99.0)), 30.0);
+        // A flat span returns the last entry.
+        assert_eq!(interp(1.0, &[1.0, 1.0, 1.0], &fp, -1.0, None), 30.0);
+    }
+
+    #[test]
+    fn colors() {
+        assert_eq!(parse_color("#ff8000").unwrap(), [255, 128, 0]);
+        assert_eq!(parse_color("lightblue").unwrap(), [173, 216, 230]);
+        assert!(parse_color("#fff").is_err());
+        assert!(parse_color("nope").is_err());
+    }
+}

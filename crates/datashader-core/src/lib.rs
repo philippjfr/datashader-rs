@@ -29,6 +29,9 @@
 //! as numba does for float32 columns. Results are row-major `Vec`s with their shape:
 //! [`Grid`] for [`aggregate`] and [`CategoricalGrid`] for [`count_cat`].
 //!
+//! [`shade`] and [`spread`] turn aggregates into images like datashader's `tf.shade`,
+//! `tf.spread`, `tf.dynspread` and `tf.set_background`.
+//!
 //! # Features
 //!
 //! - `parallel` (default): multi-threaded aggregation with rayon when
@@ -38,10 +41,13 @@
 
 mod auto;
 mod axis;
+mod color_names;
 mod error;
 mod kernels;
 mod layout;
 mod reduction;
+pub mod shade;
+pub mod spread;
 mod strategy;
 #[cfg(feature = "parallel")]
 mod tiled;
