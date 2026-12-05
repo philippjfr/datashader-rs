@@ -89,8 +89,14 @@ fn check(rings: &[Vec<[f64; 2]>], origin: (f64, f64), x0: f64, y0: f64, w: f64, 
         let (py, ry) = split(y - origin.1);
         let want = contains(&edges, x, y);
         if kernel(&pk, [px, py], [rx, ry]) != want {
-            let d = edges.iter().map(|e| seg_dist(e, x, y)).fold(f64::INFINITY, f64::min);
-            assert!(d <= tol, "({x}, {y}) inside={want} is {d} from the boundary");
+            let d = edges
+                .iter()
+                .map(|e| seg_dist(e, x, y))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                d <= tol,
+                "({x}, {y}) inside={want} is {d} from the boundary"
+            );
             differ += 1;
         }
     }
@@ -100,7 +106,7 @@ fn check(rings: &[Vec<[f64; 2]>], origin: (f64, f64), x0: f64, y0: f64, w: f64, 
 #[test]
 fn many_edges_use_every_strip() {
     let ring = star(0.45, 0.55, 0.5, 1500, 0.9);
-    let pk = pack_polygon(&edges_of(&[ring.clone()]), (0.0, 0.0));
+    let pk = pack_polygon(&edges_of(std::slice::from_ref(&ring)), (0.0, 0.0));
     assert!(pk.nstrips > 100, "{}", pk.nstrips);
     assert_eq!(check(&[ring], (0.0, 0.0), 0.0, 0.0, 1.0, 1e-6), 0);
 }
@@ -129,7 +135,13 @@ fn packing_is_pinned() {
     // The JS port (packPolygon) asserts the same arrays.
     let ring = vec![[0.0, 0.0], [4.0, 1.0], [3.0, 4.0], [1.0, 3.0]];
     let pk = pack_polygon(&edges_of(&[ring]), (0.5, 0.25));
-    assert_eq!((pk.nedges, pk.nstrips, pk.sy0, pk.sscale), (4, 4, -0.25, 1.0));
-    assert_eq!(pk.strips, [5, 8, 11, 14, 17, 0, 1, 3, 0, 1, 3, 1, 2, 3, 1, 2, 3]);
+    assert_eq!(
+        (pk.nedges, pk.nstrips, pk.sy0, pk.sscale),
+        (4, 4, -0.25, 1.0)
+    );
+    assert_eq!(
+        pk.strips,
+        [5, 8, 11, 14, 17, 0, 1, 3, 0, 1, 3, 1, 2, 3, 1, 2, 3]
+    );
     assert_eq!(&pk.edges[..8], [-0.5, -0.25, 0.75, 4.0, 0.0, 0.0, 0.0, 1.0]);
 }
