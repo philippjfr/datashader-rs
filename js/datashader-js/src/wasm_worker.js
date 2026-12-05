@@ -127,62 +127,65 @@ const ops = {
     return null;
   },
 
-  // Combines the partial aggregates of the shards into one (see worker_backend.js).
-  merge({ agg, parts, counts }) {
-    return mergeParts(agg, parts, counts);
+  // A shard's partial aggregate for merging (see worker_backend.js): `{v}` with the counts
+  // or the float32 min/max, `{s}` with float64 sums for sum, `{s, c}` with sums and counts
+  // for mean.
+  partial(args) {
+    const { agg } = args;
+    if (agg === 'mean') return { s: ops.aggregate({ ...args, agg: 'sum', f64: true }), c: ops.aggregate({ ...args, agg: 'count' }) };
+    if (agg === 'sum') return { s: ops.aggregate({ ...args, f64: true }) };
+    return { v: ops.aggregate(args) };
+  },
+
+  combine({ kind, a, b }) {
+    return combine(kind, a, b);
+  },
+
+  // The merged partial as the aggregate a single shard returns.
+  finish({ part }) {
+    if (part.v) return part.v;
+    const out = new Float32Array(part.s.length);
+    if (part.c) for (let i = 0; i < out.length; i++) out[i] = part.c[i] ? part.s[i] / part.c[i] : NaN;
+    else out.set(part.s);
+    return out;
   },
 };
 
 /**
- * Merge shard aggregates cell by cell. Counts (count, count_cat, split) add. sum parts are
- * float64 and add, with NaN for a cell no shard has. min/max keep the extreme non-NaN value.
- * mean divides the float64 sums by the merged counts. The result is a Uint32Array for counts,
- * else a Float32Array, as a single-shard aggregate would be.
+ * Merges partial `b` into `a` cell by cell and returns `a`. Counts add; sums add with NaN
+ * for a cell neither has; min and max keep the extreme non-NaN value.
  */
-function mergeParts(agg, parts, counts) {
-  const len = parts[0].length;
-  if (parts[0] instanceof Uint32Array) {
-    const out = parts[0];
-    for (let p = 1; p < parts.length; p++) {
-      const src = parts[p];
-      for (let i = 0; i < len; i++) out[i] += src[i];
+function combine(kind, a, b) {
+  if (a.s) {
+    const as = a.s;
+    const bs = b.s;
+    for (let i = 0; i < as.length; i++) {
+      const v = bs[i];
+      if (v === v) as[i] = as[i] === as[i] ? as[i] + v : v;
     }
-    return out;
+    if (a.c) addInto(a.c, b.c);
+    return a;
   }
-  const out = new Float32Array(len);
-  if (agg === 'min' || agg === 'max') {
-    out.set(parts[0]);
-    const max = agg === 'max';
-    for (let p = 1; p < parts.length; p++) {
-      const src = parts[p];
-      for (let i = 0; i < len; i++) {
-        const v = src[i];
-        const o = out[i];
-        if (o !== o || (max ? v > o : v < o)) out[i] = v;
-      }
+  const av = a.v;
+  const bv = b.v;
+  if (kind === 'min' || kind === 'max') {
+    const max = kind === 'max';
+    for (let i = 0; i < av.length; i++) {
+      const v = bv[i];
+      const o = av[i];
+      if (o !== o || (max ? v > o : v < o)) av[i] = v;
     }
-    return out;
-  }
-  // sum and mean: float64 partial sums, NaN where a shard has no value.
-  const acc = new Float64Array(len).fill(NaN);
-  for (const src of parts) {
-    for (let i = 0; i < len; i++) {
-      const v = src[i];
-      if (v === v) acc[i] = acc[i] === acc[i] ? acc[i] + v : v;
-    }
-  }
-  if (agg === 'mean') {
-    const n = new Uint32Array(len);
-    for (const c of counts) for (let i = 0; i < len; i++) n[i] += c[i];
-    for (let i = 0; i < len; i++) out[i] = n[i] ? acc[i] / n[i] : NaN;
-  } else {
-    for (let i = 0; i < len; i++) out[i] = acc[i];
-  }
-  return out;
+  } else addInto(av, bv);
+  return a;
+}
+
+function addInto(a, b) {
+  for (let i = 0; i < a.length; i++) a[i] += b[i];
 }
 
 function transferables(result) {
   if (ArrayBuffer.isView(result)) return [result.buffer];
+  if (result && typeof result === 'object') return Object.values(result).filter((a) => ArrayBuffer.isView(a)).map((a) => a.buffer);
   return [];
 }
 

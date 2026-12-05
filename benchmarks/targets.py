@@ -376,8 +376,9 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
         try:
             page.goto(f"{base}/blank.html")
             page.evaluate(
-                "async () => { window.bench = await import('/_bench/scenarios.js'); "
-                "return bench.init(); }"
+                "async (workers) => { window.bench = await import('/_bench/scenarios.js'); "
+                "return bench.init({workers}); }",
+                args.workers,
             )
             if scenario == "load":
                 cdp = page.context.new_cdp_session(page)
@@ -575,6 +576,7 @@ def suite(args):
             "canvas": [args.width, args.height],
             "frames": args.frames,
             "runs": args.runs,
+            "workers": args.workers,
             "lasso_repeats": args.repeats,
             "network_mbits": args.mbits,
             "network_latency_ms": args.latency_ms,
@@ -641,6 +643,7 @@ def main(argv=None):
         "--generate-into", type=Path, default=Path("~/scratch/bench-targets").expanduser()
     )
     p.add_argument("--out", type=Path, help="JSON output (default: <data>/results/...)")
+    p.add_argument("--workers", type=int, help="worker pool size (default: cores, at most 8)")
     p.add_argument("--width", type=int, default=1200)
     p.add_argument("--height", type=int, default=800)
     p.add_argument("--frames", type=int, default=30, help="views in the pan/zoom path")

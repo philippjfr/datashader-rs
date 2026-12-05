@@ -15,11 +15,12 @@ async function column(base, name, n, Ctor) {
   return new Ctor(buf);
 }
 
-/** Loads datashader.js (and the WASM backend) as window.ds. */
-export async function init() {
+/** Loads datashader.js (and the WASM and worker backends) as window.ds. */
+export async function init({ workers = null } = {}) {
   const ds = await import('/src/datashader.js');
   await import('/src/wasm.js');
-  await import('/src/worker.js');
+  const { registerWorkerBackend } = await import('/src/worker.js');
+  if (workers) registerWorkerBackend({ workers });
   window.ds = ds;
   return { backends: ds.backends() };
 }
