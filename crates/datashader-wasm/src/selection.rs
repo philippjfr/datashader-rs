@@ -88,9 +88,15 @@ impl Selection {
             .map_err(|e| js_err(core_err(e)))
     }
 
-    /// Reads the bytes of `encode()`, from this or any other implementation.
-    pub fn decode(bytes: &[u8]) -> Result<Selection, JsError> {
-        core::Selection::decode(bytes)
+    /// Reads the bytes of `encode()`, from this or any other implementation. Throws, before
+    /// allocating, if they describe more than `maxLength` rows: pass the row count of the
+    /// data the selection applies to, since a few bytes can describe billions of rows.
+    pub fn decode(
+        bytes: &[u8],
+        #[wasm_bindgen(js_name = maxLength)] max_length: f64,
+    ) -> Result<Selection, JsError> {
+        let max_len = to_usize("maxLength", max_length)?;
+        core::Selection::decode(bytes, max_len)
             .map(Self)
             .map_err(|e| js_err(core_err(e)))
     }
@@ -200,8 +206,8 @@ impl Selection {
     }
 
     /// A live view of the words as 32-bit halves, low half first (what a WebGPU storage
-    /// buffer of `array<u32>` holds). Writes go straight into WASM memory; keep the bits past
-    /// `length` zero. The view is detached when WASM memory grows, so take it right before
+    /// buffer of `array<u32>` holds). Writes go straight into WASM memory; bits past `length`
+    /// should stay zero, though every method ignores them. The view is detached when WASM memory grows, so take it right before
     /// use and do not keep it.
     pub fn words(&mut self) -> Uint32Array {
         let w = self.0.words_mut();

@@ -20,7 +20,7 @@ def test_encoding_matches_core(case):
     s = from_case(case)
     assert s.count() == case["count"]
     assert s.encode().hex() == case["encoded"]
-    d = Selection.decode(bytes.fromhex(case["encoded"]))
+    d = Selection.decode(bytes.fromhex(case["encoded"]), case["len"])
     assert d == s
     assert len(d) == case["len"]
 
@@ -47,7 +47,7 @@ def test_set_ops_match_numpy(n):
     assert c == sa
     c ^= sa
     assert c.none()
-    assert Selection.decode(sa.encode()) == sa
+    assert Selection.decode(sa.encode(), len(sa)) == sa
     assert Selection.from_words(n, sa.words) == sa
     assert Selection.from_indices(n, np.flatnonzero(a)) == sa
 
@@ -78,9 +78,11 @@ def test_errors():
     with pytest.raises(ValueError, match="past the length"):
         Selection.from_words(10, np.array([1 << 10], dtype=np.uint64))
     with pytest.raises(ValueError, match="not an encoded selection"):
-        Selection.decode(b"xx")
+        Selection.decode(b"xx", 10)
     with pytest.raises(TypeError):
-        select(np.zeros(3, dtype=np.int64), "gt", 0)
+        select(np.zeros(3, dtype=np.float16), "gt", 0)
+    with pytest.raises(ValueError, match="int64 members"):
+        select(np.zeros(3, dtype=np.uint64), "in", 2**63)
     with pytest.raises(ValueError, match="argument"):
         select(np.zeros(3), "between", 0)
 
@@ -115,3 +117,66 @@ def test_category_predicates_compose():
     for dtype in (np.int8, np.int16, np.uint8, np.uint16, np.uint32):
         c = np.abs(codes).astype(dtype)
         np.testing.assert_array_equal(select(c, "in", 3).to_bools(), c == 3)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+def test_64bit_integer_predicates(dtype):
+    info = np.iinfo(dtype)
+    big = 2**60
+    v = np.array([info.min, 0, 2, 3, big, big + 1, info.max - 1, info.max], dtype=dtype)
+    exact = v.astype(object)
+    cases = [
+        ("gt", 2),
+        ("gt", 2.5),
+        ("ge", big + 1),
+        ("lt", big + 1),
+        ("le", big),
+        ("between", big, big + 1),
+        ("between", 2.5, 3.5),
+        ("gt", int(info.max) - 1),
+        ("ge", np.int64(3)),
+        ("lt", -1),
+        ("gt", -(2**70)),
+        ("le", 2**70),
+    ]
+    ops = {
+        "gt": lambda a, t: a > t,
+        "ge": lambda a, t: a >= t,
+        "lt": lambda a, t: a < t,
+        "le": lambda a, t: a <= t,
+        "between": lambda a, lo, hi: (a >= lo) & (a <= hi),
+    }
+    for op, *args in cases:
+        # Python ints and object arrays compare exactly, unlike a float64 round trip.
+        want = np.array(ops[op](exact, *[a if isinstance(a, float) else int(a) for a in args]))
+        for parallel in (False, True):
+            got = select(v, op, *args, parallel=parallel)
+            np.testing.assert_array_equal(got.to_bools(), want.astype(bool), err_msg=f"{op} {args}")
+    assert select(v, "isnan").none() and select(v, "notnan").all()
+    np.testing.assert_array_equal(
+        select(v, "in", big + 1, 3).to_bools(), np.isin(exact, [big + 1, 3])
+    )
+
+
+def test_int64_threshold_past_float_precision():
+    big = 2**60
+    v = np.array([big, big + 1], dtype=np.int64)
+    # float(big + 1) == big, so a float comparison would select nothing here.
+    assert list(select(v, "ge", big + 1).to_indices()) == [1]
+    assert list(select(v, "gt", big).to_indices()) == [1]
+    # A float threshold is compared exactly against the integers too.
+    assert list(select(v, "gt", float(big)).to_indices()) == [1]
+
+
+def test_decode_bounds_the_length():
+    full = b"DSEL\x01\x00\x00\x00" + (2**32 - 1).to_bytes(8, "little") + b"\x01" * 65536
+    with pytest.raises(ValueError, match="more than the 5000000 allowed"):
+        Selection.decode(full, 5_000_000)
+    with pytest.raises(ValueError, match="at most"):
+        Selection.decode(b"DSEL\x01\x00\x00\x00" + (2**32).to_bytes(8, "little"), 2**32)
+    s = Selection.full(70_000)
+    assert Selection.decode(s.encode(), 70_000) == s
+    with pytest.raises(ValueError, match="allowed"):
+        Selection.decode(s.encode(), 69_999)
+    with pytest.raises(TypeError):
+        Selection.decode(s.encode())

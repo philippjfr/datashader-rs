@@ -33,6 +33,14 @@ one-byte container type followed by its payload:
 
 Offsets and runs must lie inside the chunk. The input ends right after the last chunk.
 
+## Decoding untrusted input
+
+A full chunk is one byte for 65536 rows, so 64 KB of input can describe 2^32 - 1 rows, 512 MB
+of words once decoded. Every decoder therefore takes a maximum length, the row count of the
+data the selection applies to, and rejects a header above it before allocating. It also
+rejects a header claiming more chunks than there are bytes left, and any container that is
+truncated, out of order, out of range or followed by trailing bytes.
+
 ## Choosing a container
 
 Decoders accept any valid container for a chunk, but encoders pick deterministically so that
