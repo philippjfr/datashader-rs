@@ -1,6 +1,6 @@
 //! Masked aggregation against datashader-core's selection aggregates. Skips without a GPU.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use datashader_core::selection::{aggregate_selected, count_cat_selected, Selection};
 use datashader_core::{self as core, Options};
@@ -12,6 +12,13 @@ use datashader_wgpu::{
 /// The shared context, or `None` (the tests return early) without a usable adapter. GitHub's
 /// macOS runners expose an "Apple Paravirtual device" that is not a real GPU; it is skipped
 /// unless DATASHADER_WGPU_FORCE_TESTS is set.
+/// The tests share one device, and `updating_the_mask_reuses_the_points` reads its allocation
+/// counter, so they run one at a time.
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn ctx() -> Option<&'static Context> {
     static CTX: OnceLock<Option<Context>> = OnceLock::new();
     CTX.get_or_init(|| match Context::new() {
@@ -138,6 +145,7 @@ fn check(red: Reduction, got: &core::Grid, want: &core::Grid, step: f64, what: &
 
 #[test]
 fn filtered_reductions_match_core() {
+    let _serial = serial();
     let Some(ctx) = ctx() else { return };
     for (i, canvas) in canvases().iter().enumerate() {
         let (x, y, v, _) = dataset(200_000, canvas, 31 + i as u64);
@@ -174,6 +182,7 @@ fn filtered_reductions_match_core() {
 
 #[test]
 fn filtered_count_cat_and_split_match_core() {
+    let _serial = serial();
     let Some(ctx) = ctx() else { return };
     for (i, canvas) in canvases().iter().enumerate() {
         let (x, y, _, c) = dataset(200_000, canvas, 41 + i as u64);
@@ -205,6 +214,7 @@ fn filtered_count_cat_and_split_match_core() {
 
 #[test]
 fn updating_the_mask_reuses_the_points() {
+    let _serial = serial();
     let Some(ctx) = ctx() else { return };
     let canvas = &canvases()[0];
     let (x, y, _, _) = dataset(10_000, canvas, 3);
@@ -226,6 +236,7 @@ fn updating_the_mask_reuses_the_points() {
 
 #[test]
 fn mask_length_must_match_points() {
+    let _serial = serial();
     let Some(ctx) = ctx() else { return };
     let canvas = &canvases()[0];
     let pts = Points::new(ctx, &[0.5_f64; 40], &[0.5_f64; 40], None).unwrap();
