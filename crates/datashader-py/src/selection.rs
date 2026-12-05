@@ -124,10 +124,15 @@ impl Selection {
             .map_err(value_error)
     }
 
-    /// Reads the bytes of ``encode()``, from this or any other implementation.
+    /// Reads the bytes of ``encode()``, from this or any other implementation. Raises
+    /// ``ValueError``, before allocating, if they describe more than ``max_len`` rows: pass the
+    /// row count of the data the selection applies to, since a few bytes can describe
+    /// billions of rows.
     #[staticmethod]
-    fn decode(data: &[u8]) -> PyResult<Self> {
-        core::Selection::decode(data).map(Self).map_err(value_error)
+    fn decode(data: &[u8], max_len: usize) -> PyResult<Self> {
+        core::Selection::decode(data, max_len)
+            .map(Self)
+            .map_err(value_error)
     }
 
     /// The compressed wire format, byte for byte the same as datashader-core and
@@ -260,23 +265,99 @@ impl Selection {
     }
 }
 
+/// A predicate argument: Python and NumPy integers stay exact, anything else is a float.
+#[derive(Clone, Copy)]
+enum Arg {
+    Int(i128),
+    Float(f64),
+}
+
+impl Arg {
+    fn extract(a: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if a.is_instance_of::<pyo3::types::PyFloat>() {
+            return Ok(Arg::Float(a.extract()?));
+        }
+        // `__index__` accepts int, bool and NumPy integer scalars but not floats; ints beyond
+        // i128 are past every column's range, so their float value compares the same.
+        match a.extract::<i128>() {
+            Ok(i) => Ok(Arg::Int(i)),
+            Err(_) => Ok(Arg::Float(a.extract()?)),
+        }
+    }
+
+    fn to_f64(self) -> f64 {
+        match self {
+            Arg::Int(i) => i as f64,
+            Arg::Float(f) => f,
+        }
+    }
+}
+
+/// The predicate for ``op`` and its arguments. On integer columns, integer arguments make
+/// exact integer comparisons and members, without rounding through float64.
+fn predicate(op: &str, args: &[Arg], integer_column: bool) -> PyResult<Predicate> {
+    let ints: Option<Vec<i128>> = args
+        .iter()
+        .map(|a| match *a {
+            Arg::Int(i) => Some(i),
+            Arg::Float(_) => None,
+        })
+        .collect();
+    if let Some(ints) = ints {
+        let one = |p: fn(i128) -> Predicate| match ints[..] {
+            [t] => Some(p(t)),
+            _ => None,
+        };
+        let exact = match op {
+            "in" => {
+                let members = ints
+                    .iter()
+                    .map(|&m| i64::try_from(m))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| PyValueError::new_err("predicate \"in\" takes int64 members"))?;
+                Some(Predicate::In(members))
+            }
+            _ if !integer_column => None,
+            "gt" => one(|t| Predicate::IntBetween(t.saturating_add(1), i128::MAX)),
+            "ge" => one(|t| Predicate::IntBetween(t, i128::MAX)),
+            "lt" => one(|t| Predicate::IntBetween(i128::MIN, t.saturating_sub(1))),
+            "le" => one(|t| Predicate::IntBetween(i128::MIN, t)),
+            "between" => match ints[..] {
+                [a, b] => Some(Predicate::IntBetween(a, b)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(p) = exact {
+            return Ok(p);
+        }
+    }
+    let floats: Vec<f64> = args.iter().map(|a| a.to_f64()).collect();
+    Predicate::from_op(op, &floats).map_err(value_error)
+}
+
 /// The rows of ``values`` where a test holds. ``values`` is a contiguous 1D array of float32,
-/// float64, int8, int16, int32, uint8, uint16 or uint32; ``op`` one of gt, ge, lt, le, between
-/// (inclusive), isnan, notnan or in, followed by its arguments (one threshold, ``lo, hi``,
-/// none, or the integer members). NaN fails every test but isnan.
+/// float64, int8, int16, int32, int64, uint8, uint16, uint32 or uint64; ``op`` one of gt, ge,
+/// lt, le, between (inclusive), isnan, notnan or in, followed by its arguments (one
+/// threshold, ``lo, hi``, none, or the integer members). Integer columns compare exactly,
+/// also past 2**53. NaN fails every test but isnan.
 #[pyfunction]
 #[pyo3(signature = (values, op, *args, parallel=true))]
 pub fn select(
     py: Python<'_>,
     values: &Bound<'_, PyAny>,
     op: &str,
-    args: Vec<f64>,
+    args: Vec<Bound<'_, PyAny>>,
     parallel: bool,
 ) -> PyResult<Selection> {
-    let p = Predicate::from_op(op, &args).map_err(value_error)?;
+    let args = args
+        .iter()
+        .map(Arg::extract)
+        .collect::<PyResult<Vec<_>>>()?;
     macro_rules! try_dtype {
         ($($t:ty),*) => {$(
             if let Ok(a) = values.cast::<PyArray1<$t>>() {
+                let p = predicate(op, &args, <$t as core::Column>::INTEGER)?;
                 let ro = a.readonly();
                 check_len(ro.len())?;
                 let v = ro.as_slice()?;
@@ -284,9 +365,9 @@ pub fn select(
             }
         )*};
     }
-    try_dtype!(f32, f64, i8, i16, i32, u8, u16, u32);
+    try_dtype!(f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
     Err(PyTypeError::new_err(
-        "values must be a 1D array of float32, float64, int8, int16, int32, uint8, uint16 \
-         or uint32",
+        "values must be a 1D array of float32, float64, int8, int16, int32, int64, uint8, \
+         uint16, uint32 or uint64",
     ))
 }

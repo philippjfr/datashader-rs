@@ -78,7 +78,7 @@ fn set_ops_match_bool_model() {
             c &= &sa;
             assert_eq!(c, sa, "absorption");
             for s in [&sa, &(!&sa), &(&sa ^ &sb)] {
-                assert_eq!(&Selection::decode(&s.encode()).unwrap(), s);
+                assert_eq!(&Selection::decode(&s.encode(), s.len()).unwrap(), s);
                 assert_eq!(Selection::from_words(len, s.words().to_vec()).unwrap(), *s);
             }
             if len > 0 {
@@ -254,6 +254,11 @@ fn cross_language_fixture() {
     );
     for c in cases() {
         let s = c.selection();
-        assert_eq!(Selection::decode(&s.encode()).unwrap(), s, "{}", c.name);
+        assert_eq!(
+            Selection::decode(&s.encode(), s.len()).unwrap(),
+            s,
+            "{}",
+            c.name
+        );
     }
 }
