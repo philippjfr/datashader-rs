@@ -75,7 +75,7 @@ DOWNSTREAM = """async () => {
     const pts = await ds.upload(x, y, v, {backend, categories: c, ncat: 4});
     const cv = new ds.Canvas({width: W, height: H, xRange: [0, 1], yRange: [0, 1]});
     const r = [];
-    for (const agg of ds.REDUCTIONS) {
+    for (const agg of ds.CPU_REDUCTIONS) {
       const a = await cv.points(pts, null, {agg});
       r.push({agg, backend: a.backend, type: a.data.constructor.name, ncat: a.ncat,
                dropped: a.dropped, hasTiming: a.timings.aggregate_ms >= 0,
