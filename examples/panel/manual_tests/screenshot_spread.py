@@ -23,7 +23,9 @@ from tests.conftest import free_port  # noqa: E402
 PORT = free_port()
 
 OUT = ROOT / "screenshots"
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS  # noqa: E402
+
 NAMES = [n for n, _ in CLASSES]
 KEY = dict(zip(NAMES, SETS1TO3, strict=False))
 FIRE = None

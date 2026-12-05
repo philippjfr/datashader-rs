@@ -12,7 +12,7 @@ See PLAN.md for the layout and phases. Packages: crates datashader-core, datasha
 ## Environment
 - Rust from `~/.cargo/bin` (rustc 1.94, wasm32-unknown-unknown target, wasm-pack 0.15). Python and Node from pixi (conda-forge, osx-arm64).
 - Tests compare with datashader from conda-forge, not a local checkout.
-- WebGPU in headless Chromium needs `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan` and pages served from localhost.
+- WebGPU in headless Chromium needs pages served from localhost and platform flags: `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan` on macOS, `--enable-unsafe-webgpu --ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan` on Linux. Use `GPU_ARGS` from `js/datashader-js/tests/conftest.py` rather than copying them.
 - The Bokeh extension API is not stable across minor versions; target Bokeh 3.10 explicitly.
 
 ## Working

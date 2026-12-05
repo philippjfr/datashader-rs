@@ -1,8 +1,9 @@
 //! Row selections as bitmasks.
 //!
 //! A [`Selection`] marks a subset of the `len` rows of a dataset: bit `i` of the
-//! little-endian `u64` words is row `i`, and the unused high bits of the last word are always
-//! zero. It is the shared contract between spatial queries, [predicates](Predicate),
+//! little-endian `u64` words is row `i`. The unused high bits of the last word are kept zero,
+//! and every reader (count, iteration, equality, encoding) ignores them in case a write
+//! through [`Selection::words_mut`] or a binding's live view set them. It is the shared contract between spatial queries, [predicates](Predicate),
 //! selection-aware rendering and the bindings, which expose the words without copying.
 //!
 //! ```
@@ -16,7 +17,7 @@
 //! assert_eq!((&high & &lasso).to_indices(), [1]);
 //!
 //! let bytes = high.encode();
-//! assert_eq!(Selection::decode(&bytes)?, high);
+//! assert_eq!(Selection::decode(&bytes, expr.len())?, high);
 //! # Ok::<(), datashader_core::Error>(())
 //! ```
 
@@ -24,6 +25,7 @@ mod encode;
 mod predicate;
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not, Range};
 
 use crate::Error;
@@ -35,7 +37,7 @@ pub use predicate::{select, Column, Predicate};
 pub const MAX_LEN: usize = u32::MAX as usize;
 
 /// A set of rows `0..len` stored as a bitmask, one bit per row.
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Default)]
 pub struct Selection {
     len: usize,
     words: Vec<u64>,
@@ -60,6 +62,24 @@ fn check_len(len: usize) {
         len as u64 <= MAX_LEN as u64,
         "a selection holds at most {MAX_LEN} rows, got {len}"
     );
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.body() == other.body()
+            && self.last_word() == other.last_word()
+    }
+}
+
+impl Eq for Selection {}
+
+impl Hash for Selection {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.len.hash(state);
+        self.body().hash(state);
+        self.last_word().hash(state);
+    }
 }
 
 impl fmt::Debug for Selection {
@@ -174,6 +194,18 @@ impl Selection {
         self.words
     }
 
+    /// All words but the last.
+    #[inline]
+    fn body(&self) -> &[u64] {
+        &self.words[..self.words.len().saturating_sub(1)]
+    }
+
+    /// The last word with the bits past `len` masked off, 0 for zero rows.
+    #[inline]
+    fn last_word(&self) -> u64 {
+        self.words.last().map_or(0, |w| w & tail_mask(self.len))
+    }
+
     /// Clears the unused bits of the last word.
     #[inline]
     pub fn clear_tail(&mut self) {
@@ -267,12 +299,13 @@ impl Selection {
 
     /// The number of selected rows.
     pub fn count(&self) -> usize {
-        self.words.iter().map(|w| w.count_ones() as usize).sum()
+        let body: usize = self.body().iter().map(|w| w.count_ones() as usize).sum();
+        body + self.last_word().count_ones() as usize
     }
 
     /// Whether at least one row is selected.
     pub fn any(&self) -> bool {
-        self.words.iter().any(|&w| w != 0)
+        self.body().iter().any(|&w| w != 0) || self.last_word() != 0
     }
 
     /// Whether no row is selected.
@@ -288,7 +321,8 @@ impl Selection {
     /// The selected rows in ascending order.
     pub fn iter(&self) -> Iter<'_> {
         Iter {
-            words: &self.words,
+            words: self.body(),
+            last: self.last_word(),
             next_word: 0,
             base: 0,
             current: 0,
@@ -382,9 +416,11 @@ impl Selection {
         encode::encode(self)
     }
 
-    /// Reads bytes written by [`encode`](Self::encode).
-    pub fn decode(bytes: &[u8]) -> Result<Selection, Error> {
-        encode::decode(bytes)
+    /// Reads bytes written by [`encode`](Self::encode). Fails, before allocating, if the
+    /// header claims more than `max_len` rows; pass the row count of the dataset the
+    /// selection applies to, since a few bytes can describe billions of selected rows.
+    pub fn decode(bytes: &[u8], max_len: usize) -> Result<Selection, Error> {
+        encode::decode(bytes, max_len)
     }
 }
 
@@ -402,6 +438,8 @@ fn pack(flags: impl Iterator<Item = bool>) -> u64 {
 #[derive(Clone, Debug)]
 pub struct Iter<'a> {
     words: &'a [u64],
+    /// The masked last word, read after `words`.
+    last: u64,
     next_word: usize,
     base: usize,
     current: u64,
@@ -413,7 +451,11 @@ impl Iterator for Iter<'_> {
     #[inline]
     fn next(&mut self) -> Option<u32> {
         while self.current == 0 {
-            let w = *self.words.get(self.next_word)?;
+            let w = match self.next_word.cmp(&self.words.len()) {
+                std::cmp::Ordering::Less => self.words[self.next_word],
+                std::cmp::Ordering::Equal => self.last,
+                std::cmp::Ordering::Greater => return None,
+            };
             self.base = self.next_word * 64;
             self.next_word += 1;
             self.current = w;
@@ -505,6 +547,31 @@ mod tests {
                     assert_eq!(f.count(), len - (end - start));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn readers_ignore_a_dirty_tail() {
+        for len in [1, 63, 65, 130] {
+            let mut s = Selection::from_indices(len, &[0, len as u32 - 1]).unwrap();
+            let clean = s.clone();
+            let n = s.words().len();
+            s.words_mut()[n - 1] |= !tail_mask(len);
+            assert_eq!(s.count(), clean.count(), "{len}");
+            assert_eq!(s.to_indices(), clean.to_indices(), "{len}");
+            assert!(s.all() == clean.all());
+            assert_eq!(s, clean);
+            let hash = |x: &Selection| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                x.hash(&mut h);
+                h.finish()
+            };
+            assert_eq!(hash(&s), hash(&clean));
+            let mut only_tail = Selection::new(len);
+            only_tail.words_mut()[n - 1] = !tail_mask(len);
+            assert!(only_tail.none() && only_tail.iter().next().is_none());
+            assert_eq!(only_tail, Selection::new(len));
+            assert_eq!((&s | &only_tail).count(), clean.count());
         }
     }
 

@@ -15,7 +15,8 @@ from tests.conftest import free_port  # noqa: E402
 PORT = free_port()
 
 OUT = ROOT / "screenshots"
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+sys.path.insert(0, str(ROOT / "tests"))
+from conftest import GPU_ARGS  # noqa: E402
 
 
 def wait_rendered(page, after, timeout=90):

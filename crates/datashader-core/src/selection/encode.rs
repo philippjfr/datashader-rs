@@ -159,7 +159,7 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Selection, Error> {
+pub(super) fn decode(bytes: &[u8], max_len: usize) -> Result<Selection, Error> {
     if bytes.len() < HEADER || &bytes[..4] != MAGIC {
         return Err(invalid("not an encoded selection"));
     }
@@ -178,12 +178,21 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Selection, Error> {
             "a selection holds at most {MAX_LEN} rows, got {len}"
         )));
     }
+    if len > max_len as u64 {
+        return Err(invalid(format!(
+            "the selection has {len} rows, more than the {max_len} allowed"
+        )));
+    }
     let len = len as usize;
     let chunks = len.div_ceil(CHUNK_BITS);
-    // Each chunk takes at least its tag byte, so a short input cannot claim a huge length
-    // and make us allocate for it.
+    // Each chunk takes at least its tag byte, so a short input cannot claim more chunks than
+    // it has bytes. A full chunk is one byte for 65536 rows, though, which is why the caller
+    // also bounds the length before we allocate for it.
     if chunks > bytes.len() - HEADER {
-        return Err(invalid("truncated selection"));
+        return Err(invalid(format!(
+            "truncated selection: {len} rows need at least {chunks} chunk bytes, got {}",
+            bytes.len() - HEADER
+        )));
     }
     let mut words = vec![0u64; word_count(len)];
     let mut r = Reader { bytes, pos: HEADER };
@@ -258,7 +267,7 @@ mod tests {
 
     fn roundtrip(s: &Selection) -> Vec<u8> {
         let b = s.encode();
-        assert_eq!(&Selection::decode(&b).unwrap(), s);
+        assert_eq!(&Selection::decode(&b, MAX_LEN).unwrap(), s);
         b
     }
 
@@ -330,7 +339,7 @@ mod tests {
             let mut clean = s.clone();
             clean.clear_tail();
             assert_eq!(b, clean.encode());
-            assert_eq!(Selection::decode(&b).unwrap(), clean);
+            assert_eq!(Selection::decode(&b, MAX_LEN).unwrap(), clean);
             assert_ne!(b, want);
         }
     }
@@ -339,19 +348,19 @@ mod tests {
     fn rejects_bad_input() {
         let s = Selection::from_indices(100, &[3, 4, 50]).unwrap();
         let b = s.encode();
-        assert!(Selection::decode(&b[..b.len() - 1]).is_err());
+        assert!(Selection::decode(&b[..b.len() - 1], 100).is_err());
         let mut extra = b.clone();
         extra.push(0);
-        assert!(Selection::decode(&extra).is_err());
+        assert!(Selection::decode(&extra, MAX_LEN).is_err());
         let mut version = b.clone();
         version[4] = 2;
-        assert!(Selection::decode(&version).is_err());
+        assert!(Selection::decode(&version, MAX_LEN).is_err());
         let mut huge = Selection::new(0).encode();
         huge[8..16].copy_from_slice(&(MAX_LEN as u64).to_le_bytes());
-        assert!(Selection::decode(&huge).is_err());
+        assert!(Selection::decode(&huge, MAX_LEN).is_err());
         let mut tag = b.clone();
         tag[HEADER] = 9;
-        assert!(Selection::decode(&tag).is_err());
-        assert!(Selection::decode(b"nope").is_err());
+        assert!(Selection::decode(&tag, MAX_LEN).is_err());
+        assert!(Selection::decode(b"nope", MAX_LEN).is_err());
     }
 }
