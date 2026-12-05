@@ -18,6 +18,7 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread } from './gpu_spread.js';
+import { selectGpu } from './gpu_select.js';
 import { decodeAggregate } from './aggregate_wire.js';
 import { AGGREGATE_WGSL, FIXED_BITS, FLAG_HAS_VALUES, FLAG_PRECISE, RESOLVE_WGSL, SUM_STRIDE, WORKGROUP } from './wgsl.js';
 
@@ -575,6 +576,34 @@ class GpuPoints extends Points {
 
   aggregate(width, height, xRange, yRange, agg, opts) {
     return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  /**
+   * The rows inside the box `[xMin, xMax] x [yMin, yMax]` (bounds included), computed on the
+   * GPU without moving the points. Same rule as datashader-core's GridIndex.selectBox.
+   * @returns {Promise<import('./selection.js').Selection>}
+   */
+  selectBox(xMin, xMax, yMin, yMax) {
+    return selectGpu(this, { box: [xMin, xMax, yMin, yMax] });
+  }
+
+  /**
+   * The rows within distance `r` of `(cx, cy)` in data units, boundary included.
+   * @returns {Promise<import('./selection.js').Selection>}
+   */
+  selectRadius(cx, cy, r) {
+    return selectGpu(this, { radius: [cx, cy, r] });
+  }
+
+  /**
+   * The rows inside a polygon of interleaved `[x0, y0, x1, y1, ...]` data coordinates, with
+   * optional GeoArrow ring offsets for holes and multipolygons (even-odd rule).
+   * @param {ArrayLike<number>} coords
+   * @param {ArrayLike<number> | null} [ringOffsets]
+   * @returns {Promise<import('./selection.js').Selection>}
+   */
+  selectPolygon(coords, ringOffsets = null) {
+    return selectGpu(this, { polygon: coords, ringOffsets });
   }
 
   destroy() {

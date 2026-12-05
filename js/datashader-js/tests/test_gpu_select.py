@@ -1,0 +1,214 @@
+"""WebGPU box, radius and polygon selection (select.wgsl) against an f64 reference and WASM.
+
+The kernels compare in float32 with residuals, so a row may only disagree with the float64
+rule of datashader-core when it is within float32 rounding of the boundary.
+"""
+
+import numpy as np
+import pytest
+
+from conftest import enable_wasm
+
+pytestmark = pytest.mark.gpu
+
+RUN = """async ({shapes, wasm}) => {
+  const get = async (k) => new Float64Array(await (await fetch(`/_cols/${k}`)).arrayBuffer());
+  const [x, y] = [await get('x'), await get('y')];
+  const pts = await ds.upload(x, y, null, {backend: 'webgpu'});
+  const wp = wasm ? await ds.upload(x, y, null, {backend: 'wasm'}) : null;
+  const out = [];
+  try {
+    for (const s of shapes) {
+      const sel = s.box ? await pts.selectBox(...s.box)
+        : s.radius ? await pts.selectRadius(...s.radius)
+        : await pts.selectPolygon(s.polygon, s.ringOffsets ?? null);
+      const r = {indices: Array.from(sel.toIndices()), length: sel.length};
+      if (wp) {
+        const w = wp.wasm;
+        const words = s.box ? w.selectBox(...s.box)
+          : s.radius ? w.selectRadius(...s.radius)
+          : w.selectPolygon(Float64Array.from(s.polygon), s.ringOffsets ? Uint32Array.from(s.ringOffsets) : undefined);
+        const ws = ds.Selection.fromWords(x.length, words.subarray(0, 2 * Math.ceil(x.length / 64)));
+        r.wasmDiff = sel.clone().xor(ws).count();
+      }
+      out.push(r);
+    }
+  } finally {
+    pts.destroy();
+    wp?.destroy();
+  }
+  return {backend: pts.backend, out};
+}"""
+
+
+def run(page, x, y, shapes, wasm=False):
+    cols = {
+        k: np.ascontiguousarray(a, dtype=np.float64).tobytes()
+        for k, a in zip("xy", (x, y), strict=True)
+    }
+    page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
+    try:
+        res = page.evaluate(RUN, dict(shapes=shapes, wasm=wasm))
+    finally:
+        page.unroute("**/_cols/*")
+    assert res["backend"] == "webgpu"
+    masks = []
+    for r in res["out"]:
+        m = np.zeros(len(x), bool)
+        m[np.array(r["indices"], dtype=np.int64)] = True
+        assert r["length"] == len(x)
+        masks.append((m, r.get("wasmDiff")))
+    return masks
+
+
+def rings_of(shape):
+    c = np.asarray(shape["polygon"], np.float64).reshape(-1, 2)
+    offs = shape.get("ringOffsets") or [0, len(c)]
+    return [c[a:b] for a, b in zip(offs[:-1], offs[1:], strict=True) if b > a]
+
+
+def edges_of(shape):
+    out = []
+    for ring in rings_of(shape):
+        out.append(np.hstack([ring, np.roll(ring, -1, axis=0)]))
+    return np.vstack(out)
+
+
+def reference(x, y, shape):
+    """datashader-core's rules in float64."""
+    if "box" in shape:
+        x0, x1, y0, y1 = shape["box"]
+        return (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+    if "radius" in shape:
+        cx, cy, r = shape["radius"]
+        return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+    inside = np.zeros(len(x), bool)
+    for ax, ay, bx, by in edges_of(shape):
+        if ay > by:
+            ax, ay, bx, by = bx, by, ax, ay
+        with np.errstate(invalid="ignore"):
+            hit = (ay <= y) & (y < by) & ((bx - ax) * (y - ay) - (x - ax) * (by - ay) > 0)
+        inside ^= hit
+    return inside
+
+
+def boundary_distance(x, y, shape):
+    if "box" in shape:
+        x0, x1, y0, y1 = shape["box"]
+        return np.minimum.reduce([abs(x - x0), abs(x - x1), abs(y - y0), abs(y - y1)])
+    if "radius" in shape:
+        cx, cy, r = shape["radius"]
+        return abs(np.hypot(x - cx, y - cy) - r)
+    d = np.full(len(x), np.inf)
+    for ax, ay, bx, by in edges_of(shape):
+        dx, dy = bx - ax, by - ay
+        t = np.clip(((x - ax) * dx + (y - ay) * dy) / max(dx * dx + dy * dy, 1e-300), 0, 1)
+        d = np.minimum(d, np.hypot(x - ax - t * dx, y - ay - t * dy))
+    return d
+
+
+def star(cx, cy, r, k, inner=0.45):
+    a = np.pi * np.arange(2 * k) / k
+    rr = np.where(np.arange(2 * k) % 2 == 0, r, inner * r)
+    return np.column_stack([cx + rr * np.cos(a), cy + rr * np.sin(a)]).ravel().tolist()
+
+
+def shapes_over(x0, y0, w):
+    cx, cy = x0 + 0.45 * w, y0 + 0.55 * w
+    outer, hole = star(cx, cy, 0.45 * w, 3), star(cx, cy, 0.15 * w, 5)
+    return [
+        {"box": [x0 + 0.2 * w, x0 + 0.7 * w, y0 + 0.3 * w, y0 + 0.6 * w]},
+        {"radius": [cx, cy, 0.3 * w]},
+        {"polygon": star(cx, cy, 0.4 * w, 6)},
+        {
+            "polygon": outer + hole,
+            "ringOffsets": [0, len(outer) // 2, (len(outer) + len(hole)) // 2],
+        },
+        {"polygon": [x0, y0, x0 + w, y0 + w, x0 + w, y0, x0, y0 + w]},
+        # 3000 edges: points look up their strip of edges.
+        {"polygon": star(cx, cy, 0.5 * w, 1500, inner=0.9)},
+    ]
+
+
+def points(n, x0, y0, w, seed):
+    rng = np.random.default_rng(seed)
+    x = x0 + rng.random(n) * w
+    y = y0 + rng.random(n) * w
+    x[rng.random(n) < 1e-3] = np.nan
+    y[rng.random(n) < 1e-3] = np.nan
+    return x, y
+
+
+@pytest.mark.parametrize(
+    "x0,y0,w",
+    [(0.0, 0.0, 1.0), (1.0e6 + 0.123, -2.5e5 - 0.456, 1000.0), (5e5, 5e5, 1e-3)],
+    ids=["unit", "far", "deep-zoom"],
+)
+def test_matches_float64_rule(ds_page, require_webgpu, x0, y0, w):
+    n = 300_007
+    x, y = points(n, x0, y0, w, 3)
+    if w < 1:
+        # A point far below the rest moves the origin, so the offsets need their residuals.
+        x[0], y[0] = 0.0, 0.0
+    shapes = shapes_over(x0, y0, w)
+    # A few ulp of the largest offset: residuals make the kernels exact to about 48 bits.
+    tol = max(abs(x0), abs(y0), w) * 2.0**-36
+    for shape, (got, _) in zip(shapes, run(ds_page, x, y, shapes), strict=True):
+        want = reference(x, y, shape)
+        diff = got != want
+        far = diff & (boundary_distance(x, y, shape) > tol)
+        assert not far.any(), (shape.keys(), np.flatnonzero(far)[:5])
+        assert diff.sum() <= 2 + n // 100_000
+        assert want.sum() > n // 100
+
+
+def test_matches_wasm(ds_page, require_webgpu):
+    enable_wasm(ds_page)
+    n = 200_003
+    x, y = points(n, -3.0, 7.0, 2.0, 5)
+    for shape, (got, wasm_diff) in zip(
+        shapes := shapes_over(-3.0, 7.0, 2.0), run(ds_page, x, y, shapes, wasm=True), strict=True
+    ):
+        # WASM keeps float32 offsets without residuals, so it differs within that rounding.
+        assert wasm_diff <= 5 + n // 20_000, (shape.keys(), wasm_diff)
+        assert got.sum() > 0
+
+
+def test_exact_boundaries(ds_page, require_webgpu):
+    """Points on the boundary follow core: boxes and circles inclusive, polygons half-open."""
+    gx, gy = np.meshgrid(np.arange(64.0) + 4096, np.arange(64.0) - 512)
+    x, y = gx.ravel(), gy.ravel()
+    sq = [4100, -500, 4110, -500, 4110, -490, 4100, -490]
+    shapes = [{"box": [4100, 4110, -500, -490]}, {"radius": [4120, -480, 5]}, {"polygon": sq}]
+    got = [m for m, _ in run(ds_page, x, y, shapes)]
+    for shape, m in zip(shapes, got, strict=True):
+        assert (m == reference(x, y, shape)).all(), shape
+    assert [m.sum() for m in got] == [121, 81, 100]
+
+
+def test_empty_and_errors(ds_page, require_webgpu):
+    res = ds_page.evaluate(
+        """async () => {
+          const pts = await ds.upload(new Float64Array([0, 1, 2]), new Float64Array([0, 1, 2]),
+                                      null, {backend: 'webgpu'});
+          const out = {};
+          out.flat = (await pts.selectPolygon([0, 1, 2, 1, 1, 1])).count();
+          out.none = (await pts.selectPolygon([])).count();
+          out.all = (await pts.selectBox(-Infinity, Infinity, -Infinity, Infinity)).count();
+          for (const [k, f] of [['odd', () => pts.selectPolygon([0, 1, 2])],
+                                ['nan', () => pts.selectPolygon([0, 0, NaN, 1, 1, 0])],
+                                ['radius', () => pts.selectRadius(0, 0, -1)]]) {
+            try { await f(); out[k] = 'no error'; } catch (e) { out[k] = e.name; }
+          }
+          pts.destroy();
+          return out;
+        }"""
+    )
+    assert res == {
+        "flat": 0,
+        "none": 0,
+        "all": 3,
+        "odd": "RangeError",
+        "nan": "RangeError",
+        "radius": "RangeError",
+    }

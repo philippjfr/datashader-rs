@@ -71,7 +71,6 @@ TARGETS = {
             }
         },
         "default_metric": ("lasso_ms_median", "ms"),
-        "pending_for": {"webgpu": "T07"},
         "unsupported": {"cpu": "JS CPU is a frozen fallback"},
     },
     "label_edit": {

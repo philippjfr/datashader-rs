@@ -138,40 +138,51 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
 }
 
 /**
- * Lasso over resident WASM points: the bitmask of the rows inside `polygon` (interleaved data
- * coordinates). The spatial index is built once per dataset, so its build is timed on its own
- * and every lasso after it reuses it. Also times turning the bitmask into the wire format.
+ * Lasso over resident points: the bitmask of the rows inside `polygon` (interleaved data
+ * coordinates). On WASM the spatial index is built once per dataset, so its build is timed on its
+ * own and every lasso after it reuses it. WebGPU tests every resident point in one compute pass
+ * and reads the bitmask back; the first lasso (pipeline compilation) is reported on its own.
+ * Also times turning the bitmask into the wire format.
  */
 export async function lasso({ backend, polygon, repeats }) {
   const ds = window.ds;
-  if (backend !== 'wasm') throw new Error(`no lasso selection on ${backend}`);
+  if (backend !== 'wasm' && backend !== 'webgpu') throw new Error(`no lasso selection on ${backend}`);
   const pts = await uploadCols(backend);
   try {
     const n = pts.n;
-    // WasmPoints.wasm is the datashader-wasm Points; buildIndex and selectPolygon are public.
-    const wp = pts.wasm;
     const coords = Float64Array.from(polygon);
-    let t = performance.now();
-    wp.buildIndex();
-    const indexMs = performance.now() - t;
-    let words = null;
+    const out = {};
+    let run;
+    if (backend === 'wasm') {
+      // WasmPoints.wasm is the datashader-wasm Points; buildIndex and selectPolygon are public.
+      const wp = pts.wasm;
+      const t = performance.now();
+      wp.buildIndex();
+      out.index_build_ms = performance.now() - t;
+      out.index_bytes = wp.indexByteLength;
+      run = async () => ds.Selection.fromWords(n, wp.selectPolygon(coords).subarray(0, 2 * Math.ceil(n / 64)));
+    } else {
+      run = () => pts.selectPolygon(coords);
+      const t = performance.now();
+      await run();
+      out.first_lasso_ms = performance.now() - t;
+    }
+    let sel = null;
     const times = [];
     for (let i = 0; i < repeats; i++) {
-      t = performance.now();
-      words = wp.selectPolygon(coords);
+      const t = performance.now();
+      sel = await run();
       times.push(performance.now() - t);
     }
-    const sel = ds.Selection.fromWords(n, words.subarray(0, 2 * Math.ceil(n / 64)));
     const enc = [];
     let bytes = null;
     for (let i = 0; i < 3; i++) {
-      t = performance.now();
+      const t = performance.now();
       bytes = sel.encode();
       enc.push(performance.now() - t);
     }
     return {
-      index_build_ms: indexMs,
-      index_bytes: wp.indexByteLength,
+      ...out,
       lasso_ms_median: med(times),
       lasso_ms_max: Math.max(...times),
       selected: sel.count(),
