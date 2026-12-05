@@ -7,6 +7,11 @@ minima and maxima match `datashader_rs.points_aggregate` except for points withi
 rounding of a bin edge, which may land one bin away. Sums and means accumulate in 96-bit
 fixed point and are deterministic.
 
+`Points.aggregate` and `Points.count_cat` take a ``selection`` (a `datashader_rs.Selection`)
+to aggregate only the selected rows, or the others with ``unselected=True``;
+`Points.count_split` counts both sides as two categories per pixel. The selection is written
+to a mask on the GPU next to the points, which are not uploaded again.
+
 Present in builds with the ``gpu`` cargo feature (the default); importing it otherwise
 raises ImportError. `is_available` reports whether a device can be opened. Set
 ``VK_ICD_FILENAMES`` to pick a Vulkan driver, e.g. lavapipe for software rendering.

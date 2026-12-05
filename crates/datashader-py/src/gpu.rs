@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::grid_to_numpy;
+use crate::selection::Selection;
 
 /// The shared context, created on first use and dropped when its device is lost so that the
 /// next call opens a new one.
@@ -115,6 +116,38 @@ pub(crate) struct Points {
     has_values: bool,
     has_codes: bool,
     upload_seconds: f64,
+    /// The mask of the last selection aggregated, rewritten in place by the next one.
+    mask: Mutex<Option<datashader_wgpu::Mask>>,
+}
+
+impl Points {
+    /// Runs `f` with `selection` written to the resident mask; `None` without a selection.
+    fn with_mask<T>(
+        &self,
+        selection: Option<&Selection>,
+        f: impl FnOnce(Option<&datashader_wgpu::Mask>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let Some(sel) = selection else { return f(None) };
+        let mut slot = self.mask.lock().unwrap();
+        match slot.as_mut() {
+            Some(m) if m.len() == sel.0.len() => m.update(&self.ctx, &sel.0)?,
+            _ => {
+                // Drop the old mask before allocating, so both never count against the limit.
+                *slot = None;
+                *slot = Some(datashader_wgpu::Mask::new(&self.ctx, &sel.0)?);
+            }
+        }
+        f(slot.as_ref())
+    }
+}
+
+fn filter(mask: Option<&datashader_wgpu::Mask>, unselected: bool) -> datashader_wgpu::Filter<'_> {
+    use datashader_wgpu::Filter;
+    match (mask, unselected) {
+        (None, _) => Filter::All,
+        (Some(m), false) => Filter::Selected(m),
+        (Some(m), true) => Filter::Unselected(m),
+    }
 }
 
 #[pymethods]
@@ -146,6 +179,7 @@ impl Points {
             has_values: values.is_some(),
             has_codes: codes.is_some(),
             upload_seconds: t.elapsed().as_secs_f64(),
+            mask: Mutex::new(None),
         })
     }
 
@@ -189,7 +223,14 @@ impl Points {
     ///
     /// `count` returns uint32 (counting non-NaN values when the points have values), the
     /// others float64 with NaN for empty bins. With `timings` returns `(grid, dict)`.
-    #[pyo3(signature = (x_range, y_range, width, height, reduction="count", timings=false))]
+    ///
+    /// With a `selection` (a `datashader_rs.Selection` of `len(points)` rows) only the
+    /// selected rows are aggregated, or only the others with `unselected=True`. The selection
+    /// is written to a mask kept on the GPU; the points are not uploaded again.
+    #[pyo3(signature = (
+        x_range, y_range, width, height, reduction="count", timings=false,
+        selection=None, unselected=false,
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn aggregate<'py>(
         &self,
@@ -200,13 +241,21 @@ impl Points {
         height: usize,
         reduction: &str,
         timings: bool,
+        selection: Option<PyRef<'py, Selection>>,
+        unselected: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let red = reduction
             .parse()
             .map_err(|e: CoreError| PyValueError::new_err(e.to_string()))?;
         let canvas = canvas(x_range, y_range, width, height)?;
+        let sel = selection.as_deref();
         let (grid, report) = py
-            .detach(|| datashader_wgpu::aggregate(&self.ctx, &self.inner, red, &canvas))
+            .detach(|| {
+                self.with_mask(sel, |m| {
+                    let f = filter(m, unselected);
+                    datashader_wgpu::aggregate_filtered(&self.ctx, &self.inner, red, &canvas, f)
+                })
+            })
             .map_err(py_err)?;
         let shape = grid.shape();
         let out = grid_to_numpy(py, grid.data, shape)?;
@@ -214,8 +263,11 @@ impl Points {
     }
 
     /// Per-category count into a `(height, width, ncat)` uint32 grid; codes outside
-    /// `0..ncat` are skipped. `ncat` is at most 256.
-    #[pyo3(signature = (ncat, x_range, y_range, width, height, timings=false))]
+    /// `0..ncat` are skipped. `ncat` is at most 256. `selection` and `unselected` restrict
+    /// the rows as in `aggregate`.
+    #[pyo3(signature = (
+        ncat, x_range, y_range, width, height, timings=false, selection=None, unselected=false,
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn count_cat<'py>(
         &self,
@@ -226,10 +278,48 @@ impl Points {
         width: usize,
         height: usize,
         timings: bool,
+        selection: Option<PyRef<'py, Selection>>,
+        unselected: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let canvas = canvas(x_range, y_range, width, height)?;
+        let sel = selection.as_deref();
         let (grid, report) = py
-            .detach(|| datashader_wgpu::count_cat(&self.ctx, &self.inner, ncat, &canvas))
+            .detach(|| {
+                self.with_mask(sel, |m| {
+                    let f = filter(m, unselected);
+                    datashader_wgpu::count_cat_filtered(&self.ctx, &self.inner, ncat, &canvas, f)
+                })
+            })
+            .map_err(py_err)?;
+        let shape = grid.shape();
+        let out = PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any();
+        with_timings(py, out, timings.then_some((None, report)))
+    }
+
+    /// Counts every point by whether `selection` selects it: a `(height, width, 2)` uint32
+    /// grid of `[unselected, selected]` counts, like `datashader_rs.count_split`, for drawing
+    /// the selection over a dimmed base from one aggregate. The points need no codes.
+    #[pyo3(signature = (selection, x_range, y_range, width, height, timings=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn count_split<'py>(
+        &self,
+        py: Python<'py>,
+        selection: PyRef<'py, Selection>,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        timings: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let canvas = canvas(x_range, y_range, width, height)?;
+        let sel = &*selection;
+        let (grid, report) = py
+            .detach(|| {
+                self.with_mask(Some(sel), |m| {
+                    let m = m.expect("with_mask passes the mask of a selection");
+                    datashader_wgpu::count_split(&self.ctx, &self.inner, &canvas, m)
+                })
+            })
             .map_err(py_err)?;
         let shape = grid.shape();
         let out = PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any();
@@ -256,7 +346,9 @@ fn points_aggregate<'py>(
     // Validate the view before paying for the upload.
     canvas(x_range, y_range, width, height)?;
     let pts = Points::new(py, x, y, values, None)?;
-    let out = pts.aggregate(py, x_range, y_range, width, height, reduction, timings)?;
+    let out = pts.aggregate(
+        py, x_range, y_range, width, height, reduction, timings, None, false,
+    )?;
     if !timings {
         return Ok(out);
     }
@@ -282,7 +374,9 @@ fn points_count_cat<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     canvas(x_range, y_range, width, height)?;
     let pts = Points::new(py, x, y, None, Some(codes))?;
-    pts.count_cat(py, ncat, x_range, y_range, width, height, false)
+    pts.count_cat(
+        py, ncat, x_range, y_range, width, height, false, None, false,
+    )
 }
 
 /// Adapter name, backend, device type and driver, the memory limit and current allocation.
