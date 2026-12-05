@@ -266,19 +266,20 @@ VIEWS = [((-4, 4), (-3, 4)), ((-0.5, 2.5), (-0.4, 2.1)), ((0.3, 3.3), (0.1, 2.6)
 
 
 def hover_text(pg, sx, sy):
+    """The tooltip text at frame point (sx, sy), once the tool has read the cell under it."""
+    tool = "[...window.__ds().view.tool_views.values()].find(t => t.ttmodels != null)"
+    n = pg.evaluate(f"() => {{ const tv = {tool}; return tv.stats.shown + tv.stats.hidden }}")
     box = pg.locator(".bk-Figure").first.bounding_box()
     pg.mouse.move(box["x"] + sx, box["y"] + sy)
     pg.wait_for_function(
-        """([sx, sy]) => { const tv = [...window.__ds().view.tool_views.values()].find(t => t.ttmodels != null)
-        return !tv.reading && tv.pending == null && tv.stats.last_cell != null
-          && tv.stats.shown + tv.stats.hidden > 0 }""",
-        arg=[sx, sy],
+        f"""(n) => {{ const tv = {tool}
+        return !tv.reading && tv.pending == null && tv.stats.shown + tv.stats.hidden > n }}""",
+        arg=n,
         timeout=10000,
     )
-    pg.wait_for_timeout(50)
     return pg.evaluate(
-        """() => { const tv = [...window.__ds().view.tool_views.values()].find(t => t.ttmodels != null)
-        const [tt] = tv.ttmodels.values(); return tt.position == null ? null : tt.content.textContent }"""
+        f"""() => {{ const tv = {tool}
+        const [tt] = tv.ttmodels.values(); return tt.position == null ? null : tt.content.textContent }}"""
     )
 
 
@@ -291,6 +292,7 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg):
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         assert srv.evaluate(STATE_JS)["active_backend"] == "server"
+        shown = 0
         for i, (xr, yr) in enumerate(VIEWS):
             if i:
                 set_view(client, xr, yr)
@@ -304,15 +306,18 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg):
             diff = np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1)
             assert (diff == 0).all(), (i, int((diff > 0).sum()))
             # Hover on the densest blob's centre and on one more point gives the same text.
-            for dx, dy in ((1.2, 0.8), (-1.5, -1.0)):
+            for dx, dy in ((1.2, 0.8), (-1.5, -1.0), (-1.4, -0.9)):
                 if not (xr[0] < dx < xr[1] and yr[0] < dy < yr[1]):
                     continue
                 sx = gs["left"] + (dx - xr[0]) / (xr[1] - xr[0]) * gs["width"]
                 sy = gs["top"] + (yr[1] - dy) / (yr[1] - yr[0]) * gs["height"]
                 tc, ts = hover_text(client, sx, sy), hover_text(srv, sx, sy)
-                assert tc is not None and tc == ts, (i, tc, ts)
+                # None where the cell is empty, in both modes.
+                assert tc == ts, (i, tc, ts)
+                shown += tc is not None
                 client.mouse.move(0, 0)
                 srv.mouse.move(0, 0)
+        assert shown >= 3
         stats = srv.evaluate(STATE_JS)["stats"]
         assert stats["uploads"] == 0 and stats["aggregations"] == 0
         assert stats["responses"] >= len(VIEWS) and stats["requests"] == stats["responses"] + stats["stale"]

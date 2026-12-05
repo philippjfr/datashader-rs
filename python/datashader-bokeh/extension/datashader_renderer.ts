@@ -108,6 +108,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private decoding = 0
   // Counts accepted server aggregates, so that each one is shaded once.
   private server_seq = 0
+  private shade_pending = false
 
   override connect_signals(): void {
     super.connect_signals()
@@ -362,8 +363,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   // Server mode: asks for the aggregate of a changed view, and shades a newly received
-  // aggregate or the current one again after a style change. has_finished() waits for the
-  // response to the latest request.
+  // aggregate or the current one again after a style change.
   private paint_server(view: View): void {
     if (this.model.active_backend != "server") {
       this.model.active_backend = "server"
@@ -376,18 +376,21 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.schedule_request(request)
     }
     const key = JSON.stringify([this.server_seq, this.shade_options()])
-    if (this.aggregate != null && key != this.last_key) {
-      this._has_finished = false
-      if (!this.busy) {
-        void this.ds_render(view, key)
-      }
-      return
+    this.shade_pending = this.aggregate != null && key != this.last_key
+    if (this.shade_pending && !this.busy) {
+      void this.ds_render(view, key)
     }
-    if (this.busy || this.request_timer != null || this.decoding > 0 || this.received_id < this.requested_id) {
-      this._has_finished = false
-      return
+  }
+
+  // RendererView.paint() marks the view finished after every paint; in server mode it is
+  // not finished while a request is debounced or unanswered or a received aggregate is not
+  // drawn yet.
+  override has_finished(): boolean {
+    if (!super.has_finished()) {
+      return false
     }
-    this.mark_finished()
+    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null || this.decoding > 0 ||
+      this.received_id < this.requested_id)
   }
 
   private schedule_request(request: Omit<AggregateRequest, "id">): void {
@@ -434,6 +437,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     } finally {
       this.decoding--
       this.request_paint()
+      this.notify_finished_after_paint()
     }
   }
 
