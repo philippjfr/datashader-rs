@@ -12,7 +12,7 @@ from datashader_bokeh import ClientCapabilities, DatashaderRenderer
 from datashader_bokeh.capabilities import CAPABILITIES_VERSION
 from helpers import WAIT_FRAME, open_page
 
-# A report as Chromium on the desktop (TITAN RTX, Vulkan) produces it.
+# A report with a hardware adapter; the values are illustrative.
 REPORT = {
     "version": 1,
     "user_agent": "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/143.0.0.0",
