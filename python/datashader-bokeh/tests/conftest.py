@@ -6,6 +6,7 @@ self-contained.
 """
 
 import http.server
+import importlib.util
 import sys
 import threading
 from pathlib import Path
@@ -17,8 +18,13 @@ REPO = Path(__file__).resolve().parents[3]
 EXAMPLES = REPO / "examples" / "bokeh"
 sys.path.insert(0, str(EXAMPLES))
 
-# Without --use-angle=metal headless Chromium on macOS falls back to a SwiftShader adapter.
-GPU_ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
+# The Chromium GPU flags and the software-adapter check are shared with the datashader-js suite.
+_spec = importlib.util.spec_from_file_location(
+    "datashader_js_conftest", REPO / "js" / "datashader-js" / "tests" / "conftest.py"
+)
+_js = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_js)
+GPU_ARGS = _js.GPU_ARGS
 
 
 def pytest_configure(config):
@@ -75,3 +81,20 @@ def browser():
         b = p.chromium.launch(args=GPU_ARGS)
         yield b
         b.close()
+
+
+@pytest.fixture(scope="session")
+def gpu_adapter(browser, server, pages_dir):
+    """The adapter Chromium hands out (vendor, architecture, ...), or None without WebGPU."""
+    (pages_dir / "blank.html").write_text("<!doctype html><html><body></body></html>")
+    page = browser.new_page()
+    page.goto(f"{server}/blank.html")
+    info = page.evaluate(_js.ADAPTER_JS)
+    page.close()
+    return info
+
+
+@pytest.fixture(autouse=True)
+def real_gpu(request):
+    if request.node.get_closest_marker("gpu") is not None:
+        _js.check_real_gpu(request.getfixturevalue("gpu_adapter"))

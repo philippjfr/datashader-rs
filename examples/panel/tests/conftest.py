@@ -20,5 +20,7 @@ _Handler = _pkg._Handler
 browser_gpu = _pkg.browser_gpu
 static_server = _pkg.static_server
 ds_page = _pkg.ds_page
+gpu_adapter = _pkg.gpu_adapter
+real_gpu = _pkg.real_gpu
 webgpu_available = _pkg.webgpu_available
 require_webgpu = _pkg.require_webgpu
