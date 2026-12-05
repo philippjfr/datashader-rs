@@ -77,7 +77,10 @@ fn constants_match_shaders() {
         has(src, format!("const SUM_STRIDE: u32 = {SUM_STRIDE}u;"));
     }
     has(MIXING, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
-    has(MIXING, format!("mode: u32,      // {MIX_ENTROPY} entropy, {MIX_PURITY} purity"));
+    has(
+        MIXING,
+        format!("mode: u32,      // {MIX_ENTROPY} entropy, {MIX_PURITY} purity"),
+    );
     has(
         AGGREGATE,
         format!("const HAS_VALUES: u32 = {FLAG_HAS_VALUES}u;"),

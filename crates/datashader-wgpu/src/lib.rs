@@ -52,8 +52,8 @@ pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Mixing, Output, 
 #[cfg(not(target_arch = "wasm32"))]
 pub use mask::{aggregate_filtered, count_cat_filtered, count_split, mixing_filtered};
 pub use mask::{
-    aggregate_filtered_async, count_cat_filtered_async, count_split_async,
-    mixing_filtered_async, Filter, Mask,
+    aggregate_filtered_async, count_cat_filtered_async, count_split_async, mixing_filtered_async,
+    Filter, Mask,
 };
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
@@ -385,11 +385,13 @@ impl Context {
         });
         let mix_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("mix"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("datashader-wgpu mixing"),
-                bind_group_layouts: &[Some(&mix_layout)],
-                immediate_size: 0,
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("datashader-wgpu mixing"),
+                    bind_group_layouts: &[Some(&mix_layout)],
+                    immediate_size: 0,
+                }),
+            ),
             module: &mix_module,
             entry_point: Some("mix"),
             compilation_options: Default::default(),
@@ -1340,8 +1342,17 @@ async fn count_cat_impl(
     let mut params = pts.params(canvas, ncat as u32);
     params.flags |= flags;
     let decode = |raw: &[u32]| raw[..words].to_vec();
-    let (raw, report) =
-        run(ctx, pts, Kernel::CountCat, params, mask, words, None, decode).await?;
+    let (raw, report) = run(
+        ctx,
+        pts,
+        Kernel::CountCat,
+        params,
+        mask,
+        words,
+        None,
+        decode,
+    )
+    .await?;
     Ok((
         CategoricalGrid {
             data: raw,

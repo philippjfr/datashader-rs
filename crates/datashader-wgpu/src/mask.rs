@@ -161,7 +161,9 @@ pub fn mixing_filtered(
     measure: Mixing,
     filter: Filter,
 ) -> Result<(Grid, Report), Error> {
-    pollster::block_on(mixing_filtered_async(ctx, pts, ncat, canvas, measure, filter))
+    pollster::block_on(mixing_filtered_async(
+        ctx, pts, ncat, canvas, measure, filter,
+    ))
 }
 
 /// See [`mixing_filtered`].

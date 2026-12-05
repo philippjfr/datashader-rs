@@ -261,8 +261,13 @@ impl<T: Narrow> Layout for CountNarrow<T> {
 
 // Sum, min, max
 
-/// How a value folds into a cell. NaN marks an empty cell.
+/// How a value folds into a cell. Cells start at `EMPTY`; values are never NaN.
 pub trait Op: Send + Sync {
+    const EMPTY: f64 = f64::NAN;
+    #[inline(always)]
+    fn is_empty(acc: f64) -> bool {
+        acc.is_nan()
+    }
     fn apply(acc: f64, v: f64) -> f64;
 }
 
@@ -270,10 +275,22 @@ pub struct SumOp;
 pub struct MinOp;
 pub struct MaxOp;
 
+/// A NaN payload arithmetic never produces (it yields the default NaN or propagates an input's
+/// payload, and values are never NaN), so an empty sum stays distinct from a NaN sum.
+const EMPTY_SUM: u64 = 0x7ff8_0000_e3b7_0001;
+
+/// IEEE addition once a cell has a value: a cell holding both +inf and -inf is NaN whatever the
+/// order of its points, as on the GPU backends and in datashader's CUDA path. Datashader's CPU
+/// path restarts a NaN sum at the next value instead, which depends on point order.
 impl Op for SumOp {
+    const EMPTY: f64 = f64::from_bits(EMPTY_SUM);
+    #[inline(always)]
+    fn is_empty(acc: f64) -> bool {
+        acc.to_bits() == EMPTY_SUM
+    }
     #[inline(always)]
     fn apply(acc: f64, v: f64) -> f64 {
-        if acc.is_nan() {
+        if Self::is_empty(acc) {
             v
         } else {
             acc + v
@@ -281,25 +298,29 @@ impl Op for SumOp {
     }
 }
 
+const SIGN: u64 = 1 << 63;
+
+// Min and max rank -0.0 below 0.0, like the order-preserving keys of the GPU backends, so a cell
+// holding both zeros has the same result in any order. The sign is fixed up without a branch
+// (a branch on zeros made serial min/max about 1.5x slower): when the plain min is a zero, `v`
+// is a zero or positive, so OR-ing in its sign bit only turns 0.0 into -0.0 for v = -0.0; max
+// is the mirror image.
+
 impl Op for MinOp {
     #[inline(always)]
     fn apply(acc: f64, v: f64) -> f64 {
-        if acc.is_nan() || v < acc {
-            v
-        } else {
-            acc
-        }
+        let m = if acc.is_nan() || v < acc { v } else { acc };
+        let sign = if m == 0.0 { v.to_bits() & SIGN } else { 0 };
+        f64::from_bits(m.to_bits() | sign)
     }
 }
 
 impl Op for MaxOp {
     #[inline(always)]
     fn apply(acc: f64, v: f64) -> f64 {
-        if acc.is_nan() || v > acc {
-            v
-        } else {
-            acc
-        }
+        let m = if acc.is_nan() || v > acc { v } else { acc };
+        let keep = if m == 0.0 { v.to_bits() | !SIGN } else { !0 };
+        f64::from_bits(m.to_bits() & keep)
     }
 }
 
@@ -315,7 +336,7 @@ impl<O: Op> Layout for Values<O> {
 
     fn new(cells: usize) -> Self {
         Self {
-            vals: vec![f64::NAN; cells],
+            vals: vec![O::EMPTY; cells],
             op: std::marker::PhantomData,
         }
     }
@@ -327,10 +348,10 @@ impl<O: Op> Layout for Values<O> {
     }
 
     fn combine(grids: &[Self], start: usize, out: &mut [f64]) {
-        out.fill(f64::NAN);
+        out.fill(O::EMPTY);
         for g in grids {
             for (o, &b) in out.iter_mut().zip(&g.vals[start..]) {
-                if !b.is_nan() {
+                if !O::is_empty(b) {
                     *o = O::apply(*o, b);
                 }
             }
@@ -342,7 +363,7 @@ impl<O: Op> Layout for Values<O> {
         let first = it.next().unwrap_or_default();
         let rest: Vec<_> = it.collect();
         finish_in_place(first, &rest, parallel, |a, &b| {
-            if !b.is_nan() {
+            if !O::is_empty(b) {
                 *a = O::apply(*a, b);
             }
         })
