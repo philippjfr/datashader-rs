@@ -2,7 +2,8 @@
 # usage: scripts/release-check.sh [--allow-dirty]
 # Every local release dry run in one go: version consistency, cargo publish --dry-run for the
 # crates, npm pack --dry-run for both npm packages, the datashader-rs wheel and sdist and the
-# datashader-bokeh sdist and wheel with twine check. Artifacts go to dist/. Publishes nothing.
+# datashader-bokeh sdist and wheel with twine check, and an import of the built wheel.
+# Artifacts go to dist/. Publishes nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,6 +30,11 @@ pixi run -e rust maturin sdist -m crates/datashader-py/Cargo.toml --out dist/dat
 # The sdist is what pip builds on platforms without a wheel, so it has to build on its own.
 pixi run -e rust pip wheel --no-deps --no-build-isolation -w dist/datashader-rs/from-sdist dist/datashader-rs/*.tar.gz
 pixi run -e rust twine check --strict dist/datashader-rs/*.whl dist/datashader-rs/*.tar.gz
+# Import the wheel itself, not the development install in the pixi environment.
+unpacked=$(mktemp -d)
+trap 'rm -rf "$unpacked"' EXIT
+pixi run -e rust python -m zipfile -e dist/datashader-rs/*.whl "$unpacked"
+pixi run -e rust python scripts/smoke_wheel.py "$unpacked"
 
 step "PyPI: datashader-bokeh sdist and wheel"
 pixi run -e bokeh dist-bokeh

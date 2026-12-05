@@ -55,6 +55,8 @@ Every package is released on its own by pushing a tag `<package>-v<version>`. Th
 | `datashader-rs-v*` | `release-datashader-rs.yml` | PyPI (wheels for Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64, and the sdist) |
 | `datashader-bokeh-v*` | `release-datashader-bokeh.yml` | PyPI |
 
+The other crates are `publish = false`: datashader-py is the datashader-rs wheel, datashader-wgpu and datashader-wgsl are compiled into it (and datashader-wgsl's kernels into datashader-js as `src/wgsl.js`), and datashader-cuda is a benchmark and parity reference. `scripts/check_versions.py` fails if the publish flags and `PUBLISHED_CRATES` disagree.
+
 ### Order
 
 Dependents resolve their siblings from the registry, so release in this order:
@@ -66,8 +68,8 @@ Dependents resolve their siblings from the registry, so release in this order:
 ### Steps
 
 1. Bump the version. The crates and datashader-rs share `version` in the root `Cargo.toml` (`[workspace.package]`), and the sibling pins in `[workspace.dependencies]` go with it. npm versions are in `crates/datashader-wasm/package.json` and `js/datashader-js/package.json` (and the dependency pins on each other and in `python/datashader-bokeh/extension/package.json`); run `npm install` afterwards to update `package-lock.json`. datashader-bokeh's version is in its `pyproject.toml` and `__init__.py`.
-2. Add the release to the package's CHANGELOG.md.
-3. Run `scripts/release-check.sh`: version consistency, `cargo publish --workspace --dry-run`, `npm pack --dry-run` for both npm packages, the datashader-rs wheel and sdist and the datashader-bokeh sdist and wheel with `twine check`. CI runs the same script.
+2. Add the release to the package's CHANGELOG.md and replace `(unreleased)` in its heading with the date, e.g. `## 0.1.0 (2026-12-08)`. The tag check refuses a tag whose CHANGELOG section is missing or still unreleased.
+3. Run `scripts/release-check.sh`: version consistency, publish flags and CHANGELOG sections, `cargo publish --workspace --dry-run`, `npm pack --dry-run` for both npm packages, the datashader-rs wheel and sdist (including a wheel built from the sdist and an import of the wheel) and the datashader-bokeh sdist and wheel with `twine check`. CI runs the same script.
 4. Commit, then tag and push each tag in the order above, waiting for each release workflow to finish before the next tag:
 
    ```

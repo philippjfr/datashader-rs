@@ -134,9 +134,9 @@ def publish_flags():
 def changelog_section(path, version):
     """The heading of the section for ``version`` in a CHANGELOG, or a problem description."""
     text = (ROOT / path).read_text()
-    if re.search(r"^(<<<<<<<|=======|>>>>>>>)", text, re.M):
+    if re.search(r"^(<<<<<<<|=======|>>>>>>>)", text, re.MULTILINE):
         return None, f"{path} has merge conflict markers"
-    m = re.search(rf"^## {re.escape(version)}\b(.*)$", text, re.M)
+    m = re.search(rf"^## {re.escape(version)}\b(.*)$", text, re.MULTILINE)
     if not m:
         return None, f"{path} has no section '## {version}'"
     return m.group(1).strip(), None
