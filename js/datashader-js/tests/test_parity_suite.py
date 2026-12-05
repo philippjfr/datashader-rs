@@ -41,7 +41,8 @@ def test_parity_suite(ds_page, webgpu_available, backend):
     if backend == "wasm":
         enable_wasm(ds_page)
     if backend == "worker":
-        # Shards of 64 rows, so every dataset of the suite is split and merged.
+        # Shards of 64 rows split and merge every dataset but the 20-row edge_values one;
+        # tests/node/worker.test.mjs splits those edge cases across shards.
         enable_worker(ds_page, workers=4, minShardRows=64)
     res = ds_page.evaluate(RUN_JS, backend)
     assert res["cases"] > 100
