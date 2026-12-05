@@ -59,6 +59,8 @@ class Channel {
     this.pending = new Map();
     /** @type {Error | null} */
     this.dead = null;
+    /** @type {(() => void) | null} Called once when the worker dies. */
+    this.onDead = null;
     const onMessage = (/** @type {any} */ msg) => {
       const p = this.pending.get(msg.id);
       if (!p) return;
@@ -70,9 +72,9 @@ class Channel {
       } else p.resolve(msg.result);
     };
     const onError = (/** @type {any} */ e) => {
-      this.dead ??= new Error(`datashader worker failed: ${e?.message ?? e}`);
-      for (const p of this.pending.values()) p.reject(this.dead);
-      this.pending.clear();
+      if (this.dead) return;
+      this.fail(new Error(`datashader worker failed: ${e?.message ?? e}`));
+      this.onDead?.();
     };
     if (typeof worker.on === 'function') {
       worker.on('message', onMessage);
@@ -105,9 +107,16 @@ class Channel {
     });
   }
 
+  /** @param {Error} error */
+  fail(error) {
+    this.dead ??= error;
+    for (const p of this.pending.values()) p.reject(this.dead);
+    this.pending.clear();
+  }
+
   terminate() {
+    this.fail(new Error('the worker pool was terminated'));
     this.worker.terminate();
-    this.dead = new Error('the worker pool was terminated');
   }
 }
 
@@ -224,33 +233,23 @@ export class WorkerPoints extends Points {
     const view = [xRange[0], xRange[1], yRange[0], yRange[1], width, height, memoryLimit];
     const mode = selection ? selectionMode : null;
     const h = this.handle;
-    const request = (/** @type {{ch: Channel, start: number, capacity: number}} */ s, /** @type {boolean} */ partial) => {
+    const request = (/** @type {{ch: Channel, start: number, capacity: number}} */ s) => {
       const words = selection ? shardWords(selection, s) : null;
-      return s.ch.call(partial ? 'partial' : 'aggregate', { h, agg, view, words, mode }, words ? [words.buffer] : []);
+      return s.ch.call('aggregate', { h, agg, view, words, mode }, words ? [words.buffer] : []);
     };
-    if (this.shards.length === 1) return { data: await request(this.shards[0], false), backend: 'worker' };
-    // Partial grids merge pairwise in the workers that made them, a pair as soon as both
-    // halves are done: log2(shards) rounds of one grid each instead of every grid in one
-    // worker. The grids are transferred, not copied.
+    if (this.shards.length === 1) return { data: await request(this.shards[0]), backend: 'worker' };
+    // The shards merge their partial grids among themselves, pairwise in a binary tree over
+    // the ports between workers, so only the finished aggregate comes back to this thread.
+    const req = this.pool.nextRequest++;
     const kind = selection && mode === 'split' ? 'count' : agg;
-    /** @type {{ch: Channel, part: Promise<any>}[]} */
-    let level = this.shards.map((s) => ({ ch: s.ch, part: request(s, true) }));
-    while (level.length > 1) {
-      const next = [];
-      for (let i = 0; i < level.length; i += 2) {
-        if (i + 1 === level.length) {
-          next.push(level[i]);
-          continue;
-        }
-        const { ch } = level[i];
-        const pair = Promise.all([level[i].part, level[i + 1].part]);
-        next.push({ ch, part: pair.then(([a, b]) => ch.call('combine', { kind, a, b }, [...partBuffers(a), ...partBuffers(b)])) });
-      }
-      level = next;
-    }
-    const [{ ch, part }] = level;
-    const done = await part;
-    return { data: await ch.call('finish', { kind, part: done }, partBuffers(done)), backend: 'worker' };
+    const size = this.shards.length;
+    const results = await Promise.all(
+      this.shards.map((s, rank) => {
+        const words = selection ? shardWords(selection, s) : null;
+        return s.ch.call('reduce', { req, rank, size, kind, h, agg, view, words, mode }, words ? [words.buffer] : []);
+      }),
+    );
+    return { data: results[0], backend: 'worker' };
   }
 
   /**
@@ -306,11 +305,6 @@ export class WorkerPoints extends Points {
   }
 }
 
-/** The buffers of a partial aggregate (an object of typed arrays), to transfer. */
-function partBuffers(part) {
-  return Object.values(part).map((a) => a.buffer);
-}
-
 /**
  * The words of `selection` for the rows of shard `s`, as a fresh array to transfer.
  * @param {Selection} selection
@@ -358,6 +352,10 @@ class Pool {
   constructor(channels, version, minShardRows = MIN_SHARD_ROWS) {
     this.channels = channels;
     this.minShardRows = minShardRows;
+    // Shards wait on each other while merging, so one dead worker stalls the rest: stop them.
+    for (const ch of channels) ch.onDead = () => this.terminate();
+    /** Identifies a sharded aggregate to the workers merging it. */
+    this.nextRequest = 0;
     this.version = version;
     this.merges = 0;
   }
@@ -438,6 +436,24 @@ async function spawn(workerUrl) {
 }
 
 /**
+ * Give every pair of workers a MessageChannel, so shards merge without this thread.
+ * @param {Channel[]} channels
+ */
+async function connect(channels) {
+  const MC = globalThis.MessageChannel ?? (await import(/* @vite-ignore */ 'node:worker_threads')).MessageChannel;
+  /** @type {Record<number, any>[]} */
+  const ports = channels.map(() => ({}));
+  for (let i = 0; i < channels.length; i++) {
+    for (let j = i + 1; j < channels.length; j++) {
+      const { port1, port2 } = new MC();
+      ports[i][j] = port1;
+      ports[j][i] = port2;
+    }
+  }
+  await Promise.all(channels.map((ch, i) => ch.call('peers', { ports: ports[i] }, Object.values(ports[i]))));
+}
+
+/**
  * Start a pool and load datashader-wasm in every worker.
  * @param {WorkerBackendOptions} [options]
  * @returns {Promise<Pool>}
@@ -455,6 +471,7 @@ async function startPool({ workers = defaultWorkers(), module, wasm, workerUrl, 
   try {
     for (let i = 0; i < workers; i++) channels.push(new Channel(await spawn(url)));
     const loaded = await Promise.all(channels.map((ch) => ch.call('init', { module: moduleUrl, wasm: compiled })));
+    await connect(channels);
     return new Pool(channels, loaded[0].version, minShardRows);
   } catch (e) {
     for (const ch of channels) ch.terminate();

@@ -91,6 +91,12 @@ test('sharded aggregates match wasm, with and without ranges', { skip }, async (
   await compare(worker, wasm, new ds.Canvas({ width: 64, height: 40, xRange: [1e6 + 0.1, 1e6 + 1.1], yRange: [0, 1] }));
   worker.destroy();
   wasm.destroy();
+  // Three shards: an uneven merge tree.
+  const odd = await both(2_000);
+  assert.equal(odd.worker.shards.length, 3);
+  await compare(odd.worker, odd.wasm, new ds.Canvas({ width: 21, height: 13 }));
+  odd.worker.destroy();
+  odd.wasm.destroy();
 });
 
 test('selections and selected aggregation match wasm across shards', { skip }, async () => {
@@ -172,7 +178,10 @@ test('the backend is registered and its pool restarts after terminateWorkers', {
 
 test('a crashed worker fails its requests and the next upload starts a new pool', { skip }, async () => {
   const pts = await ds.upload(data(5_000).x, data(5_000).y, null, { backend: 'worker' });
+  const pending = new ds.Canvas({ width: 50, height: 50, xRange: [1e6, 1e6 + 1], yRange: [0, 1] }).points(pts);
   await pts.shards[1].ch.worker.terminate();
+  // The aggregate in flight and later requests fail instead of hanging.
+  await assert.rejects(pending, /worker failed|terminated/);
   await assert.rejects(pts.selectBox(0, 2e6, 0, 1), /worker failed|terminated/);
   const fresh = await ds.upload([0, 1], [0, 1], null, { backend: 'worker' });
   same((await new ds.Canvas({ width: 2, height: 1 }).points(fresh)).data, [1, 1], 'count');
