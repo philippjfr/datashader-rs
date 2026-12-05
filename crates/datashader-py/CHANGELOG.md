@@ -9,3 +9,4 @@ First release.
 - `points_aggregate` and `points_count_cat` over numpy arrays with datashader's pixel mapping, single-threaded or parallel, with the GIL released.
 - `datashader_rs.metal` in the macOS wheels: Metal GPU aggregation and resident `GpuPoints`.
 - abi3 wheels for CPython 3.10 and later on Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64).
+- `SpatialIndex` for box, polygon (GeoJSON-style rings and multipolygons), radius and nearest-neighbour queries over numpy coordinates.

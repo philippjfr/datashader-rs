@@ -14,6 +14,8 @@ use datashader_core::{Canvas, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
+mod select;
+
 /// Default cap on the bytes of one aggregate, the same as datashader.js.
 pub const DEFAULT_MEMORY_LIMIT: f64 = (512u64 << 20) as f64;
 
@@ -150,6 +152,9 @@ pub struct Points {
     len: usize,
     origin_x: f64,
     origin_y: f64,
+    /// Spatial index over the stored coordinates, built by the first selection query and
+    /// dropped by `setX`/`setY`.
+    index: Option<datashader_core::GridIndex>,
 }
 
 impl Points {
@@ -176,6 +181,7 @@ impl Points {
             len,
             origin_x: 0.0,
             origin_y: 0.0,
+            index: None,
         })
     }
 
@@ -190,6 +196,7 @@ impl Points {
     pub fn write_coords(&mut self, axis: usize, src: &[f64], start: usize) -> Result<(), String> {
         let name = if axis == 0 { "x" } else { "y" };
         check_write(name, start, src.len(), self.len)?;
+        self.index = None;
         let o = if axis == 0 {
             self.origin_x
         } else {

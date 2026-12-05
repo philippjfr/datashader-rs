@@ -29,6 +29,9 @@ pub enum Error {
         needed: usize,
         limit: usize,
     },
+    /// A spatial index or query got invalid input (non-finite query shapes, malformed
+    /// polygon rings, too many points).
+    InvalidQuery(String),
 }
 
 impl fmt::Display for Error {
@@ -45,7 +48,7 @@ impl fmt::Display for Error {
             } => write!(f, "{name} has length {len}, expected {expected}"),
             Self::MissingValues(r) => write!(f, "{r} requires values"),
             Self::UnknownReduction(name) => write!(f, "unknown reduction {name:?}"),
-            Self::InvalidStrategy(msg) => f.write_str(msg),
+            Self::InvalidStrategy(msg) | Self::InvalidQuery(msg) => f.write_str(msg),
             Self::BufferLimit {
                 round,
                 needed,
