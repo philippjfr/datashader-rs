@@ -1,8 +1,8 @@
 //! `RowOrder`: datashader-core's Morton row permutation.
 
 use datashader_core::index::RowOrder as CoreOrder;
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
-use pyo3::exceptions::PyValueError;
+use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::selection::Selection;
@@ -51,16 +51,41 @@ fn gather<'py, T: numpy::Element + Copy + Send + Sync>(
     Ok(Some(PyArray1::from_vec(py, out).into_any()))
 }
 
+fn rows<T: numpy::Element + Copy>(arr: &Bound<'_, PyAny>) -> Option<PyResult<Vec<u32>>>
+where
+    u32: TryFrom<T>,
+{
+    let a = arr.cast::<PyArray1<T>>().ok()?;
+    let r = a.readonly();
+    let out: Option<Vec<u32>> = r
+        .as_array()
+        .iter()
+        .map(|&v| u32::try_from(v).ok())
+        .collect();
+    Some(out.ok_or_else(|| PyValueError::new_err("row order has a negative or too large row")))
+}
+
 #[pymethods]
 impl RowOrder {
-    /// Wraps a permutation given as an integer array: sorted row ``i`` is original row
-    /// ``order[i]``. Raises ``ValueError`` unless every row appears exactly once.
+    /// Wraps a permutation given as a 1D integer array (``numpy.argsort`` output works):
+    /// sorted row ``i`` is original row ``order[i]``. Raises ``ValueError`` unless every
+    /// row appears exactly once.
     #[new]
-    fn new(py: Python<'_>, order: PyReadonlyArray1<'_, u32>) -> PyResult<Self> {
-        let o = order.as_slice()?.to_vec();
-        py.detach(|| CoreOrder::from_order(o))
-            .map(Self)
-            .map_err(value_error)
+    fn new(py: Python<'_>, order: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let arr = py.import("numpy")?.call_method1("asarray", (order,))?;
+        macro_rules! try_dtype {
+            ($($t:ty),*) => {$(
+                if let Some(o) = rows::<$t>(&arr) {
+                    let o = o?;
+                    return py
+                        .detach(|| CoreOrder::from_order(o))
+                        .map(Self)
+                        .map_err(value_error);
+                }
+            )*};
+        }
+        try_dtype!(u32, i64, i32, u64, u16, i16, u8, i8);
+        Err(PyTypeError::new_err("order must be a 1D integer array"))
     }
 
     /// The order of the cells of a ``SpatialIndex`` over ``x`` and ``y`` (contiguous,

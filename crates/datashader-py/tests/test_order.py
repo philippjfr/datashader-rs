@@ -55,6 +55,13 @@ def test_validation():
     with pytest.raises(ValueError):
         RowOrder(np.array([0, 0], dtype=np.uint32))
     order = RowOrder(np.array([2, 0, 1], dtype=np.uint32))
+    assert RowOrder(np.argsort([3.0, 1.0, 2.0])).order.tolist() == [1, 2, 0]
+    assert RowOrder([2, 0, 1]).order.tolist() == [2, 0, 1]
+    assert RowOrder(np.array([2, 9, 0, 9, 1], dtype=np.int64)[::2]).order.tolist() == [2, 0, 1]
+    with pytest.raises(ValueError):
+        RowOrder(np.array([-1, 0]))
+    with pytest.raises(TypeError):
+        RowOrder(np.array([0.0, 1.0]))
     assert order.apply(np.array([10.0, 11.0, 12.0])).tolist() == [12.0, 10.0, 11.0]
     with pytest.raises(ValueError):
         order.apply(np.zeros(4))
