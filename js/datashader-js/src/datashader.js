@@ -400,16 +400,6 @@ export class Aggregate {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Resident points
-// ---------------------------------------------------------------------------
-
-/**
- * Points made resident by {@link upload}. Each backend subclasses it; pass an instance as the
- * `x` argument of {@link Canvas#points} to aggregate without uploading again.
- *
- * Coordinates are stored as float32 offsets from the float64 origin `(ox, oy)`.
- */
 /**
  * Decodes a server-computed aggregate (the aggregate wire format, see `decodeAggregate`)
  * into an `Aggregate` with backend 'server', ready for `shade`. float64 payloads are
@@ -433,6 +423,16 @@ export async function aggregateFromWire(buf) {
   return Object.assign(agg, { wire });
 }
 
+// ---------------------------------------------------------------------------
+// Resident points
+// ---------------------------------------------------------------------------
+
+/**
+ * Points made resident by {@link upload}. Each backend subclasses it; pass an instance as the
+ * `x` argument of {@link Canvas#points} to aggregate without uploading again.
+ *
+ * Coordinates are stored as float32 offsets from the float64 origin `(ox, oy)`.
+ */
 export class Points {
   /**
    * @param {{backend: string, n: number, ox: number, oy: number, hasValues: boolean,
