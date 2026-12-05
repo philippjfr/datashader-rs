@@ -13,6 +13,8 @@ const port = typeof self === 'undefined' ? (await import('node:worker_threads'))
 let wasm = null;
 /** @type {Map<number, {pts: any, writes: number, indexedAt: number}>} */
 const shards = new Map();
+/** @type {Map<number, any>} Ports to the other workers of the pool, by worker index. */
+const peers = new Map();
 
 // setX and friends pass through a float64 buffer in WASM memory; chunking keeps it small.
 const CHUNK = 1 << 20;
@@ -127,29 +129,94 @@ const ops = {
     return null;
   },
 
-  // A shard's partial aggregate for merging (see worker_backend.js): `{v}` with the counts
-  // or the float32 min/max, `{s}` with float64 sums for sum, `{s, c}` with sums and counts
-  // for mean.
-  partial(args) {
-    const { agg } = args;
-    if (agg === 'mean') return { s: ops.aggregate({ ...args, agg: 'sum', f64: true }), c: ops.aggregate({ ...args, agg: 'count' }) };
-    if (agg === 'sum') return { s: ops.aggregate({ ...args, f64: true }) };
-    return { v: ops.aggregate(args) };
+  // The other workers of the pool, for merging partial aggregates without going through the
+  // main thread: `ports[j]` reaches worker j.
+  peers({ ports }) {
+    for (const [j, p] of Object.entries(ports)) {
+      const deliver = (/** @type {any} */ msg) => receive(msg, Number(j));
+      if (typeof p.on === 'function') p.on('message', deliver);
+      else p.onmessage = (/** @type {MessageEvent} */ ev) => deliver(ev.data);
+      peers.set(Number(j), p);
+    }
+    return null;
   },
 
-  combine({ kind, a, b }) {
-    return combine(kind, a, b);
-  },
-
-  // The merged partial as the aggregate a single shard returns.
-  finish({ part }) {
-    if (part.v) return part.v;
-    const out = new Float32Array(part.s.length);
-    if (part.c) for (let i = 0; i < out.length; i++) out[i] = part.c[i] ? part.s[i] / part.c[i] : NaN;
-    else out.set(part.s);
-    return out;
+  // One shard's part of a sharded aggregate: its partial, merged with the partials of the
+  // shards below it in a binary tree (shard `rank` takes `rank + 1`, `rank + 2`, `rank + 4`,
+  // ... while `rank` is a multiple of twice the step), then sent to its parent. Shard 0 returns
+  // the aggregate; the others return null. A failure travels up the tree in place of a
+  // partial, so every shard still hears from its children and none waits forever.
+  async reduce({ req, rank, size, kind, ...args }) {
+    let part = null;
+    let error = null;
+    try {
+      part = partial(args);
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+    for (let step = 1; step < size; step *= 2) {
+      if (rank % (2 * step) === 0) {
+        if (rank + step >= size) continue;
+        const msg = await inbox(req, rank + step);
+        if (msg.error) error ??= msg.error;
+        else if (!error) part = combine(kind, part, msg.part);
+      } else {
+        const to = peers.get(rank - step);
+        if (error) to.postMessage({ req, error });
+        else to.postMessage({ req, part }, partBuffers(part));
+        return null;
+      }
+    }
+    if (error) throw new Error(error);
+    return finish(part);
   },
 };
+
+/** Messages from peers by `${req}:${from}`, or the resolver of the reduce waiting for one. */
+const pending = new Map();
+
+function receive(msg, from) {
+  const key = `${msg.req}:${from}`;
+  const waiting = pending.get(key);
+  if (waiting) {
+    pending.delete(key);
+    waiting(msg);
+  } else pending.set(key, msg);
+}
+
+function inbox(req, from) {
+  const key = `${req}:${from}`;
+  const msg = pending.get(key);
+  if (msg) {
+    pending.delete(key);
+    return Promise.resolve(msg);
+  }
+  return new Promise((resolve) => pending.set(key, resolve));
+}
+
+/**
+ * A shard's partial aggregate for merging: `{v}` with the counts or the float32 min/max, `{s}`
+ * with float64 sums for sum, `{s, c}` with sums and counts for mean.
+ */
+function partial(args) {
+  const { agg } = args;
+  if (agg === 'mean') return { s: ops.aggregate({ ...args, agg: 'sum', f64: true }), c: ops.aggregate({ ...args, agg: 'count' }) };
+  if (agg === 'sum') return { s: ops.aggregate({ ...args, f64: true }) };
+  return { v: ops.aggregate(args) };
+}
+
+/** The merged partial as the aggregate a single shard returns. */
+function finish(part) {
+  if (part.v) return part.v;
+  const out = new Float32Array(part.s.length);
+  if (part.c) for (let i = 0; i < out.length; i++) out[i] = part.c[i] ? part.s[i] / part.c[i] : NaN;
+  else out.set(part.s);
+  return out;
+}
+
+function partBuffers(part) {
+  return Object.values(part).map((a) => a.buffer);
+}
 
 /**
  * Merges partial `b` into `a` cell by cell and returns `a`. Counts add; sums add with NaN
