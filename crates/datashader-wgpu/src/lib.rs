@@ -975,6 +975,7 @@ fn ms(since: Clock) -> f64 {
 }
 
 /// Runs `kernel` over all points into a zeroed output of `words` u32s and decodes it.
+#[allow(clippy::too_many_arguments)]
 async fn run<T>(
     ctx: &Context,
     pts: &Points,

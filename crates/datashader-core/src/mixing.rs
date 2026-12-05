@@ -64,7 +64,7 @@ impl Mixing {
     /// The measure of every pixel of `counts`, `ncat` contiguous counts per pixel as in
     /// [`CategoricalGrid::data`]. Fails if `ncat` is 0 or does not divide the length.
     pub fn cells(self, counts: &[u32], ncat: usize) -> Result<Vec<f64>, Error> {
-        if ncat == 0 || counts.len() % ncat != 0 {
+        if ncat == 0 || !counts.len().is_multiple_of(ncat) {
             return Err(Error::Invalid(format!(
                 "{} counts are not a whole number of pixels with ncat {ncat}",
                 counts.len()
