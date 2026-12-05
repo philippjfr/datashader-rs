@@ -294,6 +294,9 @@ def expected(data, spec, view, xr, yr, w, h, agg):
     out = cvs.points(df, "x", "y", agg=red).values
     if agg in ("count", "count_cat"):
         return out.astype("<u4"), (xr, yr)
+    # inf + -inf gives a negative NaN on x86 and a positive one on arm64: write one NaN so the
+    # fixtures are the same bytes on every machine.
+    out = np.where(np.isnan(out), np.nan, out)
     return out.astype("<f8"), (xr, yr)
 
 
