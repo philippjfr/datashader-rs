@@ -8,8 +8,8 @@ backends, so switching between modes (progressive start, viewport hybrid, device
 fallback) never changes what the user sees. WebGPU keeps the count totals and may move a few
 edge cells (WEBGPU_EDGE_CELLS).
 
-Needs `datashader_rs`; it is imported from an install or from crates/datashader-py/python
-after `pixi run -e rust build`. DATASHADER_RS_REQUIRED=1 (set in CI) turns the skip into an error.
+Needs `datashader_rs`: an install, or the in-tree build of `pixi run -e rust build` (see
+conftest.py). DATASHADER_RS_REQUIRED=1 (set in CI) turns the skip into an error.
 """
 
 import base64
@@ -31,7 +31,6 @@ from helpers import BACKENDS, grab_frame
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parents[2]
 FIXTURES = REPO / "tests" / "fixtures" / "parity"
-RS_PYTHON = REPO / "crates" / "datashader-py" / "python"
 
 sys.path.insert(0, str(FIXTURES))
 import parity  # noqa: E402
@@ -39,13 +38,9 @@ import parity  # noqa: E402
 try:
     import datashader_rs  # noqa: F401
 except ImportError:
-    sys.path.insert(0, str(RS_PYTHON))
-    try:
-        import datashader_rs  # noqa: F401
-    except ImportError:
-        if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
-            raise
-        pytest.skip("datashader_rs is not built (pixi run -e rust build)", allow_module_level=True)
+    if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+        raise
+    pytest.skip("datashader_rs is not built (pixi run -e rust build)", allow_module_level=True)
 
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
 # WebGPU bins with the same float32 rule, but WGSL leaves the rounding of its arithmetic to the
@@ -85,7 +80,7 @@ FRAME_HASH_JS = """() => {
 APP = textwrap.dedent(
     """
     import sys
-    sys.path[:0] = [{fixtures!r}, {rs_python!r}]
+    sys.path.insert(0, {fixtures!r})
     import numpy as np
     import pandas as pd
     from bokeh.io import curdoc
@@ -122,7 +117,7 @@ APP = textwrap.dedent(
 @pytest.fixture(scope="module")
 def parity_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("parity_app")
-    (d / "main.py").write_text(APP.format(fixtures=str(FIXTURES), rs_python=str(RS_PYTHON)))
+    (d / "main.py").write_text(APP.format(fixtures=str(FIXTURES)))
     log = d / "bokeh.log"
     with socket.socket() as s:
         s.bind(("localhost", 0))
