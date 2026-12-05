@@ -138,6 +138,8 @@ renderer.on_aggregate_request(aggregate)
 
 The callback returns a `(height, width)` array (`(height, width, ncat)` for `count_cat`) with row 0 at the bottom, or bytes already in the aggregate wire format of `datashader_rs` (`datashader_bokeh.wire` encodes and decodes it with numpy). `renderer.refresh()` answers the last request again after the data changed.
 
+The request comes from the browser, so the renderer checks it first and ignores one whose `agg`, `values`, `category` or `categories` differ from its own, whose ranges are not finite or whose size is above 16384 pixels a side. It also carries `column`, the column the reduction reads, so `datashader_rs.AggregationService(...).handle` can answer it directly.
+
 ## Pyodide
 
 The wheel is pure Python and carries the built extension, so it installs in [Pyodide](https://pyodide.org) with micropip:
