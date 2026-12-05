@@ -1,0 +1,213 @@
+//! How mixed the categories within each pixel are, from a [`count_cat`](crate::count_cat)
+//! aggregate: the normalized entropy of the category shares, or the share of the dominant
+//! category. Integration QC for embeddings: batches that mixed well give high entropy and low
+//! purity, batch effects show up as pure islands.
+
+use std::fmt;
+use std::str::FromStr;
+
+use crate::{CategoricalGrid, Error, Grid, Output};
+
+/// A per-pixel measure of how mixed the categories are. Both lie in `[0, 1]` and are NaN for
+/// empty pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mixing {
+    /// Shannon entropy of the category shares `p_k = c_k / n`, divided by `ln(ncat)`:
+    /// `-sum(p_k ln p_k) / ln(ncat)`, skipping empty categories. 0 when one category holds
+    /// every point, 1 when all `ncat` categories are equally represented. Normalizing by the
+    /// declared number of categories, not the number present, keeps one scale across pixels
+    /// and views; multiply by `ln(ncat)` for nats. With `ncat == 1` it is 0.
+    Entropy,
+    /// The share of the most frequent category, `max_k c_k / n`: 1 for a pure pixel, down to
+    /// `1 / ncat` for a uniform one.
+    Purity,
+}
+
+impl Mixing {
+    pub const ALL: [Self; 2] = [Self::Entropy, Self::Purity];
+
+    /// `entropy` or `purity`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Entropy => "entropy",
+            Self::Purity => "purity",
+        }
+    }
+
+    /// The measure of one pixel's category counts.
+    #[inline]
+    pub fn cell(self, counts: &[u32]) -> f64 {
+        let n: u64 = counts.iter().map(|&c| u64::from(c)).sum();
+        if n == 0 {
+            return f64::NAN;
+        }
+        let n = n as f64;
+        match self {
+            Self::Entropy => {
+                if counts.len() < 2 {
+                    return 0.0;
+                }
+                let mut h = 0.0;
+                for &c in counts {
+                    if c > 0 {
+                        let p = f64::from(c) / n;
+                        h -= p * p.ln();
+                    }
+                }
+                // Rounding can put a uniform pixel a few ulp above 1.
+                (h / (counts.len() as f64).ln()).clamp(0.0, 1.0)
+            }
+            Self::Purity => f64::from(counts.iter().copied().max().unwrap_or(0)) / n,
+        }
+    }
+
+    /// The measure of every pixel of `counts`, `ncat` contiguous counts per pixel as in
+    /// [`CategoricalGrid::data`]. Fails if `ncat` is 0 or does not divide the length.
+    pub fn cells(self, counts: &[u32], ncat: usize) -> Result<Vec<f64>, Error> {
+        if ncat == 0 || counts.len() % ncat != 0 {
+            return Err(Error::Invalid(format!(
+                "{} counts are not a whole number of pixels with ncat {ncat}",
+                counts.len()
+            )));
+        }
+        Ok(counts.chunks_exact(ncat).map(|c| self.cell(c)).collect())
+    }
+}
+
+impl FromStr for Mixing {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self, Error> {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.name() == name)
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "unknown mixing measure {name:?}, expected entropy or purity"
+                ))
+            })
+    }
+}
+
+impl fmt::Display for Mixing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl CategoricalGrid {
+    /// The [`Mixing`] measure of every pixel, as an [`Output::F64`] grid with NaN for empty
+    /// pixels (every pixel when `ncat` is 0).
+    pub fn mixing(&self, measure: Mixing) -> Grid {
+        let data = if self.ncat == 0 {
+            vec![f64::NAN; self.height * self.width]
+        } else {
+            self.data
+                .chunks_exact(self.ncat)
+                .map(|c| measure.cell(c))
+                .collect()
+        };
+        Grid {
+            data: Output::F64(data),
+            height: self.height,
+            width: self.width,
+        }
+    }
+
+    /// [`Mixing::Entropy`] of every pixel.
+    pub fn entropy(&self) -> Grid {
+        self.mixing(Mixing::Entropy)
+    }
+
+    /// [`Mixing::Purity`] of every pixel.
+    pub fn purity(&self) -> Grid {
+        self.mixing(Mixing::Purity)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-12
+    }
+
+    #[test]
+    fn pure_uniform_and_empty_pixels() {
+        for counts in [[7, 0, 0, 0], [0, 0, 0, 1]] {
+            assert_eq!(Mixing::Entropy.cell(&counts), 0.0);
+            assert_eq!(Mixing::Purity.cell(&counts), 1.0);
+        }
+        for k in [2, 3, 5, 7, 256] {
+            let counts = vec![13u32; k];
+            assert!(close(Mixing::Entropy.cell(&counts), 1.0), "{k}");
+            assert!(Mixing::Entropy.cell(&counts) <= 1.0);
+            assert!(close(Mixing::Purity.cell(&counts), 1.0 / k as f64), "{k}");
+        }
+        assert!(Mixing::Entropy.cell(&[0, 0, 0]).is_nan());
+        assert!(Mixing::Purity.cell(&[0, 0, 0]).is_nan());
+        assert!(Mixing::Entropy.cell(&[]).is_nan());
+        assert_eq!(Mixing::Entropy.cell(&[4]), 0.0);
+        assert_eq!(Mixing::Purity.cell(&[4]), 1.0);
+    }
+
+    #[test]
+    fn matches_the_formula() {
+        let counts = [3u32, 1, 0, 4];
+        let n = 8.0_f64;
+        let h: f64 = [3.0, 1.0, 4.0]
+            .iter()
+            .map(|c: &f64| -(c / n) * (c / n).ln())
+            .sum();
+        assert!(close(Mixing::Entropy.cell(&counts), h / 4.0_f64.ln()));
+        assert_eq!(Mixing::Purity.cell(&counts), 0.5);
+        // Two of four categories split evenly: half the maximum entropy.
+        assert!(close(Mixing::Entropy.cell(&[5, 0, 5, 0]), 0.5));
+    }
+
+    #[test]
+    fn counts_above_u32_sum_do_not_overflow() {
+        let counts = [u32::MAX, u32::MAX];
+        assert!(close(Mixing::Entropy.cell(&counts), 1.0));
+        assert_eq!(Mixing::Purity.cell(&counts), 0.5);
+    }
+
+    #[test]
+    fn grid_and_cells() {
+        let g = CategoricalGrid {
+            data: vec![1, 1, 0, 0, 2, 0],
+            height: 1,
+            width: 3,
+            ncat: 2,
+        };
+        let e = g.entropy();
+        assert_eq!(e.shape(), [1, 3]);
+        let e = e.data.as_f64().unwrap().to_vec();
+        assert!(close(e[0], 1.0) && e[1].is_nan() && e[2] == 0.0);
+        let p = g.purity().data.into_f64();
+        assert_eq!(&p[..1], &[0.5]);
+        assert_eq!(Mixing::Purity.cells(&g.data, 2).unwrap()[2], 1.0);
+        assert!(Mixing::Purity.cells(&g.data, 4).is_err());
+        assert!(Mixing::Purity.cells(&g.data, 0).is_err());
+
+        let none = CategoricalGrid {
+            data: vec![],
+            height: 2,
+            width: 2,
+            ncat: 0,
+        };
+        let e = none.entropy().data.into_f64();
+        assert_eq!(e.len(), 4);
+        assert!(e.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for m in Mixing::ALL {
+            assert_eq!(m.name().parse::<Mixing>().unwrap(), m);
+            assert_eq!(m.to_string(), m.name());
+        }
+        assert!("count".parse::<Mixing>().is_err());
+    }
+}
