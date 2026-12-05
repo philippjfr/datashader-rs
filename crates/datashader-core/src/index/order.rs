@@ -257,6 +257,28 @@ mod tests {
             .all(|(i, &j)| i == j as usize));
     }
 
+    /// Above the parallel thresholds of `GridIndex::new`, `apply` and `to_sorted`.
+    #[test]
+    fn parallel_paths_match() {
+        let (x, y) = points(600_000, 4);
+        let order = RowOrder::morton(&x, &y).unwrap();
+        let (xs, ys) = (order.apply(&x).unwrap(), order.apply(&y).unwrap());
+        let again = RowOrder::morton(&xs, &ys).unwrap();
+        assert!(again
+            .order()
+            .iter()
+            .enumerate()
+            .all(|(i, &j)| i == j as usize));
+        let rows: Vec<u32> = (0..x.len() as u32).filter(|i| i % 3 == 0).collect();
+        let original = Selection::from_indices(x.len(), &rows).unwrap();
+        let sorted = order.to_sorted(&original).unwrap();
+        let inv = order.inverse();
+        let mut expect: Vec<u32> = rows.iter().map(|&j| inv[j as usize]).collect();
+        expect.sort_unstable();
+        assert_eq!(sorted.to_indices(), expect);
+        assert_eq!(order.to_original(&sorted).unwrap(), original);
+    }
+
     #[test]
     fn selections_map_between_numberings() {
         let (x, y) = points(70_001, 3);
