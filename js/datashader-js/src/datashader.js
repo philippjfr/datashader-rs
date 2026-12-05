@@ -18,6 +18,7 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread } from './gpu_spread.js';
+import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
 /** @typedef {import('./selection.js').Query} Query */
@@ -576,6 +577,28 @@ export class Points {
   }
 
   /**
+   * Live labeling: sets the category code of every row of `selection` to `label`, in place
+   * on the backend holding the points (no upload), as datashader-core's assign_label does.
+   * The next count_cat shows the new labels. Labels are int32 codes like the categories; a
+   * negative label leaves the rows out of count_cat, so -1 works as "unlabeled". Needs
+   * points uploaded with categories.
+   * @param {Selection} selection `n` rows
+   * @param {number} label
+   * @returns {Promise<void>}
+   */
+  async assignLabel(selection, label) {
+    throw new NotSupportedError('assignLabel', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The current category codes (the label column) of the `n` points, as a copy.
+   * @returns {Promise<Int32Array>}
+   */
+  async readCategories() {
+    throw new NotSupportedError('readCategories', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
    * The rows a selection expression picks: predicates, shapes and given rows combined with
    * and, or and not (see {@link Query}), e.g.
    * `{and: [{polygon: lasso}, {where: 'values', op: 'gt', args: [2]}]}`.
@@ -650,15 +673,16 @@ class GpuPoints extends Points {
           'use fewer points or the cpu backend',
       );
     }
-    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer.
+    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer; COPY_SRC lets the
+    // label column be read back after assignLabel.
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const make = (size = Math.max(16, bytes)) => ctx.buffer({ size, usage });
+    const make = (size = Math.max(16, bytes), extra = 0) => ctx.buffer({ size, usage: usage | extra });
     this.xBuf = make();
     this.yBuf = make();
     this.vBuf = make(values ? undefined : 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
-    this.cBuf = make();
+    this.cBuf = make(undefined, GPUBufferUsage.COPY_SRC);
     // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
     // one; until then the kernels bind ctx.emptyStorage and never read them.
     this.rBuf = null;
@@ -772,6 +796,19 @@ class GpuPoints extends Points {
 
   selectWhere(column, op, args = []) {
     return selectWhereGpu(this, column, op, args);
+  }
+
+  /**
+   * Sets the category code of the selected rows to `label` with one GPU pass over the
+   * selection's words; only the bitmask (n / 8 bytes) is uploaded.
+   * @returns {Promise<void>}
+   */
+  assignLabel(selection, label) {
+    return assignLabelGpu(this, selection, label);
+  }
+
+  readCategories() {
+    return readCategoriesGpu(this);
   }
 
   destroy() {
