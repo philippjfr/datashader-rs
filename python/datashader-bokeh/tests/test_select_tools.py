@@ -1,0 +1,278 @@
+"""DatashaderBoxSelectTool, DatashaderLassoSelectTool and how a selection is drawn.
+
+The tools combine each selection with the current one by their mode or the modifier keys,
+in client mode in the browser and in server mode through the server's answer, and clear it
+on Escape. The renderer draws the selected rows over the others.
+"""
+
+import base64
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pytest
+import server_stub
+from bokeh.embed import file_html
+from bokeh.models import ColumnDataSource
+from bokeh.plotting import figure
+from bokeh.resources import INLINE
+from test_selection import B64, app_data
+
+from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer
+from datashader_bokeh.selection import check_selection_request, decode_selection
+from helpers import HELPER_JS, WAIT_FRAMES_GT, grab_frame, open_page
+
+TESTS = Path(__file__).resolve().parent
+N = 200_000
+
+APP = textwrap.dedent(
+    """
+    import sys
+    sys.path.insert(0, {tests!r})
+    from bokeh.io import curdoc
+    from bokeh.models import ColumnDataSource
+    from bokeh.plotting import figure
+
+    from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer
+    import numpy as np
+    import server_stub
+
+    rng = np.random.default_rng(5)
+    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
+    idx = rng.integers(0, 3, 200_000)
+    pts = centers[idx] + rng.normal(0, 1, (200_000, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    data = {{"x": pts[:, 0], "y": pts[:, 1]}}
+    mode = curdoc().session_context.request.arguments["mode"][0].decode()
+    fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="")
+    box = DatashaderBoxSelectTool()
+    lasso = DatashaderLassoSelectTool(mode="xor")
+    fig.add_tools(box, lasso)
+    fig.toolbar.active_drag = box
+    if mode == "server":
+        r = DatashaderRenderer(aggregation="server", x="x", y="y", data_bounds=(-4, 4, -3, 4))
+        r.on_aggregate_request(lambda request: server_stub.aggregate(data, request))
+        r.on_selection_request(lambda request: server_stub.select(data, request))
+    else:
+        r = DatashaderRenderer(source=ColumnDataSource(data), x="x", y="y", backend="wasm")
+    fig.renderers.append(r)
+    curdoc().add_root(fig)
+    """
+)
+
+
+@pytest.fixture(scope="module")
+def tools_server(tmp_path_factory):
+    d = tmp_path_factory.mktemp("tools_app")
+    (d / "main.py").write_text(APP.format(tests=str(TESTS)))
+    log = d / "bokeh.log"
+    with socket.socket() as s:
+        s.bind(("localhost", 0))
+        port = s.getsockname()[1]
+    url = f"http://localhost:{port}/{d.name}"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
+        stdout=log.open("w"),
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        for _ in range(60):
+            if proc.poll() is not None:
+                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
+            try:
+                urllib.request.urlopen(f"{url}?mode=client", timeout=5).close()
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            pytest.fail("bokeh server did not start")
+        yield url
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(10)
+    assert "Error running application handler" not in log.read_text(), log.read_text()
+
+
+def drag(pg, points, modifiers=()):
+    for key in modifiers:
+        pg.keyboard.down(key)
+    pg.mouse.move(*points[0])
+    pg.mouse.down()
+    for p in points[1:]:
+        pg.mouse.move(*p, steps=4)
+    pg.mouse.up()
+    for key in modifiers:
+        pg.keyboard.up(key)
+
+
+SELECTION_JS = f"""() => {{
+  const {{r}} = window.__ds()
+  return {{b64: ({B64})(r.model.selection), id: r.model.selection_id, stats: {{...r.stats}}}}
+}}"""
+
+
+@pytest.mark.parametrize("mode", ["client", "server"])
+def test_tool_modes_and_escape(browser, tools_server, mode):
+    data = app_data()
+    pg = browser.new_page(viewport={"width": 800, "height": 600})
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    try:
+        pg.goto(f"{tools_server}?mode={mode}")
+        pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=30000)
+        pg.evaluate(HELPER_JS)
+        pg.wait_for_function(
+            "() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 }", timeout=30000
+        )
+        left, top = pg.evaluate("() => { const b = window.__ds().view.frame.bbox; return [b.left, b.top] }")
+        canvas = pg.locator(".bk-Canvas, canvas").first.bounding_box()
+        ox, oy = canvas["x"] + left, canvas["y"] + top
+
+        # Frame-relative points in data coordinates; the scales map canvas coordinates.
+        def to_data(points):
+            return pg.evaluate(
+                """(pts) => { const f = window.__ds().view.frame
+                return pts.map(([sx, sy]) => [f.x_scale.invert(sx), f.y_scale.invert(sy)]) }""",
+                [[left + sx, top + sy] for sx, sy in points],
+            )
+
+        def box_mask(sx0, sy0, sx1, sy1):
+            (x0, y0), (x1, y1) = to_data([(sx0, sy0), (sx1, sy1)])
+            req = {"type": "rect", "x0": x0, "x1": x1, "y0": y0, "y1": y1}
+            return server_stub.select(data, check_selection_request({"id": 0, "geometry": req}))
+
+        def wait_selection(n):
+            key = "local_selections" if mode == "client" else "server_selections"
+            pg.wait_for_function(f"() => window.__ds().r.stats.{key} >= {n}", timeout=10000)
+            sel = pg.evaluate(SELECTION_JS)
+            return None if sel["b64"] is None else decode_selection(base64.b64decode(sel["b64"]), N), sel
+
+        boxes = [
+            ((120, 90, 300, 250), (), lambda cur, m: m),
+            ((250, 150, 420, 330), ("Shift",), lambda cur, m: cur | m),
+            ((200, 100, 350, 300), ("Control",), lambda cur, m: cur & m),
+            ((220, 120, 280, 200), ("Shift", "Control"), lambda cur, m: cur & ~m),
+        ]
+        expected = np.zeros(N, bool)
+        for k, ((sx0, sy0, sx1, sy1), keys, op) in enumerate(boxes, 1):
+            drag(pg, [(ox + sx0, oy + sy0), (ox + sx1, oy + sy1)], keys)
+            expected = op(expected, box_mask(sx0, sy0, sx1, sy1))
+            mask, sel = wait_selection(k)
+            assert mask is not None and np.array_equal(mask, expected), (k, mask.sum(), expected.sum())
+            # One selection per drag: the base tool's SelectionGeometry event is not handled too.
+            if mode == "client":
+                assert sel["stats"]["local_selections"] == k
+            else:
+                assert sel["stats"]["selection_requests"] == sel["stats"]["server_selections"] == k
+        assert 1000 < expected.sum() < N // 2
+
+        # The lasso tool is in xor mode: rows inside it toggle.
+        pg.evaluate(
+            """() => { const tb = window.__ds().view.model.toolbar
+            tb.active_drag = tb.tools.find((t) => t.tool_name == "Lasso Select") }"""
+        )
+        lasso = [(150, 120), (380, 140), (330, 320), (160, 280)]
+        drag(pg, [(ox + x, oy + y) for x, y in lasso + lasso[:1]])
+        poly = to_data(lasso)
+        req = {"type": "poly", "x": [p[0] for p in poly], "y": [p[1] for p in poly]}
+        expected ^= server_stub.select(data, check_selection_request({"id": 0, "geometry": req}))
+        mask, _ = wait_selection(len(boxes) + 1)
+        # Lasso vertices are pointer positions, so a few rows on its edges may differ.
+        assert np.count_nonzero(mask != expected) <= 20, np.count_nonzero(mask != expected)
+
+        # Escape clears the selection of the active tool's renderers.
+        pg.evaluate(
+            """() => { const {view} = window.__ds()
+            view.canvas_view.ui_event_bus.hit_area.dispatchEvent(new KeyboardEvent("keyup", {key: "Escape", bubbles: true})) }"""
+        )
+        pg.wait_for_function("() => window.__ds().r.model.selection == null", timeout=10000)
+        assert not errors, errors
+    finally:
+        pg.close()
+
+
+# ---------------------------------------------------------------- drawing the selection
+
+
+def styled_page(pages_dir, server, name, backend, **kw):
+    rng = np.random.default_rng(3)
+    x = rng.uniform(0, 1, 500_000)
+    y = rng.uniform(0, 1, 500_000)
+    fig = figure(width=400, height=300, x_range=(0, 1), y_range=(0, 1), tools="")
+    r = DatashaderRenderer(
+        source=ColumnDataSource({"x": x, "y": y}), x="x", y="y", backend=backend, cmap=["green", "green"], **kw
+    )
+    r.set_selection(x < 0.5)
+    fig.renderers.append(r)
+    (pages_dir / f"{name}.html").write_text(file_html(fig, INLINE, "test"))
+    return f"{server}/{name}.html"
+
+
+def halves(frame):
+    h, w = frame.shape[:2]
+    pad = w // 10
+    left = frame[:, pad : w // 2 - pad, :3].reshape(-1, 3).mean(axis=0)
+    right = frame[:, w // 2 + pad : w - pad, :3].reshape(-1, 3).mean(axis=0)
+    return left, right
+
+
+STYLE = {"selection_color": "blue", "nonselection_color": "red", "nonselection_alpha": 0.4}
+
+
+@pytest.mark.parametrize("backend", [pytest.param("webgpu", marks=pytest.mark.gpu), "wasm"])
+def test_selected_rows_are_drawn_over_the_others(browser, server, pages_dir, backend):
+    pg = open_page(browser, styled_page(pages_dir, server, f"styled_{backend}", backend, **STYLE))
+    try:
+        frame, geo = grab_frame(pg)
+        left, right = halves(frame)
+        # Left: selected rows in blue. Right: the others in red at 0.4 opacity over white, so pink.
+        assert left[2] > 230 and left[0] < 170 and left[1] < 170, left
+        assert right[0] > 240 and 120 < right[1] < 245 and abs(right[1] - right[2]) < 15, right
+        assert right[1] > left[0] + 30, (left, right)
+        assert geo["stats"]["aggregations"] == 3
+
+        # A new style re-shades without aggregating again; hiding the selection draws all rows alike.
+        frames = geo["stats"]["frames"]
+        pg.evaluate("() => { window.__ds().r.model.nonselection_alpha = 0 }")
+        pg.wait_for_function(WAIT_FRAMES_GT, arg=frames, timeout=10000)
+        frame, geo = grab_frame(pg)
+        assert halves(frame)[1].min() > 250
+        assert geo["stats"]["aggregations"] == 3
+        frames = geo["stats"]["frames"]
+        pg.evaluate("() => { window.__ds().r.model.show_selection = false }")
+        pg.wait_for_function(WAIT_FRAMES_GT, arg=frames, timeout=10000)
+        left, right = halves(grab_frame(pg)[0])
+        assert np.abs(left - right).max() < 10 and left[1] > left[0] + 50, (left, right)
+
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+def test_selection_on_the_cpu_backend_is_not_drawn(browser, server, pages_dir):
+    pg = open_page(browser, styled_page(pages_dir, server, "styled_cpu", "cpu", **STYLE))
+    try:
+        left, right = halves(grab_frame(pg)[0])
+        assert np.abs(left - right).max() < 10 and left[1] > left[0] + 50, (left, right)
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+def test_tools_are_bokeh_select_tools():
+    from bokeh.models import BoxSelectTool, LassoSelectTool
+
+    r = DatashaderRenderer(x="x", y="y")
+    box = DatashaderBoxSelectTool(datashader_renderers=[r], mode="append")
+    assert isinstance(box, BoxSelectTool) and box.datashader_renderers == [r]
+    assert isinstance(DatashaderLassoSelectTool(), LassoSelectTool)
+    assert DatashaderLassoSelectTool().datashader_renderers == "auto"

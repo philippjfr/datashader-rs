@@ -1,0 +1,40 @@
+"""Box and lasso select tools that select the rows of DatashaderRenderers."""
+
+from bokeh.core.properties import Auto, Either, Instance, List
+from bokeh.models import BoxSelectTool, LassoSelectTool
+
+from .renderer import DatashaderRenderer
+
+_RENDERERS_HELP = (
+    "DatashaderRenderers to select on; 'auto' is all of them in the plot. ``renderers`` still picks the glyph "
+    "renderers the tool selects as Bokeh's tool does."
+)
+
+
+class DatashaderBoxSelectTool(BoxSelectTool):
+    """A BoxSelectTool that also selects the rows of DatashaderRenderers.
+
+    The rows inside the box become each renderer's ``selection`` bitmask, combined with the
+    current selection by the tool's ``mode`` or the modifier keys (Shift appends, Ctrl
+    intersects, Shift+Ctrl subtracts). Escape and the tool's clear action clear it, invert
+    inverts it. With the points in the browser the selection is computed there, otherwise
+    the renderer asks the server (``DatashaderRenderer.on_selection_request``).
+
+    Bokeh's own BoxSelectTool also selects on DatashaderRenderers, but always replaces the
+    selection and cannot clear it.
+    """
+
+    __view_module__ = "datashader_bokeh"
+
+    datashader_renderers = Either(Auto, List(Instance(DatashaderRenderer)), default="auto", help=_RENDERERS_HELP)
+
+
+class DatashaderLassoSelectTool(LassoSelectTool):
+    """A LassoSelectTool that also selects the rows of DatashaderRenderers.
+
+    Behaves as ``DatashaderBoxSelectTool`` with a lasso.
+    """
+
+    __view_module__ = "datashader_bokeh"
+
+    datashader_renderers = Either(Auto, List(Instance(DatashaderRenderer)), default="auto", help=_RENDERERS_HELP)
