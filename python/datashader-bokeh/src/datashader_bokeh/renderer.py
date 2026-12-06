@@ -219,6 +219,13 @@ class DatashaderRenderer(Renderer):
         "Set by datashader_bokeh.viewport.ViewportHybrid; the source's rows are not the dataset's, so "
         "selections and row hovers still go to the server.",
     )
+    incoming_rows = Nullable(
+        Int,
+        help="Server mode only: rows the source will hold once the box being sent is complete. Set by "
+        "datashader_bokeh.viewport.ViewportHybrid; while it is set the browser uploads the source's rows "
+        "as they arrive, chunk by chunk into buffers of this size, and draws a view inside "
+        "``resident_region`` from them only once every row is uploaded.",
+    )
     server_pixel_ratio = Nullable(
         Float,
         help="Server mode: pixels per CSS pixel of the aggregates asked for while the view moves; None asks "

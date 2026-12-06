@@ -147,6 +147,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Server mode with a resident_region that contains the view: the view is aggregated here from
   // the source's points. Set by each paint.
   private local = false
+  // Server mode: the view is inside resident_region, but the box's rows are still being
+  // uploaded; server frames are drawn until they are.
+  private local_pending = false
+  // ensure_points calls run one after another: a box's chunks are uploaded in server mode while
+  // the view still draws server frames, and the first local frame waits for the last chunk.
+  private points_queue: Promise<unknown> = Promise.resolve()
+  private prefills = 0
+  // The last upload of a box failed: the view goes local anyway, and its frame reports the error.
+  private prefill_failed = false
   private requested_id = -1
   private received_id = -1
   private decoding = 0
@@ -314,7 +323,39 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.streaming = true
     this.streams.push({k: null, rollover: null})
     this._bounds = null
+    this.prefill()
     this.request_paint()
+  }
+
+  // Whether rows arriving in server mode are a box to upload as they come (ViewportHybrid).
+  private get prefilling(): boolean {
+    return this.model.aggregation == "server" && this.model.incoming_rows != null
+  }
+
+  // Uploads the source's rows in server mode, so that the view can turn local as soon as the
+  // box is complete. Runs after the current stream's document event has given its size.
+  private prefill(): void {
+    if (!this.prefilling || (this.model.source.get_length() ?? 0) == 0) {
+      return
+    }
+    this.prefills++
+    this.ensure_points().catch((error) => {
+      if (error instanceof ds.DeviceLostError) {
+        this.device_lost(error.generation)
+      } else {
+        this.prefill_failed = true
+        console.error("DatashaderRenderer: upload failed:", error)
+      }
+    }).finally(() => {
+      this.prefills--
+      this.request_paint()
+    })
+  }
+
+  // Every row of the source is in the resident buffers.
+  private get box_resident(): boolean {
+    return this.points != null && this.resident != null && !this.data_dirty && this.streams.length == 0 &&
+      this.resident.rows == (this.model.source.get_length() ?? 0) && !this.on_lost_device()
   }
 
   // Whether the current view is drawn from server aggregates.
@@ -325,7 +366,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Switches between server aggregates and the points of the resident region as the view
   // enters or leaves it. The last frame stays on screen until the next one replaces it.
   private update_local(view: View): void {
-    const local = this.model.aggregation == "server" && inside(view, this.model.resident_region)
+    const held = this.model.aggregation == "server" && inside(view, this.model.resident_region)
+    const ready = !this.prefilling || this.box_resident || this.prefill_failed
+    this.local_pending = held && !ready
+    if (this.local_pending && this.prefills == 0) {
+      this.prefill()
+    }
+    const local = held && ready
     if (local == this.local) {
       return
     }
@@ -380,6 +427,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private data_changed(): void {
+    this.prefill_failed = false
+    if (this.prefilling) {
+      this.local_index.invalidate()
+      this.data_dirty = true
+      this._bounds = null
+      this.prefill()
+      this.request_paint()
+      return
+    }
     if (this.server && !this.busy && this.points != null) {
       // New rows for a resident region: the old ones are not drawn again.
       this.points.destroy()
@@ -818,7 +874,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!super.has_finished()) {
       return false
     }
-    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null ||
+    return !this.server || !(this.busy || this.shade_pending || this.local_pending || this.request_timer != null ||
       this.refine_timer != null || this.decoding > 0 ||
       this.received_id < this.requested_id || this.awaiting_exact())
   }
@@ -974,8 +1030,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     // Buffers on a lost device are gone; destroying them is a no-op in datashader-js.
     this.points = null
-    this.aggregate = null
-    this.agg_key = null
+    this.resident = null
+    if (!this.server) {
+      this.aggregate = null
+      this.agg_key = null
+    }
     this.gpu = false
     this.data_changed()
   }
@@ -1078,7 +1137,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.handoff = null
   }
 
-  private async ensure_points(): Promise<Points> {
+  private ensure_points(): Promise<Points> {
+    const run = this.points_queue.then(() => this.upload_points())
+    this.points_queue = run.catch(() => undefined)
+    return run
+  }
+
+  private async upload_points(): Promise<Points> {
     const {model} = this
     if (this.fallback_pending) {
       this.fallback_pending = false
@@ -1090,7 +1155,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (intact && (streams.length == 0 || this.append(streams))) {
       return this.points!
     }
-    this.drop_aggregate()
+    // In server mode (a box uploaded as it arrives) the aggregate is the server's, still drawn.
+    if (!this.server) {
+      this.drop_aggregate()
+    }
     this.points?.destroy()
     this.points = null
     this.resident = null
@@ -1102,7 +1170,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0, origin: model.origin}
     // A streaming source gets room to grow: twice the rows, but no more than the rollover.
     const rollover = streams[streams.length - 1]?.rollover ?? null
-    const capacity = !this.streaming ? n : rollover != null ? Math.max(n, Math.min(rollover, 2*n)) : 2*n
+    const incoming = this.prefilling ? model.incoming_rows : null
+    const capacity = incoming != null ? Math.max(n, incoming) :
+      !this.streaming ? n : rollover != null ? Math.max(n, Math.min(rollover, 2*n)) : 2*n
     try {
       this.points = await ds.upload(x, this.column(model.y), values, {...opts, capacity})
     } catch (error) {
@@ -1115,7 +1185,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.resident = {rows: n, start: 0, ring: rollover != null && n == rollover ? rollover : null, ncat: opts.ncat}
     this.stats.uploads++
     this.gpu = this.points.backend == "webgpu"
-    if (model.active_backend != this.points.backend) {
+    if (!this.server && model.active_backend != this.points.backend) {
       model.active_backend = this.points.backend
     }
     return this.points
@@ -1188,7 +1258,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       res.ring = r
     }
     res.rows = slots
-    this.drop_aggregate()
+    if (!this.server) {
+      this.drop_aggregate()
+    }
     this.stats.appends++
     this.stats.appended_rows += m
     return true
@@ -1432,6 +1504,7 @@ export namespace DatashaderRenderer {
     aggregate_request: p.Property<AggregateRequest | null>
     aggregate_response: p.Property<ArrayBuffer | null>
     resident_region: p.Property<[number, number, number, number] | null>
+    incoming_rows: p.Property<number | null>
     server_pixel_ratio: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
@@ -1495,6 +1568,7 @@ export class DatashaderRenderer extends Renderer {
       aggregate_request:  [ Nullable(Any), null ],
       aggregate_response: [ Nullable(Bytes), null ],
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
+      incoming_rows:   [ Nullable(Int), null ],
       server_pixel_ratio: [ Nullable(Float), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
