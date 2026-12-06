@@ -273,9 +273,10 @@ def inside(x, y, poly):
 # ----------------------------------------------------------------------------------- server
 
 
-def server(cols, derived):
+def server(cols, derived=None):
     """Serves the first n rows of `cols`, and the columns in `derived` (the quantized codes of
     the current size, set by the suite) whole."""
+    derived = {} if derived is None else derived
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
