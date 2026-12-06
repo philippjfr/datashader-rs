@@ -21,6 +21,7 @@ import { GpuSpread } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
+import { ArrowTable, readArrow } from './arrow.js';
 /** @typedef {import('./selection.js').Query} Query */
 /** @typedef {import('./selection.js').PredicateOp} PredicateOp */
 import { decodeAggregate } from './aggregate_wire.js';
@@ -49,6 +50,7 @@ export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabili
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, evaluateQuery, select } from './selection.js';
+export { ArrowError, ArrowTable, readArrow } from './arrow.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
 // round(v * 2^k), with k chosen so max|v| * 2^k < 2^FIXED_BITS (2^62), and add it into a 96-bit
@@ -454,6 +456,11 @@ export class Points {
     this.ncat = ncat;
     /** Rows the resident buffers hold; {@link Points#write} can fill up to it. */
     this.capacity = n;
+    /**
+     * Names of the categories by code, set by {@link uploadArrow} from a dictionary column.
+     * @type {string[] | null}
+     */
+    this.categoryNames = null;
   }
 
   /** True when the backend implements {@link Points#write}. */
@@ -1215,6 +1222,64 @@ export async function upload(
   return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity, residuals);
 }
 
+/**
+ * Upload columns of Arrow IPC data, see {@link readArrow}. Columns are passed to
+ * {@link upload} as typed arrays viewing the IPC buffer, so float32 and float64 columns are
+ * not converted on the way in. `categories` names a dictionary-encoded string column (its
+ * strings become `points.categoryNames`) or an integer column; `ncat` defaults to the
+ * dictionary's size, or the largest code plus one.
+ *
+ * @example
+ * const pts = await uploadArrow(await (await fetch('cells.arrows')).arrayBuffer(), {
+ *   x: 'umap_x', y: 'umap_y', categories: 'cell_type',
+ * });
+ * const agg = await cvs.points(pts, null, { agg: 'count_cat' });
+ * const img = shade(agg, { categoryNames: pts.categoryNames });
+ *
+ * @param {ArrowTable | ArrayBuffer | ArrayBufferView} source
+ * @param {object} columns
+ * @param {string} columns.x
+ * @param {string} columns.y
+ * @param {string | null} [columns.values]
+ * @param {string | null} [columns.categories]
+ * @param {number} [columns.ncat]
+ * @param {BackendName} [columns.backend='auto']
+ * @param {number} [columns.capacity=0]
+ * @param {[number, number] | null} [columns.origin]
+ * @returns {Promise<Points>}
+ */
+export async function uploadArrow(
+  source,
+  { x, y, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null },
+) {
+  const table = source instanceof ArrowTable ? source : readArrow(source);
+  const v = values == null ? null : table.column(values);
+  let codes = null;
+  let names = null;
+  if (categories != null) {
+    codes = table.rawCodes(categories);
+    names = table.categories(categories);
+    if (ncat == null) {
+      if (names) {
+        ncat = names.length;
+      } else {
+        let max = -1;
+        for (let i = 0; i < codes.length; i++) if (codes[i] > max) max = codes[i];
+        ncat = max + 1;
+      }
+    }
+  }
+  const pts = await upload(table.column(x), table.column(y), v, {
+    backend,
+    categories: codes,
+    ncat: ncat ?? 0,
+    capacity,
+    origin,
+  });
+  pts.categoryNames = names;
+  return pts;
+}
+
 // ---------------------------------------------------------------------------
 // Canvas
 // ---------------------------------------------------------------------------
@@ -1323,8 +1388,10 @@ export class Canvas {
           );
         }
       }
-      const xRange = this.xRange ?? dataRange(pts, 'x');
-      const yRange = this.yRange ?? dataRange(pts, 'y');
+      // Backends that hold the points elsewhere (the worker pool) report their bounds.
+      const bounds = (!this.xRange || !this.yRange) && pts.bounds ? await pts.bounds() : null;
+      const xRange = this.xRange ?? (bounds ? [bounds[0], bounds[1]] : dataRange(pts, 'x'));
+      const yRange = this.yRange ?? (bounds ? [bounds[2], bounds[3]] : dataRange(pts, 'y'));
       const t0 = performance.now();
       const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode };
       const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, opts);

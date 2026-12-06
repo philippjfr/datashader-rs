@@ -15,6 +15,7 @@ for clients that shade the aggregate themselves and encodes it in the aggregate 
 `points_count_split` counts selected and unselected rows as two categories per pixel.
 `assign_label` writes a label into the selected rows of an int32 code column in place, for
 live labeling followed by a `points_count_cat` re-render.
+`read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 """
 
 from ._native import (
@@ -35,10 +36,12 @@ from ._native import (
     query,
     select,
 )
+from .arrow import ArrowTable, read_ipc
 from .server import AggregationService
 
 __all__ = [
     "AggregationService",
+    "ArrowTable",
     "RowOrder",
     "Selection",
     "SpatialIndex",
@@ -54,5 +57,6 @@ __all__ = [
     "points_count_cat",
     "points_count_split",
     "query",
+    "read_ipc",
     "select",
 ]

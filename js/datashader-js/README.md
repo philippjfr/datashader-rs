@@ -37,6 +37,7 @@ gpuAgg.destroy();
 
 - `new Canvas({width, height, xRange, yRange, backend, memoryLimit})` and `canvas.points(x, y, {agg, values, categories, ncat, keepOnGpu})` aggregate points into an `Aggregate`. Reductions: `count`, `sum`, `mean`, `min`, `max` (with `values`) and `count_cat` (per-category counts, with integer `categories` codes and `ncat` up to 256). Row 0 of the result is `y_min`, as in datashader; empty cells are 0 for counts and NaN otherwise.
 - `upload(x, y, values, {backend, categories, ncat})` keeps points resident (on the GPU with WebGPU) so pan and zoom only re-dispatch. Pass the returned `Points` as `x` to `canvas.points`.
+- `uploadArrow(ipcBytes, {x, y, values, categories, backend})` uploads columns of an Arrow IPC stream or file without converting them first: `readArrow` views float32, float64 and integer columns in the IPC buffer, and a dictionary-encoded string column becomes the category codes, with its strings as `points.categoryNames` for `shade(agg, {categoryNames})`. Columns split over several record batches or holding nulls are copied (nulls become NaN, or -1 codes). Compressed IPC is not supported.
 - WebGPU `Points` select rows on the device without moving them: `await pts.selectBox(xMin, xMax, yMin, yMax)`, `selectRadius(cx, cy, r)` and `selectPolygon(coords, ringOffsets)` return a `Selection` bitmask by datashader-core's rules (inclusive boxes and circles, even-odd polygons with holes and multipolygons, up to 65536 edges). Rows within `float32` rounding of the boundary may differ from the WASM backend's float64 result. `selectWhere(column, op, args)` tests the resident `'values'` or `'categories'` column (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`) on the device, exactly as `select` would on the float32 values and int32 codes. `pts.query(expr)` combines these: `{and: [{polygon: lasso}, {where: 'values', op: 'gt', args: [2]}]}`, with `box`, `radius`, `rows` (an earlier `Selection`), `or` and `not` parts, the same expressions `datashader_rs.query` takes in Python. The WASM backend has the same methods, computed by datashader-core.
 - Live labeling: `await pts.assignLabel(selection, label)` sets the category code of every selected row to `label` in place (one GPU pass over the selection on WebGPU, datashader-core's `assign_label` on WASM), so the next `count_cat` shows the new labels without uploading the points again. Labels are int32 codes like the categories, and a negative label (such as -1 for "unlabeled") leaves rows out of `count_cat`. `await pts.readCategories()` returns the current codes.
 - `Aggregate` has `data` (`Uint32Array` or `Float32Array`), `width`, `height`, `ncat`, `backend` and `timings`. With `keepOnGpu: true` it stays in a device buffer; `await agg.read()` reads it back and `agg.destroy()` frees it. `agg.cellAt(x, y)` gives the `{col, row}` holding a data point, and `await agg.readCell(col, row)` returns one cell's value (the per-category counts for `count_cat`), reading back only that cell from the GPU, which is what a hover tool needs.
@@ -51,7 +52,7 @@ The generated declarations (`src/*.d.ts`) document every option.
 
 ## Backends
 
-`backend` is `'auto'` (default), `'webgpu'`, `'wasm'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM when its entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`, so one large outlier costs precision in every cell), the CPU backends in float64.
+`backend` is `'auto'` (default), `'webgpu'`, `'wasm'`, `'worker'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM or the worker pool when their entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`, so one large outlier costs precision in every cell), the CPU backends in float64.
 
 ### JS CPU fallback
 
@@ -85,6 +86,23 @@ import 'datashader-js/wasm-inline'; // registers backend 'wasm', no separate fil
 If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM keeps the same float32 offset columns as the other backends and includes exactly the same points, but bins them in float64, so a point within float32 rounding of an interior pixel edge can land one pixel away from the WebGPU and JS CPU result. Resident WASM points hold WASM memory until `pts.destroy()`; the memory grows to the largest set held at once and is not returned to the browser.
 
 `fallbackBackend()` names the best available backend that does not use the GPU (`'wasm'` when registered, else `'cpu'`), for staying off a GPU that keeps losing its device.
+
+### Worker
+
+`datashader-js/worker` registers backend `'worker'`: datashader-wasm in a pool of Web Workers, so uploads, aggregation, the spatial index and selections run off the main thread and only the finished aggregate or bitmask comes back. The rows are split into one shard per worker, and the workers merge their partial grids pairwise among themselves, so every core is used without SharedArrayBuffer, WASM threads or cross-origin isolation. `'auto'` tries it after WebGPU.
+
+```js
+import { upload } from 'datashader-js';
+import { registerWorkerBackend, workerInfo } from 'datashader-js/worker'; // registers 'worker'
+
+registerWorkerBackend({ workers: 4 }); // optional: defaults to the core count, at most 8
+const pts = await upload(x, y, values, { backend: 'worker' });
+(await workerInfo()).capability; // 'worker: datashader-wasm 0.1.0, 4 workers, sharded'
+```
+
+Workers do not see the page's import map, so the backend resolves `datashader-wasm` on the page (`import.meta.resolve`) and hands the URL to the workers; pass `module` (the datashader-wasm JS) and `wasm` (URL, bytes or `WebAssembly.Module`) to load them from elsewhere. The `.wasm` is compiled once and shared with every worker. The worker script, `wasm_worker.js` next to the module, has to be served as a module script; bundlers that handle `new Worker(new URL(..., import.meta.url))` copy it, others can pass `workerUrl`. The bundles do not include this backend.
+
+Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker and give exactly the `'wasm'` backend's aggregates. Split datasets give the same `count`, `count_cat`, `min`, `max` and selections; `sum` and `mean` add float64 partial sums pairwise, which can change the float32 result in the last bit. `Points.write` posts the rows to the workers and returns at once; later requests see them. The columns passed to `upload` and `write` are copied, so the caller keeps them; that copy, `upload`'s pass for the data minimum and a copy of each finished aggregate (so the workers can reuse their buffers) are the only work left on the main thread.
 
 ### Bundles
 

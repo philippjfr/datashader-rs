@@ -6,7 +6,7 @@ float32 view, cell for cell. tests/node/parity_suite.test.mjs runs the CPU backe
 
 import pytest
 
-from conftest import enable_wasm
+from conftest import enable_wasm, enable_worker
 
 RUN_JS = """async (backend) => {
   const { loadSuite, compare } = await import('/_fixtures/parity/parity.mjs');
@@ -34,12 +34,16 @@ RUN_JS = """async (backend) => {
 }"""
 
 
-@pytest.mark.parametrize("backend", ["cpu", "wasm", "webgpu"])
+@pytest.mark.parametrize("backend", ["cpu", "wasm", "webgpu", "worker"])
 def test_parity_suite(ds_page, webgpu_available, backend):
     if backend == "webgpu" and not webgpu_available:
         pytest.skip("no WebGPU adapter in this browser")
     if backend == "wasm":
         enable_wasm(ds_page)
+    if backend == "worker":
+        # Shards of 64 rows split and merge every dataset but the 20-row edge_values one;
+        # tests/node/worker.test.mjs splits those edge cases across shards.
+        enable_worker(ds_page, workers=4, minShardRows=64)
     res = ds_page.evaluate(RUN_JS, backend)
     assert res["cases"] > 100
     assert res["backends"] == [backend]
