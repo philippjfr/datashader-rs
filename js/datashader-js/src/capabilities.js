@@ -69,8 +69,12 @@ const MIN_TIMED_BYTES = 64 * 1024;
  * @property {string[]} backends datashader-js backends registered on this page.
  * @property {{effective_type: string | null, downlink_mbps: number | null, rtt_ms: number | null,
  *   save_data: boolean | null} | null} network `navigator.connection` hints, when present.
+ * @property {boolean | null} loopback The page was served from a loopback host (localhost,
+ *   127.0.0.0/8, ::1), so the network hint says nothing about the link to the server; null
+ *   outside a page.
  * @property {BandwidthEstimate | null} bandwidth Best available estimate of download speed
- *   from the server, or null when nothing could be measured.
+ *   from the server, or null when nothing could be measured. The network hint is only used
+ *   when nothing was timed and the page is not served from loopback.
  */
 
 /**
@@ -104,6 +108,7 @@ export async function capabilities({ bandwidthUrl, bandwidthTimeoutMs = 5000 } =
         save_data: typeof conn.saveData === 'boolean' ? conn.saveData : null,
       }
     : null;
+  const loopback = isLoopback(/** @type {any} */ (globalThis).location?.hostname);
   return {
     version: CAPABILITIES_VERSION,
     user_agent: nav?.userAgent ?? null,
@@ -115,13 +120,25 @@ export async function capabilities({ bandwidthUrl, bandwidthTimeoutMs = 5000 } =
     wasm: wasmCapabilities(coi),
     backends: backends(),
     network,
+    loopback,
     bandwidth:
       bandwidth ??
       resourceTimingBandwidth() ??
-      (network?.downlink_mbps
+      (network?.downlink_mbps && !loopback
         ? { mbps: network.downlink_mbps, bytes: null, ms: null, source: 'network-information' }
         : null),
   };
+}
+
+/**
+ * Whether `hostname` (as in `location.hostname`) names this machine.
+ * @param {unknown} hostname
+ * @returns {boolean | null} Null without a hostname.
+ */
+export function isLoopback(hostname) {
+  if (typeof hostname !== 'string' || hostname === '') return null;
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
 /**

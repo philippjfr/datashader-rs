@@ -79,7 +79,9 @@ class Bandwidth:
     """Download speed from the server, in megabits per second, and how it was estimated.
 
     ``source`` is 'measured' (a timed probe download), 'resource-timing' (the page's own
-    downloads) or 'network-information' (the browser's hint, capped at 10 Mbps in Chromium).
+    downloads), 'network-information' (the browser's hint, capped at 10 Mbps in Chromium) or
+    'received' (what the browser timed receiving from this server, see
+    ``DatashaderRenderer.measured_bandwidth``).
     """
 
     mbps: float
@@ -126,6 +128,9 @@ class ClientCapabilities:
     bandwidth: Bandwidth | None = None
     network: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     user_agent: str | None = None
+    #: The page was served from a loopback address, so the browser's network hint does not
+    #: describe the link to the server.
+    loopback: bool | None = None
     raw: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}), repr=False, compare=False)
 
     @classmethod
@@ -159,6 +164,7 @@ class ClientCapabilities:
             bandwidth=Bandwidth.from_report(bandwidth) if isinstance(bandwidth, Mapping) else None,
             network=MappingProxyType(dict(_map(report.get("network")))),
             user_agent=_str(report.get("user_agent")),
+            loopback=_bool(report.get("loopback")),
             raw=raw,
         )
 

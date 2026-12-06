@@ -2,13 +2,14 @@
 
 :class:`ViewportHybrid` keeps a :class:`~datashader_bokeh.DatashaderRenderer` in server mode
 over a dataset too large to send. On every aggregate request it counts the points in the
-requested view widened by a margin with the dataset's spatial index; while that is more than the
-browser's row budget it answers with the server's aggregate, as plain server mode does. Once a
-view holds few enough points, it still answers that request with an aggregate, so the frame
-arrives at once, and then sends just those points and the box they cover as the renderer's
-``resident_region``. Pans and zooms that stay inside the box are aggregated in the browser
-without a round trip; leaving it sends the next aggregate request, which ships a new box or goes
-back to server aggregates.
+requested view widened by a margin with the dataset's spatial index, growing the margin while the
+box stays within a share of the browser's row budget; while even the smallest margin holds more
+than the budget it answers with the server's aggregate, as plain server mode does. Once a view
+holds few enough points, it still answers that request with an aggregate, so the frame arrives at
+once, and then sends the points of the largest box that fits and the box itself as the renderer's
+``resident_region``. A box is always wider than the view, so the next pan stays inside it. Pans
+and zooms that stay inside the box are aggregated in the browser without a round trip; leaving it
+sends the next aggregate request, which ships a new box or goes back to server aggregates.
 
 The browser's rows are a subset of the dataset, so their positions are not the dataset's rows:
 selections and row hovers keep going to the server (``on_selection_request``,
@@ -29,8 +30,14 @@ from .resolver import DEFAULT_LIMITS, client_budget
 
 log = logging.getLogger(__name__)
 
-#: Default share of the view's width and height added on each side of the box that is shipped.
-DEFAULT_MARGIN = 0.5
+#: Smallest share of the view's width and height added on each side of a shipped box: a box
+#: barely wider than the view is left by the next pan, so a view without it stays on the server.
+DEFAULT_MIN_MARGIN = 0.25
+#: Largest margin tried; each try doubles the last.
+DEFAULT_MAX_MARGIN = 16.0
+#: Share of the row budget a box grows to, so that one box stays quick to send and the next one
+#: can follow while the user pans.
+DEFAULT_BOX_FRACTION = 0.25
 
 
 def _rows(words, n):
@@ -49,6 +56,20 @@ def _widen(r, margin):
     return (lo - pad, hi + pad)
 
 
+def _margins(lo, hi):
+    m = lo
+    while m < hi:
+        yield m
+        m *= 2
+    yield hi
+
+
+def _covers(box, bounds):
+    (x0, x1), (y0, y1) = box
+    bx0, bx1, by0, by1 = bounds
+    return x0 <= bx0 and bx1 <= x1 and y0 <= by0 and by1 <= y1
+
+
 class ViewportHybrid:
     """Aggregate ``data`` on the server for wide views and in the browser for small ones.
 
@@ -59,10 +80,14 @@ class ViewportHybrid:
 
     ``budget`` is the most rows sent to the browser at once; by default the resolver's
     :func:`~datashader_bokeh.resolver.client_budget` for the browser's capability report (and its
-    default for an unknown browser until the report arrives). ``margin`` widens the requested
-    view by that share of its width and height on each side; when the widened box holds more
-    than ``budget`` rows the view alone is tried. ``client_rows_allowed=False`` never sends rows,
-    which is plain server mode.
+    default for an unknown browser until the report arrives), planned with the throughput the
+    browser reports receiving. The shipped box is the view widened on each side by a share of its
+    width and height, from ``min_margin`` doubling up to ``max_margin``: the widest that holds at
+    most ``box_fraction`` of the budget (all of it when the whole dataset fits), or
+    ``min_margin`` when only that fits the whole budget.
+    When not even ``min_margin`` fits, the view stays on server aggregates; a box no wider than
+    the view is never sent. ``client_rows_allowed=False`` never sends rows, which is plain server
+    mode.
 
     ``aggregate(columns, request)`` and ``index`` default to a ``datashader_rs``
     ``AggregationService`` over the quantized columns and its ``SpatialIndex``; ``index`` needs
@@ -93,7 +118,9 @@ class ViewportHybrid:
         aggregate=None,
         index=None,
         budget: int | None = None,
-        margin: float = DEFAULT_MARGIN,
+        min_margin: float = DEFAULT_MIN_MARGIN,
+        max_margin: float = DEFAULT_MAX_MARGIN,
+        box_fraction: float = DEFAULT_BOX_FRACTION,
         client_rows_allowed: bool = True,
         serve_rows: bool | None = None,
         limits=DEFAULT_LIMITS,
@@ -101,8 +128,10 @@ class ViewportHybrid:
         preview_frames: bool = True,
         preview_min_rows: int = 1_000_000,
     ):
-        if margin < 0:
-            raise ValueError(f"margin must be non-negative, got {margin}")
+        if not 0 < min_margin <= max_margin:
+            raise ValueError(f"margins must satisfy 0 < min_margin <= max_margin, got {min_margin} and {max_margin}")
+        if not 0 < box_fraction <= 1:
+            raise ValueError(f"box_fraction must be in (0, 1], got {box_fraction}")
         if budget is not None and budget < 0:
             raise ValueError(f"budget must be non-negative, got {budget}")
         self.renderer = renderer
@@ -111,7 +140,9 @@ class ViewportHybrid:
             renderer.categories = names
         self.rows = len(self.columns[renderer.x])
         self.budget = budget
-        self.margin = float(margin)
+        self.min_margin = float(min_margin)
+        self.max_margin = float(max_margin)
+        self.box_fraction = float(box_fraction)
         self.client_rows_allowed = client_rows_allowed
         self.limits = limits
         self.region = None
@@ -163,19 +194,33 @@ class ViewportHybrid:
             return int(self.budget)
         r = self.renderer
         extra = extra_bytes_per_row(r, self.columns, self.limits)
-        return client_budget(r.client_capabilities, r.agg, extra_bytes_per_row=extra, limits=self.limits).max_rows
+        return client_budget(
+            r.client_capabilities,
+            r.agg,
+            extra_bytes_per_row=extra,
+            limits=self.limits,
+            measured=r.measured_bandwidth,
+        ).max_rows
 
     def box_for(self, x_range, y_range):
-        """The box to send for a view and its row count, or None when no box fits the budget."""
+        """The box to send for a view and its row count, or None when no box with a margin fits."""
         if not self.client_rows_allowed:
             return None
         limit = self.max_rows
-        for margin in dict.fromkeys((self.margin, 0.0)):
+        # A dataset within the budget may grow to all of it, which ends the requests for good.
+        target = limit if self.rows <= limit else max(int(limit * self.box_fraction), 1)
+        bounds = self.renderer.data_bounds
+        found = None
+        for margin in _margins(self.min_margin, self.max_margin):
             box = (_widen(x_range, margin), _widen(y_range, margin))
             n = int(self.index.count_box(*box, limit=limit))
-            if n <= limit:
-                return box, n
-        return None
+            if found is None and n <= limit:
+                found = box, n
+            elif n <= target:
+                found = box, n
+            if n > target or n == self.rows or (bounds is not None and _covers(box, bounds)):
+                break
+        return found
 
     def _answer(self, request):
         self._pending = None

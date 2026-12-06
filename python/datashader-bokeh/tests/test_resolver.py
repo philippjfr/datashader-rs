@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from datashader_bokeh import ClientCapabilities, DatashaderRenderer
+from datashader_bokeh.capabilities import Bandwidth
 from datashader_bokeh.resolver import (
     DEFAULT_LIMITS,
     AggregationError,
@@ -214,3 +215,31 @@ def test_resolve_for_renderer():
     decision = resolve_for(renderer, 10**6 + 1)
     assert (decision.mode, decision.reason, decision.budget.backend) == ("client", "budget", "webgpu")
     assert decision.budget.transfer_bytes_per_row == 12
+
+
+TAXI_HINT = {"mbps": 6.1, "source": "network-information"}
+
+
+def test_network_hint_is_ignored_on_loopback():
+    """The hint that limited the taxi preview to 317,708 rows says nothing about localhost."""
+    remote = caps(bandwidth=TAXI_HINT, loopback=False)
+    local = caps(bandwidth=TAXI_HINT, loopback=True)
+    assert effective_mbps(remote) == 6.1 and client_budget(remote).limited_by == "transfer"
+    assert effective_mbps(local) is None
+    assert client_budget(local).limited_by != "transfer"
+    assert ClientCapabilities.from_report({"version": 1}).loopback is None
+
+
+def test_measured_throughput_wins_over_the_report():
+    hint = caps(bandwidth=TAXI_HINT, loopback=False)
+    # 1.3 MB aggregates arriving in 64 ms: about 160 Mbps.
+    received = Bandwidth(mbps=162.5, source="received", bytes=8 * 2**20, ms=400.0)
+    assert effective_mbps(hint, measured=received) == 162.5
+    assert client_budget(hint, measured=received).max_rows > 10 * client_budget(hint).max_rows
+    # It also replaces a faster estimate from the report: it is what this page actually got.
+    assert effective_mbps(WEBGPU, measured=Bandwidth(mbps=50.0, source="received", bytes=2**24)) == 50.0
+    # A small measurement counts at half its rate, and an unusable one falls back to the report.
+    assert effective_mbps(WEBGPU, measured=Bandwidth(mbps=50.0, source="received", bytes=2**17)) == 25.0
+    assert effective_mbps(WEBGPU, measured=Bandwidth(mbps=float("nan"), source="received")) == 1000.0
+    assert resolve(10**6, capabilities=hint, measured=received).mode == "client"
+    assert resolve(10**6, capabilities=hint).mode == "server"

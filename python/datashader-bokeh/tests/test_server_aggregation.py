@@ -222,6 +222,41 @@ def test_invalid_requests_are_ignored(bad):
     assert r.aggregate_response is None
 
 
+def report_transfer(r, rid, nbytes, ms):
+    r.set_from_json("transfer", {"id": rid, "bytes": nbytes, "ms": ms})
+
+
+def test_measured_bandwidth_from_transfer_reports():
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    assert r.measured_bandwidth is None
+    answered(r, request(agg="count", values=None, category=None, categories=None, id=1))
+    r._answer_seconds[1] = 0.010
+    # 2 MB arrived 110 ms after the request, 10 ms of which the server spent answering it.
+    report_transfer(r, 1, 2_000_000, 110.0)
+    bw = r.measured_bandwidth
+    assert (bw.source, bw.bytes) == ("received", 2_000_000)
+    assert bw.ms == pytest.approx(100.0) and bw.mbps == pytest.approx(160.0)
+    # A later report for the same request (its rows arrived) replaces the first.
+    report_transfer(r, 1, 4_000_000, 210.0)
+    assert r.measured_bandwidth.bytes == 4_000_000 and r.measured_bandwidth.ms == pytest.approx(200.0)
+    # Reports for requests this server never answered, small ones and malformed ones do not count.
+    report_transfer(r, 99, 10**9, 1.0)
+    for bad in ({"id": 1, "bytes": -5, "ms": 3.0}, {"id": 1, "bytes": 10, "ms": float("nan")}, {"id": 1}):
+        r.set_from_json("transfer", bad)
+    assert r.measured_bandwidth.bytes == 4_000_000
+    answered(r, request(agg="count", values=None, category=None, categories=None, id=2))
+    report_transfer(r, 2, 1000, 50.0)
+    assert r.measured_bandwidth.bytes == 4_000_000
+
+
+def test_server_time_never_inflates_the_throughput_more_than_fivefold():
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    answered(r, request(agg="count", values=None, category=None, categories=None, id=4))
+    r._answer_seconds[4] = 5.0
+    report_transfer(r, 4, 1_000_000, 100.0)
+    assert r.measured_bandwidth.ms == pytest.approx(20.0)
+
+
 # ---------------------------------------------------------------- static page, injected responses
 
 

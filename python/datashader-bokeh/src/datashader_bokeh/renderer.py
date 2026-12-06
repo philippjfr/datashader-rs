@@ -2,6 +2,8 @@
 
 import logging
 import math
+import time
+from collections import OrderedDict
 
 import numpy as np
 from bokeh.core.properties import (
@@ -26,7 +28,7 @@ from bokeh.core.properties import (
 )
 from bokeh.models import ColumnDataSource, Renderer
 
-from .capabilities import ClientCapabilities
+from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
     MAX_LEN,
     _bools,
@@ -43,6 +45,14 @@ from .wire import encode_aggregate, with_id
 MAX_CATEGORIES = 256
 #: Largest width or height, in device pixels, of an aggregate request answered in server mode.
 MAX_REQUEST_PX = 16384
+
+#: Transfers smaller than this are dominated by latency and are not used for the throughput.
+MIN_TRANSFER_BYTES = 64 * 1024
+#: Latest transfers the measured throughput is computed over.
+TRANSFER_SAMPLES = 8
+#: The server's own time is subtracted from a transfer, but at most this share of it, so a
+#: misattributed answer time cannot inflate the throughput more than fivefold.
+MAX_SERVER_SHARE = 0.8
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +225,13 @@ class DatashaderRenderer(Renderer):
         "A progressive start (datashader_bokeh.progressive) sends the next chunk of points when it "
         "catches up.",
     )
+    transfer = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="Set by the browser in server mode after it received the answer to an aggregate_request: id, "
+        "bytes (the aggregate and any rows sent with it) and ms, from sending the request to the last byte. "
+        "``measured_bandwidth`` turns these into the throughput the budget plans with.",
+    )
     selection = Nullable(
         Bytes,
         help="The current selection as a bitmask over the rows, in the selection wire format v1 "
@@ -265,6 +282,8 @@ class DatashaderRenderer(Renderer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._encode_categories()
+        self._answer_seconds = OrderedDict()
+        self._transfers = OrderedDict()
         self._initialized = True
 
     # Not on_change: a Python callback makes every standalone output (save, file_html,
@@ -308,6 +327,7 @@ class DatashaderRenderer(Renderer):
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
+            self.on_change("transfer", lambda attr, old, new: self._record_transfer(new))
 
     def on_aggregate_answered(self, callback):
         """Calls ``callback(request)`` after each answered aggregate request.
@@ -464,7 +484,9 @@ class DatashaderRenderer(Renderer):
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
             self._queue_answer(doc, request, callback)
             return
-        self._send_answer(request, callback(request))
+        t0 = time.perf_counter()
+        result = callback(request)
+        self._send_answer(request, result, time.perf_counter() - t0)
 
     @property
     def stage_counts(self):
@@ -472,9 +494,12 @@ class DatashaderRenderer(Renderer):
         and background answers dropped because a newer request was waiting."""
         return self.__dict__.setdefault("_stage_counts", {"previews": 0, "answers": 0, "dropped": 0})
 
-    def _send_answer(self, request, result):
+    def _send_answer(self, request, result, seconds):
         if result is not None:
             rid = request.get("id")
+            self._answer_seconds[rid] = seconds
+            while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
+                self._answer_seconds.popitem(last=False)
             if isinstance(result, bytes | bytearray | memoryview):
                 buf = with_id(result, rid)
             else:
@@ -501,11 +526,11 @@ class DatashaderRenderer(Renderer):
 
             state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-aggregate")
 
-        def done(result):
+        def done(result, seconds):
             try:
                 # A newer request is waiting: this view is already left, so its bytes are not sent.
                 if state["waiting"] is None:
-                    self._send_answer(request, result)
+                    self._send_answer(request, result, seconds)
                 else:
                     self.stage_counts["dropped"] += 1
             finally:
@@ -513,14 +538,61 @@ class DatashaderRenderer(Renderer):
                 self._next_answer(doc, state)
 
         def work():
+            t0 = time.perf_counter()
             try:
                 result = callback(request)
             except Exception:
                 log.exception("DatashaderRenderer: aggregate callback failed for request %s", request.get("id"))
                 result = None
-            doc.add_next_tick_callback(lambda: done(result))
+            seconds = time.perf_counter() - t0
+            doc.add_next_tick_callback(lambda: done(result, seconds))
 
         state["pool"].submit(work)
+
+    def _record_transfer(self, report):
+        """Keeps the browser's timing of one answer, net of the time the server spent on it."""
+        if report is None:
+            return
+        try:
+            rid, nbytes, ms = report["id"], report["bytes"], report["ms"]
+            ok = (
+                isinstance(rid, int)
+                and isinstance(nbytes, int)
+                and not isinstance(nbytes, bool)
+                and isinstance(ms, int | float)
+                and math.isfinite(ms)
+                and 0 < nbytes < 2**53
+                and ms > 0
+            )
+        except (KeyError, TypeError):
+            ok = False
+        if not ok:
+            log.warning("DatashaderRenderer: ignoring an invalid transfer report %r", report)
+            return
+        if rid not in self._answer_seconds:
+            return
+        server_ms = self._answer_seconds[rid] * 1000
+        net_ms = max(ms - server_ms, ms * (1 - MAX_SERVER_SHARE))
+        # A later report for the same request counts its rows too, so it replaces the earlier one.
+        self._transfers.pop(rid, None)
+        self._transfers[rid] = (nbytes, net_ms)
+        while len(self._transfers) > TRANSFER_SAMPLES:
+            self._transfers.popitem(last=False)
+
+    @property
+    def measured_bandwidth(self):
+        """Throughput the browser reported receiving answers from this server, as a ``Bandwidth``.
+
+        Summed over the latest answers of at least ``MIN_TRANSFER_BYTES``, from the request to the
+        last byte less the server's time answering it, so it includes latency and errs low. None
+        before any such answer arrived.
+        """
+        samples = [(b, ms) for b, ms in self._transfers.values() if b >= MIN_TRANSFER_BYTES]
+        if not samples:
+            return None
+        nbytes = sum(b for b, _ in samples)
+        ms = sum(t for _, t in samples)
+        return Bandwidth(mbps=nbytes * 8 / (ms * 1000), source="received", bytes=nbytes, ms=ms)
 
     @property
     def client_capabilities(self):
