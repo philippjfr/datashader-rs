@@ -115,6 +115,11 @@ pub fn quantize<T: Float>(x: &[T], y: &[T]) -> Result<Quantized, Error> {
         step_for(xr.map_or(0.0, |r| r.1 - r.0)),
         step_for(yr.map_or(0.0, |r| r.1 - r.0)),
     );
+    if !(step.0.is_finite() && step.1.is_finite()) {
+        return Err(Error::Invalid(format!(
+            "the extent of the coordinates is too large to quantize (step {step:?})"
+        )));
+    }
     let xy = x
         .iter()
         .zip(y)
@@ -361,6 +366,12 @@ mod tests {
             }
         }
         assert_eq!(step_for(0.0), 1.0);
+    }
+
+    #[test]
+    fn extents_past_f32_steps_are_refused() {
+        assert!(quantize(&[-1e300, 1e300], &[0.0, 1.0]).is_err());
+        assert!(quantize(&[0.0, 1e38], &[0.0, 1.0]).is_ok());
     }
 
     #[test]
