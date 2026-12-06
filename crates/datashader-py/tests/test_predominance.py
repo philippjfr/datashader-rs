@@ -38,9 +38,7 @@ def unpack(img):
 def test_matches_numpy_reference(shading, ncat, how):
     c = counts(ncat)
     palette = dict(color_key=KEY[:ncat]) if shading == "predominance" else dict(cmap=RAMP)
-    got = unpack(
-        tf.shade(c, how=how, shading=shading, lightness=(0.3, 0.85), alpha=230, **palette)
-    )
+    got = unpack(tf.shade(c, how=how, shading=shading, lightness=(0.3, 0.85), alpha=230, **palette))
     t = normalized_totals(c, how)
     want = ref.shade(c, t, shading, KEY if shading == "predominance" else RAMP, (0.3, 0.85), 230)
     assert (got[..., 3] == want[..., 3]).all()
@@ -53,7 +51,9 @@ def test_purity_and_lightness_read_independently():
     c[0, 0] = [5, 0]
     c[0, 1] = [500, 0]
     c[0, 2] = [250, 250]
-    kw = dict(how="linear", shading="predominance", color_key=["red", "blue"], lightness=(0.3, 0.65))
+    kw = dict(
+        how="linear", shading="predominance", color_key=["red", "blue"], lightness=(0.3, 0.65)
+    )
     img = unpack(tf.shade(c, **kw))[0]
     lab = ref.rgb_to_oklab(img[:3, :3])
     assert lab[0, 0] < lab[1, 0]  # more points, lighter
