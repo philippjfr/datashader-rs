@@ -502,12 +502,15 @@ class DatashaderRenderer(Renderer):
             state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-aggregate")
 
         def done(result):
-            # A newer request is waiting: this view is already left, so its bytes are not sent.
-            if state["waiting"] is None:
-                self._send_answer(request, result)
-            else:
-                self.stage_counts["dropped"] += 1
-            self._next_answer(doc, state)
+            try:
+                # A newer request is waiting: this view is already left, so its bytes are not sent.
+                if state["waiting"] is None:
+                    self._send_answer(request, result)
+                else:
+                    self.stage_counts["dropped"] += 1
+            finally:
+                # Also when sending fails, or every later request would wait forever.
+                self._next_answer(doc, state)
 
         def work():
             try:
