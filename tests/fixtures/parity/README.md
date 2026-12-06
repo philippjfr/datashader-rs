@@ -27,6 +27,14 @@ not compared: the fixed-point GPU sum cannot produce -0.0.
 Code -1 (missing) is skipped by `count_cat` on every backend, while datashader counts it in
 the last category, so the expected `count_cat` aggregates leave those rows out.
 
+`entropy` and `purity` have no datashader counterpart. Their expected aggregates come from
+`mixing()` in `generate.py`, a numpy reduction of the expected `count_cat` aggregate: entropy
+is `-sum(p ln p) / ln(ncat)` over the non-zero category shares `p` of a pixel (0 when
+`ncat == 1`), purity is the largest share, and both are NaN for empty pixels. Backends match
+them within 1e-12 in float64 and 2e-6 where the kernel computes in float32 (WebGPU, wgpu).
+The JS CPU backend is frozen and throws `NotSupportedError` for them; the CUDA prototype has
+no mixing reductions.
+
 | Backend | Test | Held to |
 | --- | --- | --- |
 | datashader-core, every strategy, serial and parallel | `crates/datashader-core/tests/parity_suite.rs` | float64 for f64 input, float32 for f32 offsets |

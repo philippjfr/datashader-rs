@@ -339,6 +339,68 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
 }
 `;
 
+export const MIXING_WGSL = `// Per-pixel mixing of a count_cat aggregate ([cell][cat] counters, see aggregate.wgsl) into
+// one f32 per cell, NaN for empty cells: the entropy of the category shares divided by
+// ln(ncat), or the share of the dominant category. datashader-core's Mixing is the reference.
+
+struct MP {
+  n: u32,         // cells
+  ncat: u32,
+  mode: u32,      // 0 entropy, 1 purity
+  nan_bits: u32,  // 0x7fc00000: WGSL rejects NaN constants, a uniform is legal
+};
+
+@group(0) @binding(0) var<uniform> M: MP;
+@group(0) @binding(1) var<storage, read> counts: array<u32>;
+@group(0) @binding(2) var<storage, read_write> res: array<f32>;
+
+override WORKGROUP: u32 = 256u;
+// Bound on the category loops; hosts cap ncat far below it.
+const MIX_MAX_CATEGORIES: u32 = 65536u;
+
+@compute @workgroup_size(WORKGROUP)
+fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = gid.y * nw.x * WORKGROUP + gid.x;
+  if (i >= M.n || i >= arrayLength(&res)) { return; }
+  let ncat = min(M.ncat, MIX_MAX_CATEGORIES);
+  let base = i * ncat;
+  // u32 cannot wrap: hosts upload fewer than 2^32 points (Points.n is u32), so no pixel holds
+  // more.
+  var total = 0u;
+  var top = 0u;
+  for (var k = 0u; k < ncat; k++) {
+    let j = base + k;
+    if (j >= arrayLength(&counts)) { break; }
+    total += counts[j];
+    top = max(top, counts[j]);
+  }
+  if (total == 0u) {
+    res[i] = bitcast<f32>(M.nan_bits);
+    return;
+  }
+  let n = f32(total);
+  if (M.mode == 1u) {
+    res[i] = f32(top) / n;
+    return;
+  }
+  if (ncat < 2u) {
+    res[i] = 0.0;
+    return;
+  }
+  var h = 0.0;
+  for (var k = 0u; k < ncat; k++) {
+    let j = base + k;
+    if (j >= arrayLength(&counts)) { break; }
+    let c = counts[j];
+    if (c > 0u) {
+      let p = f32(c) / n;
+      h -= p * log(p);
+    }
+  }
+  res[i] = clamp(h / log(f32(ncat)), 0.0, 1.0);
+}
+`;
+
 export const SHADE_WGSL = `// GPU shading for datashader-js: transfer function, eq_hist and colormap lookup on the device.
 // Entry points, all sharing one bind group (layout in gpu_shade.js):
 //   reduce:    min / max of the unmasked cells (order-preserving u32 keys, atomic min/max)
@@ -1183,8 +1245,52 @@ fn select_where(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) 
 }
 `;
 
+export const LABEL_WGSL = `// Live labeling: write \`label\` into the resident category codes of every row a mask selects
+// (bit i of u32 word i / 32 is row i, as in select.wgsl). Shared by datashader-js (WebGPU) and
+// datashader-wgpu (native); datashader-core's \`assign_label\` is the reference.
+//
+// One thread per mask word: it writes up to 32 codes and touches nothing else, so no atomics
+// are needed and the points are never re-uploaded.
+
+// Layout (16 bytes) must match the hosts: \`LabelParams\` in datashader-wgpu, \`gpu_label.js\`.
+struct Params {
+  n: u32,       // rows in this chunk
+  offset: u32,  // first row of the chunk; a multiple of 32
+  label: u32,   // the i32 label's bits
+  _p0: u32,
+};
+
+override WORKGROUP: u32 = 256u;
+
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var<storage, read> mask: array<u32>;
+@group(0) @binding(2) var<storage, read_write> codes: array<u32>;
+
+@compute @workgroup_size(WORKGROUP)
+fn assign_label(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>,
+                @builtin(local_invocation_index) lid: u32) {
+  let word = (wid.y * nw.x + wid.x) * WORKGROUP + lid;
+  let first = word * 32u;
+  if (first >= P.n) { return; }
+  let w = P.offset / 32u + word;
+  if (w >= arrayLength(&mask)) { return; }
+  let count = min(P.n - first, 32u);
+  // Bits past the chunk's rows are dropped, so a stray tail bit in the last word is ignored.
+  var bits = mask[w];
+  if (count < 32u) { bits &= (1u << count) - 1u; }
+  for (var j = 0u; j < 32u && bits != 0u; j++) {
+    let b = firstTrailingBit(bits);
+    let g = P.offset + first + b;
+    if (g < arrayLength(&codes)) { codes[g] = P.label; }
+    bits &= bits - 1u;
+  }
+}
+`;
+
 export const WORKGROUP = 256;
 export const SUM_STRIDE = 5;
+export const MIX_ENTROPY = 0;
+export const MIX_PURITY = 1;
 export const FLAG_HAS_VALUES = 1;
 export const FLAG_PRECISE = 2;
 export const FLAG_MASK = 4;

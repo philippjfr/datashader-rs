@@ -289,4 +289,19 @@ impl Points {
             }
         })
     }
+
+    /// Live labeling: sets the category code of every row of `selection` to `label` in place
+    /// (datashader-core's `assign_label`) and returns how many codes changed. The next
+    /// count_cat shows the new labels; a negative label leaves the rows out of it, so -1 works
+    /// as "unlabeled". The selection must cover the allocated rows.
+    #[wasm_bindgen(js_name = assignLabel)]
+    pub fn assign_label(&mut self, selection: &Selection, label: i32) -> Result<f64, JsError> {
+        let codes = self
+            .codes
+            .as_deref_mut()
+            .ok_or_else(|| js_err("these points were created without categories".into()))?;
+        core::assign_label(codes, &selection.0, label)
+            .map(|n| n as f64)
+            .map_err(|e| js_err(core_err(e)))
+    }
 }

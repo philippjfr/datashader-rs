@@ -5,8 +5,13 @@
 #[path = "../../../tests/fixtures/parity/parity.rs"]
 mod parity;
 
-use datashader_wgpu::{aggregate, count_cat, Canvas, Context, Float, Output, Points, Reduction};
-use parity::{cases, check_f64, check_u32, datasets, expected, manifest, ranges, size, Value};
+use datashader_wgpu::{
+    aggregate, count_cat, mixing, Canvas, Context, Float, Mixing, Output, Points, Reduction,
+};
+use parity::{
+    cases, check_close, check_f64, check_u32, datasets, expected, is_mixing, manifest, ranges,
+    size, Value,
+};
 
 fn ctx() -> Option<Context> {
     match Context::new() {
@@ -44,6 +49,14 @@ fn run<T: Float>(
         pts = pts.with_codes(ctx, codes.unwrap()).unwrap();
         let (g, _) = count_cat(ctx, &pts, ncat, &canvas).unwrap();
         check_u32(&id, &g.data, &want);
+        return;
+    }
+    if is_mixing(agg) {
+        pts = pts.with_codes(ctx, codes.unwrap()).unwrap();
+        let m: Mixing = agg.parse().unwrap();
+        let (g, _) = mixing(ctx, &pts, ncat, &canvas, m).unwrap();
+        // The kernel reduces the counts in f32.
+        check_close(&id, &g.data.into_f64(), &want, 2e-6);
         return;
     }
     let r: Reduction = agg.parse().unwrap();

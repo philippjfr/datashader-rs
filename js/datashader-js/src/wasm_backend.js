@@ -172,6 +172,27 @@ export class WasmPoints extends Points {
     }
   }
 
+  async assignLabel(selection, label) {
+    if (!Number.isInteger(label) || label < -(2 ** 31) || label >= 2 ** 31) {
+      throw new RangeError(`label ${label} is not an int32`);
+    }
+    if (!this.hasCats) throw new RangeError('these points were uploaded without categories');
+    if (selection.length !== this.n) {
+      throw new RangeError(`a selection of ${selection.length} rows cannot label ${this.n} points`);
+    }
+    const sel = this.wasmSelection(selection);
+    try {
+      this.live().assignLabel(sel, label);
+    } finally {
+      sel.free();
+    }
+  }
+
+  async readCategories() {
+    if (!this.hasCats) throw new RangeError('these points were uploaded without categories');
+    return this.live().categories().slice(0, this.n);
+  }
+
   /**
    * Rebuild the index when rows were written since it was built: writes go through the
    * column views, which do not drop it.

@@ -54,6 +54,16 @@ async function compareWithCpu(ds) {
       assert.equal(a.dropped, 0);
       assert.ok(a.timings.aggregate_ms >= 0);
       nearlySame(a.data, b.data, agg);
+      const k = Math.max(a.ncat, 1);
+      const r = await a.readRect(width - 3, -2, 5, 6);
+      assert.deepEqual([r.col, r.row, r.width, r.height], [Math.max(width - 3, 0), 0, Math.min(3, width), Math.min(4, height)]);
+      const expected = [];
+      for (let i = 0; i < r.height; i++) {
+        const o = ((r.row + i) * width + r.col) * k;
+        expected.push(...a.data.subarray(o, o + r.width * k));
+      }
+      assert.equal(r.data.constructor, a.data.constructor);
+      same(r.data, expected);
     }
   }
   // Default ranges come from the data, as on the CPU backend.
@@ -109,6 +119,7 @@ test('src: errors match the cpu backend', async () => {
   const big = new ds.Canvas({ width: 4000, height: 4000, xRange: [0, 1], yRange: [0, 1], backend: 'wasm', memoryLimit: 2 ** 20 });
   await assert.rejects(big.points(x, x, { agg: 'max', values: x }), /over the memory limit/);
   await assert.rejects(big.points(x, x, { agg: 'count_cat', categories: [0, 1], ncat: 2 }), /over the memory limit/);
+  await assert.rejects(big.points(x, x, { agg: 'entropy', categories: [0, 1], ncat: 2 }), /^Error: entropy of a count_cat aggregate .* over the memory limit/);
 });
 
 test('src: a wasm module that fails to load is skipped by auto and reported when explicit', async () => {

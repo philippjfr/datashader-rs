@@ -24,9 +24,11 @@ fn entries(src: &str) -> Vec<String> {
 fn shaders_validate() {
     validate("aggregate.wgsl", datashader_wgsl::AGGREGATE);
     validate("resolve.wgsl", datashader_wgsl::RESOLVE);
+    validate("mixing.wgsl", datashader_wgsl::MIXING);
     validate("shade.wgsl", datashader_wgsl::SHADE);
     validate("select.wgsl", datashader_wgsl::SELECT);
     validate("where.wgsl", datashader_wgsl::WHERE);
+    validate("label.wgsl", datashader_wgsl::LABEL);
     for format in ["rgba8unorm", "bgra8unorm"] {
         validate(
             &format!("spread.wgsl ({format})"),
@@ -43,6 +45,7 @@ fn entry_points() {
         ["count", "count_cat", "max_key", "min_key", "sum_fixed"]
     );
     assert_eq!(entries(RESOLVE), ["resolve"]);
+    assert_eq!(entries(MIXING), ["mix"]);
     assert_eq!(
         entries(SHADE),
         [
@@ -63,6 +66,7 @@ fn entry_points() {
         ["select_box", "select_radius", "select_polygon"]
     );
     assert_eq!(entries(WHERE), ["select_where"]);
+    assert_eq!(entries(LABEL), ["assign_label"]);
     assert!(spread_for_format("bgra8unorm").contains("texture_storage_2d<bgra8unorm, write>"));
 }
 
@@ -74,6 +78,11 @@ fn constants_match_shaders() {
         has(src, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
         has(src, format!("const SUM_STRIDE: u32 = {SUM_STRIDE}u;"));
     }
+    has(MIXING, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
+    has(
+        MIXING,
+        format!("mode: u32,      // {MIX_ENTROPY} entropy, {MIX_PURITY} purity"),
+    );
     has(
         AGGREGATE,
         format!("const HAS_VALUES: u32 = {FLAG_HAS_VALUES}u;"),

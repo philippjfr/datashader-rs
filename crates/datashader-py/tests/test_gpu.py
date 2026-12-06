@@ -124,6 +124,25 @@ def test_selection_aggregates_match_core(data, points, reduction, unselected):
     _assert_matches(got, want, reduction)
 
 
+@pytest.mark.parametrize("measure", ["entropy", "purity"])
+@pytest.mark.parametrize("unselected", [False, True])
+def test_selection_mixing_matches_core(data, points, measure, unselected):
+    x, y, v, codes = data
+    # A sparse selection leaves empty pixels (NaN) on the selected side.
+    sel = datashader_rs.select(v, "lt", -40.0)
+    rows = ~sel if unselected else sel
+    args = (X_RANGE, Y_RANGE, W, H)
+    want = datashader_rs.mixing(
+        datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows), measure
+    )
+    core = datashader_rs.points_mixing(x, y, codes, 9, *args, measure, selection=rows)
+    np.testing.assert_array_equal(core, want)
+    got = points.mixing(9, *args, measure, selection=sel, unselected=unselected)
+    assert got.dtype == np.float64 and got.shape == (H, W)
+    assert np.isfinite(want).any() and (unselected or np.isnan(want).any())
+    np.testing.assert_allclose(got, want, rtol=0, atol=2e-6)
+
+
 def test_selection_count_cat_and_split_match_core(data, points):
     x, y, v, codes = data
     sel = datashader_rs.select(v, "lt", 0.0)
@@ -144,6 +163,34 @@ def test_selection_count_cat_and_split_match_core(data, points):
     np.testing.assert_array_equal(other, split[..., ::-1])
     with pytest.raises(ValueError):
         points.aggregate(*args, "count", selection=datashader_rs.Selection(len(x) + 1))
+
+
+def test_assign_label_matches_core(data):
+    x, y, v, codes = data
+    # Its own points: the shared fixture's codes must stay as uploaded.
+    pts = dg.Points(x, y, codes=codes)
+    labels = codes.copy()
+    args = (X_RANGE, Y_RANGE, W, H)
+    edits = [
+        (datashader_rs.select(v, "lt", 0.0), 9),
+        (datashader_rs.select(v, "isnan"), -1),
+        (datashader_rs.Selection.full(len(x)), 0),
+        (datashader_rs.Selection.from_indices(len(x), np.arange(0, len(x), 7)), 3),
+        (datashader_rs.Selection(len(x)), 5),
+    ]
+    for sel, label in edits:
+        assert pts.assign_label(sel, label) >= 0
+        datashader_rs.assign_label(labels, sel, label)
+        np.testing.assert_array_equal(pts.read_codes(), labels)
+        np.testing.assert_array_equal(
+            pts.count_cat(10, *args), datashader_rs.points_count_cat(x, y, labels, 10, *args)
+        )
+    assert set(np.unique(labels)) == {0, 3}
+    with pytest.raises(ValueError):
+        pts.assign_label(datashader_rs.Selection(len(x) + 1), 1)
+    with pytest.raises(ValueError, match="codes"):
+        dg.Points(x, y).assign_label(datashader_rs.Selection(len(x)), 1)
+    assert dg.Points(x, y).read_codes() is None
 
 
 def test_resident_points_serve_many_views(data, points):

@@ -18,6 +18,7 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread } from './gpu_spread.js';
+import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
 import { ArrowTable, readArrow } from './arrow.js';
@@ -34,6 +35,9 @@ import {
   FLAG_PRECISE,
   FLAG_QUANT,
   FLAG_ROWS,
+  MIX_ENTROPY,
+  MIX_PURITY,
+  MIXING_WGSL,
   RESOLVE_WGSL,
   SUM_STRIDE,
   WORKGROUP,
@@ -67,7 +71,7 @@ const UPLOAD_CHUNK = 1 << 22;
 const MAX_DISPATCH_X = 65535;
 
 /**
- * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat'} Reduction
+ * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'entropy' | 'purity'} Reduction
  * @typedef {'auto' | 'webgpu' | 'wasm' | 'cpu' | (string & {})} BackendName
  *   'auto' tries the registered auto backends in order (WebGPU, then 'wasm' when
  *   datashader-js/wasm is imported, then CPU). Other names come
@@ -119,7 +123,17 @@ const MAX_DISPATCH_X = 65535;
  * Reductions accepted by {@link Canvas#points}.
  * @type {Reduction[]}
  */
-export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat'];
+export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'entropy', 'purity'];
+
+/**
+ * Reductions of the per-category counts that measure how mixed the categories of each pixel
+ * are, as float aggregates in [0, 1] with NaN for empty pixels: 'entropy' is the Shannon
+ * entropy of the category shares divided by ln(ncat) (0 for a pure pixel, 1 when all ncat
+ * categories are equally represented), 'purity' the share of the most frequent category.
+ * They need categories like count_cat.
+ * @type {readonly Reduction[]}
+ */
+export const MIXING_REDUCTIONS = Object.freeze(['entropy', 'purity']);
 
 /**
  * Reductions of the JS CPU backend. The backend is frozen as the fallback for pages that cannot
@@ -394,9 +408,46 @@ export class Aggregate {
     const offset = (row * this.width + col) * k;
     let cell;
     if (this.data) cell = this.data.subarray(offset, offset + k);
-    else if (this.gpu) cell = await readGpuCells(this, offset, k);
+    else if (this.gpu) cell = await readGpuRows(this, [offset], k);
     else throw new Error('the aggregate has been destroyed');
     return this.ncat > 0 ? Uint32Array.from(cell) : cell[0];
+  }
+
+  /**
+   * Values of the window of `width` x `height` cells starting at cell `(col, row)`, clamped to
+   * the aggregate, so the window may start at negative indices or run past the edges. `data`
+   * holds the clamped window row-major (row 0 = the lowest row), with `ncat` values per cell for
+   * `count_cat`; `col`, `row`, `width` and `height` describe the clamped window, with `width`
+   * and `height` 0 when it misses the aggregate. A GPU-resident aggregate reads back only the window, one copy
+   * per row into a single buffer and one mapAsync, submitted before this returns like
+   * {@link Aggregate#readCell}.
+   * @param {number} col
+   * @param {number} row
+   * @param {number} width
+   * @param {number} height
+   * @returns {Promise<{col: number, row: number, width: number, height: number, data: Uint32Array | Float32Array}>}
+   */
+  async readRect(col, row, width, height) {
+    if (![col, row, width, height].every(Number.isInteger) || width < 0 || height < 0) {
+      throw new RangeError(`window (${col}, ${row}, ${width}, ${height}) needs integer indices and sizes >= 0`);
+    }
+    const c0 = Math.max(col, 0);
+    const r0 = Math.max(row, 0);
+    const w = Math.max(Math.min(col + width, this.width) - c0, 0);
+    const h = Math.max(Math.min(row + height, this.height) - r0, 0);
+    const rect = { col: c0, row: r0, width: w && h ? w : 0, height: w && h ? h : 0 };
+    const k = Math.max(this.ncat, 1);
+    const span = rect.width * k;
+    const offsets = Array.from({ length: rect.height }, (_, i) => ((r0 + i) * this.width + c0) * k);
+    let data;
+    if (this.data) {
+      data = this.data instanceof Uint32Array ? new Uint32Array(span * rect.height) : new Float32Array(span * rect.height);
+      offsets.forEach((o, i) => data.set(this.data.subarray(o, o + span), i * span));
+    } else if (this.gpu) {
+      if (span * rect.height === 0) data = this.gpu.type === 'u32' ? new Uint32Array(0) : new Float32Array(0);
+      else data = await readGpuRows(this, offsets, span);
+    } else throw new Error('the aggregate has been destroyed');
+    return { ...rect, data };
   }
 
   /** Free the device buffer of a GPU-resident aggregate. */
@@ -585,6 +636,28 @@ export class Points {
   }
 
   /**
+   * Live labeling: sets the category code of every row of `selection` to `label`, in place
+   * on the backend holding the points (no upload), as datashader-core's assign_label does.
+   * The next count_cat shows the new labels. Labels are int32 codes like the categories; a
+   * negative label leaves the rows out of count_cat, so -1 works as "unlabeled". Needs
+   * points uploaded with categories.
+   * @param {Selection} selection `n` rows
+   * @param {number} label
+   * @returns {Promise<void>}
+   */
+  async assignLabel(selection, label) {
+    throw new NotSupportedError('assignLabel', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The current category codes (the label column) of the `n` points, as a copy.
+   * @returns {Promise<Int32Array>}
+   */
+  async readCategories() {
+    throw new NotSupportedError('readCategories', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
    * The rows a selection expression picks: predicates, shapes and given rows combined with
    * and, or and not (see {@link Query}), e.g.
    * `{and: [{polygon: lasso}, {where: 'values', op: 'gt', args: [2]}]}`.
@@ -659,15 +732,16 @@ class GpuPoints extends Points {
           'use fewer points or the cpu backend',
       );
     }
-    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer.
+    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer; COPY_SRC lets the
+    // label column be read back after assignLabel.
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const make = (size = Math.max(16, bytes)) => ctx.buffer({ size, usage });
+    const make = (size = Math.max(16, bytes), extra = 0) => ctx.buffer({ size, usage: usage | extra });
     this.xBuf = make();
     this.yBuf = make();
     this.vBuf = make(values ? undefined : 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
-    this.cBuf = make();
+    this.cBuf = make(undefined, GPUBufferUsage.COPY_SRC);
     // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
     // one; until then the kernels bind ctx.emptyStorage and never read them.
     this.rBuf = null;
@@ -781,6 +855,19 @@ class GpuPoints extends Points {
 
   selectWhere(column, op, args = []) {
     return selectWhereGpu(this, column, op, args);
+  }
+
+  /**
+   * Sets the category code of the selected rows to `label` with one GPU pass over the
+   * selection's words; only the bitmask (n / 8 bytes) is uploaded.
+   * @returns {Promise<void>}
+   */
+  assignLabel(selection, label) {
+    return assignLabelGpu(this, selection, label);
+  }
+
+  readCategories() {
+    return readCategoriesGpu(this);
   }
 
   destroy() {
@@ -1112,6 +1199,11 @@ class GpuContext {
       ],
     });
     this.resolveLayout = resolveLayout;
+    // mixing.wgsl has the same bindings as resolve.wgsl: uniform, counts in, f32 out.
+    this.mixPipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
+      compute: { module: device.createShaderModule({ code: MIXING_WGSL }), entryPoint: 'mix' },
+    });
     this.resolvePipeline = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
       compute: { module: device.createShaderModule({ code: RESOLVE_WGSL }), entryPoint: 'resolve' },
@@ -1594,7 +1686,9 @@ export class Canvas {
    * the default reads it back so `agg.data` is always populated.
    * `agg: 'count_cat'` counts points per category (`categories`: Uint8Array, Int32Array, ...
    * of codes in [0, ncat); other codes are skipped) into a (height, width, ncat) aggregate.
-   * With a resident `x`, the categories uploaded with it are used.
+   * With a resident `x`, the categories uploaded with it are used. `agg: 'entropy'` and
+   * `'purity'` reduce those per-category counts to one float per pixel (see
+   * {@link MIXING_REDUCTIONS}); they run on the webgpu and wasm backends.
    *
    * @param {NumericArray | Points} x
    * @param {NumericArray | null} [y]
@@ -1631,26 +1725,29 @@ export class Canvas {
     const split = selection !== null && selectionMode === 'split';
     const resident = x instanceof Points;
     const cat = agg === 'count_cat';
-    if (!resident && agg !== 'count' && !cat && !values) throw new Error(`agg '${agg}' needs values`);
-    if (!resident && cat && !categories) throw new Error("agg 'count_cat' needs categories");
+    const byCat = cat || MIXING_REDUCTIONS.includes(agg);
+    if (!resident && agg !== 'count' && !byCat && !values) throw new Error(`agg '${agg}' needs values`);
+    if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
     const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
     try {
       if (!pts.reductions.includes(agg)) {
         throw new NotSupportedError(`agg '${agg}'`, pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
       }
-      if (agg !== 'count' && !cat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
+      if (agg !== 'count' && !byCat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
       if (selection !== null) {
         if (!pts.selectable) throw new NotSupportedError('selection', pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
         if (selection.length !== pts.n) {
           throw new RangeError(`the selection has ${selection.length} rows, the points ${pts.n}`);
         }
       }
-      if (cat) {
-        if (!pts.hasCats) throw new Error("agg 'count_cat' needs categories uploaded with the points");
-        const bytes = this.width * this.height * pts.ncat * 4;
+      if (byCat) {
+        if (!pts.hasCats) throw new Error(`agg '${agg}' needs categories uploaded with the points`);
+        // entropy and purity also hold their one float per pixel next to the counts.
+        const bytes = this.width * this.height * (pts.ncat + (cat ? 0 : 1)) * 4;
         if (bytes > this.memoryLimit) {
+          const what = cat ? 'count_cat aggregate' : `${agg} of a count_cat aggregate`;
           throw new Error(
-            `count_cat aggregate ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
+            `${what} ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
               `over the memory limit of ${(this.memoryLimit / 2 ** 20).toFixed(0)} MB ` +
               '(raise Canvas({memoryLimit}), shrink the canvas or use fewer categories)',
           );
@@ -1804,7 +1901,8 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   const split = selection !== null && selectionMode === 'split';
   // The split is count_cat with the selected bit as the category.
   if (split) agg = 'count_cat';
-  const ncat = split ? 2 : agg === 'count_cat' ? pts.ncat : 0;
+  const mixing = MIXING_REDUCTIONS.includes(agg);
+  const ncat = split ? 2 : agg === 'count_cat' || mixing ? pts.ncat : 0;
   // A categorical aggregate holds ncat counters per cell.
   const cellBytes = ncell * Math.max(ncat, 1) * 4;
   const isSum = agg === 'sum' || agg === 'mean';
@@ -1817,7 +1915,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
         `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
     );
   }
-  const pipeline = ctx.pipeline(ENTRY_POINT[agg]);
+  const pipeline = ctx.pipeline(mixing ? 'count_cat' : ENTRY_POINT[agg]);
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   // Buffers start zeroed, the empty value of every accumulator.
   const out = ctx.buffer({ size: outBytes, usage });
@@ -1895,7 +1993,22 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   // Resolve the raw accumulators into one value buffer: u32 for count, f32 (NaN = empty)
   // otherwise. Shading and readback both consume this single buffer.
   let result = out;
-  if (agg !== 'count' && agg !== 'count_cat') {
+  if (mixing) {
+    // Per-category counts to one f32 per cell (mixing.wgsl), on the device.
+    result = ctx.buffer({ size: ncell * 4, usage });
+    const mp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(mp, 0, new Uint32Array([ncell, ncat, agg === 'entropy' ? MIX_ENTROPY : MIX_PURITY, 0x7fc00000]));
+    const mbind = device.createBindGroup({ layout: ctx.resolveLayout, entries: entries([mp, out, result]) });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(ctx.mixPipeline);
+    pass.setBindGroup(0, mbind);
+    dispatch1d(pass, ncell);
+    pass.end();
+    device.queue.submit([enc.finish()]);
+    mp.destroy();
+    out.destroy();
+  } else if (agg !== 'count' && agg !== 'count_cat') {
     result = ctx.buffer({ size: cellBytes, usage });
     const rp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(rp, 0, new Int32Array([ncell, { sum: 0, mean: 1, min: 2, max: 3 }[agg], 0x7fc00000, k]));
@@ -1915,10 +2028,11 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   }
 
   const isCount = agg === 'count' || agg === 'count_cat';
-  const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat };
+  const outCat = mixing ? 0 : ncat;
+  const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat: outCat };
   const res = { backend: 'webgpu', gpu };
   if (!keepOnGpu) {
-    const agg0 = new Aggregate({ ...res, width, height, ncat });
+    const agg0 = new Aggregate({ ...res, width, height, ncat: outCat });
     res.data = await agg0.read();
     gpu.destroy();
     res.gpu = null;
@@ -1949,13 +2063,14 @@ async function readGpuAggregate(agg) {
   }
 }
 
-// Not async up to the submit, so the copy is queued before the caller can destroy the buffer.
-function readGpuCells(agg, offset, count) {
+// Rows of `span` values starting at each of `offsets`, packed into one readback. Not async up to
+// the submit, so the copies are queued before the caller can destroy the buffer.
+function readGpuRows(agg, offsets, span) {
   const { ctx, buffer, type } = agg.gpu;
-  const bytes = count * 4;
-  const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const bytes = span * 4;
+  const rb = ctx.buffer({ size: bytes * offsets.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const enc = ctx.device.createCommandEncoder();
-  enc.copyBufferToBuffer(buffer, offset * 4, rb, 0, bytes);
+  offsets.forEach((o, i) => enc.copyBufferToBuffer(buffer, o * 4, rb, i * bytes, bytes));
   ctx.device.queue.submit([enc.finish()]);
   return ctx.map(rb).then(
     () => {

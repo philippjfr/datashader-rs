@@ -18,7 +18,7 @@ mod shade;
 
 pub use crate::shade::*;
 
-use datashader_core::{Canvas, Options, Output, Reduction};
+use datashader_core::{Canvas, Mixing, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
@@ -71,6 +71,9 @@ impl Dtype {
 pub enum Agg {
     Reduce(Reduction),
     CountCat,
+    /// How mixed the categories of each pixel are (`entropy` or `purity`), from the
+    /// count_cat aggregate.
+    Mixing(Mixing),
     /// Every row counted by whether the selection holds it, `[unselected, selected]` per cell
     /// (datashader-core's `count_split`). Needs a selection; not a name `parse` accepts.
     CountSplit,
@@ -81,8 +84,14 @@ impl Agg {
         if name == "count_cat" {
             return Ok(Self::CountCat);
         }
+        if let Ok(m) = name.parse() {
+            return Ok(Self::Mixing(m));
+        }
         name.parse().map(Self::Reduce).map_err(|_| {
-            format!("unknown agg {name:?}, expected one of count, sum, mean, min, max, count_cat")
+            format!(
+                "unknown agg {name:?}, expected one of count, sum, mean, min, max, count_cat, \
+                 entropy, purity"
+            )
         })
     }
 }
@@ -334,6 +343,16 @@ impl Points {
                     format!("{height}x{width}x{}", self.ncat),
                 )
             }
+            Agg::Mixing(m) => {
+                if self.codes.is_none() {
+                    return Err(format!("agg '{m}' needs points created with ncat > 0"));
+                }
+                // The counts are built first, then reduced to one f64 per cell.
+                (
+                    4.0 * self.ncat as f64 + 8.0,
+                    format!("{height}x{width}x{}", self.ncat),
+                )
+            }
             Agg::CountSplit => {
                 if selection.is_none() {
                     return Err("count_split needs a selection".into());
@@ -412,6 +431,14 @@ impl Points {
                     None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
                 }?;
                 Output::U32(grid.data)
+            }
+            (Agg::Mixing(m), sel) => {
+                let codes = self.codes.as_deref().unwrap_or_default();
+                let grid = match sel {
+                    Some(s) => count_cat_selected(&c.x, &c.y, codes, self.ncat, s, canvas, &opts),
+                    None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
+                }?;
+                grid.mixing(m).data
             }
             (Agg::CountSplit, Some(s)) => {
                 Output::U32(count_split(&c.x, &c.y, s, canvas, &opts)?.data)
@@ -647,10 +674,11 @@ impl Points {
 
     /// Aggregates the points onto a `width` by `height` canvas over the absolute ranges.
     ///
-    /// `agg` is one of count, sum, mean, min, max or count_cat. count returns a Uint32Array
-    /// (0 = empty; with values it counts only non-NaN values), count_cat a Uint32Array of
-    /// `height * width * ncat` with the categories of a pixel contiguous, and the others a
-    /// Float32Array with NaN for empty cells. Row 0 is `yMin`. The arrays are JavaScript
+    /// `agg` is one of count, sum, mean, min, max, count_cat, entropy or purity. count
+    /// returns a Uint32Array (0 = empty; with values it counts only non-NaN values),
+    /// count_cat a Uint32Array of `height * width * ncat` with the categories of a pixel
+    /// contiguous, and the others a Float32Array with NaN for empty cells. entropy and purity
+    /// measure how mixed the categories of each pixel are (see datashader-core's `Mixing`). Row 0 is `yMin`. The arrays are JavaScript
     /// copies, independent of WASM memory. `memoryLimit` (bytes, default 512 MiB) caps the
     /// size of the aggregate.
     #[allow(clippy::too_many_arguments)]
@@ -807,6 +835,32 @@ pub fn default_memory_limit() -> f64 {
     DEFAULT_MEMORY_LIMIT
 }
 
+/// Writes the `measure` (`entropy` or `purity`) of every pixel of a count_cat aggregate
+/// (`ncat` contiguous counts per pixel) into `out`, one value per pixel with NaN for empty
+/// pixels. For callers that merge partial count_cat aggregates themselves, such as the
+/// datashader-js worker backend.
+#[wasm_bindgen(js_name = mixingInto)]
+pub fn mixing_into(
+    out: &mut [f32],
+    counts: &[u32],
+    ncat: usize,
+    measure: &str,
+) -> Result<(), JsError> {
+    let m: Mixing = measure.parse().map_err(|e| js_err(format!("{e}")))?;
+    let cells = m.cells(counts, ncat).map_err(|e| js_err(e.to_string()))?;
+    if out.len() != cells.len() {
+        return Err(js_err(format!(
+            "out has {} elements, the aggregate {}",
+            out.len(),
+            cells.len()
+        )));
+    }
+    for (o, c) in out.iter_mut().zip(cells) {
+        *o = c as f32;
+    }
+    Ok(())
+}
+
 /// The crate version.
 #[wasm_bindgen]
 pub fn version() -> String {
@@ -900,6 +954,37 @@ mod tests {
     }
 
     #[test]
+    fn mixing() {
+        let mut p = Points::try_new(3, Dtype::F32, false, 2).unwrap();
+        p.write_coords(0, &[0.1, 0.2, 0.9], 0).unwrap();
+        p.write_coords(1, &[0.5, 0.5, 0.5], 0).unwrap();
+        p.write_categories(&[0, 1, 1], 0).unwrap();
+        let run = |agg: &str| p.run(Agg::parse(agg).unwrap(), (0.0, 1.0), (0.0, 1.0), 3, 1, 1e9);
+        let Cells::F64(e) = run("entropy").unwrap() else {
+            panic!("entropy gives floats")
+        };
+        assert!((e[0] - 1.0).abs() < 1e-12);
+        assert!(e[1].is_nan());
+        assert_eq!(e[2], 0.0);
+        let Cells::F64(pu) = run("purity").unwrap() else {
+            panic!("purity gives floats")
+        };
+        assert_eq!(pu[0], 0.5);
+        assert_eq!(pu[2], 1.0);
+    }
+
+    #[test]
+    fn mixing_into_counts() {
+        let mut out = [0.0f32; 3];
+        mixing_into(&mut out, &[1, 1, 0, 0, 0, 2], 2, "purity").unwrap();
+        assert_eq!(out[0], 0.5);
+        assert!(out[1].is_nan());
+        assert_eq!(out[2], 1.0);
+        mixing_into(&mut out, &[1, 1, 0, 0, 0, 2], 2, "entropy").unwrap();
+        assert!((out[0] - 1.0).abs() < 1e-6 && out[2] == 0.0);
+    }
+
+    #[test]
     fn errors() {
         let mut p = Points::try_new(2, Dtype::F32, false, 0).unwrap();
         assert!(p.write_coords(0, &[0.0; 3], 0).is_err());
@@ -925,6 +1010,9 @@ mod tests {
                 1e9
             )
             .is_err());
+        assert!(run(Agg::Mixing(Mixing::Entropy), 1, 1e9)
+            .unwrap_err()
+            .contains("ncat"));
         assert!(Agg::parse("median").is_err());
         assert!(Dtype::parse("int8").is_err());
     }
