@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 from bokeh.core.properties import (
+    Alpha,
     Any,
     Bool,
     Bytes,
@@ -26,7 +27,16 @@ from bokeh.core.properties import (
 from bokeh.models import ColumnDataSource, Renderer
 
 from .capabilities import ClientCapabilities
-from .selection import check_hover_request, check_selection_request, decode_selection, encode_selection, hover_response
+from .selection import (
+    MAX_LEN,
+    _bools,
+    check_hover_request,
+    check_selection_request,
+    combine_selections,
+    decode_selection,
+    encode_selection,
+    hover_response,
+)
 from .wire import encode_aggregate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
@@ -213,7 +223,21 @@ class DatashaderRenderer(Renderer):
         Nullable(Dict(String, Any)),
         default=None,
         help="Set by the browser when a select tool finishes and the points are not resident: id and the "
-        "tool's geometry in data coordinates. See :meth:`on_selection_request`.",
+        "tool's geometry in data coordinates, and the tool's mode. See :meth:`on_selection_request`.",
+    )
+    show_selection = Bool(
+        default=True,
+        help="Draw the selected rows over the others when there is a selection. Needs the rows in the browser "
+        "(client mode) on a backend that can mask them (WebGPU or WASM); otherwise all rows are drawn alike.",
+    )
+    selection_color = Nullable(
+        Color, help="Colour of the selected rows; None shades them with cmap (or color_key) as usual."
+    )
+    nonselection_color = Nullable(
+        Color, help="Colour of the rows that are not selected; None shades them with cmap (or color_key)."
+    )
+    nonselection_alpha = Alpha(
+        default=0.2, help="Opacity of the rows that are not selected while there is a selection, 0 to 1."
     )
     hover_request = Readonly(
         Nullable(Dict(String, Any)),
@@ -268,9 +292,11 @@ class DatashaderRenderer(Renderer):
 
         ``request`` is checked first (see ``datashader_bokeh.selection.check_selection_request``):
         ``{"id", "type": "polygon", "polygon"}`` with an ``(n, 2)`` vertex array, or
-        ``{"id", "type": "box", "x_range", "y_range"}``. ``callback`` returns the selected rows
-        as a ``datashader_rs.Selection``, a boolean array or encoded bytes, which become
-        ``selection``; None sends nothing. ``datashader_rs.AggregationService.select`` answers
+        ``{"id", "type": "box", "x_range", "y_range"}``. ``callback`` returns the rows inside
+        the geometry as a ``datashader_rs.Selection``, a boolean array or encoded bytes; they are
+        combined with the current ``selection`` by the select tool's mode (append, intersect,
+        subtract or xor, see ``DatashaderBoxSelectTool``) and become ``selection``. None sends
+        nothing. ``datashader_rs.AggregationService.select`` answers
         it with the same spatial index the browser uses for resident points.
         """
         self._selection_callback = callback
@@ -315,9 +341,20 @@ class DatashaderRenderer(Renderer):
         except ValueError as e:
             log.warning("DatashaderRenderer: ignoring %s", e)
             return
+        mode = request.pop("mode")
         result = callback(request)
         if result is None:
             return
+        if mode != "replace":
+            raw = isinstance(result, bytes | bytearray | memoryview)
+            new = decode_selection(result, MAX_LEN) if raw else _bools(result)
+            current = None
+            if self.selection is not None:
+                try:
+                    current = decode_selection(self.selection, MAX_LEN)
+                except ValueError:
+                    current = None
+            result = combine_selections(current, new, mode)
         if hasattr(result, "encode") and not isinstance(result, bytes | bytearray | memoryview):
             buf = result.encode()
         elif isinstance(result, bytes | bytearray | memoryview):

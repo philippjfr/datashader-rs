@@ -1,7 +1,20 @@
 """A hover tool that reports the aggregate value under the cursor of a DatashaderRenderer."""
 
 from bokeh.core.enums import TooltipAttachment
-from bokeh.core.properties import Auto, Bool, Dict, Either, Enum, Instance, Int, List, Nullable, String, Tuple
+from bokeh.core.properties import (
+    Auto,
+    Bool,
+    Dict,
+    Either,
+    Enum,
+    Instance,
+    Int,
+    List,
+    NonNegative,
+    Nullable,
+    String,
+    Tuple,
+)
 from bokeh.models import CustomJSHover, InspectTool
 
 from .renderer import DatashaderRenderer
@@ -12,11 +25,15 @@ class DatashaderHoverTool(InspectTool):
 
     The value is the renderer's aggregate for that pixel before spreading: the count for
     ``count``, the reduced value for ``sum``, ``mean``, ``min`` and ``max``, and the count per
-    category for ``count_cat``. Empty pixels show no tooltip. ``tooltips`` uses HoverTool's
+    category for ``count_cat``. When the pixel under the cursor is empty the tooltip snaps to
+    the nearest non-empty pixel within ``radius`` screen pixels and describes that pixel; with
+    no such pixel, or with ``radius=0``, it shows nothing. ``tooltips`` uses HoverTool's
     syntax with these fields:
 
     - ``$x``, ``$y``: data coordinates of the cursor; ``$sx``, ``$sy``: screen coordinates;
       ``$col``, ``$row``: the aggregate cell, counted from x_min and y_min in device pixels.
+      After snapping, ``$x``, ``$y``, ``$col`` and ``$row`` are those of the pixel snapped to
+      (``$x``, ``$y`` its centre).
     - ``@value``: the aggregate value (the total count for ``count_cat``).
     - ``@count``, ``@sum``, ``@mean``, ``@min``, ``@max``: the same value under the name of
       the reduction; ``count_cat`` sets ``@count`` to the total.
@@ -47,3 +64,8 @@ class DatashaderHoverTool(InspectTool):
     attachment = Enum(TooltipAttachment, default="horizontal", help="Where the tooltip sits relative to the cursor.")
     rows = Bool(default=False, help="Also show the nearest row and its hover_columns values.")
     row_radius = Int(default=5, help="How far from the cursor, in screen pixels, a row is looked for.")
+    radius = NonNegative(Int)(
+        default=5,
+        help="How far from the cursor, in screen pixels, the tooltip snaps to a non-empty pixel when the "
+        "pixel under the cursor is empty. 0 reads only the pixel under the cursor.",
+    )
