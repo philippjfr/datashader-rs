@@ -301,6 +301,34 @@ impl Points {
         with_timings(py, out, timings.then_some((None, report)))
     }
 
+    /// `datashader_rs.summary` of `count_cat`, a `(planes, height, width)` uint32 array. The
+    /// counts stay on the GPU and two or three words a pixel come back. The predominance
+    /// planes equal the CPU's; the entropy is computed in float32, so it can differ by one
+    /// step of 4095.
+    #[pyo3(signature = (ncat, x_range, y_range, width, height, kind="predominance", timings=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn summary<'py>(
+        &self,
+        py: Python<'py>,
+        ncat: usize,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        kind: &str,
+        timings: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let kind = crate::summary_kind(kind)?;
+        let canvas = canvas(x_range, y_range, width, height)?;
+        let (data, report) = py
+            .detach(|| datashader_wgpu::summary(&self.ctx, &self.inner, ncat, &canvas, kind))
+            .map_err(py_err)?;
+        let out = PyArray1::from_vec(py, data)
+            .reshape([kind.planes(), height, width])?
+            .into_any();
+        with_timings(py, out, timings.then_some((None, report)))
+    }
+
     /// How mixed the categories of each pixel are, like `datashader_rs.mixing` of
     /// `count_cat`: a `(height, width)` float64 grid, NaN for empty pixels. `measure` is
     /// `"entropy"` or `"purity"`. The counts stay on the GPU and are reduced there in float32,

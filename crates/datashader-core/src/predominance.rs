@@ -13,7 +13,7 @@
 //! keeping lightness and hue) until it fits. Every backend (WGSL, JS) follows the same steps;
 //! they run in f32 there, so a channel can differ by one.
 
-use crate::mixing::Mixing;
+use crate::mixing::{Mixing, SummaryKind, ENTROPY_SCALE};
 use crate::shade::{pack, pmap, scaled_totals, Image, Rgb, ShadeOptions};
 use crate::Error;
 
@@ -182,6 +182,36 @@ fn shade_lightness(
     color: impl Fn(&[u32]) -> (HueChroma, f64) + Sync + Send,
 ) -> Result<Image, Error> {
     crate::check_len("agg", counts.len(), height * width * ncat)?;
+    let n = height * width;
+    if ncat == 0 {
+        opts.validate()?;
+        check_lightness(lightness)?;
+        return Ok(Image {
+            data: vec![0; n],
+            height,
+            width,
+        });
+    }
+    let totals: Vec<u64> = pmap(n, opts.parallel, |i| {
+        counts[i * ncat..(i + 1) * ncat]
+            .iter()
+            .map(|&c| u64::from(c))
+            .sum()
+    });
+    shade_totals(&totals, height, width, lightness, opts, |i| {
+        color(&counts[i * ncat..(i + 1) * ncat])
+    })
+}
+
+/// [`shade_lightness`] from the per-pixel totals, with `color(pixel index)`.
+fn shade_totals(
+    totals: &[u64],
+    height: usize,
+    width: usize,
+    lightness: (f64, f64),
+    opts: &ShadeOptions,
+    color: impl Fn(usize) -> (HueChroma, f64) + Sync + Send,
+) -> Result<Image, Error> {
     opts.validate()?;
     check_lightness(lightness)?;
     let n = height * width;
@@ -190,16 +220,7 @@ fn shade_lightness(
         height,
         width,
     };
-    if ncat == 0 {
-        return Ok(blank());
-    }
-    let totals: Vec<u64> = pmap(n, opts.parallel, |i| {
-        counts[i * ncat..(i + 1) * ncat]
-            .iter()
-            .map(|&c| u64::from(c))
-            .sum()
-    });
-    let Some((scaled, (lo, hi))) = scaled_totals(&totals, opts) else {
+    let Some((scaled, (lo, hi))) = scaled_totals(totals, opts) else {
         return Ok(blank());
     };
     let alpha = opts.alpha as u8;
@@ -214,7 +235,7 @@ fn shade_lightness(
             1.0
         };
         let l = lightness.0 + (lightness.1 - lightness.0) * t;
-        let (hc, scale) = color(&counts[i * ncat..(i + 1) * ncat]);
+        let (hc, scale) = color(i);
         let [r, g, b] = oklch_to_rgb(l, hc, hc.chroma * scale);
         pack(r, g, b, alpha)
     });
@@ -291,6 +312,76 @@ pub fn shade_entropy(
     }
     shade_lightness(counts, height, width, ncat, lightness, opts, |px| {
         let e = Mixing::Entropy.cell(px);
+        let c = ramp_at(stops, e).map(|v| (v + 0.5).floor() as u8);
+        (HueChroma::of(rgb_to_oklab(c)), 1.0)
+    })
+}
+
+fn check_summary(summary: &[u32], height: usize, width: usize, ncat: usize, kind: SummaryKind) -> Result<(), Error> {
+    crate::check_len("summary", summary.len(), kind.planes() * height * width)?;
+    if ncat == 0 || ncat > crate::mixing::SUMMARY_MAX_CATEGORIES {
+        return Err(Error::Invalid(format!("a summary needs ncat in 1..=256, got {ncat}")));
+    }
+    Ok(())
+}
+
+/// [`shade_predominance`] of the [`SummaryKind::Predominance`] summary of the counts
+/// instead of the counts, with the same result.
+pub fn shade_summary_predominance(
+    summary: &[u32],
+    height: usize,
+    width: usize,
+    ncat: usize,
+    colors: &[Rgb],
+    lightness: (f64, f64),
+    opts: &ShadeOptions,
+) -> Result<Image, Error> {
+    check_summary(summary, height, width, ncat, SummaryKind::Predominance)?;
+    if colors.len() < ncat {
+        return Err(Error::Invalid(format!(
+            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
+            colors.len()
+        )));
+    }
+    let hues: Vec<HueChroma> = colors[..ncat]
+        .iter()
+        .map(|&c| HueChroma::of(rgb_to_oklab(c)))
+        .collect();
+    let n = height * width;
+    let totals: Vec<u64> = summary[..n].iter().map(|&t| u64::from(t)).collect();
+    let (others, dominant) = (&summary[n..2 * n], &summary[2 * n..]);
+    shade_totals(&totals, height, width, lightness, opts, |i| {
+        let k = (dominant[i] as usize).min(ncat - 1);
+        if ncat < 2 {
+            return (hues[k], 1.0);
+        }
+        let total = f64::from(summary[i]);
+        let p = (total - f64::from(others[i])) / total;
+        let floor = 1.0 / ncat as f64;
+        (hues[k], ((p - floor) / (1.0 - floor)).clamp(0.0, 1.0))
+    })
+}
+
+/// [`shade_entropy`] of the [`SummaryKind::Entropy`] summary of the counts, whose entropy is
+/// quantized to 12 bits; the colour it picks on the ramp then moves a channel by up to three.
+pub fn shade_summary_entropy(
+    summary: &[u32],
+    height: usize,
+    width: usize,
+    ncat: usize,
+    stops: &[Rgb],
+    lightness: (f64, f64),
+    opts: &ShadeOptions,
+) -> Result<Image, Error> {
+    check_summary(summary, height, width, ncat, SummaryKind::Entropy)?;
+    if stops.is_empty() {
+        return Err(Error::Invalid("cmap needs at least one colour".into()));
+    }
+    let n = height * width;
+    let totals: Vec<u64> = summary[..n].iter().map(|&t| u64::from(t)).collect();
+    let entropy = &summary[n..];
+    shade_totals(&totals, height, width, lightness, opts, |i| {
+        let e = f64::from(entropy[i].min(ENTROPY_SCALE)) / f64::from(ENTROPY_SCALE);
         let c = ramp_at(stops, e).map(|v| (v + 0.5).floor() as u8);
         (HueChroma::of(rgb_to_oklab(c)), 1.0)
     })
@@ -392,5 +483,71 @@ mod tests {
         assert!(shade_entropy(&[1, 2], 1, 1, 2, &[], (0.3, 0.9), &opts).is_err());
         let all_empty = shade_predominance(&[0, 0], 1, 1, 2, &[[0; 3]; 2], (0.3, 0.9), &opts);
         assert_eq!(all_empty.unwrap().data, vec![0]);
+    }
+
+    // A deterministic count_cat grid with pure, mixed, sparse, dense and empty pixels.
+    fn mixed_counts(n: usize, ncat: usize) -> Vec<u32> {
+        let mut state = 0x2545_f491_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        (0..n * ncat)
+            .map(|i| match next() % 7 {
+                0 | 1 => 0,
+                2 => next() % 3,
+                3 => next() % 400,
+                4 => (i % ncat == 2) as u32 * (next() % 90_000),
+                _ => next() % 40,
+            })
+            .collect()
+    }
+
+    fn max_channel_diff(a: &Image, b: &Image) -> u8 {
+        a.data
+            .iter()
+            .zip(&b.data)
+            .map(|(&x, &y)| {
+                let (x, y) = (unpack(x), unpack(y));
+                (0..4).map(|c| x[c].abs_diff(y[c])).max().unwrap()
+            })
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn summary_shading_matches_shading_the_counts() {
+        let (h, w) = (37, 53);
+        let stops = [[0, 0, 80], [200, 40, 160], [255, 240, 80]];
+        let colors = [[0, 200, 255], [76, 255, 76], [255, 60, 60], [255, 76, 255], [255, 228, 76]];
+        for ncat in [1, 2, 5] {
+            let counts = mixed_counts(h * w, ncat);
+            let pred = crate::mixing::summary(&counts, ncat, SummaryKind::Predominance, false).unwrap();
+            let ent = crate::mixing::summary(&counts, ncat, SummaryKind::Entropy, false).unwrap();
+            for how in [How::Linear, How::Log, How::Cbrt, How::EqHist] {
+                let opts = ShadeOptions {
+                    how,
+                    ..ShadeOptions::default()
+                };
+                let full = shade_predominance(&counts, h, w, ncat, &colors, DEFAULT_LIGHTNESS, &opts).unwrap();
+                let compact =
+                    shade_summary_predominance(&pred, h, w, ncat, &colors, DEFAULT_LIGHTNESS, &opts).unwrap();
+                let d = max_channel_diff(&full, &compact);
+                assert_eq!(d, 0, "predominance ncat {ncat} {how:?}");
+                let full = shade_entropy(&counts, h, w, ncat, &stops, DEFAULT_LIGHTNESS, &opts).unwrap();
+                let compact =
+                    shade_summary_entropy(&ent, h, w, ncat, &stops, DEFAULT_LIGHTNESS, &opts).unwrap();
+                                let d = max_channel_diff(&full, &compact);
+                assert!(d <= 3, "entropy ncat {ncat} {how:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn summary_rejects_bad_shapes() {
+        assert!(shade_summary_predominance(&[0; 5], 1, 3, 2, &[[0; 3]; 2], DEFAULT_LIGHTNESS, &ShadeOptions::default()).is_err());
+        assert!(shade_summary_entropy(&[0; 6], 1, 3, 0, &[[0; 3]], DEFAULT_LIGHTNESS, &ShadeOptions::default()).is_err());
     }
 }

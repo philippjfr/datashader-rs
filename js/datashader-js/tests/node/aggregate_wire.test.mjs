@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 
-import { aggregateFromWire, decodeAggregate, readAggregateHeader } from '../../src/datashader.js';
+import { SUMMARY_PLANES, aggregateFromWire, decodeAggregate, readAggregateHeader } from '../../src/datashader.js';
 
 const fixtures = new URL('../../../../tests/fixtures/aggregate-wire/', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', fixtures), 'utf8'));
@@ -17,7 +17,9 @@ for (const c of manifest) {
     const d = await decodeAggregate(bytes);
     assert.equal(d.reduction, c.reduction);
     assert.equal(d.dtype, c.dtype);
-    assert.deepEqual(c.shape, d.ncat ? [d.height, d.width, d.ncat] : [d.height, d.width]);
+    const planes = SUMMARY_PLANES[d.reduction];
+    const shape = planes ? [planes, d.height, d.width] : d.ncat ? [d.height, d.width, d.ncat] : [d.height, d.width];
+    assert.deepEqual(c.shape, shape);
     assert.equal(d.id, BigInt(c.id));
     assert.deepEqual(d.xRange, c.x_range);
     assert.deepEqual(d.yRange, c.y_range);

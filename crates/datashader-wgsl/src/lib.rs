@@ -12,7 +12,8 @@ pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
 pub const RESOLVE: &str = include_str!("resolve.wgsl");
 /// Mixing of a `count_cat` aggregate into one f32 per cell (entropy or purity, NaN = empty):
-/// entry point `mix`, modes [`MIX_ENTROPY`] and [`MIX_PURITY`].
+/// entry point `mix`, modes [`MIX_ENTROPY`], [`MIX_PURITY`], [`MIX_PREDOMINANCE`] and
+/// [`MIX_ENTROPY_SUMMARY`].
 pub const MIXING: &str = include_str!("mixing.wgsl");
 /// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade`,
 /// `pct_hist`, `pct_scan` and `pct_finish`.
@@ -37,6 +38,10 @@ pub const SPREAD_TEXTURE_DECL: &str = "texture_storage_2d<rgba8unorm, write>";
 /// [`MIXING`] modes, in the order of datashader-core's `Mixing`.
 pub const MIX_ENTROPY: u32 = 0;
 pub const MIX_PURITY: u32 = 1;
+/// [`MIXING`] modes writing datashader-core's `mixing::summary`: the predominance planes
+/// (three words per cell) and the entropy planes (two).
+pub const MIX_PREDOMINANCE: u32 = 2;
+pub const MIX_ENTROPY_SUMMARY: u32 = 3;
 /// Workgroup size of [`AGGREGATE`] and [`RESOLVE`] (the default of their `WORKGROUP` override).
 pub const WORKGROUP: u32 = 256;
 /// Words per cell of the `sum_fixed` accumulator: 96-bit sum, count, +-inf flags.
@@ -346,6 +351,8 @@ pub fn js_module() -> String {
         ("SUM_STRIDE", SUM_STRIDE as i64),
         ("MIX_ENTROPY", MIX_ENTROPY as i64),
         ("MIX_PURITY", MIX_PURITY as i64),
+        ("MIX_PREDOMINANCE", MIX_PREDOMINANCE as i64),
+        ("MIX_ENTROPY_SUMMARY", MIX_ENTROPY_SUMMARY as i64),
         ("FLAG_HAS_VALUES", FLAG_HAS_VALUES as i64),
         ("FLAG_PRECISE", FLAG_PRECISE as i64),
         ("FLAG_MASK", FLAG_MASK as i64),

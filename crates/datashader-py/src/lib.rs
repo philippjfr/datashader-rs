@@ -18,6 +18,7 @@ mod server;
 mod stats;
 
 use columns::{with_floats, Column};
+use datashader_core::mixing::SummaryKind;
 use datashader_core::{Canvas, Error, Mixing, Options, Output, Reduction, Strategy};
 use numpy::{
     PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray3, PyReadwriteArray1,
@@ -166,6 +167,45 @@ fn mixing<'py>(
     Ok(PyArray1::from_vec(py, out).reshape([h, w])?.into_any())
 }
 
+pub(crate) fn summary_kind(name: &str) -> PyResult<SummaryKind> {
+    match name {
+        "predominance" => Ok(SummaryKind::Predominance),
+        "entropy" => Ok(SummaryKind::Entropy),
+        _ => Err(PyValueError::new_err(format!(
+            "unknown summary {name:?}, expected predominance or entropy"
+        ))),
+    }
+}
+
+/// What the predominance or entropy shading needs of a `(height, width, ncat)` uint32 count
+/// grid, as a `(planes, height, width)` uint32 array. `"predominance"`: the totals, the
+/// totals minus the largest counts, and the dominant categories (the first with the largest
+/// count). `"entropy"`: the totals and the normalised entropies scaled to 0-4095. Empty pixels
+/// are 0 in every plane. The aggregate wire format sends them as `predominance` and
+/// `entropy_count`. At most 256 categories.
+#[pyfunction]
+#[pyo3(signature = (counts, kind="predominance"))]
+fn summary<'py>(
+    py: Python<'py>,
+    counts: PyReadonlyArray3<'py, u32>,
+    kind: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let kind = summary_kind(kind)?;
+    let [h, w, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
+    let owned;
+    let data = match counts.as_slice() {
+        Ok(s) => s,
+        Err(_) => {
+            owned = counts.as_array().iter().copied().collect::<Vec<u32>>();
+            &owned[..]
+        }
+    };
+    let out = py
+        .detach(|| datashader_core::mixing::summary(data, ncat, kind, true))
+        .map_err(value_error)?;
+    Ok(PyArray1::from_vec(py, out).reshape([kind.planes(), h, w])?.into_any())
+}
+
 /// `mixing(points_count_cat(...), measure)` in one call, without returning the counts.
 #[pyfunction]
 #[pyo3(signature = (
@@ -288,6 +328,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
     m.add_function(wrap_pyfunction!(mixing, m)?)?;
+    m.add_function(wrap_pyfunction!(summary, m)?)?;
     m.add_function(wrap_pyfunction!(points_mixing, m)?)?;
     m.add_function(wrap_pyfunction!(assign_label, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;

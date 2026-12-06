@@ -136,9 +136,11 @@ fn parse_name<T>(kind: &str, name: &str, f: impl Fn(&str) -> Option<T>) -> PyRes
 }
 
 /// Encodes a C-contiguous uint32, float32 or float64 aggregate of shape `(height, width)`
-/// or, for count_cat, `(height, width, ncat)` into the aggregate wire format.
+/// or, for count_cat, `(height, width, ncat)` into the aggregate wire format. The summaries
+/// `predominance` and `entropy_count` (see `summary`) are `(planes, height, width)` uint32
+/// arrays and need `ncat`.
 #[pyfunction]
-#[pyo3(signature = (agg, reduction, x_range, y_range, id=0, codec="deflate", level=1, filters=None))]
+#[pyo3(signature = (agg, reduction, x_range, y_range, id=0, codec="deflate", level=1, filters=None, ncat=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_aggregate<'py>(
     py: Python<'py>,
@@ -150,6 +152,7 @@ pub fn encode_aggregate<'py>(
     codec: &str,
     level: u32,
     filters: Option<u8>,
+    ncat: Option<u32>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let reduction = parse_name("reduction", reduction, WireReduction::from_name)?;
     let codec = parse_name("codec", codec, Codec::from_name)?;
@@ -164,10 +167,33 @@ pub fn encode_aggregate<'py>(
         id: u64,
         x_range: (f64, f64),
         y_range: (f64, f64),
+        ncat: Option<u32>,
     ) -> PyResult<Meta> {
         let dim = |i: usize| {
             u32::try_from(shape[i]).map_err(|_| PyValueError::new_err("aggregate is too large"))
         };
+        if let Some(kind) = reduction.summary() {
+            let (Some(ncat), [planes, _, _]) = (ncat, shape) else {
+                return Err(PyValueError::new_err(
+                    "a summary is a (planes, height, width) array and needs ncat",
+                ));
+            };
+            if *planes != kind.planes() {
+                return Err(PyValueError::new_err(format!(
+                    "a {reduction} summary has {} planes, got {planes}",
+                    kind.planes()
+                )));
+            }
+            return Ok(Meta {
+                reduction,
+                width: dim(2)?,
+                height: dim(1)?,
+                ncat,
+                id,
+                x_range,
+                y_range,
+            });
+        }
         let ncat = match shape.len() {
             2 => 0,
             3 => dim(2)?,
@@ -190,7 +216,7 @@ pub fn encode_aggregate<'py>(
     macro_rules! encode_as {
         ($t:ty, $variant:ident) => {
             if let Ok(arr) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
-                let meta = meta_for(arr.shape(), reduction, id, x_range, y_range)?;
+                let meta = meta_for(arr.shape(), reduction, id, x_range, y_range, ncat)?;
                 let data = arr
                     .as_slice()
                     .map_err(|_| PyValueError::new_err("aggregate must be C-contiguous"))?;

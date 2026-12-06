@@ -95,6 +95,88 @@ impl fmt::Display for Mixing {
     }
 }
 
+/// Most categories a [`summary`] can name.
+pub const SUMMARY_MAX_CATEGORIES: usize = 256;
+
+/// Bits of the quantized entropy in an [`SummaryKind::Entropy`] summary.
+pub const ENTROPY_BITS: u32 = 12;
+/// The largest quantized entropy, standing for 1.
+pub const ENTROPY_SCALE: u32 = (1 << ENTROPY_BITS) - 1;
+
+/// A value in `[0, 1]` in [`ENTROPY_BITS`] bits, rounded to nearest.
+#[inline]
+pub fn quantize_unit(v: f64) -> u32 {
+    (v.clamp(0.0, 1.0) * ENTROPY_SCALE as f64 + 0.5).floor() as u32
+}
+
+/// What a [`summary`] of per-pixel category counts keeps: just what one count_cat shading
+/// needs, as planes of one u32 per pixel. Every plane is 0 for an empty pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SummaryKind {
+    /// For predominance shading: the total, the total minus the largest count (0 for a pure
+    /// pixel, so the plane compresses like a sparse count grid), and the dominant category
+    /// (the first with the largest count). The purity follows exactly.
+    Predominance,
+    /// For entropy shading: the total and the normalised entropy in [`ENTROPY_BITS`] bits
+    /// ([`quantize_unit`] of [`Mixing::Entropy`]).
+    Entropy,
+}
+
+impl SummaryKind {
+    /// u32 planes per pixel.
+    pub fn planes(self) -> usize {
+        match self {
+            Self::Predominance => 3,
+            Self::Entropy => 2,
+        }
+    }
+
+    /// The planes of one pixel's counts.
+    #[inline]
+    pub fn cell(self, counts: &[u32]) -> [u32; 3] {
+        let (mut k, mut top, mut total) = (0usize, 0u32, 0u64);
+        for (j, &c) in counts.iter().enumerate() {
+            if c > top {
+                top = c;
+                k = j;
+            }
+            total += u64::from(c);
+        }
+        if total == 0 {
+            return [0; 3];
+        }
+        // Fewer than 2^32 points reach a pixel (point counts are u32 everywhere).
+        let total = total.min(u64::from(u32::MAX)) as u32;
+        match self {
+            Self::Predominance => [total, total - top, k as u32],
+            Self::Entropy => [total, quantize_unit(Mixing::Entropy.cell(counts)), 0],
+        }
+    }
+}
+
+/// The [`SummaryKind`] planes of a count_cat aggregate (`ncat` contiguous counts per pixel),
+/// plane after plane: `kind.planes() * pixels` words. They carry what the predominance or
+/// entropy shading needs in 8 or 12 bytes a pixel instead of `4 * ncat`, and are what the
+/// aggregate wire format sends as `predominance` and `entropy_count`.
+pub fn summary(counts: &[u32], ncat: usize, kind: SummaryKind, parallel: bool) -> Result<Vec<u32>, Error> {
+    if ncat == 0 || ncat > SUMMARY_MAX_CATEGORIES || !counts.len().is_multiple_of(ncat) {
+        return Err(Error::Invalid(format!(
+            "{} counts are not a whole number of pixels with ncat {ncat} (1 to {SUMMARY_MAX_CATEGORIES})",
+            counts.len()
+        )));
+    }
+    let n = counts.len() / ncat;
+    let cells = crate::shade::pmap(n, parallel, |i| kind.cell(&counts[i * ncat..(i + 1) * ncat]));
+    let planes = kind.planes();
+    let mut out = vec![0u32; planes * n];
+    for (i, cell) in cells.into_iter().enumerate() {
+        for (p, &v) in cell[..planes].iter().enumerate() {
+            out[p * n + i] = v;
+        }
+    }
+    Ok(out)
+}
+
 impl CategoricalGrid {
     /// The [`Mixing`] measure of every pixel, as an [`Output::F64`] grid with NaN for empty
     /// pixels (every pixel when `ncat` is 0).
@@ -209,5 +291,21 @@ mod tests {
             assert_eq!(m.to_string(), m.name());
         }
         assert!("count".parse::<Mixing>().is_err());
+    }
+
+    #[test]
+    fn summary_planes() {
+        let counts = [0, 3, 1, 0, 0, 0, 2, 2, 0, 5, 0, 0];
+        let s = summary(&counts, 3, SummaryKind::Predominance, false).unwrap();
+        // Totals, totals minus the top count, dominant categories (ties go to the first).
+        assert_eq!(s, [4, 0, 4, 5, 1, 0, 2, 0, 1, 0, 0, 0]);
+        let e = summary(&counts, 3, SummaryKind::Entropy, false).unwrap();
+        let q = |c: &[u32]| quantize_unit(Mixing::Entropy.cell(c));
+        assert_eq!(e, [4, 0, 4, 5, q(&[0, 3, 1]), 0, q(&[2, 2, 0]), 0]);
+        for kind in [SummaryKind::Predominance, SummaryKind::Entropy] {
+            assert_eq!(summary(&counts, 3, kind, true).unwrap(), summary(&counts, 3, kind, false).unwrap());
+            assert!(summary(&counts, 5, kind, false).is_err());
+            assert!(summary(&[0; 257], 257, kind, false).is_err());
+        }
     }
 }

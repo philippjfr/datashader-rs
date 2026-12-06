@@ -153,3 +153,132 @@ function rampAt(stops, e, out) {
   const w = pos - k;
   for (let ch = 0; ch < 3; ch++) out[ch] = Math.floor(stops[k][ch] + (stops[k + 1][ch] - stops[k][ch]) * w + 0.5);
 }
+
+// The largest quantized entropy of an entropy_count summary (12 bits), standing for 1.
+const ENTROPY_SCALE = 4095;
+// Lightness levels of the gamut table; the largest chroma that fits is interpolated between.
+const GAMUT_LEVELS = 1024;
+
+// The linear value from which each 8-bit sRGB code is the rounded one, so that a channel
+// converts with a table lookup and at most a few comparisons instead of a pow.
+let srgbThresholds = null;
+let srgbStart = null;
+const SRGB_INDEX = 4096;
+
+function srgbTables() {
+  if (srgbThresholds) return;
+  srgbThresholds = new Float64Array(257);
+  for (let b = 0; b < 256; b++) srgbThresholds[b] = toLinear((b + 0.5) / 255);
+  srgbThresholds[256] = Infinity;
+  srgbStart = new Uint8Array(SRGB_INDEX + 1);
+  let b = 0;
+  for (let i = 0; i <= SRGB_INDEX; i++) {
+    while (b < 255 && srgbThresholds[b] <= i / SRGB_INDEX) b++;
+    srgbStart[i] = b;
+  }
+}
+
+// floor(toSrgb(clamp(v, 0, 1)) * 255 + 0.5), as oklchToRgb rounds.
+function linearToByte(v) {
+  if (!(v > 0)) return 0;
+  if (v >= 1) return 255;
+  let b = srgbStart[Math.floor(v * SRGB_INDEX)];
+  while (v >= srgbThresholds[b]) b++;
+  return b;
+}
+
+// The largest chroma along (cos, sin) that fits sRGB at lightness L, by the same bisection as
+// oklchToRgb, starting from chroma c.
+function maxChroma(L, cos, sin, c) {
+  if (inGamut(oklabToLinear(L, c * cos, c * sin, scratch))) return c;
+  let lo = 0;
+  let hi = c;
+  for (let it = 0; it < GAMUT_STEPS; it++) {
+    const mid = 0.5 * (lo + hi);
+    if (inGamut(oklabToLinear(L, mid * cos, mid * sin, scratch))) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Shades a summary aggregate (planes of the totals, then for predominance the totals minus
+ * the largest counts and the dominant categories, for entropy the 12-bit entropies; see
+ * datashader_core::mixing::summary) like shadeLightness shades the counts it summarises.
+ * `t(i)` is the normalised total. Predominance reads the largest in-gamut chroma of each
+ * category's hue from a table over lightness instead of bisecting per pixel, and converts to
+ * sRGB through a threshold table; both stay within one 8-bit step.
+ * @returns {Uint8ClampedArray}
+ */
+export function shadeSummaryLightness({ width, height, ncat, data }, t, { shading, colors, stops, lightness, alpha }) {
+  srgbTables();
+  const n = width * height;
+  const img = new Uint8ClampedArray(n * 4);
+  const out32 = new Uint32Array(img.buffer);
+  const [l0, l1] = lightness;
+  if (!(l0 >= 0 && l0 <= 1 && l1 >= 0 && l1 <= 1)) throw new Error('lightness must be between 0 and 1');
+  const totals = data.subarray(0, n);
+  const second = data.subarray(n, 2 * n);
+  const dominant = shading === 'predominance' ? data.subarray(2 * n, 3 * n) : null;
+  const floorP = 1 / ncat;
+  const dl = l1 - l0;
+  let hues = null;
+  let gamut = null;
+  if (shading === 'predominance') {
+    hues = colors.slice(0, ncat).map(hueChroma);
+    // gamut[k][j]: largest chroma of hue k at lightness l0 + dl * j / (GAMUT_LEVELS - 1).
+    gamut = hues.map(([cos, sin, c]) => {
+      const g = new Float64Array(GAMUT_LEVELS + 1);
+      for (let j = 0; j < GAMUT_LEVELS; j++) g[j] = maxChroma(l0 + (dl * j) / (GAMUT_LEVELS - 1), cos, sin, c);
+      g[GAMUT_LEVELS] = g[GAMUT_LEVELS - 1];
+      return g;
+    });
+  }
+  // Entropy: hue and chroma of the 8-bit ramp colour at each quantized entropy.
+  const ramp = shading === 'entropy' ? new Float64Array((ENTROPY_SCALE + 1) * 3) : null;
+  if (ramp) {
+    const px = [0, 0, 0];
+    for (let e = 0; e <= ENTROPY_SCALE; e++) {
+      rampAt(stops, e / ENTROPY_SCALE, px);
+      ramp.set(hueChroma(px), e * 3);
+    }
+  }
+  const lin = [0, 0, 0];
+  const a24 = (alpha & 255) * 0x1000000;
+  for (let row = 0; row < height; row++) {
+    const dst = (height - 1 - row) * width;
+    for (let col = 0; col < width; col++) {
+      const i = row * width + col;
+      const total = totals[i];
+      if (total === 0) continue;
+      const tt = t(i);
+      const L = l0 + dl * tt;
+      let cos;
+      let sin;
+      let c;
+      if (hues) {
+        const k = Math.min(dominant[i], ncat - 1);
+        const p = (total - second[i]) / total;
+        const s = ncat < 2 ? 1 : Math.min(Math.max((p - floorP) / (1 - floorP), 0), 1);
+        const h = hues[k];
+        cos = h[0];
+        sin = h[1];
+        c = h[2] * s;
+        const pos = tt * (GAMUT_LEVELS - 1);
+        const j = Math.min(Math.floor(pos), GAMUT_LEVELS - 1);
+        const g = gamut[k];
+        const cmax = g[j] + (g[j + 1] - g[j]) * (pos - j);
+        if (c > cmax) c = cmax;
+        oklabToLinear(L, c * cos, c * sin, lin);
+      } else {
+        const e = Math.min(second[i], ENTROPY_SCALE) * 3;
+        cos = ramp[e];
+        sin = ramp[e + 1];
+        c = maxChroma(L, cos, sin, ramp[e + 2]);
+        oklabToLinear(L, c * cos, c * sin, lin);
+      }
+      out32[dst + col] = (linearToByte(lin[0]) | (linearToByte(lin[1]) << 8) | (linearToByte(lin[2]) << 16)) + a24;
+    }
+  }
+  return img;
+}

@@ -55,7 +55,7 @@ mod error;
 pub mod index;
 mod kernels;
 mod layout;
-mod mixing;
+pub mod mixing;
 pub mod predominance;
 pub mod pyramid;
 pub mod quant;

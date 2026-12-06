@@ -48,6 +48,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub use datashader_core::mixing::SummaryKind;
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Mixing, Output, Reduction};
 pub use label::Labeler;
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,9 +146,31 @@ struct MixParams {
 /// readback, so only `cells` words come back.
 #[derive(Clone, Copy, Debug)]
 struct MixPass {
-    measure: Mixing,
+    /// `MIX_*` of datashader-wgsl.
+    mode: u32,
     ncat: u32,
     cells: usize,
+    /// Output words per cell: 1, or 2 for the summary.
+    words: usize,
+}
+
+impl MixPass {
+    fn measure(measure: Mixing, ncat: u32, cells: usize) -> Self {
+        let mode = match measure {
+            Mixing::Entropy => datashader_wgsl::MIX_ENTROPY,
+            Mixing::Purity => datashader_wgsl::MIX_PURITY,
+        };
+        Self {
+            mode,
+            ncat,
+            cells,
+            words: 1,
+        }
+    }
+
+    fn out_bytes(&self) -> usize {
+        self.cells.max(1) * self.words * 4
+    }
 }
 
 /// Timestamp queries around the compute pass.
@@ -1228,7 +1251,7 @@ async fn run<T>(
     // The mixing result: one f32 per cell, read back instead of the counters.
     let mixed = match mix {
         Some(m) => {
-            let mbytes = m.cells.max(1) * 4;
+            let mbytes = m.out_bytes();
             if let Err(e) = ctx.check_budget(&[(mbytes, true)]) {
                 ctx.put_scratch(scratch);
                 return Err(e);
@@ -1405,10 +1428,7 @@ async fn run<T>(
         let params = MixParams {
             n: m.cells as u32,
             ncat: m.ncat,
-            mode: match m.measure {
-                Mixing::Entropy => datashader_wgsl::MIX_ENTROPY,
-                Mixing::Purity => datashader_wgsl::MIX_PURITY,
-            },
+            mode: m.mode,
             nan_bits: 0x7fc0_0000,
         };
         let ubuf = ctx
@@ -1479,7 +1499,7 @@ async fn run<T>(
     }
     let data = match &mixed {
         Some((m, res)) => {
-            ctx.read(&res.buf, &scratch.staging.buf, m.cells.max(1) * 4, decode)
+            ctx.read(&res.buf, &scratch.staging.buf, m.out_bytes(), decode)
                 .await?
         }
         None => {
@@ -1704,11 +1724,7 @@ async fn mixing_impl(
     check_cells(words)?;
     let mut params = pts.params(canvas, ncat as u32);
     params.flags |= flags;
-    let mix = MixPass {
-        measure,
-        ncat: ncat as u32,
-        cells,
-    };
+    let mix = MixPass::measure(measure, ncat as u32, cells);
     let decode = |raw: &[u32]| {
         raw[..cells]
             .iter()
@@ -1734,6 +1750,61 @@ async fn mixing_impl(
         },
         report,
     ))
+}
+
+/// The `kind` summary of the points' count_cat aggregate, like
+/// `datashader_core::mixing::summary` of [`count_cat`], plane after plane. The counters stay
+/// on the device and `kind.planes()` words a pixel come back instead of `ncat`. The
+/// predominance planes are exact; the entropy is computed in `f32`, so its 12-bit value can
+/// differ from datashader-core's by one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn summary(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    kind: SummaryKind,
+) -> Result<(Vec<u32>, Report), Error> {
+    pollster::block_on(summary_async(ctx, pts, ncat, canvas, kind))
+}
+
+/// See [`summary`].
+pub async fn summary_async(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    kind: SummaryKind,
+) -> Result<(Vec<u32>, Report), Error> {
+    if pts.codes.is_none() {
+        return Err(Error::Unsupported(
+            "summary needs category codes (Points::with_codes)".into(),
+        ));
+    }
+    if ncat == 0 || ncat > datashader_core::mixing::SUMMARY_MAX_CATEGORIES {
+        return Err(Error::Unsupported(format!(
+            "a summary needs ncat in 1..=256, got {ncat}"
+        )));
+    }
+    let cells = canvas.cells();
+    check_cells(cells)?;
+    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
+    check_cells(words)?;
+    let params = pts.params(canvas, ncat as u32);
+    let planes = kind.planes();
+    let mix = MixPass {
+        mode: match kind {
+            SummaryKind::Predominance => datashader_wgsl::MIX_PREDOMINANCE,
+            SummaryKind::Entropy => datashader_wgsl::MIX_ENTROPY_SUMMARY,
+        },
+        ncat: ncat as u32,
+        cells,
+        words: planes,
+    };
+    let decode = |raw: &[u32]| raw[..planes * cells].to_vec();
+    // The staging buffer is sized for the counters; with few categories a summary is larger.
+    let words = words.max(planes * cells);
+    run(ctx, pts, Kernel::CountCat, params, None, words, Some(mix), decode).await
 }
 
 fn too_big() -> Error {

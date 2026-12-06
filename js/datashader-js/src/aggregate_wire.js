@@ -8,7 +8,9 @@ export const AGGREGATE_WIRE_HEADER_BYTES = 96;
 export const AGGREGATE_WIRE_MAX_BYTES = 2 ** 31;
 
 const MAGIC = [0x44, 0x53, 0x41, 0x47]; // "DSAG"
-const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat', 'entropy', 'purity'];
+const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat', 'entropy', 'purity', 'predominance', 'entropy_count'];
+/** u32 planes per pixel of the summaries of a count_cat aggregate. */
+export const SUMMARY_PLANES = Object.freeze({ predominance: 3, entropy_count: 2 });
 const DTYPES = ['uint32', 'float32', 'float64'];
 const DTYPE_SIZE = [4, 4, 8];
 const CODECS = ['none', 'deflate'];
@@ -19,13 +21,13 @@ const FILTER_SHUFFLE = 2;
  * @typedef {object} AggregateWireHeader
  * @property {number} version
  * @property {number} headerBytes
- * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat' | 'entropy' | 'purity'} reduction
+ * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} reduction
  * @property {'uint32' | 'float32' | 'float64'} dtype
  * @property {'none' | 'deflate'} codec
  * @property {number} filters Bitmask: 1 delta, 2 byte shuffle.
  * @property {number} width
  * @property {number} height
- * @property {number} ncat 0 for a (height, width) grid.
+ * @property {number} ncat 0 for a (height, width) grid, the number of categories for count_cat and the summaries.
  * @property {bigint} id Request id echoed by the server.
  * @property {[number, number]} xRange
  * @property {[number, number]} yRange
@@ -69,20 +71,26 @@ export function readAggregateHeader(buf) {
   if (!reduction) throw new Error(`unknown reduction code ${bytes[8]}`);
   if (!dtype) throw new Error(`unknown dtype code ${bytes[9]}`);
   if (!codec) throw new Error(`unknown codec ${bytes[10]}`);
-  const counts = reduction === 'count' || reduction === 'count_cat';
+  const planes = SUMMARY_PLANES[/** @type {keyof typeof SUMMARY_PLANES} */ (reduction)] ?? 0;
+  const counts = reduction === 'count' || reduction === 'count_cat' || planes > 0;
   if (counts !== (dtype === 'uint32')) throw new Error(`${reduction} aggregates cannot be ${dtype}`);
   if (filters & ~(FILTER_DELTA | FILTER_SHUFFLE)) throw new Error(`unknown filter bits ${filters}`);
   if (filters & FILTER_DELTA && dtype !== 'uint32') throw new Error('the delta filter only applies to uint32');
   const width = dv.getUint32(12, true);
   const height = dv.getUint32(16, true);
   const ncat = dv.getUint32(20, true);
-  if ((reduction === 'count_cat') !== ncat > 0) {
-    throw new Error('ncat must be positive for count_cat and 0 otherwise');
+  const categorical = reduction === 'count_cat' || planes > 0;
+  if (categorical !== ncat > 0) {
+    throw new Error('ncat must be positive for count_cat and the summaries and 0 otherwise');
+  }
+  if (planes > 0 && (ncat > 256 || filters & FILTER_DELTA)) {
+    throw new Error('a summary has at most 256 categories and no delta filter');
   }
   const rawBytes = Number(dv.getBigUint64(80, true));
   const payloadBytes = Number(dv.getBigUint64(88, true));
   // Exact as a double up to 2^53, far above the size limit checked next.
-  const expected = width * height * Math.max(ncat, 1) * DTYPE_SIZE[bytes[9]];
+  const perPixel = planes || Math.max(ncat, 1);
+  const expected = width * height * perPixel * DTYPE_SIZE[bytes[9]];
   if (rawBytes !== expected) {
     throw new Error(`raw_bytes is ${rawBytes}, expected ${expected} for the shape and dtype`);
   }
@@ -162,43 +170,142 @@ function unshuffle(src, size) {
 
 const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
+// Inflate, unshuffle and undo the delta filter: the payload bytes to the raw little-endian
+// elements. Self-contained (helpers come in as arguments), so that its source also runs in the
+// decode worker after bundling and minification.
+async function decodePayload(payload, plan, inflateFn, unshuffleFn) {
+  let raw;
+  if (plan.deflate) {
+    raw = await inflateFn(payload, plan.rawBytes);
+  } else {
+    if (payload.length !== plan.rawBytes) {
+      throw new Error(`payload is ${payload.length} bytes, expected ${plan.rawBytes}`);
+    }
+    raw = payload.slice();
+  }
+  if (plan.shuffle) raw = unshuffleFn(raw, plan.size);
+  if (plan.delta) {
+    const u = new Uint32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+    // Uint32Array stores wrap modulo 2^32, matching the encoder's wrapping subtraction.
+    for (let i = plan.stride; i < u.length; i++) u[i] = u[i] + u[i - plan.stride];
+  }
+  return raw;
+}
+
+function plan(header) {
+  return {
+    deflate: header.codec === 'deflate',
+    rawBytes: header.rawBytes,
+    shuffle: (header.filters & FILTER_SHUFFLE) !== 0,
+    size: DTYPE_SIZE[DTYPES.indexOf(header.dtype)],
+    delta: (header.filters & FILTER_DELTA) !== 0,
+    stride: Math.max(header.ncat, 1),
+  };
+}
+
+function typed(header, raw) {
+  if (header.dtype === 'uint32') return new Uint32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+  if (header.dtype === 'float32') return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+  return new Float64Array(raw.buffer, raw.byteOffset, raw.length / 8);
+}
+
 /**
  * Decodes an aggregate from the server. `data` is row-major (height, width), or
  * (height, width, ncat) for count_cat, with row 0 at yRange[0]; float aggregates keep NaN
- * for empty cells. The id is a BigInt.
+ * for empty cells. The summaries are planes of height * width words: predominance the
+ * totals, the totals minus the largest counts and the dominant categories, entropy_count the
+ * totals and the entropies in 12 bits. The id is a BigInt.
+ *
+ * With `worker: true` the payload is inflated and unfiltered in a shared Web Worker, so the
+ * calling thread never blocks on it; the compressed payload is copied there and the decoded
+ * buffer transferred back. Without Worker support it decodes here.
  * @param {ArrayBuffer | ArrayBufferView} buf
+ * @param {{worker?: boolean}} [options]
  * @returns {Promise<DecodedAggregate>}
  */
-export async function decodeAggregate(buf) {
+export async function decodeAggregate(buf, { worker = false } = {}) {
   if (!littleEndian) throw new Error('decodeAggregate needs a little-endian platform');
   const bytes = asBytes(buf);
   const header = readAggregateHeader(bytes);
   const payload = bytes.subarray(header.headerBytes, header.headerBytes + header.payloadBytes);
-  let raw;
-  if (header.codec === 'deflate') {
-    raw = await inflate(payload, header.rawBytes);
-  } else {
-    if (payload.length !== header.rawBytes) {
-      throw new Error(`payload is ${payload.length} bytes, expected ${header.rawBytes}`);
-    }
-    raw = payload.slice();
+  const p = plan(header);
+  const off = worker ? decodeWorker() : null;
+  const raw = off ? await off.decode(payload, p) : await decodePayload(payload, p, inflate, unshuffle);
+  return { ...header, data: typed(header, raw) };
+}
+
+/** @type {{decode: (payload: Uint8Array, plan: object) => Promise<Uint8Array>} | null | undefined} */
+let sharedWorker;
+
+// The decode worker, started on first use from the source of decodePayload and its helpers;
+// null where Workers or Blob URLs are unavailable (Node, restrictive CSPs).
+function decodeWorker() {
+  if (sharedWorker !== undefined) return sharedWorker;
+  sharedWorker = null;
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL?.createObjectURL !== 'function') {
+    return null;
   }
-  const size = DTYPE_SIZE[DTYPES.indexOf(header.dtype)];
-  if (header.filters & FILTER_SHUFFLE) raw = unshuffle(raw, size);
-  /** @type {Uint32Array | Float32Array | Float64Array} */
-  let data;
-  if (header.dtype === 'uint32') {
-    const u = new Uint32Array(raw.buffer, raw.byteOffset, raw.length / 4);
-    if (header.filters & FILTER_DELTA) {
-      const stride = Math.max(header.ncat, 1);
-      // Uint32Array stores wrap modulo 2^32, matching the encoder's wrapping subtraction.
-      for (let i = stride; i < u.length; i++) u[i] = u[i] + u[i - stride];
-    }
-    data = u;
-  } else if (header.dtype === 'float32') {
-    data = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
-  } else {
-    data = new Float64Array(raw.buffer, raw.byteOffset, raw.length / 8);
+  const src = `const decodePayload = (${decodePayload});
+const inflate = (${inflate});
+const unshuffle = (${unshuffle});
+self.onmessage = async (e) => {
+  const { id, payload, plan } = e.data;
+  try {
+    const raw = await decodePayload(payload, plan, inflate, unshuffle);
+    const out = raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength ? raw : raw.slice();
+    self.postMessage({ id, raw: out.buffer }, [out.buffer]);
+  } catch (err) {
+    self.postMessage({ id, error: err instanceof Error ? err.message : String(err) });
   }
-  return { ...header, data };
+};
+`;
+  let w;
+  try {
+    const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    w = new Worker(url);
+    URL.revokeObjectURL(url);
+  } catch {
+    return null;
+  }
+  /** @type {Map<number, {resolve: (v: Uint8Array) => void, reject: (e: Error) => void}>} */
+  const pending = new Map();
+  let next = 0;
+  const failAll = (/** @type {string} */ msg) => {
+    for (const { reject } of pending.values()) reject(new Error(msg));
+    pending.clear();
+  };
+  w.onmessage = (e) => {
+    const { id, raw, error } = e.data;
+    const job = pending.get(id);
+    if (!job) return;
+    pending.delete(id);
+    if (error) job.reject(new Error(error));
+    else job.resolve(new Uint8Array(raw));
+  };
+  w.onerror = (e) => {
+    e.preventDefault?.();
+    // A worker that cannot start (blocked by a CSP, say) fails every job; later calls decode
+    // on the calling thread.
+    sharedWorker = null;
+    failAll(`aggregate decode worker failed: ${e.message ?? e}`);
+    w.terminate();
+  };
+  sharedWorker = {
+    decode(payload, p) {
+      const id = next++;
+      // A copy: the caller's buffer (a Bokeh property, say) must stay usable.
+      const copy = payload.slice();
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        w.postMessage({ id, payload: copy, plan: p }, [copy.buffer]);
+      }).catch((err) => {
+        // Decode here if the worker went away; a corrupt payload fails here too.
+        if (String(err?.message).startsWith('aggregate decode worker failed')) {
+          return decodePayload(payload, p, inflate, unshuffle);
+        }
+        throw err;
+      });
+    },
+  };
+  return sharedWorker;
 }
