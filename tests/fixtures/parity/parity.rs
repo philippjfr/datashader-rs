@@ -133,3 +133,21 @@ pub fn check_f64(id: &str, agg: &str, got: &[f64], want: &[u8]) {
         );
     }
 }
+
+/// Whether `agg` is a mixing measure of the count_cat aggregate (`entropy`, `purity`).
+pub fn is_mixing(agg: &str) -> bool {
+    agg == "entropy" || agg == "purity"
+}
+
+/// Cell-by-cell equality within `tol`, NaN equal to NaN: for the mixing measures, whose
+/// logarithms and divisions round differently across backends.
+pub fn check_close(id: &str, got: &[f64], want: &[u8], tol: f64) {
+    let w = f64s(want);
+    assert_eq!(got.len(), w.len(), "{id}");
+    for (i, (a, b)) in got.iter().zip(&w).enumerate() {
+        assert!(
+            (a - b).abs() <= tol || (a.is_nan() && b.is_nan()),
+            "{id}[{i}]: {a} != {b}"
+        );
+    }
+}

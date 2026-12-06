@@ -29,6 +29,9 @@
 //! as numba does for float32 columns. Results are row-major `Vec`s with their shape:
 //! [`Grid`] for [`aggregate`] and [`CategoricalGrid`] for [`count_cat`].
 //!
+//! [`CategoricalGrid::mixing`] reduces per-category counts to how mixed each pixel is
+//! ([`Mixing::Entropy`] or [`Mixing::Purity`]).
+//!
 //! [`shade`] and [`spread`] turn aggregates into images like datashader's `tf.shade`,
 //! `tf.spread`, `tf.dynspread` and `tf.set_background`.
 //!
@@ -52,6 +55,7 @@ mod error;
 pub mod index;
 mod kernels;
 mod layout;
+mod mixing;
 mod reduction;
 pub mod selection;
 pub mod shade;
@@ -66,6 +70,7 @@ pub use crate::axis::{Axis, Canvas};
 pub use crate::error::Error;
 pub use crate::index::GridIndex;
 pub use crate::layout::Output;
+pub use crate::mixing::Mixing;
 pub use crate::reduction::Reduction;
 pub use crate::strategy::{Kind, LayoutKind, Strategy, Tuning};
 

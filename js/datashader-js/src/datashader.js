@@ -33,6 +33,9 @@ import {
   FLAG_MASK_CATEGORY,
   FLAG_MASK_INVERT,
   FLAG_PRECISE,
+  MIX_ENTROPY,
+  MIX_PURITY,
+  MIXING_WGSL,
   RESOLVE_WGSL,
   SUM_STRIDE,
   WORKGROUP,
@@ -66,7 +69,7 @@ const UPLOAD_CHUNK = 1 << 22;
 const MAX_DISPATCH_X = 65535;
 
 /**
- * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat'} Reduction
+ * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'entropy' | 'purity'} Reduction
  * @typedef {'auto' | 'webgpu' | 'wasm' | 'cpu' | (string & {})} BackendName
  *   'auto' tries the registered auto backends in order (WebGPU, then 'wasm' when
  *   datashader-js/wasm is imported, then CPU). Other names come
@@ -118,7 +121,17 @@ const MAX_DISPATCH_X = 65535;
  * Reductions accepted by {@link Canvas#points}.
  * @type {Reduction[]}
  */
-export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat'];
+export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'entropy', 'purity'];
+
+/**
+ * Reductions of the per-category counts that measure how mixed the categories of each pixel
+ * are, as float aggregates in [0, 1] with NaN for empty pixels: 'entropy' is the Shannon
+ * entropy of the category shares divided by ln(ncat) (0 for a pure pixel, 1 when all ncat
+ * categories are equally represented), 'purity' the share of the most frequent category.
+ * They need categories like count_cat.
+ * @type {readonly Reduction[]}
+ */
+export const MIXING_REDUCTIONS = Object.freeze(['entropy', 'purity']);
 
 /**
  * Reductions of the JS CPU backend. The backend is frozen as the fallback for pages that cannot
@@ -932,6 +945,11 @@ class GpuContext {
       ],
     });
     this.resolveLayout = resolveLayout;
+    // mixing.wgsl has the same bindings as resolve.wgsl: uniform, counts in, f32 out.
+    this.mixPipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
+      compute: { module: device.createShaderModule({ code: MIXING_WGSL }), entryPoint: 'mix' },
+    });
     this.resolvePipeline = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [resolveLayout] }),
       compute: { module: device.createShaderModule({ code: RESOLVE_WGSL }), entryPoint: 'resolve' },
@@ -1363,7 +1381,9 @@ export class Canvas {
    * the default reads it back so `agg.data` is always populated.
    * `agg: 'count_cat'` counts points per category (`categories`: Uint8Array, Int32Array, ...
    * of codes in [0, ncat); other codes are skipped) into a (height, width, ncat) aggregate.
-   * With a resident `x`, the categories uploaded with it are used.
+   * With a resident `x`, the categories uploaded with it are used. `agg: 'entropy'` and
+   * `'purity'` reduce those per-category counts to one float per pixel (see
+   * {@link MIXING_REDUCTIONS}); they run on the webgpu and wasm backends.
    *
    * @param {NumericArray | Points} x
    * @param {NumericArray | null} [y]
@@ -1400,26 +1420,29 @@ export class Canvas {
     const split = selection !== null && selectionMode === 'split';
     const resident = x instanceof Points;
     const cat = agg === 'count_cat';
-    if (!resident && agg !== 'count' && !cat && !values) throw new Error(`agg '${agg}' needs values`);
-    if (!resident && cat && !categories) throw new Error("agg 'count_cat' needs categories");
+    const byCat = cat || MIXING_REDUCTIONS.includes(agg);
+    if (!resident && agg !== 'count' && !byCat && !values) throw new Error(`agg '${agg}' needs values`);
+    if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
     const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
     try {
       if (!pts.reductions.includes(agg)) {
         throw new NotSupportedError(`agg '${agg}'`, pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
       }
-      if (agg !== 'count' && !cat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
+      if (agg !== 'count' && !byCat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
       if (selection !== null) {
         if (!pts.selectable) throw new NotSupportedError('selection', pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
         if (selection.length !== pts.n) {
           throw new RangeError(`the selection has ${selection.length} rows, the points ${pts.n}`);
         }
       }
-      if (cat) {
-        if (!pts.hasCats) throw new Error("agg 'count_cat' needs categories uploaded with the points");
-        const bytes = this.width * this.height * pts.ncat * 4;
+      if (byCat) {
+        if (!pts.hasCats) throw new Error(`agg '${agg}' needs categories uploaded with the points`);
+        // entropy and purity also hold their one float per pixel next to the counts.
+        const bytes = this.width * this.height * (pts.ncat + (cat ? 0 : 1)) * 4;
         if (bytes > this.memoryLimit) {
+          const what = cat ? 'count_cat aggregate' : `${agg} of a count_cat aggregate`;
           throw new Error(
-            `count_cat aggregate ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
+            `${what} ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
               `over the memory limit of ${(this.memoryLimit / 2 ** 20).toFixed(0)} MB ` +
               '(raise Canvas({memoryLimit}), shrink the canvas or use fewer categories)',
           );
@@ -1573,7 +1596,8 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   const split = selection !== null && selectionMode === 'split';
   // The split is count_cat with the selected bit as the category.
   if (split) agg = 'count_cat';
-  const ncat = split ? 2 : agg === 'count_cat' ? pts.ncat : 0;
+  const mixing = MIXING_REDUCTIONS.includes(agg);
+  const ncat = split ? 2 : agg === 'count_cat' || mixing ? pts.ncat : 0;
   // A categorical aggregate holds ncat counters per cell.
   const cellBytes = ncell * Math.max(ncat, 1) * 4;
   const isSum = agg === 'sum' || agg === 'mean';
@@ -1586,7 +1610,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
         `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
     );
   }
-  const pipeline = ctx.pipeline(ENTRY_POINT[agg]);
+  const pipeline = ctx.pipeline(mixing ? 'count_cat' : ENTRY_POINT[agg]);
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   // Buffers start zeroed, the empty value of every accumulator.
   const out = ctx.buffer({ size: outBytes, usage });
@@ -1652,7 +1676,22 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   // Resolve the raw accumulators into one value buffer: u32 for count, f32 (NaN = empty)
   // otherwise. Shading and readback both consume this single buffer.
   let result = out;
-  if (agg !== 'count' && agg !== 'count_cat') {
+  if (mixing) {
+    // Per-category counts to one f32 per cell (mixing.wgsl), on the device.
+    result = ctx.buffer({ size: ncell * 4, usage });
+    const mp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(mp, 0, new Uint32Array([ncell, ncat, agg === 'entropy' ? MIX_ENTROPY : MIX_PURITY, 0x7fc00000]));
+    const mbind = device.createBindGroup({ layout: ctx.resolveLayout, entries: entries([mp, out, result]) });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(ctx.mixPipeline);
+    pass.setBindGroup(0, mbind);
+    dispatch1d(pass, ncell);
+    pass.end();
+    device.queue.submit([enc.finish()]);
+    mp.destroy();
+    out.destroy();
+  } else if (agg !== 'count' && agg !== 'count_cat') {
     result = ctx.buffer({ size: cellBytes, usage });
     const rp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(rp, 0, new Int32Array([ncell, { sum: 0, mean: 1, min: 2, max: 3 }[agg], 0x7fc00000, k]));
@@ -1672,10 +1711,11 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   }
 
   const isCount = agg === 'count' || agg === 'count_cat';
-  const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat };
+  const outCat = mixing ? 0 : ncat;
+  const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat: outCat };
   const res = { backend: 'webgpu', gpu };
   if (!keepOnGpu) {
-    const agg0 = new Aggregate({ ...res, width, height, ncat });
+    const agg0 = new Aggregate({ ...res, width, height, ncat: outCat });
     res.data = await agg0.read();
     gpu.destroy();
     res.gpu = null;

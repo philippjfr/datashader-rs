@@ -16,8 +16,11 @@ mod server;
 mod stats;
 
 use columns::{with_floats, Column};
-use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1};
+use datashader_core::{Canvas, Error, Mixing, Options, Output, Reduction, Strategy};
+use numpy::{
+    PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray3, PyReadwriteArray1,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -128,6 +131,82 @@ fn points_count_cat<'py>(
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
 
+pub(crate) fn mixing_measure(name: &str) -> PyResult<Mixing> {
+    name.parse().map_err(value_error)
+}
+
+/// How mixed the categories of each pixel of a `(height, width, ncat)` uint32 count grid
+/// are, as a `(height, width)` float64 grid with NaN for empty pixels. `measure` is
+/// `"entropy"` (Shannon entropy of the category shares divided by `ln(ncat)`, 0 for a pure
+/// pixel, 1 when all `ncat` categories are equally represented) or `"purity"` (the share of
+/// the most frequent category).
+#[pyfunction]
+fn mixing<'py>(
+    py: Python<'py>,
+    counts: PyReadonlyArray3<'py, u32>,
+    measure: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let m = mixing_measure(measure)?;
+    let [h, w, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
+    let owned;
+    let data = match counts.as_slice() {
+        Ok(s) => s,
+        Err(_) => {
+            owned = counts.as_array().iter().copied().collect::<Vec<u32>>();
+            &owned[..]
+        }
+    };
+    let out = if ncat == 0 {
+        vec![f64::NAN; h * w]
+    } else {
+        py.detach(|| m.cells(data, ncat)).map_err(value_error)?
+    };
+    Ok(PyArray1::from_vec(py, out).reshape([h, w])?.into_any())
+}
+
+/// `mixing(points_count_cat(...), measure)` in one call, without returning the counts.
+#[pyfunction]
+#[pyo3(signature = (
+    x, y, codes, ncat, x_range, y_range, width, height, measure, parallel=false, selection=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn points_mixing<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
+    codes: PyReadonlyArray1<'py, i32>,
+    ncat: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    measure: &str,
+    parallel: bool,
+    selection: Option<PyRef<'py, selection::Selection>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let m = mixing_measure(measure)?;
+    let canvas = canvas(x_range, y_range, width, height)?;
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let cs = codes.as_slice()?;
+    let options = Options {
+        parallel,
+        ..Options::default()
+    };
+    let sel = selection.as_deref().map(|s| &s.0);
+    let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| {
+        match sel {
+            Some(s) => datashader_core::selection::count_cat_selected(
+                xs, ys, cs, ncat, s, &canvas, &options,
+            ),
+            None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
+        }
+        .map(|g| g.mixing(m))
+    }))
+    .map_err(value_error)?;
+    let shape = grid.shape();
+    grid_to_numpy(py, grid.data, shape)
+}
+
 /// Count every point by whether `selection` selects it: a `(height, width, 2)` uint32 grid
 /// of `[unselected, selected]` counts, for drawing a selection over a dimmed base from one
 /// aggregate. Same grid as `datashader_rs.gpu.Points.count_split`.
@@ -206,6 +285,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
+    m.add_function(wrap_pyfunction!(mixing, m)?)?;
+    m.add_function(wrap_pyfunction!(points_mixing, m)?)?;
     m.add_function(wrap_pyfunction!(assign_label, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
     m.add_function(wrap_pyfunction!(selection::select, m)?)?;
