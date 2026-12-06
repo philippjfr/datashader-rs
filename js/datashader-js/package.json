@@ -29,6 +29,7 @@
     "./bundle.min": "./dist/datashader.min.mjs",
     "./wasm": "./src/wasm.js",
     "./wasm-inline": "./src/wasm_inline.js",
+    "./worker": "./src/worker.js",
     "./bundle-wasm": "./dist/datashader-wasm.mjs",
     "./bundle-wasm.min": "./dist/datashader-wasm.min.mjs",
     "./package.json": "./package.json"
@@ -46,6 +47,9 @@
       ],
       "wasm-inline": [
         "src/wasm_inline.d.ts"
+      ],
+      "worker": [
+        "src/worker.d.ts"
       ],
       "bundle-wasm": [
         "src/bundle_wasm.d.ts"
@@ -65,6 +69,7 @@
   "sideEffects": [
     "./src/wasm.js",
     "./src/wasm_inline.js",
+    "./src/worker.js",
     "./src/bundle_wasm.js",
     "./dist/datashader-wasm.mjs",
     "./dist/datashader-wasm.min.mjs"

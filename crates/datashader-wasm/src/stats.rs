@@ -231,6 +231,95 @@ impl Points {
         )?;
         Ok(cells_f64(cells))
     }
+
+    /// Like `aggregate`, but writes the cells into `out` instead of returning a new array:
+    /// a Uint32Array for counts, a Float32Array or Float64Array for the float reductions, of
+    /// exactly the aggregate's length. For callers that reuse their buffers, since touching a
+    /// fresh array of a few MB can cost more than the aggregation that fills it.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = aggregateInto)]
+    pub fn aggregate_into(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Uint32Array | Float32Array | Float64Array")]
+        out: &JsValue,
+        agg: &str,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+        #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
+    ) -> Result<(), JsError> {
+        let parsed = crate::Agg::parse(agg).map_err(js_err)?;
+        let view = [x_min, x_max, y_min, y_max];
+        let cells = self.aggregate_agg(parsed, view, width, height, memory_limit, None)?;
+        write_cells(out, agg, cells)
+    }
+
+    /// `aggregateInto` over the rows of `selection` (`aggregateSelected`), or for agg
+    /// `count_split` every row counted by whether it is selected (`countSplit`).
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = aggregateSelectedInto)]
+    pub fn aggregate_selected_into(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Uint32Array | Float32Array | Float64Array")]
+        out: &JsValue,
+        selection: &Selection,
+        agg: &str,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+        #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
+    ) -> Result<(), JsError> {
+        let parsed = if agg == "count_split" {
+            crate::Agg::CountSplit
+        } else {
+            crate::Agg::parse(agg).map_err(js_err)?
+        };
+        let view = [x_min, x_max, y_min, y_max];
+        let cells =
+            self.aggregate_agg(parsed, view, width, height, memory_limit, Some(selection))?;
+        write_cells(out, agg, cells)
+    }
+}
+
+/// Copies `cells` into the typed array `out`, narrowing float64 values for a Float32Array.
+fn write_cells(out: &JsValue, agg: &str, cells: crate::Cells) -> Result<(), JsError> {
+    let len = match &cells {
+        crate::Cells::U32(v) => v.len(),
+        crate::Cells::F64(v) => v.len(),
+    };
+    let out_len = Reflect::get(out, &"length".into())
+        .ok()
+        .and_then(|l| l.as_f64());
+    if out_len != Some(len as f64) {
+        return Err(js_err(format!(
+            "out must be a typed array of length {len} for this aggregate"
+        )));
+    }
+    match cells {
+        crate::Cells::U32(v) => out
+            .dyn_ref::<js_sys::Uint32Array>()
+            .ok_or_else(|| js_err(format!("agg '{agg}' needs a Uint32Array")))?
+            .copy_from(&v),
+        crate::Cells::F64(v) => {
+            if let Some(a) = out.dyn_ref::<Float64Array>() {
+                a.copy_from(&v);
+            } else if let Some(a) = out.dyn_ref::<js_sys::Float32Array>() {
+                let narrow: Vec<f32> = v.iter().map(|&c| c as f32).collect();
+                a.copy_from(&narrow);
+            } else {
+                return Err(js_err(format!(
+                    "agg '{agg}' needs a Float32Array or Float64Array"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

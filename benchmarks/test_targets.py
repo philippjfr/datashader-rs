@@ -88,7 +88,7 @@ def test_every_target_and_backend_reported(doc):
     assert got == {(t, b) for t in targets.TARGETS for b in targets.BACKENDS}
 
 
-@pytest.mark.parametrize("backend", ["wasm", "cpu"])
+@pytest.mark.parametrize("backend", ["wasm", "worker", "cpu"])
 def test_cpu_backends_run_and_are_correct(doc, backend):
     by = {r["target"]: r for r in doc["results"] if r["backend"] == backend}
     for target in ("pan_zoom", "load"):
@@ -98,10 +98,12 @@ def test_cpu_backends_run_and_are_correct(doc, backend):
     pan = by["pan_zoom"]["runs"][0]
     assert pan["first_view_count"] == pan["first_view_expected"] == N
     assert by["load"]["runs"][0]["bytes"] == 9 * N
+    assert by["load"]["runs"][0]["main_stall_ms"] >= 0
 
 
-def test_wasm_lasso_matches_numpy(doc):
-    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "wasm"]
+@pytest.mark.parametrize("backend", ["wasm", "worker"])
+def test_cpu_lasso_matches_numpy(doc, backend):
+    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == backend]
     assert r["status"] == "ok", r
     run = r["runs"][0]
     assert 0 < run["expected"] < N
@@ -118,7 +120,7 @@ def test_webgpu_lasso_matches_numpy(doc):
     assert abs(run["selected"] - run["expected"]) <= 2
 
 
-@pytest.mark.parametrize("backend", ["wasm", "webgpu"])
+@pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_selection_render_counts_every_row(doc, backend):
     (r,) = [
         r for r in doc["results"] if r["target"] == "selection_render" and r["backend"] == backend
@@ -132,7 +134,7 @@ def test_selection_render_counts_every_row(doc, backend):
     assert run["redraw_ms_median"] > 0 and run["split_agg_ms_median"] > 0
 
 
-@pytest.mark.parametrize("backend", ["wasm", "webgpu"])
+@pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_predicate_matches_numpy(doc, backend):
     (r,) = [r for r in doc["results"] if r["target"] == "predicate" and r["backend"] == backend]
     if r["status"] == "skipped":
