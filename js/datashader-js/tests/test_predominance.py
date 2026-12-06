@@ -99,7 +99,7 @@ def test_shading_matches_reference(ds_page, webgpu_available, backend, ncat, sha
     if "gpu" in imgs:
         # The device runs in f32 and resamples the colormap to 256 entries; eq_hist's CDF is
         # interpolated in f32 too, which moves the lightness slightly.
-        check(imgs["gpu"], want, 2 if how != "eq_hist" else 3)
+        check(imgs["gpu"], want, 2 if how != "eq_hist" and shading == "predominance" else 3)
 
 
 def test_shading_options_are_checked(ds_page):

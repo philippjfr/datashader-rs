@@ -71,18 +71,18 @@ async function uploadCols(backend) {
  * aggregate on the device and shades straight onto a WebGPU canvas (resolves once the GPU is
  * done); the CPU backends read back, shade on the CPU and draw with putImageData.
  */
-async function frame(ds, pts, backend, view, target, agg, selection = null) {
+async function frame(ds, pts, backend, view, target, agg, selection = null, shading = 'mix') {
   const cv = new ds.Canvas(view);
   const t0 = performance.now();
   const a = await cv.points(pts, null, { agg, keepOnGpu: backend === 'webgpu', ...selection });
   const t1 = performance.now();
   // A split draws the selection over a dimmed base.
   const split = selection?.selectionMode === 'split';
-  const opts = split ? { colorKey: ['#3a3a3a', '#ff7f0e'] } : { cmap: 'fire', how: 'eq_hist' };
+  const opts = split ? { colorKey: ['#3a3a3a', '#ff7f0e'] } : { cmap: 'fire', how: 'eq_hist', shading };
   if (backend === 'webgpu') {
     await ds.shadeToCanvas(a, target.gpu, opts);
   } else {
-    const img = ds.shade(a, agg === 'count_cat' && !split ? {} : opts);
+    const img = ds.shade(a, agg === 'count_cat' && !split ? { shading } : opts);
     target.ctx2d.canvas.width = view.width;
     target.ctx2d.canvas.height = view.height;
     target.ctx2d.putImageData(img, 0, 0);
@@ -125,7 +125,7 @@ function path(extent, frames) {
  * frame (aggregate + shade + draw). The first view is also checked: its count total must
  * equal `expectedTotal` (computed by the runner with numpy).
  */
-export async function panZoom({ backend, width, height, extent, frames, warmup, agg }) {
+export async function panZoom({ backend, width, height, extent, frames, warmup, agg, shading = 'mix' }) {
   const ds = window.ds;
   const pts = await uploadCols(backend);
   const tgt = targets();
@@ -139,13 +139,13 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
       for (const q of a.data) total += q;
       a.destroy?.();
     }
-    for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, at(views[i % views.length]), tgt, agg)).agg.destroy?.();
+    for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, at(views[i % views.length]), tgt, agg, null, shading)).agg.destroy?.();
     const aggMs = [];
     const frameMs = [];
     const stall = stallMeter();
     const t0 = performance.now();
     for (const v of views) {
-      const f = await frame(ds, pts, backend, at(v), tgt, agg);
+      const f = await frame(ds, pts, backend, at(v), tgt, agg, null, shading);
       aggMs.push(f.agg_ms);
       frameMs.push(f.frame_ms);
       f.agg.destroy?.();
