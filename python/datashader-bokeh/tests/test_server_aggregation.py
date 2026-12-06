@@ -408,6 +408,53 @@ def test_requests_stay_under_max_server_pixels(browser, capped_url):
         pg.close()
 
 
+@pytest.fixture(scope="module")
+def refine_urls(pages_dir, server):
+    urls = {}
+    for cap in (200_000, 50_000):
+        fig = figure(width=400, height=300, x_range=(0, 4), y_range=(0, 3), tools="pan,wheel_zoom")
+        r = DatashaderRenderer(
+            aggregation="server",
+            x="x",
+            y="y",
+            data_bounds=(0, 4, 0, 3),
+            server_pixel_ratio=1,
+            max_server_pixels=cap,
+        )
+        fig.renderers.append(r)
+        (pages_dir / f"server_refine_{cap}.html").write_text(file_html(fig, INLINE, "test"))
+        urls[cap] = f"{server}/server_refine_{cap}.html"
+    return urls
+
+
+def test_refine_at_the_device_ratio_stays_under_the_cap(browser, refine_urls):
+    # server_pixel_ratio=1 on a 2x display: the view is asked for again at the device's ratio
+    # once it rests, which used to ask for 4x the cells, past what AggregationService accepts.
+    pg = open_raw(browser, refine_urls[200_000], dpr=2)
+    try:
+        geo = pg.evaluate(FRAME_JS)
+        css = (round(geo["width"]), round(geo["height"]))
+        assert css[0] * css[1] <= 200_000 < 4 * css[0] * css[1]
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 2", timeout=10000)
+        full = pg.evaluate(STATE_JS)["request"]
+        assert (full["width"], full["height"]) == capped_frame_size(2 * css[0], 2 * css[1], 200_000, 64 * 2**20, 4)
+        assert css[0] < full["width"] < 2 * css[0]
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+    # Under a cap the coarse frame already reaches, the resting view is not asked for again.
+    pg = open_raw(browser, refine_urls[50_000], dpr=2)
+    try:
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        first = pg.evaluate(STATE_JS)["request"]
+        assert first["width"] * first["height"] <= 50_000
+        pg.wait_for_timeout(800)
+        assert pg.evaluate(STATE_JS)["stats"]["requests"] == 1
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
 def test_stale_responses_are_dropped(browser, static_url):
     pg = open_raw(browser, static_url)
     try:
