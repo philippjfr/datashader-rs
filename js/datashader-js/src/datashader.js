@@ -1363,10 +1363,12 @@ export class Canvas {
       }
       if (byCat) {
         if (!pts.hasCats) throw new Error(`agg '${agg}' needs categories uploaded with the points`);
-        const bytes = this.width * this.height * pts.ncat * 4;
+        // entropy and purity also hold their one float per pixel next to the counts.
+        const bytes = this.width * this.height * (pts.ncat + (cat ? 0 : 1)) * 4;
         if (bytes > this.memoryLimit) {
+          const what = cat ? 'count_cat aggregate' : `${agg} of a count_cat aggregate`;
           throw new Error(
-            `${agg} needs a count_cat aggregate ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
+            `${what} ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
               `over the memory limit of ${(this.memoryLimit / 2 ** 20).toFixed(0)} MB ` +
               '(raise Canvas({memoryLimit}), shrink the canvas or use fewer categories)',
           );

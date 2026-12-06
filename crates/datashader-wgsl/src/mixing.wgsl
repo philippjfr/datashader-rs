@@ -23,6 +23,8 @@ fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
   if (i >= M.n || i >= arrayLength(&res)) { return; }
   let ncat = min(M.ncat, MIX_MAX_CATEGORIES);
   let base = i * ncat;
+  // u32 cannot wrap: hosts upload fewer than 2^32 points (Points.n is u32), so no pixel holds
+  // more.
   var total = 0u;
   var top = 0u;
   for (var k = 0u; k < ncat; k++) {
