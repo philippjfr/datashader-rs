@@ -16,3 +16,4 @@ First release.
 - `Points.columnStats`, `categoryCounts` and `histogram` over the rows of a `Selection`, and `aggregateSelected`/`aggregateSelectedF64` to aggregate only those rows.
 - `aggregateInto` and `aggregateSelectedInto` write an aggregate (also `count_split`) into a caller's typed array, for callers that reuse buffers instead of touching a fresh one per frame.
 - Float32 points bin with datashader.js's float32 rule, so the WASM and JS CPU backends agree cell for cell, also for points within float32 rounding of a pixel edge.
+- `shadeLightness` shades count_cat with the OKLab predominance or entropy shading of datashader-core.
