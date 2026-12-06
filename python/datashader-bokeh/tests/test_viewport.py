@@ -403,3 +403,27 @@ def test_zoom_into_region_is_invisible_and_local(browser, app_url, agg, backend)
         assert not pg.errors, pg.errors
     finally:
         pg.close()
+
+
+def test_rows_are_timed_against_the_request_they_answer(browser, app_url):
+    # The rows shipped after the aggregate of request n may arrive once request n + 1 is out;
+    # timing them from n + 1 would make a slow link look fast.
+    pg = open_raw(browser, f"{app_url}?agg=count&backend=cpu")
+    try:
+        pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        transfer = pg.evaluate(
+            """async () => {
+              const v = window.__ds().r, now = performance.now()
+              v.transfer_samples.set(1000, {t0: now - 400, bytes: 0, last: 0})
+              v.transfer_samples.set(1001, {t0: now - 10, bytes: 0, last: 0})
+              v.rows_answer = 1000
+              const data = new Map([["x", new Float32Array(50000)], ["y", new Float32Array(50000)]])
+              v.model.source.setv({data}, {sync: false})
+              await new Promise((resolve) => setTimeout(resolve, 20))
+              return v.model.transfer
+            }"""
+        )
+        assert transfer["id"] == 1000 and transfer["bytes"] == 400_000 and transfer["ms"] >= 400
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
