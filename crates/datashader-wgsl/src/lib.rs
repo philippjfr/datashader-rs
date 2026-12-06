@@ -25,6 +25,9 @@ pub const SELECT: &str = include_str!("select.wgsl");
 /// Predicate selection on a resident f32 or i32 column into a row bitmask: entry point
 /// `select_where`. Thresholds become key ranges through [`f32_key_range`] and [`i32_key_range`].
 pub const WHERE: &str = include_str!("where.wgsl");
+/// Live labeling: entry point `assign_label` writes a label into the resident category codes
+/// of the rows a mask selects, like datashader-core's `selection::assign_label`.
+pub const LABEL: &str = include_str!("label.wgsl");
 
 /// The declaration of the present pass's target in [`SPREAD`]. A storage texture's format is
 /// part of its type and cannot be an override, so hosts substitute the target's format.
@@ -321,6 +324,7 @@ pub fn js_module() -> String {
         ("SPREAD_WGSL", SPREAD),
         ("SELECT_WGSL", SELECT),
         ("WHERE_WGSL", WHERE),
+        ("LABEL_WGSL", LABEL),
     ] {
         let body = src
             .replace('\\', "\\\\")

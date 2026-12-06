@@ -42,6 +42,7 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const data: Uint32Array | Float32Array = await agg.read();
   const cell: { col: number; row: number } | null = agg.cellAt(0.5, 0.5);
   const value: number | Uint32Array = await agg.readCell(cell?.col ?? 0, cell?.row ?? 0);
+  const rect: { col: number; row: number; width: number; height: number; data: Uint32Array | Float32Array } = await agg.readRect(-2, -2, 5, 5);
   const opts: ShadeOptions = { cmap: 'fire', how: 'log', spread: { mode: 'dynspread', maxPx: 2 } };
   const img: ImageData = shade(agg, opts);
   const pts: Points = await upload(x, y, null, { backend: 'webgpu', categories: new Uint8Array(2), ncat: 1, origin: [0, 0] });
@@ -114,4 +115,11 @@ export async function queries(pts: Points, lasso: Float64Array, earlier: Selecti
   // @ts-expect-error columns are 'values' or 'categories'
   await pts.selectWhere('gene', 'gt', [2]);
   return high.count() + sel.count();
+}
+
+export async function labels(pts: Points, lasso: Selection): Promise<Int32Array> {
+  await pts.assignLabel(lasso, 3);
+  // @ts-expect-error labels are numbers
+  await pts.assignLabel(lasso, 'tumor');
+  return pts.readCategories();
 }

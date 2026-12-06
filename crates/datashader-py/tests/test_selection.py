@@ -180,3 +180,27 @@ def test_decode_bounds_the_length():
         Selection.decode(s.encode(), 69_999)
     with pytest.raises(TypeError):
         Selection.decode(s.encode())
+
+
+def test_assign_label_in_place():
+    import datashader_rs
+
+    rng = np.random.default_rng(3)
+    n = 1000
+    codes = rng.integers(-1, 4, n).astype(np.int32)
+    flags = rng.random(n) < 0.3
+    sel = Selection.from_bools(flags)
+    want = codes.copy()
+    want[flags] = 7
+    changed = datashader_rs.assign_label(codes, sel, 7)
+    np.testing.assert_array_equal(codes, want)
+    assert changed == int(flags.sum())
+    assert datashader_rs.assign_label(codes, sel, 7) == 0
+    with pytest.raises(ValueError):
+        datashader_rs.assign_label(codes[:-1].copy(), sel, 1)
+    with pytest.raises((TypeError, ValueError)):
+        datashader_rs.assign_label(codes.astype(np.int64), sel, 1)
+    frozen = codes.copy()
+    frozen.flags.writeable = False
+    with pytest.raises(TypeError, match="writeable"):
+        datashader_rs.assign_label(frozen, sel, 1)

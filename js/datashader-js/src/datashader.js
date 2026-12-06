@@ -18,6 +18,7 @@
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { GpuSpread } from './gpu_spread.js';
+import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
 import { ArrowTable, readArrow } from './arrow.js';
@@ -405,9 +406,46 @@ export class Aggregate {
     const offset = (row * this.width + col) * k;
     let cell;
     if (this.data) cell = this.data.subarray(offset, offset + k);
-    else if (this.gpu) cell = await readGpuCells(this, offset, k);
+    else if (this.gpu) cell = await readGpuRows(this, [offset], k);
     else throw new Error('the aggregate has been destroyed');
     return this.ncat > 0 ? Uint32Array.from(cell) : cell[0];
+  }
+
+  /**
+   * Values of the window of `width` x `height` cells starting at cell `(col, row)`, clamped to
+   * the aggregate, so the window may start at negative indices or run past the edges. `data`
+   * holds the clamped window row-major (row 0 = the lowest row), with `ncat` values per cell for
+   * `count_cat`; `col`, `row`, `width` and `height` describe the clamped window, with `width`
+   * and `height` 0 when it misses the aggregate. A GPU-resident aggregate reads back only the window, one copy
+   * per row into a single buffer and one mapAsync, submitted before this returns like
+   * {@link Aggregate#readCell}.
+   * @param {number} col
+   * @param {number} row
+   * @param {number} width
+   * @param {number} height
+   * @returns {Promise<{col: number, row: number, width: number, height: number, data: Uint32Array | Float32Array}>}
+   */
+  async readRect(col, row, width, height) {
+    if (![col, row, width, height].every(Number.isInteger) || width < 0 || height < 0) {
+      throw new RangeError(`window (${col}, ${row}, ${width}, ${height}) needs integer indices and sizes >= 0`);
+    }
+    const c0 = Math.max(col, 0);
+    const r0 = Math.max(row, 0);
+    const w = Math.max(Math.min(col + width, this.width) - c0, 0);
+    const h = Math.max(Math.min(row + height, this.height) - r0, 0);
+    const rect = { col: c0, row: r0, width: w && h ? w : 0, height: w && h ? h : 0 };
+    const k = Math.max(this.ncat, 1);
+    const span = rect.width * k;
+    const offsets = Array.from({ length: rect.height }, (_, i) => ((r0 + i) * this.width + c0) * k);
+    let data;
+    if (this.data) {
+      data = this.data instanceof Uint32Array ? new Uint32Array(span * rect.height) : new Float32Array(span * rect.height);
+      offsets.forEach((o, i) => data.set(this.data.subarray(o, o + span), i * span));
+    } else if (this.gpu) {
+      if (span * rect.height === 0) data = this.gpu.type === 'u32' ? new Uint32Array(0) : new Float32Array(0);
+      else data = await readGpuRows(this, offsets, span);
+    } else throw new Error('the aggregate has been destroyed');
+    return { ...rect, data };
   }
 
   /** Free the device buffer of a GPU-resident aggregate. */
@@ -596,6 +634,28 @@ export class Points {
   }
 
   /**
+   * Live labeling: sets the category code of every row of `selection` to `label`, in place
+   * on the backend holding the points (no upload), as datashader-core's assign_label does.
+   * The next count_cat shows the new labels. Labels are int32 codes like the categories; a
+   * negative label leaves the rows out of count_cat, so -1 works as "unlabeled". Needs
+   * points uploaded with categories.
+   * @param {Selection} selection `n` rows
+   * @param {number} label
+   * @returns {Promise<void>}
+   */
+  async assignLabel(selection, label) {
+    throw new NotSupportedError('assignLabel', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
+   * The current category codes (the label column) of the `n` points, as a copy.
+   * @returns {Promise<Int32Array>}
+   */
+  async readCategories() {
+    throw new NotSupportedError('readCategories', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+  }
+
+  /**
    * The rows a selection expression picks: predicates, shapes and given rows combined with
    * and, or and not (see {@link Query}), e.g.
    * `{and: [{polygon: lasso}, {where: 'values', op: 'gt', args: [2]}]}`.
@@ -670,15 +730,16 @@ class GpuPoints extends Points {
           'use fewer points or the cpu backend',
       );
     }
-    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer.
+    // COPY_DST lets _writeRows stream rows in with queue.writeBuffer; COPY_SRC lets the
+    // label column be read back after assignLabel.
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const make = (size = Math.max(16, bytes)) => ctx.buffer({ size, usage });
+    const make = (size = Math.max(16, bytes), extra = 0) => ctx.buffer({ size, usage: usage | extra });
     this.xBuf = make();
     this.yBuf = make();
     this.vBuf = make(values ? undefined : 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
-    this.cBuf = make();
+    this.cBuf = make(undefined, GPUBufferUsage.COPY_SRC);
     // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
     // one; until then the kernels bind ctx.emptyStorage and never read them.
     this.rBuf = null;
@@ -792,6 +853,19 @@ class GpuPoints extends Points {
 
   selectWhere(column, op, args = []) {
     return selectWhereGpu(this, column, op, args);
+  }
+
+  /**
+   * Sets the category code of the selected rows to `label` with one GPU pass over the
+   * selection's words; only the bitmask (n / 8 bytes) is uploaded.
+   * @returns {Promise<void>}
+   */
+  assignLabel(selection, label) {
+    return assignLabelGpu(this, selection, label);
+  }
+
+  readCategories() {
+    return readCategoriesGpu(this);
   }
 
   destroy() {
@@ -1672,13 +1746,14 @@ async function readGpuAggregate(agg) {
   }
 }
 
-// Not async up to the submit, so the copy is queued before the caller can destroy the buffer.
-function readGpuCells(agg, offset, count) {
+// Rows of `span` values starting at each of `offsets`, packed into one readback. Not async up to
+// the submit, so the copies are queued before the caller can destroy the buffer.
+function readGpuRows(agg, offsets, span) {
   const { ctx, buffer, type } = agg.gpu;
-  const bytes = count * 4;
-  const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const bytes = span * 4;
+  const rb = ctx.buffer({ size: bytes * offsets.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const enc = ctx.device.createCommandEncoder();
-  enc.copyBufferToBuffer(buffer, offset * 4, rb, 0, bytes);
+  offsets.forEach((o, i) => enc.copyBufferToBuffer(buffer, o * 4, rb, i * bytes, bytes));
   ctx.device.queue.submit([enc.finish()]);
   return ctx.map(rb).then(
     () => {

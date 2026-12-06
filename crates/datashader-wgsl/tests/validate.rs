@@ -28,6 +28,7 @@ fn shaders_validate() {
     validate("shade.wgsl", datashader_wgsl::SHADE);
     validate("select.wgsl", datashader_wgsl::SELECT);
     validate("where.wgsl", datashader_wgsl::WHERE);
+    validate("label.wgsl", datashader_wgsl::LABEL);
     for format in ["rgba8unorm", "bgra8unorm"] {
         validate(
             &format!("spread.wgsl ({format})"),
@@ -65,6 +66,7 @@ fn entry_points() {
         ["select_box", "select_radius", "select_polygon"]
     );
     assert_eq!(entries(WHERE), ["select_where"]);
+    assert_eq!(entries(LABEL), ["assign_label"]);
     assert!(spread_for_format("bgra8unorm").contains("texture_storage_2d<bgra8unorm, write>"));
 }
 

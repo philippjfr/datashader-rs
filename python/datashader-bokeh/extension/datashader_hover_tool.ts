@@ -20,13 +20,32 @@ import type {Aggregate} from "datashader-js"
 import type {HoverRows} from "./row_queries"
 
 type Row = {label: string, value: string, color?: string | null}
+type Snapped = {target: HoverCell, value: number | Uint32Array}
 // One cell value per renderer; a GPU-resident aggregate is read back one cell at a time, so
 // repaints over the same cell (a stretched redraw while a frame is in flight) reuse it.
 // The aggregate is held weakly so that a replaced one (with its CPU data) can be collected.
 type Cached = {aggregate: WeakRef<Aggregate>, col: number, row: number, value: number | Uint32Array}
+// The window of cells read around the cursor when snapping (radius > 0). It is read with a
+// margin of one radius on each side, so moves within that margin search it without a readback.
+type Window = {
+  aggregate: WeakRef<Aggregate>, col: number, row: number, width: number, height: number, data: Uint32Array | Float32Array
+}
 export type HoverStats = {
-  reads: number, cached: number, shown: number, hidden: number, last_read_ms: number | null, last_cell: [number, number] | null,
-  last_row: number | null
+  reads: number, cached: number, shown: number, hidden: number, snapped: number, last_read_ms: number | null,
+  last_cell: [number, number] | null, last_row: number | null
+}
+
+// Whether a cell's values hold data: 0 is empty for count and count_cat, NaN for the value reductions.
+function filled(agg: string, data: Uint32Array | Float32Array, offset: number, k: number): boolean {
+  if (agg == "count" || agg == "count_cat") {
+    for (let i = 0; i < k; i++) {
+      if (data[offset + i] > 0) {
+        return true
+      }
+    }
+    return false
+  }
+  return !Number.isNaN(data[offset])
 }
 
 export class DatashaderHoverToolView extends InspectToolView {
@@ -35,13 +54,16 @@ export class DatashaderHoverToolView extends InspectToolView {
   readonly ttmodels: Map<DatashaderRenderer, Tooltip> = new Map()
   private readonly ttviews: ViewStorage<Tooltip> = new Map()
   private readonly cache: Map<DatashaderRenderer, Cached> = new Map()
+  private readonly windows: Map<DatashaderRenderer, Window> = new Map()
   // Readbacks are coalesced: while one is in flight, moves only record the latest position.
   private reading = false
   private pending: [number, number] | null = null
   private current: [number, number] | null = null
   private readonly source = new ColumnDataSource()
   // Counters read by the tests.
-  readonly stats: HoverStats = {reads: 0, cached: 0, shown: 0, hidden: 0, last_read_ms: null, last_cell: null, last_row: null}
+  readonly stats: HoverStats = {
+    reads: 0, cached: 0, shown: 0, hidden: 0, snapped: 0, last_read_ms: null, last_cell: null, last_row: null,
+  }
 
   override children_views() {
     return [...super.children_views(), ...this.ttviews.values()]
@@ -80,6 +102,7 @@ export class DatashaderHoverToolView extends InspectToolView {
   private async update_ttmodels(): Promise<void> {
     this.ttmodels.clear()
     this.cache.clear()
+    this.windows.clear()
     for (const r of this.computed_renderers) {
       this.ttmodels.set(r, new Tooltip({
         content: div(),
@@ -138,8 +161,25 @@ export class DatashaderHoverToolView extends InspectToolView {
           continue
         }
         let value: number | Uint32Array
+        let target: HoverCell = cell
+        let tx = sx, ty = sy
         const cached = this.cache.get(renderer)
-        if (cached != null && cached.aggregate.deref() === cell.aggregate && cached.col == cell.col && cached.row == cell.row) {
+        if (this.model.radius > 0) {
+          let snapped: Snapped
+          try {
+            snapped = await this.snap(view, renderer, cell)
+          } catch {
+            tooltip.clear()
+            continue
+          }
+          ;({value, target} = snapped)
+          if (target !== cell) {
+            this.stats.snapped++
+            const {x_scale, y_scale} = view.coordinates
+            tx = x_scale.compute(target.x)
+            ty = y_scale.compute(target.y)
+          }
+        } else if (cached != null && cached.aggregate.deref() === cell.aggregate && cached.col == cell.col && cached.row == cell.row) {
           value = cached.value
           this.stats.cached++
         } else {
@@ -164,7 +204,7 @@ export class DatashaderHoverToolView extends InspectToolView {
           tooltip.clear()
           continue
         }
-        this.show(view, tooltip, cell, value, sx, sy, found)
+        this.show(view, tooltip, target, value, tx, ty, sx, sy, found)
       }
     } finally {
       this.reading = false
@@ -174,6 +214,66 @@ export class DatashaderHoverToolView extends InspectToolView {
         void this.read(...next)
       }
     }
+  }
+
+  // The cell under the cursor if it holds data, else the nearest one that does within `radius`
+  // screen pixels (Euclidean distance in cells, ties to the lowest row, then column), else the
+  // cursor's empty cell.
+  private async snap(view: DatashaderRendererView, renderer: DatashaderRenderer, cell: HoverCell): Promise<Snapped> {
+    const {aggregate} = cell
+    const {width, height} = aggregate
+    const [x0, x1] = aggregate.xRange
+    const [y0, y1] = aggregate.yRange
+    const {x_scale, y_scale} = view.coordinates
+    // Screen pixels per cell; the aggregate's range differs from the view's while a stretched
+    // frame is shown.
+    const ex = Math.abs(x_scale.compute(x1) - x_scale.compute(x0)) / width
+    const ey = Math.abs(y_scale.compute(y1) - y_scale.compute(y0)) / height
+    const {radius} = this.model
+    const rx = Math.min(Math.floor(radius / ex), width)
+    const ry = Math.min(Math.floor(radius / ey), height)
+    const c0 = Math.max(cell.col - rx, 0), c1 = Math.min(cell.col + rx, width - 1)
+    const r0 = Math.max(cell.row - ry, 0), r1 = Math.min(cell.row + ry, height - 1)
+    let win = this.windows.get(renderer)
+    if (win == null || win.aggregate.deref() !== aggregate || c0 < win.col || r0 < win.row ||
+        c1 >= win.col + win.width || r1 >= win.row + win.height) {
+      const t0 = performance.now()
+      const rect = await aggregate.readRect(cell.col - 2*rx, cell.row - 2*ry, 4*rx + 1, 4*ry + 1)
+      this.stats.reads++
+      this.stats.last_read_ms = performance.now() - t0
+      win = {aggregate: new WeakRef(aggregate), ...rect}
+      this.windows.set(renderer, win)
+    } else {
+      this.stats.cached++
+    }
+    const k = Math.max(aggregate.ncat, 1)
+    const at = (c: number, r: number) => ((r - win.row)*win.width + (c - win.col))*k
+    const value_at = (c: number, r: number): number | Uint32Array => {
+      const o = at(c, r)
+      return aggregate.ncat > 0 ? Uint32Array.from(win.data.subarray(o, o + k)) : win.data[o]
+    }
+    if (filled(aggregate.agg, win.data, at(cell.col, cell.row), k)) {
+      return {target: cell, value: value_at(cell.col, cell.row)}
+    }
+    let best: [number, number] | null = null
+    let best_d = Infinity
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        const dc = col - cell.col, dr = row - cell.row
+        const d = dc*dc + dr*dr
+        if (d < best_d && (dc*ex)**2 + (dr*ey)**2 <= radius**2 && filled(aggregate.agg, win.data, at(col, row), k)) {
+          best = [col, row]
+          best_d = d
+        }
+      }
+    }
+    if (best == null) {
+      return {target: cell, value: value_at(cell.col, cell.row)}
+    }
+    const [col, row] = best
+    const x = x0 + (col + 0.5)*(x1 - x0)/width
+    const y = y0 + (row + 0.5)*(y1 - y0)/height
+    return {target: {aggregate, col, row, x, y}, value: value_at(col, row)}
   }
 
   // row_radius in data units: the larger of the two axes' extents of that many screen pixels,
@@ -186,8 +286,9 @@ export class DatashaderHoverToolView extends InspectToolView {
     return Math.max(dx, dy)
   }
 
-  private show(view: DatashaderRendererView, tooltip: Tooltip, cell: HoverCell, value: number | Uint32Array, sx: number, sy: number,
-               found: HoverRows | null = null): void {
+  // (tx, ty) is where the tooltip points: the cursor, or the centre of the cell it snapped to.
+  private show(view: DatashaderRendererView, tooltip: Tooltip, cell: HoverCell, value: number | Uint32Array, tx: number, ty: number,
+               sx: number, sy: number, found: HoverRows | null = null): void {
     const renderer = view.model
     const {agg} = cell.aggregate
     const data: Dict<number[]> = {}
@@ -277,7 +378,7 @@ export class DatashaderHoverToolView extends InspectToolView {
       content.append(table)
     }
     this.stats.shown++
-    tooltip.show({x: sx, y: sy})
+    tooltip.show({x: tx, y: ty})
   }
 }
 
@@ -291,6 +392,7 @@ export namespace DatashaderHoverTool {
     attachment: p.Property<TooltipAttachment>
     rows: p.Property<boolean>
     row_radius: p.Property<number>
+    radius: p.Property<number>
   }
 }
 
@@ -309,7 +411,7 @@ export class DatashaderHoverTool extends InspectTool {
   static {
     this.prototype.default_view = DatashaderHoverToolView
 
-    this.define<DatashaderHoverTool.Props>(({Bool, Int, Str, List, Tuple, Dict, Or, Ref, Nullable, Auto}) => ({
+    this.define<DatashaderHoverTool.Props>(({Bool, Int, NonNegative, Str, List, Tuple, Dict, Or, Ref, Nullable, Auto}) => ({
       tooltips:   [ Nullable(Or(Str, List(Tuple(Str, Str)))), null ],
       formatters: [ Dict(Or(Ref(CustomJSHover), BuiltinFormatter)), {} ],
       renderers:  [ Or(List(Ref(DatashaderRenderer)), Auto), "auto" ],
@@ -317,6 +419,7 @@ export class DatashaderHoverTool extends InspectTool {
       attachment: [ TooltipAttachment, "horizontal" ],
       rows:       [ Bool, false ],
       row_radius: [ Int, 5 ],
+      radius:     [ NonNegative(Int), 5 ],
     }))
   }
 

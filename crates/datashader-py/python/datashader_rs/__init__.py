@@ -15,6 +15,8 @@ for clients that shade the aggregate themselves and encodes it in the aggregate 
 `points_count_split` counts selected and unselected rows as two categories per pixel.
 `mixing` and `points_mixing` reduce per-category counts to the entropy or purity of each
 pixel, for checking how well batches or samples mix in an embedding.
+`assign_label` writes a label into the selected rows of an int32 code column in place, for
+live labeling followed by a `points_count_cat` re-render.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 """
 
@@ -23,6 +25,7 @@ from ._native import (
     Selection,
     SpatialIndex,
     __version__,
+    assign_label,
     auto_strategy,
     category_counts,
     column_stats,
@@ -47,6 +50,7 @@ __all__ = [
     "Selection",
     "SpatialIndex",
     "__version__",
+    "assign_label",
     "auto_strategy",
     "category_counts",
     "column_stats",

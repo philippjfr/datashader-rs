@@ -11,6 +11,8 @@ fixed point and are deterministic.
 to aggregate only the selected rows, or the others with ``unselected=True``;
 `Points.count_split` counts both sides as two categories per pixel. The selection is written
 to a mask on the GPU next to the points, which are not uploaded again.
+`Points.assign_label` uses the same mask to write a label into the selected rows' codes on
+the GPU (live labeling); `Points.read_codes` reads the label column back.
 
 Present in builds with the ``gpu`` cargo feature (the default); importing it otherwise
 raises ImportError. `is_available` reports whether a device can be opened. Set

@@ -76,6 +76,35 @@ for (const entry of entries) {
     await assert.rejects(cat.readCell(2, 0), RangeError);
   });
 
+  test(`${entry}: readRect`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([0.1, 0.5, 0.5, 0.9, 0.9]);
+    const y = new Float64Array([0.1, 0.1, 0.5, 0.5, 0.9]);
+    const v = new Float64Array([1, 2, 3, 4, 5]);
+    const cv = new ds.Canvas({ width: 3, height: 3, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+    const count = await cv.points(x, y);
+    // [[1, 1, 0], [0, 1, 1], [0, 0, 1]], row 0 first.
+    const all = await count.readRect(0, 0, 3, 3);
+    assert.deepEqual({ ...all, data: Array.from(all.data) }, { col: 0, row: 0, width: 3, height: 3, data: [1, 1, 0, 0, 1, 1, 0, 0, 1] });
+    const inner = await count.readRect(1, 1, 2, 1);
+    assert.deepEqual({ ...inner, data: Array.from(inner.data) }, { col: 1, row: 1, width: 2, height: 1, data: [1, 1] });
+    const clamped = await count.readRect(-1, 1, 3, 5);
+    assert.deepEqual({ ...clamped, data: Array.from(clamped.data) }, { col: 0, row: 1, width: 2, height: 2, data: [0, 1, 0, 0] });
+    assert.ok(clamped.data instanceof Uint32Array);
+    const outside = await count.readRect(5, 0, 2, 2);
+    assert.deepEqual([outside.width, outside.height, outside.data.length], [0, 0, 0]);
+    const mean = await cv.points(x, y, { agg: 'mean', values: v });
+    const m = await mean.readRect(1, 0, 2, 2);
+    assert.ok(m.data instanceof Float32Array);
+    assert.deepEqual(Array.from(m.data).map((t) => (Number.isNaN(t) ? null : t)), [2, null, 3, 4]);
+    const cat = await cv.points(x, y, { agg: 'count_cat', categories: Uint8Array.from([0, 1, 1, 0, 1]), ncat: 2 });
+    const c = await cat.readRect(1, 1, 5, 5);
+    assert.deepEqual([c.width, c.height], [2, 2]);
+    assert.deepEqual(Array.from(c.data), [0, 1, 1, 0, 0, 0, 0, 1]);
+    await assert.rejects(count.readRect(0, 0, 1.5, 1), RangeError);
+    await assert.rejects(count.readRect(0, 0, -1, 1), RangeError);
+  });
+
   test(`${entry}: normalize and spread`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const { values, lo, hi } = ds.normalize({ data: new Uint32Array([0, 1, 3, 0]) }, 'linear');

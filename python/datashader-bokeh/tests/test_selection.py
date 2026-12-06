@@ -26,8 +26,10 @@ from bokeh.resources import INLINE
 from datashader_bokeh import DatashaderRenderer
 from datashader_bokeh.selection import (
     MAX_VERTICES,
+    SELECT_MODES,
     check_hover_request,
     check_selection_request,
+    combine_selections,
     decode_selection,
     encode_selection,
     hover_response,
@@ -107,7 +109,9 @@ def test_selection_requests_are_rebuilt():
     assert req["id"] == 4 and req["type"] == "polygon"
     assert req["polygon"].shape == (3, 2) and req["polygon"].dtype == np.float64
     box = check_selection_request({"id": 0, "geometry": {"type": "rect", "x0": 3, "x1": 1, "y0": 0, "y1": 2}})
-    assert box == {"id": 0, "type": "box", "x_range": (1.0, 3.0), "y_range": (0.0, 2.0)}
+    assert box == {"id": 0, "mode": "replace", "type": "box", "x_range": (1.0, 3.0), "y_range": (0.0, 2.0)}
+    for mode in SELECT_MODES:
+        assert check_selection_request({"id": 1, "geometry": POLY, "mode": mode})["mode"] == mode
 
 
 @pytest.mark.parametrize(
@@ -122,6 +126,8 @@ def test_selection_requests_are_rebuilt():
         {"id": 1, "geometry": {"type": "poly", "x": [0.0] * (MAX_VERTICES + 1), "y": [0.0] * (MAX_VERTICES + 1)}},
         {"id": 1, "geometry": {"type": "rect", "x0": 0, "x1": 1, "y0": 0}},
         {"id": 1, "geometry": None},
+        {"id": 1, "geometry": POLY, "mode": "toggle"},
+        {"id": 1, "geometry": POLY, "mode": None},
     ],
 )
 def test_invalid_selection_requests_are_ignored(bad):
@@ -153,6 +159,68 @@ def test_selection_answer_sets_mask_then_id():
         r.selection_mask(999)
     r.set_selection(np.ones(1000, bool))
     assert r.selection_id == -1 and r.selection_mask(1000).all()
+
+
+A = np.array([1, 1, 0, 0], bool)
+B = np.array([1, 0, 1, 0], bool)
+
+
+@pytest.mark.parametrize(
+    ("mode", "current", "expected"),
+    [
+        ("replace", A, B),
+        ("append", A, [1, 1, 1, 0]),
+        ("intersect", A, [1, 0, 0, 0]),
+        ("subtract", A, [0, 1, 0, 0]),
+        ("xor", A, [0, 1, 1, 0]),
+        ("append", None, B),
+        ("xor", None, B),
+        ("intersect", None, [0, 0, 0, 0]),
+        ("subtract", None, [0, 0, 0, 0]),
+        # A selection of other rows is replaced.
+        ("intersect", np.ones(5, bool), B),
+    ],
+)
+def test_combine_selections(mode, current, expected):
+    assert combine_selections(current, B, mode).tolist() == np.asarray(expected, bool).tolist()
+
+
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_selection_answers_combine_by_mode(as_bytes):
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    answers = []
+    seen = []
+
+    def answer(req):
+        seen.append(req)
+        mask = answers.pop(0)
+        return encode_selection(mask) if as_bytes else mask
+
+    r.on_selection_request(answer)
+    steps = [
+        (A, "intersect", [0, 0, 0, 0]),
+        (A, "replace", A),
+        (B, "append", [1, 1, 1, 0]),
+        (B, "subtract", [0, 1, 0, 0]),
+        (A, "xor", [1, 0, 0, 0]),
+        (A, "intersect", [1, 0, 0, 0]),
+    ]
+    for rid, (mask, mode, expected) in enumerate(steps):
+        answers.append(mask)
+        r._answer_selection({"id": rid, "geometry": POLY, "mode": mode})
+        assert r.selection_id == rid
+        assert r.selection_mask(4).tolist() == np.asarray(expected, bool).tolist(), mode
+    # The callback gets the geometry without the mode.
+    assert len(seen) == len(steps) and all("mode" not in q for q in seen)
+
+
+@pytest.mark.parametrize("rows", [2, 6])
+def test_selection_answers_replace_a_selection_of_other_rows(rows):
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    r.set_selection(np.ones(rows, bool))
+    r.on_selection_request(lambda req: B)
+    r._answer_selection({"id": 0, "geometry": POLY, "mode": "intersect"})
+    assert r.selection_mask(4).tolist() == B.tolist()
 
 
 def test_hover_requests_and_responses():
