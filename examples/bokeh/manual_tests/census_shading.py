@@ -39,9 +39,8 @@ def merc(lon, lat):
 
 
 def frames(out):
-    import numpy as np
-
     import datashader_rs as ds
+    import numpy as np
 
     src = Path(os.environ.get("CENSUS_DATA", Path.home() / "data" / "census" / "npy"))
     names = (src / "race_names.txt").read_text().split()
@@ -67,11 +66,11 @@ def shoot(out):
     from bokeh.embed import file_html
     from bokeh.plotting import figure
     from bokeh.resources import INLINE
-    from conftest import GPU_ARGS
-    from helpers import HELPER_JS
     from playwright.sync_api import sync_playwright
 
+    from conftest import GPU_ARGS
     from datashader_bokeh import DatashaderRenderer
+    from helpers import HELPER_JS
 
     meta = json.loads((out / "frames.json").read_text())
     names = meta.pop("names")
