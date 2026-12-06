@@ -5,8 +5,9 @@ export const AGGREGATE_WGSL = `// Point aggregation kernels, shared by the brows
 // (datashader-wgpu). One thread per point of a chunk; every entry point uses the same bind group.
 //
 // Coordinates are f32 offsets from an f64 origin (hi), optionally with the f32 residual of that
-// rounding (lo) for views narrower than the f32 spacing of the hi part. Bounds-checked indices
-// and no loops, so a dispatch is O(points) whatever the data.
+// rounding (lo) for views narrower than the f32 spacing of the hi part. With QUANT they are u16
+// codes instead (datashader_core::quant), and with ROWS a subset of the rows at full precision.
+// Bounds-checked indices and no loops, so a dispatch is O(points) whatever the data.
 
 // Layout (80 bytes) must match the hosts: \`Params\` in datashader-wgpu, \`aggregateGpu\` in datashader.js.
 struct Params {
@@ -19,7 +20,9 @@ struct Params {
   xlo: f32, xhi: f32, xscale: f32, ncat: u32,
   ylo: f32, yhi: f32, yscale: f32, vexp: i32,  // vexp: fixed-point exponent of sum, see sum_fixed()
   xlo_lo: f32, xhi_lo: f32, ylo_lo: f32, yhi_lo: f32,
-  flags: u32, _p0: u32, _p1: u32, _p2: u32,
+  // QUANT only: word of \`aux\` where the refined-tile bitmask starts (the point count), and
+  // the f32 bits of the quantization step on each axis.
+  flags: u32, tiles: u32, qstep_x: u32, qstep_y: u32,
 };
 
 // count counts non-NaN values instead of points, like ds.count('col').
@@ -33,6 +36,11 @@ const MASK_INVERT: u32 = 8u;
 // count_cat with the mask bit as the category instead of \`codes\`: [cell][unselected, selected].
 // The host sets ncat = 2; MASK and MASK_INVERT still filter.
 const MASK_CATEGORY: u32 = 16u;
+// Coordinates are \`aux[g] = qx | qy << 16\`, dequantized as f32(q) * step; points in a tile whose
+// bit is set in the bitmask at aux[P.tiles..] are skipped (a ROWS pass bins them instead).
+const QUANT: u32 = 32u;
+// Point i of xs, ys and lo is row aux[i] of vs, codes and mask: refined rows at full precision.
+const ROWS: u32 = 64u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -50,10 +58,18 @@ const MASK_CATEGORY: u32 = 16u;
 // Row bitmask: bit (g & 31) of word g / 32 is row g, the bytes of datashader-core's Selection.
 // Rows past its end read as unselected. A placeholder unless MASK or MASK_CATEGORY.
 @group(0) @binding(7) var<storage, read> mask: array<u32>;
+// QUANT: packed codes then the tile bitmask; ROWS: row of each point. A placeholder otherwise.
+@group(0) @binding(8) var<storage, read> aux: array<u32>;
+
+// Index of this thread's point in the coordinate buffers (xs, ys, lo, or aux with QUANT);
+// point() returns the row, which indexes vs, codes and mask.
+var<private> pc: u32;
 
 override WORKGROUP: u32 = 256u;
 const SKIP: u32 = 0xFFFFFFFFu;
 const SUM_STRIDE: u32 = 5u;
+const MISSING: u32 = 0xFFFFu;
+const TILE_SHIFT: u32 = 8u;
 
 // Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
 fn f2key(f: f32) -> u32 {
@@ -71,13 +87,24 @@ fn is_inf(v: f32) -> bool {
   return (bitcast<u32>(v) & 0x7fffffffu) == 0x7f800000u;
 }
 
-// Index of this thread's point in the point buffers, or SKIP. Hosts may dispatch in 2D to stay
-// under the per-dimension workgroup limit.
+// Row of this thread's point, or SKIP; sets pc. Hosts may dispatch in 2D to stay under the
+// per-dimension workgroup limit.
 fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
-  let g = P.offset + i;
-  if (i >= P.n || g >= arrayLength(&xs) || g >= arrayLength(&ys)) { return SKIP; }
+  let c = P.offset + i;
+  if (i >= P.n) { return SKIP; }
+  var g = c;
+  if ((P.flags & QUANT) != 0u) {
+    if (c >= P.tiles || c >= arrayLength(&aux)) { return SKIP; }
+  } else {
+    if (c >= arrayLength(&xs) || c >= arrayLength(&ys)) { return SKIP; }
+    if ((P.flags & ROWS) != 0u) {
+      if (c >= arrayLength(&aux)) { return SKIP; }
+      g = aux[c];
+    }
+  }
   if ((P.flags & MASK) != 0u && selected(g) == ((P.flags & MASK_INVERT) != 0u)) { return SKIP; }
+  pc = c;
   return g;
 }
 
@@ -86,21 +113,41 @@ fn selected(g: u32) -> bool {
   return w < arrayLength(&mask) && ((mask[w] >> (g & 31u)) & 1u) != 0u;
 }
 
+// Whether tile t is refined; tiles past the bitmask are not.
+fn refined(t: u32) -> bool {
+  let w = P.tiles + (t >> 5u);
+  return w < arrayLength(&aux) && ((aux[w] >> (t & 31u)) & 1u) != 0u;
+}
+
 // Row-major cell of point g, or SKIP when it is NaN or outside the view. Follows datashader's
 // Point._build_extend: inclusive bounds, floor((v - lo) * scale), the upper bound folded into
 // the last bin. The distance to each bound is (hi - bound) + (lo residual - bound residual):
 // near the view hi and the bound are within a factor of two, so their difference is exact,
 // and the residuals restore the bits that the f32 offsets lost far from the origin.
 fn cell(g: u32) -> u32 {
-  let x = xs[g];
-  let y = ys[g];
+  var x: f32;
+  var y: f32;
+  if ((P.flags & QUANT) != 0u) {
+    let w = aux[pc];
+    let qx = w & 0xFFFFu;
+    let qy = w >> 16u;
+    if (qx == MISSING || qy == MISSING) { return SKIP; }
+    if (refined((qy >> TILE_SHIFT) * 256u + (qx >> TILE_SHIFT))) { return SKIP; }
+    // The step has at most 8 significant bits, so these products are exact: no rounding for
+    // a fused multiply-add to skip, and the bits match datashader_core::quant::offset.
+    x = f32(qx) * bitcast<f32>(P.qstep_x);
+    y = f32(qy) * bitcast<f32>(P.qstep_y);
+  } else {
+    x = xs[pc];
+    y = ys[pc];
+  }
   if (is_nan(x) || is_nan(y)) { return SKIP; }
   // Without PRECISE both points and bounds are the rounded f32 offsets, so a point at a bound
   // compares equal to it; the residuals of one without the other would break that.
   var r = vec2<f32>(0.0);
   var b = vec4<f32>(0.0);
-  if ((P.flags & PRECISE) != 0u && g < arrayLength(&lo)) {
-    r = lo[g];
+  if ((P.flags & PRECISE) != 0u && (P.flags & QUANT) == 0u && pc < arrayLength(&lo)) {
+    r = lo[pc];
     b = vec4<f32>(P.xlo_lo, P.xhi_lo, P.ylo_lo, P.yhi_lo);
   }
   let dx = (x - P.xlo) + (r.x - b.x);
@@ -292,6 +339,68 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
 }
 `;
 
+export const MIXING_WGSL = `// Per-pixel mixing of a count_cat aggregate ([cell][cat] counters, see aggregate.wgsl) into
+// one f32 per cell, NaN for empty cells: the entropy of the category shares divided by
+// ln(ncat), or the share of the dominant category. datashader-core's Mixing is the reference.
+
+struct MP {
+  n: u32,         // cells
+  ncat: u32,
+  mode: u32,      // 0 entropy, 1 purity
+  nan_bits: u32,  // 0x7fc00000: WGSL rejects NaN constants, a uniform is legal
+};
+
+@group(0) @binding(0) var<uniform> M: MP;
+@group(0) @binding(1) var<storage, read> counts: array<u32>;
+@group(0) @binding(2) var<storage, read_write> res: array<f32>;
+
+override WORKGROUP: u32 = 256u;
+// Bound on the category loops; hosts cap ncat far below it.
+const MIX_MAX_CATEGORIES: u32 = 65536u;
+
+@compute @workgroup_size(WORKGROUP)
+fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = gid.y * nw.x * WORKGROUP + gid.x;
+  if (i >= M.n || i >= arrayLength(&res)) { return; }
+  let ncat = min(M.ncat, MIX_MAX_CATEGORIES);
+  let base = i * ncat;
+  // u32 cannot wrap: hosts upload fewer than 2^32 points (Points.n is u32), so no pixel holds
+  // more.
+  var total = 0u;
+  var top = 0u;
+  for (var k = 0u; k < ncat; k++) {
+    let j = base + k;
+    if (j >= arrayLength(&counts)) { break; }
+    total += counts[j];
+    top = max(top, counts[j]);
+  }
+  if (total == 0u) {
+    res[i] = bitcast<f32>(M.nan_bits);
+    return;
+  }
+  let n = f32(total);
+  if (M.mode == 1u) {
+    res[i] = f32(top) / n;
+    return;
+  }
+  if (ncat < 2u) {
+    res[i] = 0.0;
+    return;
+  }
+  var h = 0.0;
+  for (var k = 0u; k < ncat; k++) {
+    let j = base + k;
+    if (j >= arrayLength(&counts)) { break; }
+    let c = counts[j];
+    if (c > 0u) {
+      let p = f32(c) / n;
+      h -= p * log(p);
+    }
+  }
+  res[i] = clamp(h / log(f32(ncat)), 0.0, 1.0);
+}
+`;
+
 export const SHADE_WGSL = `// GPU shading for datashader-js: transfer function, eq_hist and colormap lookup on the device.
 // Entry points, all sharing one bind group (layout in gpu_shade.js):
 //   reduce:    min / max of the unmasked cells (order-preserving u32 keys, atomic min/max)
@@ -301,6 +410,9 @@ export const SHADE_WGSL = `// GPU shading for datashader-js: transfer function, 
 //   shade:     per pixel: transform, CDF lookup (binary search + lerp, like np.interp),
 //              normalize by the span, LUT lookup with interpolation, write packed RGBA
 //   totals, cat_shade: the categorical (count_cat) variants
+//   pct_hist, pct_scan, pct_finish: percentile span (has_span == 2), an exact radix select
+//              over order-preserving keys: one round on the high 16 bits for all four ranks,
+//              then one round on the low 16 bits per rank, then numpy's linear interpolation
 // The aggregate buffer is u32 (count) or f32 (NaN = empty), a flat height x width array.
 
 const HIST_BINS = 65536;
@@ -312,7 +424,7 @@ struct SP {
   height: u32,
   how: u32,         // 0 linear, 1 log, 2 cbrt, 3 eq_hist
   is_uint: u32,     // 1 for count aggregates (0 = empty), 0 for f32 (NaN = empty)
-  has_span: u32,
+  has_span: u32,    // 0 data min / max, 1 span_lo..span_hi, 2 percentiles q_lo..q_hi
   has_bg: u32,
   ncat: u32,        // 0 for 2D aggregates, else the category count of a cell-major buffer
   span_lo: f32,
@@ -324,13 +436,19 @@ struct SP {
   baseline: f32,
   has_baseline: u32,
   _unused2: u32,
+  // Percentiles as quantile * 2^32 (fixed point), q_full bit 0 / 1 when q_lo / q_hi is 1.
+  q_lo: u32,
+  q_hi: u32,
+  q_full: u32,
+  _unused3: u32,
 };
 
 @group(0) @binding(0) var<uniform> SP_: SP;
 // read_write so the categorical totals pass can fill it; every other pass only reads.
 @group(0) @binding(1) var<storage, read_write> agg_u: array<u32>;
 @group(0) @binding(2) var<storage, read> agg_f: array<f32>;
-// stats[0] = min key, stats[1] = max key (order-preserving keys of the raw values)
+// stats[0] = min key, stats[1] = max key (order-preserving keys of the raw values),
+// stats[2] = unmasked cells, then the percentile state at the PCT_* offsets.
 @group(0) @binding(3) var<storage, read_write> stats: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> hist: array<atomic<u32>>;
 // table: [0, HIST_BINS) CDF per compact level (f32), [HIST_BINS, 2 HIST_BINS) level centers (f32),
@@ -340,6 +458,14 @@ struct SP {
 // Packed straight-alpha RGBA (r | g << 8 | b << 16 | a << 24), row 0 = y_min. The spread and
 // present passes (gpu_spread.js) consume it, so shading never touches the target.
 @group(0) @binding(7) var<storage, read_write> out_px: array<u32>;
+
+const PCT_STAGE = 3u;   // 0: high-16-bit round, 1..4: low-16-bit round of rank stage - 1
+const PCT_PREFIX = 4u;  // [4] high 16 bits of each rank's key
+const PCT_RESID = 8u;   // [4] rank within its high-16-bit bucket
+const PCT_KEY = 12u;    // [4] key of each rank: lo prev, lo next, hi prev, hi next
+const PCT_SPAN = 16u;   // [2] f32 bits of the span
+const PCT_VALID = 18u;  // 1 when the span is finite with lo <= hi
+const SHADE_STATS_LEN = 20u; // u32 words of the stats buffer
 
 fn f2key(f: f32) -> u32 {
   let b = bitcast<u32>(f);
@@ -423,11 +549,20 @@ fn normalized(raw: f32) -> f32 {
   var x = raw;
   var lo = 0.0;
   var hi = 0.0;
-  if (SP_.has_span == 1u) {
-    offset = SP_.span_lo;
-    x = clamp(raw, SP_.span_lo, SP_.span_hi);
-    lo = transform(SP_.span_lo, SP_.span_lo);
-    hi = transform(SP_.span_hi, SP_.span_lo);
+  var has = SP_.has_span == 1u;
+  var slo = SP_.span_lo;
+  var shi = SP_.span_hi;
+  if (SP_.has_span == 2u) {
+    // Without a finite span (every cell empty, infinite percentiles) fall back to min / max.
+    has = atomicLoad(&stats[PCT_VALID]) == 1u;
+    slo = bitcast<f32>(atomicLoad(&stats[PCT_SPAN]));
+    shi = bitcast<f32>(atomicLoad(&stats[PCT_SPAN + 1u]));
+  }
+  if (has) {
+    offset = slo;
+    x = clamp(raw, slo, shi);
+    lo = transform(slo, slo);
+    hi = transform(shi, slo);
   } else {
     lo = transform(vmin, vmin);
     hi = transform(vmax, vmin);
@@ -441,6 +576,7 @@ fn normalized(raw: f32) -> f32 {
 
 var<workgroup> wmin: array<u32, WG>;
 var<workgroup> wmax: array<u32, WG>;
+var<workgroup> wcnt: array<u32, WG>;
 
 @compute @workgroup_size(WG)
 fn reduce(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32,
@@ -448,24 +584,29 @@ fn reduce(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocati
   let i = cell_index(gid, nw);
   var kmin = 0xFFFFFFFFu;
   var kmax = 0u;
+  var cnt = 0u;
   if (i < SP_.n && !is_masked(i)) {
     let k = f2key(raw_value(i));
     kmin = k;
     kmax = k;
+    cnt = 1u;
   }
   wmin[li] = kmin;
   wmax[li] = kmax;
+  wcnt[li] = cnt;
   workgroupBarrier();
   for (var s = WG / 2u; s > 0u; s = s >> 1u) {
     if (li < s) {
       wmin[li] = min(wmin[li], wmin[li + s]);
       wmax[li] = max(wmax[li], wmax[li + s]);
+      wcnt[li] = wcnt[li] + wcnt[li + s];
     }
     workgroupBarrier();
   }
   if (li == 0u) {
     if (wmin[0] != 0xFFFFFFFFu) { atomicMin(&stats[0], wmin[0]); }
     if (wmax[0] != 0u) { atomicMax(&stats[1], wmax[0]); }
+    if (wcnt[0] != 0u) { atomicAdd(&stats[2], wcnt[0]); }
   }
 }
 
@@ -548,6 +689,145 @@ fn scan(@builtin(local_invocation_index) li: u32) {
     table[(2 * HIST_BINS + 1)] = table[0];
     table[(2 * HIST_BINS + 2)] = 1.0;
   }
+}
+
+// Percentile span: numpy's quantile(method='linear') of the unmasked cells, found exactly
+// on the device. Ranks follow numpy: virtual index (n - 1) q, previous = floor, next =
+// previous + 1, both n - 1 at or past the end. q is fixed point, so the virtual index is the
+// exact 64-bit product (n - 1) * q_fixed / 2^32.
+
+fn mul_wide(a: u32, b: u32) -> vec2<u32> {
+  let a0 = a & 0xffffu;
+  let a1 = a >> 16u;
+  let b0 = b & 0xffffu;
+  let b1 = b >> 16u;
+  let p00 = a0 * b0;
+  let p01 = a0 * b1;
+  let p10 = a1 * b0;
+  let mid = (p00 >> 16u) + (p01 & 0xffffu) + (p10 & 0xffffu);
+  let lo = (p00 & 0xffffu) | (mid << 16u);
+  let hi = a1 * b1 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u);
+  return vec2<u32>(hi, lo);
+}
+
+// (previous rank, next rank, fraction * 2^32) for n >= 1 values.
+fn pct_plan(q: u32, full: bool, n: u32) -> vec3<u32> {
+  let m = max(n, 1u) - 1u;
+  if (full) { return vec3<u32>(m, m, 0u); }
+  let v = mul_wide(m, q);
+  if (v.x >= m) { return vec3<u32>(m, m, 0u); }
+  return vec3<u32>(v.x, v.x + 1u, v.y);
+}
+
+@compute @workgroup_size(WG)
+fn pct_hist(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = cell_index(gid, nw);
+  if (i >= SP_.n || is_masked(i)) { return; }
+  let key = f2key(raw_value(i));
+  let s = atomicLoad(&stats[PCT_STAGE]);
+  if (s == 0u) {
+    atomicAdd(&hist[key >> 16u], 1u);
+    return;
+  }
+  let j = min(s - 1u, 3u);
+  if ((key >> 16u) == atomicLoad(&stats[PCT_PREFIX + j])) {
+    atomicAdd(&hist[key & 0xffffu], 1u);
+  }
+}
+
+var<workgroup> pct_stage: u32;
+var<workgroup> pct_rank: array<u32, 4>;
+
+// One workgroup finds the bin holding each pending rank: all four ranks' high 16 bits in
+// stage 0, then the low 16 bits of rank stage - 1. Loops are bounded by RUN and the 4 ranks.
+@compute @workgroup_size(WG)
+fn pct_scan(@builtin(local_invocation_index) li: u32) {
+  if (li == 0u) {
+    let st = atomicLoad(&stats[PCT_STAGE]);
+    pct_stage = st;
+    if (st == 0u) {
+      let n = atomicLoad(&stats[2]);
+      let a = pct_plan(SP_.q_lo, (SP_.q_full & 1u) != 0u, n);
+      let b = pct_plan(SP_.q_hi, (SP_.q_full & 2u) != 0u, n);
+      pct_rank[0] = a.x;
+      pct_rank[1] = a.y;
+      pct_rank[2] = b.x;
+      pct_rank[3] = b.y;
+    } else {
+      pct_rank[0] = atomicLoad(&stats[PCT_RESID + min(st - 1u, 3u)]);
+    }
+  }
+  workgroupBarrier();
+  let s = pct_stage;
+  let base = li * RUN;
+  var total = 0u;
+  for (var k = 0u; k < RUN; k = k + 1u) {
+    total = total + atomicLoad(&hist[base + k]);
+  }
+  sum_scan[li] = total;
+  workgroupBarrier();
+  for (var off = 1u; off < WG; off = off << 1u) {
+    var a = 0u;
+    if (li >= off) { a = sum_scan[li - off]; }
+    workgroupBarrier();
+    sum_scan[li] = sum_scan[li] + a;
+    workgroupBarrier();
+  }
+  let start = sum_scan[li] - total;
+  let end = sum_scan[li];
+  let nr = select(1u, 4u, s == 0u);
+  for (var r = 0u; r < 4u; r = r + 1u) {
+    if (r >= nr) { break; }
+    let rank = pct_rank[r];
+    if (rank < start || rank >= end) { continue; }
+    var c = start;
+    for (var k = 0u; k < RUN; k = k + 1u) {
+      let h = atomicLoad(&hist[base + k]);
+      if (rank < c + h) {
+        if (s == 0u) {
+          atomicStore(&stats[PCT_PREFIX + r], base + k);
+          atomicStore(&stats[PCT_RESID + r], rank - c);
+        } else {
+          let j = min(s - 1u, 3u);
+          let key = (atomicLoad(&stats[PCT_PREFIX + j]) << 16u) | (base + k);
+          atomicStore(&stats[PCT_KEY + j], key);
+        }
+        break;
+      }
+      c = c + h;
+    }
+  }
+  if (li == 0u) { atomicStore(&stats[PCT_STAGE], s + 1u); }
+}
+
+fn finite_f32(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7f800000u) != 0x7f800000u;
+}
+
+// numpy's _lerp between the two ranks of each percentile, in f32.
+@compute @workgroup_size(1)
+fn pct_finish() {
+  let n = atomicLoad(&stats[2]);
+  var ok = n > 0u;
+  var span = array<f32, 2>(0.0, 0.0);
+  for (var r = 0u; r < 2u; r = r + 1u) {
+    let q = select(SP_.q_lo, SP_.q_hi, r == 1u);
+    let p = pct_plan(q, (SP_.q_full & (1u << r)) != 0u, n);
+    let a = key2f(atomicLoad(&stats[PCT_KEY + 2u * r]));
+    let b = key2f(atomicLoad(&stats[PCT_KEY + 2u * r + 1u]));
+    var v = a;
+    if (p.y != p.x) {
+      let t = f32(p.z) * (1.0 / 4294967296.0);
+      let d = b - a;
+      v = select(a + d * t, b - d * (1.0 - t), t >= 0.5);
+    }
+    span[r] = v;
+    ok = ok && finite_f32(v);
+  }
+  ok = ok && span[0] <= span[1];
+  atomicStore(&stats[PCT_SPAN], bitcast<u32>(span[0]));
+  atomicStore(&stats[PCT_SPAN + 1u], bitcast<u32>(span[1]));
+  atomicStore(&stats[PCT_VALID], select(0u, 1u, ok));
 }
 
 // Pass 4: shade each pixel. Row 0 of the aggregate (y_min) is drawn at the bottom.
@@ -883,7 +1163,8 @@ struct Params {
   // f32 residuals of \`a\`: the f64 value is a + a_lo.
   a_lo: vec4<f32>,
   // Polygon strips: strip of y is floor((y - sy0) * sscale), clamped to 0..nstrips - 1.
-  nstrips: u32, sy0: f32, sscale: f32, _p0: u32,
+  nstrips: u32, sy0: f32, sscale: f32,
+  zero: u32,    // always 0, see opaque()
 };
 
 // Read the point residuals in \`lo\`.
@@ -930,9 +1211,17 @@ fn load(g: u32, i: u32) -> Point {
   return pt;
 }
 
+// \`v\`, hidden from the optimizer. Metal compiles with fast math, which may rewrite
+// (p - q) + (r - q_lo) as (p + r) - (q + q_lo) and so drop the residuals: points up to an f32
+// ulp of the offsets away from the boundary then land on the wrong side. XOR with a uniform the
+// compiler cannot know is zero keeps each difference as computed.
+fn opaque(v: f32) -> f32 {
+  return bitcast<f32>(bitcast<u32>(v) ^ P.zero);
+}
+
 // Point minus query coordinate (hi, lo), to about 48 bits.
 fn diff(p: f32, r: f32, q: f32, q_lo: f32) -> f32 {
-  return (p - q) + (r - q_lo);
+  return opaque(p - q) + opaque(r - q_lo);
 }
 
 fn in_box(pt: Point) -> bool {
@@ -1180,13 +1469,18 @@ fn assign_label(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) 
 
 export const WORKGROUP = 256;
 export const SUM_STRIDE = 5;
+export const MIX_ENTROPY = 0;
+export const MIX_PURITY = 1;
 export const FLAG_HAS_VALUES = 1;
 export const FLAG_PRECISE = 2;
 export const FLAG_MASK = 4;
 export const FLAG_MASK_INVERT = 8;
 export const FLAG_MASK_CATEGORY = 16;
+export const FLAG_QUANT = 32;
+export const FLAG_ROWS = 64;
 export const FIXED_BITS = 62;
 export const HIST_BINS = 65536;
+export const SHADE_STATS_LEN = 20;
 export const SPREAD_MAX_PX = 16;
 export const SELECT_MAX_EDGES = 65536;
 export const SELECT_MAX_STRIPS = 4096;

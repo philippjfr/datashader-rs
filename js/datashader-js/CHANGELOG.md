@@ -19,3 +19,4 @@ First release.
 - `Selection` and `select`: row bitmasks in plain JavaScript, laid out like a WebGPU `array<u32>` and datashader-wasm's selection words, with the same wire encoding as datashader-core (`Selection.decode(bytes, maxLength)`).
 - An opt-in Web Worker backend (`datashader-js/worker`): datashader-wasm in a pool of workers with the rows split between them, so aggregation and selection leave the main thread free and use every core, with no cross-origin isolation needed. `workerInfo()` reports the pool and a capability string.
 - `upload(..., {origin: [x, y]})` stores coordinates relative to that origin instead of the data minimum, so uploads of a subset or a server using the same origin bin every point into the same pixel.
+- A `percentiles: [lo, hi]` shade option that sets the colour span from percentiles of the non-empty cells, computed on the GPU for `shadeToCanvas` without readback, and `percentileSpan(agg)` on the CPU.

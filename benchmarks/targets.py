@@ -101,6 +101,16 @@ TARGETS = {
         },
         "default_metric": ("total_ms", "ms"),
     },
+    "load_quantized": {
+        "title": "Load quantized points (u16 x/y) + 1 color column at 100 Mbit/s",
+        "sizes": {},
+        "default_metric": ("total_ms", "ms"),
+    },
+    "pan_zoom_quantized": {
+        "title": "Pan/zoom re-aggregate, quantized points",
+        "sizes": {},
+        "default_metric": ("frame_ms_median", "ms"),
+    },
     "selection_to_python": {
         "title": "Selection reaches Python",
         "sizes": {10_000_000: {"goal": {"webgpu": ("<", 1000), "wasm": ("<", 1000)}}},
@@ -198,6 +208,32 @@ def open_data(data, n_max, generate_into):
     return data, cols, rows, sums
 
 
+def quantize(x, y):
+    """datashader-core's quantize (crates/datashader-core/src/quant.rs) in numpy: one
+    `qx | qy << 16` per point over the finite extent, steps with 8 significant bits."""
+
+    def step(extent):
+        b = np.float32(extent / 65534).view(np.uint32)
+        if b & 0xFFFF:
+            b = np.uint32((b | 0xFFFF) + 1)
+        while float(b.view(np.float32)) * 65534 < extent:
+            b = np.uint32(b + 0x10000)
+        return float(b.view(np.float32))
+
+    def codes(v):
+        v = np.asarray(v, np.float64)
+        ok = np.isfinite(v)
+        o = float(v[ok].min())
+        s = step(float(v[ok].max()) - o) if v[ok].max() > o else 1.0
+        q = np.clip(np.round((v - o) / s), 0, 65534)
+        return np.where(ok, q, 65535).astype(np.uint32), o, s
+
+    qx, ox, sx = codes(x)
+    qy, oy, sy = codes(y)
+    packed = np.where((qx == 65535) | (qy == 65535), np.uint32(0xFFFFFFFF), qx | (qy << 16))
+    return packed.astype(np.uint32), [ox, oy], [sx, sy]
+
+
 def extent(cols, n):
     """The finite data extent of the first n rows, padded so no point sits on an edge."""
     x = np.asarray(cols["x_f32"][:n], np.float64)
@@ -237,7 +273,11 @@ def inside(x, y, poly):
 # ----------------------------------------------------------------------------------- server
 
 
-def server(cols):
+def server(cols, derived=None):
+    """Serves the first n rows of `cols`, and the columns in `derived` (the quantized codes of
+    the current size, set by the suite) whole."""
+    derived = {} if derived is None else derived
+
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(JS_ROOT), **kwargs)
@@ -259,6 +299,9 @@ def server(cols):
             elif url.path.startswith("/_data/"):
                 name = url.path.removeprefix("/_data/")
                 n = int(parse_qs(url.query).get("n", ["0"])[0])
+                if name in derived and len(derived[name]) == n:
+                    self.send_bytes(memoryview(derived[name]).cast("B"))
+                    return
                 if name not in cols or not 0 < n <= len(cols[name]):
                     self.send_error(404)
                     return
@@ -380,7 +423,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                 "return bench.init({workers}); }",
                 args.workers,
             )
-            if scenario == "load":
+            if scenario in ("load", "load_quantized"):
                 cdp = page.context.new_cdp_session(page)
                 cdp.send("Network.enable")
                 cdp.send(
@@ -401,12 +444,16 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                         "width": args.width,
                         "height": args.height,
                         "extent": ctx["extent"],
+                        "quant": ctx.get("quant") if scenario == "load_quantized" else None,
                     },
                 )
                 out["wire_floor_ms"] = out["bytes"] * 8 / (args.mbits * 1e6) * 1000
             else:
-                page.evaluate("(a) => bench.fetchColumns(a)", {"n": n, "ncat": ctx["ncat"]})
-                if scenario == "pan_zoom":
+                page.evaluate(
+                    "(a) => bench.fetchColumns(a)",
+                    {"n": n, "ncat": ctx["ncat"], "quant": ctx.get("quant")},
+                )
+                if scenario in ("pan_zoom", "pan_zoom_quantized"):
                     out = page.evaluate(
                         "(a) => bench.panZoom(a)",
                         {
@@ -417,6 +464,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                             "frames": args.frames,
                             "warmup": 3,
                             "agg": "count",
+                            "quantized": scenario == "pan_zoom_quantized",
                         },
                     )
                     out["first_view_expected"] = ctx["finite"]
@@ -501,7 +549,8 @@ def suite(args):
             sys.exit(f"{avail:.1f} GB available, runs above 1e6 points need {MEM_GB} GB")
     data, cols, rows, sums = open_data(args.data, max(sizes), args.generate_into)
     ct = conftest()
-    srv, base = server(cols)
+    derived = {}
+    srv, base = server(cols, derived)
     from playwright.sync_api import sync_playwright
 
     results = []
@@ -525,6 +574,10 @@ def suite(args):
             ctx = {"extent": ext, "finite": finite, "ncat": ncat, "polygon": poly}
             for scenario in args.targets:
                 spec = TARGETS[scenario]
+                if scenario.endswith("_quantized") and "quant" not in ctx:
+                    codes, origin, step = quantize(cols["x_f32"][:n], cols["y_f32"][:n])
+                    derived["xy_q"] = codes
+                    ctx["quant"] = {"origin": origin, "step": step}
                 if scenario in ("lasso", "selection_render", "predicate") and "inside" not in ctx:
                     x = np.asarray(cols["x_f32"][:n], np.float64)
                     y = np.asarray(cols["y_f32"][:n], np.float64)

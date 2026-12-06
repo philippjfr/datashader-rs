@@ -74,7 +74,14 @@ export type RenderStats = {
   local_hovers: number
   hover_requests: number
   server_hovers: number
+  // Server mode: frames drawn from a preview (an aggregate whose ranges are not the request's,
+  // such as the server's pyramid cells) and, per request, the ms from sending it to drawing its
+  // first and its exact frame (the last STAGE_TRACE requests).
+  previews: number
+  stages: StageTrace[]
 }
+
+type StageTrace = {id: number, first_ms: number | null, exact_ms: number | null}
 
 export class DatashaderRendererView extends RendererView implements Record<typeof auto_ranged, true> {
   declare model: DatashaderRenderer
@@ -86,7 +93,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, shades: 0,
     requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
     local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
-    local_hovers: 0, hover_requests: 0, server_hovers: 0,
+    local_hovers: 0, hover_requests: 0, server_hovers: 0, previews: 0, stages: [],
   }
 
   busy = false
@@ -116,6 +123,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private shown_mask: {buf: ArrayBuffer, sel: ds.Selection | null} | null = null
   private selection_seq = 0
   private result: Frame | null = null
+  // The widest server frame drawn with the current agg and shading, drawn under the last frame where
+  // that does not reach, so zooming out or panning past its edge shows coarse data instead of nothing.
+  private overview: (Frame & {key: string}) | null = null
+  private overview_gen = 0
+  // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
+  private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace}>()
   private last_key: string | null = null
   private _bounds: Rect | null = null
   // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
@@ -123,6 +136,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private request_key: string | null = null
   private request_timer: ReturnType<typeof setTimeout> | null = null
   private next_request_id = 0
+  // With server_pixel_ratio below the device's: the view asked for again at full resolution
+  // once it has rested REFINE_MS, and the timer that does it.
+  private refined_view: string | null = null
+  private refine_view: string | null = null
+  private refine_timer: ReturnType<typeof setTimeout> | null = null
   // Responses to requests sent before the last switch between the server and the resident
   // region are dropped.
   private min_response_id = 0
@@ -170,7 +188,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.data_changed()
     })
     for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend, pr.origin]) {
-      this.connect(prop.change, () => this.data_changed())
+      this.connect(prop.change, () => {
+        this.drop_overview()
+        this.data_changed()
+      })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
     this.connect(pr.resident_region.change, () => this.request_paint())
@@ -327,6 +348,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private aggregation_changed(): void {
+    this.drop_overview()
     this.local = false
     this.local_index.invalidate()
     this.selections.cancel()
@@ -637,6 +659,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
     // Draw the last frame stretched to the current range, so panning never flashes.
     const r = this.result
+    this.paint_overview(ctx, r)
     if (r != null) {
       const l = x_scale.compute(r.xr[0]), rr = x_scale.compute(r.xr[1])
       const b = y_scale.compute(r.yr[0]), t = y_scale.compute(r.yr[1])
@@ -672,14 +695,106 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
+  private paint_overview(ctx: Context2d, r: Frame | null): void {
+    const o = this.overview
+    if (o == null || o === r || !this.server || o.key != this.overview_key()) {
+      return
+    }
+    const {x_scale, y_scale} = this.plot_view.frame
+    const dpr = this.canvas.pixel_ratio
+    const rect = (f: Frame): [number, number, number, number] => {
+      const l = x_scale.compute(f.xr[0])*dpr, rr = x_scale.compute(f.xr[1])*dpr
+      const b = y_scale.compute(f.yr[0])*dpr, t = y_scale.compute(f.yr[1])*dpr
+      const x0 = Math.round(Math.min(l, rr)), y0 = Math.round(Math.min(b, t))
+      return [x0, y0, Math.round(Math.max(l, rr)) - x0, Math.round(Math.max(b, t)) - y0]
+    }
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.imageSmoothingEnabled = false
+    if (r != null) {
+      // Only outside the last frame: its empty pixels are transparent and must stay empty.
+      ctx.beginPath()
+      ctx.rect(0, 0, ctx.canvas.width, ctx.canvas.height)
+      ctx.rect(...rect(r))
+      ctx.clip("evenodd")
+    }
+    ctx.drawImage(o.bitmap, ...rect(o))
+    ctx.restore()
+  }
+
+  // The frame drawn for the latest request is a preview, and the server's exact frame follows.
+  private awaiting_exact(): boolean {
+    const sent = this.sent.get(this.requested_id)
+    return !this.local && sent != null && sent.trace.first_ms != null && sent.trace.exact_ms == null
+  }
+
+  private overview_key(): string {
+    return JSON.stringify([this.model.agg, this.shade_options()])
+  }
+
+  private drop_overview(): void {
+    this.overview_gen++
+    this.overview?.bitmap.close()
+    this.overview = null
+  }
+
+  // A server frame was drawn: keep it as the overview if it is the widest, and time its request.
+  private server_frame_drawn(frame: Frame, id: number): void {
+    const key = this.overview_key()
+    const area = (f: Frame) => Math.abs((f.xr[1] - f.xr[0])*(f.yr[1] - f.yr[0]))
+    const o = this.overview
+    if (o == null || o.key != key || area(frame) >= area(o)) {
+      const gen = this.overview_gen
+      void createImageBitmap(frame.bitmap).then((bitmap) => {
+        // Torn down, or the data, agg or shading changed while the copy was made.
+        if (this.torn_down || gen != this.overview_gen || key != this.overview_key()) {
+          bitmap.close()
+          return
+        }
+        this.overview?.bitmap.close()
+        this.overview = {...frame, bitmap, key}
+      })
+    }
+    const sent = this.sent.get(id)
+    if (sent == null) {
+      return
+    }
+    const ms = performance.now() - sent.t
+    const exact = frame.xr[0] == sent.xr[0] && frame.xr[1] == sent.xr[1] &&
+      frame.yr[0] == sent.yr[0] && frame.yr[1] == sent.yr[1]
+    sent.trace.first_ms ??= ms
+    if (exact) {
+      sent.trace.exact_ms = ms
+      this.sent.delete(id)
+    } else {
+      this.stats.previews++
+    }
+  }
+
   // Server mode: asks for the aggregate of a changed view, and shades a newly received
   // aggregate or the current one again after a style change.
   private paint_server(view: View): void {
     if (this.model.active_backend != "server") {
       this.model.active_backend = "server"
     }
-    const {agg, values, category, categories} = this.model
-    const request = {x_range: view.xr, y_range: view.yr, width: view.w, height: view.h, agg, values, category, categories}
+    const {agg, values, category, categories, server_pixel_ratio} = this.model
+    const view_key = JSON.stringify([view.xr, view.yr, view.w, view.h])
+    let {w, h} = view
+    const coarse = server_pixel_ratio != null && server_pixel_ratio < view.dpr && this.refined_view != view_key
+    if (coarse) {
+      w = Math.max(1, Math.round(view.w*server_pixel_ratio/view.dpr))
+      h = Math.max(1, Math.round(view.h*server_pixel_ratio/view.dpr))
+      if (this.refine_view != view_key) {
+        this.cancel_refine()
+        this.refine_view = view_key
+        this.refine_timer = setTimeout(() => {
+          this.refine_timer = null
+          this.refined_view = view_key
+          this.request_paint()
+        }, REFINE_MS)
+      }
+    }
+    const request = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
       this.request_key = request_key
@@ -699,12 +814,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!super.has_finished()) {
       return false
     }
-    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null || this.decoding > 0 ||
-      this.received_id < this.requested_id)
+    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null ||
+      this.refine_timer != null || this.decoding > 0 ||
+      this.received_id < this.requested_id || this.awaiting_exact())
   }
 
   private schedule_request(request: Omit<AggregateRequest, "id">): void {
-    this.cancel_request()
+    if (this.request_timer != null) {
+      clearTimeout(this.request_timer)
+    }
     this.request_timer = setTimeout(() => {
       this.request_timer = null
       const id = this.next_request_id++
@@ -717,6 +835,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }
         this.transfer_samples.delete(old)
       }
+      const trace: StageTrace = {id, first_ms: null, exact_ms: null}
+      this.stats.stages.push(trace)
+      if (this.stats.stages.length > STAGE_TRACE) {
+        this.stats.stages.shift()
+      }
+      for (const old of this.sent.keys()) {
+        if (old < id - STAGE_TRACE) {
+          this.sent.delete(old)
+        }
+      }
+      this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace})
       this.model.aggregate_request = {id, ...request}
     }, REQUEST_DEBOUNCE_MS)
   }
@@ -726,6 +855,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       clearTimeout(this.request_timer)
       this.request_timer = null
     }
+    this.cancel_refine()
+  }
+
+  private cancel_refine(): void {
+    if (this.refine_timer != null) {
+      clearTimeout(this.refine_timer)
+      this.refine_timer = null
+    }
+    this.refine_view = null
   }
 
   // An aggregate from the server. The response to the latest request may overtake an older
@@ -1144,6 +1282,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.frames++
       this.result = {bitmap, xr: aggregate.xRange, yr: aggregate.yRange, n: this.stats.frames}
       this.last_key = key
+      const wire_id = (aggregate as {wire?: {id: bigint}}).wire?.id
+      if (this.server && wire_id != null && wire_id != NO_ID) {
+        this.server_frame_drawn(this.result, Number(wire_id))
+      }
     } catch (error) {
       if (error instanceof ds.DeviceLostError) {
         // The repaint below renders again on a new device or the fallback backend.
@@ -1175,12 +1317,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.drop_aggregate()
     this.points?.destroy()
     this.result?.bitmap.close()
+    this.overview?.bitmap.close()
     super.remove()
   }
 }
 
 const MAX_LOSSES = 3
 const REQUEST_DEBOUNCE_MS = 50
+// How long a view rests at server_pixel_ratio before it is asked for at full resolution.
+const REFINE_MS = 300
+const STAGE_TRACE = 200
 const HOVER_TIMEOUT_MS = 1000
 const NO_ID = 2n**64n - 1n
 // Latest aggregate requests whose answers are still timed.
@@ -1280,6 +1426,7 @@ export namespace DatashaderRenderer {
     aggregate_request: p.Property<AggregateRequest | null>
     aggregate_response: p.Property<ArrayBuffer | null>
     resident_region: p.Property<[number, number, number, number] | null>
+    server_pixel_ratio: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
@@ -1340,6 +1487,7 @@ export class DatashaderRenderer extends Renderer {
       aggregate_request:  [ Nullable(Any), null ],
       aggregate_response: [ Nullable(Bytes), null ],
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
+      server_pixel_ratio: [ Nullable(Float), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],

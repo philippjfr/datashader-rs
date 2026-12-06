@@ -11,7 +11,11 @@
 pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
 pub const RESOLVE: &str = include_str!("resolve.wgsl");
-/// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals` and `cat_shade`.
+/// Mixing of a `count_cat` aggregate into one f32 per cell (entropy or purity, NaN = empty):
+/// entry point `mix`, modes [`MIX_ENTROPY`] and [`MIX_PURITY`].
+pub const MIXING: &str = include_str!("mixing.wgsl");
+/// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade`,
+/// `pct_hist`, `pct_scan` and `pct_finish`.
 pub const SHADE: &str = include_str!("shade.wgsl");
 /// Spread, dynspread and present: entry points `spread`, `density`, `choose_px` and `present`.
 /// The storage texture is declared as [`SPREAD_TEXTURE_DECL`]; see [`spread_for_format`].
@@ -30,6 +34,9 @@ pub const LABEL: &str = include_str!("label.wgsl");
 /// part of its type and cannot be an override, so hosts substitute the target's format.
 pub const SPREAD_TEXTURE_DECL: &str = "texture_storage_2d<rgba8unorm, write>";
 
+/// [`MIXING`] modes, in the order of datashader-core's `Mixing`.
+pub const MIX_ENTROPY: u32 = 0;
+pub const MIX_PURITY: u32 = 1;
 /// Workgroup size of [`AGGREGATE`] and [`RESOLVE`] (the default of their `WORKGROUP` override).
 pub const WORKGROUP: u32 = 256;
 /// Words per cell of the `sum_fixed` accumulator: 96-bit sum, count, +-inf flags.
@@ -45,10 +52,17 @@ pub const FLAG_MASK_INVERT: u32 = 8;
 /// `Params::flags` bit: `count_cat` uses the mask bit as the category (ncat = 2,
 /// `[unselected, selected]`) instead of the codes.
 pub const FLAG_MASK_CATEGORY: u32 = 16;
+/// Coordinates are quantized codes in `aux` (see aggregate.wgsl).
+pub const FLAG_QUANT: u32 = 32;
+/// Coordinates are refined rows; `aux` maps each to its row.
+pub const FLAG_ROWS: u32 = 64;
 /// Bits the fixed-point sum quantizes the largest |value| to: |v| * 2^vexp < 2^FIXED_BITS.
 pub const FIXED_BITS: i32 = 62;
 /// Bins of the eq_hist histogram in [`SHADE`].
 pub const HIST_BINS: u32 = 65536;
+/// `u32` words of the stats buffer of [`SHADE`] (min / max keys, cell count and the
+/// percentile-span state).
+pub const SHADE_STATS_LEN: u32 = 20;
 /// Largest spread radius in [`SPREAD`].
 pub const SPREAD_MAX_PX: u32 = 16;
 /// Most polygon edges [`SELECT`] accepts.
@@ -313,6 +327,7 @@ pub fn js_module() -> String {
     for (name, src) in [
         ("AGGREGATE_WGSL", AGGREGATE),
         ("RESOLVE_WGSL", RESOLVE),
+        ("MIXING_WGSL", MIXING),
         ("SHADE_WGSL", SHADE),
         ("SPREAD_WGSL", SPREAD),
         ("SELECT_WGSL", SELECT),
@@ -329,13 +344,18 @@ pub fn js_module() -> String {
     for (name, v) in [
         ("WORKGROUP", WORKGROUP as i64),
         ("SUM_STRIDE", SUM_STRIDE as i64),
+        ("MIX_ENTROPY", MIX_ENTROPY as i64),
+        ("MIX_PURITY", MIX_PURITY as i64),
         ("FLAG_HAS_VALUES", FLAG_HAS_VALUES as i64),
         ("FLAG_PRECISE", FLAG_PRECISE as i64),
         ("FLAG_MASK", FLAG_MASK as i64),
         ("FLAG_MASK_INVERT", FLAG_MASK_INVERT as i64),
         ("FLAG_MASK_CATEGORY", FLAG_MASK_CATEGORY as i64),
+        ("FLAG_QUANT", FLAG_QUANT as i64),
+        ("FLAG_ROWS", FLAG_ROWS as i64),
         ("FIXED_BITS", FIXED_BITS as i64),
         ("HIST_BINS", HIST_BINS as i64),
+        ("SHADE_STATS_LEN", SHADE_STATS_LEN as i64),
         ("SPREAD_MAX_PX", SPREAD_MAX_PX as i64),
         ("SELECT_MAX_EDGES", SELECT_MAX_EDGES as i64),
         ("SELECT_MAX_STRIPS", SELECT_MAX_STRIPS as i64),

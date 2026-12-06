@@ -79,6 +79,12 @@ fn check<R: Region + ?Sized, T: Float>(index: &GridIndex, x: &[T], y: &[T], regi
     assert_eq!(c, cs);
     assert_eq!(w, ws);
     assert_eq!(index.count(x, y, region, None).unwrap(), c);
+    let mut rows = index.rows(x, y, region).unwrap();
+    rows.sort_unstable();
+    let set: Vec<u32> = (0..x.len() as u32)
+        .filter(|&i| ws[(i >> 6) as usize] >> (i & 63) & 1 == 1)
+        .collect();
+    assert_eq!(rows, set);
     assert_eq!(index.count(x, y, region, Some(c)).unwrap(), c);
     if c > 0 {
         let over = index.count(x, y, region, Some(c / 2)).unwrap();

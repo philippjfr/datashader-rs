@@ -121,6 +121,20 @@ def test_small_views_ship_their_rows_and_box():
     assert request["origin"] == h.origin == tuple(r.origin) == (h.columns["x"].min(), h.columns["y"].min())
 
 
+def test_a_held_box_is_not_sent_again():
+    r = renderer(agg="count")
+    h, agg, _ = hybrid(r, budget=200, min_margin=0.5, max_margin=0.5)
+    ask(r, (4, 5), (4, 5), rid=1)
+    assert h.shipped == 1
+    # The same view at another size (a full-resolution frame after a coarse one), or a view
+    # inside the box asked for before its rows arrived: answered, nothing shipped again.
+    ask(r, (4, 5), (4, 5), rid=2)
+    ask(r, (4.2, 4.8), (3.6, 5.4), rid=3)
+    assert len(agg.requests) == 3 and h.shipped == 1 and r.resident_region == (3.5, 5.5, 3.5, 5.5)
+    ask(r, (6, 7), (6, 7), rid=4)
+    assert h.shipped == 2 and r.resident_region == (5.5, 7.5, 5.5, 7.5)
+
+
 def test_box_grows_to_a_share_of_the_budget():
     r = renderer(agg="count")
     h, _, index = hybrid(r, budget=400, box_fraction=0.5)

@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "parity"
 MANIFEST = json.loads((ROOT / "manifest.json").read_text())
 CASES = MANIFEST["cases"]
 DTYPES = {"float64": "<f8", "int32": "<i4", "uint32": "<u4"}
+# Reductions of the count_cat aggregate, checked within a tolerance: their logarithms and
+# divisions round differently per backend.
+MIXING = ("entropy", "purity")
 
 
 def _load(entry):
@@ -48,9 +51,12 @@ def _view(case, view):
     return x, y, v, d.get("c"), d["ncat"], tuple(e["x_range"]), tuple(e["y_range"]), want
 
 
-def _check(case, got, want):
+def _check(case, got, want, tol=1e-12):
     assert got.shape == want.shape, case["id"]
-    if case["agg"] in ("count", "count_cat"):
+    if case["agg"] in MIXING:
+        assert got.dtype == np.float64, case["id"]
+        np.testing.assert_allclose(got, want, rtol=0, atol=tol, err_msg=case["id"])
+    elif case["agg"] in ("count", "count_cat"):
         assert got.dtype == np.uint32, case["id"]
         np.testing.assert_array_equal(got, want, err_msg=case["id"])
     else:
@@ -82,11 +88,33 @@ def test_core(case, view, parallel):
     w, h = case["width"], case["height"]
     if case["agg"] == "count_cat":
         got = datashader_rs.points_count_cat(x, y, c, ncat, xr, yr, w, h, parallel=parallel)
+    elif case["agg"] in MIXING:
+        got = datashader_rs.points_mixing(
+            x, y, c, ncat, xr, yr, w, h, case["agg"], parallel=parallel
+        )
     else:
         got = datashader_rs.points_aggregate(
             x, y, xr, yr, w, h, case["agg"], values=v, parallel=parallel
         )
     _check(case, got, want)
+
+
+@pytest.mark.parametrize("case", [c for c in CASES if c["agg"] in MIXING], ids=lambda c: c["id"])
+def test_mixing_of_counts(case):
+    """`mixing` of a count_cat grid, here a non-contiguous view of one, is `points_mixing`."""
+    x, y, _, c, ncat, xr, yr, want = _view(case, "float64")
+    w, h = case["width"], case["height"]
+    counts = datashader_rs.points_count_cat(x, y, c, ncat, xr, yr, w, h)
+    padded = np.zeros((h, w, 2 * ncat), np.uint32)
+    padded[..., ::2] = counts
+    strided = padded[..., ::2]
+    assert ncat == 1 or not strided.flags.c_contiguous
+    _check(case, datashader_rs.mixing(strided, case["agg"]), want)
+
+
+def test_mixing_rejects_unknown_measures():
+    with pytest.raises(ValueError):
+        datashader_rs.mixing(np.zeros((1, 1, 2), np.uint32), "count")
 
 
 def _gpu_skip_reason():
@@ -123,6 +151,11 @@ def test_gpu(case, dtype):
     w, h = case["width"], case["height"]
     if case["agg"] == "count_cat":
         got = dg.points_count_cat(x, y, c, ncat, xr, yr, w, h)
+    elif case["agg"] in MIXING:
+        # The kernel reduces the counts in float32.
+        got = dg.points_mixing(x, y, c, ncat, xr, yr, w, h, case["agg"])
+        _check(case, got, want, tol=2e-6)
+        return
     else:
         got = dg.points_aggregate(x, y, xr, yr, w, h, case["agg"], values=v)
     _check(case, got, want)
@@ -145,6 +178,8 @@ _CUDA_SKIP = _cuda_skip_reason()
 def test_cuda(case, view):
     import datashader_rs.cuda as dc
 
+    if case["agg"] in MIXING:
+        pytest.skip("the CUDA prototype has no mixing reductions")
     x, y, v, c, ncat, xr, yr, want = _view(case, view)
     w, h = case["width"], case["height"]
     if case["agg"] == "count_cat":

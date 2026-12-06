@@ -48,12 +48,13 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Mixing, Output, Reduction};
 pub use label::Labeler;
 #[cfg(not(target_arch = "wasm32"))]
-pub use mask::{aggregate_filtered, count_cat_filtered, count_split};
+pub use mask::{aggregate_filtered, count_cat_filtered, count_split, mixing_filtered};
 pub use mask::{
-    aggregate_filtered_async, count_cat_filtered_async, count_split_async, Filter, Mask,
+    aggregate_filtered_async, count_cat_filtered_async, count_split_async, mixing_filtered_async,
+    Filter, Mask,
 };
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
@@ -62,7 +63,10 @@ mod mask;
 mod select;
 use wgpu::util::DeviceExt;
 
-use datashader_wgsl::{FLAG_HAS_VALUES, FLAG_PRECISE, SUM_STRIDE, WORKGROUP};
+use datashader_core::quant::{Quantized, TileSet};
+use datashader_wgsl::{
+    FLAG_HAS_VALUES, FLAG_PRECISE, FLAG_QUANT, FLAG_ROWS, SUM_STRIDE, WORKGROUP,
+};
 
 /// Points per dispatch.
 const CHUNK_POINTS: u32 = 1 << 22;
@@ -127,6 +131,25 @@ pub struct Report {
     pub kernel_ms: Option<f64>,
 }
 
+/// `MP` of mixing.wgsl in datashader-wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct MixParams {
+    n: u32,
+    ncat: u32,
+    mode: u32,
+    nan_bits: u32,
+}
+
+/// A second pass that turns the count_cat counters into one f32 per cell (mixing.wgsl) before
+/// readback, so only `cells` words come back.
+#[derive(Clone, Copy, Debug)]
+struct MixPass {
+    measure: Mixing,
+    ncat: u32,
+    cells: usize,
+}
+
 /// Timestamp queries around the compute pass.
 struct Timer {
     set: wgpu::QuerySet,
@@ -156,7 +179,10 @@ struct Params {
     ylo_lo: f32,
     yhi_lo: f32,
     flags: u32,
-    _pad: [u32; 3],
+    /// Quantized points: word of the tile bitmask in `aux`, and the f32 bits of each step.
+    tiles: u32,
+    qstep_x: u32,
+    qstep_y: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +242,8 @@ pub struct Context {
     limits: wgpu::Limits,
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
+    mix_layout: wgpu::BindGroupLayout,
+    mix_pipeline: wgpu::ComputePipeline,
     /// Bound in place of the residuals of points that have none (binding 6). Its own buffer:
     /// the values placeholder is 4 bytes, under the 8 a `vec2<f32>` array needs.
     no_residuals: wgpu::Buffer,
@@ -321,6 +349,7 @@ impl Context {
                 storage(5, false),
                 storage(6, true),
                 storage(7, true),
+                storage(8, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -342,6 +371,42 @@ impl Context {
             })
             .collect();
 
+        let mix_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("datashader-wgpu mixing"),
+            source: wgpu::ShaderSource::Wgsl(datashader_wgsl::MIXING.into()),
+        });
+        let mix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("datashader-wgpu mixing"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<MixParams>() as u64),
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, false),
+            ],
+        });
+        let mix_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("mix"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("datashader-wgpu mixing"),
+                    bind_group_layouts: &[Some(&mix_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            module: &mix_module,
+            entry_point: Some("mix"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         let no_residuals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("datashader-wgpu no residuals"),
             size: 16,
@@ -355,6 +420,8 @@ impl Context {
             limits,
             layout,
             pipelines,
+            mix_layout,
+            mix_pipeline,
             no_residuals,
             allocated: Arc::new(AtomicUsize::new(0)),
             memory_limit: AtomicUsize::new(DEFAULT_MEMORY_LIMIT),
@@ -612,6 +679,25 @@ pub struct Points {
     origin: (f64, f64),
     has_values: bool,
     vexp: i32,
+    quant: Option<Quant>,
+}
+
+/// Coordinates of quantized [`Points`]: codes on the GPU, plus full-precision refined rows.
+struct Quant {
+    step: (f32, f32),
+    /// The packed codes, then the refined-tile bitmask ([`TileSet::WORDS`] words).
+    aux: Tracked,
+    tiles: TileSet,
+    refined: Option<Refined>,
+}
+
+/// Rows of the refined tiles at full precision, binned by a second pass.
+struct Refined {
+    x: Tracked,
+    y: Tracked,
+    residuals: Option<Tracked>,
+    rows: Tracked,
+    n: u32,
 }
 
 impl fmt::Debug for Points {
@@ -620,8 +706,26 @@ impl fmt::Debug for Points {
             .field("n", &self.n)
             .field("origin", &self.origin)
             .field("has_values", &self.has_values)
+            .field("quantized", &self.quant.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// `src` copied on [`threads`] threads. A grid read back from a mapped staging buffer is
+/// tens of MB at large canvases, which one thread copies at a fraction of the bandwidth.
+fn copy_words(src: &[u32]) -> Vec<u32> {
+    let n = threads(src.len());
+    if n == 1 {
+        return src.to_vec();
+    }
+    let mut out = vec![0u32; src.len()];
+    let chunk = src.len().div_ceil(n);
+    std::thread::scope(|s| {
+        for (dst, part) in out.chunks_mut(chunk).zip(src.chunks(chunk)) {
+            s.spawn(move || dst.copy_from_slice(part));
+        }
+    });
+    out
 }
 
 /// Threads for the host-side conversions; one on wasm32.
@@ -820,9 +924,167 @@ impl Points {
             origin,
             has_values: values.is_some(),
             vexp: datashader_wgsl::fixed_exponent(max_abs_f32(values.unwrap_or(&[]))),
+            quant: None,
         };
         ctx.check()?;
         Ok(pts)
+    }
+
+    /// Uploads quantized coordinates (4 bytes a point) and optionally `values`. The origin is
+    /// the quantization origin, so views bin the dequantized coordinates exactly like the
+    /// float32 path does; [`refine`](Self::refine) bins chosen tiles at full precision.
+    pub fn quantized<T: Float>(
+        ctx: &Context,
+        q: &Quantized,
+        values: Option<&[T]>,
+    ) -> Result<Self, Error> {
+        if let Some(v) = values {
+            check_len("values", v.len(), q.len())?;
+        }
+        let n = u32::try_from(q.len())
+            .ok()
+            .filter(|&n| n as usize + TileSet::WORDS <= u32::MAX as usize)
+            .ok_or_else(|| Error::Unsupported("too many points".into()))?;
+        let abytes = (q.len() + TileSet::WORDS) * 4;
+        let vbytes = values.map_or(4, |v| v.len().max(1) * 4);
+        ctx.check()?;
+        ctx.check_budget(&[(abytes, true), (vbytes, true), (4, true), (4, true)])?;
+        let aux = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("quantized"),
+            size: abytes as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        let aux = ctx.tracked(aux, abytes);
+        {
+            let mut view = aux
+                .buf
+                .slice(..)
+                .get_mapped_range_mut()
+                .map_err(|e| Error::Device(format!("get_mapped_range_mut failed: {e}")))?;
+            let (codes, bits) = view.slice(..).split_at(q.len() * 4);
+            if !q.is_empty() {
+                par_write(codes, q.codes(), |&w| w);
+            }
+            let mut bits = bits;
+            bits.fill(0);
+        }
+        aux.buf.unmap();
+        let to_f32 = |v: &T| (v.to_f64() as f32).to_bits();
+        let nan = f32::NAN.to_bits();
+        let pts = Self {
+            x: ctx.storage_from::<u32>("x", &[], nan, |&w| w)?,
+            y: ctx.storage_from::<u32>("y", &[], nan, |&w| w)?,
+            values: ctx.storage_from("values", values.unwrap_or(&[]), nan, to_f32)?,
+            codes: None,
+            residuals: None,
+            n,
+            origin: q.origin(),
+            has_values: values.is_some(),
+            vexp: datashader_wgsl::fixed_exponent(max_abs_f32(values.unwrap_or(&[]))),
+            quant: Some(Quant {
+                step: q.step(),
+                aux,
+                tiles: TileSet::new(),
+                refined: None,
+            }),
+        };
+        ctx.check()?;
+        Ok(pts)
+    }
+
+    /// Whether the coordinates are quantized ([`Points::quantized`]).
+    pub fn is_quantized(&self) -> bool {
+        self.quant.is_some()
+    }
+
+    /// The refined tiles of quantized points (empty otherwise).
+    pub fn refined_tiles(&self) -> Vec<u32> {
+        let Some(q) = &self.quant else {
+            return Vec::new();
+        };
+        (0..datashader_core::quant::TILES)
+            .filter(|&t| q.tiles.contains(t))
+            .collect()
+    }
+
+    /// Bins `tiles` of quantized points at full precision from now on, replacing any earlier
+    /// refinement: `rows` must be exactly the rows in those tiles
+    /// ([`Quantized::tile_rows`]) and `x`, `y` their original coordinates. Their offsets from
+    /// the origin are uploaded like [`Points::new`] uploads them, with residuals, so a view
+    /// whose visible tiles are all refined bins exactly like the full-precision points.
+    /// Pass empty slices to drop the refinement.
+    pub fn refine<T: Float>(
+        &mut self,
+        ctx: &Context,
+        tiles: &[u32],
+        rows: &[u32],
+        x: &[T],
+        y: &[T],
+    ) -> Result<(), Error> {
+        let n = self.n;
+        let origin = self.origin;
+        let Some(q) = self.quant.as_mut() else {
+            return Err(Error::Unsupported("refine needs quantized points".into()));
+        };
+        check_len("x", x.len(), rows.len())?;
+        check_len("y", y.len(), rows.len())?;
+        if let Some(&r) = rows.iter().find(|&&r| r >= n) {
+            return Err(Error::Unsupported(format!(
+                "row {r} is past the {n} points"
+            )));
+        }
+        if let Some(&t) = tiles.iter().find(|&&t| t >= datashader_core::quant::TILES) {
+            return Err(Error::Unsupported(format!("tile {t} does not exist")));
+        }
+        // Drop the old rows first so their memory counts as free.
+        q.refined = None;
+        let tileset = TileSet::from_ids(tiles);
+        let refined = if rows.is_empty() {
+            None
+        } else {
+            let bytes = rows.len() * 4;
+            let residual = |v: &T, o: f64| datashader_wgsl::split(v.to_f64() - o).1;
+            let finite = |r: f32| if r.is_finite() { r } else { 0.0 };
+            let has_residuals = x.iter().zip(y).any(|(a, b)| {
+                finite(residual(a, origin.0)) != 0.0 || finite(residual(b, origin.1)) != 0.0
+            });
+            let rbytes = if has_residuals { 2 * bytes } else { 0 };
+            ctx.check_budget(&[(bytes, true), (bytes, true), (bytes, true), (rbytes, true)])?;
+            let residuals = if has_residuals {
+                let pairs: Vec<[u32; 2]> = x
+                    .iter()
+                    .zip(y)
+                    .map(|(a, b)| {
+                        [
+                            finite(residual(a, origin.0)).to_bits(),
+                            finite(residual(b, origin.1)).to_bits(),
+                        ]
+                    })
+                    .collect();
+                let words: &[u32] = bytemuck::cast_slice(&pairs);
+                Some(ctx.storage_from("refined residuals", words, 0, |&w| w)?)
+            } else {
+                None
+            };
+            let nan = f32::NAN.to_bits();
+            let shift = |o: f64| move |v: &T| ((v.to_f64() - o) as f32).to_bits();
+            Some(Refined {
+                x: ctx.storage_from("refined x", x, nan, shift(origin.0))?,
+                y: ctx.storage_from("refined y", y, nan, shift(origin.1))?,
+                residuals,
+                rows: ctx.storage_from("refined rows", rows, 0, |&r| r)?,
+                n: rows.len() as u32,
+            })
+        };
+        ctx.queue.write_buffer(
+            &q.aux.buf,
+            n as u64 * 4,
+            bytemuck::cast_slice(tileset.words()),
+        );
+        q.tiles = tileset;
+        q.refined = refined;
+        ctx.check()
     }
 
     /// Adds one category code per point for [`count_cat`]; codes outside `0..ncat` are skipped.
@@ -856,7 +1118,11 @@ impl Points {
         let needs = |lo: f64, hi: f64, o: f64, scale: f64| {
             datashader_wgsl::needs_precise((lo - o).abs().max((hi - o).abs()), 1.0 / scale)
         };
-        self.residuals.is_some()
+        let residuals = match &self.quant {
+            Some(q) => q.refined.as_ref().is_some_and(|r| r.residuals.is_some()),
+            None => self.residuals.is_some(),
+        };
+        residuals
             && (needs(x.lo(), x.hi(), self.origin.0, x.scale())
                 || needs(y.lo(), y.hi(), self.origin.1, y.scale()))
     }
@@ -891,7 +1157,9 @@ impl Points {
             ylo_lo,
             yhi_lo,
             flags,
-            _pad: [0; 3],
+            tiles: self.n,
+            qstep_x: self.quant.as_ref().map_or(0, |q| q.step.0.to_bits()),
+            qstep_y: self.quant.as_ref().map_or(0, |q| q.step.1.to_bits()),
         }
     }
 }
@@ -931,7 +1199,19 @@ fn ms(since: Clock) -> f64 {
     return 0.0;
 }
 
+/// One dispatch sequence of [`run`]: the coordinate bindings and the points they hold.
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    x: &'a wgpu::Buffer,
+    y: &'a wgpu::Buffer,
+    residuals: &'a wgpu::Buffer,
+    aux: &'a wgpu::Buffer,
+    n: u32,
+    flags: u32,
+}
+
 /// Runs `kernel` over all points into a zeroed output of `words` u32s and decodes it.
+#[allow(clippy::too_many_arguments)]
 async fn run<T>(
     ctx: &Context,
     pts: &Points,
@@ -939,11 +1219,30 @@ async fn run<T>(
     params: Params,
     mask: Option<&Mask>,
     words: usize,
+    mix: Option<MixPass>,
     decode: impl FnOnce(&[u32]) -> T,
 ) -> Result<(T, Report), Error> {
     ctx.check()?;
     let bytes = words.max(1) * 4;
     let scratch = ctx.take_scratch(bytes)?;
+    // The mixing result: one f32 per cell, read back instead of the counters.
+    let mixed = match mix {
+        Some(m) => {
+            let mbytes = m.cells.max(1) * 4;
+            if let Err(e) = ctx.check_budget(&[(mbytes, true)]) {
+                ctx.put_scratch(scratch);
+                return Err(e);
+            }
+            let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("datashader-wgpu mixing"),
+                size: mbytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            Some((m, ctx.tracked(buf, mbytes)))
+        }
+        None => None,
+    };
     // Taken for the call like the scratch buffers, so concurrent calls never share it.
     let timer = ctx.timer.lock().unwrap().take();
 
@@ -952,17 +1251,59 @@ async fn run<T>(
     let chunk = chunk
         .min(max_groups.saturating_mul(WORKGROUP))
         .max(WORKGROUP);
-    let nchunks = pts.n.div_ceil(chunk).max(1);
-    let mut uniforms = vec![0u8; nchunks as usize * PARAMS_STRIDE as usize];
-    for i in 0..nchunks {
-        let offset = i * chunk;
-        let p = Params {
-            n: chunk.min(pts.n - offset.min(pts.n)),
-            offset,
-            ..params
-        };
-        let at = i as usize * PARAMS_STRIDE as usize;
-        uniforms[at..at + size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
+    let codes = pts.codes.as_ref().unwrap_or(&pts.values);
+    // Unread without a mask flag; any storage buffer satisfies the layout.
+    let mask = mask.map_or(&pts.values.buf, |m| &m.buf.buf);
+    // Each pass: coordinate buffers (x, y, residuals, aux), points and extra flags. Quantized
+    // points run one pass over the codes and one over the refined rows.
+    let passes: Vec<Pass> = match &pts.quant {
+        None => vec![Pass {
+            x: &pts.x.buf,
+            y: &pts.y.buf,
+            residuals: pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf),
+            aux: &pts.values.buf,
+            n: pts.n,
+            flags: 0,
+        }],
+        Some(q) => {
+            let mut v = vec![Pass {
+                x: &pts.x.buf,
+                y: &pts.y.buf,
+                residuals: &ctx.no_residuals,
+                aux: &q.aux.buf,
+                n: pts.n,
+                flags: FLAG_QUANT,
+            }];
+            if let Some(r) = &q.refined {
+                v.push(Pass {
+                    x: &r.x.buf,
+                    y: &r.y.buf,
+                    residuals: r.residuals.as_ref().map_or(&ctx.no_residuals, |b| &b.buf),
+                    aux: &r.rows.buf,
+                    n: r.n,
+                    flags: FLAG_ROWS,
+                });
+            }
+            v
+        }
+    };
+    let nchunks: Vec<u32> = passes.iter().map(|p| p.n.div_ceil(chunk).max(1)).collect();
+    let total: u32 = nchunks.iter().sum();
+    let mut uniforms = vec![0u8; total as usize * PARAMS_STRIDE as usize];
+    let mut slot = 0usize;
+    for (pass, &nc) in passes.iter().zip(&nchunks) {
+        for i in 0..nc {
+            let offset = i * chunk;
+            let p = Params {
+                n: chunk.min(pass.n - offset.min(pass.n)),
+                offset,
+                flags: params.flags | pass.flags,
+                ..params
+            };
+            let at = slot * PARAMS_STRIDE as usize;
+            uniforms[at..at + size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
+            slot += 1;
+        }
     }
     let ubuf = ctx
         .device
@@ -971,56 +1312,68 @@ async fn run<T>(
             contents: &uniforms,
             usage: wgpu::BufferUsages::UNIFORM,
         });
-    let codes = pts.codes.as_ref().unwrap_or(&pts.values);
-    let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
-    // Unread without a mask flag; any storage buffer satisfies the layout.
-    let mask = mask.map_or(&pts.values.buf, |m| &m.buf.buf);
-    let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("datashader-wgpu"),
-        layout: &ctx.layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &ubuf,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(size_of::<Params>() as u64),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: pts.x.buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: pts.y.buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: pts.values.buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: codes.buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &scratch.out.buf,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(bytes as u64),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: residuals.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: mask.as_entire_binding(),
-            },
-        ],
-    });
+    let binds: Vec<wgpu::BindGroup> = passes
+        .iter()
+        .map(|p| {
+            let Pass {
+                x,
+                y,
+                residuals,
+                aux,
+                ..
+            } = *p;
+            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("datashader-wgpu"),
+                layout: &ctx.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &ubuf,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(size_of::<Params>() as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: x.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: y.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: pts.values.buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: codes.buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &scratch.out.buf,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(bytes as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: residuals.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: mask.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: aux.as_entire_binding(),
+                    },
+                ],
+            })
+        })
+        .collect();
 
     let t0 = now();
     let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -1035,19 +1388,75 @@ async fn run<T>(
             }),
         });
         pass.set_pipeline(&ctx.pipelines[kernel as usize]);
-        for i in 0..nchunks {
-            let n = chunk.min(pts.n - (i * chunk).min(pts.n));
-            if n == 0 {
-                continue;
+        let mut slot = 0u64;
+        for ((p, bind), &nc) in passes.iter().zip(&binds).zip(&nchunks) {
+            for i in 0..nc {
+                let n = chunk.min(p.n - (i * chunk).min(p.n));
+                if n > 0 {
+                    pass.set_bind_group(0, bind, &[(slot * PARAMS_STRIDE) as u32]);
+                    pass.dispatch_workgroups(n.div_ceil(WORKGROUP), 1, 1);
+                }
+                slot += 1;
             }
-            pass.set_bind_group(0, &bind, &[(i as u64 * PARAMS_STRIDE) as u32]);
-            pass.dispatch_workgroups(n.div_ceil(WORKGROUP), 1, 1);
         }
+    }
+    let mut mix_uniform = None;
+    if let Some((m, res)) = &mixed {
+        let params = MixParams {
+            n: m.cells as u32,
+            ncat: m.ncat,
+            mode: match m.measure {
+                Mixing::Entropy => datashader_wgsl::MIX_ENTROPY,
+                Mixing::Purity => datashader_wgsl::MIX_PURITY,
+            },
+            nan_bits: 0x7fc0_0000,
+        };
+        let ubuf = ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("datashader-wgpu mixing params"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("datashader-wgpu mixing"),
+            layout: &ctx.mix_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &scratch.out.buf,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(bytes as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: res.buf.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("mix"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&ctx.mix_pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        let groups = (m.cells as u32).div_ceil(WORKGROUP).max(1);
+        let gx = groups.min(max_groups);
+        pass.dispatch_workgroups(gx, groups.div_ceil(gx), 1);
+        drop(pass);
+        mix_uniform = Some(ubuf);
     }
     if let Some(t) = &timer {
         enc.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
     }
     ctx.queue.submit([enc.finish()]);
+    drop(mix_uniform);
     ctx.wait().await?;
     let aggregate_ms = ms(t0);
     let kernel_ms = match &timer {
@@ -1068,9 +1477,16 @@ async fn run<T>(
     if let Some(t) = timer {
         *ctx.timer.lock().unwrap() = Some(t);
     }
-    let data = ctx
-        .read(&scratch.out.buf, &scratch.staging.buf, bytes, decode)
-        .await?;
+    let data = match &mixed {
+        Some((m, res)) => {
+            ctx.read(&res.buf, &scratch.staging.buf, m.cells.max(1) * 4, decode)
+                .await?
+        }
+        None => {
+            ctx.read(&scratch.out.buf, &scratch.staging.buf, bytes, decode)
+                .await?
+        }
+    };
     ctx.put_scratch(scratch);
     let report = Report {
         aggregate_ms,
@@ -1151,7 +1567,7 @@ async fn aggregate_impl(
                 .collect()
         };
         match kernel {
-            Kernel::Count => Output::U32(raw[..cells].to_vec()),
+            Kernel::Count => Output::U32(copy_words(&raw[..cells])),
             Kernel::MinKey => Output::F64(keys(true)),
             Kernel::MaxKey => Output::F64(keys(false)),
             Kernel::SumFixed => Output::F64(par_decode(&raw[..stride * cells], stride, |w| {
@@ -1165,7 +1581,7 @@ async fn aggregate_impl(
             Kernel::CountCat => unreachable!("count_cat has its own entry point"),
         }
     };
-    let (data, report) = run(ctx, pts, kernel, params, mask, words, decode).await?;
+    let (data, report) = run(ctx, pts, kernel, params, mask, words, None, decode).await?;
     Ok((
         Grid {
             data,
@@ -1219,14 +1635,102 @@ async fn count_cat_impl(
     check_cells(words)?;
     let mut params = pts.params(canvas, ncat as u32);
     params.flags |= flags;
-    let decode = |raw: &[u32]| raw[..words].to_vec();
-    let (raw, report) = run(ctx, pts, Kernel::CountCat, params, mask, words, decode).await?;
+    let decode = |raw: &[u32]| copy_words(&raw[..words]);
+    let (raw, report) = run(
+        ctx,
+        pts,
+        Kernel::CountCat,
+        params,
+        mask,
+        words,
+        None,
+        decode,
+    )
+    .await?;
     Ok((
         CategoricalGrid {
             data: raw,
             height: canvas.height(),
             width: canvas.width(),
             ncat,
+        },
+        report,
+    ))
+}
+
+/// The [`Mixing`] measure of every pixel of the points' count_cat aggregate, like
+/// [`CategoricalGrid::mixing`] of [`count_cat`]: an [`Output::F64`] grid with NaN for empty
+/// pixels. The counters stay on the device; a second kernel reduces them in `f32`, within
+/// about 1e-6 of datashader-core.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mixing(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+) -> Result<(Grid, Report), Error> {
+    pollster::block_on(mixing_async(ctx, pts, ncat, canvas, measure))
+}
+
+/// See [`mixing`].
+pub async fn mixing_async(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+) -> Result<(Grid, Report), Error> {
+    mixing_filtered_async(ctx, pts, ncat, canvas, measure, Filter::All).await
+}
+
+async fn mixing_impl(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+    mask: Option<&Mask>,
+    flags: u32,
+) -> Result<(Grid, Report), Error> {
+    if ncat == 0 || ncat > MAX_CATEGORIES {
+        return Err(Error::Unsupported(format!(
+            "ncat must be in 1..={MAX_CATEGORIES}, got {ncat}"
+        )));
+    }
+    let cells = canvas.cells();
+    check_cells(cells)?;
+    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
+    check_cells(words)?;
+    let mut params = pts.params(canvas, ncat as u32);
+    params.flags |= flags;
+    let mix = MixPass {
+        measure,
+        ncat: ncat as u32,
+        cells,
+    };
+    let decode = |raw: &[u32]| {
+        raw[..cells]
+            .iter()
+            .map(|&w| f32::from_bits(w) as f64)
+            .collect::<Vec<f64>>()
+    };
+    let (data, report) = run(
+        ctx,
+        pts,
+        Kernel::CountCat,
+        params,
+        mask,
+        words,
+        Some(mix),
+        decode,
+    )
+    .await?;
+    Ok((
+        Grid {
+            data: Output::F64(data),
+            height: canvas.height(),
+            width: canvas.width(),
         },
         report,
     ))

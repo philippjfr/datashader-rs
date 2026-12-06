@@ -66,6 +66,11 @@ def test_count_box(points):
         assert idx.count_box(xr, yr, limit=n) == n
         if n:
             assert n // 2 < idx.count_box(xr, yr, limit=n // 2) <= n
+        rows = idx.rows_box(xr, yr)
+        assert rows.dtype == np.uint32
+        np.testing.assert_array_equal(
+            np.sort(rows), np.flatnonzero(mask(idx.select_box(xr, yr), len(x)))
+        )
 
 
 def test_polygon_and_multipolygon(points):

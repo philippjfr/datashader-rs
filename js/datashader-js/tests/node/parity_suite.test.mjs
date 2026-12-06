@@ -28,6 +28,11 @@ for (const entry of entries) {
         ncat: d.ncat,
       });
       const canvas = new ds.Canvas({ width: c.width, height: c.height, xRange: c.x_range, yRange: c.y_range, backend: 'cpu' });
+      if (!ds.CPU_REDUCTIONS.includes(c.agg)) {
+        // The frozen CPU backend refuses reductions added after 0.1.
+        await assert.rejects(canvas.points(resident[c.dataset], null, { agg: c.agg }), ds.NotSupportedError);
+        continue;
+      }
       const agg = await canvas.points(resident[c.dataset], null, { agg: c.agg });
       const err = compare(c, 'float32', agg.data, await suite.expected(c, 'float32'));
       if (err) failures.push(err);

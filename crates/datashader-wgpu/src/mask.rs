@@ -7,7 +7,7 @@
 //! both at once as a two-category count ([`count_split`]).
 
 use datashader_core::selection::Selection;
-use datashader_core::{Canvas, CategoricalGrid, Grid, Reduction};
+use datashader_core::{Canvas, CategoricalGrid, Grid, Mixing, Reduction};
 
 use crate::{Context, Error, Points, Report, Tracked};
 
@@ -149,6 +149,39 @@ pub async fn count_cat_filtered_async(
     }
     let (mask, flags) = filter.resolve(pts)?;
     crate::count_cat_impl(ctx, pts, ncat, canvas, mask, flags).await
+}
+
+/// [`mixing`](crate::mixing) over the rows `filter` keeps.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mixing_filtered(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+    filter: Filter,
+) -> Result<(Grid, Report), Error> {
+    pollster::block_on(mixing_filtered_async(
+        ctx, pts, ncat, canvas, measure, filter,
+    ))
+}
+
+/// See [`mixing_filtered`].
+pub async fn mixing_filtered_async(
+    ctx: &Context,
+    pts: &Points,
+    ncat: usize,
+    canvas: &Canvas,
+    measure: Mixing,
+    filter: Filter<'_>,
+) -> Result<(Grid, Report), Error> {
+    if pts.codes.is_none() {
+        return Err(Error::Unsupported(
+            "mixing needs category codes (Points::with_codes)".into(),
+        ));
+    }
+    let (mask, flags) = filter.resolve(pts)?;
+    crate::mixing_impl(ctx, pts, ncat, canvas, measure, mask, flags).await
 }
 
 /// Counts every point by whether `mask` selects it, like

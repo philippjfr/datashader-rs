@@ -119,6 +119,7 @@ test('src: errors match the cpu backend', async () => {
   const big = new ds.Canvas({ width: 4000, height: 4000, xRange: [0, 1], yRange: [0, 1], backend: 'wasm', memoryLimit: 2 ** 20 });
   await assert.rejects(big.points(x, x, { agg: 'max', values: x }), /over the memory limit/);
   await assert.rejects(big.points(x, x, { agg: 'count_cat', categories: [0, 1], ncat: 2 }), /over the memory limit/);
+  await assert.rejects(big.points(x, x, { agg: 'entropy', categories: [0, 1], ncat: 2 }), /^Error: entropy of a count_cat aggregate .* over the memory limit/);
 });
 
 test('src: a wasm module that fails to load is skipped by auto and reported when explicit', async () => {

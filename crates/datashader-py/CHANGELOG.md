@@ -6,6 +6,7 @@ datashader-rs on PyPI.
 
 First release.
 
+- `Pyramid` over numpy columns, and `AggregationService.pyramid` / `AggregationService.preview`: an instant aggregate from the pyramid, exact on cells at most twice a pixel, sent ahead of the exact aggregate (`pyramid_budget`, 256 MB by default).
 - `read_ipc` reads Arrow IPC streams and files without pyarrow into numpy arrays that view the input; `points_aggregate`, `points_count_cat`, `points_count_split` and `auto_strategy` take float32 as well as float64 columns.
 - `points_aggregate` and `points_count_cat` over numpy arrays with datashader's pixel mapping, single-threaded or parallel, with the GIL released.
 - `datashader_rs.tf`: `shade`, `spread`, `dynspread` and `set_background` with the same pixels as `datashader.transfer_functions`, optionally multi-threaded.
@@ -17,3 +18,4 @@ First release.
 - `AggregationService.select` (polygon or box to a `Selection`) and `AggregationService.nearest_rows`, which answer datashader-bokeh's server-mode selection and row hover requests on the same spatial index the browser uses.
 - `column_stats`, `category_counts` and `histogram` over the rows of a `Selection`, and a `selection` argument on `points_aggregate` and `points_count_cat` to aggregate only those rows.
 - `origin=` on `server.aggregate` and `AggregationService` (`"min"` or an `(x, y)` pair) bins like datashader.js in the browser, so server-mode aggregates equal client-mode ones when `DatashaderRenderer.origin` is the same; `server.data_origin` gives the origin datashader.js would pick.
+- `quantiles` and `column_percentile_span` over the selected rows of a column, `tf.percentile_span` over aggregate cells, and `tf.shade(percentiles=(lo, hi))` for a colour span that ignores outliers.

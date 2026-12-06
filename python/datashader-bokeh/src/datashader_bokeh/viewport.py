@@ -97,6 +97,15 @@ class ViewportHybrid:
     ``origin`` (the smallest finite x and y when it is None): the browser stores every region's
     rows as float32 offsets from it, and the service bins from it with the browser's rule.
 
+    ``background=True`` answers requests on a worker thread and drops answers to views the
+    browser has already left (see :meth:`DatashaderRenderer.on_aggregate_request`).
+
+    With ``preview_frames`` (and the built-in service) each request is first answered from the
+    service's aggregate pyramid (``AggregationService.preview``), built in the background at
+    start: an exact aggregate on a grid at most twice as coarse as the view, sent at once, which
+    the exact aggregate replaces when it is done. Views with fewer than ``preview_min_rows`` rows
+    are cheap to aggregate exactly and get no preview.
+
     ``region`` is the box the browser holds, or None; ``shipped`` counts the boxes sent and
     ``shipped_rows`` their rows.
     """
@@ -115,6 +124,9 @@ class ViewportHybrid:
         client_rows_allowed: bool = True,
         serve_rows: bool | None = None,
         limits=DEFAULT_LIMITS,
+        background: bool = False,
+        preview_frames: bool = True,
+        preview_min_rows: int = 1_000_000,
     ):
         if not 0 < min_margin <= max_margin:
             raise ValueError(f"margins must satisfy 0 < min_margin <= max_margin, got {min_margin} and {max_margin}")
@@ -138,7 +150,9 @@ class ViewportHybrid:
         self.shipped_rows = 0
         self._pending = None
 
-        xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
+        xr = yr = None
+        if renderer.origin is None or renderer.data_bounds is None:
+            xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
         if renderer.origin is not None:
             self.origin = tuple(renderer.origin)
         else:
@@ -156,10 +170,17 @@ class ViewportHybrid:
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.resident_region = None
         renderer.aggregation = "server"
-        renderer.on_aggregate_request(self._answer)
-        # Registered after the renderer's own aggregate_request callback, so the rows follow the
-        # aggregate that answers the same request.
-        renderer.on_change("aggregate_request", lambda attr, old, new: self._ship())
+        self.service = service
+        preview = None
+        if preview_frames and aggregate is None and service is not None:
+            preview = lambda request: service.preview(  # noqa: E731
+                {**request, "origin": self.origin}, min_rows=preview_min_rows
+            )
+            column = renderer.category if renderer.agg == "count_cat" else renderer.values
+            service._build_in_background(renderer.agg, column)
+        renderer.on_aggregate_request(self._answer, background=background, preview=preview)
+        # The rows follow the aggregate that answers the same request.
+        renderer.on_aggregate_answered(lambda request: self._ship())
         if serve_rows is None:
             serve_rows = service is not None and index is None
         if serve_rows and service is not None:
@@ -203,7 +224,9 @@ class ViewportHybrid:
 
     def _answer(self, request):
         self._pending = None
-        found = self.box_for(request["x_range"], request["y_range"])
+        found = None
+        if not self._holds(request["x_range"], request["y_range"]):
+            found = self.box_for(request["x_range"], request["y_range"])
         if found is not None:
             box, n = found
             rows = _rows(self.index.select_box(*box), self.rows)
@@ -212,6 +235,18 @@ class ViewportHybrid:
             self._pending = (box, {k: v[rows] for k, v in self.columns.items()})
             log.debug("ViewportHybrid: sending %d rows in %s", n, box)
         return self._aggregate(self.columns, {**request, "origin": self.origin})
+
+    def _holds(self, x_range, y_range):
+        """Whether the box the browser holds, or is being sent, covers the view.
+
+        The browser asks for such a view while the box's rows are still on their way, or for
+        the view at full resolution after a coarse frame (``server_pixel_ratio``); sending the
+        same rows again would only make it drop and upload them again.
+        """
+        if self.region is None:
+            return False
+        x0, x1, y0, y1 = self.region
+        return x0 <= min(x_range) and max(x_range) <= x1 and y0 <= min(y_range) and max(y_range) <= y1
 
     def _ship(self):
         pending, self._pending = self._pending, None

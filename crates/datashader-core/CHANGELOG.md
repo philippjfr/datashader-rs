@@ -4,6 +4,7 @@
 
 First release.
 
+- `pyramid::Pyramid`: the whole dataset aggregated once onto a square `2^bits` grid and pooled 2x2 into every coarser level (count, sum, min, max, mean, count_cat), each level bit for bit what `aggregate` gives on its canvas; `query` returns the cells covering a view from the finest level no finer than a pixel, so wide views cost a copy of cells instead of a pass over the points.
 - `arrow::read_ipc` behind the `arrow` feature: a dependency-free Arrow IPC stream and file reader that locates each column's buffers without copying, with typed access (`Ipc::column`, `Ipc::codes`) that borrows single aligned chunks.
 - `aggregate` for `count`, `sum`, `mean`, `min` and `max` and `count_cat` for per-category counts over `f32` or `f64` points, with datashader's pixel mapping, so counts, minima and maxima match `ds.Canvas.points` exactly.
 - `shade` and `spread` modules: `shade`, `shade_categorical`, `normalize`, `set_background`, `spread`, `spread_image`, `dynspread` and `dynspread_image`, with the same pixels as datashader's transfer functions.
@@ -14,3 +15,4 @@ First release.
 - `index::RowOrder`, the Morton row permutation of a `GridIndex`: reorder columns at load with `apply` so spatial selections become runs and encode compactly (a 30% lasso over 1e8 rows: 12.5 MB to 55 KB), and translate selections with `to_original`/`to_sorted`.
 - Selection statistics on the CPU: `selection::column_stats` (count, NaN count, sum, mean, min, max), `category_counts`, `histogram` (numpy's bins) and the per-pixel `aggregate_selected` and `count_cat_selected`, which give the same grids as aggregating only the selected rows. They skip empty words of the mask, so a 1% selection of 1e8 rows summarizes a column in 2.5 ms on 24 threads.
 - `Axis::browser` and `Canvas::browser` bin float32 offsets from a float64 origin with datashader.js's float32 arithmetic, so a server aggregating with the browser's origin gets the browser's aggregate cell for cell.
+- Robust colour spans: `selection::quantiles` and `selection::percentile_span` over a column and selection, and `shade::cell_quantiles` and `shade::percentile_span` over aggregate cells, exact against `numpy.nanquantile` without sorting or copying the data.

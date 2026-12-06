@@ -4,6 +4,7 @@
 
 First release.
 
+- Server mode can answer in two stages: `on_aggregate_request(callback, preview=)` sends a preview at once and the aggregate replaces it (`stage_counts`). `ViewportHybrid` previews from the service's aggregate pyramid. The browser keeps the widest server frame as an underlay for areas the last frame does not cover, and records per request the time to first and to exact frame (`stats.stages`).
 - `DatashaderRenderer`, a Bokeh renderer that aggregates and shades points in the browser with datashader-js on WebGPU, falling back to the CPU, and re-aggregates on every pan and zoom.
 - `count`, `sum`, `mean`, `min` and `max` with datashader's normalizations and colormaps. `cmap` names are datashader's and colorcet's lists, so `viridis`, `inferno`, `blues` and the rest shade as `tf.shade` does with those lists; matplotlib's tables are `mpl_viridis`, `mpl_inferno`, `mpl_magma` and `mpl_blues`.
 - `count_cat` with `category`, `categories` and `color_key`, shaded like `tf.shade` with `alpha`, `min_alpha` and `color_baseline`. String and pandas categorical columns are encoded to integer codes on the Python side.
@@ -24,3 +25,5 @@ First release.
 - The browser reports how long each server answer took to arrive (`transfer`); `DatashaderRenderer.measured_bandwidth` turns that into the throughput the budget plans with, ahead of the capability report's estimate. The browser's network hint is ignored for pages served from loopback (`loopback` in the capability report).
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).
 - `DatashaderRenderer.origin`, the float64 point the browser offsets coordinates from. Set it to `AggregationService.origin` and server mode draws the same aggregate and pixels as client mode on the WASM and JS CPU backends.
+- `on_aggregate_request(callback, background=True)` answers aggregate requests on a worker thread, one at a time, and drops answers to views the browser has already left; `ViewportHybrid(background=True)` uses it. `on_aggregate_answered` runs a callback after each answer.
+- `server_pixel_ratio`: server frames are asked for at that pixel ratio while the view moves and at the device's once it rests, a quarter of the cells on a 2x display.

@@ -8,11 +8,13 @@
 //                bin centers, and publishes the eq_hist output span
 //   4. shade:    per pixel: transform, CDF lookup (binary search + lerp, like np.interp),
 //                normalize by the span, LUT lookup with interpolation, write rgba8unorm
+// With `percentiles`, pct_hist / pct_scan (five rounds) and pct_finish find the span on the
+// device between reduce and shade, so it needs no readback either.
 // The aggregate buffer is u32 (count) or f32 (NaN = empty). The layout is a flat
 // height x width array so a trailing category axis can be added later. The WGSL is
 // crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
 
-import { HIST_BINS, SHADE_WGSL } from './wgsl.js';
+import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL } from './wgsl.js';
 
 const WG = 256;
 const SHADE_MAX_DISPATCH_X = 65535;
@@ -51,8 +53,11 @@ export class GpuShader {
     // the shader), so they are created on first use per format.
     this.bundles = new Map();
     this.lutBuffers = new Map();
-    this.paramBuf = ctx.buffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.statsBuf = ctx.buffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.paramBuf = ctx.buffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.statsBuf = ctx.buffer({
+      size: SHADE_STATS_LEN * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
     this.histBuf = ctx.buffer({
       size: HIST_BINS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
@@ -107,6 +112,9 @@ export class GpuShader {
         shade: make('shade'),
         totals: make('totals'),
         catShade: make('cat_shade'),
+        pctHist: make('pct_hist'),
+        pctScan: make('pct_scan'),
+        pctFinish: make('pct_finish'),
       };
 
       this.bundles.set(format, p);
@@ -168,7 +176,7 @@ export class GpuShader {
     f32[17] = baseline ?? 0;
     u32[18] = baseline === null ? 0 : 1;
     device.queue.writeBuffer(this.paramBuf, 0, u);
-    device.queue.writeBuffer(this.statsBuf, 0, new Uint32Array([0xffffffff, 0, 0, 0]));
+    device.queue.writeBuffer(this.statsBuf, 0, freshStats());
     if (how === 'eq_hist') device.queue.writeBuffer(this.histBuf, 0, new Uint32Array(HIST_BINS));
 
     const format = textureFormat(texture, ctx);
@@ -264,11 +272,12 @@ export class GpuShader {
    * Record and submit the shading passes for a GPU-resident aggregate into `texture`.
    * Returns without waiting; the caller awaits `queue.onSubmittedWorkDone()` if it needs timing.
    */
-  async encode(agg, texture, { cmap, how, span, background, tables, timing = false, premultiplied = false, spread = null }) {
+  async encode(agg, texture, { cmap, how, span, percentiles = null, background, tables, timing = false, premultiplied = false, spread = null }) {
     const { ctx } = this;
     const { device } = ctx;
     if (!(how in HOW)) throw new Error(`unknown how '${how}'`);
     if (span && how === 'eq_hist') throw new Error('span is not (yet) valid to use with eq_hist');
+    const pct = percentiles ? quantileCodes(percentiles, span, how) : null;
     const isUint = agg.gpu.type === 'u32';
     const n = agg.width * agg.height;
     // The shaders index the aggregate by cell count only (a dummy buffer backs the unused
@@ -276,15 +285,16 @@ export class GpuShader {
     if (agg.gpu.buffer.size < n * 4) throw new Error('aggregate buffer smaller than width * height');
     const lutBuf = this.lut(cmap, tables);
 
-    const u = new ArrayBuffer(80);
+    const u = new ArrayBuffer(96);
     const u32 = new Uint32Array(u);
     const f32 = new Float32Array(u);
-    u32.set([n, agg.width, agg.height, HOW[how], isUint ? 1 : 0, span ? 1 : 0, 0, 0]);
+    u32.set([n, agg.width, agg.height, HOW[how], isUint ? 1 : 0, pct ? 2 : span ? 1 : 0, 0, 0]);
     f32[8] = span ? span[0] : 0;
     f32[9] = span ? span[1] : 0;
     u32[10] = 0x7fc00000;
+    if (pct) u32.set(pct, 20);
     device.queue.writeBuffer(this.paramBuf, 0, u);
-    device.queue.writeBuffer(this.statsBuf, 0, new Uint32Array([0xffffffff, 0, 0, 0]));
+    device.queue.writeBuffer(this.statsBuf, 0, freshStats());
     if (how === 'eq_hist') device.queue.writeBuffer(this.histBuf, 0, new Uint32Array(HIST_BINS));
 
     const aggBuf = agg.gpu.buffer;
@@ -324,10 +334,37 @@ export class GpuShader {
       run('hist', gx, gy);
       run('scan', 1);
     }
+    if (pct) {
+      // Stage 0 bins the high 16 bits of every key, stages 1 to 4 the low 16 bits of one rank.
+      for (let stage = 0; stage < 5; stage++) {
+        enc.clearBuffer(this.histBuf);
+        run('pctHist', gx, gy);
+        run('pctScan', 1);
+      }
+      run('pctFinish', 1);
+    }
     run('shade', Math.ceil(agg.width / 16), Math.ceil(agg.height / 16));
     device.queue.submit([enc.finish()]);
     const post = await this.encodePostPasses(texture, bufs, agg, { spread, background, premultiplied, ts });
     return { ts, ...post };
+  }
+
+  /**
+   * The percentile span of the last 2D shade with `percentiles`: `[lo, hi]` as f32, or null
+   * when it fell back to the data's min and max. For tests.
+   */
+  async readPercentileSpan() {
+    const { ctx } = this;
+    const rb = ctx.buffer({ size: SHADE_STATS_LEN * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = ctx.device.createCommandEncoder();
+    enc.copyBufferToBuffer(this.statsBuf, 0, rb, 0, SHADE_STATS_LEN * 4);
+    ctx.device.queue.submit([enc.finish()]);
+    await ctx.map(rb);
+    const words = new Uint32Array(rb.getMappedRange().slice(0));
+    rb.unmap();
+    rb.destroy();
+    const f = new Float32Array(words.buffer);
+    return words[18] === 1 ? [f[16], f[17]] : null;
   }
 
   /**
@@ -378,6 +415,25 @@ export class GpuShader {
       flush,
     });
   }
+}
+
+function freshStats() {
+  const s = new Uint32Array(SHADE_STATS_LEN);
+  s[0] = 0xffffffff;
+  return s;
+}
+
+/**
+ * Percentiles `[lo, hi]` (0 to 100) as the shader's fixed-point quantiles: [q_lo, q_hi,
+ * q_full], with q = p / 100 as numpy.percentile computes it, times 2^32.
+ */
+export function quantileCodes(percentiles, span, how) {
+  if (span) throw new Error('give span or percentiles, not both');
+  if (how === 'eq_hist') throw new Error('percentiles are not valid with eq_hist');
+  const [lo, hi] = percentiles;
+  if (!(lo >= 0 && hi <= 100 && lo <= hi)) throw new Error('percentiles must be between 0 and 100 with lo <= hi');
+  const code = (p) => Math.min(Math.round((p / 100) * 2 ** 32), 2 ** 32 - 1);
+  return [code(lo), code(hi), (lo >= 100 ? 1 : 0) | (hi >= 100 ? 2 : 0)];
 }
 
 function resample(table) {
