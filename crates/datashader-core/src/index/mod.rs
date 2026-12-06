@@ -112,6 +112,13 @@ impl Sink for &mut [u64] {
     }
 }
 
+impl Sink for Vec<u32> {
+    #[inline]
+    fn set(&mut self, rows: impl Iterator<Item = u32>) {
+        self.extend(rows);
+    }
+}
+
 /// One worker's selected rows, split by row range (`row >> shift`).
 #[cfg(feature = "parallel")]
 struct Partition {
@@ -522,6 +529,33 @@ impl GridIndex {
             }
         }
         Ok(count)
+    }
+
+    /// Rows of the points in `region`, grouped by grid cell rather than sorted.
+    ///
+    /// For queries that hold a small share of the points, where a bitmask over every row
+    /// would cost more to clear and scan than the query itself.
+    pub fn rows<T: Float, R: Region + ?Sized>(
+        &self,
+        x: &[T],
+        y: &[T],
+        region: &R,
+    ) -> Result<Vec<u32>, Error> {
+        check_len("x", x.len(), self.len)?;
+        check_len("y", y.len(), self.len)?;
+        if self.perm.is_empty() || region.bounds().is_some_and(|b| b.disjoint(&self.extent)) {
+            return Ok(Vec::new());
+        }
+        let mut q = Query {
+            index: self,
+            x,
+            y,
+            region,
+            sink: Vec::new(),
+            count: 0,
+        };
+        q.visit(0, self.kx + self.ky);
+        Ok(q.sink)
     }
 
     /// How many points are in `region`, without selecting them.

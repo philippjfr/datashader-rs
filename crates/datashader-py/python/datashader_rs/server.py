@@ -303,6 +303,11 @@ class AggregationService:
     float32 unless ``value_dtype`` says otherwise. Give the browser the same origin
     (``DatashaderRenderer.origin = svc.origin``) so that both sides offset from the same
     point. With ``origin=None`` (the default) aggregates match ``ds.Canvas.points``.
+
+    Once ``index`` has been built (by a selection, a hover or by reading it), a request whose
+    view holds at most ``index_share`` of the rows aggregates only those rows, found with the
+    index, on the CPU; wider views go to ``backend`` over every row. ``index_share=0`` turns
+    this off.
     """
 
     def __init__(
@@ -317,6 +322,7 @@ class AggregationService:
         max_cells: int = 64_000_000,
         value_dtype: str | None = None,
         origin=None,
+        index_share: float = 0.1,
     ):
         self.x = _float_column(x)
         self.y = _float_column(y, self.x.dtype)
@@ -354,6 +360,9 @@ class AggregationService:
             raise ValueError(f"value_dtype must be float32 or float64, got {value_dtype!r}")
         self.value_dtype = np.dtype(value_dtype)
         self._index: SpatialIndex | None = None
+        if not 0 <= index_share <= 1:
+            raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
+        self.index_share = float(index_share)
 
     def __len__(self) -> int:
         return len(self.x)
@@ -383,9 +392,18 @@ class AggregationService:
         cells = req.width * req.height * (ncat or 1)
         if cells > self.max_cells:
             raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
+        x, y, backend = self._bx, self._by, self.backend
+        rows = None if mask is not None else self._view_rows(req)
+        if rows is not None:
+            if req.reduction in ("sum", "mean"):
+                # Row order, so that float sums add up in the order of a scan over every row.
+                rows.sort()
+            x, y, backend = x[rows], y[rows], "cpu"
+            values = None if values is None else values[rows]
+            codes = None if codes is None else codes[rows]
         return _dispatch(
-            self._bx,
-            self._by,
+            x,
+            y,
             x_range=req.x_range,
             y_range=req.y_range,
             width=req.width,
@@ -395,9 +413,29 @@ class AggregationService:
             codes=codes,
             ncat=ncat,
             mask=mask,
-            backend=self.backend,
+            backend=backend,
             origin=self.origin,
         )
+
+    def _view_rows(self, req: AggregateRequest) -> np.ndarray | None:
+        """Rows the index finds around the request's view, or None when there are too many."""
+        if self._index is None or self.index_share == 0:
+            return None
+        limit = int(len(self) * self.index_share)
+        # Widened by a pixel and by the rounding of float32 offsets: with an origin, points are
+        # binned from their offsets, which can bring a point just outside the view onto it.
+        (x0, x1), (y0, y1) = sorted(req.x_range), sorted(req.y_range)
+        ox, oy = self.origin or (0.0, 0.0)
+
+        def pad(lo, hi, n, o):
+            ulp = np.spacing(np.float32(max(abs(lo - o), abs(hi - o))))
+            return max((hi - lo) / n, 4.0 * float(ulp))
+
+        px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
+        box = ((x0 - px, x1 + px), (y0 - py, y1 + py))
+        if self._index.count_box(*box, limit=limit) > limit:
+            return None
+        return self._index.rows_box(*box)
 
     def handle(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> bytes:
         """Aggregate and encode one request; the bytes carry the request id back."""
@@ -406,7 +444,15 @@ class AggregationService:
             if isinstance(request, AggregateRequest)
             else AggregateRequest.from_dict(request)
         )
-        agg = self.aggregate(req, mask=mask)
+        return self.encode(self.aggregate(req, mask=mask), req)
+
+    def encode(self, agg: np.ndarray, request: AggregateRequest | Mapping[str, Any]) -> bytes:
+        """Encodes an aggregate of ``request`` as `handle` sends it."""
+        req = (
+            request
+            if isinstance(request, AggregateRequest)
+            else AggregateRequest.from_dict(request)
+        )
         if agg.dtype.kind == "f" and agg.dtype != self.value_dtype:
             agg = agg.astype(self.value_dtype)
         return encode_aggregate(

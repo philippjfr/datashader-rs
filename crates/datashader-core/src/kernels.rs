@@ -90,10 +90,12 @@ fn accumulate<L: Layout, T: Float>(
     g
 }
 
-/// One chunk per thread, so at most one local grid per thread is allocated and merged.
+/// Row ranges, at most one per thread, each with its own grid of `cells` cells. A range
+/// holds at least `cells` points: below that, clearing and merging its grid costs more than
+/// accumulating the points (a zoomed-in view over a large canvas).
 #[cfg(feature = "parallel")]
-fn chunks(len: usize) -> Vec<Range<usize>> {
-    let size = len.div_ceil(threads()).max(MIN_CHUNK);
+fn chunks(len: usize, cells: usize) -> Vec<Range<usize>> {
+    let size = len.div_ceil(threads()).max(MIN_CHUNK).max(cells);
     (0..len)
         .step_by(size)
         .map(|s| s..(s + size).min(len))
@@ -111,7 +113,7 @@ fn grid<L: Layout, T: Float>(
     let cells = ax.n * ay.n;
     #[cfg(feature = "parallel")]
     let mut grids: Vec<L> = if parallel {
-        chunks(xs.len())
+        chunks(xs.len(), cells)
             .into_par_iter()
             .map(|r| accumulate(&xs[r.clone()], &ys[r.clone()], vs.map(|v| &v[r]), ax, ay))
             .collect()
@@ -242,7 +244,7 @@ pub(crate) fn count_cat<T: Float>(
                 return out;
             }
         }
-        return Ok(chunks(xs.len())
+        return Ok(chunks(xs.len(), ax.n * ay.n * ncat)
             .into_par_iter()
             .map(|r| accumulate_cat(&xs[r.clone()], &ys[r.clone()], &codes[r], ncat, ax, ay))
             .reduce_with(|mut a, b| {

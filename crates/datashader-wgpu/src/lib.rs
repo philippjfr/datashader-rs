@@ -711,6 +711,23 @@ impl fmt::Debug for Points {
     }
 }
 
+/// `src` copied on [`threads`] threads. A grid read back from a mapped staging buffer is
+/// tens of MB at large canvases, which one thread copies at a fraction of the bandwidth.
+fn copy_words(src: &[u32]) -> Vec<u32> {
+    let n = threads(src.len());
+    if n == 1 {
+        return src.to_vec();
+    }
+    let mut out = vec![0u32; src.len()];
+    let chunk = src.len().div_ceil(n);
+    std::thread::scope(|s| {
+        for (dst, part) in out.chunks_mut(chunk).zip(src.chunks(chunk)) {
+            s.spawn(move || dst.copy_from_slice(part));
+        }
+    });
+    out
+}
+
 /// Threads for the host-side conversions; one on wasm32.
 fn threads(len: usize) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
@@ -1550,7 +1567,7 @@ async fn aggregate_impl(
                 .collect()
         };
         match kernel {
-            Kernel::Count => Output::U32(raw[..cells].to_vec()),
+            Kernel::Count => Output::U32(copy_words(&raw[..cells])),
             Kernel::MinKey => Output::F64(keys(true)),
             Kernel::MaxKey => Output::F64(keys(false)),
             Kernel::SumFixed => Output::F64(par_decode(&raw[..stride * cells], stride, |w| {
@@ -1618,7 +1635,7 @@ async fn count_cat_impl(
     check_cells(words)?;
     let mut params = pts.params(canvas, ncat as u32);
     params.flags |= flags;
-    let decode = |raw: &[u32]| raw[..words].to_vec();
+    let decode = |raw: &[u32]| copy_words(&raw[..words]);
     let (raw, report) = run(
         ctx,
         pts,
