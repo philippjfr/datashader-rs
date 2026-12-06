@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from pathlib import Path
 
 import datashader as ds
@@ -459,3 +461,86 @@ def test_narrow_views_aggregate_the_index_rows(origin, dtype):
         server._BACKENDS.pop("spy")
     with pytest.raises(ValueError, match="index_share"):
         AggregationService(x, y, index_share=1.5)
+
+
+@pytest.mark.parametrize("origin", [None, "min"])
+@pytest.mark.parametrize(
+    ("reduction", "column"), [("count", None), ("mean", "v"), ("count_cat", "cat")]
+)
+def test_preview_is_the_pyramid_aggregate_on_its_own_grid(df, origin, reduction, column):
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin)
+    req = request(reduction, column, id=11)
+    # Nothing is built while answering: the first preview starts a background build.
+    assert svc.preview(req) is None or svc.pyramid(reduction, column, build=False) is not None
+    p = svc.pyramid(reduction, column)
+    assert p is not None and p.nbytes <= svc.pyramid_budget
+    agg, header = decode_aggregate(svc.preview(req, min_rows=0))
+    assert header["id"] == 11
+    (x0, x1), (y0, y1) = header["x_range"], header["y_range"]
+    assert x0 <= X_RANGE[0] and x1 >= X_RANGE[1] and y0 <= Y_RANGE[0] and y1 >= Y_RANGE[1]
+    h, w = agg.shape[:2]
+    # Cells no smaller than a pixel, at most twice its size.
+    pixel = max((X_RANGE[1] - X_RANGE[0]) / WIDTH, (Y_RANGE[1] - Y_RANGE[0]) / HEIGHT)
+    assert pixel <= (x1 - x0) / w < 2 * pixel
+    # The cells hold every point of the view, binned on their own grid.
+    exact = AggregationService(
+        df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin
+    ).aggregate({**req, "x_range": [x0, x1], "y_range": [y0, y1], "width": w, "height": h})
+    if reduction == "mean":
+        both = np.isfinite(agg) & np.isfinite(exact)
+        assert both.mean() > 0.9
+        np.testing.assert_allclose(agg[both], exact[both], rtol=1e-3, atol=1e-3)
+    else:
+        assert agg.sum() == exact.sum()
+        assert np.abs(agg.astype(np.int64) - exact).sum() <= 0.01 * exact.sum()
+
+
+def test_preview_skips_cheap_views_and_disabled_pyramids(df):
+    svc = AggregationService(df["x"], df["y"])
+    svc.pyramid("count")
+    svc.index  # noqa: B018 -- built, so the preview counts the view's rows
+    assert svc.preview(request("count")) is None
+    assert svc.preview(request("count"), min_rows=10) is not None
+    off = AggregationService(df["x"], df["y"], pyramid_budget=0)
+    assert off.pyramid("count") is None and off.preview(request("count"), min_rows=0) is None
+
+
+def test_preview_does_not_wait_for_a_running_build(df, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            started.set()
+            release.wait(5)
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"])
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    svc._build_in_background("count", None)
+    assert started.wait(5)
+    t = time.perf_counter()
+    assert svc.preview(request("count"), min_rows=0) is None
+    assert svc.preview(request("count"), min_rows=0) is None
+    assert time.perf_counter() - t < 0.5
+    release.set()
+    assert svc.pyramid("count") is not None
+    assert svc.preview(request("count"), min_rows=0) is not None
+
+
+def test_pyramids_share_the_budget(df):
+    budget = 3 << 20
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    held = lambda: sum(p.nbytes for p in svc._pyramids.values() if p is not None)  # noqa: E731
+    count = svc.pyramid("count")
+    assert count.nbytes == server.Pyramid.nbytes_for("count", budget)
+    # count and sum each fit, together they don't: the least recently used one goes.
+    svc.pyramid("sum", "v")
+    assert held() <= budget and svc.pyramid("count", build=False) is None
+    svc.pyramid("count")
+    assert held() <= budget and svc.pyramid("sum", "v", build=False) is None
+    assert svc.pyramid("mean", "nope") is None
+    assert svc.preview(request("mean", "nope"), min_rows=0) is None

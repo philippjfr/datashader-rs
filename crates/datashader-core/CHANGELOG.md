@@ -4,6 +4,7 @@
 
 First release.
 
+- `pyramid::Pyramid`: the whole dataset aggregated once onto a square `2^bits` grid and pooled 2x2 into every coarser level (count, sum, min, max, mean, count_cat), each level bit for bit what `aggregate` gives on its canvas; `query` returns the cells covering a view from the finest level no finer than a pixel, so wide views cost a copy of cells instead of a pass over the points.
 - `arrow::read_ipc` behind the `arrow` feature: a dependency-free Arrow IPC stream and file reader that locates each column's buffers without copying, with typed access (`Ipc::column`, `Ipc::codes`) that borrows single aligned chunks.
 - `aggregate` for `count`, `sum`, `mean`, `min` and `max` and `count_cat` for per-category counts over `f32` or `f64` points, with datashader's pixel mapping, so counts, minima and maxima match `ds.Canvas.points` exactly.
 - `shade` and `spread` modules: `shade`, `shade_categorical`, `normalize`, `set_background`, `spread`, `spread_image`, `dynspread` and `dynspread_image`, with the same pixels as datashader's transfer functions.

@@ -306,7 +306,7 @@ class DatashaderRenderer(Renderer):
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
 
-    def on_aggregate_request(self, callback, *, background: bool = False):
+    def on_aggregate_request(self, callback, *, background: bool = False, preview=None):
         """Answers the browser's aggregate requests in server mode with ``callback(request)``.
 
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
@@ -327,9 +327,16 @@ class DatashaderRenderer(Renderer):
         already waiting, and an answer overtaken by a newer request is dropped unsent. A pan
         or zoom then costs one answer per view the browser settles on rather than one per
         request, and no bytes go to views it has already left.
+
+        ``preview(request)``, if given, is called first, in the session's thread, and may
+        return encoded bytes whose ranges may differ from the request's (such as
+        ``datashader_rs.AggregationService.preview``) or None. They are sent at once and the
+        browser draws them until ``callback``'s aggregate replaces them. ``stage_counts``
+        counts previews and answers sent, and answers dropped for a newer request.
         """
         self._aggregate_callback = callback
         self._aggregate_background = background
+        self._preview_callback = preview
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
@@ -479,11 +486,23 @@ class DatashaderRenderer(Renderer):
         request = self._checked_request(request)
         if request is None:
             return
+        preview = getattr(self, "_preview_callback", None)
+        if preview is not None:
+            buf = preview(request)
+            if buf is not None:
+                self.aggregate_response = with_id(buf, request["id"])
+                self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
             self._queue_answer(doc, request, callback)
             return
         self._send_answer(request, callback(request))
+
+    @property
+    def stage_counts(self):
+        """``{"previews", "answers", "dropped"}``: previews and aggregates sent in server mode,
+        and background answers dropped because a newer request was waiting."""
+        return self.__dict__.setdefault("_stage_counts", {"previews": 0, "answers": 0, "dropped": 0})
 
     def _send_answer(self, request, result):
         if result is not None:
@@ -493,6 +512,7 @@ class DatashaderRenderer(Renderer):
             else:
                 buf = encode_aggregate(result, request["agg"], request["x_range"], request["y_range"], id=rid)
             self.aggregate_response = buf
+            self.stage_counts["answers"] += 1
         for callback in getattr(self, "_answered_callbacks", ()):
             callback(request)
 
@@ -518,6 +538,8 @@ class DatashaderRenderer(Renderer):
                 # A newer request is waiting: this view is already left, so its bytes are not sent.
                 if state["waiting"] is None:
                     self._send_answer(request, result)
+                else:
+                    self.stage_counts["dropped"] += 1
             finally:
                 # Also when sending fails, or every later request would wait forever.
                 self._next_answer(doc, state)
