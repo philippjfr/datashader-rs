@@ -108,6 +108,30 @@ fn with_px(data: JsValue, px: usize) -> Result<JsValue, JsError> {
     Ok(o.into())
 }
 
+/// A robust colour span `[lo, hi]` for `shade`: the percentiles `lo` and `hi` (0 to 100) of
+/// the non-empty cells of an aggregate (0 counts and NaN are empty), like
+/// `numpy.nanpercentile` with empty cells left out. `undefined` when every cell is empty.
+#[wasm_bindgen(js_name = percentileSpan, unchecked_return_type = "[number, number] | undefined")]
+pub fn percentile_span(
+    #[wasm_bindgen(unchecked_param_type = "Uint32Array | Float32Array | Float64Array")]
+    agg: JsValue,
+    lo: f64,
+    hi: f64,
+) -> Result<JsValue, JsError> {
+    let agg = agg_from(&agg)?;
+    let cells = match &agg {
+        Agg::U32(v) => Cells::U32(v),
+        Agg::F32(v) => Cells::F32(v),
+        Agg::F64(v) => Cells::F64(v),
+    };
+    Ok(
+        match shade::percentile_span(cells, (lo, hi), false).map_err(err)? {
+            Some((a, b)) => js_sys::Array::of2(&a.into(), &b.into()).into(),
+            None => JsValue::UNDEFINED,
+        },
+    )
+}
+
 /// Shades a 2D aggregate (`Uint32Array` counts with 0 empty, or `Float32Array` /
 /// `Float64Array` with NaN empty) to packed RGBA, like `tf.shade`.
 ///

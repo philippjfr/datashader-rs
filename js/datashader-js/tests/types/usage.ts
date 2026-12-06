@@ -14,6 +14,7 @@ import {
   measureBandwidth,
   normalize,
   onDeviceLost,
+  percentileSpan,
   registerBackend,
   select,
   shade,
@@ -56,6 +57,9 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const split: Aggregate = await cvs.points(pts, null, { selection: box, selectionMode: 'split', keepOnGpu: true });
   const { shade_ms } = await shadeToCanvas(gpuAgg, canvas, { colorKey: ['#ff0000'], background: '#000000' });
   const { lo, hi } = normalize(agg as { data: Float32Array }, 'eq_hist');
+  const robust: [number, number] | null = percentileSpan(agg as { data: Float32Array }, [1, 99]);
+  shade(agg, { how: 'linear', percentiles: [2, 98] });
+  void robust;
   const spread: { data: Float32Array; px: number } = dynspreadAggregate(new Float32Array(4), 2, 2);
   const info = await gpuInfo();
   const caps: Capabilities = await capabilities({ bandwidthUrl: '/probe.bin', bandwidthTimeoutMs: 2000 });

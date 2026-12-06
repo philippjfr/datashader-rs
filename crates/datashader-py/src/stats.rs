@@ -1,5 +1,5 @@
-//! Statistics over the rows of a `Selection`: `column_stats`, `category_counts` and
-//! `histogram`. The per-pixel aggregates are the `selection` argument of `points_aggregate`
+//! Statistics over the rows of a `Selection`: `column_stats`, `category_counts`,
+//! `histogram`, `quantiles` and `column_percentile_span`. The per-pixel aggregates are the `selection` argument of `points_aggregate`
 //! and `points_count_cat`.
 
 use datashader_core::selection as core;
@@ -94,9 +94,47 @@ pub fn histogram<'py>(
     Ok(PyArray1::from_vec(py, counts?))
 }
 
+/// The quantiles ``q`` (each in [0, 1]) of the selected non-NaN values as a float64 array,
+/// like ``numpy.nanquantile(values[mask], q)`` for float64 values. NaN when no selected
+/// value is non-NaN. Exact, without sorting or copying the column.
+#[pyfunction]
+#[pyo3(signature = (values, selection, q, parallel=true))]
+pub fn quantiles<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyAny>,
+    selection: &Selection,
+    q: Vec<f64>,
+    parallel: bool,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let out: PyResult<Vec<f64>> = with_column!("values", values, |v| py
+        .detach(|| core::quantiles(v, &selection.0, &q, parallel))
+        .map_err(value_error));
+    Ok(PyArray1::from_vec(py, out?))
+}
+
+/// A robust colour span ``(lo, hi)`` for ``shade(span=...)``: the ``percentiles`` (0 to 100)
+/// of the selected values of a column, so the colormap covers the selected population
+/// without a few outliers washing it out. Use it with mean, min or max aggregates of the same
+/// column. None when no selected value is non-NaN.
+#[pyfunction]
+#[pyo3(signature = (values, selection, percentiles=(1.0, 99.0), parallel=true))]
+pub fn column_percentile_span(
+    py: Python<'_>,
+    values: &Bound<'_, PyAny>,
+    selection: &Selection,
+    percentiles: (f64, f64),
+    parallel: bool,
+) -> PyResult<Option<(f64, f64)>> {
+    with_column!("values", values, |v| py
+        .detach(|| core::percentile_span(v, &selection.0, percentiles, parallel))
+        .map_err(value_error))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(column_stats, m)?)?;
     m.add_function(wrap_pyfunction!(category_counts, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
+    m.add_function(wrap_pyfunction!(quantiles, m)?)?;
+    m.add_function(wrap_pyfunction!(column_percentile_span, m)?)?;
     Ok(())
 }

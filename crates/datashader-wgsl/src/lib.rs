@@ -11,7 +11,8 @@
 pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
 pub const RESOLVE: &str = include_str!("resolve.wgsl");
-/// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals` and `cat_shade`.
+/// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade`,
+/// `pct_hist`, `pct_scan` and `pct_finish`.
 pub const SHADE: &str = include_str!("shade.wgsl");
 /// Spread, dynspread and present: entry points `spread`, `density`, `choose_px` and `present`.
 /// The storage texture is declared as [`SPREAD_TEXTURE_DECL`]; see [`spread_for_format`].
@@ -46,6 +47,9 @@ pub const FLAG_MASK_CATEGORY: u32 = 16;
 pub const FIXED_BITS: i32 = 62;
 /// Bins of the eq_hist histogram in [`SHADE`].
 pub const HIST_BINS: u32 = 65536;
+/// `u32` words of the stats buffer of [`SHADE`] (min / max keys, cell count and the
+/// percentile-span state).
+pub const SHADE_STATS_LEN: u32 = 20;
 /// Largest spread radius in [`SPREAD`].
 pub const SPREAD_MAX_PX: u32 = 16;
 /// Most polygon edges [`SELECT`] accepts.
@@ -332,6 +336,7 @@ pub fn js_module() -> String {
         ("FLAG_MASK_CATEGORY", FLAG_MASK_CATEGORY as i64),
         ("FIXED_BITS", FIXED_BITS as i64),
         ("HIST_BINS", HIST_BINS as i64),
+        ("SHADE_STATS_LEN", SHADE_STATS_LEN as i64),
         ("SPREAD_MAX_PX", SPREAD_MAX_PX as i64),
         ("SELECT_MAX_EDGES", SELECT_MAX_EDGES as i64),
         ("SELECT_MAX_STRIPS", SELECT_MAX_STRIPS as i64),

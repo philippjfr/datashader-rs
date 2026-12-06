@@ -16,7 +16,16 @@ import numpy as np
 
 from ._native import _tf
 
-__all__ = ["SETS1TO3", "dynspread", "normalize", "rgb", "set_background", "shade", "spread"]
+__all__ = [
+    "SETS1TO3",
+    "dynspread",
+    "normalize",
+    "percentile_span",
+    "rgb",
+    "set_background",
+    "shade",
+    "spread",
+]
 
 #: Datashader's Sets1to3 palette, the default category colours.
 SETS1TO3 = [
@@ -43,6 +52,7 @@ def shade(
     color_baseline=None,
     rescale_discrete_levels=False,
     *,
+    percentiles=None,
     parallel=False,
 ):
     """Shade an aggregate to a packed RGBA image like ``tf.shade``.
@@ -53,9 +63,19 @@ def shade(
     colours (a list, or a dict keyed by the category coordinate of an xarray aggregate),
     with alpha from ``how`` applied to the per-pixel total. Matplotlib colormaps and 2D
     discrete colour keys are not supported. ``parallel`` spreads the work over threads.
+
+    ``percentiles=(lo, hi)`` sets ``span`` to those percentiles of the non-empty cells (see
+    :func:`percentile_span`), so a few extreme cells don't wash out the rest; it needs a 2D
+    aggregate and a ``how`` other than ``eq_hist``.
     """
     span = None if span is None else (float(span[0]), float(span[1]))
     data = _array(agg)
+    if percentiles is not None:
+        if span is not None:
+            raise ValueError("give span or percentiles, not both")
+        if data.ndim != 2:
+            raise ValueError("percentiles needs a 2D aggregate")
+        span = percentile_span(data, percentiles, parallel=parallel)
     if data.ndim == 3:
         if color_key is None:
             color_key = SETS1TO3
@@ -128,6 +148,18 @@ def dynspread(
         _array(img), float(threshold), max_px, shape, how, bool(image), parallel
     )
     return (out, px) if return_px else out
+
+
+def percentile_span(agg, percentiles=(1, 99), *, parallel=False):
+    """The ``percentiles`` (0 to 100) of the non-empty cells of a 2D aggregate as a span
+    ``(lo, hi)`` for :func:`shade`, like ``numpy.nanpercentile`` with empty cells (0 counts,
+    NaN) left out. None when every cell is empty.
+
+    For a span over the points instead, optionally only the selected ones, see
+    :func:`datashader_rs.column_percentile_span`.
+    """
+    lo, hi = percentiles
+    return _tf.percentile_span(_array(agg), (float(lo), float(hi)), parallel)
 
 
 def normalize(agg, how="eq_hist", span=None, rescale_discrete_levels=False):

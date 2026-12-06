@@ -203,6 +203,79 @@ pub fn category_counts<C: Column>(
     ))
 }
 
+struct Selected<'a, T> {
+    values: &'a [T],
+    selection: &'a Selection,
+    parallel: bool,
+}
+
+impl<T: Column> crate::quantile::Source for Selected<'_, T> {
+    fn fold<A: Send>(
+        &self,
+        acc_bytes: usize,
+        new: impl Fn() -> A + Send + Sync,
+        add: impl Fn(&mut A, f64) + Send + Sync,
+        merge: impl Fn(A, A) -> A + Send + Sync,
+    ) -> A {
+        let values = self.values;
+        fold_rows(
+            self.selection,
+            self.parallel,
+            acc_bytes,
+            new,
+            |a, i| {
+                let v = values[i].to_f64();
+                if !v.is_nan() {
+                    add(a, v);
+                }
+            },
+            merge,
+        )
+    }
+}
+
+/// The quantiles `qs` (each in `[0, 1]`) of the selected non-NaN values of a column, as
+/// `numpy.nanquantile(values[mask], qs)` computes them for float64 data (integers are
+/// converted to `f64`). NaN for every quantile when no selected value is non-NaN. Exact,
+/// without sorting or copying the column: a few passes over the selected rows.
+///
+/// Fails if the lengths differ or a quantile is outside `[0, 1]`.
+pub fn quantiles<T: Column>(
+    values: &[T],
+    selection: &Selection,
+    qs: &[f64],
+    parallel: bool,
+) -> Result<Vec<f64>, Error> {
+    check_rows("values", values.len(), selection)?;
+    crate::quantile::quantiles(
+        &Selected {
+            values,
+            selection,
+            parallel,
+        },
+        qs,
+    )
+}
+
+/// A robust colour span for [`ShadeOptions::span`](crate::shade::ShadeOptions::span) from
+/// the points rather than the cells: the `lo` and `hi` percentiles (0 to 100) of the selected
+/// values of a column. With a full selection it clips the outliers of the whole column; with
+/// the current selection the colormap stretches over the selected population, so an
+/// expression map stays readable inside it. Valid for aggregates in the column's units
+/// (mean, min, max), not for count or sum. `None` when no selected value is non-NaN or a
+/// percentile is infinite.
+pub fn percentile_span<T: Column>(
+    values: &[T],
+    selection: &Selection,
+    percentiles: (f64, f64),
+    parallel: bool,
+) -> Result<Option<(f64, f64)>, Error> {
+    let qs = crate::shade::percentile_quantiles(percentiles)?;
+    Ok(crate::shade::finite_span(&quantiles(
+        values, selection, &qs, parallel,
+    )?))
+}
+
 /// `bins` equal-width bins over `lo..=hi`: the bin of each value matches
 /// `numpy.histogram(values, bins, range=(lo, hi))` for float64 data, including values on an
 /// edge.
@@ -476,6 +549,62 @@ pub fn count_split<T: Float>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quantiles_and_percentile_span_over_a_selection() {
+        let n = 200_000usize;
+        let v: Vec<f32> = (0..n)
+            .map(|i| {
+                if i % 1000 == 0 {
+                    f32::NAN
+                } else {
+                    ((i * 7919) % n) as f32
+                }
+            })
+            .collect();
+        let flags: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
+        let sel = Selection::from_bools(&flags);
+        let mut picked: Vec<f64> = v
+            .iter()
+            .zip(&flags)
+            .filter(|(x, &f)| f && !x.is_nan())
+            .map(|(x, _)| *x as f64)
+            .collect();
+        picked.sort_unstable_by(f64::total_cmp);
+        let at = |q: f64| {
+            let last = (picked.len() - 1) as f64;
+            let virt = last * q;
+            let p = virt.floor() as usize;
+            let t = virt - p as f64;
+            let (a, b) = (picked[p], picked[(p + 1).min(picked.len() - 1)]);
+            let d = b - a;
+            if t >= 0.5 {
+                b - d * (1.0 - t)
+            } else {
+                a + d * t
+            }
+        };
+        for parallel in [false, true] {
+            let q = quantiles(&v, &sel, &[0.01, 0.5, 0.99], parallel).unwrap();
+            assert_eq!(q, vec![at(0.01), at(0.5), at(0.99)]);
+            let span = percentile_span(&v, &sel, (1.0, 99.0), parallel).unwrap();
+            assert_eq!(span, Some((at(0.01), at(0.99))));
+        }
+        let ints: Vec<i32> = (0..10).collect();
+        let q = quantiles(&ints, &Selection::full(10), &[0.25], false).unwrap();
+        assert_eq!(q, vec![2.25]);
+        assert_eq!(
+            percentile_span(
+                &v,
+                &Selection::from_indices(n, &[0]).unwrap(),
+                (1.0, 99.0),
+                false
+            ),
+            Ok(None)
+        );
+        assert!(percentile_span(&v, &sel, (99.0, 1.0), false).is_err());
+        assert!(quantiles(&v[..10], &sel, &[0.5], false).is_err());
+    }
 
     #[test]
     fn bins_match_numpy_edges() {

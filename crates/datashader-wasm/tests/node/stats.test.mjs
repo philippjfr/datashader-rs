@@ -121,3 +121,49 @@ test('aggregateInto and aggregateSelectedInto fill a given array', () => {
   assert.throws(() => pts.aggregateInto(new Uint32Array(192), 'count_split', ...view), /unknown agg/);
   for (const o of [pts, sel]) o.free();
 });
+
+// numpy.nanquantile (method='linear') by sorting, for reference.
+function nanquantile(values, q) {
+  const v = Float64Array.from(values.filter((t) => !Number.isNaN(t))).sort();
+  if (v.length === 0) return NaN;
+  const last = v.length - 1;
+  const virt = last * q;
+  if (virt >= last) return v[last];
+  const p = Math.floor(virt);
+  const t = virt - p;
+  const d = v[p + 1] - v[p];
+  return t >= 0.5 ? v[p + 1] - d * (1 - t) : v[p] + d * t;
+}
+
+for (const dtype of ['float32', 'float64']) {
+  test(`quantiles and percentileSpan match numpy over a selection (${dtype})`, () => {
+    const { x, y, v, c } = data(N);
+    v[17] = 1e6; // an outlier the 99th percentile ignores
+    const pts = upload(x, y, { values: v, categories: c, ncat: 4, dtype });
+    const sel = ds.Selection.fromIndices(N, rows);
+    const vals = rows.map((i) => (dtype === 'float32' ? Math.fround(v[i]) : v[i]));
+    const qs = [0, 0.01, 0.5, 0.99, 1];
+    assert.deepEqual(Array.from(pts.quantiles('values', qs, sel)), qs.map((q) => nanquantile(vals, q)));
+    assert.deepEqual(pts.percentileSpan('values', 1, 99, sel), [nanquantile(vals, 0.01), nanquantile(vals, 0.99)]);
+    assert.ok(pts.percentileSpan('values', 1, 99, ds.Selection.full(N))[1] < 2);
+    assert.deepEqual(Array.from(pts.quantiles('categories', [0.5], ds.Selection.full(N))), [nanquantile(Array.from(c), 0.5)]);
+    // x is reported in absolute coordinates.
+    const [x0, x1] = pts.percentileSpan('x', 0, 100, sel);
+    const xs = rows.map((i) => x[i]);
+    assert.ok(Math.abs(x0 - Math.min(...xs)) < 1e-2 && Math.abs(x1 - Math.max(...xs)) < 1e-2);
+    assert.equal(pts.percentileSpan('values', 1, 99, new ds.Selection(N)), undefined);
+    assert.throws(() => pts.percentileSpan('values', 99, 1, sel), /percentiles/);
+    assert.throws(() => pts.quantiles('values', [2], sel), /quantiles/);
+    pts.free();
+  });
+}
+
+test('percentileSpan of aggregate cells skips empty cells', () => {
+  const counts = new Uint32Array(200);
+  for (let k = 0; k < 100; k++) counts[2 * k] = k + 1;
+  assert.deepEqual(ds.percentileSpan(counts, 0, 100), [1, 100]);
+  assert.deepEqual(ds.percentileSpan(counts, 1, 99), [nanquantile(Array.from({ length: 100 }, (_, k) => k + 1), 0.01), nanquantile(Array.from({ length: 100 }, (_, k) => k + 1), 0.99)]);
+  assert.deepEqual(ds.percentileSpan(new Float32Array([NaN, 2, NaN, 4]), 50, 50), [3, 3]);
+  assert.equal(ds.percentileSpan(new Float64Array([NaN, NaN]), 1, 99), undefined);
+  assert.throws(() => ds.percentileSpan(counts, -1, 50), /percentiles/);
+});

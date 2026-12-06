@@ -52,6 +52,7 @@ mod error;
 pub mod index;
 mod kernels;
 mod layout;
+mod quantile;
 mod reduction;
 pub mod selection;
 pub mod shade;
