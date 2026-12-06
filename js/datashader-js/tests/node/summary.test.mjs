@@ -87,11 +87,10 @@ for (const ncat of [1, 2, 5]) {
         const kind = shading === 'predominance' ? 'predominance' : 'entropy_count';
         const compact = new ds.Aggregate({ ...base, data: summarize(data, n, ncat, kind), agg: kind });
         const opts = { how, shading, colorKey: colorKey.slice(0, ncat), cmap: 'bmy' };
-        // Predominance differs only by the gamut table. Entropy picks a colour on a 256-stop
-        // ramp at an entropy rounded to 12 bits; a pixel near a stop boundary can land on the
-        // neighbouring stop.
+        // Predominance is exact. Entropy picks a colour on a 256-stop ramp at an entropy
+        // rounded to 12 bits; a pixel near a stop boundary can land on the neighbouring stop.
         const d = maxDiff(ds.shade(full, opts), ds.shade(compact, opts));
-        assert.ok(d <= (shading === 'predominance' ? 1 : 6), `${shading} ${how}: ${d}`);
+        assert.ok(d <= (shading === 'predominance' ? 0 : 6), `${shading} ${how}: ${d}`);
       }
     }
     const compact = new ds.Aggregate({ ...base, data: summarize(data, n, ncat, 'predominance'), agg: 'predominance' });

@@ -433,6 +433,7 @@ APP = textwrap.dedent(
     agg = args["agg"][0].decode()
     shading = args["shading"][0].decode() if "shading" in args else "mix"
     hover = args.get("hover", [b"1"])[0] == b"1"
+    backend = args.get("backend", [b"auto" if mode == "server" else b"cpu"])[0].decode()
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
     kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear",
               shading=shading)
@@ -446,10 +447,10 @@ APP = textwrap.dedent(
                                 ncat=counts.shape[-1])
 
     if mode == "server":
-        r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), **kw)
+        r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), backend=backend, **kw)
         r.on_aggregate_request(lambda request: answer(request))
     else:
-        r = DatashaderRenderer(source=ColumnDataSource(data), backend="cpu", **kw)
+        r = DatashaderRenderer(source=ColumnDataSource(data), backend=backend, **kw)
     fig.renderers.append(r)
     if hover:
         fig.add_tools(DatashaderHoverTool(tooltips=[("value", "@value{{%.9g}}")], formatters={{"@value": "printf"}}))
@@ -537,12 +538,11 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hove
     url, _ = agg_server
     query = f"agg={agg}&shading={shading}&hover={int(hover)}"
     client = open_raw(browser, f"{url}?mode=client&{query}")
-    srv = open_raw(browser, f"{url}?mode=server&{query}")
+    srv = open_raw(browser, f"{url}?mode=server&backend=cpu&{query}")
     summary = agg == "count_cat" and shading != "mix" and not hover
-    # The browser shades predominance summaries through a gamut table (within one step) and the
-    # entropy summary carries 12-bit entropies, which on a 256-stop ramp can move a pixel on a
-    # stop boundary a few steps.
-    tolerance = 0 if not summary else 1 if shading == "predominance" else 6
+    # Both shade on the CPU. The entropy summary carries 12-bit entropies, which on a 256-stop
+    # ramp can move a pixel on a stop boundary a few steps; predominance is exact.
+    tolerance = 6 if summary and shading == "entropy" else 0
     try:
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
@@ -582,6 +582,33 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hove
         assert stats["responses"] >= len(VIEWS) and stats["requests"] == stats["responses"] + stats["stale"]
         assert not client.errors, client.errors
         assert not srv.errors, srv.errors
+    finally:
+        client.close()
+        srv.close()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("shading", ["predominance", "entropy"])
+def test_server_summary_shades_on_the_gpu(browser, agg_server, shading):
+    """With WebGPU, a server summary shades on the device like the client's counts do."""
+    url, _ = agg_server
+    query = f"agg=count_cat&shading={shading}&hover=0&backend=webgpu"
+    client = open_raw(browser, f"{url}?mode=client&{query}")
+    srv = open_raw(browser, f"{url}?mode=server&{query}")
+    gpu_js = "() => { const r = window.__ds().r; return [r.aggregate.isGpu, r.gpu_summary?.agg.isGpu ?? false] }"
+    try:
+        client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        for i, (xr, yr) in enumerate(VIEWS):
+            if i:
+                set_view(client, xr, yr)
+                set_view(srv, xr, yr)
+            assert client.evaluate(gpu_js)[0] and srv.evaluate(gpu_js)[1]
+            pc, gc = grab_frame(client)
+            ps, gs = grab_frame(srv)
+            assert gc["xr"] == gs["xr"] and gc["yr"] == gs["yr"]
+            diff = np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1)
+            assert diff.max() <= (0 if shading == "predominance" else 6), (i, diff.max())
     finally:
         client.close()
         srv.close()
