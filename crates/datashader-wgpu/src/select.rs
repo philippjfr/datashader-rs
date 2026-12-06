@@ -38,7 +38,9 @@ struct SelectParams {
     nstrips: u32,
     sy0: f32,
     sscale: f32,
-    _pad: u32,
+    /// Always 0: select.wgsl XORs differences with it to keep Metal's fast math from
+    /// reassociating them.
+    zero: u32,
 }
 
 /// A resident column [`Selector::select_where`] can test.

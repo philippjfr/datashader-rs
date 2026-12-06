@@ -945,7 +945,8 @@ struct Params {
   // f32 residuals of \`a\`: the f64 value is a + a_lo.
   a_lo: vec4<f32>,
   // Polygon strips: strip of y is floor((y - sy0) * sscale), clamped to 0..nstrips - 1.
-  nstrips: u32, sy0: f32, sscale: f32, _p0: u32,
+  nstrips: u32, sy0: f32, sscale: f32,
+  zero: u32,    // always 0, see opaque()
 };
 
 // Read the point residuals in \`lo\`.
@@ -992,9 +993,17 @@ fn load(g: u32, i: u32) -> Point {
   return pt;
 }
 
+// \`v\`, hidden from the optimizer. Metal compiles with fast math, which may rewrite
+// (p - q) + (r - q_lo) as (p + r) - (q + q_lo) and so drop the residuals: points up to an f32
+// ulp of the offsets away from the boundary then land on the wrong side. XOR with a uniform the
+// compiler cannot know is zero keeps each difference as computed.
+fn opaque(v: f32) -> f32 {
+  return bitcast<f32>(bitcast<u32>(v) ^ P.zero);
+}
+
 // Point minus query coordinate (hi, lo), to about 48 bits.
 fn diff(p: f32, r: f32, q: f32, q_lo: f32) -> f32 {
-  return (p - q) + (r - q_lo);
+  return opaque(p - q) + opaque(r - q_lo);
 }
 
 fn in_box(pt: Point) -> bool {
