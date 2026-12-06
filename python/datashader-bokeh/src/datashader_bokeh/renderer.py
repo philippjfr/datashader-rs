@@ -122,13 +122,27 @@ class DatashaderRenderer(Renderer):
     categories = Nullable(
         List(String), help="Category names in code order; defaults to the sorted labels or max code + 1."
     )
-    agg = Enum("count", "sum", "mean", "min", "max", "count_cat", default="count", help="Reduction per pixel.")
+    agg = Enum(
+        "count",
+        "sum",
+        "mean",
+        "min",
+        "max",
+        "count_cat",
+        "entropy",
+        "purity",
+        default="count",
+        help="Reduction per pixel. entropy and purity measure how mixed the categories of each pixel are, in "
+        "[0, 1]: the Shannon entropy of the category shares divided by ln(ncat), or the share of the most "
+        "frequent category. Like count_cat they need ``category``; they are shaded with ``cmap``.",
+    )
     how = Enum("linear", "log", "cbrt", "eq_hist", default="eq_hist", help="Normalization before colormapping.")
     cmap = Either(
         String,
         List(Color),
         default="viridis",
-        help="datashader-js colormap name: datashader's viridis, inferno, Greys9, Hot or Elevation, a colorcet "
+        help="Colormap of 2D aggregates and of shading='entropy'. "
+        "A datashader-js colormap name: datashader's viridis, inferno, Greys9, Hot or Elevation, a colorcet "
         "name (fire, bmy, kbc, blues, ...), or mpl_viridis, mpl_inferno, mpl_magma, mpl_blues or magma for "
         "matplotlib's tables. A list of colours is interpolated linearly from the lowest to the highest value.",
     )
@@ -137,6 +151,24 @@ class DatashaderRenderer(Renderer):
         Either(List(Color), Dict(String, Color)),
         help="Category colours for count_cat: a list in code order or a dict of name to colour. "
         "None uses datashader's Sets1to3.",
+    )
+    shading = Enum(
+        "mix",
+        "predominance",
+        "entropy",
+        default="mix",
+        help="How count_cat is coloured. 'mix' mixes the color_key colours as datashader does, with alpha from "
+        "the count. 'predominance' and 'entropy' work in OKLab: the count, normalised with ``how``, sets the "
+        "lightness (see ``lightness``) and pixels are opaque at ``alpha``. 'predominance' takes the hue of the "
+        "dominant category's colour and its chroma from the purity, rescaled from 1/ncat (grey) to 1; "
+        "'entropy' takes hue and chroma from ``cmap`` at the pixel's normalised entropy.",
+    )
+    lightness = Tuple(
+        Float,
+        Float,
+        default=(0.35, 0.9),
+        help="OKLab lightness (0 to 1) of the sparsest and densest pixels for shading='predominance' and "
+        "'entropy'. Swap them for a light background.",
     )
     alpha = Int(default=255, help="Alpha of the densest pixel (count_cat).")
     min_alpha = Int(default=40, help="Alpha of the sparsest non-empty pixel (count_cat).")
@@ -305,7 +337,7 @@ class DatashaderRenderer(Renderer):
         ``category`` and ``categories`` must equal this renderer's, the ranges must be finite
         and non-empty, and width and height at most ``MAX_REQUEST_PX``; other requests are
         ignored. The dict also has ``column``, the column the reduction reads (``category``
-        for count_cat, otherwise ``values``), so ``datashader_rs.AggregationService.handle``
+        for count_cat, entropy and purity, otherwise ``values``), so ``datashader_rs.AggregationService.handle``
         can answer it.
 
         With ``background=True`` in a Bokeh server session, ``callback`` runs on a worker
@@ -456,7 +488,7 @@ class DatashaderRenderer(Renderer):
         if not ok:
             log.warning("DatashaderRenderer: ignoring an invalid aggregate request %r", request)
             return None
-        column = mine["category"] if mine["agg"] == "count_cat" else mine["values"]
+        column = mine["category"] if mine["agg"] in ("count_cat", "entropy", "purity") else mine["values"]
         return {
             "id": rid,
             "x_range": ranges[0],

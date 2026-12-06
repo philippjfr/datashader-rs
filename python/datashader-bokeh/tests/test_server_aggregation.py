@@ -116,6 +116,9 @@ def test_request_gets_the_reduction_column():
     assert r.aggregate_response is not None
     [seen] = answered(DatashaderRenderer(agg="mean", **kw), request(agg="mean"))
     assert seen["column"] == "v"
+    for agg in ("entropy", "purity"):
+        [seen] = answered(DatashaderRenderer(agg=agg, **kw), request(agg=agg))
+        assert seen["column"] == "cat"
 
 
 class TickDoc:
@@ -427,8 +430,10 @@ APP = textwrap.dedent(
     args = curdoc().session_context.request.arguments
     mode = args["mode"][0].decode()
     agg = args["agg"][0].decode()
+    shading = args["shading"][0].decode() if "shading" in args else "mix"
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
-    kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear")
+    kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear",
+              shading=shading)
     if mode == "server":
         r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), **kw)
         r.on_aggregate_request(lambda request: server_stub.aggregate(data, request))
@@ -499,11 +504,23 @@ def hover_text(pg, sx, sy):
     )
 
 
-@pytest.mark.parametrize("agg", ["count", "mean", "count_cat"])
-def test_server_mode_matches_client_mode(browser, agg_server, agg):
+@pytest.mark.parametrize(
+    "agg,shading",
+    [
+        ("count", "mix"),
+        ("mean", "mix"),
+        ("count_cat", "mix"),
+        ("count_cat", "predominance"),
+        # shading only applies to count_cat; other aggregates ignore it.
+        ("mean", "predominance"),
+        ("entropy", "mix"),
+        ("purity", "mix"),
+    ],
+)
+def test_server_mode_matches_client_mode(browser, agg_server, agg, shading):
     url, _ = agg_server
-    client = open_raw(browser, f"{url}?mode=client&agg={agg}")
-    srv = open_raw(browser, f"{url}?mode=server&agg={agg}")
+    client = open_raw(browser, f"{url}?mode=client&agg={agg}&shading={shading}")
+    srv = open_raw(browser, f"{url}?mode=server&agg={agg}&shading={shading}")
     try:
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)

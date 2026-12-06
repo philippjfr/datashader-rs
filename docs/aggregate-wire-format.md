@@ -16,7 +16,7 @@ A fixed header, then the payload. All integers and floats are little-endian.
 | 0      | 4 bytes  | magic           | `DSAG` |
 | 4      | u16      | version         | 1 |
 | 6      | u16      | header_bytes    | Offset of the payload; 96 in v1. Readers skip to it, so later versions can append header fields. |
-| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat |
+| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy, 7 purity |
 | 9      | u8       | dtype           | 0 uint32, 1 float32, 2 float64 |
 | 10     | u8       | codec           | 0 none, 1 deflate (zlib stream, RFC 1950) |
 | 11     | u8       | filters         | Bitmask: 1 delta, 2 byte shuffle |
@@ -35,7 +35,8 @@ Values are row-major `(height, width)`, or `(height, width, ncat)` for count_cat
 categories of one pixel contiguous, as `ds.Canvas.points(...).values` and datashader-js
 `Aggregate.data` lay them out.
 
-count and count_cat are uint32 with 0 for empty cells. sum, min, max and mean are float32 or
+count and count_cat are uint32 with 0 for empty cells. sum, min, max and mean, and entropy and
+purity (in [0, 1], reduced from the per-category counts of each pixel) are float32 or
 float64 with NaN for empty cells; the server sends float64 by default (bit-exact against
 datashader) and float32 with `AggregationService(value_dtype="float32")`. Any other
 reduction/dtype pairing is invalid.

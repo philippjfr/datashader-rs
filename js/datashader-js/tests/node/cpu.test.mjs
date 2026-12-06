@@ -148,7 +148,7 @@ test('CPU points: write appends and overwrites rows in reserved capacity', async
 test('CPU backend is frozen: reductions added later throw NotSupportedError', async () => {
   const ds = await import('../../src/datashader.js');
   assert.ok(Object.isFrozen(ds.CPU_REDUCTIONS));
-  // entropy and purity came after the freeze; the parity suite checks they throw.
+  // entropy and purity came after the freeze; Canvas.points derives them from count_cat.
   assert.deepEqual([...ds.CPU_REDUCTIONS, ...ds.MIXING_REDUCTIONS], ds.REDUCTIONS);
   const pts = await ds.upload(new Float64Array([0.1, 0.9]), new Float64Array([0.1, 0.9]), new Float64Array([1, 2]), {
     backend: 'cpu',

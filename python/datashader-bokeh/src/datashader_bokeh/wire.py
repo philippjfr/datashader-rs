@@ -11,7 +11,8 @@ offset type  field
 0      4s    magic ``b"DSAG"``
 4      u16   version (1)
 6      u16   header size; readers skip to it, so later versions can append fields
-8      u8    reduction: 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat
+8      u8    reduction: 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy,
+             7 purity
 9      u8    dtype: 0 u32, 1 f32, 2 f64
 10     u8    codec: 0 none, 1 deflate (a zlib stream)
 11     u8    filters: 1 wrapping u32 delta with stride ``max(ncat, 1)``, 2 byte shuffle
@@ -26,7 +27,7 @@ offset type  field
 ====== ===== =================================================================
 
 Encoding applies delta, then shuffle, then the codec; decoding reverses them. Empty cells of
-sum, mean, min and max are NaN.
+sum, mean, min, max, entropy and purity are NaN.
 """
 
 import struct
@@ -38,7 +39,7 @@ MAGIC = b"DSAG"
 VERSION = 1
 HEADER = struct.Struct("<4sHHBBBBIIIQddddddQQ")
 NO_ID = 2**64 - 1
-REDUCTIONS = ("count", "sum", "min", "max", "mean", "count_cat")
+REDUCTIONS = ("count", "sum", "min", "max", "mean", "count_cat", "entropy", "purity")
 DTYPES = ("<u4", "<f4", "<f8")
 CODECS = ("none", "deflate")
 DELTA, SHUFFLE = 1, 2

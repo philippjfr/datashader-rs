@@ -8,6 +8,7 @@ Node process shades and spreads them all, and the results are compared bit for b
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import datashader as ds
@@ -19,6 +20,8 @@ from datashader.colors import Sets1to3, rgb, viridis
 
 HERE = Path(__file__).parent
 PKG = HERE.parent.parent / "pkg"
+sys.path.insert(0, str(HERE.parents[3] / "tests" / "fixtures" / "oklab"))
+import oklab_reference  # noqa: E402
 NODE = shutil.which("node")
 
 pytestmark = [
@@ -95,6 +98,21 @@ def make_cases(aggs):
                 fn="shadeCategorical", agg="cat", cmap=keys, opts={"how": how}, ref=lambda a, h=how: tf.shade(a, how=h)
             )
         )
+    ramp = [list(rgb(c)) for c in viridis[::32]]
+    for shading, colors in [("predominance", keys), ("entropy", ramp)]:
+        for how in ["linear", "log", "cbrt"]:
+            cases.append(
+                dict(
+                    fn="shadeLightness",
+                    agg="cat",
+                    cmap=colors,
+                    opts={"how": how, "shading": shading, "alpha": 200, "lightness": [0.25, 0.8]},
+                    oklab=True,
+                    ref=lambda a, h=how, s=shading, c=colors: oklab_reference.shade(
+                        a.values, normalized_totals(a.values, h), s, c, (0.25, 0.8), 200
+                    ),
+                )
+            )
     cases.append(
         dict(fn="setBackground", agg="img", opts={"color": "black"}, ref=lambda a: tf.set_background(a, "black"))
     )
@@ -158,10 +176,32 @@ def run(tmp_path_factory):
     return tmp, aggs, cases, results
 
 
+def normalized_totals(counts, how):
+    """The per-pixel totals normalised to [0, 1] as tf.shade does for linear, log and cbrt."""
+    total = counts.sum(-1).astype(np.float64)
+    full = total > 0
+    f = {"linear": lambda v: v, "log": np.log1p, "cbrt": np.cbrt}[how]
+    v = np.full(total.shape, np.nan)
+    v[full] = f(total[full] - total[full].min())
+    lo, hi = np.nanmin(v), np.nanmax(v)
+    return np.clip((v - lo) / (hi - lo), 0, 1)
+
+
+def test_oklab_cases(run):
+    """shadeLightness against the numpy OKLab reference, within one 8-bit step."""
+    tmp, aggs, cases, results = run
+    for c in [c for c in cases if c.get("oklab")]:
+        assert "error" not in results[c["id"]], (c["id"], results[c["id"]])
+        want = c["ref"](aggs[c["agg"]])
+        out = np.fromfile(tmp / f"{c['id']}.bin", dtype=np.uint8).reshape(want.shape)
+        assert (out[..., 3] == want[..., 3]).all(), c["id"]
+        assert np.abs(out.astype(int) - want.astype(int)).max() <= 1, c["id"]
+
+
 def test_cases(run):
     tmp, aggs, cases, results = run
     failures = []
-    for c in cases:
+    for c in [c for c in cases if not c.get("oklab")]:
         r = results[c["id"]]
         assert "error" not in r, (c["id"], r)
         ref = c["ref"](aggs[c["agg"]])

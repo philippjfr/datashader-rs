@@ -463,7 +463,8 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                             "extent": ctx["extent"],
                             "frames": args.frames,
                             "warmup": 3,
-                            "agg": "count",
+                            "agg": args.agg,
+                            "shading": args.shading,
                             "quantized": scenario == "pan_zoom_quantized",
                         },
                     )
@@ -628,6 +629,8 @@ def suite(args):
             "targets": args.targets,
             "canvas": [args.width, args.height],
             "frames": args.frames,
+            "pan_zoom_agg": args.agg,
+            "pan_zoom_shading": args.shading,
             "runs": args.runs,
             "workers": args.workers,
             "lasso_repeats": args.repeats,
@@ -700,6 +703,13 @@ def main(argv=None):
     p.add_argument("--width", type=int, default=1200)
     p.add_argument("--height", type=int, default=800)
     p.add_argument("--frames", type=int, default=30, help="views in the pan/zoom path")
+    p.add_argument("--agg", choices=["count", "count_cat"], default="count", help="pan/zoom agg")
+    p.add_argument(
+        "--shading",
+        choices=["mix", "predominance", "entropy"],
+        default="mix",
+        help="pan/zoom count_cat shading",
+    )
     p.add_argument("--repeats", type=int, default=10, help="lassos timed after the first")
     p.add_argument("--runs", type=int, default=2, help="fresh pages per scenario")
     p.add_argument("--mbits", type=float, default=100.0, help="load bandwidth, Mbit/s")

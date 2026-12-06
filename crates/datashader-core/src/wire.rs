@@ -80,6 +80,8 @@ code_enum! {
         Max = 3 => "max",
         Mean = 4 => "mean",
         CountCat = 5 => "count_cat",
+        Entropy = 6 => "entropy",
+        Purity = 7 => "purity",
     }
 }
 

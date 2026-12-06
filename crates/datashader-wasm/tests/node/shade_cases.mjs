@@ -31,6 +31,9 @@ for (const c of spec.cases) {
       case 'shadeCategorical':
         out = ds.shadeCategorical(a.data, a.width, a.height, a.ncat, cmap, o.how, o.alpha, o.minAlpha, o.baseline, o.span?.[0], o.span?.[1], o.rescale);
         break;
+      case 'shadeLightness':
+        out = ds.shadeLightness(a.data, a.width, a.height, a.ncat, cmap, o.shading, o.how, o.alpha, o.lightness?.[0], o.lightness?.[1]);
+        break;
       case 'setBackground':
         out = ds.setBackground(a.data, o.color);
         break;

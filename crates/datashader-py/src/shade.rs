@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use datashader_core::predominance as core_pred;
 use datashader_core::shade::{self as core_shade, Cells, Colormap, How, Rgb, ShadeOptions};
 use datashader_core::spread::{self as core_spread, ArrayOp, ImageOp, SpreadMask};
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
@@ -147,6 +148,47 @@ pub fn shade_categorical<'py>(
     let s = &*slice(&agg);
     let img = py
         .detach(|| core_shade::shade_categorical(s, h, w, ncat, &colors, color_baseline, &opts))
+        .map_err(value_error)?;
+    image_out(py, img.data, h, w)
+}
+
+/// Predominance or entropy shading of a (height, width, ncat) uint32 count array in OKLab:
+/// lightness from the per-pixel total, hue and chroma from the dominant category's colour
+/// and its purity (`shading="predominance"`, `palette` is the colour key) or from the
+/// colormap `palette` at the pixel's entropy (`shading="entropy"`).
+#[pyfunction]
+#[pyo3(signature = (agg, palette, shading, how="eq_hist", alpha=255.0, span=None, lightness=core_pred::DEFAULT_LIGHTNESS, rescale_discrete_levels=false, parallel=false))]
+#[allow(clippy::too_many_arguments)]
+pub fn shade_lightness<'py>(
+    py: Python<'py>,
+    agg: PyReadonlyArrayDyn<'py, u32>,
+    palette: Vec<Bound<'py, PyAny>>,
+    shading: &str,
+    how: &str,
+    alpha: f64,
+    span: Option<(f64, f64)>,
+    lightness: (f64, f64),
+    rescale_discrete_levels: bool,
+    parallel: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let opts = options(how, alpha, 0.0, span, rescale_discrete_levels, parallel)?;
+    let (h, w, ncat) = match agg.shape() {
+        [h, w, n] => (*h, *w, *n),
+        _ => return Err(PyValueError::new_err("agg must be 3D")),
+    };
+    let f = match shading {
+        "predominance" => core_pred::shade_predominance,
+        "entropy" => core_pred::shade_entropy,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "unknown shading {shading:?}, expected predominance or entropy"
+            )))
+        }
+    };
+    let colors = colors(palette)?;
+    let s = &*slice(&agg);
+    let img = py
+        .detach(|| f(s, h, w, ncat, &colors, lightness, &opts))
         .map_err(value_error)?;
     image_out(py, img.data, h, w)
 }
@@ -410,6 +452,7 @@ pub fn rgb(c: &Bound<'_, PyAny>) -> PyResult<(u8, u8, u8)> {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shade, m)?)?;
     m.add_function(wrap_pyfunction!(shade_categorical, m)?)?;
+    m.add_function(wrap_pyfunction!(shade_lightness, m)?)?;
     m.add_function(wrap_pyfunction!(set_background, m)?)?;
     m.add_function(wrap_pyfunction!(spread, m)?)?;
     m.add_function(wrap_pyfunction!(dynspread, m)?)?;

@@ -25,6 +25,7 @@ from ._native import (
     SpatialIndex,
     decode_aggregate,
     encode_aggregate,
+    mixing,
     server_aggregate,
 )
 
@@ -41,7 +42,9 @@ __all__ = [
     "register_backend",
 ]
 
-REDUCTIONS = ("count", "sum", "min", "max", "mean", "count_cat")
+REDUCTIONS = ("count", "sum", "min", "max", "mean", "count_cat", "entropy", "purity")
+#: Reductions of the per-category counts: aggregated as count_cat, then reduced per pixel.
+MIXING = ("entropy", "purity")
 
 Backend = Callable[..., np.ndarray]
 _BACKENDS: dict[str, Backend] = {}
@@ -169,7 +172,9 @@ def aggregate(
     origin=None,
 ) -> np.ndarray:
     """Aggregate points into a ``(height, width)`` grid, ``(height, width, ncat)`` for
-    count_cat, matching ``ds.Canvas.points`` with the same ranges.
+    count_cat, matching ``ds.Canvas.points`` with the same ranges. ``entropy`` and
+    ``purity`` (see `datashader_rs.mixing`) aggregate count_cat and reduce each pixel's
+    counts to one float64, NaN for empty pixels.
 
     ``x``, ``y`` and ``values`` are numpy or Arrow columns (float32 is used as is, anything
     else becomes float64); ``codes`` are int32 category codes for count_cat. ``mask`` is
@@ -219,6 +224,9 @@ def _dispatch(
     """Runs a backend on converted columns (float32 offsets when ``origin`` is set)."""
     if reduction not in REDUCTIONS:
         raise ValueError(f"unknown reduction {reduction!r}, expected one of {REDUCTIONS}")
+    measure = None
+    if reduction in MIXING:
+        measure, reduction = reduction, "count_cat"
     try:
         fn = _BACKENDS[backend]
     except KeyError:
@@ -237,7 +245,7 @@ def _dispatch(
         if not _takes_origin(fn):
             raise ValueError(f"backend {backend!r} cannot bin with an origin (browser parity)")
         kw["origin"] = origin
-    return fn(
+    out = fn(
         x,
         y,
         x_range=tuple(map(float, x_range)),
@@ -250,6 +258,7 @@ def _dispatch(
         ncat=ncat,
         **kw,
     )
+    return out if measure is None else mixing(np.ascontiguousarray(out, dtype=np.uint32), measure)
 
 
 @dataclass(frozen=True)
@@ -382,9 +391,9 @@ class AggregationService:
             else AggregateRequest.from_dict(request)
         )
         values = codes = ncat = None
-        if req.reduction == "count_cat":
+        if req.reduction == "count_cat" or req.reduction in MIXING:
             if req.column not in self._categories:
-                raise ValueError(f"count_cat needs a categorical column, got {req.column!r}")
+                raise ValueError(f"{req.reduction} needs a categorical column, got {req.column!r}")
             codes, ncat = self._categories[req.column]
         elif req.column is not None:
             if req.column not in self._values:

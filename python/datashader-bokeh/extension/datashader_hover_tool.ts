@@ -350,7 +350,8 @@ export class DatashaderHoverToolView extends InspectToolView {
             }
           }
         } else {
-          const label = agg == "count" || renderer.values == null ? agg : `${agg}(${renderer.values})`
+          const column = agg == "entropy" || agg == "purity" ? renderer.category : renderer.values
+          const label = agg == "count" || column == null ? agg : `${agg}(${column})`
           rows.push({label, value: `@${agg}`})
         }
         if (row != null) {

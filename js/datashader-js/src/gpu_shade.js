@@ -14,6 +14,7 @@
 // height x width array so a trailing category axis can be added later. The WGSL is
 // crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
 
+import { hueChroma } from './oklab.js';
 import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL } from './wgsl.js';
 
 const WG = 256;
@@ -53,7 +54,7 @@ export class GpuShader {
     // the shader), so they are created on first use per format.
     this.bundles = new Map();
     this.lutBuffers = new Map();
-    this.paramBuf = ctx.buffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.paramBuf = ctx.buffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.statsBuf = ctx.buffer({
       size: SHADE_STATS_LEN * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
@@ -112,6 +113,7 @@ export class GpuShader {
         shade: make('shade'),
         totals: make('totals'),
         catShade: make('cat_shade'),
+        lightShade: make('light_shade'),
         pctHist: make('pct_hist'),
         pctScan: make('pct_scan'),
         pctFinish: make('pct_finish'),
@@ -136,6 +138,26 @@ export class GpuShader {
     return buf;
   }
 
+  /**
+   * Hue and chroma of each category's colour for predominance shading: four f32 words per
+   * category (cos h, sin h, chroma, 0) in OKLab, cached by content.
+   */
+  hueBuffer(colors) {
+    const key = `hue:${colors.map((c) => c.join(',')).join(';')}`;
+    let buf = this.lutBuffers.get(key);
+    if (!buf) {
+      const words = new Float32Array(Math.max(4, colors.length * 4));
+      colors.forEach((c, i) => {
+        const [cos, sin, chroma] = hueChroma(c);
+        words.set([cos, sin, chroma, 0], i * 4);
+      });
+      buf = this.ctx.buffer({ size: words.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      this.ctx.device.queue.writeBuffer(buf, 0, words);
+      this.lutBuffers.set(key, buf);
+    }
+    return buf;
+  }
+
   /** Per-cell totals buffer sized for n cells, reused across frames. */
   totals(n) {
     if (!this._totals || this._totals.size < n * 4) {
@@ -148,8 +170,10 @@ export class GpuShader {
   /**
    * Categorical counterpart of encode(): totals pass, then the same min/max/eq_hist machinery
    * on the totals, then colour mixing. `colors` is an array of [r, g, b] per category.
+   * `shading` 'predominance' or 'entropy' shades in OKLab instead (light_shade), with
+   * lightness from the totals mapped onto `lightness`; entropy reads `cmap` from `tables`.
    */
-  async encodeCategorical(agg, texture, { colors, how, span, background, alpha = 255, minAlpha = 40, baseline = null, timing = false, premultiplied = false, spread = null }) {
+  async encodeCategorical(agg, texture, { colors, how, span, background, alpha = 255, minAlpha = 40, baseline = null, timing = false, premultiplied = false, spread = null, shading = 'mix', lightness = [0.35, 0.9], cmap = 'viridis', tables = null }) {
     const { ctx } = this;
     const { device } = ctx;
     if (!(how in HOW)) throw new Error(`unknown how '${how}'`);
@@ -162,11 +186,17 @@ export class GpuShader {
     const n = agg.width * agg.height;
     if (agg.gpu.buffer.size < n * ncat * 4) throw new Error('aggregate buffer smaller than width * height * ncat');
     const totals = this.totals(n);
+    const SHADING = { mix: 0, predominance: 1, entropy: 2 };
+    if (!(shading in SHADING)) throw new Error(`unknown shading '${shading}'`);
+    if (!(lightness[0] >= 0 && lightness[0] <= 1 && lightness[1] >= 0 && lightness[1] <= 1)) {
+      throw new Error('lightness must be between 0 and 1');
+    }
 
-    const u = new ArrayBuffer(80);
+    const u = new ArrayBuffer(112);
     const u32 = new Uint32Array(u);
     const f32 = new Float32Array(u);
-    // Layout follows SP in WGSL: 12 words, bg vec4 at 16 bytes, then alpha, baseline, flags.
+    // Layout follows SP in WGSL: 12 words, bg vec4 at 16 bytes, then alpha, baseline, flags,
+    // shading, three percentile words (2D only) and the OKLab lightness range.
     u32.set([n, agg.width, agg.height, HOW[how], 1, span ? 1 : 0, 0, ncat]);
     f32[8] = span ? span[0] : 0;
     f32[9] = span ? span[1] : 0;
@@ -175,6 +205,9 @@ export class GpuShader {
     f32[16] = alpha;
     f32[17] = baseline ?? 0;
     u32[18] = baseline === null ? 0 : 1;
+    u32[19] = SHADING[shading];
+    f32[23] = lightness[0];
+    f32[24] = lightness[1];
     device.queue.writeBuffer(this.paramBuf, 0, u);
     device.queue.writeBuffer(this.statsBuf, 0, freshStats());
     if (how === 'eq_hist') device.queue.writeBuffer(this.histBuf, 0, new Uint32Array(HIST_BINS));
@@ -182,7 +215,12 @@ export class GpuShader {
     const format = textureFormat(texture, ctx);
     const pipelines = this.pipelinesFor(format);
     const bufs = this.ctx.spread.buffers(n);
-    const ckey = this.colorKeyBuffer(colors.slice(0, ncat));
+    const ckey =
+      shading === 'predominance'
+        ? this.hueBuffer(colors.slice(0, ncat))
+        : shading === 'entropy'
+          ? this.lut(cmap, tables)
+          : this.colorKeyBuffer(colors.slice(0, ncat));
     const bind = device.createBindGroup({
       layout: this.layoutFor(format).bind,
       entries: [
@@ -216,7 +254,7 @@ export class GpuShader {
       run('hist', gx, gy);
       run('scan', 1);
     }
-    run('catShade', Math.ceil(agg.width / 16), Math.ceil(agg.height / 16));
+    run(shading === 'mix' ? 'catShade' : 'lightShade', Math.ceil(agg.width / 16), Math.ceil(agg.height / 16));
     device.queue.submit([enc.finish()]);
     const post = await this.encodePostPasses(texture, bufs, agg, { spread, background, premultiplied, ts });
     return { ts, ...post };
@@ -285,7 +323,7 @@ export class GpuShader {
     if (agg.gpu.buffer.size < n * 4) throw new Error('aggregate buffer smaller than width * height');
     const lutBuf = this.lut(cmap, tables);
 
-    const u = new ArrayBuffer(96);
+    const u = new ArrayBuffer(112);
     const u32 = new Uint32Array(u);
     const f32 = new Float32Array(u);
     u32.set([n, agg.width, agg.height, HOW[how], isUint ? 1 : 0, pct ? 2 : span ? 1 : 0, 0, 0]);

@@ -56,6 +56,7 @@ pub mod index;
 mod kernels;
 mod layout;
 mod mixing;
+pub mod predominance;
 pub mod pyramid;
 pub mod quant;
 mod quantile;

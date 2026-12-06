@@ -57,7 +57,8 @@ fn entry_points() {
             "pct_finish",
             "shade",
             "totals",
-            "cat_shade"
+            "cat_shade",
+            "light_shade"
         ]
     );
     assert_eq!(

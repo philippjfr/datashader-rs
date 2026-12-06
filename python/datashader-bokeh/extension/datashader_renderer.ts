@@ -221,14 +221,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.connect(pr.agg.change, () => {
       const pts = this.points
       const {agg} = this.model
-      if (pts != null && (agg == "count_cat" ? !pts.hasCats : agg != "count" && !pts.hasValues)) {
+      const by_cat = agg == "count_cat" || agg == "entropy" || agg == "purity"
+      if (pts != null && (by_cat ? !pts.hasCats : agg != "count" && !pts.hasValues)) {
         this.data_changed()
       } else {
         this.request_paint()
       }
     })
     for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
-                        pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px, pr.show_selection,
+                        pr.shading, pr.lightness, pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px, pr.show_selection,
                         pr.selection_color, pr.nonselection_color, pr.nonselection_alpha]) {
       this.connect(prop.change, () => this.request_paint())
     }
@@ -633,6 +634,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       alpha: model.alpha,
       minAlpha: model.min_alpha,
       colorBaseline: model.color_baseline,
+      // datashader-js refuses the OKLab shadings for anything but a count_cat aggregate.
+      shading: model.agg == "count_cat" ? model.shading : "mix",
+      lightness: model.lightness,
       spread: this.spread_spec(),
     }
   }
@@ -1415,6 +1419,8 @@ export namespace DatashaderRenderer {
     alpha: p.Property<number>
     min_alpha: p.Property<number>
     color_baseline: p.Property<number | null>
+    shading: p.Property<"mix" | "predominance" | "entropy">
+    lightness: p.Property<[number, number]>
     spread: p.Property<number>
     shape: p.Property<"circle" | "square">
     dynspread: p.Property<boolean>
@@ -1468,7 +1474,7 @@ export class DatashaderRenderer extends Renderer {
       values:         [ Nullable(Str), null ],
       category:       [ Nullable(Str), null ],
       categories:     [ Nullable(List(Str)), null ],
-      agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat"), "count" ],
+      agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat", "entropy", "purity"), "count" ],
       how:            [ Enum("linear", "log", "cbrt", "eq_hist"), "eq_hist" ],
       cmap:           [ Or(Str, List(Color)), "viridis" ],
       background:     [ Nullable(Color), null ],
@@ -1476,6 +1482,8 @@ export class DatashaderRenderer extends Renderer {
       alpha:          [ Int, 255 ],
       min_alpha:      [ Int, 40 ],
       color_baseline: [ Nullable(Float), null ],
+      shading:        [ Enum("mix", "predominance", "entropy"), "mix" ],
+      lightness:      [ Tuple(Float, Float), [0.35, 0.9] ],
       spread:         [ Int, 0 ],
       shape:          [ Enum("circle", "square"), "circle" ],
       dynspread:      [ Bool, false ],
