@@ -8,6 +8,7 @@ non-zero start and per-chunk conversion of non-float32 values and non-u32 codes.
 import numpy as np
 import pytest
 
+from conftest import enable_wasm
 from test_gpu_precision import assert_matches, reference
 
 pytestmark = pytest.mark.gpu
@@ -124,3 +125,60 @@ def test_value_and_code_conversion(ds_page, require_webgpu):
         assert out[gpu]["cat"] == out[cpu]["cat"]
         np.testing.assert_allclose(out[gpu]["sum"], out[cpu]["sum"], rtol=1e-6, atol=1e-6)
     assert sum(out["webgpu"]["cat"]) == sum(1 for i in range(N) if 0 <= i % 5 - 1 < 3)
+
+
+NDARRAY = """async ({n, backends}) => {
+  // Mimics BokehJS's NDArray columns: typed array subclasses whose constructor takes
+  // (init, shape), so subarray() through the species returns the whole buffer.
+  const nd = (Typed) => class extends Typed {
+    constructor(init, shape) { super(init); this.shape = shape ?? [this.length]; }
+  };
+  const [F32, F64, I32] = [nd(Float32Array), nd(Float64Array), nd(Int32Array)];
+  const x = new F64(n), y = new F64(n), v = new F32(n), c = new I32(n);
+  for (let i = 0; i < n; i++) {
+    x[i] = (i * 7919 % 1000) / 1000;
+    y[i] = (i * 104729 % 997) / 997;
+    v[i] = (i % 13) - 6 + 0.25;
+    c[i] = i % 3;
+  }
+  const plain = (a) => new (Object.getPrototypeOf(a.constructor))(a);
+  const cv = new ds.Canvas({width: 50, height: 40, xRange: [0, 1], yRange: [0, 1]});
+  const aggs = async (pts) => ({
+    sum: Array.from((await cv.points(pts, null, {agg: 'sum'})).data),
+    cat: Array.from((await cv.points(pts, null, {agg: 'count_cat'})).data),
+    backend: pts.backend,
+  });
+  const out = {};
+  const ref = await ds.upload(plain(x), plain(y), plain(v), {backend: 'cpu', categories: plain(c), ncat: 3});
+  out.ref = await aggs(ref);
+  for (const backend of backends) {
+    const pts = await ds.upload(x, y, v, {backend, categories: c, ncat: 3});
+    out[backend] = await aggs(pts);
+    pts.destroy();
+  }
+  // Values without categories, as the Bokeh renderer uploads x, y and a value column.
+  const pv = await ds.upload(x, y, v, {backend: 'webgpu'});
+  out.webgpu_values = Array.from((await cv.points(pv, null, {agg: 'sum'})).data);
+  pv.destroy();
+  return out;
+}"""
+
+
+def test_typed_array_subclasses(ds_page, require_webgpu):
+    """Columns that subclass the typed arrays (BokehJS NDArrays) upload across chunks."""
+    errors = []
+    ds_page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    backends = ["webgpu", "cpu"]
+    try:
+        enable_wasm(ds_page)
+        backends.append("wasm")
+    except pytest.skip.Exception:
+        pass
+    out = ds_page.evaluate(NDARRAY, dict(n=N, backends=backends))
+    assert sum(out["ref"]["cat"]) == N
+    for backend in backends:
+        assert out[backend]["backend"] == backend
+        assert out[backend]["cat"] == out["ref"]["cat"], backend
+        np.testing.assert_allclose(out[backend]["sum"], out["ref"]["sum"], rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(out["webgpu_values"], out["ref"]["sum"], rtol=1e-5, atol=1e-4)
+    assert not errors
