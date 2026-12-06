@@ -1050,7 +1050,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return agg
     } catch (error) {
       console.warn("DatashaderRenderer: shading server frames on the CPU:", error)
-      this.gpu_summary_failed = true
+      // A frame too large for the device does not stop smaller ones from using it.
+      if (!(error instanceof RangeError)) {
+        this.gpu_summary_failed = true
+      }
       return null
     }
   }

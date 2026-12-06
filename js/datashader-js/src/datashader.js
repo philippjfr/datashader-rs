@@ -2854,7 +2854,8 @@ export async function gpuStats() {
 /**
  * A copy of a CPU aggregate (from the server, say) in a device buffer, so that
  * {@link shadeToCanvas} shades it on the GPU; null without WebGPU. uint32 data only (count,
- * count_cat and the summaries). Destroy it when done.
+ * count_cat and the summaries). Throws a RangeError when the data is larger than a storage
+ * buffer binding on this device. Destroy it when done.
  * @param {Aggregate} agg
  * @returns {Promise<Aggregate | null>}
  */
@@ -2862,8 +2863,16 @@ export async function uploadAggregate(agg) {
   if (!(agg.data instanceof Uint32Array)) throw new Error('uploadAggregate takes uint32 aggregates');
   const ctx = await getGpuContext();
   if (!ctx) return null;
+  const bytes = agg.data.byteLength;
+  const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = ctx.device.limits;
+  if (bytes > maxBind || bytes > maxBuf) {
+    throw new RangeError(
+      `a ${agg.width}x${agg.height} ${agg.agg} aggregate needs ${bytes} bytes, over the device limit ` +
+        `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
+    );
+  }
   const buffer = ctx.buffer({
-    size: Math.max(16, agg.data.byteLength),
+    size: Math.max(16, bytes),
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
   });
   ctx.device.queue.writeBuffer(buffer, 0, agg.data);
