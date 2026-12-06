@@ -50,19 +50,21 @@ function stallMeter() {
 }
 
 /** Fetches the columns into window.cols (untimed, used by every scenario except load). */
-export async function fetchColumns({ n, ncat }) {
+export async function fetchColumns({ n, ncat, quant = null }) {
   const t0 = performance.now();
-  const [x, y, c] = await Promise.all([
+  const [x, y, c, q] = await Promise.all([
     column('', 'x_f32', n, Float32Array),
     column('', 'y_f32', n, Float32Array),
     column('', 'cat_u8', n, Uint8Array),
+    quant ? column('', 'xy_q', n, Uint32Array) : null,
   ]);
-  window.cols = { x, y, c, ncat };
+  window.cols = { x, y, c, ncat, quant: q && { codes: q, ...quant } };
   return { fetch_ms: performance.now() - t0 };
 }
 
-async function uploadCols(backend) {
-  const { x, y, c, ncat } = window.cols;
+async function uploadCols(backend, quantized = false) {
+  const { x, y, c, ncat, quant } = window.cols;
+  if (quantized) return window.ds.uploadQuantized(quant, null, { backend, categories: c, ncat });
   return window.ds.upload(x, y, null, { backend, categories: c, ncat });
 }
 
@@ -125,9 +127,9 @@ function path(extent, frames) {
  * frame (aggregate + shade + draw). The first view is also checked: its count total must
  * equal `expectedTotal` (computed by the runner with numpy).
  */
-export async function panZoom({ backend, width, height, extent, frames, warmup, agg, shading = 'mix' }) {
+export async function panZoom({ backend, width, height, extent, frames, warmup, agg, quantized = false, shading = 'mix' }) {
   const ds = window.ds;
-  const pts = await uploadCols(backend);
+  const pts = await uploadCols(backend, quantized);
   const tgt = targets();
   try {
     const views = path(extent, frames);
@@ -336,17 +338,20 @@ export async function predicate({ backend, polygon, codes, repeats }) {
  * Load: fetch x, y and the category column (the runner throttles the page's network), upload
  * and draw the first count_cat frame. Timed from before the first request.
  */
-export async function load({ backend, n, ncat, width, height, extent }) {
+export async function load({ backend, n, ncat, width, height, extent, quant = null }) {
   const ds = window.ds;
   const t0 = performance.now();
-  const [x, y, c] = await Promise.all([
-    column('', 'x_f32', n, Float32Array),
-    column('', 'y_f32', n, Float32Array),
-    column('', 'cat_u8', n, Uint8Array),
-  ]);
+  // Quantized: one u32 of codes a point instead of two float32 coordinates.
+  const [x, y, c] = await Promise.all(
+    quant
+      ? [column('', 'xy_q', n, Uint32Array), null, column('', 'cat_u8', n, Uint8Array)]
+      : [column('', 'x_f32', n, Float32Array), column('', 'y_f32', n, Float32Array), column('', 'cat_u8', n, Uint8Array)],
+  );
   const t1 = performance.now();
   const stall = stallMeter();
-  const pts = await ds.upload(x, y, null, { backend, categories: c, ncat });
+  const pts = quant
+    ? await ds.uploadQuantized({ codes: x, ...quant }, null, { backend, categories: c, ncat })
+    : await ds.upload(x, y, null, { backend, categories: c, ncat });
   const t2 = performance.now();
   try {
     const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
@@ -359,7 +364,7 @@ export async function load({ backend, n, ncat, width, height, extent }) {
       fetch_ms: t1 - t0,
       upload_ms: t2 - t1,
       first_frame_ms: t3 - t2,
-      bytes: x.byteLength + y.byteLength + c.byteLength,
+      bytes: x.byteLength + (y?.byteLength ?? 0) + c.byteLength,
     };
   } finally {
     pts.destroy();

@@ -38,7 +38,9 @@ struct SelectParams {
     nstrips: u32,
     sy0: f32,
     sscale: f32,
-    _pad: u32,
+    /// Always 0: select.wgsl XORs differences with it to keep Metal's fast math from
+    /// reassociating them.
+    zero: u32,
 }
 
 /// A resident column [`Selector::select_where`] can test.
@@ -326,6 +328,11 @@ impl Selector {
         shape: &Shape<'_>,
     ) -> Result<(Selection, Report), Error> {
         ctx.check()?;
+        if pts.quant.is_some() {
+            return Err(Error::Unsupported(
+                "spatial selection on quantized points".into(),
+            ));
+        }
         let (ox, oy) = pts.origin;
         let mut params = SelectParams {
             flags: if pts.residuals.is_some() {

@@ -2,6 +2,8 @@
 //!
 //! The kernels compare in f32 (with residuals), so a point may only disagree with core's f64
 //! test when it is within a tiny distance of the boundary; every other row must match.
+//!
+//! Set DATASHADER_WGPU_REQUIRE_GPU to fail instead of skipping when there is no usable device.
 
 use std::sync::OnceLock;
 
@@ -11,20 +13,26 @@ use datashader_wgpu::{Context, Points, Selector, Shape};
 
 fn gpu() -> Option<&'static (Context, Selector)> {
     static GPU: OnceLock<Option<(Context, Selector)>> = OnceLock::new();
+    let skip = |why: String| {
+        assert!(
+            std::env::var_os("DATASHADER_WGPU_REQUIRE_GPU").is_none(),
+            "DATASHADER_WGPU_REQUIRE_GPU is set but {why}"
+        );
+        eprintln!("skipping GPU tests: {why}");
+        None
+    };
     GPU.get_or_init(|| match Context::new() {
         Ok(c) => {
+            let info = c.adapter_info();
             let forced = std::env::var_os("DATASHADER_WGPU_FORCE_TESTS").is_some();
-            if c.adapter_info().name.contains("Paravirtual") && !forced {
-                eprintln!("skipping GPU tests on a paravirtual device");
-                return None;
+            if info.name.contains("Paravirtual") && !forced {
+                return skip("the device is paravirtual".into());
             }
+            eprintln!("GPU tests on {} ({:?})", info.name, info.backend);
             let s = Selector::new(&c);
             Some((c, s))
         }
-        Err(e) => {
-            eprintln!("skipping GPU tests: {e}");
-            None
-        }
+        Err(e) => skip(e.to_string()),
     })
     .as_ref()
 }
@@ -287,4 +295,51 @@ fn several_chunks() {
     let near = |px: f64, py: f64| p.edges().iter().any(|e| seg_dist(e, px, py) < t);
     check(&got, &x, &y, &p, near);
     assert!(got.get(n - 1) == p.contains(x[n - 1], y[n - 1]));
+}
+
+/// Points a fraction of an f32 ulp of their offsets from each boundary, far from the origin, so
+/// only the residuals put them on the right side. Every row must match core exactly: a compiler
+/// that reassociates the kernels' `(p - q) + (r - q_lo)` (Metal's fast math did) fails here.
+#[test]
+fn residuals_decide_sub_ulp_boundaries() {
+    if gpu().is_none() {
+        return;
+    }
+    let (ctx, _) = gpu().unwrap();
+    // Offsets around 1e6 have an f32 ulp of 1/16; the points sit 1/250 to 1/50 from the boundary.
+    let (ox, oy) = (-3.0e5 + 0.37, 4.0e5 - 0.61);
+    let (bx0, bx1) = (ox + 1.0e6 + 0.3, ox + 1.0e6 + 200.7);
+    let (by0, by1) = (oy + 1.0e6 + 0.9, oy + 1.0e6 + 150.2);
+    let ds = [-0.02, -0.01, -0.004, 0.004, 0.01, 0.02];
+    let (mut x, mut y) = (vec![ox], vec![oy]);
+    let mut push = |px: f64, py: f64| {
+        x.push(px);
+        y.push(py);
+    };
+    let (mx, my) = ((bx0 + bx1) / 2.0, (by0 + by1) / 2.0);
+    for d in ds {
+        for t in [0.25, 0.5, 0.75] {
+            let (px, py) = (bx0 + t * (bx1 - bx0), by0 + t * (by1 - by0));
+            push(bx0 + d, py);
+            push(bx1 + d, py);
+            push(px, by0 + d);
+            push(px, by1 + d);
+        }
+        push(mx + 60.0 + d, my);
+        push(mx - 60.0 + d, my);
+        push(mx, my + 60.0 + d);
+        push(mx, my - 60.0 + d);
+    }
+    let pts = Points::new(ctx, &x, &y, None).unwrap();
+
+    let r = Rect::new(bx0, by0, bx1, by1);
+    let got = select(&pts, Shape::Box(r));
+    check(&got, &x, &y, &r, |_, _| false);
+    let c = Circle::new(mx, my, 60.0).unwrap();
+    let got = select(&pts, Shape::Radius(c));
+    check(&got, &x, &y, &c, |_, _| false);
+    assert_eq!(got.count(), 12);
+    let sq = Polygon::from_rings([[[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]]]).unwrap();
+    let got = select(&pts, Shape::Polygon(&sq));
+    check(&got, &x, &y, &sq, |_, _| false);
 }

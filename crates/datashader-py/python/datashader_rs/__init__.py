@@ -18,9 +18,12 @@ pixel, for checking how well batches or samples mix in an embedding.
 `assign_label` writes a label into the selected rows of an int32 code column in place, for
 live labeling followed by a `points_count_cat` re-render.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
+`quantize` packs coordinates into 16 bits per axis (`Quantized`) for clients that keep 4 bytes
+a point and fetch full-precision tiles on deep zoom.
 """
 
 from ._native import (
+    Quantized,
     RowOrder,
     Selection,
     SpatialIndex,
@@ -37,6 +40,7 @@ from ._native import (
     points_count_cat,
     points_count_split,
     points_mixing,
+    quantize,
     query,
     select,
 )
@@ -46,6 +50,7 @@ from .server import AggregationService
 __all__ = [
     "AggregationService",
     "ArrowTable",
+    "Quantized",
     "RowOrder",
     "Selection",
     "SpatialIndex",
@@ -62,6 +67,7 @@ __all__ = [
     "points_count_cat",
     "points_count_split",
     "points_mixing",
+    "quantize",
     "query",
     "read_ipc",
     "select",
