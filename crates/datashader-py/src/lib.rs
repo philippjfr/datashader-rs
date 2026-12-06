@@ -10,6 +10,7 @@ mod shade;
 mod columns;
 mod index;
 mod order;
+mod pyramid;
 mod quant;
 mod query;
 mod selection;
@@ -296,6 +297,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
     m.add_class::<order::RowOrder>()?;
+    m.add_class::<pyramid::Pyramid>()?;
     m.add_class::<quant::Quantized>()?;
     m.add_function(wrap_pyfunction!(quant::quantize, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;

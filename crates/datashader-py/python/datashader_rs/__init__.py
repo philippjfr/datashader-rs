@@ -24,6 +24,7 @@ a point and fetch full-precision tiles on deep zoom.
 """
 
 from ._native import (
+    Pyramid,
     Quantized,
     RowOrder,
     Selection,
@@ -53,6 +54,7 @@ from .server import AggregationService
 __all__ = [
     "AggregationService",
     "ArrowTable",
+    "Pyramid",
     "Quantized",
     "RowOrder",
     "Selection",
