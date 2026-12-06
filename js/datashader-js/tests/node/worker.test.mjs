@@ -7,7 +7,8 @@ import { after, before, test } from 'node:test';
 const WASM_BUILT = existsSync(new URL('../../../../crates/datashader-wasm/pkg/datashader_wasm_bg.wasm', import.meta.url));
 const skip = WASM_BUILT ? false : 'datashader-wasm is not built (pixi run build-wasm)';
 
-const AGGS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat'];
+// entropy and purity merge per-category counts across shards and take the measure at the end.
+const AGGS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'entropy', 'purity'];
 // Small shards, so a few thousand rows already spread over every worker.
 const MIN_SHARD = 640;
 

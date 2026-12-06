@@ -192,9 +192,9 @@ fn points_mixing<'py>(
     let sel = selection.as_deref().map(|s| &s.0);
     let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| {
         match sel {
-            Some(s) => {
-                datashader_core::selection::count_cat_selected(xs, ys, cs, ncat, s, &canvas, &options)
-            }
+            Some(s) => datashader_core::selection::count_cat_selected(
+                xs, ys, cs, ncat, s, &canvas, &options,
+            ),
             None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
         }
         .map(|g| g.mixing(m))

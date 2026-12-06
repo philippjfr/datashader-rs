@@ -835,6 +835,32 @@ pub fn default_memory_limit() -> f64 {
     DEFAULT_MEMORY_LIMIT
 }
 
+/// Writes the `measure` (`entropy` or `purity`) of every pixel of a count_cat aggregate
+/// (`ncat` contiguous counts per pixel) into `out`, one value per pixel with NaN for empty
+/// pixels. For callers that merge partial count_cat aggregates themselves, such as the
+/// datashader-js worker backend.
+#[wasm_bindgen(js_name = mixingInto)]
+pub fn mixing_into(
+    out: &mut [f32],
+    counts: &[u32],
+    ncat: usize,
+    measure: &str,
+) -> Result<(), JsError> {
+    let m: Mixing = measure.parse().map_err(|e| js_err(format!("{e}")))?;
+    let cells = m.cells(counts, ncat).map_err(|e| js_err(e.to_string()))?;
+    if out.len() != cells.len() {
+        return Err(js_err(format!(
+            "out has {} elements, the aggregate {}",
+            out.len(),
+            cells.len()
+        )));
+    }
+    for (o, c) in out.iter_mut().zip(cells) {
+        *o = c as f32;
+    }
+    Ok(())
+}
+
 /// The crate version.
 #[wasm_bindgen]
 pub fn version() -> String {
@@ -945,6 +971,17 @@ mod tests {
         };
         assert_eq!(pu[0], 0.5);
         assert_eq!(pu[2], 1.0);
+    }
+
+    #[test]
+    fn mixing_into_counts() {
+        let mut out = [0.0f32; 3];
+        mixing_into(&mut out, &[1, 1, 0, 0, 0, 2], 2, "purity").unwrap();
+        assert_eq!(out[0], 0.5);
+        assert!(out[1].is_nan());
+        assert_eq!(out[2], 1.0);
+        mixing_into(&mut out, &[1, 1, 0, 0, 0, 2], 2, "entropy").unwrap();
+        assert!((out[0] - 1.0).abs() < 1e-6 && out[2] == 0.0);
     }
 
     #[test]
