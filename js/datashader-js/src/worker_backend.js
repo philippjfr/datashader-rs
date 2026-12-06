@@ -232,6 +232,8 @@ export class WorkerPoints extends Points {
     await this._settled();
     const view = [xRange[0], xRange[1], yRange[0], yRange[1], width, height, memoryLimit];
     const mode = selection ? selectionMode : null;
+    // A split aggregate counts selected and unselected rows whatever the reduction, as on 'wasm'.
+    if (mode === 'split') agg = 'count';
     const h = this.handle;
     const request = (/** @type {{ch: Channel, start: number, capacity: number}} */ s) => {
       const words = selection ? shardWords(selection, s) : null;
@@ -241,12 +243,11 @@ export class WorkerPoints extends Points {
     // The shards merge their partial grids among themselves, pairwise in a binary tree over
     // the ports between workers, so only the finished aggregate comes back to this thread.
     const req = this.pool.nextRequest++;
-    const kind = selection && mode === 'split' ? 'count' : agg;
     const size = this.shards.length;
     const results = await Promise.all(
       this.shards.map((s, rank) => {
         const words = selection ? shardWords(selection, s) : null;
-        return s.ch.call('reduce', { req, rank, size, kind, h, agg, view, words, mode }, words ? [words.buffer] : []);
+        return s.ch.call('reduce', { req, rank, size, kind: agg, h, agg, view, words, mode }, words ? [words.buffer] : []);
       }),
     );
     return { data: keep(this.shards[0].ch, results[0]), backend: 'worker' };

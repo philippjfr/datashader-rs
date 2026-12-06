@@ -165,6 +165,12 @@ test('selections and selected aggregation match wasm across shards', { skip }, a
   const b = await cv.points(wasm, null, { selection: sel, selectionMode: 'split' });
   assert.equal(a.ncat, 2);
   same(a.data, b.data, 'split');
+  // Points.aggregate takes any reduction with split, which counts rows as on 'wasm'.
+  for (const agg of ['sum', 'mean', 'max']) {
+    const opts = { selection: sel, selectionMode: 'split' };
+    const p = await worker.aggregate(40, 30, a.xRange, a.yRange, agg, opts);
+    same(p.data, (await wasm.aggregate(40, 30, a.xRange, a.yRange, agg, opts)).data, `split ${agg}`);
+  }
   worker.destroy();
   wasm.destroy();
 });
@@ -196,6 +202,14 @@ test('errors reach the caller', { skip }, async () => {
   await assert.rejects(cv.points(worker), /invalid x range/);
   const big = new ds.Canvas({ width: 4000, height: 4000, xRange: [1e6, 1e6 + 1], yRange: [0, 1], memoryLimit: 2 ** 20 });
   await assert.rejects(big.points(worker, null, { agg: 'mean' }), /memory limit/);
+  // A split grid holds two counts per cell: 1.5x the limit here, while one count grid fits.
+  const half = new ds.Canvas({ width: 512, height: 384, xRange: [1e6, 1e6 + 1], yRange: [0, 1], memoryLimit: 2 ** 20 });
+  const sel = await worker.selectBox(1e6, 1e6 + 0.5, 0, 1);
+  await half.points(worker, null, { agg: 'count' });
+  await assert.rejects(half.points(worker, null, { selection: sel, selectionMode: 'split' }), /memory limit/);
+  // A null limit means the default, as on 'wasm'.
+  const nul = await worker.aggregate(40, 30, [1e6, 1e6 + 1], [0, 1], 'count', { memoryLimit: null });
+  assert.equal(nul.data.length, 1200);
   await assert.rejects(worker.selectWhere('values', 'nope'), /nope/);
   await assert.rejects(worker.selectWhere('x', 'gt', [0]), RangeError);
   worker.destroy();
