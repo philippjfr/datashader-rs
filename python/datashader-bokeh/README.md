@@ -90,13 +90,13 @@ from datashader_bokeh import DatashaderHoverTool
 fig.add_tools(DatashaderHoverTool())
 ```
 
-By default the tooltip lists `x`, `y` and the value (`count`, or for example `mean(v)`); for `count_cat` it lists the total and the count of each category present in the pixel, with its colour. Empty pixels show no tooltip. The value is the aggregate before `spread`, at device-pixel resolution, so on a high-DPI screen it belongs to a quarter of a CSS pixel. The tooltip follows zooms and data changes with the cursor still.
+By default the tooltip lists `x`, `y` and the value (`count`, or for example `mean(v)`); for `count_cat` it lists the total and the count of each category present in the pixel, with its colour. When the pixel under the cursor is empty, the tooltip snaps to the nearest non-empty pixel within `radius` screen pixels (default 5) and describes that pixel, so sparse points are easy to hit; `radius=0` reads only the pixel under the cursor, and empty pixels with nothing nearby show no tooltip. The value is the aggregate before `spread`, at device-pixel resolution, so on a high-DPI screen it belongs to a quarter of a CSS pixel. The tooltip follows zooms and data changes with the cursor still.
 
 `tooltips` and `formatters` work as on Bokeh's `HoverTool`, with these fields:
 
 | field | |
 |---|---|
-| `$x`, `$y` | Data coordinates of the cursor (`$sx`, `$sy` on screen). |
+| `$x`, `$y` | Data coordinates of the cursor, or of the centre of the pixel the tooltip snapped to (`$sx`, `$sy`: the cursor on screen). |
 | `$col`, `$row` | The aggregate cell, counted from x and y min in device pixels. |
 | `@value` | The aggregate value; the total count for `count_cat`. |
 | `@count`, `@sum`, `@mean`, `@min`, `@max` | The same value under the reduction's name; `@count` is the total for `count_cat`. |
@@ -111,7 +111,7 @@ DatashaderHoverTool(
 
 `show_arrow` and `attachment` place the tooltip as on `HoverTool`.
 
-On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes.
+On WebGPU the aggregate stays on the GPU; the tool reads back only the hovered cell, about 0.3 ms and 4 bytes per category, and only when the cursor or the frame changes. With `radius > 0` it reads the window of cells around the cursor in one readback (about 0.5 ms for 41 by 41 cells) and reuses it while the cursor stays within it.
 
 With `rows=True` the tooltip also shows the row nearest to the cursor within `row_radius` screen pixels (default 5): `$index` is its row number and `@{column}` the value of each column in the renderer's `hover_columns`. The lookup runs on datashader-core's spatial index in the browser in client mode and on the server in server mode (see below).
 
