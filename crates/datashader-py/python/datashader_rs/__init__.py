@@ -42,8 +42,8 @@ from ._native import (
     points_count_cat,
     points_count_split,
     points_mixing,
-    quantize,
     quantiles,
+    quantize,
     query,
     select,
 )
