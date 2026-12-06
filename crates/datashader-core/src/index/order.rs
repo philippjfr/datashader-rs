@@ -52,6 +52,16 @@ impl RowOrder {
         Ok(Self::from_index(&GridIndex::with_cells(x, y, cells)?))
     }
 
+    /// Rows sorted by their distance along a Hilbert curve of order 16 over the extent of
+    /// the finite points (see [`HilbertCurve`](super::HilbertCurve)), ties in row order, then
+    /// the rows with a NaN or infinite coordinate in row order. Columns reordered by it are
+    /// what [`HilbertIndex`](super::HilbertIndex) indexes.
+    pub fn hilbert<T: Float>(x: &[T], y: &[T]) -> Result<Self, Error> {
+        Ok(Self {
+            order: super::hilbert::sort_rows(x, y)?,
+        })
+    }
+
     /// The order of an existing index: its indexed rows in cell order, then the rows it left
     /// out. An index built over the reordered coordinates has the identity permutation.
     pub fn from_index(index: &GridIndex) -> Self {

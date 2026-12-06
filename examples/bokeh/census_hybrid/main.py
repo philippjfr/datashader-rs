@@ -7,6 +7,10 @@ people for the browser, then ships them and the browser takes over inside that b
     CENSUS_DATA=~/data/census/npy bokeh serve examples/bokeh/census_hybrid --port 5090 \\
         --websocket-max-message-size 1073741824 --allow-websocket-origin '*'
 
+``prepare.py --hilbert`` writes the columns sorted along a Hilbert curve instead (e.g. to
+``~/data/census/npy-hilbert``): the spatial index is then a ``HilbertIndex``, and the rows of a
+zoomed-in view, aggregated on the server or shipped to the browser, are a few contiguous slices.
+
 ``CENSUS_BACKEND`` picks the server's backend for wide views, ``gpu`` (the default when there is
 one) or ``cpu``; views holding fewer than ``CENSUS_INDEX_ROWS`` people are aggregated from the
 rows the spatial index finds, on the CPU. Every server frame is logged as a JSON line to

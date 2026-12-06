@@ -20,6 +20,7 @@ import numpy as np
 
 from ._native import (
     WIRE_VERSION,
+    HilbertIndex,
     Pyramid,
     Selection,
     SpatialIndex,
@@ -359,6 +360,12 @@ class AggregationService:
     view holds at most ``index_share`` of the rows aggregates only those rows, found with the
     index, on the CPU; wider views go to ``backend`` over every row. ``index_share=0`` turns
     this off.
+
+    ``spatial_index="hilbert"`` says the columns are already in Hilbert order
+    (``RowOrder.hilbert``, applied to every column): ``index`` is then a ``HilbertIndex``,
+    and a view's rows are a few contiguous slices rather than a gather over scattered rows.
+    The view is checked against ``index_share`` by the rows of those slices, which can hold
+    a few more points than the view.
     """
 
     def __init__(
@@ -375,6 +382,7 @@ class AggregationService:
         origin=None,
         index_share: float = 0.1,
         pyramid_budget: int = 256 << 20,
+        spatial_index: str = "grid",
     ):
         self.x = _float_column(x)
         self.y = _float_column(y, self.x.dtype)
@@ -411,7 +419,10 @@ class AggregationService:
         if value_dtype not in ("float32", "float64"):
             raise ValueError(f"value_dtype must be float32 or float64, got {value_dtype!r}")
         self.value_dtype = np.dtype(value_dtype)
-        self._index: SpatialIndex | None = None
+        if spatial_index not in ("grid", "hilbert"):
+            raise ValueError(f"spatial_index must be 'grid' or 'hilbert', got {spatial_index!r}")
+        self.spatial_index = spatial_index
+        self._index: SpatialIndex | HilbertIndex | None = None
         if not 0 <= index_share <= 1:
             raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
         self.index_share = float(index_share)
@@ -452,14 +463,11 @@ class AggregationService:
         if cells > self.max_cells:
             raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
         x, y, backend = self._bx, self._by, self.backend
-        rows = None if mask is not None else self._view_rows(req)
-        if rows is not None:
-            if req.reduction in ("sum", "mean"):
-                # Row order, so that float sums add up in the order of a scan over every row.
-                rows.sort()
-            x, y, backend = x[rows], y[rows], "cpu"
-            values = None if values is None else values[rows]
-            codes = None if codes is None else codes[rows]
+        take = None if mask is not None else self._view_rows(req)
+        if take is not None:
+            x, y, backend = take(x), take(y), "cpu"
+            values = None if values is None else take(values)
+            codes = None if codes is None else take(codes)
         return _dispatch(
             x,
             y,
@@ -483,8 +491,13 @@ class AggregationService:
             return None
         return SUMMARIES[req.summary]
 
-    def _view_rows(self, req: AggregateRequest) -> np.ndarray | None:
-        """Rows the index finds around the request's view, or None when there are too many."""
+    def _view_rows(self, req: AggregateRequest):
+        """A function that takes the rows the index finds around the request's view from a
+        column, or None when there are too many.
+
+        For sums and means the rows are in row order, so that float sums add up in the order
+        of a scan over every row; Hilbert ranges always are.
+        """
         if self._index is None or self.index_share == 0:
             return None
         limit = int(len(self) * self.index_share)
@@ -499,9 +512,17 @@ class AggregationService:
 
         px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
         box = ((x0 - px, x1 + px), (y0 - py, y1 + py))
+        if isinstance(self._index, HilbertIndex):
+            cover = self._index.cover_box(*box)
+            if int((cover[:, 1] - cover[:, 0]).sum()) > limit:
+                return None
+            return lambda col: _take_ranges(col, cover)
         if self._index.count_box(*box, limit=limit) > limit:
             return None
-        return self._index.rows_box(*box)
+        rows = self._index.rows_box(*box)
+        if req.reduction in ("sum", "mean"):
+            rows.sort()
+        return lambda col: col[rows]
 
     def handle(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> bytes:
         """Aggregate and encode one request; the bytes carry the request id back."""
@@ -704,10 +725,13 @@ class AggregationService:
         ).start()
 
     @property
-    def index(self) -> SpatialIndex:
+    def index(self) -> SpatialIndex | HilbertIndex:
         """The spatial index over ``x`` and ``y``, built on first use."""
         if self._index is None:
-            self._index = SpatialIndex(self.x, self.y)
+            if self.spatial_index == "hilbert":
+                self._index = HilbertIndex(self.x, self.y)
+            else:
+                self._index = SpatialIndex(self.x, self.y)
         return self._index
 
     def select(self, request: Mapping[str, Any]) -> Selection:
@@ -751,6 +775,15 @@ class AggregationService:
         }
         data = {c: cols[c][rows].tolist() for c in request.get("columns") or () if c in cols}
         return {"rows": rows.tolist(), "data": data}
+
+
+def _take_ranges(col: np.ndarray, ranges: np.ndarray) -> np.ndarray:
+    """The rows of ``[start, end)`` ranges of a column, a view when there is one range."""
+    if len(ranges) == 1:
+        return col[int(ranges[0, 0]) : int(ranges[0, 1])]
+    if len(ranges) == 0:
+        return col[:0]
+    return np.concatenate([col[int(a) : int(b)] for a, b in ranges])
 
 
 def _is_categorical(col: Any) -> bool:

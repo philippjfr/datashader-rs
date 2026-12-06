@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from datashader_rs import (
     AggregationService,
+    RowOrder,
     Selection,
     decode_aggregate,
     encode_aggregate,
@@ -470,9 +471,10 @@ def test_service_nearest_rows():
     assert svc.nearest_rows({"x": 10, "y": 10, "max_dist": 1.0}) == {"rows": [], "data": {}}
 
 
+@pytest.mark.parametrize("spatial_index", ["grid", "hilbert"])
 @pytest.mark.parametrize("origin", [None, "min"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_narrow_views_aggregate_the_index_rows(origin, dtype):
+def test_narrow_views_aggregate_the_index_rows(origin, dtype, spatial_index):
     # Far from zero, so float32 offsets round by more than a pixel of the narrowest view.
     rng = np.random.default_rng(11)
     n = 200_000
@@ -480,7 +482,15 @@ def test_narrow_views_aggregate_the_index_rows(origin, dtype):
     y = (4.97e6 + rng.normal(0, 2e4, n)).astype(dtype)
     v = rng.normal(size=n)
     cat = pd.Categorical.from_codes(rng.integers(0, 3, n), list("abc"))
-    svc = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0.2)
+    if spatial_index == "hilbert":
+        order = RowOrder.hilbert(x, y)
+        x, y, v = order.apply(x), order.apply(y), order.apply(v)
+        cat = pd.Categorical.from_codes(order.apply(cat.codes), cat.categories)
+    svc = AggregationService(
+        x, y, {"v": v, "cat": cat}, origin=origin, index_share=0.2, spatial_index=spatial_index
+    )
+    kinds = {"grid": "SpatialIndex", "hilbert": "HilbertIndex"}
+    assert type(svc.index).__name__ == kinds[spatial_index]
     full = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0)
     calls = []
     server.register_backend(
