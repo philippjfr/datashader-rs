@@ -972,6 +972,8 @@ class QuantGpuPoints extends Points {
       };
       this.refined = { x: make(xf), y: make(yf), r: r ? make(r) : null, rows: make(Uint32Array.from(rows)), n: k };
       this.rBuf = this.refined.r;
+      // refineView adds to these rows rather than fetching the refined tiles again.
+      this._refinedRows = { rows, x, y };
     }
     this.ctx.device.queue.writeBuffer(this.aux, this.n * 4, bits);
     this.refinedTiles = Uint32Array.from(tiles);
@@ -990,7 +992,15 @@ class QuantGpuPoints extends Points {
    * @param {{minSteps?: number}} [options]
    * @returns {Promise<boolean>}
    */
-  async refineView(xRange, yRange, width, height, fetchTiles, { minSteps = QUANT_DEFAULT_MIN_STEPS } = {}) {
+  refineView(xRange, yRange, width, height, fetchTiles, options = {}) {
+    // One at a time: overlapping calls would fetch the same tiles and bin their rows twice.
+    const run = () => this._refineView(xRange, yRange, width, height, fetchTiles, options);
+    const p = (this._refining ?? Promise.resolve()).then(run, run);
+    this._refining = p.catch(() => {});
+    return p;
+  }
+
+  async _refineView(xRange, yRange, width, height, fetchTiles, { minSteps = QUANT_DEFAULT_MIN_STEPS } = {}) {
     if (!quantNeedsRefinement(this.quant, xRange, yRange, width, height, minSteps)) return false;
     const have = new Set(this.refinedTiles);
     const missing = quantVisibleTiles(this.quant, xRange, yRange).filter((t) => !have.has(t));
@@ -1001,7 +1011,6 @@ class QuantGpuPoints extends Points {
     const x = prev ? concat(prev.x, got.x) : Array.from(got.x);
     const y = prev ? concat(prev.y, got.y) : Array.from(got.y);
     this.refine([...this.refinedTiles, ...missing], rows, x, y);
-    this._refinedRows = { rows, x, y };
     return true;
   }
 

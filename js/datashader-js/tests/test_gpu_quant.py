@@ -182,3 +182,72 @@ def test_quantized_webgpu_matches_wasm_and_refines_exactly(ds_page, require_webg
     errors = res["errors"]
     assert errors["box"].startswith("NotSupportedError")
     assert "row" in errors["row"] and "tile" in errors["tile"] and "step" in errors["step"]
+
+
+REFINE_STATE = """async ({deep}) => {
+  const get = async (k, T) => new T(await (await fetch(`/_cols/${k}`)).arrayBuffer());
+  const [x, y, v] = [await get('x', Float64Array), await get('y', Float64Array), await get('v', Float64Array)];
+  const c = await get('c', Int32Array);
+  const codes = await get('q', Uint32Array);
+  const meta = await get('m', Float64Array);
+  const q = {codes, origin: [meta[0], meta[1]], step: [meta[2], meta[3]]};
+  const opts = {categories: c, ncat: 5};
+  const full = await ds.upload(x, y, v, {backend: 'webgpu', origin: q.origin, ...opts});
+  const fetchTiles = async (tiles) => {
+    const want = new Set(tiles);
+    const rows = [];
+    for (let i = 0; i < codes.length; i++) {
+      const w = codes[i], qx = w & 0xffff, qy = w >>> 16;
+      if (qx === 0xffff || qy === 0xffff) continue;
+      if (want.has((qy >> 8) * 256 + (qx >> 8))) rows.push(i);
+    }
+    await new Promise((r) => setTimeout(r, 20));  // let a second call start meanwhile
+    return {rows, x: rows.map((r) => x[r]), y: rows.map((r) => y[r])};
+  };
+  const sum = (a) => a.reduce((s, t) => s + (t === t ? t : 0), 0);
+  const [xr, yr, w, h] = deep;
+  const cv = new ds.Canvas({width: w, height: h, xRange: xr, yRange: yr});
+  const ref = sum((await cv.points(full, null, {agg: 'count'})).data);
+  const res = {ref};
+  // A selection mask applies to the refined rows too.
+  const sel = ds.Selection.fromBools(Array.from({length: codes.length}, (_, i) => i % 3 === 0));
+  const a = await ds.uploadQuantized(q, v, {backend: 'webgpu', ...opts});
+  await a.refineView(xr, yr, w, h, fetchTiles);
+  const sa = (await cv.points(a, null, {selection: sel})).data;
+  const sb = (await cv.points(full, null, {selection: sel})).data;
+  res.selBad = sa.reduce((n, t, i) => n + (t !== sb[i] ? 1 : 0), 0);
+  res.selTotal = sum(sb);
+  // Overlapping refineView calls (pan events) must not bin the same rows twice.
+  const b = await ds.uploadQuantized(q, v, {backend: 'webgpu', ...opts});
+  await Promise.all([b.refineView(xr, yr, w, h, fetchTiles), b.refineView(xr, yr, w, h, fetchTiles)]);
+  res.concurrent = sum((await cv.points(b, null, {agg: 'count'})).data);
+  // refineView keeps the rows of an earlier refine().
+  const d = await ds.uploadQuantized(q, v, {backend: 'webgpu', ...opts});
+  const tiles = ds.quantVisibleTiles(q, xr, yr);
+  const got = await fetchTiles(tiles);
+  d.refine(tiles, got.rows, got.x, got.y);
+  const xr2 = [xr[0] + 3.0, xr[1] + 3.0];
+  await d.refineView(xr2, yr, w, h, fetchTiles);
+  res.direct = sum((await cv.points(d, null, {agg: 'count'})).data);
+  for (const p of [full, a, b, d]) p.destroy();
+  return res;
+}"""
+
+
+def test_refinement_keeps_rows_across_calls(ds_page, require_webgpu):
+    x, y, v, c = columns(200_003, 5)
+    codes, (ox, oy), (sx, sy) = quantize(x, y)
+    cols = {"x": x, "y": y, "v": v, "c": c, "q": codes, "m": np.array([ox, oy, sx, sy])}
+    cols = {k: np.ascontiguousarray(a).tobytes() for k, a in cols.items()}
+    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
+    try:
+        res = ds_page.evaluate(
+            REFINE_STATE, dict(deep=[[ox + 9.0, ox + 9.2], [oy + 4.0, oy + 4.1], 120, 80])
+        )
+    finally:
+        ds_page.unroute("**/_cols/*")
+    assert ds_page.errors == []
+    assert res["ref"] > 0
+    assert res["selBad"] == 0 and res["selTotal"] > 0
+    assert res["concurrent"] == res["ref"]
+    assert res["direct"] == res["ref"]
