@@ -60,6 +60,10 @@ fn histogram_of<T: Column>(
     core::histogram(v, &s.0, bins, range, false).map_err(|e| js_err(core_err(e)))
 }
 
+fn quantiles_of<T: Column>(v: &[T], s: &Selection, qs: &[f64]) -> Result<Vec<f64>, JsError> {
+    core::quantiles(v, &s.0, qs, false).map_err(|e| js_err(core_err(e)))
+}
+
 fn set(o: &Object, key: &str, v: f64) -> Result<(), JsError> {
     Reflect::set(o, &key.into(), &v.into())
         .map(|_| ())
@@ -98,6 +102,55 @@ impl Points {
         set(&o, "min", s.min + origin)?;
         set(&o, "max", s.max + origin)?;
         Ok(o)
+    }
+
+    /// The quantiles `qs` (each in [0, 1]) of the non-NaN values of one column ('x', 'y',
+    /// 'values' or 'categories') over the rows of `selection` (`Selection.full(n)` for every
+    /// row): a Float64Array, like `numpy.nanquantile`. NaN where there are no values. x and y
+    /// are absolute coordinates.
+    pub fn quantiles(
+        &self,
+        column: &str,
+        qs: &[f64],
+        selection: &Selection,
+    ) -> Result<Float64Array, JsError> {
+        let (col, origin) = self.column(column)?;
+        let s = selection;
+        let mut q = match col {
+            Col::F32(v) => quantiles_of(v, s, qs)?,
+            Col::F64(v) => quantiles_of(v, s, qs)?,
+            Col::I32(v) => quantiles_of(v, s, qs)?,
+        };
+        q.iter_mut().for_each(|v| *v += origin);
+        let out = Float64Array::new_with_length(q.len() as u32);
+        out.copy_from(&q);
+        Ok(out)
+    }
+
+    /// A robust colour span `[lo, hi]` for `shade`: the percentiles `lo` and `hi` (0 to 100)
+    /// of one column over the rows of `selection` (`Selection.full(n)` for every row), so the
+    /// colormap covers that population without a few outliers washing it out. Use it with mean, min
+    /// or max of the same column. `undefined` when there are no values.
+    #[wasm_bindgen(js_name = percentileSpan, unchecked_return_type = "[number, number] | undefined")]
+    pub fn percentile_span(
+        &self,
+        column: &str,
+        lo: f64,
+        hi: f64,
+        selection: &Selection,
+    ) -> Result<JsValue, JsError> {
+        if !((0.0..=100.0).contains(&lo) && (0.0..=100.0).contains(&hi) && lo <= hi) {
+            return Err(js_err(
+                "percentiles must be between 0 and 100 with lo <= hi".into(),
+            ));
+        }
+        let q = self.quantiles(column, &[lo / 100.0, hi / 100.0], selection)?;
+        let (a, b) = (q.get_index(0), q.get_index(1));
+        Ok(if a.is_finite() && b.is_finite() {
+            js_sys::Array::of2(&a.into(), &b.into()).into()
+        } else {
+            JsValue::UNDEFINED
+        })
     }
 
     /// The number of selected rows per category, a Float64Array of length `ncat`. Rows with

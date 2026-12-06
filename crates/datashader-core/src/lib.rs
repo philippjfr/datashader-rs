@@ -58,6 +58,7 @@ mod layout;
 mod mixing;
 pub mod predominance;
 pub mod quant;
+mod quantile;
 mod reduction;
 pub mod selection;
 pub mod shade;

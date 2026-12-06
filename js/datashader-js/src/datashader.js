@@ -109,6 +109,11 @@ const MAX_DISPATCH_X = 65535;
  * @property {How} [how='eq_hist'] Normalization before colormapping.
  * @property {Range | null} [span=null] Fixed data span `[lo, hi]`; data is clipped to it. Not
  *   valid with eq_hist.
+ * @property {Range | null} [percentiles=null] Robust span: `[lo, hi]` percentiles (0 to 100)
+ *   of the non-empty cells, computed where the aggregate lives (on the GPU for GPU shading),
+ *   so a few extreme cells don't wash out the rest. 2D aggregates only, not with `span` or
+ *   eq_hist. For a span over the points, optionally only the selected ones, pass
+ *   `points.percentileSpan(...)` of the WASM backend as `span`.
  * @property {string | null} [background=null] '#rrggbb' composited under the image, or null
  *   for transparent empty cells.
  * @property {SpreadSpec | null} [spread=null] Spread or dynspread after shading.
@@ -2240,6 +2245,48 @@ export function normalize(agg, how = 'eq_hist', span = null) {
   return { values: out, lo, hi };
 }
 
+/**
+ * The `[lo, hi]` percentiles (0 to 100) of the non-empty cells of an aggregate read back to
+ * the CPU, as a span for {@link shade}: `numpy.nanpercentile` with empty cells (0 counts,
+ * NaN) left out, linear interpolation. Returns null when every cell is empty or a
+ * percentile is infinite.
+ * @param {{data: Uint32Array | Float32Array | Float64Array}} agg
+ * @param {Range} [percentiles=[1, 99]]
+ * @returns {Range | null}
+ */
+export function percentileSpan(agg, percentiles = [1, 99]) {
+  const [plo, phi] = percentiles;
+  if (!(plo >= 0 && phi <= 100 && plo <= phi)) throw new Error('percentiles must be between 0 and 100 with lo <= hi');
+  const src = agg.data;
+  const isUint = src instanceof Uint32Array;
+  let n = 0;
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i];
+    if (isUint ? v !== 0 : v === v) n++;
+  }
+  if (n === 0) return null;
+  const vals = new Float64Array(n);
+  for (let i = 0, k = 0; i < src.length; i++) {
+    const v = src[i];
+    if (isUint ? v !== 0 : v === v) vals[k++] = v;
+  }
+  vals.sort();
+  // numpy's _quantile (method='linear') and _lerp.
+  const at = (q) => {
+    const last = n - 1;
+    const virt = last * q;
+    if (virt >= last) return vals[last];
+    const prev = Math.floor(virt);
+    const t = virt - prev;
+    const a = vals[prev];
+    const b = vals[prev + 1];
+    const d = b - a;
+    return t >= 0.5 ? b - d * (1 - t) : a + d * t;
+  };
+  const span = [at(plo / 100), at(phi / 100)];
+  return Number.isFinite(span[0]) && Number.isFinite(span[1]) ? span : null;
+}
+
 // Datashader eq_hist: exact bincount for integers spanning fewer than NBINS values, otherwise a
 // NBINS-bin histogram with empty bins dropped, CDF interpolated between bin centers.
 function eqHist(src, out, isUint, isEmpty, vmin, vmax) {
@@ -2486,9 +2533,18 @@ function finishImage(image, { spread, background }) {
   return applySpreadAndBackground(image, { spread, background }).image;
 }
 
+function checkPercentiles(agg, { span = null, how = 'eq_hist', percentiles = null }) {
+  if (!percentiles) return;
+  if (agg.ncat > 0) throw new Error('percentiles need a 2D aggregate');
+  if (span) throw new Error('give span or percentiles, not both');
+  if (how === 'eq_hist') throw new Error('percentiles are not valid with eq_hist');
+}
+
 function shadeNoBackground(agg, opts) {
-  const { cmap = 'viridis', how = 'eq_hist', span = null, colorKey = null, categoryNames = null, alpha = 255, minAlpha = 40, colorBaseline = null } = opts;
+  const { cmap = 'viridis', how = 'eq_hist', colorKey = null, categoryNames = null, alpha = 255, minAlpha = 40, colorBaseline = null } = opts;
   if (!agg.data) throw new Error('aggregate is on the GPU; await agg.read() or use shadeToCanvas');
+  checkPercentiles(agg, opts);
+  const span = opts.percentiles ? percentileSpan(agg, opts.percentiles) : opts.span ?? null;
   const { shading = 'mix', lightness = DEFAULT_LIGHTNESS } = opts;
   if (!SHADINGS.includes(shading)) throw new Error(`unknown shading '${shading}'`);
   if (agg.ncat > 0 && shading !== 'mix') {
@@ -2536,6 +2592,7 @@ function spreadOptions(spread) {
 }
 
 async function encodeAny(ctx, agg, tex, opts) {
+  checkPercentiles(agg, opts);
   if (agg.ncat > 0) {
     const colors = resolveColorKey(opts.colorKey, agg.ncat, opts.categoryNames);
     return await ctx.shader.encodeCategorical(agg, tex, {

@@ -10,7 +10,8 @@ datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` ans
 polygon, radius and nearest-neighbour selection queries. `datashader_rs.server` aggregates
 for clients that shade the aggregate themselves and encodes it in the aggregate wire format.
 `RowOrder` reorders rows by location so that spatial selections encode compactly.
-`column_stats`, `category_counts` and `histogram` summarize the selected rows, and the
+`column_stats`, `category_counts`, `histogram` and `quantiles` summarize the selected rows,
+`column_percentile_span` gives a robust colour span over them, and the
 ``selection`` argument of `points_aggregate` and `points_count_cat` aggregates only them.
 `points_count_split` counts selected and unselected rows as two categories per pixel.
 `mixing` and `points_mixing` reduce per-category counts to the entropy or purity of each
@@ -31,6 +32,7 @@ from ._native import (
     assign_label,
     auto_strategy,
     category_counts,
+    column_percentile_span,
     column_stats,
     decode_aggregate,
     encode_aggregate,
@@ -40,6 +42,7 @@ from ._native import (
     points_count_cat,
     points_count_split,
     points_mixing,
+    quantiles,
     quantize,
     query,
     select,
@@ -58,6 +61,7 @@ __all__ = [
     "assign_label",
     "auto_strategy",
     "category_counts",
+    "column_percentile_span",
     "column_stats",
     "decode_aggregate",
     "encode_aggregate",
@@ -68,6 +72,7 @@ __all__ = [
     "points_count_split",
     "points_mixing",
     "quantize",
+    "quantiles",
     "query",
     "read_ipc",
     "select",

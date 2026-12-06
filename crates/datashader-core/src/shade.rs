@@ -461,6 +461,68 @@ pub(crate) fn scaled_totals(totals: &[u64], opts: &ShadeOptions) -> Option<(Vec<
     Some((scaled, span))
 }
 
+/// The quantiles `qs` (each in `[0, 1]`) of the non-empty cells (non-zero counts, non-NaN
+/// floats), as `numpy.nanquantile` computes them on the aggregate with empty cells as NaN.
+/// NaN for every quantile when all cells are empty. Exact, without sorting the cells.
+pub fn cell_quantiles(cells: Cells<'_>, qs: &[f64], parallel: bool) -> Result<Vec<f64>, Error> {
+    use crate::quantile::{quantiles, Slice};
+    match cells {
+        Cells::U32(data) => quantiles(
+            &Slice {
+                data,
+                value: |&c: &u32| if c == 0 { f64::NAN } else { c as f64 },
+                parallel,
+            },
+            qs,
+        ),
+        Cells::F32(data) => quantiles(
+            &Slice {
+                data,
+                value: |&v: &f32| v as f64,
+                parallel,
+            },
+            qs,
+        ),
+        Cells::F64(data) => quantiles(
+            &Slice {
+                data,
+                value: |&v: &f64| v,
+                parallel,
+            },
+            qs,
+        ),
+    }
+}
+
+/// Converts percentiles `(lo, hi)` in `[0, 100]` to quantiles as `numpy.percentile` does.
+pub(crate) fn percentile_quantiles((lo, hi): (f64, f64)) -> Result<[f64; 2], Error> {
+    if !((0.0..=100.0).contains(&lo) && (0.0..=100.0).contains(&hi) && lo <= hi) {
+        return Err(Error::Invalid(
+            "percentiles must be between 0 and 100 with lo <= hi".into(),
+        ));
+    }
+    Ok([lo / 100.0, hi / 100.0])
+}
+
+/// A span from two quantile values, `None` unless both are finite.
+pub(crate) fn finite_span(q: &[f64]) -> Option<(f64, f64)> {
+    (q[0].is_finite() && q[1].is_finite()).then_some((q[0], q[1]))
+}
+
+/// A robust colour span for [`ShadeOptions::span`]: the `lo` and `hi` percentiles (0 to 100)
+/// of the non-empty cells, so a few extreme cells don't compress the colormap for the rest.
+/// Cells outside the span clip to its ends when shaded. `None` when every cell is empty or a
+/// percentile is infinite. For a span over the points behind the cells, optionally only the
+/// selected ones, see [`selection::percentile_span`](crate::selection::percentile_span).
+pub fn percentile_span(
+    cells: Cells<'_>,
+    percentiles: (f64, f64),
+    parallel: bool,
+) -> Result<Option<(f64, f64)>, Error> {
+    let qs = percentile_quantiles(percentiles)?;
+    Ok(finite_span(&cell_quantiles(cells, &qs, parallel)?))
+}
+
 /// Composites `image` over an opaque `color`, like `tf.set_background`.
 pub fn set_background(image: &mut [u32], color: Rgb) {
     let bg = pack(color[0], color[1], color[2], 255);
@@ -1004,6 +1066,41 @@ real!(f64, false);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percentile_span_of_cells() {
+        // Counts 1..=100 with zeros (empty) in between; empty cells don't count.
+        let mut counts = vec![0u32; 200];
+        for k in 0..100 {
+            counts[2 * k] = k as u32 + 1;
+        }
+        let span = percentile_span(Cells::U32(&counts), (1.0, 99.0), false).unwrap();
+        assert_eq!(span, Some((1.99, 99.01)));
+        assert_eq!(
+            percentile_span(Cells::U32(&counts), (0.0, 100.0), false).unwrap(),
+            Some((1.0, 100.0))
+        );
+        let floats = [f64::NAN, 3.0, 1.0, f64::NAN, 2.0];
+        assert_eq!(
+            cell_quantiles(Cells::F64(&floats), &[0.5], false).unwrap(),
+            vec![2.0]
+        );
+        let f32s = [f32::NAN; 4];
+        assert_eq!(
+            percentile_span(Cells::F32(&f32s), (1.0, 99.0), false),
+            Ok(None)
+        );
+        assert_eq!(
+            percentile_span(Cells::U32(&[0, 0]), (1.0, 99.0), false),
+            Ok(None)
+        );
+        let inf = [1.0f64, 2.0, f64::INFINITY];
+        assert_eq!(
+            percentile_span(Cells::F64(&inf), (0.0, 100.0), false),
+            Ok(None)
+        );
+        assert!(percentile_span(Cells::U32(&counts), (-1.0, 50.0), false).is_err());
+    }
 
     #[test]
     fn linspace_matches_numpy() {

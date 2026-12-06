@@ -17,4 +17,5 @@ First release.
 - `AggregationService.select` (polygon or box to a `Selection`) and `AggregationService.nearest_rows`, which answer datashader-bokeh's server-mode selection and row hover requests on the same spatial index the browser uses.
 - `column_stats`, `category_counts` and `histogram` over the rows of a `Selection`, and a `selection` argument on `points_aggregate` and `points_count_cat` to aggregate only those rows.
 - `origin=` on `server.aggregate` and `AggregationService` (`"min"` or an `(x, y)` pair) bins like datashader.js in the browser, so server-mode aggregates equal client-mode ones when `DatashaderRenderer.origin` is the same; `server.data_origin` gives the origin datashader.js would pick.
+- `quantiles` and `column_percentile_span` over the selected rows of a column, `tf.percentile_span` over aggregate cells, and `tf.shade(percentiles=(lo, hi))` for a colour span that ignores outliers.
 - `tf.shade(counts, shading="predominance" | "entropy", lightness=(lo, hi))` shades count_cat in OKLab. `AggregationService` answers `entropy` and `purity` requests, aggregating count_cat on any backend and reducing it per pixel.

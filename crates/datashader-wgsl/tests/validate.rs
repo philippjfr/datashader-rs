@@ -52,6 +52,9 @@ fn entry_points() {
             "reduce",
             "histogram",
             "scan",
+            "pct_hist",
+            "pct_scan",
+            "pct_finish",
             "shade",
             "totals",
             "cat_shade",
@@ -90,6 +93,10 @@ fn constants_match_shaders() {
     );
     has(AGGREGATE, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
     has(SHADE, format!("const HIST_BINS = {HIST_BINS};"));
+    has(
+        SHADE,
+        format!("const SHADE_STATS_LEN = {SHADE_STATS_LEN}u;"),
+    );
     has(WHERE, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
     has(WHERE, format!("const RANGE: u32 = {WHERE_RANGE}u;"));
     has(WHERE, format!("const IN: u32 = {WHERE_IN}u;"));
