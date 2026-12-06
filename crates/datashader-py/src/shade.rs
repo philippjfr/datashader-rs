@@ -369,6 +369,37 @@ pub fn normalize<'py>(
     ))
 }
 
+/// A robust colour span ``(lo, hi)`` for ``shade(span=...)``: the ``percentiles`` (0 to 100)
+/// of the non-empty cells of a 2D uint32, float32 or float64 aggregate (0 counts and NaN are
+/// empty), like ``numpy.nanpercentile`` with empty cells as NaN. None when every cell is empty.
+#[pyfunction]
+#[pyo3(signature = (agg, percentiles=(1.0, 99.0), parallel=false))]
+pub fn percentile_span<'py>(
+    py: Python<'py>,
+    agg: &Bound<'py, PyAny>,
+    percentiles: (f64, f64),
+    parallel: bool,
+) -> PyResult<Option<(f64, f64)>> {
+    macro_rules! run {
+        ($t:ty, $variant:ident) => {
+            if let Ok(a) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
+                let s = &*slice(&a);
+                return py
+                    .detach(|| {
+                        core_shade::percentile_span(Cells::$variant(s), percentiles, parallel)
+                    })
+                    .map_err(value_error);
+            }
+        };
+    }
+    run!(u32, U32);
+    run!(f64, F64);
+    run!(f32, F32);
+    Err(PyTypeError::new_err(
+        "agg must be a uint32, float32 or float64 array",
+    ))
+}
+
 /// Parses a colour name or '#rrggbb' to `(r, g, b)`, like `datashader.colors.rgb`.
 #[pyfunction]
 pub fn rgb(c: &Bound<'_, PyAny>) -> PyResult<(u8, u8, u8)> {
@@ -383,6 +414,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spread, m)?)?;
     m.add_function(wrap_pyfunction!(dynspread, m)?)?;
     m.add_function(wrap_pyfunction!(normalize, m)?)?;
+    m.add_function(wrap_pyfunction!(percentile_span, m)?)?;
     m.add_function(wrap_pyfunction!(rgb, m)?)?;
     Ok(())
 }

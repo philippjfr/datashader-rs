@@ -410,6 +410,9 @@ export const SHADE_WGSL = `// GPU shading for datashader-js: transfer function, 
 //   shade:     per pixel: transform, CDF lookup (binary search + lerp, like np.interp),
 //              normalize by the span, LUT lookup with interpolation, write packed RGBA
 //   totals, cat_shade: the categorical (count_cat) variants
+//   pct_hist, pct_scan, pct_finish: percentile span (has_span == 2), an exact radix select
+//              over order-preserving keys: one round on the high 16 bits for all four ranks,
+//              then one round on the low 16 bits per rank, then numpy's linear interpolation
 // The aggregate buffer is u32 (count) or f32 (NaN = empty), a flat height x width array.
 
 const HIST_BINS = 65536;
@@ -421,7 +424,7 @@ struct SP {
   height: u32,
   how: u32,         // 0 linear, 1 log, 2 cbrt, 3 eq_hist
   is_uint: u32,     // 1 for count aggregates (0 = empty), 0 for f32 (NaN = empty)
-  has_span: u32,
+  has_span: u32,    // 0 data min / max, 1 span_lo..span_hi, 2 percentiles q_lo..q_hi
   has_bg: u32,
   ncat: u32,        // 0 for 2D aggregates, else the category count of a cell-major buffer
   span_lo: f32,
@@ -433,13 +436,19 @@ struct SP {
   baseline: f32,
   has_baseline: u32,
   _unused2: u32,
+  // Percentiles as quantile * 2^32 (fixed point), q_full bit 0 / 1 when q_lo / q_hi is 1.
+  q_lo: u32,
+  q_hi: u32,
+  q_full: u32,
+  _unused3: u32,
 };
 
 @group(0) @binding(0) var<uniform> SP_: SP;
 // read_write so the categorical totals pass can fill it; every other pass only reads.
 @group(0) @binding(1) var<storage, read_write> agg_u: array<u32>;
 @group(0) @binding(2) var<storage, read> agg_f: array<f32>;
-// stats[0] = min key, stats[1] = max key (order-preserving keys of the raw values)
+// stats[0] = min key, stats[1] = max key (order-preserving keys of the raw values),
+// stats[2] = unmasked cells, then the percentile state at the PCT_* offsets.
 @group(0) @binding(3) var<storage, read_write> stats: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> hist: array<atomic<u32>>;
 // table: [0, HIST_BINS) CDF per compact level (f32), [HIST_BINS, 2 HIST_BINS) level centers (f32),
@@ -449,6 +458,14 @@ struct SP {
 // Packed straight-alpha RGBA (r | g << 8 | b << 16 | a << 24), row 0 = y_min. The spread and
 // present passes (gpu_spread.js) consume it, so shading never touches the target.
 @group(0) @binding(7) var<storage, read_write> out_px: array<u32>;
+
+const PCT_STAGE = 3u;   // 0: high-16-bit round, 1..4: low-16-bit round of rank stage - 1
+const PCT_PREFIX = 4u;  // [4] high 16 bits of each rank's key
+const PCT_RESID = 8u;   // [4] rank within its high-16-bit bucket
+const PCT_KEY = 12u;    // [4] key of each rank: lo prev, lo next, hi prev, hi next
+const PCT_SPAN = 16u;   // [2] f32 bits of the span
+const PCT_VALID = 18u;  // 1 when the span is finite with lo <= hi
+const SHADE_STATS_LEN = 20u; // u32 words of the stats buffer
 
 fn f2key(f: f32) -> u32 {
   let b = bitcast<u32>(f);
@@ -532,11 +549,20 @@ fn normalized(raw: f32) -> f32 {
   var x = raw;
   var lo = 0.0;
   var hi = 0.0;
-  if (SP_.has_span == 1u) {
-    offset = SP_.span_lo;
-    x = clamp(raw, SP_.span_lo, SP_.span_hi);
-    lo = transform(SP_.span_lo, SP_.span_lo);
-    hi = transform(SP_.span_hi, SP_.span_lo);
+  var has = SP_.has_span == 1u;
+  var slo = SP_.span_lo;
+  var shi = SP_.span_hi;
+  if (SP_.has_span == 2u) {
+    // Without a finite span (every cell empty, infinite percentiles) fall back to min / max.
+    has = atomicLoad(&stats[PCT_VALID]) == 1u;
+    slo = bitcast<f32>(atomicLoad(&stats[PCT_SPAN]));
+    shi = bitcast<f32>(atomicLoad(&stats[PCT_SPAN + 1u]));
+  }
+  if (has) {
+    offset = slo;
+    x = clamp(raw, slo, shi);
+    lo = transform(slo, slo);
+    hi = transform(shi, slo);
   } else {
     lo = transform(vmin, vmin);
     hi = transform(vmax, vmin);
@@ -550,6 +576,7 @@ fn normalized(raw: f32) -> f32 {
 
 var<workgroup> wmin: array<u32, WG>;
 var<workgroup> wmax: array<u32, WG>;
+var<workgroup> wcnt: array<u32, WG>;
 
 @compute @workgroup_size(WG)
 fn reduce(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32,
@@ -557,24 +584,29 @@ fn reduce(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocati
   let i = cell_index(gid, nw);
   var kmin = 0xFFFFFFFFu;
   var kmax = 0u;
+  var cnt = 0u;
   if (i < SP_.n && !is_masked(i)) {
     let k = f2key(raw_value(i));
     kmin = k;
     kmax = k;
+    cnt = 1u;
   }
   wmin[li] = kmin;
   wmax[li] = kmax;
+  wcnt[li] = cnt;
   workgroupBarrier();
   for (var s = WG / 2u; s > 0u; s = s >> 1u) {
     if (li < s) {
       wmin[li] = min(wmin[li], wmin[li + s]);
       wmax[li] = max(wmax[li], wmax[li + s]);
+      wcnt[li] = wcnt[li] + wcnt[li + s];
     }
     workgroupBarrier();
   }
   if (li == 0u) {
     if (wmin[0] != 0xFFFFFFFFu) { atomicMin(&stats[0], wmin[0]); }
     if (wmax[0] != 0u) { atomicMax(&stats[1], wmax[0]); }
+    if (wcnt[0] != 0u) { atomicAdd(&stats[2], wcnt[0]); }
   }
 }
 
@@ -657,6 +689,145 @@ fn scan(@builtin(local_invocation_index) li: u32) {
     table[(2 * HIST_BINS + 1)] = table[0];
     table[(2 * HIST_BINS + 2)] = 1.0;
   }
+}
+
+// Percentile span: numpy's quantile(method='linear') of the unmasked cells, found exactly
+// on the device. Ranks follow numpy: virtual index (n - 1) q, previous = floor, next =
+// previous + 1, both n - 1 at or past the end. q is fixed point, so the virtual index is the
+// exact 64-bit product (n - 1) * q_fixed / 2^32.
+
+fn mul_wide(a: u32, b: u32) -> vec2<u32> {
+  let a0 = a & 0xffffu;
+  let a1 = a >> 16u;
+  let b0 = b & 0xffffu;
+  let b1 = b >> 16u;
+  let p00 = a0 * b0;
+  let p01 = a0 * b1;
+  let p10 = a1 * b0;
+  let mid = (p00 >> 16u) + (p01 & 0xffffu) + (p10 & 0xffffu);
+  let lo = (p00 & 0xffffu) | (mid << 16u);
+  let hi = a1 * b1 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u);
+  return vec2<u32>(hi, lo);
+}
+
+// (previous rank, next rank, fraction * 2^32) for n >= 1 values.
+fn pct_plan(q: u32, full: bool, n: u32) -> vec3<u32> {
+  let m = max(n, 1u) - 1u;
+  if (full) { return vec3<u32>(m, m, 0u); }
+  let v = mul_wide(m, q);
+  if (v.x >= m) { return vec3<u32>(m, m, 0u); }
+  return vec3<u32>(v.x, v.x + 1u, v.y);
+}
+
+@compute @workgroup_size(WG)
+fn pct_hist(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = cell_index(gid, nw);
+  if (i >= SP_.n || is_masked(i)) { return; }
+  let key = f2key(raw_value(i));
+  let s = atomicLoad(&stats[PCT_STAGE]);
+  if (s == 0u) {
+    atomicAdd(&hist[key >> 16u], 1u);
+    return;
+  }
+  let j = min(s - 1u, 3u);
+  if ((key >> 16u) == atomicLoad(&stats[PCT_PREFIX + j])) {
+    atomicAdd(&hist[key & 0xffffu], 1u);
+  }
+}
+
+var<workgroup> pct_stage: u32;
+var<workgroup> pct_rank: array<u32, 4>;
+
+// One workgroup finds the bin holding each pending rank: all four ranks' high 16 bits in
+// stage 0, then the low 16 bits of rank stage - 1. Loops are bounded by RUN and the 4 ranks.
+@compute @workgroup_size(WG)
+fn pct_scan(@builtin(local_invocation_index) li: u32) {
+  if (li == 0u) {
+    let st = atomicLoad(&stats[PCT_STAGE]);
+    pct_stage = st;
+    if (st == 0u) {
+      let n = atomicLoad(&stats[2]);
+      let a = pct_plan(SP_.q_lo, (SP_.q_full & 1u) != 0u, n);
+      let b = pct_plan(SP_.q_hi, (SP_.q_full & 2u) != 0u, n);
+      pct_rank[0] = a.x;
+      pct_rank[1] = a.y;
+      pct_rank[2] = b.x;
+      pct_rank[3] = b.y;
+    } else {
+      pct_rank[0] = atomicLoad(&stats[PCT_RESID + min(st - 1u, 3u)]);
+    }
+  }
+  workgroupBarrier();
+  let s = pct_stage;
+  let base = li * RUN;
+  var total = 0u;
+  for (var k = 0u; k < RUN; k = k + 1u) {
+    total = total + atomicLoad(&hist[base + k]);
+  }
+  sum_scan[li] = total;
+  workgroupBarrier();
+  for (var off = 1u; off < WG; off = off << 1u) {
+    var a = 0u;
+    if (li >= off) { a = sum_scan[li - off]; }
+    workgroupBarrier();
+    sum_scan[li] = sum_scan[li] + a;
+    workgroupBarrier();
+  }
+  let start = sum_scan[li] - total;
+  let end = sum_scan[li];
+  let nr = select(1u, 4u, s == 0u);
+  for (var r = 0u; r < 4u; r = r + 1u) {
+    if (r >= nr) { break; }
+    let rank = pct_rank[r];
+    if (rank < start || rank >= end) { continue; }
+    var c = start;
+    for (var k = 0u; k < RUN; k = k + 1u) {
+      let h = atomicLoad(&hist[base + k]);
+      if (rank < c + h) {
+        if (s == 0u) {
+          atomicStore(&stats[PCT_PREFIX + r], base + k);
+          atomicStore(&stats[PCT_RESID + r], rank - c);
+        } else {
+          let j = min(s - 1u, 3u);
+          let key = (atomicLoad(&stats[PCT_PREFIX + j]) << 16u) | (base + k);
+          atomicStore(&stats[PCT_KEY + j], key);
+        }
+        break;
+      }
+      c = c + h;
+    }
+  }
+  if (li == 0u) { atomicStore(&stats[PCT_STAGE], s + 1u); }
+}
+
+fn finite_f32(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7f800000u) != 0x7f800000u;
+}
+
+// numpy's _lerp between the two ranks of each percentile, in f32.
+@compute @workgroup_size(1)
+fn pct_finish() {
+  let n = atomicLoad(&stats[2]);
+  var ok = n > 0u;
+  var span = array<f32, 2>(0.0, 0.0);
+  for (var r = 0u; r < 2u; r = r + 1u) {
+    let q = select(SP_.q_lo, SP_.q_hi, r == 1u);
+    let p = pct_plan(q, (SP_.q_full & (1u << r)) != 0u, n);
+    let a = key2f(atomicLoad(&stats[PCT_KEY + 2u * r]));
+    let b = key2f(atomicLoad(&stats[PCT_KEY + 2u * r + 1u]));
+    var v = a;
+    if (p.y != p.x) {
+      let t = f32(p.z) * (1.0 / 4294967296.0);
+      let d = b - a;
+      v = select(a + d * t, b - d * (1.0 - t), t >= 0.5);
+    }
+    span[r] = v;
+    ok = ok && finite_f32(v);
+  }
+  ok = ok && span[0] <= span[1];
+  atomicStore(&stats[PCT_SPAN], bitcast<u32>(span[0]));
+  atomicStore(&stats[PCT_SPAN + 1u], bitcast<u32>(span[1]));
+  atomicStore(&stats[PCT_VALID], select(0u, 1u, ok));
 }
 
 // Pass 4: shade each pixel. Row 0 of the aggregate (y_min) is drawn at the bottom.
@@ -1309,6 +1480,7 @@ export const FLAG_QUANT = 32;
 export const FLAG_ROWS = 64;
 export const FIXED_BITS = 62;
 export const HIST_BINS = 65536;
+export const SHADE_STATS_LEN = 20;
 export const SPREAD_MAX_PX = 16;
 export const SELECT_MAX_EDGES = 65536;
 export const SELECT_MAX_STRIPS = 4096;
