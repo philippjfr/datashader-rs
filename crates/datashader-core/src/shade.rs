@@ -149,7 +149,7 @@ impl Default for ShadeOptions {
 }
 
 impl ShadeOptions {
-    fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         let ok = |v: f64| (0.0..=255.0).contains(&v);
         if !(ok(self.alpha) && ok(self.min_alpha)) {
             return Err(Error::Invalid(
@@ -384,10 +384,23 @@ pub fn shade_categorical(
 
 /// Datashader's `_interpolate_alpha` for per-pixel totals of counts.
 fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
+    let Some((scaled, span)) = scaled_totals(totals, opts) else {
+        return vec![0; totals.len()];
+    };
+    let xp = [span.0, span.1];
+    let fp = [opts.min_alpha, opts.alpha];
+    pmap(scaled.len(), opts.parallel, |i| {
+        to_u8(interp(scaled[i], &xp, &fp, 0.0, Some(255.0)))
+    })
+}
+
+/// Per-pixel totals transformed by `how` (NaN for empty pixels) and the span that maps onto
+/// the alpha range, as in `_interpolate_alpha`. `None` when every pixel is empty.
+pub(crate) fn scaled_totals(totals: &[u64], opts: &ShadeOptions) -> Option<(Vec<f64>, (f64, f64))> {
     let any_zero = totals.contains(&0);
     let mask: Vec<bool> = totals.iter().map(|&t| t == 0).collect();
     if any_zero && mask.iter().all(|&m| m) {
-        return vec![0; totals.len()];
+        return None;
     }
     let (scaled, span): (Vec<f64>, (f64, f64)) = match opts.span {
         None => {
@@ -445,11 +458,7 @@ fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
             (t.values, (how_scalar(opts.how, 0.0), s))
         }
     };
-    let xp = [span.0, span.1];
-    let fp = [opts.min_alpha, opts.alpha];
-    pmap(scaled.len(), opts.parallel, |i| {
-        to_u8(interp(scaled[i], &xp, &fp, 0.0, Some(255.0)))
-    })
+    Some((scaled, span))
 }
 
 /// Composites `image` over an opaque `color`, like `tf.set_background`.
@@ -902,7 +911,7 @@ pub(crate) fn interp(x: f64, xp: &[f64], fp: &[f64], left: f64, right: Option<f6
 }
 
 /// `(0..n).map(f).collect()`, on rayon when `parallel`.
-fn pmap<U: Send>(n: usize, parallel: bool, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
+pub(crate) fn pmap<U: Send>(n: usize, parallel: bool, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
     #[cfg(feature = "parallel")]
     if parallel {
         use rayon::prelude::*;

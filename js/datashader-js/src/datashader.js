@@ -17,6 +17,7 @@
 
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
+import { DEFAULT_LIGHTNESS, SHADINGS, shadeLightness } from './oklab.js';
 import { GpuSpread } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
@@ -49,6 +50,7 @@ export {
   readAggregateHeader,
 } from './aggregate_wire.js';
 
+export { DEFAULT_LIGHTNESS, SHADINGS, hueChroma, oklchToRgb, rgbToOklab } from './oklab.js';
 export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
@@ -115,6 +117,15 @@ const MAX_DISPATCH_X = 65535;
  * @property {number} [minAlpha=40] Alpha of the sparsest non-empty pixel (count_cat only).
  * @property {number | null} [colorBaseline=null] Subtracted from every category count before
  *   mixing colours (count_cat only); defaults to the minimum count, as datashader.
+ * @property {'mix' | 'predominance' | 'entropy'} [shading='mix'] How a count_cat aggregate is
+ *   coloured: 'mix' mixes the `colorKey` colours as datashader, with alpha from the total.
+ *   'predominance' and 'entropy' work in OKLab: the total, normalised with `how`, sets the
+ *   lightness (see `lightness`) and every non-empty pixel has alpha `alpha`. 'predominance'
+ *   takes the hue of the dominant category's colour and scales its chroma by the purity,
+ *   rescaled from 1/ncat (grey) to 1; 'entropy' takes hue and chroma from `cmap` at the
+ *   pixel's normalised entropy.
+ * @property {[number, number]} [lightness=[0.35, 0.9]] OKLab lightness of the sparsest and
+ *   densest non-empty pixels, for the 'predominance' and 'entropy' shadings.
  */
 
 /**
@@ -2019,6 +2030,26 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
   return new ImageData(img, width, height);
 }
 
+// Predominance and entropy shading on the CPU (oklab.js), with the totals normalised as in
+// shadeCategorical.
+function shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) {
+  const { width, height, ncat, data } = agg;
+  const ncell = width * height;
+  const totals = new Uint32Array(ncell);
+  for (let i = 0; i < ncell; i++) {
+    let t = 0;
+    for (let k = 0; k < ncat; k++) t += data[i * ncat + k];
+    totals[i] = t;
+  }
+  const { values, lo, hi } = normalize({ data: totals }, how, span);
+  const range = hi - lo;
+  const t = (i) => (range > 0 ? Math.min(Math.max((values[i] - lo) / range, 0), 1) : 1);
+  const colors = shading === 'predominance' ? resolveColorKey(colorKey, ncat, categoryNames) : null;
+  const stops = shading === 'entropy' ? resolveStops(cmap) : null;
+  const img = shadeLightness(agg, totals, t, { shading, colors, stops, lightness, alpha });
+  return new ImageData(img, width, height);
+}
+
 function resolveStops(cmap) {
   const stops = Array.isArray(cmap) ? cmap : CMAPS[cmap];
   if (!stops) throw new Error(`unknown cmap '${cmap}'`);
@@ -2109,9 +2140,15 @@ function finishImage(image, { spread, background }) {
 function shadeNoBackground(agg, opts) {
   const { cmap = 'viridis', how = 'eq_hist', span = null, colorKey = null, categoryNames = null, alpha = 255, minAlpha = 40, colorBaseline = null } = opts;
   if (!agg.data) throw new Error('aggregate is on the GPU; await agg.read() or use shadeToCanvas');
+  const { shading = 'mix', lightness = DEFAULT_LIGHTNESS } = opts;
+  if (!SHADINGS.includes(shading)) throw new Error(`unknown shading '${shading}'`);
+  if (agg.ncat > 0 && shading !== 'mix') {
+    return { image: shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
+  }
   if (agg.ncat > 0) {
     return { image: shadeCategorical(agg, { colorKey, categoryNames, how, span, background: null, alpha, minAlpha, colorBaseline }) };
   }
+  if (shading !== 'mix') throw new Error(`shading '${shading}' needs a count_cat aggregate`);
   const background = null;
   const stops = resolveStops(cmap);
   const { values, lo, hi } = normalize(agg, how, span);
@@ -2163,8 +2200,13 @@ async function encodeAny(ctx, agg, tex, opts) {
       timing: opts.timing,
       premultiplied: !!opts.premultiplied,
       spread: spreadOptions(opts.spread),
+      shading: opts.shading ?? 'mix',
+      lightness: opts.lightness ?? DEFAULT_LIGHTNESS,
+      cmap: opts.cmap ?? 'viridis',
+      tables: CMAPS,
     });
   }
+  if ((opts.shading ?? 'mix') !== 'mix') throw new Error(`shading '${opts.shading}' needs a count_cat aggregate`);
   return await ctx.shader.encode(agg, tex, { ...opts, tables: CMAPS, spread: spreadOptions(opts.spread) });
 }
 

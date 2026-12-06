@@ -7,6 +7,7 @@
 //   shade:     per pixel: transform, CDF lookup (binary search + lerp, like np.interp),
 //              normalize by the span, LUT lookup with interpolation, write packed RGBA
 //   totals, cat_shade: the categorical (count_cat) variants
+//   light_shade: predominance and entropy shading of count_cat in OKLab
 // The aggregate buffer is u32 (count) or f32 (NaN = empty), a flat height x width array.
 
 const HIST_BINS = 65536;
@@ -29,7 +30,9 @@ struct SP {
   alpha: f32,
   baseline: f32,
   has_baseline: u32,
-  _unused2: u32,
+  shading: u32,     // light_shade: 1 predominance, 2 entropy
+  light_lo: f32,    // OKLab lightness of the sparsest and densest pixels (light_shade)
+  light_hi: f32,
 };
 
 @group(0) @binding(0) var<uniform> SP_: SP;
@@ -343,4 +346,117 @@ fn cat_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
   // interp(a_scaled, [lo, hi], [min_alpha, alpha]): t is already normalized into [0, 1].
   let a = floor(SP_.min_alpha + (SP_.alpha - SP_.min_alpha) * clamp(t, 0.0, 1.0));
   out_px[i] = pack_px(rgb, a);
+}
+
+// OKLab lightness shading of count_cat aggregates (datashader_core::predominance). Same
+// bindings as cat_shade. Lightness comes from the normalised total; hue and chroma from
+// binding 6, which holds for shading 1 (predominance) four f32 words per category (cos h,
+// sin h, chroma, unused), and for shading 2 (entropy) a 256-entry packed colormap.
+
+fn srgb_to_linear(c: f32) -> f32 {
+  return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+fn linear_to_srgb(c: f32) -> f32 {
+  return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, 12.92 * c, c <= 0.0031308);
+}
+fn cbrt_pos(x: f32) -> f32 {
+  return select(0.0, pow(x, 1.0 / 3.0), x > 0.0);
+}
+fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
+  let l = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+  let m = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+  let s = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+  let lms = vec3<f32>(l * l * l, m * m * m, s * s * s);
+  return vec3<f32>(
+    4.0767416621 * lms.x - 3.3077115913 * lms.y + 0.2309699292 * lms.z,
+    -1.2684380046 * lms.x + 2.6097574011 * lms.y - 0.3413193965 * lms.z,
+    -0.0041960863 * lms.x - 0.7034186147 * lms.y + 1.7076147010 * lms.z);
+}
+// a and b of an sRGB colour given in 0..255.
+fn rgb_to_ab(rgb: vec3<f32>) -> vec2<f32> {
+  let r = srgb_to_linear(rgb.x / 255.0);
+  let g = srgb_to_linear(rgb.y / 255.0);
+  let b = srgb_to_linear(rgb.z / 255.0);
+  let l = cbrt_pos(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  let m = cbrt_pos(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  let s = cbrt_pos(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return vec2<f32>(1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                   0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+const GAMUT_EPS: f32 = 1e-5;
+fn in_gamut(c: vec3<f32>) -> bool {
+  return all(c >= vec3<f32>(-GAMUT_EPS)) && all(c <= vec3<f32>(1.0 + GAMUT_EPS));
+}
+// Lightness l, hue direction dir and chroma c; the chroma is bisected into sRGB (16 steps).
+fn oklch_px(l: f32, dir: vec2<f32>, c: f32) -> vec3<f32> {
+  var rgb = oklab_to_linear(vec3<f32>(l, c * dir));
+  if (!in_gamut(rgb)) {
+    var lo = 0.0;
+    var hi = c;
+    for (var it = 0u; it < 16u; it = it + 1u) {
+      let mid = 0.5 * (lo + hi);
+      if (in_gamut(oklab_to_linear(vec3<f32>(l, mid * dir)))) { lo = mid; } else { hi = mid; }
+    }
+    rgb = oklab_to_linear(vec3<f32>(l, lo * dir));
+  }
+  let c01 = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  return floor(vec3<f32>(linear_to_srgb(c01.x), linear_to_srgb(c01.y), linear_to_srgb(c01.z)) * 255.0 + 0.5);
+}
+
+@compute @workgroup_size(16, 16)
+fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= SP_.width || gid.y >= SP_.height) { return; }
+  let i = gid.y * SP_.width + gid.x;
+  if (i >= SP_.n || i >= arrayLength(&out_px)) { return; }
+  let total = agg_u[i];
+  if (total == 0u) {
+    out_px[i] = 0u;
+    return;
+  }
+  let ncat = min(SP_.ncat, 256u);
+  let base = i * SP_.ncat;
+  var dir = vec2<f32>(0.0);
+  var chroma = 0.0;
+  if (SP_.shading == 1u) {
+    // Dominant category (first of the largest) and its purity.
+    var best = 0u;
+    var kmax = 0u;
+    for (var k = 0u; k < ncat; k = k + 1u) {
+      let j = base + k;
+      if (j >= cat_len()) { break; }
+      let c = cat_count(j);
+      if (c > best) { best = c; kmax = k; }
+    }
+    var s = 1.0;
+    if (ncat >= 2u) {
+      let floor_p = 1.0 / f32(ncat);
+      s = clamp((f32(best) / f32(total) - floor_p) / (1.0 - floor_p), 0.0, 1.0);
+    }
+    let w = kmax * 4u;
+    if (w + 2u < arrayLength(&lut)) {
+      dir = vec2<f32>(bitcast<f32>(lut[w]), bitcast<f32>(lut[w + 1u]));
+      chroma = bitcast<f32>(lut[w + 2u]) * s;
+    }
+  } else {
+    // Normalised entropy of the category shares, then the colormap at it.
+    var h = 0.0;
+    let n = f32(total);
+    for (var k = 0u; k < ncat; k = k + 1u) {
+      let j = base + k;
+      if (j >= cat_len()) { break; }
+      let c = cat_count(j);
+      if (c > 0u) {
+        let p = f32(c) / n;
+        h = h - p * log(p);
+      }
+    }
+    var e = 0.0;
+    if (ncat >= 2u) { e = clamp(h / log(f32(ncat)), 0.0, 1.0); }
+    let ab = rgb_to_ab(floor(lut_color(e) * 255.0 + 0.5));
+    chroma = length(ab);
+    if (chroma > 0.0) { dir = ab / chroma; }
+  }
+  let t = clamp(normalized(f32(total)), 0.0, 1.0);
+  let l = SP_.light_lo + (SP_.light_hi - SP_.light_lo) * t;
+  out_px[i] = pack_px(oklch_px(l, dir, chroma), SP_.alpha);
 }

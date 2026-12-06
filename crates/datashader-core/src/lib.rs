@@ -57,6 +57,7 @@ mod kernels;
 mod layout;
 mod mixing;
 mod reduction;
+pub mod predominance;
 pub mod selection;
 pub mod shade;
 pub mod spread;

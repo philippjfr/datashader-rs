@@ -43,6 +43,8 @@ def shade(
     color_baseline=None,
     rescale_discrete_levels=False,
     *,
+    shading="mix",
+    lightness=(0.35, 0.9),
     parallel=False,
 ):
     """Shade an aggregate to a packed RGBA image like ``tf.shade``.
@@ -53,6 +55,14 @@ def shade(
     colours (a list, or a dict keyed by the category coordinate of an xarray aggregate),
     with alpha from ``how`` applied to the per-pixel total. Matplotlib colormaps and 2D
     discrete colour keys are not supported. ``parallel`` spreads the work over threads.
+
+    ``shading`` picks how a 3D aggregate is coloured: ``"mix"`` (datashader's colour mixing
+    above), ``"predominance"`` or ``"entropy"``. The last two work in OKLab: the per-pixel
+    total, normalised with ``how``, sets the lightness between ``lightness[0]`` (sparsest)
+    and ``lightness[1]`` (densest), and every non-empty pixel has alpha ``alpha``.
+    ``"predominance"`` takes the hue from the colour of the dominant category and the chroma
+    from its purity, rescaled from ``1/ncat`` (grey) to 1 (the key colour's chroma).
+    ``"entropy"`` takes hue and chroma from ``cmap`` sampled at the pixel's normalised entropy.
     """
     span = None if span is None else (float(span[0]), float(span[1]))
     data = _array(agg)
@@ -68,6 +78,22 @@ def shade(
             color_key = [color_key[c] for c in names]
         if data.dtype != np.uint32:
             raise TypeError("categorical aggregates must be uint32 counts")
+        if shading != "mix":
+            if shading == "entropy":
+                colors = [cmap] if isinstance(cmap, str) else list(cmap)
+            else:
+                colors = list(color_key)
+            return _tf.shade_lightness(
+                data,
+                colors,
+                shading,
+                how,
+                float(alpha),
+                span,
+                (float(lightness[0]), float(lightness[1])),
+                rescale_discrete_levels,
+                parallel,
+            )
         return _tf.shade_categorical(
             data,
             list(color_key),
@@ -81,6 +107,8 @@ def shade(
         )
     if data.ndim != 2:
         raise ValueError("agg must use 2D or 3D coordinates")
+    if shading != "mix":
+        raise ValueError(f"shading={shading!r} needs a (height, width, ncat) count aggregate")
     if isinstance(cmap, tuple) and cmap and isinstance(cmap[0], str):
         cmap = list(cmap)
     elif not isinstance(cmap, (str, tuple, list)):

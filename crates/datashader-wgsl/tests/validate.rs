@@ -54,7 +54,8 @@ fn entry_points() {
             "scan",
             "shade",
             "totals",
-            "cat_shade"
+            "cat_shade",
+            "light_shade"
         ]
     );
     assert_eq!(
