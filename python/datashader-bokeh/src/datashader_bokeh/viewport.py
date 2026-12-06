@@ -102,7 +102,8 @@ class ViewportHybrid:
     ``AggregationService`` over the quantized columns and its ``SpatialIndex``; ``index`` needs
     ``count_box(x_range, y_range, limit)`` and ``select_box(x_range, y_range)`` (a uint64
     bitmask); a ``HilbertIndex`` (columns in Hilbert order, ``spatial_index="hilbert"`` on the
-    service) gives each box's rows as a few contiguous ranges. The service also answers selection and hover requests when ``serve_rows`` is true
+    service) gives each box's rows as a few contiguous ranges. The service also answers
+    selection and hover requests when ``serve_rows`` is true
     (the default when it is the built-in one). Requests carry ``origin``, the renderer's
     ``origin`` (the smallest finite x and y when it is None): the browser stores every region's
     rows as float32 offsets from it, and the service bins from it with the browser's rule.

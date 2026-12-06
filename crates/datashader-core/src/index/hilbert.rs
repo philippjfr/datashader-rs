@@ -127,10 +127,7 @@ impl HilbertCurve {
         let max = (1u32 << HILBERT_BITS) - 1;
         // `as u32` saturates: points below the extent go to cell 0.
         let c = |v: f64, lo: f64, s: f64| (((v - lo) * s) as u32).min(max);
-        Some((
-            c(x, self.extent.x0, self.sx),
-            c(y, self.extent.y0, self.sy),
-        ))
+        Some((c(x, self.extent.x0, self.sx), c(y, self.extent.y0, self.sy)))
     }
 
     /// Distance of a point along the curve, or `None` if a coordinate is NaN or infinite.
@@ -223,7 +220,9 @@ pub struct RowPartition {
 pub fn partitions<T: Float>(x: &[T], y: &[T], rows: usize) -> Result<Vec<RowPartition>, Error> {
     check_len("y", y.len(), x.len())?;
     if rows == 0 {
-        return Err(Error::InvalidQuery("partitions need at least one row each".into()));
+        return Err(Error::InvalidQuery(
+            "partitions need at least one row each".into(),
+        ));
     }
     let part = |(c, (xs, ys)): (usize, (&[T], &[T]))| RowPartition {
         start: c * rows,
@@ -240,7 +239,11 @@ pub fn partitions<T: Float>(x: &[T], y: &[T], rows: usize) -> Result<Vec<RowPart
             .map(part)
             .collect());
     }
-    Ok(x.chunks(rows).zip(y.chunks(rows)).enumerate().map(part).collect())
+    Ok(x.chunks(rows)
+        .zip(y.chunks(rows))
+        .enumerate()
+        .map(part)
+        .collect())
 }
 
 /// Rows `start..end` that hold points of a query. `inside` ranges hold only points in the
@@ -274,6 +277,9 @@ pub struct HilbertIndex {
     eps_x: f64,
     eps_y: f64,
 }
+
+/// A sorted chunk's first and last key and its `(key, count)` runs.
+type ChunkKeys = (u32, u32, Vec<(u32, u32)>);
 
 /// A quadtree node: cell `(cx, cy)` of the grid at order `level`.
 #[derive(Clone, Copy, Debug)]
@@ -328,7 +334,7 @@ impl HilbertIndex {
         };
         // Per chunk: whether its keys are sorted, its first and last key, and its histogram
         // as (key, count) runs, which are few in sorted data.
-        let scan = |(xs, ys): (&[T], &[T])| -> Option<(u32, u32, Vec<(u32, u32)>)> {
+        let scan = |(xs, ys): (&[T], &[T])| -> Option<ChunkKeys> {
             let mut runs: Vec<(u32, u32)> = Vec::new();
             let mut prev = 0u32;
             let mut first = None;
@@ -458,10 +464,26 @@ impl HilbertIndex {
     fn children(n: Node) -> [Node; 4] {
         let (l, x, y) = (n.level + 1, 2 * n.cx, 2 * n.cy);
         [
-            Node { level: l, cx: x, cy: y },
-            Node { level: l, cx: x + 1, cy: y },
-            Node { level: l, cx: x, cy: y + 1 },
-            Node { level: l, cx: x + 1, cy: y + 1 },
+            Node {
+                level: l,
+                cx: x,
+                cy: y,
+            },
+            Node {
+                level: l,
+                cx: x + 1,
+                cy: y,
+            },
+            Node {
+                level: l,
+                cx: x,
+                cy: y + 1,
+            },
+            Node {
+                level: l,
+                cx: x + 1,
+                cy: y + 1,
+            },
         ]
     }
 
@@ -473,9 +495,17 @@ impl HilbertIndex {
         }
         match region.classify(&self.node_rect(n)) {
             Coverage::Outside => {}
-            Coverage::Inside => out.push(RowRange { start: lo, end: hi, inside: true }),
+            Coverage::Inside => out.push(RowRange {
+                start: lo,
+                end: hi,
+                inside: true,
+            }),
             Coverage::Partial if n.level == self.level || hi - lo <= LEAF_POINTS => {
-                out.push(RowRange { start: lo, end: hi, inside: false })
+                out.push(RowRange {
+                    start: lo,
+                    end: hi,
+                    inside: false,
+                })
             }
             Coverage::Partial => {
                 for c in Self::children(n) {
@@ -488,10 +518,22 @@ impl HilbertIndex {
     /// Ranges in row order; adjacent ranges of the same kind are merged.
     fn collect<R: Region + ?Sized>(&self, region: &R) -> Vec<RowRange> {
         let mut out = Vec::new();
-        if self.indexed() == 0 || region.bounds().is_some_and(|b| b.disjoint(&self.curve.extent)) {
+        if self.indexed() == 0
+            || region
+                .bounds()
+                .is_some_and(|b| b.disjoint(&self.curve.extent))
+        {
             return out;
         }
-        self.walk(region, Node { level: 0, cx: 0, cy: 0 }, &mut out);
+        self.walk(
+            region,
+            Node {
+                level: 0,
+                cx: 0,
+                cy: 0,
+            },
+            &mut out,
+        );
         out.sort_unstable_by_key(|r| r.start);
         let mut merged: Vec<RowRange> = Vec::with_capacity(out.len());
         for r in out {
@@ -544,9 +586,11 @@ impl HilbertIndex {
             if r.inside {
                 rows.extend(r.start..r.end);
             } else {
-                rows.extend((r.start..r.end).filter(|&i| {
-                    region.contains(x[i as usize].to_f64(), y[i as usize].to_f64())
-                }));
+                rows.extend(
+                    (r.start..r.end).filter(|&i| {
+                        region.contains(x[i as usize].to_f64(), y[i as usize].to_f64())
+                    }),
+                );
             }
         }
         Ok(rows)
@@ -716,7 +760,11 @@ impl HilbertIndex {
         let mut nodes = BinaryHeap::new();
         nodes.push(std::cmp::Reverse(NearNode {
             d2: 0.0,
-            node: Node { level: 0, cx: 0, cy: 0 },
+            node: Node {
+                level: 0,
+                cx: 0,
+                cy: 0,
+            },
         }));
         while let Some(std::cmp::Reverse(NearNode { d2, node })) = nodes.pop() {
             if d2 > limit || (best.len() == k && d2 > best.peek().unwrap().d2) {
@@ -895,13 +943,9 @@ mod tests {
         let (x, y) = sorted(60_000, 2);
         let index = HilbertIndex::new(&x, &y).unwrap();
         assert_eq!(index.indexed(), x.iter().filter(|v| v.is_finite()).count());
-        let poly = Polygon::from_rings([[
-            [-1.5e7, 3.2e6],
-            [1.5e7, 3.5e6],
-            [0.0, 6.5e6],
-            [-1e7, 5e6],
-        ]])
-        .unwrap();
+        let poly =
+            Polygon::from_rings([[[-1.5e7, 3.2e6], [1.5e7, 3.5e6], [0.0, 6.5e6], [-1e7, 5e6]]])
+                .unwrap();
         let circle = Circle::new(-1.8e7, 3.2e6, 1.5e6).unwrap();
         let mut regions: Vec<Box<dyn Region>> = rects()
             .into_iter()
@@ -912,13 +956,19 @@ mod tests {
         for region in &regions {
             let expect = scan(&x, &y, region.as_ref());
             assert_eq!(index.rows(&x, &y, region.as_ref()).unwrap(), expect);
-            assert_eq!(index.count(&x, &y, region.as_ref(), None).unwrap(), expect.len());
+            assert_eq!(
+                index.count(&x, &y, region.as_ref(), None).unwrap(),
+                expect.len()
+            );
             let mut w = vec![0u64; words_for(x.len())];
             assert_eq!(
                 index.select(&x, &y, region.as_ref(), &mut w).unwrap(),
                 expect.len()
             );
-            assert_eq!(Selection::from_words(x.len(), w).unwrap().to_indices(), expect);
+            assert_eq!(
+                Selection::from_words(x.len(), w).unwrap().to_indices(),
+                expect
+            );
 
             let ranges = index.ranges(region.as_ref());
             assert!(ranges.windows(2).all(|w| w[0].end <= w[1].start));
@@ -970,8 +1020,14 @@ mod tests {
         let index = HilbertIndex::new::<f32>(&[], &[]).unwrap();
         assert_eq!(index.indexed(), 0);
         assert!(index.extent().is_none());
-        assert!(index.rows::<f32, _>(&[], &[], &Rect::new(0.0, 0.0, 1.0, 1.0)).unwrap().is_empty());
-        assert!(index.nearest::<f32>(&[], &[], 0.0, 0.0, 3, None).unwrap().is_empty());
+        assert!(index
+            .rows::<f32, _>(&[], &[], &Rect::new(0.0, 0.0, 1.0, 1.0))
+            .unwrap()
+            .is_empty());
+        assert!(index
+            .nearest::<f32>(&[], &[], 0.0, 0.0, 3, None)
+            .unwrap()
+            .is_empty());
 
         // Every point on one vertical line.
         let x = vec![2.0_f32; 100];
@@ -981,7 +1037,10 @@ mod tests {
         let index = HilbertIndex::with_level(&xs, &ys, 3).unwrap();
         let rect = Rect::new(1.0, 10.0, 3.0, 19.5);
         assert_eq!(index.count(&xs, &ys, &rect, None).unwrap(), 10);
-        assert_eq!(index.rows(&xs, &ys, &rect).unwrap(), scan_f32(&xs, &ys, &rect));
+        assert_eq!(
+            index.rows(&xs, &ys, &rect).unwrap(),
+            scan_f32(&xs, &ys, &rect)
+        );
         assert!(HilbertIndex::with_level(&xs, &ys, 13).is_err());
     }
 
@@ -1022,7 +1081,10 @@ mod tests {
         assert!(expect.len() > 1 << 20);
         let mut w = vec![0u64; words_for(x.len())];
         assert_eq!(index.select(&x, &y, &rect, &mut w).unwrap(), expect.len());
-        assert_eq!(Selection::from_words(x.len(), w).unwrap().to_indices(), expect);
+        assert_eq!(
+            Selection::from_words(x.len(), w).unwrap().to_indices(),
+            expect
+        );
         assert_eq!(index.rows(&x, &y, &rect).unwrap(), expect);
     }
 }

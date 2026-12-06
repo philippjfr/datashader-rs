@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-from datashader_rs import HilbertIndex, RowOrder, Selection, SpatialIndex
+from datashader_rs import HilbertIndex, RowOrder, Selection
 from datashader_rs.server import AggregationService
 
 MANHATTAN = (-8_236_000.0, 4_975_000.0)
@@ -31,8 +31,10 @@ def load(path):
     cols = {}
     for k in ("x", "y", "race"):
         cols[k] = np.load(path / f"{k}.npy")
+        # prepare.py sums the arrays' bytes; a SHA256SUMS from sha256sum sums the files.
+        expected = sums.get(k) or next(v for n, v in sums.items() if n.endswith(f"{k}.npy"))
         digest = hashlib.sha256(cols[k].tobytes()).hexdigest()
-        if sums.get(k, sums.get(f"npy/{k}.npy")) != digest:
+        if digest != expected and hashlib.sha256((path / f"{k}.npy").read_bytes()).hexdigest() != expected:
             raise SystemExit(f"{k}.npy does not match SHA256SUMS: memory or disk corruption")
     return cols, (path / "race_names.txt").read_text().split()
 
@@ -69,11 +71,19 @@ def variant(name, cols, names, kind, repeat, origin):
     )
     index = svc.index
     build_s = time.perf_counter() - t
-    res = {"variant": name, "index_build_s": round(build_s, 2), "index_mb": round(index.nbytes / 1e6, 1), "views": {}}
+    res = {"variant": name, "index_build_s": round(build_s, 2), "index_mb": round(index.nbytes / 1e6, 1)}
+    res["views"] = {}
     aggs = {}
     for vname, span in VIEWS.items():
         xr, yr = view(span)
-        req = {"x_range": xr, "y_range": yr, "width": WIDTH, "height": HEIGHT, "reduction": "count_cat", "column": "race"}
+        req = {
+            "x_range": xr,
+            "y_range": yr,
+            "width": WIDTH,
+            "height": HEIGHT,
+            "reduction": "count_cat",
+            "column": "race",
+        }
         agg, agg_ms = timed(lambda req=req: svc.aggregate(req), repeat)
         aggs[vname] = agg
         rows = np.sort(index.rows_box(xr, yr))
@@ -85,9 +95,9 @@ def variant(name, cols, names, kind, repeat, origin):
         bx = (xr[0] - span, xr[1] + span)
         by = (yr[0] - (yr[1] - yr[0]), yr[1] + (yr[1] - yr[0]))
         if isinstance(index, HilbertIndex):
-            extract = lambda: index.rows_box(bx, by)  # noqa: E731
+            extract = lambda bx=bx, by=by: index.rows_box(bx, by)  # noqa: E731
         else:
-            extract = lambda: np.asarray(  # noqa: E731
+            extract = lambda bx=bx, by=by: np.asarray(  # noqa: E731
                 Selection.from_words(len(cols["x"]), index.select_box(bx, by)).to_indices()
             )
         box_rows, rows_ms = timed(extract, repeat)

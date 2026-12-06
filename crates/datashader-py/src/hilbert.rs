@@ -45,14 +45,19 @@ macro_rules! with_xy {
     };
 }
 
+type Pair<'py, T> = (Bound<'py, PyArray1<T>>, Bound<'py, PyArray1<T>>);
+type Partitions<'py> = (Bound<'py, PyArray2<u64>>, Bound<'py, PyArray2<f64>>);
+
 fn contiguous_pair<'py, T: numpy::Element>(
     x: &Bound<'py, PyAny>,
     y: &Bound<'py, PyAny>,
-) -> PyResult<Option<(Bound<'py, PyArray1<T>>, Bound<'py, PyArray1<T>>)>> {
+) -> PyResult<Option<Pair<'py, T>>> {
     match (x.cast::<PyArray1<T>>(), y.cast::<PyArray1<T>>()) {
         (Ok(xa), Ok(ya)) => {
             if !(xa.is_contiguous() && ya.is_contiguous()) {
-                return Err(PyValueError::new_err("coordinate arrays must be contiguous"));
+                return Err(PyValueError::new_err(
+                    "coordinate arrays must be contiguous",
+                ));
             }
             Ok(Some((xa.clone(), ya.clone())))
         }
@@ -231,8 +236,9 @@ impl HilbertIndex {
         limit: Option<usize>,
     ) -> PyResult<usize> {
         let r = rect(x_range, y_range);
-        with_xy!(self, py, |xs, ys| py.detach(|| self.index.count(xs, ys, &r, limit)))
-            .map_err(value_error)
+        with_xy!(self, py, |xs, ys| py
+            .detach(|| self.index.count(xs, ys, &r, limit)))
+        .map_err(value_error)
     }
 
     /// Rows inside a polygon (even-odd rule), as a uint64 bitmask; see
@@ -274,8 +280,10 @@ impl HilbertIndex {
         k: usize,
         max_dist: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray1<u32>>> {
-        let rows = with_xy!(self, py, |xs, ys| self.index.nearest(xs, ys, x, y, k, max_dist))
-            .map_err(value_error)?;
+        let rows = with_xy!(self, py, |xs, ys| self
+            .index
+            .nearest(xs, ys, x, y, k, max_dist))
+        .map_err(value_error)?;
         Ok(PyArray1::from_vec(py, rows))
     }
 
@@ -298,7 +306,7 @@ pub fn partitions<'py>(
     x: &Bound<'py, PyAny>,
     y: &Bound<'py, PyAny>,
     rows: usize,
-) -> PyResult<(Bound<'py, PyArray2<u64>>, Bound<'py, PyArray2<f64>>)> {
+) -> PyResult<Partitions<'py>> {
     fn run<T: Float + numpy::Element>(
         py: Python<'_>,
         xa: &Bound<'_, PyArray1<T>>,

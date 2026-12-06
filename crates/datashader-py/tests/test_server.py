@@ -489,7 +489,8 @@ def test_narrow_views_aggregate_the_index_rows(origin, dtype, spatial_index):
     svc = AggregationService(
         x, y, {"v": v, "cat": cat}, origin=origin, index_share=0.2, spatial_index=spatial_index
     )
-    assert type(svc.index).__name__ == {"grid": "SpatialIndex", "hilbert": "HilbertIndex"}[spatial_index]
+    kinds = {"grid": "SpatialIndex", "hilbert": "HilbertIndex"}
+    assert type(svc.index).__name__ == kinds[spatial_index]
     full = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0)
     calls = []
     server.register_backend(

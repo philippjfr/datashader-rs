@@ -121,6 +121,23 @@ def test_small_views_ship_their_rows_and_box():
     assert request["origin"] == h.origin == tuple(r.origin) == (h.columns["x"].min(), h.columns["y"].min())
 
 
+def test_a_hilbert_index_ships_the_same_rows():
+    rs = pytest.importorskip("datashader_rs")
+    data = make(20_000, seed=3)
+    x, y = np.asarray(data["x"], np.float32), np.asarray(data["y"], np.float32)
+    order = rs.RowOrder.hilbert(x, y)
+    data = {k: (order.apply(np.asarray(v)) if k != "cat" else v.take(order.order)) for k, v in data.items()}
+    r = renderer(agg="count")
+    agg = Recorder()
+    index = rs.HilbertIndex(order.apply(x), order.apply(y))
+    h = ViewportHybrid(r, data, aggregate=agg, index=index, budget=2000, min_margin=0.5, max_margin=0.5)
+    ask(r, (4, 5), (4, 5))
+    rows = in_box(h, ((3.5, 5.5), (3.5, 5.5)))
+    assert 0 < len(rows) <= 2000 and h.shipped_rows == len(rows)
+    for k, col in h.columns.items():
+        np.testing.assert_array_equal(r.source.data[k], col[rows])
+
+
 def test_a_held_box_is_not_sent_again():
     r = renderer(agg="count")
     h, agg, _ = hybrid(r, budget=200, min_margin=0.5, max_margin=0.5)
