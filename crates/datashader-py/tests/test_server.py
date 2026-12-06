@@ -14,6 +14,7 @@ from datashader_rs import (
     encode_aggregate,
     mixing,
     server,
+    summary,
 )
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
@@ -88,6 +89,59 @@ def test_service_count_cat_matches_datashader(df):
     np.testing.assert_array_equal(agg, expected)
     totals = agg.sum(axis=2)
     assert header["span"] == (totals[totals > 0].min(), totals.max())
+
+
+@pytest.mark.parametrize(
+    ("kind", "wire"), [("predominance", "predominance"), ("entropy", "entropy_count")]
+)
+def test_service_summary(df, kind, wire):
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]})
+    counts = svc.aggregate(request("count_cat", "cat"))
+    expected = summary(counts, kind)
+    agg, header = decode_aggregate(svc.handle({**request("count_cat", "cat"), "summary": kind}))
+    assert header["reduction"] == wire and header["ncat"] == 5 and header["id"] == 7
+    assert agg.shape == expected.shape == (len(expected), HEIGHT, WIDTH)
+    np.testing.assert_array_equal(agg, expected)
+    np.testing.assert_array_equal(agg[0], counts.sum(axis=2))
+    assert header["span"] == (agg[0][agg[0] > 0].min(), agg[0].max())
+    mask = np.arange(len(df)) % 3 == 0
+    masked = svc.aggregate({**request("count_cat", "cat"), "summary": kind}, mask=mask)
+    np.testing.assert_array_equal(
+        masked.data, summary(svc.aggregate(request("count_cat", "cat"), mask=mask), kind)
+    )
+    # Only count_cat requests are summarized, and unknown summaries are ignored.
+    agg, header = decode_aggregate(svc.handle({**request("count", None), "summary": kind}))
+    assert header["reduction"] == "count" and agg.shape == (HEIGHT, WIDTH)
+    agg, header = decode_aggregate(svc.handle({**request("count_cat", "cat"), "summary": "mix"}))
+    assert header["reduction"] == "count_cat"
+    # Pyramid previews are summarized on the way out too.
+    svc.pyramid("count_cat", "cat")
+    req = {**request("count_cat", "cat"), "summary": kind}
+    full, _ = decode_aggregate(svc.preview(request("count_cat", "cat"), min_rows=0))
+    agg, header = decode_aggregate(svc.preview(req, min_rows=0))
+    assert header["reduction"] == wire
+    np.testing.assert_array_equal(agg, summary(full, kind))
+
+
+@pytest.mark.parametrize("kind", ["predominance", "entropy"])
+def test_index_rows_are_summarized(kind):
+    rng = np.random.default_rng(5)
+    n = 200_000
+    x, y = rng.normal(0, 10, n), rng.normal(0, 10, n)
+    cat = pd.Categorical.from_codes(rng.integers(0, 4, n), list("abcd"))
+    svc = AggregationService(x, y, {"cat": cat}, index_share=0.2)
+    req = {
+        "id": 3,
+        "x_range": [-2.0, 2.0],
+        "y_range": [-1.5, 1.5],
+        "width": 64,
+        "height": 48,
+        "reduction": "count_cat",
+        "column": "cat",
+    }
+    svc.index  # noqa: B018
+    got, _ = decode_aggregate(svc.handle({**req, "summary": kind}))
+    np.testing.assert_array_equal(got, summary(svc.aggregate(req), kind))
 
 
 @pytest.mark.parametrize("value_dtype", ["float64", "float32"])

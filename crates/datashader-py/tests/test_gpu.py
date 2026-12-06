@@ -317,6 +317,41 @@ def test_server_backend_keeps_columns_resident(data):
     np.testing.assert_array_equal(gpu.aggregate(req, mask=mask), cpu.aggregate(req, mask=mask))
 
 
+@pytest.mark.parametrize("kind", ["predominance", "entropy"])
+def test_server_backend_summaries_on_the_device(data, kind):
+    from datashader_rs import server, summary
+
+    x, y, _, codes = data
+    cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
+    gpu = server.AggregationService(x, y, {"cat": cat}, backend="gpu")
+    cpu = server.AggregationService(x, y, {"cat": cat})
+    req = {
+        "x_range": X_RANGE,
+        "y_range": Y_RANGE,
+        "width": W,
+        "height": H,
+        "reduction": "count_cat",
+        "column": "cat",
+        "summary": kind,
+    }
+    got, want = gpu.aggregate(req), cpu.aggregate(req)
+    assert isinstance(got, server.CategorySummary) and got.ncat == want.ncat == 8
+    assert got.reduction == want.reduction
+    expected = summary(cpu.aggregate({**req, "summary": None}), kind)
+    np.testing.assert_array_equal(want.data, expected)
+    if kind == "predominance":
+        np.testing.assert_array_equal(got.data, expected)
+    else:
+        np.testing.assert_array_equal(got.data[0], expected[0])
+        diff = np.abs(got.data[1].astype(np.int64) - expected[1].astype(np.int64))
+        assert diff.max() <= 1
+    # A mask goes through the count_cat kernel and is summarized on the CPU.
+    mask = np.arange(len(x)) % 3 == 0
+    np.testing.assert_array_equal(
+        gpu.aggregate(req, mask=mask).data, cpu.aggregate(req, mask=mask).data
+    )
+
+
 def test_server_backend_evicts_before_hitting_the_memory_limit():
     """Each value column is its own resident upload; once those fill the memory limit, a new
     column evicts older uploads instead of failing."""
