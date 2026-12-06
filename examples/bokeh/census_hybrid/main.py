@@ -157,13 +157,24 @@ def on_answered(request):
         box=renderer.resident_region,
         shipped=hybrid.shipped,
         shipped_rows=hybrid.shipped_rows,
+        prefetched=hybrid.prefetched,
+        cancelled=hybrid.cancelled,
+        chunks=hybrid.chunks,
     )
     update()
 
 
 renderer.on_aggregate_answered(on_answered)
 renderer.on_change("capabilities", lambda attr, old, new: log_event("capabilities", caps=new, budget=hybrid.max_rows))
-renderer.on_change("resident_region", lambda attr, old, new: update())
+
+
+def on_region(attr, old, new):
+    if new is not None:
+        log_event("resident", box=new, rows=len(renderer.source.data["x"]), shipped=hybrid.shipped)
+    update()
+
+
+renderer.on_change("resident_region", on_region)
 log_event(
     "session_start",
     rows=hybrid.rows,

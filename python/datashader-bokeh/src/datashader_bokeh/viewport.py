@@ -12,7 +12,7 @@ and zooms that stay inside the box are aggregated in the browser without a round
 sends the next aggregate request, which ships a new box or goes back to server aggregates.
 
 In a Bokeh server session a box goes out in chunks, one in flight at a time (the browser
-acknowledges each through ``received_rows``), so aggregates for the views the user moves on to
+acknowledges them through ``received_rows``), so aggregates for the views the user moves on to
 are not queued behind one large message. The browser uploads each chunk as it arrives and keeps
 drawing server frames until ``resident_region`` is set, after the last chunk. While the user zooms
 in towards a view that would get a box, the box for the view one zoom step ahead is shipped
@@ -48,6 +48,9 @@ DEFAULT_BOX_FRACTION = 0.25
 #: Rows per message when a box is streamed: small enough that an aggregate sent after a chunk
 #: waits only for that chunk.
 DEFAULT_CHUNK_ROWS = 262_144
+#: Chunks sent before the browser acknowledges the first of them, so the link is not idle
+#: while an acknowledgement travels back.
+CHUNKS_IN_FLIGHT = 2
 #: How far ahead a box is prefetched while zooming in: for the view this many times narrower.
 DEFAULT_PREFETCH_ZOOM = 2.0
 #: A request this much narrower than the last one counts as zooming in.
@@ -144,8 +147,8 @@ class ViewportHybrid:
     the exact aggregate replaces when it is done. Views with fewer than ``preview_min_rows`` rows
     are cheap to aggregate exactly and get no preview.
 
-    In a Bokeh server session a box is streamed ``chunk_rows`` rows at a time, the next chunk
-    once the browser acknowledges the last, and ``resident_region`` is set after the last one.
+    In a Bokeh server session a box is streamed ``chunk_rows`` rows at a time, at most two chunks
+    ahead of the browser's acknowledgements, and ``resident_region`` is set after the last one.
     Outside a session the box is sent at once. ``prefetch_zoom`` (None to turn it off) ships the
     box for the view that many times narrower, about the point the last two requests zoomed
     about, while requests keep narrowing and their own views are still too wide for a box.
@@ -286,11 +289,17 @@ class ViewportHybrid:
         self._pending = None
         xr, yr = request["x_range"], request["y_range"]
         last, self._last_view = self._last_view, (xr, yr)
+        narrowing = widening = False
+        if last is not None:
+            rx, ry = _span(xr) / _span(last[0]), _span(yr) / _span(last[1])
+            narrowing, widening = rx < ZOOM_IN and ry < ZOOM_IN, rx > 1 / ZOOM_IN or ry > 1 / ZOOM_IN
         if not self._holds(xr, yr):
-            found = self.box_for(xr, yr)
+            found = None
             prefetch = False
-            if found is None:
-                found, prefetch = self._prefetch(last, xr, yr), True
+            if not self._on_its_way(xr, yr):
+                found = self.box_for(xr, yr)
+                if found is None and narrowing:
+                    found, prefetch = self._prefetch(last, xr, yr), True
             if found is not None:
                 box, n = found
                 rows = _rows(self.index.select_box(*box), self.rows)
@@ -298,18 +307,28 @@ class ViewportHybrid:
                     raise RuntimeError(f"the index counted {n} rows in {box} but selected {len(rows)}")
                 self._pending = (box, {k: v[rows] for k, v in self.columns.items()}, prefetch)
                 log.debug("ViewportHybrid: sending %d rows in %s%s", n, box, " ahead" if prefetch else "")
-            elif self._stream is not None:
-                # Neither this view nor the next zoom step needs the box on its way: stop it.
+            elif self._stream is not None and (widening or not self._on_its_way(xr, yr)):
+                # Zooming out of the box on its way, or panning off it: it is not needed.
                 self._pending = "cancel"
         return self._aggregate(self.columns, {**request, "origin": self.origin})
 
+    def _on_its_way(self, x_range, y_range):
+        """Whether a box still being sent holds the view's centre.
+
+        The user is heading into it (a zoom step it was prefetched for, or a pan that has not
+        left it yet): another box would only start the transfer again.
+        """
+        if self._stream is None:
+            return False
+        x0, x1, y0, y1 = self._stream["region"]
+        cx, cy = (x_range[0] + x_range[1]) / 2, (y_range[0] + y_range[1]) / 2
+        return x0 <= cx <= x1 and y0 <= cy <= y1
+
     def _prefetch(self, last, x_range, y_range):
-        """The box for the view one zoom step ahead, while requests keep narrowing, or None."""
-        if self.prefetch_zoom is None or last is None or not self.client_rows_allowed:
+        """The box for the view one zoom step ahead, or None."""
+        if self.prefetch_zoom is None or not self.client_rows_allowed:
             return None
         (lx, ly), z = last, self.prefetch_zoom
-        if not (_span(x_range) < ZOOM_IN * _span(lx) and _span(y_range) < ZOOM_IN * _span(ly)):
-            return None
         ahead = (_zoom(x_range, _anchor(lx, x_range), z), _zoom(y_range, _anchor(ly, y_range), z))
         if self._holds(*ahead):
             return None
@@ -368,7 +387,7 @@ class ViewportHybrid:
             self.chunks += 1
             return
         r.incoming_rows = n
-        self._stream = {"region": self.region, "subset": subset, "rows": n, "sent": 0}
+        self._stream = {"region": self.region, "subset": subset, "rows": n, "sent": 0, "acked": 0}
         self._send()
 
     def _send(self):
@@ -384,11 +403,13 @@ class ViewportHybrid:
 
     def _received(self, rows):
         s = self._stream
-        # Only the acknowledgement of the chunk in flight moves things on.
-        if s is None or rows != s["sent"]:
+        # Only an acknowledgement of this box's chunks moves things on.
+        if s is None or rows is None or not s["acked"] < rows <= s["sent"]:
             return
-        if s["sent"] < s["rows"]:
+        s["acked"] = rows
+        if rows == s["rows"]:
+            self._stream = None
+            self.renderer.resident_region = s["region"]
+            return
+        while s["sent"] < s["rows"] and s["sent"] - rows < CHUNKS_IN_FLIGHT * self.chunk_rows:
             self._send()
-            return
-        self._stream = None
-        self.renderer.resident_region = s["region"]

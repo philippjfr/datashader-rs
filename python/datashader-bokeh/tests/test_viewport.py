@@ -376,12 +376,31 @@ def test_moving_away_stops_a_prefetch_on_its_way():
     zoom_in(r, h, (5, 5), [3.2, 1.6])
     assert h.prefetched == 1 and h.region is not None and r.resident_region is None
     ack(r)
+    # The same view again (the full-resolution frame after a coarse one) and the next zoom step
+    # keep the box on its way rather than starting another.
+    ask(r, (4.2, 5.8), (4.2, 5.8), rid=2)
+    ask(r, (4.45, 5.55), (4.45, 5.55), rid=3)
+    assert h.shipped == 1 and h.cancelled == 0 and h._stream is not None
     sent = len(r.source.data["x"])
     # Zooming back out: the box is not needed any more.
-    ask(r, (1.6, 8.4), (1.6, 8.4), rid=2)
+    ask(r, (1.6, 8.4), (1.6, 8.4), rid=4)
     assert h.cancelled == 1 and h.region is None
     ack(r)
     assert len(r.source.data["x"]) == sent and r.resident_region is None
+
+
+def test_panning_off_a_box_on_its_way_stops_it():
+    data = make(20_000, seed=2)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=1000, min_margin=0.25, max_margin=0.25, chunk_rows=100)
+    _doc, _session = in_session(r)
+    zoom_in(r, h, (5, 5), [3.2, 1.6])
+    assert h.prefetched == 1 and h._stream is not None
+    # A pan of the same span whose centre is still inside the box keeps it; one that leaves it stops it.
+    ask(r, (4.6, 6.2), (4.2, 5.8), rid=2)
+    assert h.cancelled == 0
+    ask(r, (6.2, 7.8), (4.2, 5.8), rid=3)
+    assert h.cancelled == 1 and h._stream is None and h.shipped == 1
 
 
 def test_default_budget_follows_the_capability_report():
