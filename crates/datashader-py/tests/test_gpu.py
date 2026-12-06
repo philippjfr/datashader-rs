@@ -146,6 +146,34 @@ def test_selection_count_cat_and_split_match_core(data, points):
         points.aggregate(*args, "count", selection=datashader_rs.Selection(len(x) + 1))
 
 
+def test_assign_label_matches_core(data):
+    x, y, v, codes = data
+    # Its own points: the shared fixture's codes must stay as uploaded.
+    pts = dg.Points(x, y, codes=codes)
+    labels = codes.copy()
+    args = (X_RANGE, Y_RANGE, W, H)
+    edits = [
+        (datashader_rs.select(v, "lt", 0.0), 9),
+        (datashader_rs.select(v, "isnan"), -1),
+        (datashader_rs.Selection.full(len(x)), 0),
+        (datashader_rs.Selection.from_indices(len(x), np.arange(0, len(x), 7)), 3),
+        (datashader_rs.Selection(len(x)), 5),
+    ]
+    for sel, label in edits:
+        assert pts.assign_label(sel, label) >= 0
+        datashader_rs.assign_label(labels, sel, label)
+        np.testing.assert_array_equal(pts.read_codes(), labels)
+        np.testing.assert_array_equal(
+            pts.count_cat(10, *args), datashader_rs.points_count_cat(x, y, labels, 10, *args)
+        )
+    assert set(np.unique(labels)) == {0, 3}
+    with pytest.raises(ValueError):
+        pts.assign_label(datashader_rs.Selection(len(x) + 1), 1)
+    with pytest.raises(ValueError, match="codes"):
+        dg.Points(x, y).assign_label(datashader_rs.Selection(len(x)), 1)
+    assert dg.Points(x, y).read_codes() is None
+
+
 def test_resident_points_serve_many_views(data, points):
     """Zooming and panning reuse the upload; each view matches core on its own canvas. The
     points have values, so count counts the non-NaN ones, as core does."""

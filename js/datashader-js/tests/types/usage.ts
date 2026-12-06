@@ -116,3 +116,10 @@ export async function queries(pts: Points, lasso: Float64Array, earlier: Selecti
   await pts.selectWhere('gene', 'gt', [2]);
   return high.count() + sel.count();
 }
+
+export async function labels(pts: Points, lasso: Selection): Promise<Int32Array> {
+  await pts.assignLabel(lasso, 3);
+  // @ts-expect-error labels are numbers
+  await pts.assignLabel(lasso, 'tumor');
+  return pts.readCategories();
+}

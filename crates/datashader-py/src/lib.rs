@@ -17,7 +17,7 @@ mod stats;
 
 use columns::{with_floats, Column};
 use datashader_core::{Canvas, Error, Options, Output, Reduction, Strategy};
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
+use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -160,6 +160,23 @@ fn points_count_split<'py>(
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
 
+/// Live labeling: set `codes[i] = label` for every row of `selection` in place and return
+/// how many codes changed. `codes` is a writable contiguous int32 array of `len(selection)`
+/// rows, the label column `points_count_cat` reads; a negative label leaves rows out of it,
+/// so -1 works as "unlabeled". Same result as `datashader_rs.gpu.Points.assign_label`.
+#[pyfunction]
+fn assign_label(
+    py: Python<'_>,
+    mut codes: PyReadwriteArray1<'_, i32>,
+    selection: PyRef<'_, selection::Selection>,
+    label: i32,
+) -> PyResult<usize> {
+    let cs = codes.as_slice_mut()?;
+    let sel = &selection.0;
+    py.detach(|| datashader_core::selection::assign_label(cs, sel, label))
+        .map_err(value_error)
+}
+
 /// The explicit strategy that `strategy="auto"` would run, e.g. `"tiled_packed"`.
 #[pyfunction]
 #[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, parallel=true))]
@@ -189,6 +206,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
+    m.add_function(wrap_pyfunction!(assign_label, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
     m.add_function(wrap_pyfunction!(selection::select, m)?)?;
     m.add_function(wrap_pyfunction!(query::query, m)?)?;

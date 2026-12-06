@@ -49,6 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Output, Reduction};
+pub use label::Labeler;
 #[cfg(not(target_arch = "wasm32"))]
 pub use mask::{aggregate_filtered, count_cat_filtered, count_split};
 pub use mask::{
@@ -56,6 +57,7 @@ pub use mask::{
 };
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
+mod label;
 mod mask;
 mod select;
 use wgpu::util::DeviceExt;
@@ -475,11 +477,23 @@ impl Context {
         empty: u32,
         f: impl Fn(&S) -> u32 + Sync,
     ) -> Result<Tracked, Error> {
+        self.storage_with(label, src, empty, wgpu::BufferUsages::empty(), f)
+    }
+
+    /// [`storage_from`](Self::storage_from) with `usage` added to `STORAGE`.
+    fn storage_with<S: Sync>(
+        &self,
+        label: &str,
+        src: &[S],
+        empty: u32,
+        usage: wgpu::BufferUsages,
+        f: impl Fn(&S) -> u32 + Sync,
+    ) -> Result<Tracked, Error> {
         let bytes = src.len().max(1) * 4;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes as u64,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | usage,
             mapped_at_creation: true,
         });
         let buf = self.tracked(buf, bytes);
@@ -812,10 +826,13 @@ impl Points {
     }
 
     /// Adds one category code per point for [`count_cat`]; codes outside `0..ncat` are skipped.
+    /// The codes stay mutable on the GPU as a label column (see [`Labeler`]).
     pub fn with_codes(mut self, ctx: &Context, codes: &[i32]) -> Result<Self, Error> {
         check_len("codes", codes.len(), self.n as usize)?;
         ctx.check_budget(&[(codes.len().max(1) * 4, true)])?;
-        self.codes = Some(ctx.storage_from("codes", codes, u32::MAX, |&c| c as u32)?);
+        // COPY_SRC so the label column can be read back after Labeler edits.
+        let usage = wgpu::BufferUsages::COPY_SRC;
+        self.codes = Some(ctx.storage_with("codes", codes, u32::MAX, usage, |&c| c as u32)?);
         ctx.check()?;
         Ok(self)
     }
