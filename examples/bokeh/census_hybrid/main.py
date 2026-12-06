@@ -10,7 +10,9 @@ people for the browser, then ships them and the browser takes over inside that b
 ``CENSUS_BACKEND`` picks the server's backend for wide views, ``gpu`` (the default when there is
 one) or ``cpu``; views holding fewer than ``CENSUS_INDEX_ROWS`` people are aggregated from the
 rows the spatial index finds, on the CPU. Every server frame is logged as a JSON line to
-``CENSUS_EVENTS`` (default ``census_events.jsonl`` next to this file).
+``CENSUS_EVENTS`` (default ``census_events.jsonl`` next to this file). ``CENSUS_SHADING`` picks
+the count_cat shading: ``predominance`` (the default: hue of the largest group, saturation from
+its share, lightness from the number of people), ``mix`` or ``entropy``.
 """
 
 import json
@@ -33,6 +35,7 @@ EVENTS = Path(os.environ.get("CENSUS_EVENTS", Path(__file__).parent / "census_ev
 _ratio = os.environ.get("CENSUS_PIXEL_RATIO", "1")
 SERVER_PIXEL_RATIO = None if _ratio == "device" else float(_ratio)
 BACKGROUND = os.environ.get("CENSUS_BACKGROUND", "1") != "0"
+SHADING = os.environ.get("CENSUS_SHADING", "predominance")
 ds = dataset()
 session = f"{time.time():.3f}"
 
@@ -67,6 +70,8 @@ renderer = DatashaderRenderer(
     agg="count_cat",
     how="eq_hist",
     color_key=ds.colors,
+    shading=SHADING,
+    cmap="bmy",
     origin=ds.origin,
     data_bounds=ds.bounds,
     server_pixel_ratio=SERVER_PIXEL_RATIO,
