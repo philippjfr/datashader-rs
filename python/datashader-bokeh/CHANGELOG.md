@@ -4,6 +4,7 @@
 
 First release.
 
+- `ViewportHybrid` streams a box in chunks that interleave with aggregate frames (none is sent while a frame is being answered) and caps a box at `box_seconds` of transfer at the browser's bandwidth (1 s by default). The browser uploads each chunk as it arrives and keeps drawing server frames until the whole box is resident. While the user zooms in, the box for the next zoom step is sent ahead of time, and stopped if they zoom out or pan away.
 - In server mode, a count_cat `DatashaderRenderer` shaded with `predominance` or `entropy` asks for that shading's summary instead of every category's count (unless a `DatashaderHoverTool` shows the counts), and decodes server frames in a Web Worker. With WebGPU it shades those summaries on the GPU.
 - Server mode can answer in two stages: `on_aggregate_request(callback, preview=)` sends a preview at once and the aggregate replaces it (`stage_counts`). `ViewportHybrid` previews from the service's aggregate pyramid. The browser keeps the widest server frame as an underlay for areas the last frame does not cover, and records per request the time to first and to exact frame (`stats.stages`).
 - `DatashaderRenderer`, a Bokeh renderer that aggregates and shades points in the browser with datashader-js on WebGPU, falling back to the CPU, and re-aggregates on every pan and zoom.
