@@ -13,6 +13,7 @@ for clients that shade the aggregate themselves and encodes it in the aggregate 
 `column_stats`, `category_counts` and `histogram` summarize the selected rows, and the
 ``selection`` argument of `points_aggregate` and `points_count_cat` aggregates only them.
 `points_count_split` counts selected and unselected rows as two categories per pixel.
+`read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 `quantize` packs coordinates into 16 bits per axis (`Quantized`) for clients that keep 4 bytes
 a point and fetch full-precision tiles on deep zoom.
 """
@@ -36,10 +37,12 @@ from ._native import (
     query,
     select,
 )
+from .arrow import ArrowTable, read_ipc
 from .server import AggregationService
 
 __all__ = [
     "AggregationService",
+    "ArrowTable",
     "Quantized",
     "RowOrder",
     "Selection",
@@ -56,5 +59,6 @@ __all__ = [
     "points_count_split",
     "quantize",
     "query",
+    "read_ipc",
     "select",
 ]

@@ -5,7 +5,7 @@ one JSON file (schema in docs/benchmarks.md). From the repository root, with
 crates/datashader-wasm/pkg built, under the browser lock:
 
     scripts/browser-lock.sh --exclusive ./to.sh 3600 pixi run --frozen -e js \\
-        python benchmarks/targets.py [--sizes 1e6 1e7] [--backends webgpu wasm cpu]
+        python benchmarks/targets.py [--sizes 1e6 1e7] [--backends webgpu wasm worker cpu]
 
     pixi run --frozen -e js python benchmarks/targets.py --markdown RESULTS.json
 
@@ -44,7 +44,7 @@ HERE = Path(__file__).resolve().parent
 SCHEMA = "datashader-rs/bench-targets"
 VERSION = 1
 COLUMNS = {"x_f32": np.float32, "y_f32": np.float32, "cat_u8": np.uint8}
-BACKENDS = ["webgpu", "wasm", "cpu"]
+BACKENDS = ["webgpu", "wasm", "worker", "cpu"]
 MAX_POINTS = 100_000_000
 # Above this many points a run needs MEM_GB available (AGENTS.md).
 MEM_CHECK_POINTS = 1_000_000
@@ -67,7 +67,7 @@ TARGETS = {
             10_000_000: {
                 "metric": "lasso_ms_median",
                 "unit": "ms",
-                "goal": {"webgpu": ("<", 100), "wasm": ("<", 100)},
+                "goal": {"webgpu": ("<", 100), "wasm": ("<", 100), "worker": ("<", 100)},
             }
         },
         "default_metric": ("lasso_ms_median", "ms"),
@@ -96,7 +96,7 @@ TARGETS = {
             10_000_000: {
                 "metric": "total_ms",
                 "unit": "ms",
-                "goal": {"webgpu": ("<", 5000), "wasm": ("<", 5000)},
+                "goal": {"webgpu": ("<", 5000), "wasm": ("<", 5000), "worker": ("<", 5000)},
             }
         },
         "default_metric": ("total_ms", "ms"),
@@ -376,8 +376,9 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
         try:
             page.goto(f"{base}/blank.html")
             page.evaluate(
-                "async () => { window.bench = await import('/_bench/scenarios.js'); "
-                "return bench.init(); }"
+                "async (workers) => { window.bench = await import('/_bench/scenarios.js'); "
+                "return bench.init({workers}); }",
+                args.workers,
             )
             if scenario == "load":
                 cdp = page.context.new_cdp_session(page)
@@ -575,6 +576,7 @@ def suite(args):
             "canvas": [args.width, args.height],
             "frames": args.frames,
             "runs": args.runs,
+            "workers": args.workers,
             "lasso_repeats": args.repeats,
             "network_mbits": args.mbits,
             "network_latency_ms": args.latency_ms,
@@ -641,6 +643,7 @@ def main(argv=None):
         "--generate-into", type=Path, default=Path("~/scratch/bench-targets").expanduser()
     )
     p.add_argument("--out", type=Path, help="JSON output (default: <data>/results/...)")
+    p.add_argument("--workers", type=int, help="worker pool size (default: cores, at most 8)")
     p.add_argument("--width", type=int, default=1200)
     p.add_argument("--height", type=int, default=800)
     p.add_argument("--frames", type=int, default=30, help="views in the pan/zoom path")

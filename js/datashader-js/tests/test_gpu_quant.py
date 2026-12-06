@@ -5,7 +5,7 @@ WebGPU upload with the same origin."""
 import numpy as np
 import pytest
 
-from conftest import enable_wasm
+from conftest import enable_wasm, enable_worker
 
 pytestmark = pytest.mark.gpu
 
@@ -22,6 +22,7 @@ RUN = """async ({views, deep, aggs}) => {
   const gq = await ds.uploadQuantized(q, v, {backend: 'webgpu', ...opts});
   const wq = await ds.uploadQuantized(q, v, {backend: 'wasm', ...opts});
   const cq = await ds.uploadQuantized(q, v, {backend: 'cpu', ...opts});
+  const kq = await ds.uploadQuantized(q, v, {backend: 'worker', ...opts});
   const full = await ds.upload(x, y, v, {backend: 'webgpu', origin: q.origin, ...opts});
   // What a server's Quantized.tile_rows would send for a set of tiles.
   let fetched = 0;
@@ -57,7 +58,9 @@ RUN = """async ({views, deep, aggs}) => {
         const a = await cv.points(gq, null, {agg});
         const b = await cv.points(wq, null, {agg});
         const cc = await cv.points(cq, null, {agg});
-        out.push({kind: 'plain', agg, backend: a.backend, ref: diff(agg, a.data, b.data), cpu: diff(agg, a.data, cc.data)});
+        const kk = await cv.points(kq, null, {agg});
+        out.push({kind: 'plain', agg, backend: a.backend, ref: diff(agg, a.data, b.data),
+                  cpu: diff(agg, a.data, cc.data), worker: diff(agg, a.data, kk.data)});
       }
     }
     const refined = [];
@@ -89,7 +92,7 @@ RUN = """async ({views, deep, aggs}) => {
     };
     return {out, refined, fetched, errors, live: (await ds.gpuStats()).liveBuffers};
   } finally {
-    for (const p of [gq, wq, cq, full]) p.destroy();
+    for (const p of [gq, wq, cq, kq, full]) p.destroy();
   }
 }"""
 
@@ -135,6 +138,7 @@ def columns(n, seed):
 
 def test_quantized_webgpu_matches_wasm_and_refines_exactly(ds_page, require_webgpu):
     enable_wasm(ds_page)
+    enable_worker(ds_page)
     x, y, v, c = columns(200_003, 5)
     codes, (ox, oy), (sx, sy) = quantize(x, y)
     cols = {
@@ -165,7 +169,7 @@ def test_quantized_webgpu_matches_wasm_and_refines_exactly(ds_page, require_webg
     assert len(res["out"]) == (len(views) + len(deep)) * len(AGGS) + 1
     for r in res["out"]:
         what = f"{r['kind']} {r['agg']}"
-        for name in ("ref", "cpu"):
+        for name in ("ref", "cpu", "worker"):
             if name in r:
                 d = r[name]
                 assert d["len"] and d["bad"] == 0, f"{what} vs {name}: {d}"

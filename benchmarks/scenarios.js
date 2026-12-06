@@ -15,12 +15,38 @@ async function column(base, name, n, Ctor) {
   return new Ctor(buf);
 }
 
-/** Loads datashader.js (and the WASM backend) as window.ds. */
-export async function init() {
+/** Loads datashader.js (and the WASM and worker backends) as window.ds. */
+export async function init({ workers = null } = {}) {
   const ds = await import('/src/datashader.js');
   await import('/src/wasm.js');
+  const { registerWorkerBackend } = await import('/src/worker.js');
+  if (workers) registerWorkerBackend({ workers });
   window.ds = ds;
   return { backends: ds.backends() };
+}
+
+/**
+ * Tracks the longest stretch the main thread went without running a timer: what an app
+ * would see as a frozen page. `stop()` resolves to it in ms once a final tick has run.
+ */
+function stallMeter() {
+  let last = performance.now();
+  let gap = 0;
+  let on = true;
+  const tick = () => {
+    const t = performance.now();
+    gap = Math.max(gap, t - last);
+    last = t;
+    if (on) setTimeout(tick, 0);
+  };
+  setTimeout(tick, 0);
+  return {
+    async stop() {
+      await new Promise((r) => setTimeout(r, 10));
+      on = false;
+      return gap;
+    },
+  };
 }
 
 /** Fetches the columns into window.cols (untimed, used by every scenario except load). */
@@ -116,6 +142,7 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
     for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, at(views[i % views.length]), tgt, agg)).agg.destroy?.();
     const aggMs = [];
     const frameMs = [];
+    const stall = stallMeter();
     const t0 = performance.now();
     for (const v of views) {
       const f = await frame(ds, pts, backend, at(v), tgt, agg);
@@ -126,8 +153,10 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
       await new Promise((r) => setTimeout(r, 0));
     }
     const wall = performance.now() - t0;
+    const mainStall = await stall.stop();
     return {
       frames,
+      main_stall_ms: mainStall,
       frame_ms_median: med(frameMs),
       frame_ms_p95: pct(frameMs, 0.95),
       agg_ms_median: med(aggMs),
@@ -149,7 +178,7 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
  */
 export async function lasso({ backend, polygon, repeats }) {
   const ds = window.ds;
-  if (backend !== 'wasm' && backend !== 'webgpu') throw new Error(`no lasso selection on ${backend}`);
+  if (backend === 'cpu') throw new Error(`no lasso selection on ${backend}`);
   const pts = await uploadCols(backend);
   try {
     const n = pts.n;
@@ -206,7 +235,7 @@ export async function lasso({ backend, polygon, repeats }) {
  */
 export async function selectionRender({ backend, width, height, extent, polygon, repeats }) {
   const ds = window.ds;
-  if (backend !== 'wasm' && backend !== 'webgpu') throw new Error(`no selection on ${backend}`);
+  if (backend === 'cpu') throw new Error(`no selection on ${backend}`);
   const pts = await uploadCols(backend);
   const tgt = targets();
   try {
@@ -275,7 +304,7 @@ export async function selectionRender({ backend, width, height, extent, polygon,
  * reported on their own.
  */
 export async function predicate({ backend, polygon, codes, repeats }) {
-  if (backend !== 'wasm' && backend !== 'webgpu') throw new Error(`no predicate selection on ${backend}`);
+  if (backend === 'cpu') throw new Error(`no predicate selection on ${backend}`);
   const pts = await uploadCols(backend);
   try {
     const where = { where: 'categories', op: 'in', args: codes };
@@ -316,6 +345,7 @@ export async function load({ backend, n, ncat, width, height, extent }) {
     column('', 'cat_u8', n, Uint8Array),
   ]);
   const t1 = performance.now();
+  const stall = stallMeter();
   const pts = await ds.upload(x, y, null, { backend, categories: c, ncat });
   const t2 = performance.now();
   try {
@@ -324,6 +354,7 @@ export async function load({ backend, n, ncat, width, height, extent }) {
     f.agg.destroy?.();
     const t3 = performance.now();
     return {
+      main_stall_ms: await stall.stop(),
       total_ms: t3 - t0,
       fetch_ms: t1 - t0,
       upload_ms: t2 - t1,

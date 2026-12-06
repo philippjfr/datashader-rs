@@ -182,6 +182,24 @@ def enable_wasm(page):
         pytest.skip("the page imports a bundle without the wasm backend")
 
 
+def enable_worker(page, **options):
+    """Register the 'worker' backend in `page` with `options` (src/ modules only).
+
+    Skips for a bundle under test, which has no worker entry, or an unbuilt datashader-wasm.
+    """
+    if not MODULE.startswith("src/"):
+        pytest.skip("the worker backend is only in src/ (datashader-js/worker)")
+    if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
+        pytest.skip("datashader-wasm is not built (npm run build)")
+    page.evaluate(
+        """async (options) => {
+          window.dsw = await import(new URL('/src/worker.js', location.href).href);
+          dsw.registerWorkerBackend(options);
+        }""",
+        options,
+    )
+
+
 @pytest.fixture
 def ds_page(browser_gpu, static_server):
     """A page with the module under test imported as window.ds."""

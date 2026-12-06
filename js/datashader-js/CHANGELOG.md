@@ -4,6 +4,7 @@
 
 First release.
 
+- `readArrow` and `uploadArrow`: Arrow IPC streams and files as typed-array views on the buffer (float32, float64, integers, and dictionary-encoded strings as category codes with `Points.categoryNames`), with no Arrow library.
 - `Canvas.points` for `count`, `sum`, `mean`, `min`, `max` and `count_cat` on WebGPU, with a JS CPU fallback, matching datashader cell for cell apart from points within float32 rounding of a pixel edge.
 - Resident points (`upload`) and GPU-resident aggregates for interactive pan and zoom without readback.
 - `upload(..., {capacity})` reserves rows that `Points.write` fills in place, for streaming without a full upload, on the WebGPU, WASM and JS CPU backends.
@@ -16,4 +17,5 @@ First release.
 - `Aggregate.cellAt` and `Aggregate.readCell` to look up one cell, reading back 4 bytes per category from a GPU-resident aggregate.
 - ES modules with TypeScript declarations, and self-contained bundles with and without the WASM backend. Every `exports` entry is a plain path, for resolvers that read nothing else.
 - `Selection` and `select`: row bitmasks in plain JavaScript, laid out like a WebGPU `array<u32>` and datashader-wasm's selection words, with the same wire encoding as datashader-core (`Selection.decode(bytes, maxLength)`).
+- An opt-in Web Worker backend (`datashader-js/worker`): datashader-wasm in a pool of workers with the rows split between them, so aggregation and selection leave the main thread free and use every core, with no cross-origin isolation needed. `workerInfo()` reports the pool and a capability string.
 - `upload(..., {origin: [x, y]})` stores coordinates relative to that origin instead of the data minimum, so uploads of a subset or a server using the same origin bin every point into the same pixel.
