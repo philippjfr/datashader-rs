@@ -373,9 +373,7 @@ impl HilbertIndex {
             if first < prev {
                 return Err(unsorted());
             }
-            if first != u32::MAX || last != u32::MAX {
-                prev = last;
-            }
+            prev = last;
             for (k, n) in runs {
                 counts[k as usize + 1] += n;
             }
@@ -1012,6 +1010,14 @@ mod tests {
         assert!(HilbertIndex::new(&xs, &ys).is_ok());
         // A NaN before the end breaks the order.
         xs[10] = f64::NAN;
+        assert!(HilbertIndex::new(&xs, &ys).is_err());
+        // So does a whole scan chunk of NaN rows before finite ones.
+        let (mut xs, mut ys) = sorted(1 << 17, 5);
+        let n = xs.iter().filter(|v| v.is_finite()).count();
+        let chunk = 1 << 16;
+        xs.splice(chunk..chunk, std::iter::repeat_n(f64::NAN, chunk));
+        ys.splice(chunk..chunk, std::iter::repeat_n(0.0, chunk));
+        assert!(n > chunk);
         assert!(HilbertIndex::new(&xs, &ys).is_err());
     }
 
