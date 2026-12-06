@@ -5,8 +5,9 @@ export const AGGREGATE_WGSL = `// Point aggregation kernels, shared by the brows
 // (datashader-wgpu). One thread per point of a chunk; every entry point uses the same bind group.
 //
 // Coordinates are f32 offsets from an f64 origin (hi), optionally with the f32 residual of that
-// rounding (lo) for views narrower than the f32 spacing of the hi part. Bounds-checked indices
-// and no loops, so a dispatch is O(points) whatever the data.
+// rounding (lo) for views narrower than the f32 spacing of the hi part. With QUANT they are u16
+// codes instead (datashader_core::quant), and with ROWS a subset of the rows at full precision.
+// Bounds-checked indices and no loops, so a dispatch is O(points) whatever the data.
 
 // Layout (80 bytes) must match the hosts: \`Params\` in datashader-wgpu, \`aggregateGpu\` in datashader.js.
 struct Params {
@@ -19,7 +20,9 @@ struct Params {
   xlo: f32, xhi: f32, xscale: f32, ncat: u32,
   ylo: f32, yhi: f32, yscale: f32, vexp: i32,  // vexp: fixed-point exponent of sum, see sum_fixed()
   xlo_lo: f32, xhi_lo: f32, ylo_lo: f32, yhi_lo: f32,
-  flags: u32, _p0: u32, _p1: u32, _p2: u32,
+  // QUANT only: word of \`aux\` where the refined-tile bitmask starts (the point count), and
+  // the f32 bits of the quantization step on each axis.
+  flags: u32, tiles: u32, qstep_x: u32, qstep_y: u32,
 };
 
 // count counts non-NaN values instead of points, like ds.count('col').
@@ -33,6 +36,11 @@ const MASK_INVERT: u32 = 8u;
 // count_cat with the mask bit as the category instead of \`codes\`: [cell][unselected, selected].
 // The host sets ncat = 2; MASK and MASK_INVERT still filter.
 const MASK_CATEGORY: u32 = 16u;
+// Coordinates are \`aux[g] = qx | qy << 16\`, dequantized as f32(q) * step; points in a tile whose
+// bit is set in the bitmask at aux[P.tiles..] are skipped (a ROWS pass bins them instead).
+const QUANT: u32 = 32u;
+// Point i of xs, ys and lo is row aux[i] of vs, codes and mask: refined rows at full precision.
+const ROWS: u32 = 64u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -50,10 +58,18 @@ const MASK_CATEGORY: u32 = 16u;
 // Row bitmask: bit (g & 31) of word g / 32 is row g, the bytes of datashader-core's Selection.
 // Rows past its end read as unselected. A placeholder unless MASK or MASK_CATEGORY.
 @group(0) @binding(7) var<storage, read> mask: array<u32>;
+// QUANT: packed codes then the tile bitmask; ROWS: row of each point. A placeholder otherwise.
+@group(0) @binding(8) var<storage, read> aux: array<u32>;
+
+// Index of this thread's point in the coordinate buffers (xs, ys, lo, or aux with QUANT);
+// point() returns the row, which indexes vs, codes and mask.
+var<private> pc: u32;
 
 override WORKGROUP: u32 = 256u;
 const SKIP: u32 = 0xFFFFFFFFu;
 const SUM_STRIDE: u32 = 5u;
+const MISSING: u32 = 0xFFFFu;
+const TILE_SHIFT: u32 = 8u;
 
 // Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
 fn f2key(f: f32) -> u32 {
@@ -71,13 +87,24 @@ fn is_inf(v: f32) -> bool {
   return (bitcast<u32>(v) & 0x7fffffffu) == 0x7f800000u;
 }
 
-// Index of this thread's point in the point buffers, or SKIP. Hosts may dispatch in 2D to stay
-// under the per-dimension workgroup limit.
+// Row of this thread's point, or SKIP; sets pc. Hosts may dispatch in 2D to stay under the
+// per-dimension workgroup limit.
 fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
-  let g = P.offset + i;
-  if (i >= P.n || g >= arrayLength(&xs) || g >= arrayLength(&ys)) { return SKIP; }
+  let c = P.offset + i;
+  if (i >= P.n) { return SKIP; }
+  var g = c;
+  if ((P.flags & QUANT) != 0u) {
+    if (c >= P.tiles || c >= arrayLength(&aux)) { return SKIP; }
+  } else {
+    if (c >= arrayLength(&xs) || c >= arrayLength(&ys)) { return SKIP; }
+    if ((P.flags & ROWS) != 0u) {
+      if (c >= arrayLength(&aux)) { return SKIP; }
+      g = aux[c];
+    }
+  }
   if ((P.flags & MASK) != 0u && selected(g) == ((P.flags & MASK_INVERT) != 0u)) { return SKIP; }
+  pc = c;
   return g;
 }
 
@@ -86,21 +113,41 @@ fn selected(g: u32) -> bool {
   return w < arrayLength(&mask) && ((mask[w] >> (g & 31u)) & 1u) != 0u;
 }
 
+// Whether tile t is refined; tiles past the bitmask are not.
+fn refined(t: u32) -> bool {
+  let w = P.tiles + (t >> 5u);
+  return w < arrayLength(&aux) && ((aux[w] >> (t & 31u)) & 1u) != 0u;
+}
+
 // Row-major cell of point g, or SKIP when it is NaN or outside the view. Follows datashader's
 // Point._build_extend: inclusive bounds, floor((v - lo) * scale), the upper bound folded into
 // the last bin. The distance to each bound is (hi - bound) + (lo residual - bound residual):
 // near the view hi and the bound are within a factor of two, so their difference is exact,
 // and the residuals restore the bits that the f32 offsets lost far from the origin.
 fn cell(g: u32) -> u32 {
-  let x = xs[g];
-  let y = ys[g];
+  var x: f32;
+  var y: f32;
+  if ((P.flags & QUANT) != 0u) {
+    let w = aux[pc];
+    let qx = w & 0xFFFFu;
+    let qy = w >> 16u;
+    if (qx == MISSING || qy == MISSING) { return SKIP; }
+    if (refined((qy >> TILE_SHIFT) * 256u + (qx >> TILE_SHIFT))) { return SKIP; }
+    // The step has at most 8 significant bits, so these products are exact: no rounding for
+    // a fused multiply-add to skip, and the bits match datashader_core::quant::offset.
+    x = f32(qx) * bitcast<f32>(P.qstep_x);
+    y = f32(qy) * bitcast<f32>(P.qstep_y);
+  } else {
+    x = xs[pc];
+    y = ys[pc];
+  }
   if (is_nan(x) || is_nan(y)) { return SKIP; }
   // Without PRECISE both points and bounds are the rounded f32 offsets, so a point at a bound
   // compares equal to it; the residuals of one without the other would break that.
   var r = vec2<f32>(0.0);
   var b = vec4<f32>(0.0);
-  if ((P.flags & PRECISE) != 0u && g < arrayLength(&lo)) {
-    r = lo[g];
+  if ((P.flags & PRECISE) != 0u && (P.flags & QUANT) == 0u && pc < arrayLength(&lo)) {
+    r = lo[pc];
     b = vec4<f32>(P.xlo_lo, P.xhi_lo, P.ylo_lo, P.yhi_lo);
   }
   let dx = (x - P.xlo) + (r.x - b.x);
@@ -1249,6 +1296,8 @@ export const FLAG_PRECISE = 2;
 export const FLAG_MASK = 4;
 export const FLAG_MASK_INVERT = 8;
 export const FLAG_MASK_CATEGORY = 16;
+export const FLAG_QUANT = 32;
+export const FLAG_ROWS = 64;
 export const FIXED_BITS = 62;
 export const HIST_BINS = 65536;
 export const SPREAD_MAX_PX = 16;
