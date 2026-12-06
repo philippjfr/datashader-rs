@@ -70,3 +70,15 @@ test('measureBandwidth counts the wait for a small probe that arrives in one chu
     srv.close();
   }
 });
+
+test('isLoopback recognizes the hosts of this machine', async () => {
+  const { isLoopback } = await import('../../src/capabilities.js');
+  for (const h of ['localhost', 'LOCALHOST', 'app.localhost', '127.0.0.1', '127.1.2.3', '[::1]', '::1']) {
+    assert.equal(isLoopback(h), true, h);
+  }
+  for (const h of ['example.com', '192.168.1.10', '10.0.0.1', '127.0.0.1.example.com', 'localhost.example.com']) {
+    assert.equal(isLoopback(h), false, h);
+  }
+  assert.equal(isLoopback(''), null);
+  assert.equal(isLoopback(undefined), null);
+});

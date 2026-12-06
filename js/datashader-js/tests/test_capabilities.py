@@ -44,5 +44,7 @@ def test_capabilities_bandwidth(ds_page, static_server):
     assert measured["bytes"] > 64 * 1024
     assert measured["mbps"] > 0
     # Importing the module downloaded src/datashader.js (well over 64 KB) without the cache.
-    passive = ds_page.evaluate("async () => (await ds.capabilities()).bandwidth")
-    assert passive is not None and passive["source"] in ("resource-timing", "network-information")
+    passive = ds_page.evaluate("async () => (await ds.capabilities())")
+    # The page is served from localhost, so the browser's network hint is never used.
+    assert passive["loopback"] is True
+    assert passive["bandwidth"] is not None and passive["bandwidth"]["source"] == "resource-timing"

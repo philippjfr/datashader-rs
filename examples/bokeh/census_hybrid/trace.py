@@ -19,6 +19,9 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "js" / "datashader-js" / "tests"))
+from conftest import GPU_ARGS  # noqa: E402  (headless Chromium flags for WebGPU on this platform)
+
 MANHATTAN = (-8_236_000.0, 4_975_000.0)
 
 FIND_JS = """() => {
@@ -49,6 +52,10 @@ STATE_JS = """() => {
     xr[0] >= box[0] && xr[1] <= box[1] && yr[0] >= box[2] && yr[1] <= box[3]
   return {
     settled: !r.busy && r.has_finished() && r.stats.drawn == r.stats.frames,
+    debug: {busy: r.busy, finished: r.has_finished(), local_flag: r.local, requested: r.requested_id,
+            received: r.received_id, min_response: r.min_response_id, request_timer: r.request_timer != null,
+            refine_timer: r.refine_timer != null, decoding: r.decoding, shade_pending: r.shade_pending,
+            drawn: r.stats.drawn, frames: r.stats.frames, request: m.aggregate_request?.id ?? null},
     xr, yr, local, mode: m.aggregation, backend: m.active_backend,
     stats: {requests: r.stats.requests, responses: r.stats.responses, stale: r.stats.stale,
             frames: r.stats.frames, uploads: r.stats.uploads},
@@ -116,6 +123,7 @@ def gesture(page, kind, i, steps):
         "responses": s1["stats"]["responses"] - s0["stats"]["responses"],
         "stale": s1["stats"]["stale"] - s0["stats"]["stale"],
         "uploads": s1["stats"]["uploads"] - s0["stats"]["uploads"],
+        **({"unsettled_state": s1["debug"]} if settle is None else {}),
     }
 
 
@@ -132,16 +140,14 @@ def main():
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "js" / "datashader-js" / "tests"))
-    try:
-        from conftest import GPU_ARGS
-    except ImportError:
-        GPU_ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan"]
     rows = []
     with sync_playwright() as p:
         browser = p.chromium.launch(args=GPU_ARGS, headless=not a.headed)
         ctx = browser.new_context(viewport={"width": a.width, "height": a.height}, device_scale_factor=a.dpr)
         page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
         if a.mbps or a.latency:
             cdp = ctx.new_cdp_session(page)
             cdp.send("Network.enable")
@@ -166,6 +172,8 @@ def main():
         plan = [("zoom_in", 6)] * a.zoom_gestures + [("pan", 10)] * 4 + [("zoom_out", 6)] * a.zoom_gestures
         for i, (kind, steps) in enumerate(plan):
             row = gesture(page, kind, i, steps)
+            if errors:
+                row["console"], errors[:] = errors[:5], []
             rows.append(row)
             print(json.dumps(row), flush=True)
             page.wait_for_timeout(300)

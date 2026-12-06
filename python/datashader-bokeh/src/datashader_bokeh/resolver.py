@@ -18,7 +18,7 @@ import math
 import operator
 from dataclasses import dataclass
 
-from .capabilities import CAPABILITIES_VERSION, ClientCapabilities
+from .capabilities import CAPABILITIES_VERSION, Bandwidth, ClientCapabilities
 
 MODES = ("auto", "client", "server")
 
@@ -153,16 +153,34 @@ def _columns(reduction):
     return reduction in ("sum", "mean", "min", "max"), reduction in CATEGORICAL_REDUCTIONS
 
 
-def effective_mbps(capabilities: ClientCapabilities | None, limits: Limits = DEFAULT_LIMITS) -> float | None:
-    """The bandwidth estimate to plan with, discounted when it came from a small sample."""
-    bw = None if capabilities is None else capabilities.bandwidth
-    if bw is None or not (bw.mbps > 0 and math.isfinite(bw.mbps)):
+def effective_mbps(
+    capabilities: ClientCapabilities | None,
+    limits: Limits = DEFAULT_LIMITS,
+    measured: Bandwidth | None = None,
+) -> float | None:
+    """The bandwidth estimate to plan with, discounted when it came from a small sample.
+
+    ``measured`` is what the browser timed receiving from this server (aggregates and rows); it
+    wins over the capability report's estimate. The browser's network hint is only a weak prior:
+    it is used until a measurement exists, never at or above Chromium's cap, and never for a
+    page served from loopback, where it says nothing about the link.
+    """
+    bw = measured if _usable(measured) else None
+    if bw is None and capabilities is not None and _usable(capabilities.bandwidth):
+        bw = capabilities.bandwidth
+        if bw.source == "network-information":
+            if capabilities.loopback or bw.mbps >= limits.network_information_cap_mbps:
+                return None
+            return bw.mbps
+    if bw is None:
         return None
-    if bw.source == "network-information":
-        return None if bw.mbps >= limits.network_information_cap_mbps else bw.mbps
     if bw.bytes is None or bw.bytes < limits.min_sample_bytes:
         return bw.mbps * limits.small_sample_discount
     return bw.mbps
+
+
+def _usable(bw):
+    return bw is not None and bw.mbps > 0 and math.isfinite(bw.mbps)
 
 
 def client_budget(
@@ -171,10 +189,12 @@ def client_budget(
     *,
     extra_bytes_per_row: int = 0,
     limits: Limits = DEFAULT_LIMITS,
+    measured: Bandwidth | None = None,
 ) -> Budget:
     """Most rows this browser can hold and aggregate with ``reduction`` within ``limits``.
 
     ``extra_bytes_per_row`` adds columns sent along for other uses, such as hover fields.
+    ``measured`` is the throughput the browser reported receiving (see :func:`effective_mbps`).
     """
     has_values, has_codes = _columns(reduction)
     wire = 2 * limits.coordinate_bytes + has_values * limits.value_bytes + has_codes * limits.code_bytes
@@ -195,7 +215,7 @@ def client_budget(
             caps.append((binding // limits.resident_column_bytes, "gpu-binding"))
     elif backend == "wasm":
         caps.append((limits.wasm_max_bytes // resident, "wasm-memory"))
-    mbps = effective_mbps(capabilities, limits)
+    mbps = effective_mbps(capabilities, limits, measured)
     if mbps is not None:
         caps.append((int(mbps * 1e6 / 8 * limits.max_transfer_seconds / wire), "transfer"))
     max_rows, limited_by = min(caps, key=lambda c: c[0])
@@ -225,6 +245,7 @@ def resolve(
     server: bool = True,
     extra_bytes_per_row: int = 0,
     limits: Limits = DEFAULT_LIMITS,
+    measured: Bandwidth | None = None,
 ) -> Decision:
     """Decide where ``rows`` rows are aggregated with ``reduction``.
 
@@ -232,13 +253,16 @@ def resolve(
     server; it cannot be overridden, so ``aggregation='client'`` then raises
     :class:`AggregationError`, as it does for a reduction the browser lacks. ``server=False``
     is a static export: the server's part becomes a static image. ``capabilities`` is the
-    browser's report, None before it arrives; resolve again once it does.
+    browser's report, None before it arrives; resolve again once it does. ``measured`` is the
+    throughput the browser reported receiving, preferred over the report's estimate.
     """
     if aggregation not in MODES:
         raise ValueError(f"aggregation must be one of {MODES}, got {aggregation!r}")
     rows = _row_count(rows)
     remote = "server" if server else "static"
-    budget = client_budget(capabilities, reduction, extra_bytes_per_row=extra_bytes_per_row, limits=limits)
+    budget = client_budget(
+        capabilities, reduction, extra_bytes_per_row=extra_bytes_per_row, limits=limits, measured=measured
+    )
 
     def decide(mode, reason, detail):
         return Decision(mode, reason, detail, rows, budget)
@@ -281,9 +305,10 @@ def resolve(
 
 
 def resolve_for(renderer, rows: int, **kwargs) -> Decision:
-    """:func:`resolve` with the reduction, categories and capabilities of a ``DatashaderRenderer``."""
+    """:func:`resolve` with a ``DatashaderRenderer``'s reduction, categories, capabilities and throughput."""
     kwargs.setdefault("reduction", renderer.agg)
     if renderer.agg in CATEGORICAL_REDUCTIONS and renderer.categories is not None:
         kwargs.setdefault("ncat", len(renderer.categories))
     kwargs.setdefault("capabilities", renderer.client_capabilities)
+    kwargs.setdefault("measured", renderer.measured_bandwidth)
     return resolve(rows, **kwargs)

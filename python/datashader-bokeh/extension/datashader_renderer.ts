@@ -164,6 +164,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly hovers = new ServerQueries<HoverRows>()
   // The selection this view made or accepted last, written back if an older answer lands.
   private current_selection: {id: number, buf: ArrayBuffer | null} | null = null
+  // Timing of the answers to the latest aggregate requests: each aggregate and any rows sent with
+  // it, reported as `transfer` so the server can plan with the throughput this page receives.
+  private readonly transfer_samples = new Map<number, {t0: number, bytes: number, last: number}>()
+  private readonly transfer_dirty = new Set<number>()
+  private transfer_timer: ReturnType<typeof setTimeout> | null = null
+  // The request whose aggregate arrived last: rows replacing the source next answer it, even
+  // when a newer request was sent meanwhile.
+  private rows_answer: number | null = null
   private torn_down = false
 
   override connect_signals(): void {
@@ -245,6 +253,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private _source: ColumnDataSource | null = null
   private readonly _on_data = () => {
+    this.count_received_rows()
     this.data_changed()
     this.received_replaced = true
     this.report_received()
@@ -823,6 +832,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const id = this.next_request_id++
       this.requested_id = id
       this.stats.requests++
+      this.transfer_samples.set(id, {t0: performance.now(), bytes: 0, last: 0})
+      for (const old of this.transfer_samples.keys()) {
+        if (old > id - TRANSFER_SAMPLES) {
+          break
+        }
+        this.transfer_samples.delete(old)
+      }
       const trace: StageTrace = {id, first_ms: null, exact_ms: null}
       this.stats.stages.push(trace)
       if (this.stats.stages.length > STAGE_TRACE) {
@@ -859,9 +875,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // server's data changed).
   private async on_response(): Promise<void> {
     const buf = this.model.aggregate_response
-    if (buf == null || !this.server) {
+    if (buf == null) {
       return
     }
+    // Read before decoding, which yields: the rows sent after this aggregate may arrive meanwhile.
+    const header_id = buf.byteLength >= 32 ? new DataView(buf).getBigUint64(24, true) : NO_ID
+    this.rows_answer = header_id == NO_ID ? null : Number(header_id)
+    if (!this.server) {
+      return
+    }
+    const arrived = performance.now()
     this.decoding++
     try {
       const aggregate = await ds.aggregateFromWire(buf)
@@ -873,6 +896,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         return
       }
       this.received_id = id
+      if (wire_id != NO_ID) {
+        this.count_received(id, buf.byteLength, arrived)
+      }
       this.drop_aggregate()
       this.aggregate = aggregate
       this.server_seq++
@@ -883,6 +909,47 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.decoding--
       this.request_paint()
       this.notify_finished_after_paint()
+    }
+  }
+
+  // Rows replacing the source in server mode answer the request whose aggregate arrived just
+  // before them (ViewportHybrid ships them right after its aggregate).
+  private count_received_rows(): void {
+    const id = this.rows_answer
+    this.rows_answer = null
+    if (id == null || this.model.aggregation != "server") {
+      return
+    }
+    let bytes = 0
+    for (const name of this.model.source.columns()) {
+      const col = this.model.source.get_column(name) as ArrayLike<unknown> | null
+      if (col != null) {
+        bytes += ArrayBuffer.isView(col) ? col.byteLength : 8 * col.length
+      }
+    }
+    this.count_received(id, bytes, performance.now())
+  }
+
+  private count_received(id: number, bytes: number, at: number): void {
+    const sample = this.transfer_samples.get(id)
+    if (sample == null || bytes <= 0) {
+      return
+    }
+    sample.bytes += bytes
+    sample.last = Math.max(sample.last, at)
+    this.transfer_dirty.add(id)
+    // Deferred, so that an aggregate and the rows sent with it make one report.
+    if (this.transfer_timer == null) {
+      this.transfer_timer = setTimeout(() => {
+        this.transfer_timer = null
+        for (const i of this.transfer_dirty) {
+          const s = this.transfer_samples.get(i)
+          if (s != null && !this.torn_down) {
+            this.model.transfer = {id: i, bytes: s.bytes, ms: Math.max(s.last - s.t0, 0.1)}
+          }
+        }
+        this.transfer_dirty.clear()
+      }, 0)
     }
   }
 
@@ -1266,6 +1333,8 @@ const REFINE_MS = 300
 const STAGE_TRACE = 200
 const HOVER_TIMEOUT_MS = 1000
 const NO_ID = 2n**64n - 1n
+// Latest aggregate requests whose answers are still timed.
+const TRANSFER_SAMPLES = 4
 // Python is trusted to send selections of its own dataset, so the bound is the format's.
 const MAX_SELECTION_ROWS = 2**32 - 1
 const LOSS_WINDOW_MS = 10_000
@@ -1369,6 +1438,7 @@ export namespace DatashaderRenderer {
     bandwidth_probe: p.Property<string | null>
     capabilities: p.Property<Dict<unknown> | null>
     received_rows: p.Property<number | null>
+    transfer: p.Property<Dict<unknown> | null>
     selection: p.Property<ArrayBuffer | null>
     selection_id: p.Property<number>
     selection_request: p.Property<SelectionRequest | null>
@@ -1431,6 +1501,7 @@ export class DatashaderRenderer extends Renderer {
       bandwidth_probe: [ Nullable(Str), null ],
       capabilities:   [ Nullable(Dict(Unknown)), null ],
       received_rows:  [ Nullable(Int), null ],
+      transfer:       [ Nullable(Dict(Unknown)), null ],
       selection:      [ Nullable(Bytes), null ],
       selection_id:   [ Int, -1 ],
       selection_request: [ Nullable(Any), null ],

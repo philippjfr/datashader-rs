@@ -546,16 +546,49 @@ const DEFLATE_PIECE: usize = 1 << 20;
 fn deflate(raw: &[u8], level: u32) -> Vec<u8> {
     #[cfg(feature = "parallel")]
     if raw.len() >= PAR_BYTES && rayon::current_num_threads() > 1 {
-        return deflate_par(raw, level);
+        if let Some(out) = deflate_par(raw, level) {
+            return out;
+        }
     }
     let mut enc = ZlibEncoder::new(Vec::with_capacity(raw.len() / 4), Compression::new(level));
     enc.write_all(raw).expect("writing to a Vec cannot fail");
     enc.finish().expect("writing to a Vec cannot fail")
 }
 
+/// One piece of a parallel deflate as raw deflate bytes, ending in a sync flush (or the final
+/// block when `last`), or None if the encoder didn't finish it in a single call.
+///
+/// The output buffer is sized past the worst-case expansion so one call always completes:
+/// miniz_oxide loses output when a sync flush is resumed after the buffer filled up mid-flush.
 #[cfg(feature = "parallel")]
-fn deflate_par(raw: &[u8], level: u32) -> Vec<u8> {
+fn deflate_piece(piece: &[u8], level: u32, last: bool) -> Option<Vec<u8>> {
     use flate2::{Compress, FlushCompress, Status};
+
+    let flush = if last {
+        FlushCompress::Finish
+    } else {
+        FlushCompress::Sync
+    };
+    let mut c = Compress::new(Compression::new(level), false);
+    // Stored blocks cost 5 bytes per 64 KiB; the rest covers block headers and the flush.
+    let mut out = Vec::with_capacity(piece.len() + piece.len() / 1024 + 1024);
+    let status = c.compress_vec(piece, &mut out, flush).ok()?;
+    let complete = c.total_in() as usize == piece.len()
+        && out.len() < out.capacity()
+        && if last {
+            status == Status::StreamEnd
+        } else {
+            out.ends_with(&[0, 0, 0xff, 0xff])
+        };
+    complete.then(|| {
+        out.shrink_to_fit();
+        out
+    })
+}
+
+/// [`deflate`] on the rayon pool, or None if a piece didn't compress in one call.
+#[cfg(feature = "parallel")]
+fn deflate_par(raw: &[u8], level: u32) -> Option<Vec<u8>> {
     use rayon::prelude::*;
 
     let pieces = raw.len().div_ceil(DEFLATE_PIECE);
@@ -563,29 +596,12 @@ fn deflate_par(raw: &[u8], level: u32) -> Vec<u8> {
         .par_chunks(DEFLATE_PIECE)
         .enumerate()
         .map(|(i, piece)| {
-            let last = i + 1 == pieces;
-            let flush = if last {
-                FlushCompress::Finish
-            } else {
-                FlushCompress::Sync
-            };
-            let mut c = Compress::new(Compression::new(level), false);
-            let mut out = Vec::with_capacity(piece.len() / 8 + 1024);
-            loop {
-                if out.capacity() - out.len() < 64 {
-                    out.reserve(out.capacity().max(1024));
-                }
-                let status = c
-                    .compress_vec(&piece[c.total_in() as usize..], &mut out, flush)
-                    .expect("deflating into a Vec cannot fail");
-                let done = c.total_in() as usize == piece.len() && out.len() < out.capacity();
-                if (last && status == Status::StreamEnd) || (!last && done) {
-                    break;
-                }
-            }
-            (out, adler32(piece))
+            Some((
+                deflate_piece(piece, level, i + 1 == pieces)?,
+                adler32(piece),
+            ))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let mut out = Vec::with_capacity(6 + parts.iter().map(|p| p.0.len()).sum::<usize>());
     // CMF: deflate with a 32 KiB window; FLG makes CMF * 256 + FLG a multiple of 31.
     out.extend_from_slice(&[0x78, 0x01]);
@@ -596,7 +612,7 @@ fn deflate_par(raw: &[u8], level: u32) -> Vec<u8> {
         sum = adler32_combine(sum, *piece_sum, len as u64);
     }
     out.extend_from_slice(&sum.to_be_bytes());
-    out
+    Some(out)
 }
 
 #[cfg(feature = "parallel")]
@@ -912,6 +928,37 @@ mod tests {
             assert_eq!(raw.len(), counts.len() * 4);
             let d = decode(&bytes).unwrap();
             assert_eq!(d.data, Data::U32(counts.clone()), "filters {filters}");
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn parallel_deflate_round_trips_pieces_that_overflow_a_small_buffer() {
+        // About 7.6% pseudo-random bytes: each 1 MiB piece deflates to about 160 KB, past the
+        // buffer an earlier version started from, which then lost output resuming the flush.
+        // Incompressible and all-zero pieces cover the extremes of the buffer size.
+        let n = 4 * DEFLATE_PIECE + DEFLATE_PIECE / 2;
+        let sparse = (0..n as u64).map(|i| {
+            let h = (i.wrapping_add(305 << 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            if (h >> 40) % 4000 < 305 {
+                (h >> 24) as u8
+            } else {
+                0
+            }
+        });
+        let noise = (0..n as u64).map(|i| (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u8);
+        let zeros = std::iter::repeat_n(0u8, n);
+        for (name, raw) in [
+            ("sparse", sparse.collect::<Vec<u8>>()),
+            ("noise", noise.collect()),
+            ("zeros", zeros.collect()),
+        ] {
+            for level in [1, 6] {
+                let bytes = deflate_par(&raw, level).expect("every piece completes in one call");
+                let mut out = Vec::new();
+                ZlibDecoder::new(&bytes[..]).read_to_end(&mut out).unwrap();
+                assert!(out == raw, "{name} at level {level}");
+            }
         }
     }
 
