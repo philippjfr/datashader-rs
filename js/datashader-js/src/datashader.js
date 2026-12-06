@@ -212,9 +212,18 @@ function finiteMins(x, y) {
 // Codes may be Uint8Array, Int32Array or similar; negative or out-of-range codes mean
 // "missing" and are skipped. They wrap to large u32 values here, which the shader rejects
 // through `k >= ncat`.
-// Rows i..i+k of a numeric array, as a view when it is typed.
+const TypedArrayProto = Object.getPrototypeOf(Int8Array.prototype);
+
+// Rows i..i+k of a numeric array, as a view when it is typed. The view is made with the
+// built-in typed array class rather than subarray(): subarray() constructs through the
+// array's species, and subclasses with another constructor signature (BokehJS's NDArrays
+// take (init, shape)) then return a view of the whole buffer.
 function rows(a, i, k) {
-  return ArrayBuffer.isView(a) ? a.subarray(i, i + k) : Array.prototype.slice.call(a, i, i + k);
+  if (!ArrayBuffer.isView(a)) return Array.prototype.slice.call(a, i, i + k);
+  let proto = Object.getPrototypeOf(a);
+  while (Object.getPrototypeOf(proto) !== TypedArrayProto) proto = Object.getPrototypeOf(proto);
+  const Typed = proto.constructor;
+  return new Typed(a.buffer, a.byteOffset + i * Typed.BYTES_PER_ELEMENT, k);
 }
 
 function maxAbsFinite(a) {
@@ -803,7 +812,7 @@ class GpuPoints extends Points {
       else if (this.rBuf) queue.writeBuffer(this.rBuf, 2 * at, residuals(), 0, 2 * k);
       if (values) {
         // set() rounds any numeric array to float32, as Float32Array.from would.
-        const v = vs ? (vs.set(rows(values, i, k)), vs.subarray(0, k)) : values.subarray(i, i + k);
+        const v = vs ? (vs.set(rows(values, i, k)), vs.subarray(0, k)) : rows(values, i, k);
         queue.writeBuffer(this.vBuf, at, v);
         this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(v));
       }
