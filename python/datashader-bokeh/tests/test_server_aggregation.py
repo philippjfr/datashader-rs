@@ -22,6 +22,7 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel
 from datashader_bokeh.wire import decode_aggregate, encode_aggregate
 from helpers import FRAME_JS, HELPER_JS, grab_frame
 
@@ -119,6 +120,39 @@ def test_request_gets_the_reduction_column():
     for agg in ("entropy", "purity"):
         [seen] = answered(DatashaderRenderer(agg=agg, **kw), request(agg=agg))
         assert seen["column"] == "cat"
+
+
+def test_frame_size_cap():
+    # 4K at pixel ratio 2 under the default 4M pixel cap keeps its aspect.
+    w, h = capped_frame_size(7680, 4320, 4_000_000, None, 4)
+    assert w * h <= 4_000_000 and w * h > 3_990_000 and abs(w / h - 16 / 9) < 1e-3
+    # The byte cap binds first for a full count_cat of 5 categories: 64 MiB / 20 bytes.
+    bpp = frame_bytes_per_pixel("count_cat", 5)
+    w, h = capped_frame_size(7680, 4320, 4_000_000, 64 * 2**20, bpp)
+    assert bpp == 20 and w * h <= 64 * 2**20 // 20
+    assert frame_bytes_per_pixel("count_cat", 5, "predominance") == 12
+    assert frame_bytes_per_pixel("count_cat", 5, "entropy") == 8
+    assert frame_bytes_per_pixel("mean", 0) == 4
+    # Under the caps, or without them, the size is unchanged.
+    assert capped_frame_size(2000, 1500, 4_000_000, 64 * 2**20, 12) == (2000, 1500)
+    assert capped_frame_size(7680, 4320, None, None, 12) == (7680, 4320)
+    for w0, h0 in [(16384, 1), (1, 16384), (12345, 6789), (4001, 999)]:
+        w, h = capped_frame_size(w0, h0, 1000, None, 4)
+        assert 1 <= w <= w0 and 1 <= h <= h0 and (w * h <= 1000 or w == 1 or h == 1)
+
+
+def test_requests_over_the_caps_are_scaled_down():
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", max_server_pixels=1000, **kw)
+    [seen] = answered(r, request(width=400, height=300))
+    assert (seen["width"], seen["height"]) == capped_frame_size(400, 300, 1000, None, 8)
+    assert seen["width"] * seen["height"] <= 1000 and seen["x_range"] == [0, 4]
+    r = DatashaderRenderer(agg="count_cat", max_server_pixels=None, max_server_bytes=8 * 500, **kw)
+    [seen] = answered(r, request(width=400, height=300))
+    assert seen["width"] * seen["height"] <= 500
+    r = DatashaderRenderer(agg="count_cat", max_server_pixels=None, max_server_bytes=None, **kw)
+    [seen] = answered(r, request(width=4000, height=3000))
+    assert (seen["width"], seen["height"]) == (4000, 3000)
 
 
 class TickDoc:
@@ -337,6 +371,85 @@ def test_moving_views_are_asked_for_at_server_pixel_ratio(browser, coarse_url):
         pg.wait_for_function("() => window.__ds().r.stats.requests == 4", timeout=10000)
         pg.wait_for_timeout(600)
         assert pg.evaluate(STATE_JS)["stats"]["requests"] == 4
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.fixture(scope="module")
+def capped_url(pages_dir, server):
+    fig = figure(width=400, height=300, x_range=(0, 4), y_range=(0, 3), tools="pan,wheel_zoom")
+    kw = dict(category="cat", categories=["a", "b", "c"], agg="count_cat", shading="predominance")
+    r = DatashaderRenderer(aggregation="server", x="x", y="y", data_bounds=(0, 4, 0, 3), max_server_pixels=40_000, **kw)
+    fig.renderers.append(r)
+    (pages_dir / "server_capped.html").write_text(file_html(fig, INLINE, "test"))
+    return f"{server}/server_capped.html"
+
+
+def test_requests_stay_under_max_server_pixels(browser, capped_url):
+    pg = open_raw(browser, capped_url, dpr=2)
+    try:
+        geo = pg.evaluate(FRAME_JS)
+        full = (round(2 * geo["width"]), round(2 * geo["height"]))
+        assert full[0] * full[1] > 40_000
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        req = pg.evaluate(STATE_JS)["request"]
+        assert (req["width"], req["height"]) == capped_frame_size(*full, 40_000, 64 * 2**20, 12)
+        assert req["summary"] == "predominance"
+        # The smaller frame is drawn over the whole plot area.
+        counts = np.zeros((req["height"], req["width"], 3), np.uint32)
+        counts[..., 1] = 5
+        inject(pg, encode_aggregate(counts, "count_cat", req["x_range"], req["y_range"], id=req["id"]))
+        pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=10000)
+        frame, _ = grab_frame(pg)
+        assert (frame[..., :3].min(axis=-1) < 250).mean() > 0.95
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.fixture(scope="module")
+def refine_urls(pages_dir, server):
+    urls = {}
+    for cap in (200_000, 50_000):
+        fig = figure(width=400, height=300, x_range=(0, 4), y_range=(0, 3), tools="pan,wheel_zoom")
+        r = DatashaderRenderer(
+            aggregation="server",
+            x="x",
+            y="y",
+            data_bounds=(0, 4, 0, 3),
+            server_pixel_ratio=1,
+            max_server_pixels=cap,
+        )
+        fig.renderers.append(r)
+        (pages_dir / f"server_refine_{cap}.html").write_text(file_html(fig, INLINE, "test"))
+        urls[cap] = f"{server}/server_refine_{cap}.html"
+    return urls
+
+
+def test_refine_at_the_device_ratio_stays_under_the_cap(browser, refine_urls):
+    # server_pixel_ratio=1 on a 2x display: the view is asked for again at the device's ratio
+    # once it rests, which used to ask for 4x the cells, past what AggregationService accepts.
+    pg = open_raw(browser, refine_urls[200_000], dpr=2)
+    try:
+        geo = pg.evaluate(FRAME_JS)
+        css = (round(geo["width"]), round(geo["height"]))
+        assert css[0] * css[1] <= 200_000 < 4 * css[0] * css[1]
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 2", timeout=10000)
+        full = pg.evaluate(STATE_JS)["request"]
+        assert (full["width"], full["height"]) == capped_frame_size(2 * css[0], 2 * css[1], 200_000, 64 * 2**20, 4)
+        assert css[0] < full["width"] < 2 * css[0]
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+    # Under a cap the coarse frame already reaches, the resting view is not asked for again.
+    pg = open_raw(browser, refine_urls[50_000], dpr=2)
+    try:
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        first = pg.evaluate(STATE_JS)["request"]
+        assert first["width"] * first["height"] <= 50_000
+        pg.wait_for_timeout(800)
+        assert pg.evaluate(STATE_JS)["stats"]["requests"] == 1
         assert not pg.errors, pg.errors
     finally:
         pg.close()

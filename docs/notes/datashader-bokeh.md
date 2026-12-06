@@ -101,3 +101,49 @@ Bundle sizes: `datashader_bokeh.min.js` 207.2 kB (77.4 kB gzip -9), `datashader_
 ### Hover
 
 The design spike, measurements and the reasons for aggregate-cell hover are in [datashader-bokeh-hover.md](datashader-bokeh-hover.md).
+
+## Server frame caps (2026-12-06)
+
+`max_server_pixels` (default 4M) and `max_server_bytes` (default 64 MiB decoded, 4 bytes per
+plane and pixel) limit the size of a server frame. The browser asks for the largest size with
+the view's aspect under both and draws the frame scaled to the canvas; the server applies the
+same rule (`renderer.capped_frame_size`) to the requests it receives. 64 MiB is half the
+smallest `maxStorageBufferBindingSize` WebGPU guarantees, so the `RangeError`/CPU fallback in
+`uploadAggregate` is a safety net rather than the 4K path. A 1500x900 view at pixel ratio 2
+(2930x1780) becomes 2565x1558; 3840x2160 (7610x4300) becomes 2660x1503, and since the coarse
+frame at `server_pixel_ratio=1` is capped to the same size, a resting 4K view sends no second
+request.
+
+Census traces (306.7M rows, predominance, laptop Chromium with WebGPU on Metal against a
+census server on the desktop over the LAN, `trace.py`, 3 runs per case). Settle is bimodal per
+gesture, around 285 or 770 ms, and the cap does not move either mode:
+
+| case | server settle median per run | fast / slow gestures (median) | full-size frame |
+| --- | --- | --- | --- |
+| main 1500x900 | 715 / 288 / 777 ms | 21 at 284 ms / 24 at 794 ms | 2930x1780, 3.92 MB |
+| cap 1500x900 | 304 / 302 / 655 ms | 26 at 283 ms / 21 at 756 ms | 2565x1558, 3.19 MB |
+| main 3840x2160 | no frame in 120 s (3/3) | | 7610x4300 refused by max_cells |
+| cap 3840x2160 | 489 / 533 / 516 ms | 16 at 400 ms / 38 at 538 ms | 2660x1503, 3.05 MB |
+
+On main a 4K view at pixel ratio 2 asks for 163M cells, which `AggregationService` refuses
+(max_cells 64M), and the page never draws. With the caps it draws; its client-side frames
+once a box is resident still fail, because the browser's own count_cat aggregate at
+7610x4300x5 needs 624 MB, over datashader-js's 512 MB canvas limit.
+
+Packing the predominance planes (`benchmarks/summary_packing.py`, desktop, CPU backend, the
+capped sizes above, views from the whole US to a few blocks of Manhattan; bytes after shuffle
+and deflate level 1):
+
+| view | 3 x u32 (current) | exact: u8 category, u16/u32 counts | u8 purity, u8 category, totals |
+| --- | --- | --- | --- |
+| us | 3.08 MB | 3.03 MB | 3.24 MB |
+| state | 2.83 MB | 2.75 MB | 3.12 MB |
+| metro | 3.02 MB | 2.95 MB | 3.44 MB |
+| city | 1.97 MB | 1.86 MB | 2.18 MB |
+| neighbourhood | 0.96 MB | 0.76 MB | 1.03 MB |
+| blocks | 0.32 MB | 0.18 MB | 0.21 MB |
+
+Shuffle already turns the zero high bytes of the u32 planes into runs deflate removes, so the
+exact narrow layout saves 2-5% on the wide views that are the large frames, and quantizing
+purity to a byte makes them larger (it has more entropy than the count outside the dominant
+category). The wire format keeps the three u32 planes.

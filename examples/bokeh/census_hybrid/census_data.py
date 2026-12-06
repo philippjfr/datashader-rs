@@ -36,6 +36,12 @@ def gpu_backend():
     return "gpu"
 
 
+def spatial_order(path):
+    """``"hilbert"`` when prepare.py sorted the columns along a Hilbert curve, else ``"grid"``."""
+    order = path / "ORDER"
+    return "hilbert" if path.is_dir() and order.exists() and order.read_text().strip() == "hilbert" else "grid"
+
+
 def load(path):
     """x, y and race codes, and the race of each code."""
     if path.is_dir():
@@ -75,6 +81,7 @@ def dataset():
         backend=backend,
         origin=origin,
         index_share=min(1.0, INDEX_ROWS / len(columns["x"])),
+        spatial_index=spatial_order(DATA),
     )
     t2 = time.perf_counter()
     service.index  # noqa: B018  (built now rather than on the first zoomed-in frame)

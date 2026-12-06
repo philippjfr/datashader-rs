@@ -152,9 +152,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Server mode with a resident_region that contains the view: the view is aggregated here from
   // the source's points. Set by each paint.
   private local = false
-  // Server mode: the view is inside resident_region, but the box's rows are still being
-  // uploaded; server frames are drawn until they are.
-  private local_pending = false
   // ensure_points calls run one after another: a box's chunks are uploaded in server mode while
   // the view still draws server frames, and the first local frame waits for the last chunk.
   private points_queue: Promise<unknown> = Promise.resolve()
@@ -363,6 +360,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.resident.rows == (this.model.source.get_length() ?? 0) && !this.on_lost_device()
   }
 
+  // The view is inside resident_region but still drawn from server frames: the box's rows are
+  // still uploading, or the paint that switches to them has not run yet.
+  private get local_due(): boolean {
+    if (this.model.aggregation != "server" || this.local) {
+      return false
+    }
+    const {x_range, y_range} = this.plot_view.frame
+    const view = {xr: [x_range.start, x_range.end] as [number, number], yr: [y_range.start, y_range.end] as [number, number], w: 0, h: 0, dpr: 1}
+    return inside(view, this.model.resident_region)
+  }
+
   // Whether the current view is drawn from server aggregates.
   private get server(): boolean {
     return this.model.aggregation == "server" && !this.local
@@ -372,9 +380,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // enters or leaves it. The last frame stays on screen until the next one replaces it.
   private update_local(view: View): void {
     const held = this.model.aggregation == "server" && inside(view, this.model.resident_region)
-    const ready = !this.prefilling || this.box_resident || this.prefill_failed
-    this.local_pending = held && !ready
-    if (this.local_pending && this.prefills == 0) {
+    // A box without rows has nothing to upload.
+    const empty = (this.model.source.get_length() ?? 0) == 0
+    const ready = !this.prefilling || empty || this.box_resident || this.prefill_failed
+    if (held && !ready && this.prefills == 0) {
       this.prefill()
     }
     const local = held && ready
@@ -862,9 +871,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }, REFINE_MS)
       }
     }
+    const summary = this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
+    const {max_server_pixels, max_server_bytes} = this.model
+    ;[w, h] = capped_frame_size(w, h, max_server_pixels, max_server_bytes, frame_bytes_per_pixel(agg, categories?.length ?? 0, summary))
     const request: Omit<AggregateRequest, "id"> = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
-    if (this.wants_summary()) {
-      request.summary = this.model.shading as "predominance" | "entropy"
+    if (summary != null) {
+      request.summary = summary
     }
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
@@ -899,7 +911,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!super.has_finished()) {
       return false
     }
-    return !this.server || !(this.busy || this.shade_pending || this.local_pending || this.request_timer != null ||
+    return !this.server || !(this.busy || this.shade_pending || this.local_due || this.request_timer != null ||
       this.refine_timer != null || this.decoding > 0 ||
       this.received_id < this.requested_id || this.awaiting_exact())
   }
@@ -1470,6 +1482,45 @@ const REQUEST_DEBOUNCE_MS = 50
 // How long a view rests at server_pixel_ratio before it is asked for at full resolution.
 const REFINE_MS = 300
 const STAGE_TRACE = 200
+
+// Bytes per pixel of a server frame once decoded: a 4-byte plane per category of a full
+// count_cat, per plane of a summary, and one otherwise (datashader-js shades floats as f32).
+function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominance" | "entropy"): number {
+  if (summary == "predominance") {
+    return 3*4
+  }
+  if (summary == "entropy") {
+    return 2*4
+  }
+  return agg == "count_cat" ? Math.max(1, ncat)*4 : 4
+}
+
+// The largest size with the aspect of w x h whose pixels and bytes stay within the caps;
+// DatashaderRenderer.capped_frame_size in Python is the same rule.
+function capped_frame_size(w: number, h: number, max_pixels: number | null, max_bytes: number | null,
+    bytes_per_pixel: number): [number, number] {
+  let cap = Infinity
+  if (max_pixels != null && max_pixels > 0) {
+    cap = max_pixels
+  }
+  if (max_bytes != null && max_bytes > 0) {
+    cap = Math.min(cap, Math.floor(max_bytes/bytes_per_pixel))
+  }
+  if (w*h <= cap) {
+    return [w, h]
+  }
+  const scale = Math.sqrt(cap/(w*h))
+  let cw = Math.max(1, Math.floor(w*scale)), ch = Math.max(1, Math.floor(h*scale))
+  // Rounding in the square root can leave the product a pixel row or column over the cap.
+  while (cw*ch > cap && Math.max(cw, ch) > 1) {
+    if (cw >= ch) {
+      cw--
+    } else {
+      ch--
+    }
+  }
+  return [cw, ch]
+}
 const HOVER_TIMEOUT_MS = 1000
 const NO_ID = 2n**64n - 1n
 // Latest aggregate requests whose answers are still timed.
@@ -1573,6 +1624,8 @@ export namespace DatashaderRenderer {
     resident_region: p.Property<[number, number, number, number] | null>
     incoming_rows: p.Property<number | null>
     server_pixel_ratio: p.Property<number | null>
+    max_server_pixels: p.Property<number | null>
+    max_server_bytes: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
@@ -1637,6 +1690,8 @@ export class DatashaderRenderer extends Renderer {
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       incoming_rows:   [ Nullable(Int), null ],
       server_pixel_ratio: [ Nullable(Float), null ],
+      max_server_pixels: [ Nullable(Int), 4_000_000 ],
+      max_server_bytes: [ Nullable(Int), 64*2**20 ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],

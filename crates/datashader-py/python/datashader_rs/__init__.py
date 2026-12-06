@@ -9,7 +9,9 @@ and spreads aggregates like ``datashader.transfer_functions``.
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
 polygon, radius and nearest-neighbour selection queries. `datashader_rs.server` aggregates
 for clients that shade the aggregate themselves and encodes it in the aggregate wire format.
-`RowOrder` reorders rows by location so that spatial selections encode compactly.
+`RowOrder` reorders rows by location so that spatial selections encode compactly;
+`RowOrder.hilbert` sorts along a Hilbert curve, and `HilbertIndex` over columns in that order
+answers a view with a few contiguous row ranges. `partitions` gives each chunk's bounds.
 `column_stats`, `category_counts`, `histogram` and `quantiles` summarize the selected rows,
 `column_percentile_span` gives a robust colour span over them, and the
 ``selection`` argument of `points_aggregate` and `points_count_cat` aggregates only them.
@@ -25,6 +27,7 @@ a point and fetch full-precision tiles on deep zoom.
 """
 
 from ._native import (
+    HilbertIndex,
     Pyramid,
     Quantized,
     RowOrder,
@@ -40,6 +43,7 @@ from ._native import (
     encode_aggregate,
     histogram,
     mixing,
+    partitions,
     points_aggregate,
     points_count_cat,
     points_count_split,
@@ -56,6 +60,7 @@ from .server import AggregationService
 __all__ = [
     "AggregationService",
     "ArrowTable",
+    "HilbertIndex",
     "Pyramid",
     "Quantized",
     "RowOrder",
@@ -71,6 +76,7 @@ __all__ = [
     "encode_aggregate",
     "histogram",
     "mixing",
+    "partitions",
     "points_aggregate",
     "points_count_cat",
     "points_count_split",
