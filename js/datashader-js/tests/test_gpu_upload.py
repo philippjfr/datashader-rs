@@ -135,9 +135,11 @@ NDARRAY = """async ({n, backends}) => {
   };
   const [F32, F64, I32] = [nd(Float32Array), nd(Float64Array), nd(Int32Array)];
   const x = new F64(n), y = new F64(n), v = new F32(n), c = new I32(n);
+  // A third of a step off the grid keeps points off bin edges, where WASM's float32 offsets and
+  // the float64 CPU reference may bin differently.
   for (let i = 0; i < n; i++) {
-    x[i] = (i * 7919 % 1000) / 1000;
-    y[i] = (i * 104729 % 997) / 997;
+    x[i] = (i * 7919 % 1000 + 1 / 3) / 1000;
+    y[i] = (i * 104729 % 997 + 1 / 3) / 997;
     v[i] = (i % 13) - 6 + 0.25;
     c[i] = i % 3;
   }
