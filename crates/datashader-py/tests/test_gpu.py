@@ -124,6 +124,25 @@ def test_selection_aggregates_match_core(data, points, reduction, unselected):
     _assert_matches(got, want, reduction)
 
 
+@pytest.mark.parametrize("measure", ["entropy", "purity"])
+@pytest.mark.parametrize("unselected", [False, True])
+def test_selection_mixing_matches_core(data, points, measure, unselected):
+    x, y, v, codes = data
+    # A sparse selection leaves empty pixels (NaN) on the selected side.
+    sel = datashader_rs.select(v, "lt", -40.0)
+    rows = ~sel if unselected else sel
+    args = (X_RANGE, Y_RANGE, W, H)
+    want = datashader_rs.mixing(
+        datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows), measure
+    )
+    core = datashader_rs.points_mixing(x, y, codes, 9, *args, measure, selection=rows)
+    np.testing.assert_array_equal(core, want)
+    got = points.mixing(9, *args, measure, selection=sel, unselected=unselected)
+    assert got.dtype == np.float64 and got.shape == (H, W)
+    assert np.isfinite(want).any() and (unselected or np.isnan(want).any())
+    np.testing.assert_allclose(got, want, rtol=0, atol=2e-6)
+
+
 def test_selection_count_cat_and_split_match_core(data, points):
     x, y, v, codes = data
     sel = datashader_rs.select(v, "lt", 0.0)

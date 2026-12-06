@@ -5,8 +5,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use datashader_core::selection::{aggregate_selected, count_cat_selected, Selection};
 use datashader_core::{self as core, Options};
 use datashader_wgpu::{
-    aggregate, aggregate_filtered, count_cat_filtered, count_split, Canvas, Context, Error, Filter,
-    Mask, Points, Reduction,
+    aggregate, aggregate_filtered, count_cat_filtered, count_split, mixing_filtered, Canvas,
+    Context, Error, Filter, Mask, Mixing, Points, Reduction,
 };
 
 /// The shared context, or `None` (the tests return early) without a usable adapter. GitHub's
@@ -181,7 +181,7 @@ fn filtered_reductions_match_core() {
 }
 
 #[test]
-fn filtered_count_cat_and_split_match_core() {
+fn filtered_count_cat_mixing_and_split_match_core() {
     let _serial = serial();
     let Some(ctx) = ctx() else { return };
     for (i, canvas) in canvases().iter().enumerate() {
@@ -201,6 +201,18 @@ fn filtered_count_cat_and_split_match_core() {
                 let (got, _) = count_cat_filtered(ctx, &pts, 10, canvas, filter).unwrap();
                 let want = count_cat_selected(&x, &y, &c, 10, &rows, canvas, &o).unwrap();
                 assert_eq!(got, want, "count_cat {filter:?} sel={k} canvas={i}");
+                for m in Mixing::ALL {
+                    let (got, _) = mixing_filtered(ctx, &pts, 10, canvas, m, filter).unwrap();
+                    let got = got.data.into_f64();
+                    let want = want.mixing(m).data.into_f64();
+                    assert_eq!(got.len(), want.len());
+                    for (j, (a, b)) in got.iter().zip(&want).enumerate() {
+                        assert!(
+                            (a - b).abs() <= 2e-6 || (a.is_nan() && b.is_nan()),
+                            "{m} {filter:?} sel={k} canvas={i} [{j}]: {a} != {b}"
+                        );
+                    }
+                }
             }
             let want = core::selection::count_split(&x, &y, sel, canvas, &o).unwrap();
             // The split needs no codes, and ignores them when the points have some.
@@ -249,4 +261,22 @@ fn mask_length_must_match_points() {
     let mask = Mask::new(ctx, &Selection::new(0)).unwrap();
     let (g, _) = count_split(ctx, &none, canvas, &mask).unwrap();
     assert!(g.data.iter().all(|&c| c == 0));
+}
+
+#[test]
+fn mixing_needs_codes_and_a_valid_ncat() {
+    let _serial = serial();
+    let Some(ctx) = ctx() else { return };
+    let canvas = &canvases()[0];
+    let plain = Points::new(ctx, &[0.5_f64; 4], &[0.5_f64; 4], None).unwrap();
+    let r = mixing_filtered(ctx, &plain, 2, canvas, Mixing::Entropy, Filter::All);
+    assert!(matches!(r, Err(Error::Unsupported(_))), "{r:?}");
+    let pts = plain.with_codes(ctx, &[0, 1, 1, 1]).unwrap();
+    for ncat in [0, datashader_wgpu::MAX_CATEGORIES + 1] {
+        let r = mixing_filtered(ctx, &pts, ncat, canvas, Mixing::Purity, Filter::All);
+        assert!(
+            matches!(r, Err(Error::Unsupported(_))),
+            "ncat {ncat}: {r:?}"
+        );
+    }
 }
