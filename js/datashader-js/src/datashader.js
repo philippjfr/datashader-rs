@@ -31,6 +31,8 @@ import {
   FLAG_MASK_CATEGORY,
   FLAG_MASK_INVERT,
   FLAG_PRECISE,
+  FLAG_QUANT,
+  FLAG_ROWS,
   RESOLVE_WGSL,
   SUM_STRIDE,
   WORKGROUP,
@@ -783,6 +785,248 @@ class GpuPoints extends Points {
   }
 }
 
+/** Code of a missing (NaN or infinite) coordinate in {@link Quantized} codes. */
+export const QUANT_MISSING = 0xffff;
+/** Code-space tiles per axis; tile ids are `ty * QUANT_TILES_PER_AXIS + tx`. */
+export const QUANT_TILES_PER_AXIS = 256;
+/** Default `minSteps` of {@link quantNeedsRefinement}: refine below 8 steps per pixel. */
+export const QUANT_DEFAULT_MIN_STEPS = 8;
+const QUANT_MAX_CODE = 0xfffe;
+const QUANT_TILE_SHIFT = 8;
+const QUANT_TILE_WORDS = (QUANT_TILES_PER_AXIS * QUANT_TILES_PER_AXIS) / 32;
+
+/**
+ * @typedef {object} Quantized
+ * Coordinates quantized by datashader-core (`datashader_rs.quantize` on a server): one
+ * `qx | qy << 16` word per point, dequantized exactly to the float32 offset `q * step` from
+ * `origin`.
+ * @property {Uint32Array} codes
+ * @property {[number, number]} origin Float64 coordinate of code 0 on each axis.
+ * @property {[number, number]} step Float32 data units per code on each axis.
+ */
+
+function checkQuantized(q) {
+  const ok = (a, f) => Array.isArray(a) && a.length === 2 && a.every(f);
+  if (!(q?.codes instanceof Uint32Array)) throw new Error('quantized codes must be a Uint32Array');
+  if (!ok(q.origin, Number.isFinite)) throw new Error(`quantized origin must be two finite numbers, got ${q.origin}`);
+  if (!ok(q.step, (s) => Number.isFinite(s) && s > 0 && Math.fround(s) === s)) {
+    throw new Error(`quantized step must be two positive float32 numbers, got ${q.step}`);
+  }
+}
+
+/**
+ * Quantization steps per pixel of a view on each axis, as datashader-core computes them.
+ * @param {Quantized} q
+ * @param {Range} xRange
+ * @param {Range} yRange
+ * @param {number} width
+ * @param {number} height
+ * @returns {[number, number]}
+ */
+export function quantStepsPerPixel(q, xRange, yRange, width, height) {
+  const per = (r, n, s) => 1 / ((n / (r[1] - r[0])) * s);
+  return [per(xRange, width, q.step[0]), per(yRange, height, q.step[1])];
+}
+
+/**
+ * Whether a view has fewer than `minSteps` quantization steps per pixel on either axis, so
+ * its visible tiles should be refined.
+ */
+export function quantNeedsRefinement(q, xRange, yRange, width, height, minSteps = QUANT_DEFAULT_MIN_STEPS) {
+  const [sx, sy] = quantStepsPerPixel(q, xRange, yRange, width, height);
+  return sx < minSteps || sy < minSteps;
+}
+
+function tileSpan(lo, hi, origin, step) {
+  // Two codes of slack on each side, as in datashader-core.
+  const a = Math.floor((lo - origin) / step) - 2;
+  const b = Math.ceil((hi - origin) / step) + 2;
+  if (!(b >= 0 && a <= QUANT_MAX_CODE)) return null;
+  return [Math.max(a, 0) >> QUANT_TILE_SHIFT, Math.min(b, QUANT_MAX_CODE) >> QUANT_TILE_SHIFT];
+}
+
+/**
+ * Ids of the tiles that can hold a point binned in the view, in increasing order, as
+ * datashader-core's `Quantized::visible_tiles`.
+ * @param {Quantized} q
+ * @param {Range} xRange
+ * @param {Range} yRange
+ * @returns {Uint32Array}
+ */
+export function quantVisibleTiles(q, xRange, yRange) {
+  const sx = tileSpan(xRange[0], xRange[1], q.origin[0], q.step[0]);
+  const sy = tileSpan(yRange[0], yRange[1], q.origin[1], q.step[1]);
+  if (!sx || !sy) return new Uint32Array(0);
+  const out = new Uint32Array((sx[1] - sx[0] + 1) * (sy[1] - sy[0] + 1));
+  let k = 0;
+  for (let ty = sy[0]; ty <= sy[1]; ty++) for (let tx = sx[0]; tx <= sx[1]; tx++) out[k++] = ty * QUANT_TILES_PER_AXIS + tx;
+  return out;
+}
+
+/** Float32 offsets of quantized codes from their origin, NaN for missing points. */
+function dequantize(q) {
+  const n = q.codes.length;
+  const xf = new Float32Array(n);
+  const yf = new Float32Array(n);
+  const [sx, sy] = q.step;
+  for (let i = 0; i < n; i++) {
+    const w = q.codes[i];
+    const qx = w & 0xffff;
+    const qy = w >>> 16;
+    // The products are exact (16 + 8 significant bits), so no fround is needed.
+    if (qx === QUANT_MISSING || qy === QUANT_MISSING) xf[i] = yf[i] = NaN;
+    else {
+      xf[i] = qx * sx;
+      yf[i] = qy * sy;
+    }
+  }
+  return { xf, yf };
+}
+
+// Quantized points on the GPU: 4 bytes a point plus a 8 KB refined-tile bitmask, and the
+// rows of the refined tiles at full precision (offsets and residuals, as GpuPoints stores them).
+class QuantGpuPoints extends Points {
+  constructor(ctx, q, values, cats, ncat) {
+    const n = q.codes.length;
+    super({ backend: 'webgpu', n, ox: q.origin[0], oy: q.origin[1], hasValues: values !== null, hasCats: cats !== null, ncat });
+    this.ctx = ctx;
+    this.quant = { step: [Math.fround(q.step[0]), Math.fround(q.step[1])], origin: [...q.origin] };
+    const { device } = ctx;
+    const auxBytes = (n + QUANT_TILE_WORDS) * 4;
+    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
+    if (auxBytes > maxBind || auxBytes > maxBuf) {
+      throw new Error(`${n} quantized points need ${auxBytes} bytes, over the device limit`);
+    }
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    this.aux = ctx.buffer({ size: auxBytes, usage });
+    device.queue.writeBuffer(this.aux, 0, q.codes);
+    // Unread placeholders: the coordinates are the codes in aux.
+    this.xBuf = ctx.buffer({ size: 16, usage });
+    this.yBuf = ctx.buffer({ size: 16, usage });
+    this.vBuf = ctx.buffer({ size: values ? Math.max(16, n * 4) : 16, usage });
+    this.cBuf = ctx.buffer({ size: cats ? Math.max(16, n * 4) : 16, usage });
+    this.maxAbs = 0;
+    if (values) {
+      const vf = values instanceof Float32Array ? values : Float32Array.from(values);
+      device.queue.writeBuffer(this.vBuf, 0, vf);
+      this.maxAbs = maxAbsFinite(vf);
+    }
+    if (cats) device.queue.writeBuffer(this.cBuf, 0, cats instanceof Uint32Array ? cats : Uint32Array.from(cats));
+    /** Refined rows: {x, y, r, rows, n} buffers, or null. */
+    this.refined = null;
+    // The residuals of the refined rows; aggregateGpu reads PRECISE from it.
+    this.rBuf = null;
+    this.refinedTiles = new Uint32Array(0);
+  }
+
+  get selectable() {
+    return true;
+  }
+
+  passes() {
+    const empty = this.ctx.emptyStorage;
+    const out = [{ x: this.xBuf, y: this.yBuf, r: empty, aux: this.aux, n: this.n, flags: FLAG_QUANT }];
+    const f = this.refined;
+    if (f) out.push({ x: f.x, y: f.y, r: f.r ?? empty, aux: f.rows, n: f.n, flags: FLAG_ROWS });
+    return out;
+  }
+
+  /**
+   * Bin `tiles` at full precision from now on, replacing any earlier refinement: `rows` must
+   * be exactly the rows in those tiles (`Quantized.tile_rows` on the server) and `x`, `y`
+   * their original float64 coordinates. Empty arrays drop the refinement.
+   * @param {ArrayLike<number>} tiles
+   * @param {ArrayLike<number>} rows
+   * @param {NumericArray} x
+   * @param {NumericArray} y
+   */
+  refine(tiles, rows, x, y) {
+    if (rows.length !== x.length || rows.length !== y.length) throw new Error('refine: rows, x and y must have the same length');
+    for (const r of rows) if (!(r >= 0 && r < this.n)) throw new Error(`refine: row ${r} is past the ${this.n} points`);
+    const total = QUANT_TILES_PER_AXIS * QUANT_TILES_PER_AXIS;
+    const bits = new Uint32Array(QUANT_TILE_WORDS);
+    for (const t of tiles) {
+      if (!(t >= 0 && t < total)) throw new Error(`refine: tile ${t} does not exist`);
+      bits[t >>> 5] |= 1 << (t & 31);
+    }
+    this.ctx.assertAlive();
+    this._dropRefined();
+    const k = rows.length;
+    if (k) {
+      const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+      const xf = new Float32Array(k);
+      const yf = new Float32Array(k);
+      let rs = null;
+      const r = writeOffsets(x, y, this.ox, this.oy, xf, yf, () => (rs = new Float32Array(2 * k)));
+      const make = (a) => {
+        const b = this.ctx.buffer({ size: Math.max(16, a.byteLength), usage });
+        this.ctx.device.queue.writeBuffer(b, 0, a);
+        return b;
+      };
+      this.refined = { x: make(xf), y: make(yf), r: r ? make(r) : null, rows: make(Uint32Array.from(rows)), n: k };
+      this.rBuf = this.refined.r;
+    }
+    this.ctx.device.queue.writeBuffer(this.aux, this.n * 4, bits);
+    this.refinedTiles = Uint32Array.from(tiles);
+  }
+
+  /**
+   * Refine the view when it needs it: below `minSteps` steps per pixel, fetch the visible
+   * tiles that are not refined yet with `fetchTiles(tiles)` (resolving to `{rows, x, y}` for
+   * exactly those tiles' rows, e.g. from a server's `Quantized.tile_rows`) and refine them
+   * together with the ones already refined. Returns whether anything was fetched.
+   * @param {Range} xRange
+   * @param {Range} yRange
+   * @param {number} width
+   * @param {number} height
+   * @param {(tiles: Uint32Array) => Promise<{rows: ArrayLike<number>, x: NumericArray, y: NumericArray}>} fetchTiles
+   * @param {{minSteps?: number}} [options]
+   * @returns {Promise<boolean>}
+   */
+  async refineView(xRange, yRange, width, height, fetchTiles, { minSteps = QUANT_DEFAULT_MIN_STEPS } = {}) {
+    if (!quantNeedsRefinement(this.quant, xRange, yRange, width, height, minSteps)) return false;
+    const have = new Set(this.refinedTiles);
+    const missing = quantVisibleTiles(this.quant, xRange, yRange).filter((t) => !have.has(t));
+    if (!missing.length) return false;
+    const got = await fetchTiles(missing);
+    const prev = this._refinedRows;
+    const rows = prev ? concat(prev.rows, got.rows) : Array.from(got.rows);
+    const x = prev ? concat(prev.x, got.x) : Array.from(got.x);
+    const y = prev ? concat(prev.y, got.y) : Array.from(got.y);
+    this.refine([...this.refinedTiles, ...missing], rows, x, y);
+    this._refinedRows = { rows, x, y };
+    return true;
+  }
+
+  _dropRefined() {
+    const f = this.refined;
+    if (!f) return;
+    for (const b of [f.x, f.y, f.r, f.rows]) b?.destroy();
+    this.refined = null;
+    this.rBuf = null;
+    this._refinedRows = null;
+  }
+
+  aggregate(width, height, xRange, yRange, agg, opts) {
+    return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  selectWhere(column, op, args = []) {
+    return selectWhereGpu(this, column, op, args);
+  }
+
+  destroy() {
+    this._dropRefined();
+    for (const b of [this.aux, this.xBuf, this.yBuf, this.vBuf, this.cBuf]) b.destroy();
+  }
+}
+
+function concat(a, b) {
+  const out = Array.from(a);
+  for (const v of b) out.push(v);
+  return out;
+}
+
 /**
  * Thrown by any GPU operation that fails because the device was lost (destroyed, GPU reset,
  * driver crash). `reason` is the GPUDeviceLostInfo reason ('destroyed' or 'unknown').
@@ -1123,7 +1367,12 @@ registerBackend(
   'webgpu',
   async () => {
     const ctx = await getGpuContext();
-    return ctx && { uploadColumns: (...args) => new GpuPoints(ctx, ...args) };
+    return (
+      ctx && {
+        uploadColumns: (...args) => new GpuPoints(ctx, ...args),
+        uploadQuantized: (q, values, cats, ncat) => new QuantGpuPoints(ctx, q, values, cats, ncat),
+      }
+    );
   },
   { auto: true, gpu: true },
 );
@@ -1177,6 +1426,38 @@ export async function upload(
   // Float32 values are used as is; other types are converted once.
   const vf = values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
   return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity, residuals);
+}
+
+/**
+ * Upload quantized coordinates ({@link Quantized}, e.g. from `datashader_rs.quantize` on a
+ * server). WebGPU keeps the codes (4 bytes a point) and bins the dequantized offsets in the
+ * kernels; its points have `refine` and `refineView` to bin deep-zoom tiles at full
+ * precision. Other backends upload the dequantized float32 offsets and give the same
+ * aggregates, without refinement. The origin is the quantization origin.
+ *
+ * @param {Quantized} q
+ * @param {NumericArray | null} [values]
+ * @param {object} [options]
+ * @param {BackendName} [options.backend='auto']
+ * @param {CategoryCodes | null} [options.categories]
+ * @param {number} [options.ncat=0]
+ * @returns {Promise<Points>}
+ */
+export async function uploadQuantized(q, values = null, { backend = 'auto', categories = null, ncat = 0 } = {}) {
+  checkQuantized(q);
+  const n = q.codes.length;
+  if (values && values.length !== n) throw new Error('values must match the codes in length');
+  if (categories) {
+    if (categories.length !== n) throw new Error('categories must match the codes in length');
+    if (!(ncat >= 1 && ncat <= MAX_CATEGORIES)) throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
+  }
+  const impl = await resolveBackend(backend);
+  if (impl.uploadQuantized) return impl.uploadQuantized(q, values, categories, ncat);
+  if (!impl.upload) throw new NotSupportedError('uploadQuantized', backend);
+  const { xf, yf } = dequantize(q);
+  const [ox, oy] = q.origin;
+  const vf = values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
+  return impl.upload(xf, yf, vf, ox, oy, categories, ncat, 0, null);
 }
 
 // ---------------------------------------------------------------------------
@@ -1487,24 +1768,36 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   }
   const paramBuf = ctx.buffer({ size: PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const entries = (bufs) => bufs.map((buffer, binding) => ({ binding, resource: { buffer } }));
-  const bind = device.createBindGroup({
-    layout: ctx.bindLayout,
-    entries: entries([paramBuf, pts.xBuf, pts.yBuf, pts.vBuf, pts.cBuf, out, pts.rBuf ?? ctx.emptyStorage, maskBuf, ctx.emptyStorage]),
-  });
-
-  // Each chunk gets its own submission and is awaited so queued GPU work stays bounded.
-  for (let start = 0; start < pts.n; start += CHUNK_POINTS) {
-    u32[0] = Math.min(CHUNK_POINTS, pts.n - start);
-    u32[1] = start;
-    device.queue.writeBuffer(paramBuf, 0, params);
-    const enc = device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bind);
-    dispatch1d(pass, u32[0]);
-    pass.end();
-    device.queue.submit([enc.finish()]);
-    await ctx.workDone();
+  // Quantized points run one pass over the codes and one over the refined rows.
+  const passes = pts.passes?.() ?? [
+    { x: pts.xBuf, y: pts.yBuf, r: pts.rBuf ?? ctx.emptyStorage, aux: ctx.emptyStorage, n: pts.n, flags: 0 },
+  ];
+  const flags = u32[16];
+  if (pts.quant) {
+    u32[17] = pts.n;
+    f32[18] = pts.quant.step[0];
+    f32[19] = pts.quant.step[1];
+  }
+  for (const p of passes) {
+    const bind = device.createBindGroup({
+      layout: ctx.bindLayout,
+      entries: entries([paramBuf, p.x, p.y, pts.vBuf, pts.cBuf, out, p.r, maskBuf, p.aux]),
+    });
+    u32[16] = flags | p.flags;
+    // Each chunk gets its own submission and is awaited so queued GPU work stays bounded.
+    for (let start = 0; start < p.n; start += CHUNK_POINTS) {
+      u32[0] = Math.min(CHUNK_POINTS, p.n - start);
+      u32[1] = start;
+      device.queue.writeBuffer(paramBuf, 0, params);
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      dispatch1d(pass, u32[0]);
+      pass.end();
+      device.queue.submit([enc.finish()]);
+      await ctx.workDone();
+    }
   }
   paramBuf.destroy();
   if (selection) maskBuf.destroy();
