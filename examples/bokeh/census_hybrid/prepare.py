@@ -1,6 +1,7 @@
 """Converts the census parquet to the .npy columns the app maps in (needs pyarrow).
 
     python prepare.py ~/data/census/census2010.parq ~/data/census/npy [--hilbert] [--parquet]
+    python prepare.py ~/data/census/npy ~/data/census/npy-hilbert --hilbert
 
 Writes x.npy and y.npy (float32 Web Mercator), race.npy (int8 codes), race_names.txt and
 SHA256SUMS of the arrays. Converting twice and comparing the sums catches a conversion
@@ -19,15 +20,17 @@ import time
 from pathlib import Path
 
 import numpy as np
-import pyarrow as pa
-import pyarrow.parquet as pq
 
 ROW_GROUP = 1 << 20
 
 
-def main(src, out, hilbert=False, parquet=False):
-    out.mkdir(parents=True, exist_ok=True)
-    t = time.perf_counter()
+def read(src):
+    """The columns and race names from the census parquet or a directory this script wrote."""
+    if src.is_dir():
+        names = (src / "race_names.txt").read_text().split()
+        return {k: np.load(src / f"{k}.npy") for k in ("x", "y", "race")}, names
+    import pyarrow.parquet as pq
+
     table = pq.read_table(src, columns=["easting", "northing", "race"])
     race = table["race"].combine_chunks().dictionary_encode()
     columns = {
@@ -35,8 +38,13 @@ def main(src, out, hilbert=False, parquet=False):
         "y": table["northing"].to_numpy().astype(np.float32, copy=False),
         "race": race.indices.to_numpy(zero_copy_only=False).astype(np.int8),
     }
-    names = [str(v) for v in race.dictionary.to_pylist()]
-    del table, race
+    return columns, [str(v) for v in race.dictionary.to_pylist()]
+
+
+def main(src, out, hilbert=False, parquet=False):
+    out.mkdir(parents=True, exist_ok=True)
+    t = time.perf_counter()
+    columns, names = read(src)
     print(f"read {len(columns['x']):,} rows in {time.perf_counter() - t:.1f} s")
     if hilbert:
         from datashader_rs import RowOrder
@@ -57,6 +65,9 @@ def main(src, out, hilbert=False, parquet=False):
     (out / "race_names.txt").write_text("\n".join(names) + "\n")
     (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
     if parquet:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
         sorted_table = pa.table(
             {
                 "x": columns["x"],
