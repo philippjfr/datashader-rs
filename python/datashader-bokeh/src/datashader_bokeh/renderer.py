@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 from bokeh.core.properties import (
+    Alpha,
     Any,
     Bool,
     Bytes,
@@ -235,7 +236,7 @@ class DatashaderRenderer(Renderer):
     nonselection_color = Nullable(
         Color, help="Colour of the rows that are not selected; None shades them with cmap (or color_key)."
     )
-    nonselection_alpha = Float(
+    nonselection_alpha = Alpha(
         default=0.2, help="Opacity of the rows that are not selected while there is a selection, 0 to 1."
     )
     hover_request = Readonly(

@@ -278,6 +278,12 @@ def test_tools_are_bokeh_select_tools():
     assert DatashaderLassoSelectTool().datashader_renderers == "auto"
 
 
+@pytest.mark.parametrize("alpha", [-0.1, 1.5])
+def test_nonselection_alpha_is_an_opacity(alpha):
+    with pytest.raises(ValueError):
+        DatashaderRenderer(x="x", y="y", nonselection_alpha=alpha)
+
+
 def test_tool_selects_only_its_renderers_and_inverts_and_clears(browser, server, pages_dir):
     rng = np.random.default_rng(7)
     data = {"x": rng.uniform(0, 1, 20_000), "y": rng.uniform(0, 1, 20_000)}
