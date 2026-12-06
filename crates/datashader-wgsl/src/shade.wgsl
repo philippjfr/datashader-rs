@@ -33,7 +33,9 @@ struct SP {
   alpha: f32,
   baseline: f32,
   has_baseline: u32,
-  shading: u32,     // light_shade: 1 predominance, 2 entropy
+  // light_shade: 1 predominance, 2 entropy; 3 and 4 the same from the predominance and
+  // entropy summaries (datashader-core mixing::summary), whose planes agg_f holds instead of counts.
+  shading: u32,
   // Percentiles as quantile * 2^32 (fixed point), q_full bit 0 / 1 when q_lo / q_hi is 1.
   q_lo: u32,
   q_hi: u32,
@@ -470,6 +472,11 @@ fn ckey_at(k: u32) -> u32 { return lut[k]; }
 fn totals(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
   let i = cell_index(gid, nw);
   if (i >= SP_.n || i >= arrayLength(&agg_u)) { return; }
+  if (SP_.shading >= 3u) {
+    // A summary's first plane holds the totals.
+    agg_u[i] = select(0u, cat_count(i), i < cat_len());
+    return;
+  }
   let base = i * SP_.ncat;
   var sum = 0u;
   for (var k = 0u; k < min(SP_.ncat, 256u); k = k + 1u) {
@@ -587,15 +594,22 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
   let base = i * SP_.ncat;
   var dir = vec2<f32>(0.0);
   var chroma = 0.0;
-  if (SP_.shading == 1u) {
+  if (SP_.shading == 1u || SP_.shading == 3u) {
     // Dominant category (first of the largest) and its purity.
     var best = 0u;
     var kmax = 0u;
-    for (var k = 0u; k < ncat; k = k + 1u) {
-      let j = base + k;
-      if (j >= cat_len()) { break; }
-      let c = cat_count(j);
-      if (c > best) { best = c; kmax = k; }
+    if (SP_.shading == 3u) {
+      // Summary planes: totals minus the largest count, then the dominant category.
+      let other = select(total, cat_count(SP_.n + i), SP_.n + i < cat_len());
+      best = total - min(other, total);
+      kmax = min(select(0u, cat_count(2u * SP_.n + i), 2u * SP_.n + i < cat_len()), max(ncat, 1u) - 1u);
+    } else {
+      for (var k = 0u; k < ncat; k = k + 1u) {
+        let j = base + k;
+        if (j >= cat_len()) { break; }
+        let c = cat_count(j);
+        if (c > best) { best = c; kmax = k; }
+      }
     }
     var s = 1.0;
     if (ncat >= 2u) {
@@ -609,19 +623,25 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   } else {
     // Normalised entropy of the category shares, then the colormap at it.
-    var h = 0.0;
-    let n = f32(total);
-    for (var k = 0u; k < ncat; k = k + 1u) {
-      let j = base + k;
-      if (j >= cat_len()) { break; }
-      let c = cat_count(j);
-      if (c > 0u) {
-        let p = f32(c) / n;
-        h = h - p * log(p);
-      }
-    }
     var e = 0.0;
-    if (ncat >= 2u) { e = clamp(h / log(f32(ncat)), 0.0, 1.0); }
+    if (SP_.shading == 4u) {
+      // Summary plane: the entropy in 12 bits.
+      let q = select(0u, cat_count(SP_.n + i), SP_.n + i < cat_len());
+      e = f32(min(q, 4095u)) / 4095.0;
+    } else {
+      var h = 0.0;
+      let n = f32(total);
+      for (var k = 0u; k < ncat; k = k + 1u) {
+        let j = base + k;
+        if (j >= cat_len()) { break; }
+        let c = cat_count(j);
+        if (c > 0u) {
+          let p = f32(c) / n;
+          h = h - p * log(p);
+        }
+      }
+      if (ncat >= 2u) { e = clamp(h / log(f32(ncat)), 0.0, 1.0); }
+    }
     let ab = rgb_to_ab(floor(lut_color(e) * 255.0 + 0.5));
     chroma = length(ab);
     if (chroma > 0.0) { dir = ab / chroma; }

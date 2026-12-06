@@ -4,6 +4,7 @@
 
 First release.
 
+- `aggregateFromWire` and `decodeAggregate` read the `predominance` and `entropy_count` summaries, which `shade` draws with the matching shading, and take `{worker: true}` to inflate and unfilter the payload in a Web Worker. `uploadAggregate` copies a server aggregate to the device so `shadeToCanvas` shades it on the GPU, summaries included.
 - `readArrow` and `uploadArrow`: Arrow IPC streams and files as typed-array views on the buffer (float32, float64, integers, and dictionary-encoded strings as category codes with `Points.categoryNames`), with no Arrow library.
 - `Canvas.points` for `count`, `sum`, `mean`, `min`, `max` and `count_cat` on WebGPU, with a JS CPU fallback, matching datashader cell for cell apart from points within float32 rounding of a pixel edge.
 - Resident points (`upload`) and GPU-resident aggregates for interactive pan and zoom without readback.

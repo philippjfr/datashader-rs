@@ -339,65 +339,92 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
 }
 `;
 
-export const MIXING_WGSL = `// Per-pixel mixing of a count_cat aggregate ([cell][cat] counters, see aggregate.wgsl) into
-// one f32 per cell, NaN for empty cells: the entropy of the category shares divided by
-// ln(ncat), or the share of the dominant category. datashader-core's Mixing is the reference.
+export const MIXING_WGSL = `// Per-pixel mixing of a count_cat aggregate ([cell][cat] counters, see aggregate.wgsl). Modes
+// 0 and 1 write one f32 per cell (as its bits), NaN for empty cells: the entropy of the
+// category shares divided by ln(ncat), or the share of the dominant category. Modes 2 and 3
+// write summaries, planes of n words: 2 the totals, the totals minus the largest counts and
+// the dominant categories; 3 the totals and the entropies in 12 bits. datashader-core's
+// Mixing and mixing::summary are the reference.
 
 struct MP {
   n: u32,         // cells
   ncat: u32,
-  mode: u32,      // 0 entropy, 1 purity
+  mode: u32,      // 0 entropy, 1 purity, 2 predominance summary, 3 entropy summary
   nan_bits: u32,  // 0x7fc00000: WGSL rejects NaN constants, a uniform is legal
 };
 
 @group(0) @binding(0) var<uniform> M: MP;
 @group(0) @binding(1) var<storage, read> counts: array<u32>;
-@group(0) @binding(2) var<storage, read_write> res: array<f32>;
+@group(0) @binding(2) var<storage, read_write> res: array<u32>;
 
 override WORKGROUP: u32 = 256u;
 // Bound on the category loops; hosts cap ncat far below it.
 const MIX_MAX_CATEGORIES: u32 = 65536u;
+const ENTROPY_SCALE: f32 = 4095.0;
 
 @compute @workgroup_size(WORKGROUP)
 fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
+  let summary = M.mode >= 2u;
   if (i >= M.n || i >= arrayLength(&res)) { return; }
+  // Planes: 3 for the predominance summary, 2 for the entropy one.
+  let planes = select(2u, 3u, M.mode == 2u);
+  if (summary && (planes - 1u) * M.n + i >= arrayLength(&res)) { return; }
   let ncat = min(M.ncat, MIX_MAX_CATEGORIES);
   let base = i * ncat;
   // u32 cannot wrap: hosts upload fewer than 2^32 points (Points.n is u32), so no pixel holds
   // more.
   var total = 0u;
   var top = 0u;
+  var dom = 0u;
   for (var k = 0u; k < ncat; k++) {
     let j = base + k;
     if (j >= arrayLength(&counts)) { break; }
     total += counts[j];
-    top = max(top, counts[j]);
+    if (counts[j] > top) {
+      top = counts[j];
+      dom = k;
+    }
   }
   if (total == 0u) {
-    res[i] = bitcast<f32>(M.nan_bits);
+    if (summary) {
+      for (var p = 0u; p < planes; p++) { res[p * M.n + i] = 0u; }
+    } else {
+      res[i] = M.nan_bits;
+    }
+    return;
+  }
+  if (M.mode == 2u) {
+    res[i] = total;
+    res[M.n + i] = total - top;
+    res[2u * M.n + i] = dom;
     return;
   }
   let n = f32(total);
   if (M.mode == 1u) {
-    res[i] = f32(top) / n;
+    res[i] = bitcast<u32>(f32(top) / n);
     return;
   }
-  if (ncat < 2u) {
-    res[i] = 0.0;
-    return;
-  }
-  var h = 0.0;
-  for (var k = 0u; k < ncat; k++) {
-    let j = base + k;
-    if (j >= arrayLength(&counts)) { break; }
-    let c = counts[j];
-    if (c > 0u) {
-      let p = f32(c) / n;
-      h -= p * log(p);
+  var e = 0.0;
+  if (ncat >= 2u) {
+    var h = 0.0;
+    for (var k = 0u; k < ncat; k++) {
+      let j = base + k;
+      if (j >= arrayLength(&counts)) { break; }
+      let c = counts[j];
+      if (c > 0u) {
+        let p = f32(c) / n;
+        h -= p * log(p);
+      }
     }
+    e = clamp(h / log(f32(ncat)), 0.0, 1.0);
   }
-  res[i] = clamp(h / log(f32(ncat)), 0.0, 1.0);
+  if (summary) {
+    res[i] = total;
+    res[M.n + i] = u32(floor(e * ENTROPY_SCALE + 0.5));
+    return;
+  }
+  res[i] = bitcast<u32>(e);
 }
 `;
 
@@ -436,7 +463,9 @@ struct SP {
   alpha: f32,
   baseline: f32,
   has_baseline: u32,
-  shading: u32,     // light_shade: 1 predominance, 2 entropy
+  // light_shade: 1 predominance, 2 entropy; 3 and 4 the same from the predominance and
+  // entropy summaries (datashader-core mixing::summary), whose planes agg_f holds instead of counts.
+  shading: u32,
   // Percentiles as quantile * 2^32 (fixed point), q_full bit 0 / 1 when q_lo / q_hi is 1.
   q_lo: u32,
   q_hi: u32,
@@ -873,6 +902,11 @@ fn ckey_at(k: u32) -> u32 { return lut[k]; }
 fn totals(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
   let i = cell_index(gid, nw);
   if (i >= SP_.n || i >= arrayLength(&agg_u)) { return; }
+  if (SP_.shading >= 3u) {
+    // A summary's first plane holds the totals.
+    agg_u[i] = select(0u, cat_count(i), i < cat_len());
+    return;
+  }
   let base = i * SP_.ncat;
   var sum = 0u;
   for (var k = 0u; k < min(SP_.ncat, 256u); k = k + 1u) {
@@ -990,15 +1024,22 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
   let base = i * SP_.ncat;
   var dir = vec2<f32>(0.0);
   var chroma = 0.0;
-  if (SP_.shading == 1u) {
+  if (SP_.shading == 1u || SP_.shading == 3u) {
     // Dominant category (first of the largest) and its purity.
     var best = 0u;
     var kmax = 0u;
-    for (var k = 0u; k < ncat; k = k + 1u) {
-      let j = base + k;
-      if (j >= cat_len()) { break; }
-      let c = cat_count(j);
-      if (c > best) { best = c; kmax = k; }
+    if (SP_.shading == 3u) {
+      // Summary planes: totals minus the largest count, then the dominant category.
+      let other = select(total, cat_count(SP_.n + i), SP_.n + i < cat_len());
+      best = total - min(other, total);
+      kmax = min(select(0u, cat_count(2u * SP_.n + i), 2u * SP_.n + i < cat_len()), max(ncat, 1u) - 1u);
+    } else {
+      for (var k = 0u; k < ncat; k = k + 1u) {
+        let j = base + k;
+        if (j >= cat_len()) { break; }
+        let c = cat_count(j);
+        if (c > best) { best = c; kmax = k; }
+      }
     }
     var s = 1.0;
     if (ncat >= 2u) {
@@ -1012,19 +1053,25 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   } else {
     // Normalised entropy of the category shares, then the colormap at it.
-    var h = 0.0;
-    let n = f32(total);
-    for (var k = 0u; k < ncat; k = k + 1u) {
-      let j = base + k;
-      if (j >= cat_len()) { break; }
-      let c = cat_count(j);
-      if (c > 0u) {
-        let p = f32(c) / n;
-        h = h - p * log(p);
-      }
-    }
     var e = 0.0;
-    if (ncat >= 2u) { e = clamp(h / log(f32(ncat)), 0.0, 1.0); }
+    if (SP_.shading == 4u) {
+      // Summary plane: the entropy in 12 bits.
+      let q = select(0u, cat_count(SP_.n + i), SP_.n + i < cat_len());
+      e = f32(min(q, 4095u)) / 4095.0;
+    } else {
+      var h = 0.0;
+      let n = f32(total);
+      for (var k = 0u; k < ncat; k = k + 1u) {
+        let j = base + k;
+        if (j >= cat_len()) { break; }
+        let c = cat_count(j);
+        if (c > 0u) {
+          let p = f32(c) / n;
+          h = h - p * log(p);
+        }
+      }
+      if (ncat >= 2u) { e = clamp(h / log(f32(ncat)), 0.0, 1.0); }
+    }
     let ab = rgb_to_ab(floor(lut_color(e) * 255.0 + 0.5));
     chroma = length(ab);
     if (chroma > 0.0) { dir = ab / chroma; }
@@ -1586,6 +1633,8 @@ export const WORKGROUP = 256;
 export const SUM_STRIDE = 5;
 export const MIX_ENTROPY = 0;
 export const MIX_PURITY = 1;
+export const MIX_PREDOMINANCE = 2;
+export const MIX_ENTROPY_SUMMARY = 3;
 export const FLAG_HAS_VALUES = 1;
 export const FLAG_PRECISE = 2;
 export const FLAG_MASK = 4;

@@ -127,3 +127,23 @@ class ScanIndex:
         bits = np.packbits(mask, bitorder="little")
         bits = np.concatenate([bits, np.zeros(-len(bits) % 8, np.uint8)])
         return bits.view(np.uint64)
+
+
+def summary(counts, kind):
+    """datashader_rs.summary in numpy: the (planes, height, width) uint32 planes of the
+    predominance summary (totals, totals minus the largest counts, dominant categories) or of
+    the entropy one (totals, entropies scaled to 0-4095)."""
+    total = counts.sum(axis=-1, dtype=np.uint32)
+    if kind == "predominance":
+        top = counts.max(axis=-1)
+        dom = np.where(total > 0, counts.argmax(axis=-1), 0).astype(np.uint32)
+        return np.stack([total, total - top, dom])
+    c = counts.astype(np.float64)
+    ncat = counts.shape[-1]
+    p = c / np.maximum(total, 1)[..., None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        h = -np.where(c > 0, p * np.log(p), 0.0).sum(axis=-1)
+    e = np.clip(h / np.log(ncat), 0, 1) if ncat > 1 else np.zeros(total.shape)
+    q = np.floor(e * 4095 + 0.5).astype(np.uint32)
+    q[total == 0] = 0
+    return np.stack([total, q])

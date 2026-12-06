@@ -45,6 +45,9 @@ export type AggregateRequest = {
   values: string | null
   category: string | null
   categories: string[] | null
+  // Set on count_cat requests shaded with predominance or entropy: what that shading needs
+  // of each pixel is enough. A server may still answer with the full aggregate.
+  summary?: "predominance" | "entropy"
 }
 
 export type RenderStats = {
@@ -99,6 +102,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   busy = false
   private gpu = false
   private readonly gpu_canvas = document.createElement("canvas")
+  private gpu_summary: {src: ds.Aggregate, agg: ds.Aggregate} | null = null
+  private gpu_summary_failed = false
   // Device-loss recovery: each loss drops what was resident on the device and the next frame
   // uploads again. More than MAX_LOSSES within LOSS_WINDOW_MS means the GPU is unstable, and
   // the view stays on datashader-js's fallback backend for the rest of its life.
@@ -444,6 +449,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {x_scale, y_scale} = this.coordinates
     const x = x_scale.invert(sx)
     const y = y_scale.invert(sy)
+    if (aggregate.agg in ds.SUMMARY_PLANES) {
+      return null
+    }
     const cell = aggregate.cellAt(x, y)
     return cell == null ? null : {aggregate, x, y, ...cell}
   }
@@ -798,7 +806,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }, REFINE_MS)
       }
     }
-    const request = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
+    const request: Omit<AggregateRequest, "id"> = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
+    if (this.wants_summary()) {
+      request.summary = this.model.shading as "predominance" | "entropy"
+    }
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
       this.request_key = request_key
@@ -809,6 +820,20 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.shade_pending && !this.busy) {
       void this.ds_render(view, key)
     }
+  }
+
+  // Predominance needs only each pixel's total, dominant category and count outside it, and
+  // entropy the total and the entropy; the server sends those instead of every category's
+  // count. The full count_cat aggregate is asked for when a DatashaderHoverTool shows this
+  // renderer's per-category counts.
+  private wants_summary(): boolean {
+    const {agg, shading} = this.model
+    if (agg != "count_cat" || shading == "mix") {
+      return false
+    }
+    const tools = this.plot_view.model.toolbar.tools as {type: string, renderers?: unknown}[]
+    return !tools.some((t) => t.type.endsWith("DatashaderHoverTool") &&
+      (t.renderers == "auto" || (Array.isArray(t.renderers) && t.renderers.includes(this.model))))
   }
 
   // RendererView.paint() marks the view finished after every paint; in server mode it is
@@ -887,7 +912,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const arrived = performance.now()
     this.decoding++
     try {
-      const aggregate = await ds.aggregateFromWire(buf)
+      // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
+      const aggregate = await ds.aggregateFromWire(buf, {worker: true})
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
       const wire_id = aggregate.wire.id
       const id = wire_id == NO_ID ? this.received_id : Number(wire_id)
@@ -991,10 +1017,45 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private drop_aggregate(): void {
+    this.drop_gpu_summary()
     this.aggregate?.destroy()
     this.aggregate = null
     this.agg_key = null
     this.drop_sel_aggs()
+  }
+
+  private drop_gpu_summary(): void {
+    this.gpu_summary?.agg.destroy()
+    this.gpu_summary = null
+  }
+
+  // A device copy of a server summary, which shades on the GPU; null without WebGPU.
+  private async summary_on_gpu(aggregate: ds.Aggregate): Promise<ds.Aggregate | null> {
+    if (!(this.backend == "auto" || this.backend == "webgpu") || this.gpu_summary_failed) {
+      return null
+    }
+    const cached = this.gpu_summary
+    const ctx = (cached?.agg.gpu as unknown as {ctx?: {lost: unknown}} | null)?.ctx
+    if (cached?.src === aggregate && ctx?.lost == null) {
+      return cached.agg
+    }
+    this.drop_gpu_summary()
+    try {
+      const agg = await ds.uploadAggregate(aggregate)
+      if (agg == null) {
+        this.gpu_summary_failed = true
+        return null
+      }
+      this.gpu_summary = {src: aggregate, agg}
+      return agg
+    } catch (error) {
+      console.warn("DatashaderRenderer: shading server frames on the CPU:", error)
+      // A frame too large for the device does not stop smaller ones from using it.
+      if (!(error instanceof RangeError)) {
+        this.gpu_summary_failed = true
+      }
+      return null
+    }
   }
 
   private drop_sel_aggs(): void {
@@ -1233,9 +1294,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.agg_key = agg_key
         this.stats.aggregations++
       }
-      const aggregate = this.aggregate
-      if (aggregate == null) {
+      let aggregate = this.aggregate
+      // A summary only shades with the shading it was asked for: the aggregate asked for after
+      // the shading changed replaces it.
+      const summary_shading = aggregate?.agg == "predominance" ? "predominance" : aggregate?.agg == "entropy_count" ? "entropy" : null
+      if (aggregate == null || (summary_shading != null && model.shading != summary_shading)) {
         return
+      }
+      if (this.server && summary_shading != null) {
+        aggregate = await this.summary_on_gpu(aggregate) ?? aggregate
       }
       const mask = points != null ? this.display_selection(points) : null
       const sel_key = JSON.stringify([agg_key, this.selection_seq])

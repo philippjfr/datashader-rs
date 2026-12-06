@@ -82,6 +82,13 @@ code_enum! {
         CountCat = 5 => "count_cat",
         Entropy = 6 => "entropy",
         Purity = 7 => "purity",
+        /// [`SummaryKind::Predominance`](crate::mixing::SummaryKind) of a count_cat
+        /// aggregate: `ncat` is the number of categories and the u32 payload holds three
+        /// planes, the totals, the totals minus the largest counts and the dominant categories.
+        Predominance = 8 => "predominance",
+        /// [`SummaryKind::Entropy`](crate::mixing::SummaryKind): two u32 planes, the totals and
+        /// the entropies in 12 bits.
+        EntropyCount = 9 => "entropy_count",
     }
 }
 
@@ -160,8 +167,44 @@ impl Meta {
     fn cells(&self) -> Option<u64> {
         (self.width as u64)
             .checked_mul(self.height as u64)?
-            .checked_mul(self.ncat.max(1) as u64)
+            .checked_mul(self.reduction.values_per_pixel(self.ncat))
     }
+}
+
+impl WireReduction {
+    /// Payload elements per pixel: `ncat` for count_cat, the planes of a summary, otherwise 1.
+    pub fn values_per_pixel(self, ncat: u32) -> u64 {
+        match self.summary() {
+            Some(kind) => kind.planes() as u64,
+            None => ncat.max(1) as u64,
+        }
+    }
+
+    /// The summary this reduction carries, if it is one.
+    pub fn summary(self) -> Option<crate::mixing::SummaryKind> {
+        match self {
+            Self::Predominance => Some(crate::mixing::SummaryKind::Predominance),
+            Self::EntropyCount => Some(crate::mixing::SummaryKind::Entropy),
+            _ => None,
+        }
+    }
+
+    /// Whether `ncat` is the number of categories (positive) rather than 0.
+    pub fn has_categories(self) -> bool {
+        self == Self::CountCat || self.summary().is_some()
+    }
+}
+
+fn check_ncat(reduction: WireReduction, ncat: u32) -> Result<(), String> {
+    if reduction.has_categories() != (ncat > 0) {
+        return Err("ncat must be positive for count_cat and summaries and 0 otherwise".into());
+    }
+    if reduction.summary().is_some() && ncat as usize > crate::mixing::SUMMARY_MAX_CATEGORIES {
+        return Err(format!(
+            "a summary holds at most 256 categories, got {ncat}"
+        ));
+    }
+    Ok(())
 }
 
 /// A decoded header.
@@ -187,8 +230,12 @@ pub struct Header {
 }
 
 impl Header {
-    /// `[height, width]`, or `[height, width, ncat]` for categorical aggregates.
+    /// `[height, width]`, `[height, width, ncat]` for count_cat, or `[planes, height, width]`
+    /// for a summary.
     pub fn shape(&self) -> Vec<usize> {
+        if let Some(kind) = self.reduction.summary() {
+            return vec![kind.planes(), self.height as usize, self.width as usize];
+        }
         let mut s = vec![self.height as usize, self.width as usize];
         if self.ncat > 0 {
             s.push(self.ncat as usize);
@@ -393,7 +440,8 @@ impl fmt::Display for WireError {
 impl std::error::Error for WireError {}
 
 fn check_combination(reduction: WireReduction, dtype: Dtype, filters: u8) -> Result<(), WireError> {
-    let counts = matches!(reduction, WireReduction::Count | WireReduction::CountCat);
+    let counts = matches!(reduction, WireReduction::Count | WireReduction::CountCat)
+        || reduction.summary().is_some();
     if counts != (dtype == Dtype::U32) {
         return Err(WireError::InvalidCombination(format!(
             "{reduction} aggregates cannot be {dtype}"
@@ -407,6 +455,11 @@ fn check_combination(reduction: WireReduction, dtype: Dtype, filters: u8) -> Res
     if filters & FILTER_DELTA != 0 && dtype != Dtype::U32 {
         return Err(WireError::InvalidCombination(
             "the delta filter only applies to uint32".into(),
+        ));
+    }
+    if filters & FILTER_DELTA != 0 && reduction.summary().is_some() {
+        return Err(WireError::InvalidCombination(
+            "the delta filter does not apply to a summary".into(),
         ));
     }
     Ok(())
@@ -657,11 +710,7 @@ pub fn encode(
         .filters
         .unwrap_or_else(|| EncodeOptions::default_filters(dtype));
     check_combination(meta.reduction, dtype, filters)?;
-    if (meta.reduction == WireReduction::CountCat) != (meta.ncat > 0) {
-        return Err(WireError::InvalidCombination(
-            "ncat must be positive for count_cat and 0 otherwise".into(),
-        ));
-    }
+    check_ncat(meta.reduction, meta.ncat).map_err(WireError::InvalidCombination)?;
     let expected = meta.cells().ok_or(WireError::TooLarge(u64::MAX))?;
     if data.len() as u64 != expected {
         return Err(WireError::LengthMismatch {
@@ -688,7 +737,14 @@ pub fn encode(
         Codec::Deflate => deflate(&raw, options.level.min(9)),
     };
 
-    let (lo, hi) = span(data, meta.ncat);
+    let (lo, hi) = match data {
+        // The span of the totals, which come first.
+        DataRef::U32(v) if meta.reduction.summary().is_some() => {
+            let n = meta.width as usize * meta.height as usize;
+            span(DataRef::U32(&v[..n]), 0)
+        }
+        d => span(d, meta.ncat),
+    };
     let mut out = Vec::with_capacity(HEADER_BYTES + payload.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -766,14 +822,10 @@ pub fn read_header(bytes: &[u8]) -> Result<Header, WireError> {
         raw_bytes: u64_at(80),
         payload_bytes: u64_at(88),
     };
-    if (reduction == WireReduction::CountCat) != (header.ncat > 0) {
-        return Err(invalid(
-            "ncat must be positive for count_cat and 0 otherwise",
-        ));
-    }
+    check_ncat(reduction, header.ncat).map_err(invalid)?;
     let expected = (header.width as u64)
         .checked_mul(header.height as u64)
-        .and_then(|c| c.checked_mul(header.ncat.max(1) as u64))
+        .and_then(|c| c.checked_mul(reduction.values_per_pixel(header.ncat)))
         .and_then(|c| c.checked_mul(dtype.size() as u64))
         .ok_or(WireError::TooLarge(u64::MAX))?;
     if header.raw_bytes != expected {

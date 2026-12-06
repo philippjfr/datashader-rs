@@ -180,11 +180,17 @@ export class GpuShader {
     if (span && how === 'eq_hist') throw new Error('span is not (yet) valid to use with eq_hist');
     const ncat = agg.ncat;
     if (!(ncat >= 1) || agg.gpu.type !== 'u32') throw new Error('categorical shading needs a count_cat aggregate');
+    // The predominance and entropy summaries hold planes of n words instead of the counts.
+    const planes = { predominance: 3, entropy_count: 2 }[agg.agg] ?? 0;
+    const summaryShading = agg.agg === 'predominance' ? 'predominance' : 'entropy';
+    if (planes && shading !== summaryShading) {
+      throw new Error(`a ${agg.agg} aggregate shades with '${summaryShading}', not '${shading}'`);
+    }
     if (colors.length < ncat) {
       throw new Error(`Insufficient colors provided (${colors.length}) for the categorical fields available (${ncat})`);
     }
     const n = agg.width * agg.height;
-    if (agg.gpu.buffer.size < n * ncat * 4) throw new Error('aggregate buffer smaller than width * height * ncat');
+    if (agg.gpu.buffer.size < n * (planes || ncat) * 4) throw new Error('aggregate buffer smaller than its shape');
     const totals = this.totals(n);
     const SHADING = { mix: 0, predominance: 1, entropy: 2 };
     if (!(shading in SHADING)) throw new Error(`unknown shading '${shading}'`);
@@ -205,7 +211,7 @@ export class GpuShader {
     f32[16] = alpha;
     f32[17] = baseline ?? 0;
     u32[18] = baseline === null ? 0 : 1;
-    u32[19] = SHADING[shading];
+    u32[19] = SHADING[shading] + (planes ? 2 : 0);
     f32[23] = lightness[0];
     f32[24] = lightness[1];
     device.queue.writeBuffer(this.paramBuf, 0, u);
