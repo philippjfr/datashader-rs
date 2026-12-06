@@ -12,7 +12,9 @@ export type Geometry =
   {type: "rect", x0: number, x1: number, y0: number, y1: number} |
   {type: "poly", x: ArrayLike<number>, y: ArrayLike<number>}
 
-export type SelectionRequest = {id: number, geometry: Geometry}
+// How a select tool combines its geometry with the current selection (Bokeh's SelectionMode).
+export type SelectMode = "replace" | "append" | "intersect" | "subtract" | "xor"
+export type SelectionRequest = {id: number, geometry: Geometry, mode: SelectMode}
 export type HoverRequest = {id: number, x: number, y: number, max_dist: number, k: number}
 export type HoverRows = {rows: number[], data: Dict<unknown[]>}
 
@@ -39,6 +41,29 @@ function load_wasm(): Promise<WasmModule> {
 }
 
 export const MAX_HOVER_ROWS = 16
+
+// The renderers a Datashader select tool is selecting on while its base tool runs; their
+// views skip the base tool's SelectionGeometry event, which the tool forwards with its mode.
+export const tool_selecting: {renderers: Set<unknown> | null} = {renderers: null}
+
+// `current` combined with `next` as a Bokeh select tool's mode combines selections. `next` may
+// be modified.
+export function combine(current: Selection | null, next: Selection, mode: SelectMode): Selection {
+  if (mode == "replace" || (current != null && current.length != next.length)) {
+    return next
+  }
+  if (current == null) {
+    // Nothing selected yet: intersecting or subtracting leaves nothing.
+    return mode == "intersect" || mode == "subtract" ? new Selection(next.length) : next
+  }
+  const out = current.clone()
+  switch (mode) {
+    case "append": return out.or(next)
+    case "intersect": return out.and(next)
+    case "subtract": return out.andNot(next)
+    case "xor": return out.xor(next)
+  }
+}
 
 // The index over the resident rows: float64 copies of the source's coordinates without an
 // origin shift, so a query sees exactly the numbers the server's index sees.

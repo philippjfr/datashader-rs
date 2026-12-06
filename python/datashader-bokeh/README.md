@@ -119,6 +119,17 @@ With `rows=True` the tooltip also shows the row nearest to the cursor within `ro
 
 Bokeh's `BoxSelectTool`, `LassoSelectTool` and `PolySelectTool` select the rows of a `DatashaderRenderer` in the figure. The renderer's `selection` holds them as a bitmask in the selection wire format shared with datashader-core and `datashader_rs.Selection`; `renderer.selection_mask(n)` decodes it to a boolean array and `renderer.set_selection(mask)` sets it from Python. In client mode the query runs in the browser on datashader-core's spatial index (compiled to WASM); in server mode the geometry goes to the server and the answer comes back as the same bitmask.
 
+Bokeh's tools always replace the selection. `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool` are drop-in replacements that also honour the tool's `mode` and the modifier keys (Shift appends, Ctrl intersects, Shift+Ctrl subtracts), clear the selection on Escape and invert it from the tool's menu. They select glyph renderers as Bokeh's tools do, and `datashader_renderers` picks the DatashaderRenderers ('auto' is all of them). In server mode the request carries the mode and the renderer combines the server's answer with the current selection, so `on_selection_request` callbacks only compute the rows inside the geometry.
+
+```python
+from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool
+
+fig.add_tools(DatashaderBoxSelectTool(), DatashaderLassoSelectTool())
+renderer = DatashaderRenderer(..., selection_color=None, nonselection_alpha=0.2, nonselection_color="lightgray")
+```
+
+While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike.
+
 ## Server aggregation
 
 With `aggregation="server"` the points stay on the server and the browser only shades. On every pan, zoom or resize (debounced by 50 ms) the renderer sets `aggregate_request` to the view's ranges and size in device pixels, and the server answers with the aggregate for it. Shading, spreading, the colorbar and `DatashaderHoverTool` work exactly as in client mode, and a response older than the one drawn last is dropped. This needs a Bokeh server.
