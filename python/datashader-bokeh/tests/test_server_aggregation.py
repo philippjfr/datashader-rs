@@ -165,6 +165,27 @@ def test_background_answers_drop_overtaken_requests():
     assert calls == [1, 3, 4] and answered == [3, 4]
 
 
+def test_background_answers_go_on_after_a_failed_send():
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    calls = []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        # The first aggregate has the wrong shape, so encoding it fails on the session thread.
+        shape = (2, 2) if q["id"] == 1 else (q["height"], q["width"], 2)
+        return np.zeros(shape, np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True)
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    with pytest.raises(ValueError, match="shape"):
+        doc.run_next()
+    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
+    assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
+
+
 def test_answers_without_a_session_stay_synchronous():
     kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
     r = DatashaderRenderer(agg="count_cat", **kw)
