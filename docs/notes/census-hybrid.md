@@ -66,10 +66,20 @@ headless Chromium with WebGPU on the desktop against the desktop server, no thro
 | | first new frame after a gesture (median / max) | settled at full resolution (median) | longest main-thread gap |
 |---|---|---|---|
 | before (device pixels, synchronous answers) | 964 / 1480 ms | 966 ms | 983 ms |
-| after | 408 / 665 ms | 494 ms | 867 ms |
+| after | 354 / 575 ms | 953 ms | 883 ms |
+
+The first frame after a gesture is the coarse one. Settling waits for the 300 ms rest and the
+full-resolution frame, whose browser decode and CPU shade take 500-1300 ms: gestures that needed
+it settled in 0.9-1.8 s, the rest within 340 ms. That browser work is the bottleneck now.
 
 Gestures inside a shipped box settle in 1-20 ms. The box ships once the view holds fewer people
-than the browser's budget: at about 40 km, 5.9-7.9M people (53-71 MB).
+than the browser's budget: at about 40-80 km, 5.9-7.9M people (53-71 MB).
+
+Some traces had one frame that failed to inflate in the browser ("invalid distance code") until
+the next frame replaced it. That was the parallel deflate, not the transport: a piece that
+deflated to a little more than its starting buffer lost output when the sync flush resumed, so
+the same view always encoded to the same broken stream (the 2930x1780 frame zooming out of the
+Manhattan box, for one). Each piece now gets a buffer for its worst case.
 
 ## Physical spatial ordering
 
