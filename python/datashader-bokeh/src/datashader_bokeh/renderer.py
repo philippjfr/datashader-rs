@@ -205,7 +205,10 @@ class DatashaderRenderer(Renderer):
         Nullable(Dict(String, Any)),
         default=None,
         help="Set by the browser in server mode, debounced after the view changes: id, x_range, y_range, "
-        "width and height in device pixels, agg, values, category and categories.",
+        "width and height in device pixels, agg, values, category and categories. When a count_cat "
+        "aggregate is shaded with predominance or entropy and no DatashaderHoverTool shows its per-category "
+        "counts, also summary: the shading. The server may then answer with what that shading needs (wire "
+        "reductions 'predominance' and 'entropy_count', see datashader_rs.summary) or with the full aggregate.",
     )
     aggregate_response = Nullable(
         Bytes,
@@ -496,7 +499,7 @@ class DatashaderRenderer(Renderer):
             log.warning("DatashaderRenderer: ignoring an invalid aggregate request %r", request)
             return None
         column = mine["category"] if mine["agg"] in ("count_cat", "entropy", "purity") else mine["values"]
-        return {
+        checked = {
             "id": rid,
             "x_range": ranges[0],
             "y_range": ranges[1],
@@ -505,6 +508,9 @@ class DatashaderRenderer(Renderer):
             **mine,
             "column": column,
         }
+        if mine["agg"] == "count_cat" and self.shading != "mix" and request.get("summary") == self.shading:
+            checked["summary"] = self.shading
+        return checked
 
     def _answer(self, request):
         callback = getattr(self, "_aggregate_callback", None)

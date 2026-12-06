@@ -27,6 +27,7 @@ from ._native import (
     encode_aggregate,
     mixing,
     server_aggregate,
+    summary,
 )
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "WIRE_VERSION",
     "AggregateRequest",
     "AggregationService",
+    "CategorySummary",
     "aggregate",
     "backends",
     "data_origin",
@@ -48,9 +50,27 @@ MIXING = ("entropy", "purity")
 
 Backend = Callable[..., np.ndarray]
 _BACKENDS: dict[str, Backend] = {}
+#: The summaries of count_cat a request can ask for, by shading, and their wire reductions.
+SUMMARIES = {"predominance": "predominance", "entropy": "entropy_count"}
+# Backends that compute summaries themselves (``reduction="predominance"`` or
+# ``"entropy_count"``); the others aggregate count_cat and the summary is computed from it on
+# the CPU.
+_SUMMARY_BACKENDS: set[str] = set()
 
 
-def register_backend(name: str, fn: Backend) -> None:
+@dataclass(frozen=True)
+class CategorySummary:
+    """What one shading needs of a count_cat aggregate (see `datashader_rs.summary`): a
+    ``(planes, height, width)`` uint32 array, its wire reduction (``"predominance"`` or
+    ``"entropy_count"``) and the number of categories. `AggregationService` answers requests
+    with ``"summary"`` set with it."""
+
+    data: np.ndarray
+    reduction: str
+    ncat: int
+
+
+def register_backend(name: str, fn: Backend, *, summary: bool = False) -> None:
     """Make ``fn`` available as ``backend=name``.
 
     ``fn`` is called like `datashader_rs.server.aggregate` without ``backend`` and ``mask``
@@ -61,6 +81,10 @@ def register_backend(name: str, fn: Backend) -> None:
     bins with datashader.js's float32 rule.
     """
     _BACKENDS[name] = fn
+    if summary:
+        _SUMMARY_BACKENDS.add(name)
+    else:
+        _SUMMARY_BACKENDS.discard(name)
 
 
 def backends() -> list[str]:
@@ -92,7 +116,7 @@ try:
 except ImportError:
     pass
 else:
-    register_backend("gpu", _gpu._server_backend)
+    register_backend("gpu", _gpu._server_backend, summary=True)
 
 
 def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
@@ -222,10 +246,12 @@ def _dispatch(
     x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, mask, backend, origin
 ):
     """Runs a backend on converted columns (float32 offsets when ``origin`` is set)."""
-    if reduction not in REDUCTIONS:
+    wire_summaries = tuple(SUMMARIES.values())
+    if reduction not in REDUCTIONS and reduction not in wire_summaries:
         raise ValueError(f"unknown reduction {reduction!r}, expected one of {REDUCTIONS}")
     measure = None
-    if reduction in MIXING:
+    on_device = backend in _SUMMARY_BACKENDS and mask is None
+    if reduction in MIXING or (reduction in wire_summaries and not on_device):
         measure, reduction = reduction, "count_cat"
     try:
         fn = _BACKENDS[backend]
@@ -258,7 +284,16 @@ def _dispatch(
         ncat=ncat,
         **kw,
     )
-    return out if measure is None else mixing(np.ascontiguousarray(out, dtype=np.uint32), measure)
+    if measure in wire_summaries:
+        kind = "entropy" if measure == "entropy_count" else measure
+        return CategorySummary(
+            summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat)
+        )
+    if reduction in wire_summaries:
+        return CategorySummary(out, reduction, int(ncat))
+    if measure is not None:
+        out = mixing(np.ascontiguousarray(out, dtype=np.uint32), measure)
+    return out
 
 
 @dataclass(frozen=True)
@@ -269,7 +304,10 @@ class AggregateRequest:
     "height": 600, "reduction": "mean", "column": "v"}``; ``column`` names the values
     column for sum/min/max/mean (and optionally count), or the categorical column for
     count_cat. The keys ``agg``, ``values`` and ``category`` are accepted as aliases of
-    ``reduction`` and ``column``; a missing or null ``id`` is 0.
+    ``reduction`` and ``column``; a missing or null ``id`` is 0. ``"summary":
+    "predominance"`` or ``"entropy"`` on a count_cat request asks for what that shading needs
+    (`CategorySummary`) instead of the counts: about a third fewer bytes on the wire than
+    count_cat of five categories, and half the decoded bytes.
     """
 
     x_range: tuple[float, float]
@@ -279,6 +317,7 @@ class AggregateRequest:
     reduction: str = "count"
     column: str | None = None
     id: int = 0
+    summary: str | None = None
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> AggregateRequest:
@@ -290,6 +329,7 @@ class AggregateRequest:
             reduction=str(d.get("reduction") or d.get("agg") or "count"),
             column=d.get("column") or d.get("values") or d.get("category"),
             id=int(d.get("id") or 0),
+            summary=d.get("summary") if d.get("summary") in SUMMARIES else None,
         )
 
 
@@ -384,7 +424,9 @@ class AggregationService:
     def __len__(self) -> int:
         return len(self.x)
 
-    def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray:
+    def aggregate(
+        self, request: AggregateRequest | Mapping[str, Any], mask=None
+    ) -> np.ndarray | CategorySummary:
         req = (
             request
             if isinstance(request, AggregateRequest)
@@ -425,7 +467,7 @@ class AggregationService:
             y_range=req.y_range,
             width=req.width,
             height=req.height,
-            reduction=req.reduction,
+            reduction=self._summary_reduction(req) or req.reduction,
             values=values,
             codes=codes,
             ncat=ncat,
@@ -433,6 +475,13 @@ class AggregationService:
             backend=backend,
             origin=self.origin,
         )
+
+    @staticmethod
+    def _summary_reduction(req: AggregateRequest) -> str | None:
+        """The wire reduction of the summary ``req`` asks for, or None."""
+        if req.summary is None or req.reduction != "count_cat":
+            return None
+        return SUMMARIES[req.summary]
 
     def _view_rows(self, req: AggregateRequest) -> np.ndarray | None:
         """Rows the index finds around the request's view, or None when there are too many."""
@@ -463,20 +512,41 @@ class AggregationService:
         )
         return self.encode(self.aggregate(req, mask=mask), req)
 
-    def encode(self, agg: np.ndarray, request: AggregateRequest | Mapping[str, Any]) -> bytes:
-        """Encodes an aggregate of ``request`` as `handle` sends it."""
+    def encode(
+        self, agg: np.ndarray | CategorySummary, request: AggregateRequest | Mapping[str, Any]
+    ) -> bytes:
+        """Encodes an aggregate of ``request`` as `handle` sends it. A count_cat aggregate
+        for a request that asks for the summary is summarized first."""
         req = (
             request
             if isinstance(request, AggregateRequest)
             else AggregateRequest.from_dict(request)
         )
+        return self._encode(agg, req, req.x_range, req.y_range)
+
+    def _encode(self, agg, req: AggregateRequest, x_range, y_range) -> bytes:
+        wanted = self._summary_reduction(req)
+        if wanted is not None and not isinstance(agg, CategorySummary):
+            counts = np.ascontiguousarray(agg, dtype=np.uint32)
+            agg = CategorySummary(summary(counts, req.summary), wanted, counts.shape[2])
+        if isinstance(agg, CategorySummary):
+            return encode_aggregate(
+                np.ascontiguousarray(agg.data, dtype=np.uint32),
+                agg.reduction,
+                x_range,
+                y_range,
+                id=req.id,
+                codec=self.codec,
+                level=self.level,
+                ncat=agg.ncat,
+            )
         if agg.dtype.kind == "f" and agg.dtype != self.value_dtype:
             agg = agg.astype(self.value_dtype)
         return encode_aggregate(
             agg,
             req.reduction,
-            req.x_range,
-            req.y_range,
+            x_range,
+            y_range,
             id=req.id,
             codec=self.codec,
             level=self.level,
@@ -620,14 +690,9 @@ class AggregationService:
         )
         if f is None:
             return None
-        agg = f["data"]
-        if agg.dtype.kind == "f" and agg.dtype != self.value_dtype:
-            agg = agg.astype(self.value_dtype)
         x_range = (f["x_range"][0] + ox, f["x_range"][1] + ox)
         y_range = (f["y_range"][0] + oy, f["y_range"][1] + oy)
-        return encode_aggregate(
-            agg, req.reduction, x_range, y_range, id=req.id, codec=self.codec, level=self.level
-        )
+        return self._encode(f["data"], req, x_range, y_range)
 
     def _build_in_background(self, reduction: str, column: str | None) -> None:
         key = (reduction, column)

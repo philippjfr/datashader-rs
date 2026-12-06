@@ -153,3 +153,53 @@ def test_entropy_and_purity_on_every_backend(ds_page, webgpu_available, backend)
         assert res[name + "_type"] == "Float32Array"
         assert np.isnan(got[~full]).all()
         np.testing.assert_allclose(got[full], want, atol=2e-6)
+
+
+def summarize(counts, kind):
+    """numpy version of datashader-core's mixing::summary: plane-major (planes, H, W)."""
+    total = counts.sum(-1, dtype=np.uint32)
+    if kind == "predominance":
+        top = counts.max(-1)
+        planes = [total, total - top, np.where(total > 0, counts.argmax(-1), 0)]
+    else:
+        ncat = counts.shape[-1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            p = counts / np.maximum(total, 1)[..., None]
+            h = -np.where(p > 0, p * np.log(np.where(p > 0, p, 1)), 0).sum(-1) / np.log(ncat)
+        planes = [total, np.where(total > 0, np.floor(np.clip(h, 0, 1) * 4095 + 0.5), 0)]
+    return np.stack(planes).astype(np.uint32)
+
+
+SUMMARY_JS = """async ({data, agg, ncat, w, h, opts}) => {
+  const cpu = new ds.Aggregate({data: Uint32Array.from(data), width: w, height: h, agg, ncat,
+                                xRange: [0, 1], yRange: [0, 1], backend: 'server'});
+  const gpu = await ds.uploadAggregate(cpu);
+  const out = {cpu: Array.from(ds.shade(cpu, opts).data), gpu: Array.from((await ds.shadeGpuToImageData(gpu, opts)).data)};
+  gpu.destroy();
+  return out;
+}"""
+
+
+@pytest.mark.parametrize("how", ["linear", "eq_hist"])
+@pytest.mark.parametrize("shading", ["predominance", "entropy"])
+@pytest.mark.parametrize("ncat", [2, 5])
+def test_summary_shades_on_the_gpu(ds_page, webgpu_available, ncat, shading, how):
+    """A server summary uploaded to the device shades like the counts it summarises."""
+    if not webgpu_available:
+        pytest.skip("no WebGPU adapter")
+    opts = dict(
+        shading=shading, how=how, lightness=LIGHTNESS, alpha=230, colorKey=KEY[:ncat], cmap=RAMP
+    )
+    counts, t, imgs = run(ds_page, "cpu", ncat, opts)
+    agg = "predominance" if shading == "predominance" else "entropy_count"
+    # The reference flips rows; the aggregate holds row 0 at the bottom, as counts does here.
+    planes = summarize(counts, shading)
+    res = ds_page.evaluate(
+        SUMMARY_JS,
+        dict(data=planes.ravel().tolist(), agg=agg, ncat=ncat, w=W, h=H, opts=opts),
+    )
+    want = ref.shade(counts, t, shading, KEY if shading == "predominance" else RAMP, LIGHTNESS, 230)
+    got = {k: np.flipud(np.array(res[k], np.uint8).reshape(H, W, 4)) for k in ("cpu", "gpu")}
+    # Entropy comes in 12 bits, a few 8-bit steps at most through the ramp.
+    check(got["cpu"], want, 1 if shading == "predominance" else 6)
+    check(got["gpu"], want, 3 if shading == "predominance" else 6)

@@ -192,3 +192,81 @@ function rampAt(stops, e, out) {
   const w = pos - k;
   for (let ch = 0; ch < 3; ch++) out[ch] = Math.floor(stops[k][ch] + (stops[k + 1][ch] - stops[k][ch]) * w + 0.5);
 }
+
+// The largest quantized entropy of an entropy_count summary (12 bits), standing for 1.
+const ENTROPY_SCALE = 4095;
+
+/**
+ * Shades a summary aggregate (planes of the totals, then for predominance the totals minus
+ * the largest counts and the dominant categories, for entropy the 12-bit entropies; see
+ * datashader_core::mixing::summary) like shadeLightness shades the counts it summarises,
+ * memoized the same way. Predominance gives the same bytes as shading the counts; entropy
+ * differs by the 12-bit quantization only.
+ * `t(i)` is the normalised total of cell i and must depend on totals[i] only.
+ * @returns {Uint8ClampedArray}
+ */
+export function shadeSummaryLightness({ width, height, ncat, data }, t, { shading, colors, stops, lightness, alpha }) {
+  const n = width * height;
+  const img = new Uint8ClampedArray(n * 4);
+  const [l0, l1] = lightness;
+  if (!(l0 >= 0 && l0 <= 1 && l1 >= 0 && l1 <= 1)) throw new Error('lightness must be between 0 and 1');
+  const totals = data.subarray(0, n);
+  const second = data.subarray(n, 2 * n);
+  const dominant = shading === 'predominance' ? data.subarray(2 * n, 3 * n) : null;
+  const hues = dominant ? colors.map(hueChroma) : null;
+  const floorP = 1 / ncat;
+  const px = [0, 0, 0];
+  const memo = new Map();
+  let memoSize = 0;
+  let lastTotal = -1;
+  let lastKey = NaN;
+  let rgb = 0;
+  for (let row = 0; row < height; row++) {
+    const dst = (height - 1 - row) * width;
+    for (let col = 0; col < width; col++) {
+      const i = row * width + col;
+      const total = totals[i];
+      if (total === 0) continue;
+      const k = hues ? Math.min(dominant[i], ncat - 1) : 0;
+      const q = hues ? total - Math.min(second[i], total) : Math.min(second[i], ENTROPY_SCALE);
+      const key = q * ncat + k;
+      if (total !== lastTotal || key !== lastKey) {
+        let byKey = memo.get(total);
+        if (byKey === undefined) {
+          byKey = new Map();
+          memo.set(total, byKey);
+        }
+        const hit = byKey.get(key);
+        if (hit === undefined) {
+          let cos;
+          let sin;
+          let c;
+          if (hues) {
+            const s = ncat < 2 ? 1 : Math.min(Math.max((q / total - floorP) / (1 - floorP), 0), 1);
+            [cos, sin, c] = hues[k];
+            c *= s;
+          } else {
+            rampAt(stops, q / ENTROPY_SCALE, px);
+            [cos, sin, c] = hueChroma(px);
+          }
+          oklchToRgb(l0 + (l1 - l0) * t(i), cos, sin, c, px);
+          rgb = (px[0] << 16) | (px[1] << 8) | px[2];
+          if (memoSize < MEMO_LIMIT) {
+            byKey.set(key, rgb);
+            memoSize++;
+          }
+        } else {
+          rgb = hit;
+        }
+        lastTotal = total;
+        lastKey = key;
+      }
+      const o = (dst + col) * 4;
+      img[o] = rgb >> 16;
+      img[o + 1] = (rgb >> 8) & 255;
+      img[o + 2] = rgb & 255;
+      img[o + 3] = alpha;
+    }
+  }
+  return img;
+}

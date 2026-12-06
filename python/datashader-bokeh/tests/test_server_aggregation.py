@@ -49,7 +49,7 @@ AGG_JS = """() => {
   const bytes = new Uint8Array(a.data.buffer, a.data.byteOffset, a.data.byteLength)
   let h = 0x811c9dc5
   for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193) >>> 0 }
-  return {hash: h, width: a.width, height: a.height, ncat: a.ncat, xRange: a.xRange, yRange: a.yRange}
+  return {hash: h, agg: a.agg, width: a.width, height: a.height, ncat: a.ncat, xRange: a.xRange, yRange: a.yRange}
 }"""
 
 
@@ -413,6 +413,7 @@ APP = textwrap.dedent(
     from bokeh.plotting import figure
 
     from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+    from datashader_bokeh.wire import encode_aggregate
     import server_stub
 
     N = 200_000
@@ -431,16 +432,28 @@ APP = textwrap.dedent(
     mode = args["mode"][0].decode()
     agg = args["agg"][0].decode()
     shading = args["shading"][0].decode() if "shading" in args else "mix"
+    hover = args.get("hover", [b"1"])[0] == b"1"
+    backend = args.get("backend", [b"auto" if mode == "server" else b"cpu"])[0].decode()
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
     kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear",
               shading=shading)
+    def answer(request):
+        counts = server_stub.aggregate(data, request)
+        kind = request.get("summary")
+        if kind is None:
+            return counts
+        reduction = "predominance" if kind == "predominance" else "entropy_count"
+        return encode_aggregate(server_stub.summary(counts, kind), reduction, request["x_range"], request["y_range"],
+                                ncat=counts.shape[-1])
+
     if mode == "server":
-        r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), **kw)
-        r.on_aggregate_request(lambda request: server_stub.aggregate(data, request))
+        r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), backend=backend, **kw)
+        r.on_aggregate_request(lambda request: answer(request))
     else:
-        r = DatashaderRenderer(source=ColumnDataSource(data), backend="cpu", **kw)
+        r = DatashaderRenderer(source=ColumnDataSource(data), backend=backend, **kw)
     fig.renderers.append(r)
-    fig.add_tools(DatashaderHoverTool(tooltips=[("value", "@value{{%.9g}}")], formatters={{"@value": "printf"}}))
+    if hover:
+        fig.add_tools(DatashaderHoverTool(tooltips=[("value", "@value{{%.9g}}")], formatters={{"@value": "printf"}}))
     curdoc().add_root(fig)
     """
 )
@@ -505,22 +518,31 @@ def hover_text(pg, sx, sy):
 
 
 @pytest.mark.parametrize(
-    "agg,shading",
+    "agg,shading,hover",
     [
-        ("count", "mix"),
-        ("mean", "mix"),
-        ("count_cat", "mix"),
-        ("count_cat", "predominance"),
+        ("count", "mix", True),
+        ("mean", "mix", True),
+        ("count_cat", "mix", True),
+        # With the hover tool showing per-category counts, the full aggregate is asked for.
+        ("count_cat", "predominance", True),
+        # Without it, the per-pixel summary.
+        ("count_cat", "predominance", False),
+        ("count_cat", "entropy", False),
         # shading only applies to count_cat; other aggregates ignore it.
-        ("mean", "predominance"),
-        ("entropy", "mix"),
-        ("purity", "mix"),
+        ("mean", "predominance", True),
+        ("entropy", "mix", True),
+        ("purity", "mix", True),
     ],
 )
-def test_server_mode_matches_client_mode(browser, agg_server, agg, shading):
+def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hover):
     url, _ = agg_server
-    client = open_raw(browser, f"{url}?mode=client&agg={agg}&shading={shading}")
-    srv = open_raw(browser, f"{url}?mode=server&agg={agg}&shading={shading}")
+    query = f"agg={agg}&shading={shading}&hover={int(hover)}"
+    client = open_raw(browser, f"{url}?mode=client&{query}")
+    srv = open_raw(browser, f"{url}?mode=server&backend=cpu&{query}")
+    summary = agg == "count_cat" and shading != "mix" and not hover
+    # Both shade on the CPU. The entropy summary carries 12-bit entropies, which on a 256-stop
+    # ramp can move a pixel on a stop boundary a few steps; predominance is exact.
+    tolerance = 6 if summary and shading == "entropy" else 0
     try:
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
@@ -531,15 +553,19 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading):
                 set_view(client, xr, yr)
                 set_view(srv, xr, yr)
             a, b = client.evaluate(AGG_JS), srv.evaluate(AGG_JS)
+            if summary:
+                assert b.pop("agg") == ("predominance" if shading == "predominance" else "entropy_count")
+                assert a.pop("agg") == "count_cat"
+                a.pop("hash"), b.pop("hash")
             assert a == b, (i, a, b)
             pc, gc = grab_frame(client)
             ps, gs = grab_frame(srv)
             assert gc["xr"] == gs["xr"] and gc["yr"] == gs["yr"]
             assert pc.shape == ps.shape
             diff = np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1)
-            assert (diff == 0).all(), (i, int((diff > 0).sum()))
+            assert (diff <= tolerance).all(), (i, int((diff > tolerance).sum()))
             # Hover on the densest blob's centre and on one more point gives the same text.
-            for dx, dy in ((1.2, 0.8), (-1.5, -1.0), (-1.4, -0.9)):
+            for dx, dy in ((1.2, 0.8), (-1.5, -1.0), (-1.4, -0.9)) if hover else ():
                 if not (xr[0] < dx < xr[1] and yr[0] < dy < yr[1]):
                     continue
                 sx = gs["left"] + (dx - xr[0]) / (xr[1] - xr[0]) * gs["width"]
@@ -550,12 +576,39 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading):
                 shown += tc is not None
                 client.mouse.move(0, 0)
                 srv.mouse.move(0, 0)
-        assert shown >= 3
+        assert shown >= 3 or not hover
         stats = srv.evaluate(STATE_JS)["stats"]
         assert stats["uploads"] == 0 and stats["aggregations"] == 0
         assert stats["responses"] >= len(VIEWS) and stats["requests"] == stats["responses"] + stats["stale"]
         assert not client.errors, client.errors
         assert not srv.errors, srv.errors
+    finally:
+        client.close()
+        srv.close()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("shading", ["predominance", "entropy"])
+def test_server_summary_shades_on_the_gpu(browser, agg_server, shading):
+    """With WebGPU, a server summary shades on the device like the client's counts do."""
+    url, _ = agg_server
+    query = f"agg=count_cat&shading={shading}&hover=0&backend=webgpu"
+    client = open_raw(browser, f"{url}?mode=client&{query}")
+    srv = open_raw(browser, f"{url}?mode=server&{query}")
+    gpu_js = "() => { const r = window.__ds().r; return [r.aggregate.isGpu, r.gpu_summary?.agg.isGpu ?? false] }"
+    try:
+        client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        for i, (xr, yr) in enumerate(VIEWS):
+            if i:
+                set_view(client, xr, yr)
+                set_view(srv, xr, yr)
+            assert client.evaluate(gpu_js)[0] and srv.evaluate(gpu_js)[1]
+            pc, gc = grab_frame(client)
+            ps, gs = grab_frame(srv)
+            assert gc["xr"] == gs["xr"] and gc["yr"] == gs["yr"]
+            diff = np.abs(pc.astype(int) - ps.astype(int)).max(axis=-1)
+            assert diff.max() <= (0 if shading == "predominance" else 6), (i, diff.max())
     finally:
         client.close()
         srv.close()

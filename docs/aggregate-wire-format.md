@@ -16,18 +16,18 @@ A fixed header, then the payload. All integers and floats are little-endian.
 | 0      | 4 bytes  | magic           | `DSAG` |
 | 4      | u16      | version         | 1 |
 | 6      | u16      | header_bytes    | Offset of the payload; 96 in v1. Readers skip to it, so later versions can append header fields. |
-| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy, 7 purity |
+| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy, 7 purity, 8 predominance, 9 entropy_count |
 | 9      | u8       | dtype           | 0 uint32, 1 float32, 2 float64 |
 | 10     | u8       | codec           | 0 none, 1 deflate (zlib stream, RFC 1950) |
 | 11     | u8       | filters         | Bitmask: 1 delta, 2 byte shuffle |
 | 12     | u32      | width           | |
 | 16     | u32      | height          | |
-| 20     | u32      | ncat            | 0 for a `(height, width)` grid; the number of categories for count_cat |
+| 20     | u32      | ncat            | 0 for a `(height, width)` grid; the number of categories for count_cat, predominance and entropy_count |
 | 24     | u64      | id              | Request id, echoed so the client can drop stale responses |
 | 32     | f64 x 2  | x_range         | Range covered by the columns |
 | 48     | f64 x 2  | y_range         | Range covered by the rows; row 0 is `y_range[0]` (datashader orientation) |
 | 64     | f64 x 2  | span            | Min and max over non-empty cells, NaN if every cell is empty |
-| 80     | u64      | raw_bytes       | Size of the decoded payload: `height * width * max(ncat, 1) * dtype size` |
+| 80     | u64      | raw_bytes       | Size of the decoded payload: `height * width * max(ncat, 1) * dtype size`, or `height * width * planes * 4` for a summary |
 | 88     | u64      | payload_bytes   | Size of the payload as stored |
 | 96     | bytes    | payload         | |
 
@@ -40,6 +40,16 @@ purity (in [0, 1], reduced from the per-category counts of each pixel) are float
 float64 with NaN for empty cells; the server sends float64 by default (bit-exact against
 datashader) and float32 with `AggregationService(value_dtype="float32")`. Any other
 reduction/dtype pairing is invalid.
+
+predominance and entropy_count are summaries of a count_cat aggregate with what one shading
+needs, so a client that only shades does not receive every category's count. Their uint32
+payload is `planes` planes of `height * width` values, each row-major, all 0 for an empty
+pixel. predominance has three: the totals, the totals minus the largest count (0 for a pure
+pixel) and the dominant category (the first with the largest count); its predominance
+shading equals that of the counts. entropy_count has two: the totals and the normalised
+entropy as `floor(e * 4095 + 0.5)`. They take at most 256 categories, no delta filter, and
+`span` is that of the totals. On census frames of 5 categories, predominance is 64 to 75% of
+the count_cat bytes on the wire and entropy_count 70 to 88%.
 
 A cell is non-empty for `span` when its count is above 0, its float value is not NaN, or,
 for count_cat, the sum of its categories is above 0. The span lets the client set up a
@@ -65,8 +75,8 @@ ones whichever filters are used, NaN payloads and -0.0 included.
 ## Validation
 
 Decoders reject a buffer whose magic, version, codes or filter bits are unknown, whose
-reduction and dtype do not match, whose `ncat` is non-zero for anything but count_cat (or 0
-for count_cat), whose `raw_bytes` does not equal the size implied by the shape and dtype,
+reduction and dtype do not match, whose `ncat` is non-zero for anything but count_cat and the
+summaries (or 0 for them, or above 256 for a summary), whose `raw_bytes` does not equal the size implied by the shape and dtype,
 whose payload is shorter than `payload_bytes`, or whose payload does not inflate to exactly
 `raw_bytes`. Payloads above 2^31 bytes are rejected before any allocation, and inflation
 stops as soon as the output passes `raw_bytes`.

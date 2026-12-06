@@ -17,7 +17,7 @@
 
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
-import { DEFAULT_LIGHTNESS, SHADINGS, entropyAt, shadeLightness } from './oklab.js';
+import { DEFAULT_LIGHTNESS, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
 import { GpuSpread } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
@@ -25,7 +25,7 @@ import { Selection, evaluateQuery } from './selection.js';
 import { ArrowTable, readArrow } from './arrow.js';
 /** @typedef {import('./selection.js').Query} Query */
 /** @typedef {import('./selection.js').PredicateOp} PredicateOp */
-import { decodeAggregate } from './aggregate_wire.js';
+import { SUMMARY_PLANES, decodeAggregate } from './aggregate_wire.js';
 import {
   AGGREGATE_WGSL,
   FIXED_BITS,
@@ -48,6 +48,7 @@ export {
   AGGREGATE_WIRE_HEADER_BYTES,
   AGGREGATE_WIRE_MAX_BYTES,
   AGGREGATE_WIRE_VERSION,
+  SUMMARY_PLANES,
   decodeAggregate,
   readAggregateHeader,
 } from './aggregate_wire.js';
@@ -73,7 +74,9 @@ const UPLOAD_CHUNK = 1 << 22;
 const MAX_DISPATCH_X = 65535;
 
 /**
- * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'entropy' | 'purity'} Reduction
+ * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} Reduction
+ *   'predominance' and 'entropy_count' (summaries of count_cat) only come from the server
+ *   ({@link aggregateFromWire}); Canvas#points does not produce them.
  * @typedef {'auto' | 'webgpu' | 'wasm' | 'cpu' | (string & {})} BackendName
  *   'auto' tries the registered auto backends in order (WebGPU, then 'wasm' when
  *   datashader-js/wasm is imported, then CPU). Other names come
@@ -448,6 +451,10 @@ export class Aggregate {
     if (!(Number.isInteger(col) && Number.isInteger(row) && col >= 0 && row >= 0 && col < this.width && row < this.height)) {
       throw new RangeError(`cell (${col}, ${row}) is outside the ${this.width}x${this.height} aggregate`);
     }
+    if (this.agg in SUMMARY_PLANES) {
+      if (!this.data) throw new Error('the aggregate has been destroyed');
+      return this.data[row * this.width + col];
+    }
     const k = Math.max(this.ncat, 1);
     const offset = (row * this.width + col) * k;
     let cell;
@@ -480,7 +487,8 @@ export class Aggregate {
     const w = Math.max(Math.min(col + width, this.width) - c0, 0);
     const h = Math.max(Math.min(row + height, this.height) - r0, 0);
     const rect = { col: c0, row: r0, width: w && h ? w : 0, height: w && h ? h : 0 };
-    const k = Math.max(this.ncat, 1);
+    // A summary reads its totals, which come first.
+    const k = this.agg in SUMMARY_PLANES ? 1 : Math.max(this.ncat, 1);
     const span = rect.width * k;
     const offsets = Array.from({ length: rect.height }, (_, i) => ((r0 + i) * this.width + c0) * k);
     let data;
@@ -505,12 +513,16 @@ export class Aggregate {
  * Decodes a server-computed aggregate (the aggregate wire format, see `decodeAggregate`)
  * into an `Aggregate` with backend 'server', ready for `shade`. float64 payloads are
  * narrowed to float32, the precision every shading path works in; the decoded header,
- * including the request `id` and the value `span`, is on `agg.wire`.
+ * including the request `id` and the value `span`, is on `agg.wire`. The summaries of a
+ * count_cat aggregate, 'predominance' and 'entropy_count', shade with the 'predominance' and
+ * 'entropy' shading respectively and read their totals as cell values. `worker: true` decodes
+ * in a Web Worker (see `decodeAggregate`).
  * @param {ArrayBuffer | ArrayBufferView} buf
+ * @param {{worker?: boolean}} [options]
  * @returns {Promise<Aggregate & {wire: import('./aggregate_wire.js').AggregateWireHeader}>}
  */
-export async function aggregateFromWire(buf) {
-  const { data, ...wire } = await decodeAggregate(buf);
+export async function aggregateFromWire(buf, { worker = false } = {}) {
+  const { data, ...wire } = await decodeAggregate(buf, { worker });
   const agg = new Aggregate({
     data: data instanceof Float64Array ? Float32Array.from(data) : data,
     width: wire.width,
@@ -2521,6 +2533,19 @@ function shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, sp
   return new ImageData(img, width, height);
 }
 
+// shadeCategoricalLightness of a summary: the same normalised totals, read from the summary.
+function shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) {
+  const { width, height, ncat, data } = agg;
+  const totals = data.subarray(0, width * height);
+  const { values, lo, hi } = normalize({ data: totals }, how, span);
+  const range = hi - lo;
+  const t = (i) => (range > 0 ? Math.min(Math.max((values[i] - lo) / range, 0), 1) : 1);
+  const colors = shading === 'predominance' ? resolveColorKey(colorKey, ncat, categoryNames) : null;
+  const stops = shading === 'entropy' ? resolveStops(cmap) : null;
+  const img = shadeSummaryLightness(agg, t, { shading, colors, stops, lightness, alpha });
+  return new ImageData(img, width, height);
+}
+
 function resolveStops(cmap) {
   const stops = Array.isArray(cmap) ? cmap : CMAPS[cmap];
   if (!stops) throw new Error(`unknown cmap '${cmap}'`);
@@ -2622,6 +2647,11 @@ function shadeNoBackground(agg, opts) {
   const span = opts.percentiles ? percentileSpan(agg, opts.percentiles) : opts.span ?? null;
   const { shading = 'mix', lightness = DEFAULT_LIGHTNESS } = opts;
   if (!SHADINGS.includes(shading)) throw new Error(`unknown shading '${shading}'`);
+  if (agg.agg in SUMMARY_PLANES) {
+    const want = agg.agg === 'predominance' ? 'predominance' : 'entropy';
+    if (shading !== want) throw new Error(`a ${agg.agg} aggregate shades with '${want}', not '${shading}'`);
+    return { image: shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
+  }
   if (agg.ncat > 0 && shading !== 'mix') {
     return { image: shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
   }
@@ -2819,6 +2849,39 @@ export async function shadeGpuToImageData(agg, opts = {}) {
 export async function gpuStats() {
   const ctx = await getGpuContext();
   return ctx ? { ...ctx.stats, generation: ctx.generation, uncaptured: ctx.uncaptured.length } : null;
+}
+
+/**
+ * A copy of a CPU aggregate (from the server, say) in a device buffer, so that
+ * {@link shadeToCanvas} shades it on the GPU; null without WebGPU. uint32 data only (count,
+ * count_cat and the summaries). Throws a RangeError when the data is larger than a storage
+ * buffer binding on this device. Destroy it when done.
+ * @param {Aggregate} agg
+ * @returns {Promise<Aggregate | null>}
+ */
+export async function uploadAggregate(agg) {
+  if (!(agg.data instanceof Uint32Array)) throw new Error('uploadAggregate takes uint32 aggregates');
+  const ctx = await getGpuContext();
+  if (!ctx) return null;
+  const bytes = agg.data.byteLength;
+  const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = ctx.device.limits;
+  if (bytes > maxBind || bytes > maxBuf) {
+    throw new RangeError(
+      `a ${agg.width}x${agg.height} ${agg.agg} aggregate needs ${bytes} bytes, over the device limit ` +
+        `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
+    );
+  }
+  const buffer = ctx.buffer({
+    size: Math.max(16, bytes),
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  });
+  ctx.device.queue.writeBuffer(buffer, 0, agg.data);
+  const gpu = { buffer, ctx, destroy: () => buffer.destroy(), type: 'u32', ncat: agg.ncat };
+  const { width, height, xRange, yRange, ncat } = agg;
+  return Object.assign(
+    new Aggregate({ width, height, xRange, yRange, ncat, agg: agg.agg, backend: 'webgpu', gpu, data: agg.data }),
+    { wire: /** @type {any} */ (agg).wire },
+  );
 }
 
 /**

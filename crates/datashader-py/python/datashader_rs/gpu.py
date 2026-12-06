@@ -166,5 +166,9 @@ def _server_backend(
     if reduction == "count_cat":
         pts = _resident(x, y, codes=codes, origin=zero)
         return pts.count_cat(ncat, x_range, y_range, width, height)
+    if reduction in ("predominance", "entropy_count"):
+        pts = _resident(x, y, codes=codes, origin=zero)
+        kind = "entropy" if reduction == "entropy_count" else reduction
+        return pts.summary(ncat, x_range, y_range, width, height, kind)
     pts = _resident(x, y, values=values, origin=zero)
     return pts.aggregate(x_range, y_range, width, height, reduction)
