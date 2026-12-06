@@ -1,6 +1,7 @@
 """Scripted zoom and pan over the census app in Chromium, with frame times.
 
     python trace.py http://desktop:5090/census_hybrid [--mbps 100] [--dpr 2] [--headed] [--out trace.json]
+        [--no-webgpu] [--extension python/datashader-bokeh/src/datashader_bokeh/dist]
 
 Zooms from the whole US into Manhattan in wheel gestures, pans at block level and zooms back
 out. For each gesture it records how long the view took to settle after the last wheel or
@@ -8,6 +9,13 @@ drag event (the final frame drawn and no request in flight), the longest gap bet
 frames (jank), whether the view was drawn from server aggregates or resident points, and the
 renderer's request counters. ``--mbps`` throttles the page's download bandwidth through the
 DevTools protocol.
+
+WebGPU is only exposed in a secure context, and a plain http page from another machine is not
+one: Chromium is told to treat the app's origin as secure, which only the full Chromium build
+honours, so the trace runs it in new headless mode rather than Playwright's headless shell.
+``--no-webgpu`` launches it with WebGPU disabled so that the renderer falls back to WASM.
+``--extension`` serves datashader_bokeh.min.js from a local build instead of the server's, to
+trace a change to the extension against an unchanged server.
 """
 
 import argparse
@@ -20,7 +28,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "js" / "datashader-js" / "tests"))
-from conftest import GPU_ARGS  # noqa: E402  (headless Chromium flags for WebGPU on this platform)
+from conftest import gpu_args, secure_origin_args  # noqa: E402  (Chromium flags for WebGPU)
 
 MANHATTAN = (-8_236_000.0, 4_975_000.0)
 
@@ -58,7 +66,7 @@ STATE_JS = """() => {
             drawn: r.stats.drawn, frames: r.stats.frames, request: m.aggregate_request?.id ?? null},
     xr, yr, local, mode: m.aggregation, backend: m.active_backend,
     stats: {requests: r.stats.requests, responses: r.stats.responses, stale: r.stats.stale,
-            frames: r.stats.frames, uploads: r.stats.uploads},
+            frames: r.stats.frames, uploads: r.stats.uploads, last_ms: r.stats.last_ms},
     sx: f.x_scale.compute(%f), sy: f.y_scale.compute(%f), left: f.bbox.left, top: f.bbox.top,
     width: f.bbox.width, height: f.bbox.height,
   }
@@ -117,6 +125,7 @@ def gesture(page, kind, i, steps):
         "first_frame_ms": None if first is None else round(first * 1000, 1),
         "settle_ms": None if settle is None else round(settle * 1000, 1),
         "max_frame_gap_ms": round(max(gaps, default=0), 1),
+        "shade_ms": round(s1["stats"]["last_ms"].get("shade_and_snapshot", math.nan), 1),
         "local": s1["local"],
         "backend": s1["backend"],
         "requests": s1["stats"]["requests"] - s0["stats"]["requests"],
@@ -137,14 +146,23 @@ def main():
     ap.add_argument("--height", type=int, default=900)
     ap.add_argument("--zoom-gestures", type=int, default=12)
     ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--no-webgpu", action="store_true", help="launch Chromium with WebGPU disabled")
+    ap.add_argument("--extension", type=Path, help="directory with a local datashader_bokeh.min.js build")
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
 
     rows = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=GPU_ARGS, headless=not a.headed)
+        args = ["--disable-blink-features=WebGPU"] if a.no_webgpu else gpu_args() + secure_origin_args(a.url)
+        browser = p.chromium.launch(args=args, headless=not a.headed, channel="chromium")
         ctx = browser.new_context(viewport={"width": a.width, "height": a.height}, device_scale_factor=a.dpr)
         page = ctx.new_page()
+        if a.extension:
+            bundle = (a.extension / "datashader_bokeh.min.js").read_bytes()
+            page.route(
+                "**/datashader_bokeh.min.js*",
+                lambda route: route.fulfill(body=bundle, content_type="application/javascript"),
+            )
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
@@ -193,6 +211,10 @@ def main():
         "settle_max_ms": settles[-1] if settles else None,
         "max_frame_gap_ms": max(r["max_frame_gap_ms"] for r in rows),
         "local_gestures": sum(r["local"] for r in rows),
+        "local_max_frame_gap_ms": max((r["max_frame_gap_ms"] for r in rows if r["local"]), default=None),
+        "local_shade_median_ms": sorted(r["shade_ms"] for r in rows if r["local"])[sum(r["local"] for r in rows) // 2]
+        if any(r["local"] for r in rows)
+        else None,
         "stale": sum(r["stale"] for r in rows),
         "mbps": a.mbps,
         "dpr": a.dpr,

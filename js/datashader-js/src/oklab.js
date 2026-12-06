@@ -92,11 +92,16 @@ export function entropyAt(data, i, ncat, total) {
   return Math.min(Math.max(h / Math.log(ncat), 0), 1);
 }
 
+// Most pixels repeat a colour: the lightness depends only on the total (t(i) is a function of
+// totals[i]) and hue and chroma only on the dominant category and its count, or on the
+// entropy. Each distinct (total, hue key) is converted to sRGB once, up to this many.
+const MEMO_LIMIT = 1 << 18;
+
 /**
  * Shade a count_cat aggregate (data in cell-major order, ncat counts per cell) in OKLab.
- * `t(i)` is the normalised total of cell i in [0, 1]; `colors` the colour key
- * ('predominance') or `stops` the colormap ('entropy'). Returns RGBA bytes with row 0 at the
- * bottom flipped to the top, as ImageData.
+ * `t(i)` is the normalised total of cell i in [0, 1] and must depend on totals[i] only;
+ * `colors` the colour key ('predominance') or `stops` the colormap ('entropy'). Returns RGBA
+ * bytes with row 0 at the bottom flipped to the top, as ImageData.
  * @returns {Uint8ClampedArray}
  */
 export function shadeLightness({ width, height, ncat, data }, totals, t, { shading, colors, stops, lightness, alpha }) {
@@ -107,18 +112,22 @@ export function shadeLightness({ width, height, ncat, data }, totals, t, { shadi
   const hues = shading === 'predominance' ? colors.map(hueChroma) : null;
   const floorP = 1 / ncat;
   const px = [0, 0, 0];
+  const memo = new Map();
+  let memoSize = 0;
+  let lastTotal = -1;
+  let lastKey = NaN;
+  let rgb = 0;
   for (let row = 0; row < height; row++) {
     const dst = (height - 1 - row) * width;
     for (let col = 0; col < width; col++) {
       const i = row * width + col;
       const total = totals[i];
       if (total === 0) continue;
-      let cos;
-      let sin;
-      let c;
+      let best = 0;
+      let k = 0;
+      let e = 0;
+      let key;
       if (hues) {
-        let best = 0;
-        let k = 0;
         for (let j = 0; j < ncat; j++) {
           const v = data[i * ncat + j];
           if (v > best) {
@@ -126,15 +135,45 @@ export function shadeLightness({ width, height, ncat, data }, totals, t, { shadi
             k = j;
           }
         }
-        const s = ncat < 2 ? 1 : Math.min(Math.max((best / total - floorP) / (1 - floorP), 0), 1);
-        [cos, sin, c] = hues[k];
-        c *= s;
+        key = best * ncat + k;
       } else {
-        rampAt(stops, entropyAt(data, i, ncat, total), px);
-        [cos, sin, c] = hueChroma(px);
+        key = e = entropyAt(data, i, ncat, total);
+      }
+      if (total !== lastTotal || key !== lastKey) {
+        let byKey = memo.get(total);
+        if (byKey === undefined) {
+          byKey = new Map();
+          memo.set(total, byKey);
+        }
+        const hit = byKey.get(key);
+        if (hit === undefined) {
+          let cos;
+          let sin;
+          let c;
+          if (hues) {
+            const s = ncat < 2 ? 1 : Math.min(Math.max((best / total - floorP) / (1 - floorP), 0), 1);
+            [cos, sin, c] = hues[k];
+            c *= s;
+          } else {
+            rampAt(stops, e, px);
+            [cos, sin, c] = hueChroma(px);
+          }
+          oklchToRgb(l0 + (l1 - l0) * t(i), cos, sin, c, px);
+          rgb = (px[0] << 16) | (px[1] << 8) | px[2];
+          if (memoSize < MEMO_LIMIT) {
+            byKey.set(key, rgb);
+            memoSize++;
+          }
+        } else {
+          rgb = hit;
+        }
+        lastTotal = total;
+        lastKey = key;
       }
       const o = (dst + col) * 4;
-      oklchToRgb(l0 + (l1 - l0) * t(i), cos, sin, c, img, o);
+      img[o] = rgb >> 16;
+      img[o + 1] = (rgb >> 8) & 255;
+      img[o + 2] = rgb & 255;
       img[o + 3] = alpha;
     }
   }
