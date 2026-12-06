@@ -806,9 +806,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }, REFINE_MS)
       }
     }
+    const summary = this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
+    const {max_server_pixels, max_server_bytes} = this.model
+    ;[w, h] = capped_frame_size(w, h, max_server_pixels, max_server_bytes, frame_bytes_per_pixel(agg, categories?.length ?? 0, summary))
     const request: Omit<AggregateRequest, "id"> = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
-    if (this.wants_summary()) {
-      request.summary = this.model.shading as "predominance" | "entropy"
+    if (summary != null) {
+      request.summary = summary
     }
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
@@ -1398,6 +1401,45 @@ const REQUEST_DEBOUNCE_MS = 50
 // How long a view rests at server_pixel_ratio before it is asked for at full resolution.
 const REFINE_MS = 300
 const STAGE_TRACE = 200
+
+// Bytes per pixel of a server frame once decoded: a 4-byte plane per category of a full
+// count_cat, per plane of a summary, and one otherwise (datashader-js shades floats as f32).
+function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominance" | "entropy"): number {
+  if (summary == "predominance") {
+    return 3*4
+  }
+  if (summary == "entropy") {
+    return 2*4
+  }
+  return agg == "count_cat" ? Math.max(1, ncat)*4 : 4
+}
+
+// The largest size with the aspect of w x h whose pixels and bytes stay within the caps;
+// DatashaderRenderer.capped_frame_size in Python is the same rule.
+function capped_frame_size(w: number, h: number, max_pixels: number | null, max_bytes: number | null,
+    bytes_per_pixel: number): [number, number] {
+  let cap = Infinity
+  if (max_pixels != null && max_pixels > 0) {
+    cap = max_pixels
+  }
+  if (max_bytes != null && max_bytes > 0) {
+    cap = Math.min(cap, Math.floor(max_bytes/bytes_per_pixel))
+  }
+  if (w*h <= cap) {
+    return [w, h]
+  }
+  const scale = Math.sqrt(cap/(w*h))
+  let cw = Math.max(1, Math.floor(w*scale)), ch = Math.max(1, Math.floor(h*scale))
+  // Rounding in the square root can leave the product a pixel row or column over the cap.
+  while (cw*ch > cap && Math.max(cw, ch) > 1) {
+    if (cw >= ch) {
+      cw--
+    } else {
+      ch--
+    }
+  }
+  return [cw, ch]
+}
 const HOVER_TIMEOUT_MS = 1000
 const NO_ID = 2n**64n - 1n
 // Latest aggregate requests whose answers are still timed.
@@ -1500,6 +1542,8 @@ export namespace DatashaderRenderer {
     aggregate_response: p.Property<ArrayBuffer | null>
     resident_region: p.Property<[number, number, number, number] | null>
     server_pixel_ratio: p.Property<number | null>
+    max_server_pixels: p.Property<number | null>
+    max_server_bytes: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
@@ -1563,6 +1607,8 @@ export class DatashaderRenderer extends Renderer {
       aggregate_response: [ Nullable(Bytes), null ],
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       server_pixel_ratio: [ Nullable(Float), null ],
+      max_server_pixels: [ Nullable(Int), 4_000_000 ],
+      max_server_bytes: [ Nullable(Int), 64*2**20 ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],
