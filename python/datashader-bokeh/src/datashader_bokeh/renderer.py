@@ -92,6 +92,35 @@ def _check(names):
     return names
 
 
+def frame_bytes_per_pixel(agg, ncat, summary=None):
+    """Bytes per pixel of a decoded server frame: 4 per plane, one plane per category of a
+    full count_cat aggregate, three for a predominance summary, two for entropy, one otherwise."""
+    if summary == "predominance":
+        return 3 * 4
+    if summary == "entropy":
+        return 2 * 4
+    return max(1, ncat) * 4 if agg == "count_cat" else 4
+
+
+def capped_frame_size(width, height, max_pixels, max_bytes, bytes_per_pixel):
+    """The largest ``(width, height)`` with the aspect of the given size whose pixels and bytes
+    stay within ``max_pixels`` and ``max_bytes`` (None for no limit). The browser applies the
+    same rule before it asks, so the server only changes requests from older or other clients."""
+    cap = math.inf
+    if max_pixels is not None and max_pixels > 0:
+        cap = max_pixels
+    if max_bytes is not None and max_bytes > 0:
+        cap = min(cap, max_bytes // bytes_per_pixel)
+    if width * height <= cap:
+        return width, height
+    scale = math.sqrt(cap / (width * height))
+    w, h = max(1, math.floor(width * scale)), max(1, math.floor(height * scale))
+    # Rounding in the square root can leave the product a pixel row or column over the cap.
+    while w * h > cap and max(w, h) > 1:
+        w, h = (w - 1, h) if w >= h else (w, h - 1)
+    return w, h
+
+
 class DatashaderRenderer(Renderer):
     """Aggregates the points of a ``ColumnDataSource`` onto the plot frame and shades them.
 
@@ -228,6 +257,21 @@ class DatashaderRenderer(Renderer):
         "at the device's pixel ratio. A lower ratio (1 on a 2x display) asks for a quarter of the cells, "
         "so frames are aggregated, sent, decoded and shaded about four times faster; once the view has "
         "rested for 300 ms it is asked for again at the device's ratio.",
+    )
+    max_server_pixels = Nullable(
+        Int,
+        default=4_000_000,
+        help="Server mode: most pixels a server frame may have. A view with more device pixels (a 4K "
+        "display at pixel ratio 2 has 33M) is asked for at a lower resolution with the same aspect and "
+        "drawn scaled to the canvas. None for no limit.",
+    )
+    max_server_bytes = Nullable(
+        Int,
+        default=64 * 2**20,
+        help="Server mode: most bytes a server frame may take once decoded, 4 per plane and pixel "
+        "(one plane per category of a count_cat aggregate, three for a predominance summary, two for "
+        "entropy, one otherwise). The default is half the smallest storage binding WebGPU guarantees, "
+        "so frames shade on the GPU. None for no limit.",
     )
     data_bounds = Nullable(
         Tuple(Float, Float, Float, Float),
@@ -503,6 +547,17 @@ class DatashaderRenderer(Renderer):
         }
         if mine["agg"] == "count_cat" and self.shading != "mix" and request.get("summary") == self.shading:
             checked["summary"] = self.shading
+        ncat = len(mine["categories"] or ())
+        size = capped_frame_size(
+            width,
+            height,
+            self.max_server_pixels,
+            self.max_server_bytes,
+            frame_bytes_per_pixel(mine["agg"], ncat, checked.get("summary")),
+        )
+        if size != (width, height):
+            log.debug("DatashaderRenderer: capping a %dx%d aggregate request to %dx%d", width, height, *size)
+            checked["width"], checked["height"] = size
         return checked
 
     def _answer(self, request):
