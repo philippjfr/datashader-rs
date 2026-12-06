@@ -608,7 +608,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       alpha: model.alpha,
       minAlpha: model.min_alpha,
       colorBaseline: model.color_baseline,
-      shading: model.shading,
+      // datashader-js refuses the OKLab shadings for anything but a count_cat aggregate.
+      shading: model.agg == "count_cat" ? model.shading : "mix",
       lightness: model.lightness,
       spread: this.spread_spec(),
     }

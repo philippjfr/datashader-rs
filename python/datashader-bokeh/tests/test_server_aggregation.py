@@ -476,6 +476,8 @@ def hover_text(pg, sx, sy):
         ("mean", "mix"),
         ("count_cat", "mix"),
         ("count_cat", "predominance"),
+        # shading only applies to count_cat; other aggregates ignore it.
+        ("mean", "predominance"),
         ("entropy", "mix"),
         ("purity", "mix"),
     ],
