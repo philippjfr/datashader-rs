@@ -127,27 +127,27 @@ const ops = {
   aggregate({ h, agg, view, words, mode, f64 }) {
     const { pts } = shard(h);
     const [, , , , width, height] = view;
-    const cells = width * height * (mode === 'split' ? 2 : agg === 'count_cat' ? pts.ncat : 1);
-    const Ctor = agg === 'count' || agg === 'count_cat' || mode === 'split' ? Uint32Array : f64 ? Float64Array : Float32Array;
-    // Over the memory limit, core raises its error before anything is allocated here.
-    if (!(cells * Ctor.BYTES_PER_ELEMENT <= view[6])) pts.aggregate(agg, ...view);
-    const out = take(Ctor, cells);
+    const split = mode === 'split';
+    const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : 1);
+    const Ctor = agg === 'count' || agg === 'count_cat' || split ? Uint32Array : f64 ? Float64Array : Float32Array;
+    const sel = words ? wasmSelection(pts.length, words) : null;
     try {
-      if (!words) pts.aggregateInto(out, agg, ...view);
-      else {
-        const sel = wasmSelection(pts.length, words);
-        try {
-          if (mode === 'unselected') sel.invert();
-          pts.aggregateSelectedInto(out, sel, mode === 'split' ? 'count_split' : agg, ...view);
-        } finally {
-          sel.free();
-        }
+      if (mode === 'unselected') sel?.invert();
+      const into = (/** @type {any} */ out) =>
+        sel ? pts.aggregateSelectedInto(out, sel, split ? 'count_split' : agg, ...view) : pts.aggregateInto(out, agg, ...view);
+      // Over the memory limit, core raises its error before writing, so nothing is allocated here.
+      if (!(cells * Ctor.BYTES_PER_ELEMENT <= view[6])) into(new Ctor(0));
+      const out = take(Ctor, cells);
+      try {
+        into(out);
+      } catch (e) {
+        give([out]);
+        throw e;
       }
-    } catch (e) {
-      give([out]);
-      throw e;
+      return out;
+    } finally {
+      sel?.free();
     }
-    return out;
   },
 
   recycle({ arrays }) {
