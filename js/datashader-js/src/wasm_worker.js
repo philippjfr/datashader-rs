@@ -135,8 +135,9 @@ const ops = {
       if (mode === 'unselected') sel?.invert();
       const into = (/** @type {any} */ out) =>
         sel ? pts.aggregateSelectedInto(out, sel, split ? 'count_split' : agg, ...view) : pts.aggregateInto(out, agg, ...view);
-      // Over the memory limit, core raises its error before writing, so nothing is allocated here.
-      if (!(cells * Ctor.BYTES_PER_ELEMENT <= view[6])) into(new Ctor(0));
+      // Over the memory limit, core raises its error before writing, so nothing is allocated
+      // here. The comparison is core's: a null limit means its default, NaN means none.
+      if (cells * Ctor.BYTES_PER_ELEMENT > (view[6] ?? wasm.defaultMemoryLimit())) into(new Ctor(0));
       const out = take(Ctor, cells);
       try {
         into(out);

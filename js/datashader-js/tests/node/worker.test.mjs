@@ -207,6 +207,9 @@ test('errors reach the caller', { skip }, async () => {
   const sel = await worker.selectBox(1e6, 1e6 + 0.5, 0, 1);
   await half.points(worker, null, { agg: 'count' });
   await assert.rejects(half.points(worker, null, { selection: sel, selectionMode: 'split' }), /memory limit/);
+  // A null limit means the default, as on 'wasm'.
+  const nul = await worker.aggregate(40, 30, [1e6, 1e6 + 1], [0, 1], 'count', { memoryLimit: null });
+  assert.equal(nul.data.length, 1200);
   await assert.rejects(worker.selectWhere('values', 'nope'), /nope/);
   await assert.rejects(worker.selectWhere('x', 'gt', [0]), RangeError);
   worker.destroy();
