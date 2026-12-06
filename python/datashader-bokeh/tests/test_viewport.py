@@ -13,10 +13,12 @@ import sys
 import textwrap
 import time
 import urllib.request
+import weakref
 
 import numpy as np
 import pandas as pd
 import pytest
+from bokeh.document import Document
 from server_stub import ScanIndex
 from test_capabilities import REPORT
 from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
@@ -275,6 +277,230 @@ def test_leaving_the_region_ships_the_next_one():
     assert h.shipped == 2 and r.resident_region == (6.5, 8.5, 6.5, 8.5)
 
 
+class Session:
+    """Stands in for a Bokeh server session, so that boxes are streamed in chunks."""
+
+
+def in_session(r):
+    doc = Document()
+    doc.add_root(r)
+    session = Session()
+    doc._session_context = weakref.ref(session)
+    return doc, session
+
+
+def ack(r):
+    """The browser acknowledges the rows its source holds (after a replace, also an unchanged count)."""
+    r.set_from_json("received_rows", None)
+    r.set_from_json("received_rows", len(r.source.data["x"]))
+
+
+def test_a_box_streams_in_chunks_and_becomes_resident_after_the_last():
+    data = make(20_000, seed=1)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=4000, min_margin=0.5, max_margin=0.5, chunk_rows=200)
+    _doc, _session = in_session(r)
+    ask(r, (4, 5), (4, 5), rid=0)
+    box = ((3.5, 5.5), (3.5, 5.5))
+    rows = in_box(h, box)
+    assert len(rows) > 3 * 200 and h.shipped == 1
+    # The first chunk is out; the region follows the last one, so the browser keeps drawing
+    # server frames until every row is resident.
+    assert len(r.source.data["x"]) == 200 and r.incoming_rows == len(rows)
+    assert r.resident_region is None and h.region == (3.5, 5.5, 3.5, 5.5)
+    # Unacknowledged, nothing more is sent; a view inside the box is answered, not shipped again.
+    ask(r, (4.2, 4.8), (4.2, 4.8), rid=1)
+    assert len(r.source.data["x"]) == 200 and h.shipped == 1
+    for _ in range(100):
+        if r.resident_region is not None:
+            break
+        ack(r)
+    assert r.resident_region == (3.5, 5.5, 3.5, 5.5)
+    assert h.chunks == -(-len(rows) // 200)
+    for k, col in h.columns.items():
+        np.testing.assert_array_equal(r.source.data[k], col[rows])
+        assert r.source.data[k].dtype == col.dtype
+
+
+def test_a_newer_box_replaces_the_one_on_its_way():
+    data = make(20_000, seed=1)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=4000, min_margin=0.5, max_margin=0.5, chunk_rows=300)
+    _doc, _session = in_session(r)
+    ask(r, (1, 2), (1, 2), rid=0)
+    ack(r)
+    ask(r, (7, 8), (7, 8), rid=1)
+    assert h.shipped == 2 and h.cancelled == 1 and h.region == (6.5, 8.5, 6.5, 8.5)
+    for _ in range(100):
+        if r.resident_region is not None:
+            break
+        ack(r)
+    np.testing.assert_array_equal(r.source.data["x"], h.columns["x"][in_box(h, ((6.5, 8.5), (6.5, 8.5)))])
+
+
+def zoom_in(r, h, center, spans):
+    for i, s in enumerate(spans):
+        ask(r, (center[0] - s / 2, center[0] + s / 2), (center[1] - s / 2, center[1] + s / 2), rid=i)
+
+
+def test_zooming_in_prefetches_the_box_of_the_next_step():
+    data = make(20_000, seed=2)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=1000, min_margin=0.25, max_margin=0.25)
+    # 200 rows per unit square: the 0.25-margin box of a view 1.6 wide holds about 1150 rows,
+    # that of a view 0.8 wide about 290.
+    zoom_in(r, h, (5, 5), [3.2, 1.6])
+    assert h.shipped == 1 and h.prefetched == 1
+    # The box of the view half as wide about the same centre: (4.6, 5.4) widened by a quarter.
+    assert r.resident_region == pytest.approx((4.4, 5.6, 4.4, 5.6))
+    # The next step lands inside it: nothing is shipped again.
+    zoom_in(r, h, (5, 5), [0.8])
+    assert h.shipped == 1
+
+
+def test_prefetch_follows_the_zoom_anchor():
+    data = make(20_000, seed=2)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=1000, min_margin=0.25, max_margin=0.25)
+    # Zooming about (3, 7), as a wheel over that point does.
+    ask(r, (1.0, 5.0), (5.0, 9.0), rid=0)
+    ask(r, (2.0, 4.0), (6.0, 8.0), rid=1)
+    assert h.prefetched == 1
+    bx0, bx1, by0, by1 = r.resident_region
+    assert bx0 < 2.5 < 3.5 < bx1 and by0 < 6.5 < 7.5 < by1
+    assert (bx0 + bx1) / 2 == pytest.approx(3) and (by0 + by1) / 2 == pytest.approx(7)
+
+
+def test_no_prefetch_when_not_zooming_in():
+    data = make(20_000, seed=2)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=1000, min_margin=0.25, max_margin=0.25)
+    ask(r, (3.4, 6.6), (3.4, 6.6), rid=0)
+    ask(r, (3.6, 6.8), (3.4, 6.6), rid=1)
+    ask(r, (1.6, 8.4), (1.6, 8.4), rid=2)
+    assert h.shipped == 0
+    r2 = renderer(agg="count")
+    h2, _, _ = hybrid(r2, data, budget=1000, prefetch_zoom=None, min_margin=0.25, max_margin=0.25)
+    zoom_in(r2, h2, (5, 5), [3.2, 1.6])
+    assert h2.shipped == 0
+
+
+def test_moving_away_stops_a_prefetch_on_its_way():
+    data = make(20_000, seed=2)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=1000, min_margin=0.25, max_margin=0.25, chunk_rows=100)
+    _doc, _session = in_session(r)
+    zoom_in(r, h, (5, 5), [3.2, 1.6])
+    assert h.prefetched == 1 and h.region is not None and r.resident_region is None
+    ack(r)
+    # The same view again (the full-resolution frame after a coarse one) and the next zoom step
+    # keep the box on its way rather than starting another.
+    ask(r, (4.2, 5.8), (4.2, 5.8), rid=2)
+    ask(r, (4.45, 5.55), (4.45, 5.55), rid=3)
+    assert h.shipped == 1 and h.cancelled == 0 and h._stream is not None
+    sent = len(r.source.data["x"])
+    # Zooming back out: the box is not needed any more.
+    ask(r, (1.6, 8.4), (1.6, 8.4), rid=4)
+    assert h.cancelled == 1 and h.region is None
+    ack(r)
+    assert len(r.source.data["x"]) == sent and r.resident_region is None
+
+
+def test_panning_off_a_box_on_its_way_stops_it():
+    data = make(20_000, seed=2)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=1000, min_margin=0.25, max_margin=0.25, chunk_rows=100)
+    _doc, _session = in_session(r)
+    zoom_in(r, h, (5, 5), [3.2, 1.6])
+    assert h.prefetched == 1 and h._stream is not None
+    # A pan of the same span whose centre is still inside the box keeps it; one that leaves it stops it.
+    ask(r, (4.6, 6.2), (4.2, 5.8), rid=2)
+    assert h.cancelled == 0
+    ask(r, (6.2, 7.8), (4.2, 5.8), rid=3)
+    assert h.cancelled == 1 and h._stream is None and h.shipped == 1
+
+
+def request(r, rid):
+    return {
+        "id": rid,
+        "x_range": [0, 1],
+        "y_range": [0, 1],
+        "width": 40,
+        "height": 30,
+        "agg": r.agg,
+        "values": r.values,
+        "category": r.category,
+        "categories": r.categories,
+    }
+
+
+def test_chunks_wait_while_a_request_is_answered():
+    data = make(20_000, seed=1)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=4000, min_margin=0.5, max_margin=0.5, chunk_rows=100)
+    _doc, _session = in_session(r)
+    ask(r, (4, 5), (4, 5), rid=0)
+    ack(r)
+    # Two chunks in flight after the first acknowledgement.
+    assert len(r.source.data["x"]) == 300
+    # A request arrives (answered in the background): acknowledgements send nothing until its
+    # answer, which then fills the window again.
+    h._hold(request(r, 1))
+    ack(r)
+    ack(r)
+    assert len(r.source.data["x"]) == 300
+    h._resume(request(r, 1))
+    assert len(r.source.data["x"]) == 500
+    # An answer that never comes holds the chunks back only until the timeout.
+    h._hold(request(r, 2))
+    ack(r)
+    assert len(r.source.data["x"]) == 500
+    h._release(2)
+    assert len(r.source.data["x"]) == 700
+    # A request answered before the watcher saw it does not hold anything.
+    h._resume(request(r, 3))
+    h._hold(request(r, 3))
+    assert h._holding is None
+
+
+def caps(mbps):
+    return {
+        **REPORT,
+        "bandwidth": {"mbps": mbps, "bytes": 10**8, "ms": 10**8 * 8 / (mbps * 1000), "source": "measured"},
+    }
+
+
+def test_boxes_take_at_most_box_seconds_to_send():
+    data = make(20_000, seed=2)
+    limits = Limits(webgpu_rows=10**6, wasm_rows=10**6, cpu_rows=10**6, max_transfer_seconds=100)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, limits=limits, box_fraction=1)
+    r.set_from_json("capabilities", caps(0.2))
+    b = h._client_budget()
+    # 0.2 Mbit/s is 25 kB a second: a box of 1 s holds 25000 / bytes per row rows.
+    assert h.box_rows == 25_000 // b.transfer_bytes_per_row < h.max_rows
+    ask(r, (4, 5), (4, 5))
+    assert 0 < len(r.source.data["x"]) <= h.box_rows
+    unlimited = ViewportHybrid(
+        r2 := renderer(agg="count"),
+        data,
+        aggregate=Recorder(),
+        index=ScanIndex(np.float32(data["x"]), np.float32(data["y"])),
+        limits=limits,
+        box_fraction=1,
+        box_seconds=None,
+    )
+    r2.set_from_json("capabilities", caps(0.2))
+    ask(r2, (4, 5), (4, 5))
+    assert unlimited.box_rows == unlimited.max_rows
+    assert len(r2.source.data["x"]) > len(r.source.data["x"])
+    # Chunks follow the bandwidth too: about 0.1 s each, within their bounds.
+    r.set_from_json("capabilities", caps(400))
+    assert h.chunk_rows == min(int(400e6 / 8 * 0.1 / b.transfer_bytes_per_row), 262_144)
+    r.set_from_json("capabilities", caps(0.2))
+    assert h.chunk_rows == 16_384
+
+
 def test_default_budget_follows_the_capability_report():
     r = renderer(agg="count")
     h, _, index = hybrid(r, limits=Limits(unknown_client_rows=50, webgpu_rows=500, wasm_rows=500, cpu_rows=500))
@@ -319,12 +545,13 @@ APP = textwrap.dedent(
     args = curdoc().session_context.request.arguments
     agg = args["agg"][0].decode()
     backend = args["backend"][0].decode()
+    chunk = int(args.get("chunk", [b"262144"])[0])
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
     r = DatashaderRenderer(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg,
                            how="linear", backend=backend)
     index = server_stub.ScanIndex(pts[:, 0].astype(np.float32), pts[:, 1].astype(np.float32))
     h = ViewportHybrid(r, data, aggregate=server_stub.aggregate, index=index, budget=30_000,
-                       min_margin=0.5, max_margin=0.5)
+                       min_margin=0.5, max_margin=0.5, chunk_rows=chunk)
     # The test holds the rows back until it has read the server's frame of the same view.
     ship = h._ship
     h._ship = lambda: ship() if r.tags == ["go"] else None
@@ -455,6 +682,44 @@ def test_rows_are_timed_against_the_request_they_answer(browser, app_url):
             }"""
         )
         assert transfer["id"] == 1000 and transfer["bytes"] == 400_000 and transfer["ms"] >= 400
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_streamed_box_is_uploaded_chunk_by_chunk_and_drawn_once_complete(browser, app_url, backend):
+    pg = open_raw(browser, f"{app_url}?agg=count&backend={backend}&chunk=1500")
+    try:
+        pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        view = ((1.5, 3.0), (1.5, 2.6))
+        set_view(pg, *view)
+        server_px, _ = grab_frame(pg)
+        # Records the mode of every frame drawn while the chunks arrive.
+        pg.evaluate(
+            """() => { const r = window.__ds().r; window.__modes = []
+              const tick = () => { window.__modes.push([r.model.resident_region != null, r.model.active_backend,
+                r.model.source.get_length()]); if (window.__modes.length < 2000) requestAnimationFrame(tick) }
+              requestAnimationFrame(tick) }"""
+        )
+        pg.evaluate('() => { window.__ds().r.model.tags = ["go"] }')
+        pg.wait_for_function(LOCAL, timeout=60000)
+        rows = pg.evaluate(SOURCE_ROWS)
+        stats = pg.evaluate(STATE_JS)["stats"]
+        assert rows > 3 * 1500
+        # One upload of the first chunk into buffers sized for the box, the rest appended.
+        assert stats["uploads"] == 1 and stats["appends"] >= 1
+        modes = pg.evaluate("() => window.__modes")
+        # Part of the box never reaches the screen: server frames until the region is set.
+        assert all(backend_ == "server" for held, backend_, _ in modes if not held)
+        assert any(n < rows and not held for held, _, n in modes)
+        assert pg.evaluate(STATE_JS)["active_backend"] == backend
+        local_px, _ = grab_frame(pg)
+        diff = np.abs(server_px.astype(int) - local_px.astype(int)).max(axis=-1)
+        if backend == "cpu":
+            assert (diff == 0).all()
+        else:
+            assert (diff > 1).mean() < 1e-3
         assert not pg.errors, pg.errors
     finally:
         pg.close()

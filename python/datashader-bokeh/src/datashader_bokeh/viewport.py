@@ -11,6 +11,13 @@ once, and then sends the points of the largest box that fits and the box itself 
 and zooms that stay inside the box are aggregated in the browser without a round trip; leaving it
 sends the next aggregate request, which ships a new box or goes back to server aggregates.
 
+In a Bokeh server session a box goes out in chunks, one in flight at a time (the browser
+acknowledges them through ``received_rows``), so aggregates for the views the user moves on to
+are not queued behind one large message. The browser uploads each chunk as it arrives and keeps
+drawing server frames until ``resident_region`` is set, after the last chunk. While the user zooms
+in towards a view that would get a box, the box for the view one zoom step ahead is shipped
+before it is asked for; a newer request that ships another box, or moves away, stops it.
+
 The browser's rows are a subset of the dataset, so their positions are not the dataset's rows:
 selections and row hovers keep going to the server (``on_selection_request``,
 ``on_hover_request``) while the renderer is in server mode, and give the same bitmask over the
@@ -38,6 +45,24 @@ DEFAULT_MAX_MARGIN = 16.0
 #: Share of the row budget a box grows to, so that one box stays quick to send and the next one
 #: can follow while the user pans.
 DEFAULT_BOX_FRACTION = 0.25
+#: Longest a box may take to send at the browser's bandwidth: a pan that leaves a box waits
+#: for the next one before it is drawn locally.
+DEFAULT_BOX_SECONDS = 1.0
+#: Seconds of transfer per chunk of a streamed box: an aggregate answered while a box streams
+#: waits for at most about this long behind it.
+CHUNK_SECONDS = 0.1
+#: Longest chunks wait for a request's answer before they go anyway.
+HOLD_TIMEOUT_MS = 2000
+#: Rows per chunk when the bandwidth is not known, and the bounds of the chunk size.
+DEFAULT_CHUNK_ROWS = 262_144
+MIN_CHUNK_ROWS = 16_384
+#: Chunks sent before the browser acknowledges the first of them, so the link is not idle
+#: while an acknowledgement travels back.
+CHUNKS_IN_FLIGHT = 2
+#: How far ahead a box is prefetched while zooming in: for the view this many times narrower.
+DEFAULT_PREFETCH_ZOOM = 2.0
+#: A request this much narrower than the last one counts as zooming in.
+ZOOM_IN = 0.95
 
 
 def _rows(words, n):
@@ -71,6 +96,30 @@ def _margins(lo, hi):
         yield m
         m *= 2
     yield hi
+
+
+def _span(r):
+    return max(r) - min(r)
+
+
+def _anchor(prev, cur):
+    """The point a zoom from range ``prev`` to ``cur`` keeps fixed, clamped into ``cur``.
+
+    Wheel zooms keep the point under the cursor, so the next step zooms about it too. The centre
+    of ``cur`` when the spans are equal (a pan).
+    """
+    p0, p1 = min(prev), max(prev)
+    c0, c1 = min(cur), max(cur)
+    shrink = (p1 - p0) - (c1 - c0)
+    if shrink <= 0:
+        return (c0 + c1) / 2
+    f = (c0 * (p1 - p0) - p0 * (c1 - c0)) / shrink
+    return min(max(f, c0), c1)
+
+
+def _zoom(r, anchor, factor):
+    lo, hi = min(r), max(r)
+    return (anchor + (lo - anchor) / factor, anchor + (hi - anchor) / factor)
 
 
 def _covers(box, bounds):
@@ -117,8 +166,15 @@ class ViewportHybrid:
     the exact aggregate replaces when it is done. Views with fewer than ``preview_min_rows`` rows
     are cheap to aggregate exactly and get no preview.
 
-    ``region`` is the box the browser holds, or None; ``shipped`` counts the boxes sent and
-    ``shipped_rows`` their rows.
+    In a Bokeh server session a box is streamed ``chunk_rows`` rows at a time, at most two chunks
+    ahead of the browser's acknowledgements, and ``resident_region`` is set after the last one.
+    Outside a session the box is sent at once. ``prefetch_zoom`` (None to turn it off) ships the
+    box for the view that many times narrower, about the point the last two requests zoomed
+    about, while requests keep narrowing and their own views are still too wide for a box.
+
+    ``region`` is the box the browser holds or is being sent, or None; ``shipped`` counts the
+    boxes sent (``prefetched`` of them before their view was asked for), ``shipped_rows`` their
+    rows, ``cancelled`` the boxes stopped part way and ``chunks`` the messages sent.
     """
 
     def __init__(
@@ -132,6 +188,9 @@ class ViewportHybrid:
         min_margin: float = DEFAULT_MIN_MARGIN,
         max_margin: float = DEFAULT_MAX_MARGIN,
         box_fraction: float = DEFAULT_BOX_FRACTION,
+        box_seconds: float | None = DEFAULT_BOX_SECONDS,
+        chunk_rows: int | None = None,
+        prefetch_zoom: float | None = DEFAULT_PREFETCH_ZOOM,
         client_rows_allowed: bool = True,
         serve_rows: bool | None = None,
         limits=DEFAULT_LIMITS,
@@ -143,6 +202,12 @@ class ViewportHybrid:
             raise ValueError(f"margins must satisfy 0 < min_margin <= max_margin, got {min_margin} and {max_margin}")
         if not 0 < box_fraction <= 1:
             raise ValueError(f"box_fraction must be in (0, 1], got {box_fraction}")
+        if chunk_rows is not None and chunk_rows < 1:
+            raise ValueError(f"chunk_rows must be positive, got {chunk_rows}")
+        if box_seconds is not None and not box_seconds > 0:
+            raise ValueError(f"box_seconds must be positive or None, got {box_seconds}")
+        if prefetch_zoom is not None and not prefetch_zoom > 1:
+            raise ValueError(f"prefetch_zoom must be above 1 or None, got {prefetch_zoom}")
         if budget is not None and budget < 0:
             raise ValueError(f"budget must be non-negative, got {budget}")
         self.renderer = renderer
@@ -154,12 +219,21 @@ class ViewportHybrid:
         self.min_margin = float(min_margin)
         self.max_margin = float(max_margin)
         self.box_fraction = float(box_fraction)
+        self.box_seconds = None if box_seconds is None else float(box_seconds)
+        self._chunk_rows = None if chunk_rows is None else int(chunk_rows)
+        self.prefetch_zoom = None if prefetch_zoom is None else float(prefetch_zoom)
         self.client_rows_allowed = client_rows_allowed
         self.limits = limits
         self.region = None
         self.shipped = 0
         self.shipped_rows = 0
+        self.prefetched = 0
+        self.cancelled = 0
+        self.chunks = 0
         self._pending = None
+        self._last_view = None
+        # The box being streamed: its region, rows and the rows sent so far.
+        self._stream = None
 
         xr = yr = None
         if renderer.origin is None or renderer.data_bounds is None:
@@ -192,17 +266,19 @@ class ViewportHybrid:
         renderer.on_aggregate_request(self._answer, background=background, preview=preview)
         # The rows follow the aggregate that answers the same request.
         renderer.on_aggregate_answered(lambda request: self._ship())
+        renderer.on_change("received_rows", lambda attr, old, new: self._received(new))
+        # Chunks wait while a request is answered, so its aggregate is not queued behind them.
+        self._holding = None
+        self._answered = -1
+        renderer.on_change("aggregate_request", lambda attr, old, new: self._hold(new))
+        renderer.on_aggregate_answered(self._resume)
         if serve_rows is None:
             serve_rows = service is not None and index is None
         if serve_rows and service is not None:
             renderer.on_selection_request(service.select)
             renderer.on_hover_request(service.nearest_rows)
 
-    @property
-    def max_rows(self) -> int:
-        """Rows the browser may receive at once: ``budget``, or the resolver's budget."""
-        if self.budget is not None:
-            return int(self.budget)
+    def _client_budget(self):
         r = self.renderer
         extra = extra_bytes_per_row(r, self.columns, self.limits)
         return client_budget(
@@ -211,15 +287,50 @@ class ViewportHybrid:
             extra_bytes_per_row=extra,
             limits=self.limits,
             measured=r.measured_bandwidth,
-        ).max_rows
+        )
+
+    def _rows_in(self, seconds):
+        """Rows the browser receives in ``seconds`` at its bandwidth, or None when unknown."""
+        b = self._client_budget()
+        if b.mbps is None or b.transfer_bytes_per_row <= 0:
+            return None
+        return max(int(b.mbps * 1e6 / 8 * seconds / b.transfer_bytes_per_row), 1)
+
+    @property
+    def max_rows(self) -> int:
+        """Rows the browser may receive at once: ``budget``, or the resolver's budget."""
+        if self.budget is not None:
+            return int(self.budget)
+        return self._client_budget().max_rows
+
+    @property
+    def box_rows(self) -> int:
+        """Most rows in one box: ``max_rows``, and no more than ``box_seconds`` of transfer."""
+        limit = self.max_rows
+        if self.box_seconds is not None:
+            cap = self._rows_in(self.box_seconds)
+            if cap is not None:
+                limit = min(limit, cap)
+        return limit
+
+    @property
+    def chunk_rows(self) -> int:
+        """Rows per message of a streamed box: ``chunk_rows``, or about ``CHUNK_SECONDS`` of transfer."""
+        if self._chunk_rows is not None:
+            return self._chunk_rows
+        rows = self._rows_in(CHUNK_SECONDS)
+        if rows is None:
+            return DEFAULT_CHUNK_ROWS
+        return min(max(rows, MIN_CHUNK_ROWS), DEFAULT_CHUNK_ROWS)
 
     def box_for(self, x_range, y_range):
         """The box to send for a view and its row count, or None when no box with a margin fits."""
         if not self.client_rows_allowed:
             return None
-        limit = self.max_rows
+        budget = self.max_rows
+        limit = self.box_rows
         # A dataset within the budget may grow to all of it, which ends the requests for good.
-        target = limit if self.rows <= limit else max(int(limit * self.box_fraction), 1)
+        target = limit if self.rows <= limit else min(max(int(budget * self.box_fraction), 1), limit)
         bounds = self.renderer.data_bounds
         found = None
         for margin in _margins(self.min_margin, self.max_margin):
@@ -235,17 +346,52 @@ class ViewportHybrid:
 
     def _answer(self, request):
         self._pending = None
-        found = None
-        if not self._holds(request["x_range"], request["y_range"]):
-            found = self.box_for(request["x_range"], request["y_range"])
-        if found is not None:
-            box, n = found
-            rows = _box_rows(self.index, box, self.rows)
-            if len(rows) != n:
-                raise RuntimeError(f"the index counted {n} rows in {box} but selected {len(rows)}")
-            self._pending = (box, {k: v[rows] for k, v in self.columns.items()})
-            log.debug("ViewportHybrid: sending %d rows in %s", n, box)
+        xr, yr = request["x_range"], request["y_range"]
+        last, self._last_view = self._last_view, (xr, yr)
+        narrowing = widening = False
+        if last is not None:
+            rx, ry = _span(xr) / _span(last[0]), _span(yr) / _span(last[1])
+            narrowing, widening = rx < ZOOM_IN and ry < ZOOM_IN, rx > 1 / ZOOM_IN or ry > 1 / ZOOM_IN
+        if not self._holds(xr, yr):
+            found = None
+            prefetch = False
+            if not self._on_its_way(xr, yr):
+                found = self.box_for(xr, yr)
+                if found is None and narrowing:
+                    found, prefetch = self._prefetch(last, xr, yr), True
+            if found is not None:
+                box, n = found
+                rows = _box_rows(self.index, box, self.rows)
+                if len(rows) != n:
+                    raise RuntimeError(f"the index counted {n} rows in {box} but selected {len(rows)}")
+                self._pending = (box, {k: v[rows] for k, v in self.columns.items()}, prefetch)
+                log.debug("ViewportHybrid: sending %d rows in %s%s", n, box, " ahead" if prefetch else "")
+            elif self._stream is not None and (widening or not self._on_its_way(xr, yr)):
+                # Zooming out of the box on its way, or panning off it: it is not needed.
+                self._pending = "cancel"
         return self._aggregate(self.columns, {**request, "origin": self.origin})
+
+    def _on_its_way(self, x_range, y_range):
+        """Whether a box still being sent holds the view's centre.
+
+        The user is heading into it (a zoom step it was prefetched for, or a pan that has not
+        left it yet): another box would only start the transfer again.
+        """
+        if self._stream is None:
+            return False
+        x0, x1, y0, y1 = self._stream["region"]
+        cx, cy = (x_range[0] + x_range[1]) / 2, (y_range[0] + y_range[1]) / 2
+        return x0 <= cx <= x1 and y0 <= cy <= y1
+
+    def _prefetch(self, last, x_range, y_range):
+        """The box for the view one zoom step ahead, or None."""
+        if self.prefetch_zoom is None or not self.client_rows_allowed:
+            return None
+        (lx, ly), z = last, self.prefetch_zoom
+        ahead = (_zoom(x_range, _anchor(lx, x_range), z), _zoom(y_range, _anchor(ly, y_range), z))
+        if self._holds(*ahead):
+            return None
+        return self.box_for(*ahead)
 
     def _holds(self, x_range, y_range):
         """Whether the box the browser holds, or is being sent, covers the view.
@@ -263,22 +409,101 @@ class ViewportHybrid:
         pending, self._pending = self._pending, None
         if pending is None:
             return
-        box, subset = pending
         r = self.renderer
+        if pending == "cancel":
+            if self._stream is not None:
+                self._stream = None
+                self.region = None
+                self.cancelled += 1
+            return
+        box, subset, prefetch = pending
         n = len(subset[r.x])
+        if self._stream is not None:
+            self.cancelled += 1
+        self._stream = None
         self.shipped += 1
+        self.prefetched += prefetch
         self.shipped_rows += n
         if n == self.rows:
             # Every row fits: the browser's positions are the dataset's, so selections and hovers
             # can run there too.
             self.region = None
+            r.incoming_rows = None
             r.source.data = subset
             r.resident_region = None
             r.aggregation = "client"
+            self.chunks += 1
             return
         # Cleared first: the old box must never be drawn from the new rows, or the new box from
         # the old ones.
         r.resident_region = None
-        r.source.data = subset
         self.region = (box[0][0], box[0][1], box[1][0], box[1][1])
-        r.resident_region = self.region
+        doc = r.document
+        if doc is None or doc.session_context is None or n <= self.chunk_rows:
+            r.incoming_rows = n
+            r.source.data = subset
+            r.resident_region = self.region
+            self.chunks += 1
+            return
+        r.incoming_rows = n
+        self._stream = {"region": self.region, "subset": subset, "rows": n, "sent": 0, "acked": 0}
+        self._send()
+
+    def _hold(self, request):
+        r = self.renderer
+        if request is None or r._checked_request(request) is None:
+            return
+        rid = request["id"]
+        # Answered already (a synchronous answer runs before this watcher).
+        if rid <= self._answered:
+            return
+        self._holding = rid
+        doc = r.document
+        if doc is not None and doc.session_context is not None:
+            # An answer that never comes (the callback failed) must not stop the box for good.
+            doc.add_timeout_callback(lambda: self._release(rid), HOLD_TIMEOUT_MS)
+
+    def _resume(self, request):
+        rid = request.get("id")
+        if isinstance(rid, int):
+            self._answered = max(self._answered, rid)
+        self._release(self._answered)
+
+    def _release(self, rid):
+        # A newer request's answer also ends the hold of one dropped unanswered.
+        if self._holding is not None and self._holding <= rid:
+            self._holding = None
+            if self._stream is not None:
+                self._fill(self._stream)
+
+    def _fill(self, s):
+        # Until the first chunk is acknowledged nothing follows it: Bokeh would send a stream in
+        # the same callback as the reset of the data that carries it twice.
+        if self._holding is not None or (s["acked"] == 0 and s["sent"] > 0):
+            return
+        chunk = self.chunk_rows
+        while s["sent"] < s["rows"] and s["sent"] - s["acked"] < CHUNKS_IN_FLIGHT * chunk:
+            self._send()
+
+    def _send(self):
+        s = self._stream
+        start, end = s["sent"], min(s["sent"] + self.chunk_rows, s["rows"])
+        s["sent"] = end
+        chunk = {k: v[start:end] for k, v in s["subset"].items()}
+        self.chunks += 1
+        if start == 0:
+            self.renderer.source.data = chunk
+        else:
+            self.renderer.source.stream(chunk)
+
+    def _received(self, rows):
+        s = self._stream
+        # Only an acknowledgement of this box's chunks moves things on.
+        if s is None or rows is None or not s["acked"] < rows <= s["sent"]:
+            return
+        s["acked"] = rows
+        if rows == s["rows"]:
+            self._stream = None
+            self.renderer.resident_region = s["region"]
+            return
+        self._fill(s)
