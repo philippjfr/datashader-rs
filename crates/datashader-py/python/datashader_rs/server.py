@@ -369,7 +369,8 @@ class AggregationService:
         self.pyramid_budget = int(pyramid_budget)
         self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
         self._pyramid_lock = threading.Lock()
-        self._pyramid_builds: set[tuple[str, str | None]] = set()
+        self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
+        self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
     def __len__(self) -> int:
         return len(self.x)
@@ -495,38 +496,77 @@ class AggregationService:
     ) -> Pyramid | None:
         """The aggregate pyramid (`Pyramid`) of a reduction, built on first use and kept.
 
-        It aggregates what `aggregate` bins (the offsets from ``origin`` when it is set) and
-        takes at most ``pyramid_budget`` bytes; None when that is 0 or, with ``build=False``,
-        while it is not built yet. Safe to call from several threads: one of them builds.
+        It aggregates what `aggregate` bins (the offsets from ``origin`` when it is set). All
+        kept pyramids together take at most ``pyramid_budget`` bytes: building one drops the
+        least recently used others until it fits. None when the budget is 0 or, with
+        ``build=False``, while it is not built yet. Safe to call from several threads: one of
+        them builds, the others wait for it, and nobody holds a lock while it builds.
         """
         key = (reduction, column)
         if self.pyramid_budget <= 0:
             return None
-        if key in self._pyramids or not build:
-            return self._pyramids.get(key)
         with self._pyramid_lock:
-            if key not in self._pyramids:
-                values, codes, ncat = self._columns_for(reduction, column)
-                if (
-                    self.origin is not None
-                    and values is not None
-                    and values.dtype != self._bx.dtype
-                ):
-                    values = values.astype(self._bx.dtype)
-                try:
-                    p = Pyramid(
-                        self._bx,
-                        self._by,
-                        reduction,
-                        values=values,
-                        codes=codes,
-                        ncat=ncat,
-                        budget=self.pyramid_budget,
-                    )
-                except ValueError:
-                    p = None
+            if key in self._pyramids:
+                self._pyramids[key] = self._pyramids.pop(key)
+                return self._pyramids[key]
+            if not build:
+                return None
+            done = self._pyramid_builds.get(key)
+            mine = done is None
+            if mine:
+                done = self._pyramid_builds[key] = threading.Event()
+        if not mine:
+            done.wait()
+            return self._pyramids.get(key)
+        try:
+            return self._build_pyramid(key)
+        finally:
+            with self._pyramid_lock:
+                del self._pyramid_builds[key]
+            done.set()
+
+    def _build_pyramid(self, key: tuple[str, str | None]) -> Pyramid | None:
+        """Builds and keeps the pyramid of ``key``, or None if its columns or the budget
+        cannot make one."""
+        reduction, column = key
+        try:
+            values, codes, ncat = self._columns_for(reduction, column)
+            need = Pyramid.nbytes_for(reduction, self.pyramid_budget, ncat=ncat)
+        except ValueError:
+            with self._pyramid_lock:
+                self._pyramids[key] = None
+            return None
+        if self.origin is not None and values is not None and values.dtype != self._bx.dtype:
+            values = values.astype(self._bx.dtype)
+        with self._pyramid_lock:
+            # Builds of other reductions running now hold their share of the budget too.
+            busy = sum(self._pyramid_reserved.values())
+            while self._pyramids:
+                held = sum(p.nbytes for p in self._pyramids.values() if p is not None)
+                if held + busy + need <= self.pyramid_budget:
+                    break
+                del self._pyramids[next(iter(self._pyramids))]
+            held = sum(p.nbytes for p in self._pyramids.values() if p is not None)
+            budget = max(0, min(need, self.pyramid_budget - held - busy))
+            self._pyramid_reserved[key] = budget
+        p = None
+        try:
+            p = Pyramid(
+                self._bx,
+                self._by,
+                reduction,
+                values=values,
+                codes=codes,
+                ncat=ncat,
+                budget=budget,
+            )
+        except ValueError:
+            pass
+        finally:
+            with self._pyramid_lock:
+                del self._pyramid_reserved[key]
                 self._pyramids[key] = p
-        return self._pyramids[key]
+        return p
 
     def preview(
         self,
@@ -585,7 +625,6 @@ class AggregationService:
         with self._pyramid_lock:
             if self.pyramid_budget <= 0 or key in self._pyramids or key in self._pyramid_builds:
                 return
-            self._pyramid_builds.add(key)
         threading.Thread(
             target=self.pyramid, args=key, daemon=True, name="datashader-pyramid"
         ).start()

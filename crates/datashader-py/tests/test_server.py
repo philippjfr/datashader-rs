@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from pathlib import Path
 
 import datashader as ds
@@ -479,3 +481,44 @@ def test_preview_skips_cheap_views_and_disabled_pyramids(df):
     assert svc.preview(request("count"), min_rows=10) is not None
     off = AggregationService(df["x"], df["y"], pyramid_budget=0)
     assert off.pyramid("count") is None and off.preview(request("count"), min_rows=0) is None
+
+
+def test_preview_does_not_wait_for_a_running_build(df, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            started.set()
+            release.wait(5)
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"])
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    svc._build_in_background("count", None)
+    assert started.wait(5)
+    t = time.perf_counter()
+    assert svc.preview(request("count"), min_rows=0) is None
+    assert svc.preview(request("count"), min_rows=0) is None
+    assert time.perf_counter() - t < 0.5
+    release.set()
+    assert svc.pyramid("count") is not None
+    assert svc.preview(request("count"), min_rows=0) is not None
+
+
+def test_pyramids_share_the_budget(df):
+    budget = 3 << 20
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    held = lambda: sum(p.nbytes for p in svc._pyramids.values() if p is not None)  # noqa: E731
+    count = svc.pyramid("count")
+    assert count.nbytes == server.Pyramid.nbytes_for("count", budget)
+    # count and sum each fit, together they don't: the least recently used one goes.
+    svc.pyramid("sum", "v")
+    assert held() <= budget and svc.pyramid("count", build=False) is None
+    svc.pyramid("count")
+    assert held() <= budget and svc.pyramid("sum", "v", build=False) is None
+    assert svc.pyramid("mean", "nope") is None
+    assert svc.preview(request("mean", "nope"), min_rows=0) is None
