@@ -177,6 +177,13 @@ class DatashaderRenderer(Renderer):
         "Set by datashader_bokeh.viewport.ViewportHybrid; the source's rows are not the dataset's, so "
         "selections and row hovers still go to the server.",
     )
+    server_pixel_ratio = Nullable(
+        Float,
+        help="Server mode: pixels per CSS pixel of the aggregates asked for while the view moves; None asks "
+        "at the device's pixel ratio. A lower ratio (1 on a 2x display) asks for a quarter of the cells, "
+        "so frames are aggregated, sent, decoded and shaded about four times faster; once the view has "
+        "rested for 300 ms it is asked for again at the device's ratio.",
+    )
     data_bounds = Nullable(
         Tuple(Float, Float, Float, Float),
         help="Data extent (x0, x1, y0, y1) for auto-ranging; defaults to the extent of the source's points, "
@@ -267,7 +274,7 @@ class DatashaderRenderer(Renderer):
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
 
-    def on_aggregate_request(self, callback):
+    def on_aggregate_request(self, callback, *, background: bool = False):
         """Answers the browser's aggregate requests in server mode with ``callback(request)``.
 
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
@@ -281,11 +288,30 @@ class DatashaderRenderer(Renderer):
         ignored. The dict also has ``column``, the column the reduction reads (``category``
         for count_cat, otherwise ``values``), so ``datashader_rs.AggregationService.handle``
         can answer it.
+
+        With ``background=True`` in a Bokeh server session, ``callback`` runs on a worker
+        thread, so the session keeps handling events while it aggregates, and one request is
+        answered at a time: a request that arrives meanwhile waits, replacing any request
+        already waiting, and an answer overtaken by a newer request is dropped unsent. A pan
+        or zoom then costs one answer per view the browser settles on rather than one per
+        request, and no bytes go to views it has already left.
         """
         self._aggregate_callback = callback
+        self._aggregate_background = background
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
+
+    def on_aggregate_answered(self, callback):
+        """Calls ``callback(request)`` after each answered aggregate request.
+
+        Runs once the response is set (or nothing was sent because the aggregate callback
+        returned None), on the session's thread, also for requests answered in the
+        background; not for requests that were dropped or ignored as invalid.
+        """
+        if not hasattr(self, "_answered_callbacks"):
+            self._answered_callbacks = []
+        self._answered_callbacks.append(callback)
 
     def on_selection_request(self, callback):
         """Answers the browser's selection requests (server mode) with ``callback(request)``.
@@ -421,15 +447,55 @@ class DatashaderRenderer(Renderer):
         request = self._checked_request(request)
         if request is None:
             return
-        result = callback(request)
-        if result is None:
+        doc = self.document
+        if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
+            self._queue_answer(doc, request, callback)
             return
-        rid = request.get("id")
-        if isinstance(result, bytes | bytearray | memoryview):
-            buf = with_id(result, rid)
-        else:
-            buf = encode_aggregate(result, request["agg"], request["x_range"], request["y_range"], id=rid)
-        self.aggregate_response = buf
+        self._send_answer(request, callback(request))
+
+    def _send_answer(self, request, result):
+        if result is not None:
+            rid = request.get("id")
+            if isinstance(result, bytes | bytearray | memoryview):
+                buf = with_id(result, rid)
+            else:
+                buf = encode_aggregate(result, request["agg"], request["x_range"], request["y_range"], id=rid)
+            self.aggregate_response = buf
+        for callback in getattr(self, "_answered_callbacks", ()):
+            callback(request)
+
+    def _queue_answer(self, doc, request, callback):
+        state = self.__dict__.setdefault("_background", {"busy": False, "waiting": None, "pool": None})
+        state["waiting"] = (request, callback)
+        if not state["busy"]:
+            self._next_answer(doc, state)
+
+    def _next_answer(self, doc, state):
+        if state["waiting"] is None:
+            state["busy"] = False
+            return
+        (request, callback), state["waiting"] = state["waiting"], None
+        state["busy"] = True
+        if state["pool"] is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-aggregate")
+
+        def done(result):
+            # A newer request is waiting: this view is already left, so its bytes are not sent.
+            if state["waiting"] is None:
+                self._send_answer(request, result)
+            self._next_answer(doc, state)
+
+        def work():
+            try:
+                result = callback(request)
+            except Exception:
+                log.exception("DatashaderRenderer: aggregate callback failed for request %s", request.get("id"))
+                result = None
+            doc.add_next_tick_callback(lambda: done(result))
+
+        state["pool"].submit(work)
 
     @property
     def client_capabilities(self):

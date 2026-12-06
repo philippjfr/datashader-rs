@@ -22,7 +22,7 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
-from datashader_bokeh.wire import encode_aggregate
+from datashader_bokeh.wire import decode_aggregate, encode_aggregate
 from helpers import FRAME_JS, HELPER_JS, grab_frame
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -53,8 +53,8 @@ AGG_JS = """() => {
 }"""
 
 
-def open_raw(browser, url):
-    pg = browser.new_page(viewport={"width": 1000, "height": 800})
+def open_raw(browser, url, dpr=1):
+    pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
@@ -116,6 +116,63 @@ def test_request_gets_the_reduction_column():
     assert r.aggregate_response is not None
     [seen] = answered(DatashaderRenderer(agg="mean", **kw), request(agg="mean"))
     assert seen["column"] == "v"
+
+
+class TickDoc:
+    """A document stand-in: session callbacks are queued and run by the test."""
+
+    session_context = object()
+
+    def __init__(self):
+        import queue
+
+        self.ticks = queue.Queue()
+
+    def add_next_tick_callback(self, callback):
+        self.ticks.put(callback)
+
+    def run_next(self):
+        self.ticks.get(timeout=10)()
+
+
+def test_background_answers_drop_overtaken_requests():
+    import threading
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    release, calls, answered = threading.Event(), [], []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        release.wait(10)
+        return np.full((q["height"], q["width"], 2), q["id"], np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True)
+    r.on_aggregate_answered(lambda q: answered.append(q["id"]))
+    doc = TickDoc()
+    for rid in (1, 2, 3):
+        r._queue_answer(doc, r._checked_request(request(id=rid)), aggregate)
+    # 1 runs; 2 was replaced by 3 while it waited. 1's answer is overtaken by 3 and not sent.
+    release.set()
+    doc.run_next()
+    assert r.aggregate_response is None and answered == []
+    doc.run_next()
+    assert calls == [1, 3] and answered == [3]
+    assert decode_aggregate(r.aggregate_response)[0]["id"] == 3
+    # Idle again: the next request runs at once and is sent.
+    r._queue_answer(doc, r._checked_request(request(id=4)), aggregate)
+    doc.run_next()
+    assert calls == [1, 3, 4] and answered == [3, 4]
+
+
+def test_answers_without_a_session_stay_synchronous():
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    answered = []
+    r.on_aggregate_request(lambda q: np.zeros((q["height"], q["width"], 2), np.uint32), background=True)
+    r.on_aggregate_answered(lambda q: answered.append(q["id"]))
+    r._answer(request())
+    assert r.aggregate_response is not None and answered == [3]
 
 
 @pytest.mark.parametrize(
@@ -186,6 +243,41 @@ def test_requests_are_debounced(browser, static_url):
         state = pg.evaluate(STATE_JS)
         assert state["stats"]["requests"] == 2
         assert state["request"]["id"] == 1 and state["request"]["x_range"] == [1, 5]
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.fixture(scope="module")
+def coarse_url(pages_dir, server):
+    fig = figure(width=400, height=300, x_range=(0, 4), y_range=(0, 3), tools="pan,wheel_zoom")
+    r = DatashaderRenderer(aggregation="server", x="x", y="y", data_bounds=(0, 4, 0, 3), server_pixel_ratio=1)
+    fig.renderers.append(r)
+    (pages_dir / "server_coarse.html").write_text(file_html(fig, INLINE, "test"))
+    return f"{server}/server_coarse.html"
+
+
+def test_moving_views_are_asked_for_at_server_pixel_ratio(browser, coarse_url):
+    pg = open_raw(browser, coarse_url, dpr=2)
+    try:
+        geo = pg.evaluate(FRAME_JS)
+        css = (round(geo["width"]), round(geo["height"]))
+        # At the server's ratio first, then at the device's once the view has rested.
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 1", timeout=10000)
+        first = pg.evaluate(STATE_JS)
+        assert (first["request"]["width"], first["request"]["height"]) == css and not first["finished"]
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 2", timeout=10000)
+        full = pg.evaluate(STATE_JS)["request"]
+        assert (full["width"], full["height"]) == (2 * css[0], 2 * css[1])
+        assert full["x_range"] == first["request"]["x_range"]
+        # A new view starts coarse again, and a resting view is not asked for a third time.
+        pg.evaluate("() => window.__ds().view.frame.x_range.setv({start: 1, end: 5})")
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 3", timeout=10000)
+        moved = pg.evaluate(STATE_JS)["request"]
+        assert (moved["width"], moved["height"]) == css and moved["x_range"] == [1, 5]
+        pg.wait_for_function("() => window.__ds().r.stats.requests == 4", timeout=10000)
+        pg.wait_for_timeout(600)
+        assert pg.evaluate(STATE_JS)["stats"]["requests"] == 4
         assert not pg.errors, pg.errors
     finally:
         pg.close()

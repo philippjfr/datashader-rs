@@ -49,7 +49,7 @@ def quantize(renderer, data):
         codes, names = categorical_codes(data[renderer.category], renderer.categories)
         codes = np.asarray(codes)
         ncat = len(names) if names is not None else int(codes.max(initial=-1)) + 1
-        columns[renderer.category] = codes.astype(np.int8 if ncat <= 127 else np.int16)
+        columns[renderer.category] = codes.astype(np.int8 if ncat <= 127 else np.int16, copy=False)
     n = len(columns[renderer.x])
     for name, col in columns.items():
         if len(col) != n:
@@ -65,6 +65,9 @@ def _coordinates(col):
     epoch milliseconds keeps only a few hundred distinct values). Float32 is kept while it moves
     no point by more than ``COORDINATE_TOLERANCE`` of the column's span.
     """
+    if getattr(col, "dtype", None) == np.float32:
+        # Nothing to lose; returned as is, so large columns are not copied.
+        return np.ascontiguousarray(col)
     col = np.asarray(col, dtype=np.float64)
     f32 = col.astype(np.float32)
     finite = np.isfinite(col)
@@ -77,6 +80,11 @@ def _coordinates(col):
 
 
 def _finite_range(col):
+    with np.errstate(invalid="ignore"):
+        lo, hi = (float(np.fmin.reduce(col)), float(np.fmax.reduce(col))) if len(col) else (np.nan, np.nan)
+    if np.isfinite(lo) and np.isfinite(hi):
+        return (lo, hi)
+    # Infinite values (or none at all): only now pay for a filtered copy.
     finite = col[np.isfinite(col)]
     return (float(finite.min()), float(finite.max())) if len(finite) else None
 
