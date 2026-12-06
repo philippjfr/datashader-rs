@@ -158,6 +158,9 @@ def test_browser_draws_the_preview_then_the_exact_frame(browser, app_url):
         assert stages[-1]["exact_ms"] is not None
         # The server skipped the exact aggregates of views that were already replaced.
         assert any(s["exact_ms"] is None and s["first_ms"] is not None for s in stages[2:-1]), stages
+        # The widest frame stays as an underlay only while it shows the same data.
+        assert pg.evaluate("() => window.__ds().r.overview != null")
+        assert pg.evaluate("""() => { const {r} = window.__ds(); r.model.values = "y"; return r.overview == null }""")
         assert not pg.errors, pg.errors
     finally:
         pg.close()

@@ -123,9 +123,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private shown_mask: {buf: ArrayBuffer, sel: ds.Selection | null} | null = null
   private selection_seq = 0
   private result: Frame | null = null
-  // The widest server frame drawn with the current shading, drawn under the last frame where that
-  // does not reach, so zooming out or panning past its edge shows coarse data instead of nothing.
-  private overview: (Frame & {shade: string}) | null = null
+  // The widest server frame drawn with the current agg and shading, drawn under the last frame where
+  // that does not reach, so zooming out or panning past its edge shows coarse data instead of nothing.
+  private overview: (Frame & {key: string}) | null = null
+  private overview_gen = 0
   // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
   private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace}>()
   private last_key: string | null = null
@@ -179,7 +180,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.data_changed()
     })
     for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend, pr.origin]) {
-      this.connect(prop.change, () => this.data_changed())
+      this.connect(prop.change, () => {
+        this.drop_overview()
+        this.data_changed()
+      })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
     this.connect(pr.resident_region.change, () => this.request_paint())
@@ -335,6 +339,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private aggregation_changed(): void {
+    this.drop_overview()
     this.local = false
     this.local_index.invalidate()
     this.selections.cancel()
@@ -683,7 +688,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private paint_overview(ctx: Context2d, r: Frame | null): void {
     const o = this.overview
-    if (o == null || o === r || !this.server || o.shade != JSON.stringify(this.shade_options())) {
+    if (o == null || o === r || !this.server || o.key != this.overview_key()) {
       return
     }
     const {x_scale, y_scale} = this.plot_view.frame
@@ -714,19 +719,31 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return !this.local && sent != null && sent.trace.first_ms != null && sent.trace.exact_ms == null
   }
 
+  private overview_key(): string {
+    return JSON.stringify([this.model.agg, this.shade_options()])
+  }
+
+  private drop_overview(): void {
+    this.overview_gen++
+    this.overview?.bitmap.close()
+    this.overview = null
+  }
+
   // A server frame was drawn: keep it as the overview if it is the widest, and time its request.
   private server_frame_drawn(frame: Frame, id: number): void {
-    const shade = JSON.stringify(this.shade_options())
+    const key = this.overview_key()
     const area = (f: Frame) => Math.abs((f.xr[1] - f.xr[0])*(f.yr[1] - f.yr[0]))
     const o = this.overview
-    if (o == null || o.shade != shade || area(frame) >= area(o)) {
+    if (o == null || o.key != key || area(frame) >= area(o)) {
+      const gen = this.overview_gen
       void createImageBitmap(frame.bitmap).then((bitmap) => {
-        if (this.torn_down) {
+        // Torn down, or the data, agg or shading changed while the copy was made.
+        if (this.torn_down || gen != this.overview_gen || key != this.overview_key()) {
           bitmap.close()
           return
         }
         this.overview?.bitmap.close()
-        this.overview = {...frame, bitmap, shade}
+        this.overview = {...frame, bitmap, key}
       })
     }
     const sent = this.sent.get(id)
