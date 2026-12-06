@@ -21,6 +21,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -53,6 +54,24 @@ def gpu_args(platform=sys.platform):
 
 
 GPU_ARGS = gpu_args()
+
+
+def secure_origin_args(url):
+    """Flags that let a page from `url` use WebGPU when it is not a secure context.
+
+    navigator.gpu only exists in secure contexts: https, localhost and 127.0.0.1. A plain http
+    page from another machine (a server on the LAN) needs its origin marked as secure, which
+    Playwright's headless shell ignores: launch with ``channel="chromium"`` (new headless).
+    """
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "http"
+        or parts.hostname in ("localhost", "127.0.0.1", "::1")
+        or (parts.hostname or "").endswith(".localhost")
+    ):
+        return []
+    return [f"--unsafely-treat-insecure-origin-as-secure={parts.scheme}://{parts.netloc}"]
+
 
 # Resolves to null without an adapter, else what the adapter says about itself.
 ADAPTER_JS = """async () => {

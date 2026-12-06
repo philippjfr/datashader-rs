@@ -2212,11 +2212,21 @@ export function normalize(agg, how = 'eq_hist', span = null) {
 
   let vmin = Infinity;
   let vmax = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const v = src[i];
-    if (isEmpty(v)) continue;
-    if (v < vmin) vmin = v;
-    if (v > vmax) vmax = v;
+  // Separate loops with the emptiness test inlined: these run over every cell of the canvas.
+  if (isUint) {
+    for (let i = 0; i < n; i++) {
+      const v = src[i];
+      if (v === 0) continue;
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const v = src[i];
+      if (v !== v) continue;
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
+    }
   }
   if (vmin === Infinity) return { values: out.fill(NaN), lo: NaN, hi: NaN };
 
@@ -2295,13 +2305,17 @@ function eqHist(src, out, isUint, isEmpty, vmin, vmax) {
     const cdf = new Float64Array(vmax - vmin + 1);
     let total = 0;
     for (let i = 0; i < n; i++) {
-      if (!isEmpty(src[i])) {
-        cdf[src[i] - vmin]++;
+      const v = src[i];
+      if (v !== 0) {
+        cdf[v - vmin]++;
         total++;
       }
     }
     for (let k = 0, run = 0; k < cdf.length; k++) cdf[k] = (run += cdf[k]) / total;
-    for (let i = 0; i < n; i++) out[i] = isEmpty(src[i]) ? NaN : cdf[src[i] - vmin];
+    for (let i = 0; i < n; i++) {
+      const v = src[i];
+      out[i] = v === 0 ? NaN : cdf[v - vmin];
+    }
     return;
   }
   // numpy.histogram: equal-width bins over [vmin, vmax], last bin closed.
@@ -2386,7 +2400,12 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
       const i = row * width + col;
       const o = (dst + col) * 4;
       if (totals[i] === 0) {
-        if (bg) img.set([bg[0], bg[1], bg[2], 255], o);
+        if (bg) {
+          img[o] = bg[0];
+          img[o + 1] = bg[1];
+          img[o + 2] = bg[2];
+          img[o + 3] = 255;
+        }
         continue;
       }
       let r = 0;
@@ -2409,8 +2428,15 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
         pb += colors[k][2];
         present++;
       }
-      if (w > 0) img.set([Math.floor(r / w), Math.floor(g / w), Math.floor(b / w)], o);
-      else img.set([Math.floor(pr / present), Math.floor(pg / present), Math.floor(pb / present)], o);
+      if (w > 0) {
+        img[o] = Math.floor(r / w);
+        img[o + 1] = Math.floor(g / w);
+        img[o + 2] = Math.floor(b / w);
+      } else {
+        img[o] = Math.floor(pr / present);
+        img[o + 1] = Math.floor(pg / present);
+        img[o + 2] = Math.floor(pb / present);
+      }
       const t = range > 0 ? (values[i] - lo) / range : 1;
       const a = Math.floor(minAlpha + (alpha - minAlpha) * Math.min(Math.max(t, 0), 1));
       if (bg) {
@@ -2426,20 +2452,69 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
   return new ImageData(img, width, height);
 }
 
+/**
+ * normalize() of Uint32 totals as a table indexed by `total - vmin` rather than a value per
+ * cell, when the non-empty totals (between vmin and vmax) span fewer than NBINS levels: the
+ * same numbers without a Float64Array the size of the canvas. Null when normalize() has to do
+ * it (wider range, all empty, or eq_hist with a span).
+ */
+function normalizeLevels(totals, vmin, vmax, how, span) {
+  if (how === 'eq_hist' && span) return null;
+  if (vmin === Infinity || vmax - vmin >= NBINS) return null;
+  const counts = new Float64Array(vmax - vmin + 1);
+  for (let i = 0; i < totals.length; i++) if (totals[i] !== 0) counts[totals[i] - vmin]++;
+  const table = new Float64Array(counts.length).fill(NaN);
+  if (how === 'eq_hist') {
+    // eqHist's exact path: the cumulative share of cells at or below each level.
+    let total = 0;
+    for (let k = 0; k < counts.length; k++) total += counts[k];
+    for (let k = 0, run = 0; k < counts.length; k++) {
+      run += counts[k];
+      if (counts[k] > 0) table[k] = run / total;
+    }
+    return { vmin, table, lo: table[0], hi: table[counts.length - 1] };
+  }
+  // Every other `how` maps each value on its own, so normalising the distinct levels gives the
+  // same values and the same lo and hi.
+  const levels = [];
+  for (let k = 0; k < counts.length; k++) if (counts[k] > 0) levels.push(vmin + k);
+  const { values, lo, hi } = normalize({ data: Uint32Array.from(levels) }, how, span);
+  levels.forEach((v, j) => (table[v - vmin] = values[j]));
+  return { vmin, table, lo, hi };
+}
+
 // Predominance and entropy shading on the CPU (oklab.js), with the totals normalised as in
 // shadeCategorical.
 function shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) {
   const { width, height, ncat, data } = agg;
   const ncell = width * height;
   const totals = new Uint32Array(ncell);
-  for (let i = 0; i < ncell; i++) {
+  let vmin = Infinity;
+  let vmax = -Infinity;
+  for (let i = 0, o = 0; i < ncell; i++) {
     let t = 0;
-    for (let k = 0; k < ncat; k++) t += data[i * ncat + k];
+    for (const end = o + ncat; o < end; o++) t += data[o];
     totals[i] = t;
+    if (t !== 0) {
+      if (t < vmin) vmin = t;
+      if (t > vmax) vmax = t;
+    }
   }
-  const { values, lo, hi } = normalize({ data: totals }, how, span);
+  const levels = normalizeLevels(totals, vmin, vmax, how, span);
+  let value;
+  let lo;
+  let hi;
+  if (levels) {
+    const { vmin, table } = levels;
+    ({ lo, hi } = levels);
+    value = (i) => table[totals[i] - vmin];
+  } else {
+    const norm = normalize({ data: totals }, how, span);
+    ({ lo, hi } = norm);
+    value = (i) => norm.values[i];
+  }
   const range = hi - lo;
-  const t = (i) => (range > 0 ? Math.min(Math.max((values[i] - lo) / range, 0), 1) : 1);
+  const t = (i) => (range > 0 ? Math.min(Math.max((value(i) - lo) / range, 0), 1) : 1);
   const colors = shading === 'predominance' ? resolveColorKey(colorKey, ncat, categoryNames) : null;
   const stops = shading === 'entropy' ? resolveStops(cmap) : null;
   const img = shadeLightness(agg, totals, t, { shading, colors, stops, lightness, alpha });
