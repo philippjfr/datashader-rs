@@ -5,6 +5,7 @@
 //! the byte order of `ImageData` on little-endian machines), row-major with row 0 at the
 //! bottom of the y range like the aggregates; flip the rows to draw them top-down.
 
+use datashader_core::predominance;
 use datashader_core::shade::{self, Cells, Colormap, ShadeOptions};
 use datashader_core::spread::{self, ArrayOp, ImageOp, SpreadMask};
 use js_sys::{Float32Array, Float64Array, Object, Reflect, Uint32Array, Uint8Array};
@@ -176,6 +177,48 @@ pub fn shade_categorical(
     let colors = rgb_stops(colors)?;
     let img = shade::shade_categorical(counts, h, w, ncat, &colors, color_baseline, &opts)
         .map_err(err)?;
+    Ok(u32_array(&img.data))
+}
+
+/// Shades per-category counts in OKLab (`datashader_core::predominance`): lightness from the
+/// pixel's total normalised with `how`, mapped onto `[lightnessMin, lightnessMax]` (default
+/// 0.35 to 0.9), and alpha `alpha`. `shading` is `'predominance'` (hue of the dominant
+/// category's colour, chroma scaled by its purity; `colors` is the colour key) or `'entropy'`
+/// (hue and chroma of the colormap `colors` at the pixel's entropy). `colors` holds r, g, b
+/// bytes per colour.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen(js_name = shadeLightness)]
+pub fn shade_lightness(
+    counts: &[u32],
+    width: f64,
+    height: f64,
+    ncat: f64,
+    colors: &[u8],
+    shading: &str,
+    how: Option<String>,
+    alpha: Option<f64>,
+    #[wasm_bindgen(js_name = lightnessMin)] lightness_min: Option<f64>,
+    #[wasm_bindgen(js_name = lightnessMax)] lightness_max: Option<f64>,
+    #[wasm_bindgen(js_name = spanMin)] span_min: Option<f64>,
+    #[wasm_bindgen(js_name = spanMax)] span_max: Option<f64>,
+    #[wasm_bindgen(js_name = rescaleDiscreteLevels)] rescale: Option<bool>,
+) -> Result<Uint32Array, JsError> {
+    let (w, h) = dims(width, height)?;
+    let ncat = to_usize("ncat", ncat)?;
+    let opts = options(how, alpha, None, span_min, span_max, rescale)?;
+    let colors = rgb_stops(colors)?;
+    let (l0, l1) = predominance::DEFAULT_LIGHTNESS;
+    let lightness = (lightness_min.unwrap_or(l0), lightness_max.unwrap_or(l1));
+    let f = match shading {
+        "predominance" => predominance::shade_predominance,
+        "entropy" => predominance::shade_entropy,
+        _ => {
+            return Err(JsError::new(&format!(
+                "unknown shading {shading:?}, expected predominance or entropy"
+            )))
+        }
+    };
+    let img = f(counts, h, w, ncat, &colors, lightness, &opts).map_err(err)?;
     Ok(u32_array(&img.data))
 }
 
