@@ -403,6 +403,87 @@ def test_panning_off_a_box_on_its_way_stops_it():
     assert h.cancelled == 1 and h._stream is None and h.shipped == 1
 
 
+def request(r, rid):
+    return {
+        "id": rid,
+        "x_range": [0, 1],
+        "y_range": [0, 1],
+        "width": 40,
+        "height": 30,
+        "agg": r.agg,
+        "values": r.values,
+        "category": r.category,
+        "categories": r.categories,
+    }
+
+
+def test_chunks_wait_while_a_request_is_answered():
+    data = make(20_000, seed=1)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=4000, min_margin=0.5, max_margin=0.5, chunk_rows=100)
+    _doc, _session = in_session(r)
+    ask(r, (4, 5), (4, 5), rid=0)
+    ack(r)
+    # Two chunks in flight after the first acknowledgement.
+    assert len(r.source.data["x"]) == 300
+    # A request arrives (answered in the background): acknowledgements send nothing until its
+    # answer, which then fills the window again.
+    h._hold(request(r, 1))
+    ack(r)
+    ack(r)
+    assert len(r.source.data["x"]) == 300
+    h._resume(request(r, 1))
+    assert len(r.source.data["x"]) == 500
+    # An answer that never comes holds the chunks back only until the timeout.
+    h._hold(request(r, 2))
+    ack(r)
+    assert len(r.source.data["x"]) == 500
+    h._release(2)
+    assert len(r.source.data["x"]) == 700
+    # A request answered before the watcher saw it does not hold anything.
+    h._resume(request(r, 3))
+    h._hold(request(r, 3))
+    assert h._holding is None
+
+
+def caps(mbps):
+    return {
+        **REPORT,
+        "bandwidth": {"mbps": mbps, "bytes": 10**8, "ms": 10**8 * 8 / (mbps * 1000), "source": "measured"},
+    }
+
+
+def test_boxes_take_at_most_box_seconds_to_send():
+    data = make(20_000, seed=2)
+    limits = Limits(webgpu_rows=10**6, wasm_rows=10**6, cpu_rows=10**6, max_transfer_seconds=100)
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, limits=limits, box_fraction=1)
+    r.set_from_json("capabilities", caps(0.2))
+    b = h._client_budget()
+    # 0.2 Mbit/s is 25 kB a second: a box of 1 s holds 25000 / bytes per row rows.
+    assert h.box_rows == 25_000 // b.transfer_bytes_per_row < h.max_rows
+    ask(r, (4, 5), (4, 5))
+    assert 0 < len(r.source.data["x"]) <= h.box_rows
+    unlimited = ViewportHybrid(
+        r2 := renderer(agg="count"),
+        data,
+        aggregate=Recorder(),
+        index=ScanIndex(np.float32(data["x"]), np.float32(data["y"])),
+        limits=limits,
+        box_fraction=1,
+        box_seconds=None,
+    )
+    r2.set_from_json("capabilities", caps(0.2))
+    ask(r2, (4, 5), (4, 5))
+    assert unlimited.box_rows == unlimited.max_rows
+    assert len(r2.source.data["x"]) > len(r.source.data["x"])
+    # Chunks follow the bandwidth too: about 0.1 s each, within their bounds.
+    r.set_from_json("capabilities", caps(400))
+    assert h.chunk_rows == min(int(400e6 / 8 * 0.1 / b.transfer_bytes_per_row), 262_144)
+    r.set_from_json("capabilities", caps(0.2))
+    assert h.chunk_rows == 16_384
+
+
 def test_default_budget_follows_the_capability_report():
     r = renderer(agg="count")
     h, _, index = hybrid(r, limits=Limits(unknown_client_rows=50, webgpu_rows=500, wasm_rows=500, cpu_rows=500))

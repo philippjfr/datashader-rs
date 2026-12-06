@@ -2,13 +2,15 @@
 
     python trace.py http://desktop:5090/census_hybrid [--mbps 100] [--dpr 2] [--headed] [--out trace.json]
         [--no-webgpu] [--extension python/datashader-bokeh/src/datashader_bokeh/dist]
+        [--zoom-gestures 12] [--pans 4] [--pan-width 0.3]
 
 Zooms from the whole US into Manhattan in wheel gestures, pans at block level and zooms back
-out. For each gesture it records how long the view took to settle after the last wheel or
-drag event (the final frame drawn and no request in flight), the longest gap between animation
-frames (jank), whether the view was drawn from server aggregates or resident points, and the
-renderer's request counters. ``--mbps`` throttles the page's download bandwidth through the
-DevTools protocol.
+out. ``--pans`` and ``--pan-width`` (a share of the plot's width per pan) set the pans; fewer
+``--zoom-gestures`` pan at a wider level. For each gesture it records how long the view took to
+settle after the last wheel or drag event (the final frame drawn and no request in flight), the
+longest gap between animation frames (jank), whether the view was drawn from server aggregates
+or resident points, and the renderer's request counters. ``--mbps`` throttles the page's
+download bandwidth through the DevTools protocol.
 
 WebGPU is only exposed in a secure context, and a plain http page from another machine is not
 one: Chromium is told to treat the app's origin as secure, which only the full Chromium build
@@ -92,7 +94,7 @@ def wait_settled(page, timeout_s=15, frames=None):
     return state(page), None, first
 
 
-def gesture(page, kind, i, steps):
+def gesture(page, kind, i, steps, pan_width=0.3):
     s0 = state(page)
     plot = page.locator(".bk-Canvas").first.bounding_box()
     t_start = page.evaluate("performance.now()")
@@ -106,7 +108,7 @@ def gesture(page, kind, i, steps):
             page.wait_for_timeout(16)
     else:
         cx, cy = plot["x"] + plot["width"] / 2, plot["y"] + plot["height"] / 2
-        dx = (1 if i % 2 else -1) * plot["width"] * 0.3
+        dx = (1 if i % 2 else -1) * plot["width"] * pan_width
         page.mouse.move(cx, cy)
         page.mouse.down()
         for k in range(1, steps + 1):
@@ -145,6 +147,8 @@ def main():
     ap.add_argument("--width", type=int, default=1500)
     ap.add_argument("--height", type=int, default=900)
     ap.add_argument("--zoom-gestures", type=int, default=12)
+    ap.add_argument("--pans", type=int, default=4)
+    ap.add_argument("--pan-width", type=float, default=0.3, help="share of the plot width per pan")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--no-webgpu", action="store_true", help="launch Chromium with WebGPU disabled")
     ap.add_argument("--extension", type=Path, help="directory with a local datashader_bokeh.min.js build")
@@ -187,9 +191,9 @@ def main():
         print(
             json.dumps({"first_frame_s": round(time.perf_counter() - t0, 2), "backend": first["backend"]}), flush=True
         )
-        plan = [("zoom_in", 6)] * a.zoom_gestures + [("pan", 10)] * 4 + [("zoom_out", 6)] * a.zoom_gestures
+        plan = [("zoom_in", 6)] * a.zoom_gestures + [("pan", 10)] * a.pans + [("zoom_out", 6)] * a.zoom_gestures
         for i, (kind, steps) in enumerate(plan):
-            row = gesture(page, kind, i, steps)
+            row = gesture(page, kind, i, steps, a.pan_width)
             if errors:
                 row["console"], errors[:] = errors[:5], []
             rows.append(row)

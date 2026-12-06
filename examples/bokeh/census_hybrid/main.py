@@ -12,7 +12,8 @@ one) or ``cpu``; views holding fewer than ``CENSUS_INDEX_ROWS`` people are aggre
 rows the spatial index finds, on the CPU. Every server frame is logged as a JSON line to
 ``CENSUS_EVENTS`` (default ``census_events.jsonl`` next to this file). ``CENSUS_SHADING`` picks
 the count_cat shading: ``predominance`` (the default: hue of the largest group, saturation from
-its share, lightness from the number of people), ``mix`` or ``entropy``.
+its share, lightness from the number of people), ``mix`` or ``entropy``. ``CENSUS_BOX_S`` is the
+longest a shipped box may take to send at the browser's measured bandwidth (default 1 s).
 """
 
 import json
@@ -36,6 +37,7 @@ _ratio = os.environ.get("CENSUS_PIXEL_RATIO", "1")
 SERVER_PIXEL_RATIO = None if _ratio == "device" else float(_ratio)
 BACKGROUND = os.environ.get("CENSUS_BACKGROUND", "1") != "0"
 SHADING = os.environ.get("CENSUS_SHADING", "predominance")
+BOX_SECONDS = float(os.environ.get("CENSUS_BOX_S", "1"))
 ds = dataset()
 session = f"{time.time():.3f}"
 
@@ -105,7 +107,14 @@ def aggregate(columns, request):
 
 
 t0 = time.perf_counter()
-hybrid = ViewportHybrid(renderer, ds.columns, aggregate=aggregate, index=ds.service.index, background=BACKGROUND)
+hybrid = ViewportHybrid(
+    renderer,
+    ds.columns,
+    aggregate=aggregate,
+    index=ds.service.index,
+    background=BACKGROUND,
+    box_seconds=BOX_SECONDS,
+)
 attach_s = time.perf_counter() - t0
 renderer.on_selection_request(ds.service.select)
 
