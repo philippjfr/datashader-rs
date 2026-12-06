@@ -286,7 +286,9 @@ def _dispatch(
     )
     if measure in wire_summaries:
         kind = "entropy" if measure == "entropy_count" else measure
-        return CategorySummary(summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat))
+        return CategorySummary(
+            summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat)
+        )
     if reduction in wire_summaries:
         return CategorySummary(out, reduction, int(ncat))
     if measure is not None:
