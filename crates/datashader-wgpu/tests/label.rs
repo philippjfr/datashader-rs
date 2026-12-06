@@ -69,7 +69,8 @@ fn edits_match_core() {
         return;
     };
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    for n in [1, 31, 32, 33, 1000, 70_001] {
+    // The last size crosses a dispatch chunk of the kernel and ends mid-word.
+    for n in [1, 31, 32, 33, 1000, 70_001, (1 << 22) + 77] {
         let (x, y, _) = points(n);
         let mut expected: Vec<i32> = (0..n).map(|_| (rng.next() % 6) as i32 - 1).collect();
         let pts = Points::new(ctx, &x, &y, None)
