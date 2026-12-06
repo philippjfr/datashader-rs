@@ -412,3 +412,50 @@ def test_service_nearest_rows():
     )
     assert out == {"rows": [1, 3], "data": {"v": [2.0, 4.0], "cat": [1, 0], "x": [1.0, 1.0]}}
     assert svc.nearest_rows({"x": 10, "y": 10, "max_dist": 1.0}) == {"rows": [], "data": {}}
+
+
+@pytest.mark.parametrize("origin", [None, "min"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_narrow_views_aggregate_the_index_rows(origin, dtype):
+    # Far from zero, so float32 offsets round by more than a pixel of the narrowest view.
+    rng = np.random.default_rng(11)
+    n = 200_000
+    x = (-8.2e6 + rng.normal(0, 2e4, n)).astype(dtype)
+    y = (4.97e6 + rng.normal(0, 2e4, n)).astype(dtype)
+    v = rng.normal(size=n)
+    cat = pd.Categorical.from_codes(rng.integers(0, 3, n), list("abc"))
+    svc = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0.2)
+    full = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0)
+    calls = []
+    server.register_backend(
+        "spy", lambda *a, **kw: calls.append(kw) or server._BACKENDS["cpu"](*a, **kw)
+    )
+    try:
+        svc.backend = "spy"
+        svc.index  # noqa: B018
+        cx, cy = float(np.median(x)), float(np.median(y))
+        for span, column, reduction in [
+            (2e3, "v", "sum"),
+            (2e3, "v", "mean"),
+            (37.0, None, "count"),
+            (2.5, "cat", "count_cat"),
+            (8e4, None, "count"),
+        ]:
+            req = {
+                "id": 1,
+                "x_range": [cx - span / 2, cx + span / 2],
+                "y_range": [cy - span / 3, cy + span / 3],
+                "width": 301,
+                "height": 199,
+                "reduction": reduction,
+                "column": column,
+            }
+            calls.clear()
+            got, expected = svc.aggregate(req), full.aggregate(req)
+            assert_matches(got, expected, exact=reduction in ("count", "count_cat"))
+            # The widest view holds more than index_share of the rows and goes to the backend.
+            assert bool(calls) == (span == 8e4)
+    finally:
+        server._BACKENDS.pop("spy")
+    with pytest.raises(ValueError, match="index_share"):
+        AggregationService(x, y, index_share=1.5)

@@ -193,6 +193,31 @@ impl SpatialIndex {
         Ok(query(py, self, &rect, out)?.0)
     }
 
+    /// Rows with ``x0 <= x <= x1`` and ``y0 <= y <= y1`` as a uint32 array, grouped by grid
+    /// cell rather than sorted. Cheaper than ``select_box`` when few rows match.
+    fn rows_box<'py>(
+        &self,
+        py: Python<'py>,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) -> PyResult<Bound<'py, PyArray1<u32>>> {
+        let rect = Rect::new(x_range.0, y_range.0, x_range.1, y_range.1);
+        let rows = match &self.coords {
+            Coords::F32(xa, ya) => {
+                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
+                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
+                py.detach(|| self.index.rows(xs, ys, &rect))
+            }
+            Coords::F64(xa, ya) => {
+                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
+                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
+                py.detach(|| self.index.rows(xs, ys, &rect))
+            }
+        }
+        .map_err(value_error)?;
+        Ok(PyArray1::from_vec(py, rows))
+    }
+
     /// Number of points with ``x0 <= x <= x1`` and ``y0 <= y <= y1``, without selecting them.
     ///
     /// With ``limit``, counting stops once the count exceeds it and some number above

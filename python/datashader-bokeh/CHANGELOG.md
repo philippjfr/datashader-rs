@@ -23,4 +23,6 @@ First release.
 - `ViewportHybrid`: data too large for the browser is aggregated on the server for wide views; a view whose rows (plus a margin) fit the browser's budget gets those rows from the server's spatial index, and pans and zooms inside that `resident_region` aggregate in the browser without a round trip.
 - Works in Pyodide: the wheel installs with micropip and the figure embeds with `json_item` (see the README).
 - `DatashaderRenderer.origin`, the float64 point the browser offsets coordinates from. Set it to `AggregationService.origin` and server mode draws the same aggregate and pixels as client mode on the WASM and JS CPU backends.
+- `on_aggregate_request(callback, background=True)` answers aggregate requests on a worker thread, one at a time, and drops answers to views the browser has already left; `ViewportHybrid(background=True)` uses it. `on_aggregate_answered` runs a callback after each answer.
+- `server_pixel_ratio`: server frames are asked for at that pixel ratio while the view moves and at the device's once it rests, a quarter of the cells on a 2x display.
 - `agg="entropy"` and `"purity"` in client and server mode, and `shading="predominance"` or `"entropy"` with `lightness` for count_cat: lightness encodes the count, hue the dominant category and chroma its purity, so mixed pixels fade to grey.

@@ -123,6 +123,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private request_key: string | null = null
   private request_timer: ReturnType<typeof setTimeout> | null = null
   private next_request_id = 0
+  // With server_pixel_ratio below the device's: the view asked for again at full resolution
+  // once it has rested REFINE_MS, and the timer that does it.
+  private refined_view: string | null = null
+  private refine_view: string | null = null
+  private refine_timer: ReturnType<typeof setTimeout> | null = null
   // Responses to requests sent before the last switch between the server and the resident
   // region are dropped.
   private min_response_id = 0
@@ -672,8 +677,24 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.model.active_backend != "server") {
       this.model.active_backend = "server"
     }
-    const {agg, values, category, categories} = this.model
-    const request = {x_range: view.xr, y_range: view.yr, width: view.w, height: view.h, agg, values, category, categories}
+    const {agg, values, category, categories, server_pixel_ratio} = this.model
+    const view_key = JSON.stringify([view.xr, view.yr, view.w, view.h])
+    let {w, h} = view
+    const coarse = server_pixel_ratio != null && server_pixel_ratio < view.dpr && this.refined_view != view_key
+    if (coarse) {
+      w = Math.max(1, Math.round(view.w*server_pixel_ratio/view.dpr))
+      h = Math.max(1, Math.round(view.h*server_pixel_ratio/view.dpr))
+      if (this.refine_view != view_key) {
+        this.cancel_refine()
+        this.refine_view = view_key
+        this.refine_timer = setTimeout(() => {
+          this.refine_timer = null
+          this.refined_view = view_key
+          this.request_paint()
+        }, REFINE_MS)
+      }
+    }
+    const request = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
       this.request_key = request_key
@@ -693,12 +714,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!super.has_finished()) {
       return false
     }
-    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null || this.decoding > 0 ||
+    return !this.server || !(this.busy || this.shade_pending || this.request_timer != null ||
+      this.refine_timer != null || this.decoding > 0 ||
       this.received_id < this.requested_id)
   }
 
   private schedule_request(request: Omit<AggregateRequest, "id">): void {
-    this.cancel_request()
+    if (this.request_timer != null) {
+      clearTimeout(this.request_timer)
+    }
     this.request_timer = setTimeout(() => {
       this.request_timer = null
       const id = this.next_request_id++
@@ -713,6 +737,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       clearTimeout(this.request_timer)
       this.request_timer = null
     }
+    this.cancel_refine()
+  }
+
+  private cancel_refine(): void {
+    if (this.refine_timer != null) {
+      clearTimeout(this.refine_timer)
+      this.refine_timer = null
+    }
+    this.refine_view = null
   }
 
   // An aggregate from the server. The response to the latest request may overtake an older
@@ -1117,6 +1150,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
 const MAX_LOSSES = 3
 const REQUEST_DEBOUNCE_MS = 50
+// How long a view rests at server_pixel_ratio before it is asked for at full resolution.
+const REFINE_MS = 300
 const HOVER_TIMEOUT_MS = 1000
 const NO_ID = 2n**64n - 1n
 // Python is trusted to send selections of its own dataset, so the bound is the format's.
@@ -1216,6 +1251,7 @@ export namespace DatashaderRenderer {
     aggregate_request: p.Property<AggregateRequest | null>
     aggregate_response: p.Property<ArrayBuffer | null>
     resident_region: p.Property<[number, number, number, number] | null>
+    server_pixel_ratio: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
@@ -1277,6 +1313,7 @@ export class DatashaderRenderer extends Renderer {
       aggregate_request:  [ Nullable(Any), null ],
       aggregate_response: [ Nullable(Bytes), null ],
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
+      server_pixel_ratio: [ Nullable(Float), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],

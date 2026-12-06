@@ -14,6 +14,7 @@
 //! assert_eq!(decoded.data.as_u32(), Some(&counts[..]));
 //! ```
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io::{Read, Write};
 
@@ -203,7 +204,7 @@ pub enum DataRef<'a> {
     F64(&'a [f64]),
 }
 
-impl DataRef<'_> {
+impl<'a> DataRef<'a> {
     pub fn dtype(&self) -> Dtype {
         match self {
             Self::U32(_) => Dtype::U32,
@@ -224,11 +225,44 @@ impl DataRef<'_> {
         self.len() == 0
     }
 
-    fn to_le_bytes(self) -> Vec<u8> {
+    #[cfg(feature = "parallel")]
+    fn slice(self, r: std::ops::Range<usize>) -> Self {
         match self {
-            Self::U32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
-            Self::F32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
-            Self::F64(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+            Self::U32(v) => Self::U32(&v[r]),
+            Self::F32(v) => Self::F32(&v[r]),
+            Self::F64(v) => Self::F64(&v[r]),
+        }
+    }
+
+    /// The values as little-endian bytes, borrowed where that is the memory layout.
+    fn le_bytes(self) -> Cow<'a, [u8]> {
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: u32, f32 and f64 have no padding, every byte is a valid u8 and u8 has
+            // alignment 1, so the middle slice is the whole input.
+            let bytes = match self {
+                Self::U32(v) => unsafe { v.align_to::<u8>().1 },
+                Self::F32(v) => unsafe { v.align_to::<u8>().1 },
+                Self::F64(v) => unsafe { v.align_to::<u8>().1 },
+            };
+            Cow::Borrowed(bytes)
+        }
+        #[cfg(not(target_endian = "little"))]
+        Cow::Owned(self.to_le_bytes())
+    }
+
+    fn to_le_bytes(self) -> Vec<u8> {
+        fn copy<const N: usize, T: Copy>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> {
+            let mut out = vec![0u8; v.len() * N];
+            for (dst, &x) in out.chunks_exact_mut(N).zip(v) {
+                dst.copy_from_slice(&f(x));
+            }
+            out
+        }
+        match self {
+            Self::U32(v) => copy(v, u32::to_le_bytes),
+            Self::F32(v) => copy(v, f32::to_le_bytes),
+            Self::F64(v) => copy(v, f64::to_le_bytes),
         }
     }
 }
@@ -380,6 +414,28 @@ fn check_combination(reduction: WireReduction, dtype: Dtype, filters: u8) -> Res
 
 /// Smallest and largest non-empty value; see [`Header::span`].
 pub fn span(data: DataRef<'_>, ncat: u32) -> (f64, f64) {
+    #[cfg(feature = "parallel")]
+    if data.len() * data.dtype().size() >= PAR_BYTES && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        // Blocks of whole pixels, so count_cat totals are not split.
+        let block = (1 << 16) * ncat.max(1) as usize;
+        let parts: Vec<(f64, f64)> = (0..data.len().div_ceil(block))
+            .into_par_iter()
+            .map(|i| {
+                let r = i * block..((i + 1) * block).min(data.len());
+                span_serial(data.slice(r), ncat)
+            })
+            .collect();
+        return parts
+            .into_iter()
+            .fold((f64::NAN, f64::NAN), |(lo, hi), (a, b)| {
+                (lo.min(a), hi.max(b))
+            });
+    }
+    span_serial(data, ncat)
+}
+
+fn span_serial(data: DataRef<'_>, ncat: u32) -> (f64, f64) {
     fn fold(it: impl Iterator<Item = f64>) -> (f64, f64) {
         it.fold((f64::NAN, f64::NAN), |(lo, hi), v| (lo.min(v), hi.max(v)))
     }
@@ -416,6 +472,24 @@ fn shuffle_n<const N: usize>(bytes: &[u8]) -> Vec<u8> {
     let n = bytes.len() / N;
     let mut out = vec![0u8; bytes.len()];
     if n == 0 {
+        return out;
+    }
+    #[cfg(feature = "parallel")]
+    if bytes.len() >= PAR_BYTES && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        const BLOCK: usize = 1 << 16;
+        out.par_chunks_exact_mut(n)
+            .enumerate()
+            .for_each(|(b, plane)| {
+                plane
+                    .par_chunks_mut(BLOCK)
+                    .zip(bytes.par_chunks(BLOCK * N))
+                    .for_each(|(dst, src)| {
+                        for (d, elem) in dst.iter_mut().zip(src.chunks_exact(N)) {
+                            *d = elem[b];
+                        }
+                    })
+            });
         return out;
     }
     for (b, plane) in out.chunks_exact_mut(n).enumerate() {
@@ -456,6 +530,106 @@ fn unshuffle(bytes: &[u8], size: usize) -> Vec<u8> {
     }
 }
 
+/// Payloads from this size on are shuffled and compressed on the rayon pool.
+#[cfg(feature = "parallel")]
+const PAR_BYTES: usize = 4 << 20;
+/// Input bytes per independently compressed piece of a parallel deflate.
+#[cfg(feature = "parallel")]
+const DEFLATE_PIECE: usize = 1 << 20;
+
+/// A zlib stream of `raw`.
+///
+/// Large payloads are compressed as pigz does: pieces of [`DEFLATE_PIECE`] bytes are deflated
+/// on their own, each ending in a sync flush so they concatenate into one raw deflate stream,
+/// and their Adler-32 checksums are combined. Any zlib reader decodes the result; pieces
+/// don't share a dictionary, which costs a little ratio.
+fn deflate(raw: &[u8], level: u32) -> Vec<u8> {
+    #[cfg(feature = "parallel")]
+    if raw.len() >= PAR_BYTES && rayon::current_num_threads() > 1 {
+        return deflate_par(raw, level);
+    }
+    let mut enc = ZlibEncoder::new(Vec::with_capacity(raw.len() / 4), Compression::new(level));
+    enc.write_all(raw).expect("writing to a Vec cannot fail");
+    enc.finish().expect("writing to a Vec cannot fail")
+}
+
+#[cfg(feature = "parallel")]
+fn deflate_par(raw: &[u8], level: u32) -> Vec<u8> {
+    use flate2::{Compress, FlushCompress, Status};
+    use rayon::prelude::*;
+
+    let pieces = raw.len().div_ceil(DEFLATE_PIECE);
+    let parts: Vec<(Vec<u8>, u32)> = raw
+        .par_chunks(DEFLATE_PIECE)
+        .enumerate()
+        .map(|(i, piece)| {
+            let last = i + 1 == pieces;
+            let flush = if last {
+                FlushCompress::Finish
+            } else {
+                FlushCompress::Sync
+            };
+            let mut c = Compress::new(Compression::new(level), false);
+            let mut out = Vec::with_capacity(piece.len() / 8 + 1024);
+            loop {
+                if out.capacity() - out.len() < 64 {
+                    out.reserve(out.capacity().max(1024));
+                }
+                let status = c
+                    .compress_vec(&piece[c.total_in() as usize..], &mut out, flush)
+                    .expect("deflating into a Vec cannot fail");
+                let done = c.total_in() as usize == piece.len() && out.len() < out.capacity();
+                if (last && status == Status::StreamEnd) || (!last && done) {
+                    break;
+                }
+            }
+            (out, adler32(piece))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(6 + parts.iter().map(|p| p.0.len()).sum::<usize>());
+    // CMF: deflate with a 32 KiB window; FLG makes CMF * 256 + FLG a multiple of 31.
+    out.extend_from_slice(&[0x78, 0x01]);
+    let mut sum = 1u32;
+    for (i, (bytes, piece_sum)) in parts.iter().enumerate() {
+        out.extend_from_slice(bytes);
+        let len = (raw.len() - i * DEFLATE_PIECE).min(DEFLATE_PIECE);
+        sum = adler32_combine(sum, *piece_sum, len as u64);
+    }
+    out.extend_from_slice(&sum.to_be_bytes());
+    out
+}
+
+#[cfg(feature = "parallel")]
+const ADLER_BASE: u32 = 65521;
+
+#[cfg(feature = "parallel")]
+fn adler32(bytes: &[u8]) -> u32 {
+    // 5552 is the most bytes before the sums can overflow a u32 (zlib's NMAX).
+    let (mut a, mut b) = (1u32, 0u32);
+    for block in bytes.chunks(5552) {
+        for &x in block {
+            a += x as u32;
+            b += a;
+        }
+        a %= ADLER_BASE;
+        b %= ADLER_BASE;
+    }
+    (b << 16) | a
+}
+
+/// The Adler-32 of two byte strings joined, from their checksums and the second's length
+/// (zlib's adler32_combine).
+#[cfg(feature = "parallel")]
+fn adler32_combine(first: u32, second: u32, len2: u64) -> u32 {
+    let base = ADLER_BASE as u64;
+    let rem = len2 % base;
+    let (a1, b1) = ((first & 0xffff) as u64, (first >> 16) as u64);
+    let (a2, b2) = ((second & 0xffff) as u64, (second >> 16) as u64);
+    let a = (a1 + a2 + base - 1) % base;
+    let b = (rem * a1 % base + b1 + b2 + base - rem) % base;
+    ((b << 16) | a) as u32
+}
+
 /// Encodes an aggregate. `data` is row-major `(height, width)` or `(height, width, ncat)`.
 pub fn encode(
     meta: &Meta,
@@ -486,23 +660,16 @@ pub fn encode(
 
     let mut raw = match data {
         DataRef::U32(v) if filters & FILTER_DELTA != 0 => {
-            DataRef::U32(&delta_encode(v, meta.ncat.max(1) as usize)).to_le_bytes()
+            Cow::Owned(DataRef::U32(&delta_encode(v, meta.ncat.max(1) as usize)).to_le_bytes())
         }
-        d => d.to_le_bytes(),
+        d => d.le_bytes(),
     };
     if filters & FILTER_SHUFFLE != 0 {
-        raw = shuffle(&raw, dtype.size());
+        raw = Cow::Owned(shuffle(&raw, dtype.size()));
     }
     let payload = match options.codec {
-        Codec::None => raw,
-        Codec::Deflate => {
-            let mut enc = ZlibEncoder::new(
-                Vec::with_capacity(raw.len() / 4),
-                Compression::new(options.level.min(9)),
-            );
-            enc.write_all(&raw).expect("writing to a Vec cannot fail");
-            enc.finish().expect("writing to a Vec cannot fail")
-        }
+        Codec::None => raw.into_owned(),
+        Codec::Deflate => deflate(&raw, options.level.min(9)),
     };
 
     let (lo, hi) = span(data, meta.ncat);
@@ -707,6 +874,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn large_payloads_round_trip_through_the_parallel_path() {
+        // 1500 x 900 x 5 counts: 27 MB, mostly zeros with dense patches, as a zoomed-in
+        // count_cat frame looks; the last deflate piece is a partial one.
+        let (w, h, ncat) = (1500u32, 900u32, 5u32);
+        let counts: Vec<u32> = (0..(w * h * ncat) as usize)
+            .map(|i| {
+                let px = i / ncat as usize;
+                if (px % w as usize) < 300 {
+                    ((i * 2_654_435_761) >> 7) as u32 % 900
+                } else {
+                    0
+                }
+            })
+            .collect();
+        assert!(counts.len() * 4 >= PAR_BYTES && !(counts.len() * 4).is_multiple_of(DEFLATE_PIECE));
+        let m = meta(WireReduction::CountCat, w, h, ncat);
+        let serial = span_serial(DataRef::U32(&counts), ncat);
+        assert_eq!(span(DataRef::U32(&counts), ncat), serial);
+        assert!(serial.1 > serial.0);
+        for filters in [0, FILTER_SHUFFLE, FILTER_DELTA | FILTER_SHUFFLE] {
+            let opts = EncodeOptions {
+                codec: Codec::Deflate,
+                level: 1,
+                filters: Some(filters),
+            };
+            let bytes = encode(&m, DataRef::U32(&counts), &opts).unwrap();
+            // A plain zlib reader, which checks the combined Adler-32.
+            let mut raw = Vec::new();
+            ZlibDecoder::new(&bytes[HEADER_BYTES..])
+                .read_to_end(&mut raw)
+                .unwrap();
+            assert_eq!(raw.len(), counts.len() * 4);
+            let d = decode(&bytes).unwrap();
+            assert_eq!(d.data, Data::U32(counts.clone()), "filters {filters}");
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn adler32_combines_like_one_pass() {
+        let bytes: Vec<u8> = (0..20_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        for split in [0, 1, 5552, 7000, 20_000] {
+            let (a, b) = bytes.split_at(split);
+            let joined = adler32_combine(adler32(a), adler32(b), b.len() as u64);
+            assert_eq!(joined, adler32(&bytes), "split at {split}");
+        }
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
     }
 
     #[test]
