@@ -33,7 +33,8 @@ def run(page, a, kind, how="linear", percentiles=(1, 99), images=True):
     h, w = a.shape
     vals = [None if np.isnan(t) else float(t) for t in a.ravel().astype(np.float64)]
     res = page.evaluate(
-        PCT_JS, dict(vals=vals, kind=kind, w=w, h=h, how=how, percentiles=list(percentiles), images=images),
+        PCT_JS,
+        dict(vals=vals, kind=kind, w=w, h=h, how=how, percentiles=list(percentiles), images=images),
     )
     if not images:
         return res, None, None
@@ -71,7 +72,8 @@ def make(kind, shape, seed=3):
 # ulp or two of numpy's float64 result. The CPU span is numpy's to the last bit.
 @pytest.mark.parametrize("percentiles", [(1, 99), (0, 100), (2.5, 50), (50, 50)])
 @pytest.mark.parametrize(
-    "kind,shape", [("count", (40, 50)), ("float", (40, 50)), ("count", (300, 400)), ("float", (300, 400))]
+    "kind,shape",
+    [("count", (40, 50)), ("float", (40, 50)), ("count", (300, 400)), ("float", (300, 400))],
 )
 def test_spans_match_numpy(ds_page, kind, shape, percentiles):
     a = make(kind, shape)
