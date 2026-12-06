@@ -1,7 +1,7 @@
 //! Bindings for datashader-wgpu, exposed as `datashader_rs._native._gpu`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use datashader_core::{Canvas, Error as CoreError, Float};
@@ -119,6 +119,8 @@ pub(crate) struct Points {
     upload_seconds: f64,
     /// The mask of the last selection aggregated, rewritten in place by the next one.
     mask: Mutex<Option<datashader_wgpu::Mask>>,
+    /// The labeling pipeline, compiled by the first `assign_label`.
+    labeler: OnceLock<datashader_wgpu::Labeler>,
 }
 
 impl Points {
@@ -182,6 +184,7 @@ impl Points {
             has_codes: codes.is_some(),
             upload_seconds: t.elapsed().as_secs_f64(),
             mask: Mutex::new(None),
+            labeler: OnceLock::new(),
         })
     }
 
@@ -298,6 +301,85 @@ impl Points {
         with_timings(py, out, timings.then_some((None, report)))
     }
 
+    /// How mixed the categories of each pixel are, like `datashader_rs.mixing` of
+    /// `count_cat`: a `(height, width)` float64 grid, NaN for empty pixels. `measure` is
+    /// `"entropy"` or `"purity"`. The counts stay on the GPU and are reduced there in float32,
+    /// within about 1e-6 of the CPU. `selection` and `unselected` restrict the rows as in
+    /// `aggregate`.
+    #[pyo3(signature = (
+        ncat, x_range, y_range, width, height, measure, timings=false, selection=None,
+        unselected=false,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn mixing<'py>(
+        &self,
+        py: Python<'py>,
+        ncat: usize,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        measure: &str,
+        timings: bool,
+        selection: Option<PyRef<'py, Selection>>,
+        unselected: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let m = crate::mixing_measure(measure)?;
+        let canvas = canvas(x_range, y_range, width, height)?;
+        let sel = selection.as_deref();
+        let (grid, report) = py
+            .detach(|| {
+                self.with_mask(sel, |mask| {
+                    let f = filter(mask, unselected);
+                    datashader_wgpu::mixing_filtered(&self.ctx, &self.inner, ncat, &canvas, m, f)
+                })
+            })
+            .map_err(py_err)?;
+        let shape = grid.shape();
+        let out = grid_to_numpy(py, grid.data, shape)?;
+        with_timings(py, out, timings.then_some((None, report)))
+    }
+
+    /// Live labeling: sets the code of every row of `selection` (a `datashader_rs.Selection`
+    /// of `len(points)` rows) to `label`, in place on the GPU, like
+    /// `datashader_rs.assign_label`. Only the selection moves (len / 8 bytes); the next
+    /// `count_cat` shows the new labels. A negative label leaves the rows out of count_cat,
+    /// so -1 works as "unlabeled". The points need codes. Returns the seconds the pass took.
+    fn assign_label<'py>(
+        &self,
+        py: Python<'py>,
+        selection: PyRef<'py, Selection>,
+        label: i32,
+    ) -> PyResult<f64> {
+        if !self.has_codes {
+            return Err(PyValueError::new_err(
+                "assign_label needs points uploaded with codes",
+            ));
+        }
+        let sel = &*selection;
+        let report = py
+            .detach(|| {
+                self.with_mask(Some(sel), |m| {
+                    let m = m.expect("with_mask passes the mask of a selection");
+                    let labeler = self
+                        .labeler
+                        .get_or_init(|| datashader_wgpu::Labeler::new(&self.ctx));
+                    labeler.assign(&self.ctx, &self.inner, m, label)
+                })
+            })
+            .map_err(py_err)?;
+        Ok(report.aggregate_ms / 1e3)
+    }
+
+    /// The current codes (the label column) as an int32 array, read back from the GPU, or
+    /// None without codes.
+    fn read_codes<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray1<i32>>>> {
+        let codes = py
+            .detach(|| self.inner.read_codes(&self.ctx))
+            .map_err(py_err)?;
+        Ok(codes.map(|c| PyArray1::from_vec(py, c)))
+    }
+
     /// Counts every point by whether `selection` selects it: a `(height, width, 2)` uint32
     /// grid of `[unselected, selected]` counts, like `datashader_rs.count_split`, for drawing
     /// the selection over a dimmed base from one aggregate. The points need no codes.
@@ -381,6 +463,30 @@ fn points_count_cat<'py>(
     )
 }
 
+/// Upload and compute a mixing measure in one call. See `Points.mixing`.
+#[pyfunction]
+#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, measure))]
+#[allow(clippy::too_many_arguments)]
+fn points_mixing<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
+    codes: PyReadonlyArray1<'py, i32>,
+    ncat: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    measure: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    crate::mixing_measure(measure)?;
+    canvas(x_range, y_range, width, height)?;
+    let pts = Points::new(py, x, y, None, Some(codes), None)?;
+    pts.mixing(
+        py, ncat, x_range, y_range, width, height, measure, false, None, false,
+    )
+}
+
 /// Adapter name, backend, device type and driver, the memory limit and current allocation.
 #[pyfunction]
 fn device_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
@@ -414,6 +520,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Points>()?;
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
+    m.add_function(wrap_pyfunction!(points_mixing, m)?)?;
     m.add_function(wrap_pyfunction!(device_info, m)?)?;
     m.add_function(wrap_pyfunction!(memory_limit, m)?)?;
     m.add("MAX_CATEGORIES", datashader_wgpu::MAX_CATEGORIES)?;

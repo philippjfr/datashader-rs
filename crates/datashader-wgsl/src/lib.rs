@@ -11,6 +11,9 @@
 pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
 pub const RESOLVE: &str = include_str!("resolve.wgsl");
+/// Mixing of a `count_cat` aggregate into one f32 per cell (entropy or purity, NaN = empty):
+/// entry point `mix`, modes [`MIX_ENTROPY`] and [`MIX_PURITY`].
+pub const MIXING: &str = include_str!("mixing.wgsl");
 /// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade`,
 /// `pct_hist`, `pct_scan` and `pct_finish`.
 pub const SHADE: &str = include_str!("shade.wgsl");
@@ -23,11 +26,17 @@ pub const SELECT: &str = include_str!("select.wgsl");
 /// Predicate selection on a resident f32 or i32 column into a row bitmask: entry point
 /// `select_where`. Thresholds become key ranges through [`f32_key_range`] and [`i32_key_range`].
 pub const WHERE: &str = include_str!("where.wgsl");
+/// Live labeling: entry point `assign_label` writes a label into the resident category codes
+/// of the rows a mask selects, like datashader-core's `selection::assign_label`.
+pub const LABEL: &str = include_str!("label.wgsl");
 
 /// The declaration of the present pass's target in [`SPREAD`]. A storage texture's format is
 /// part of its type and cannot be an override, so hosts substitute the target's format.
 pub const SPREAD_TEXTURE_DECL: &str = "texture_storage_2d<rgba8unorm, write>";
 
+/// [`MIXING`] modes, in the order of datashader-core's `Mixing`.
+pub const MIX_ENTROPY: u32 = 0;
+pub const MIX_PURITY: u32 = 1;
 /// Workgroup size of [`AGGREGATE`] and [`RESOLVE`] (the default of their `WORKGROUP` override).
 pub const WORKGROUP: u32 = 256;
 /// Words per cell of the `sum_fixed` accumulator: 96-bit sum, count, +-inf flags.
@@ -43,6 +52,10 @@ pub const FLAG_MASK_INVERT: u32 = 8;
 /// `Params::flags` bit: `count_cat` uses the mask bit as the category (ncat = 2,
 /// `[unselected, selected]`) instead of the codes.
 pub const FLAG_MASK_CATEGORY: u32 = 16;
+/// Coordinates are quantized codes in `aux` (see aggregate.wgsl).
+pub const FLAG_QUANT: u32 = 32;
+/// Coordinates are refined rows; `aux` maps each to its row.
+pub const FLAG_ROWS: u32 = 64;
 /// Bits the fixed-point sum quantizes the largest |value| to: |v| * 2^vexp < 2^FIXED_BITS.
 pub const FIXED_BITS: i32 = 62;
 /// Bins of the eq_hist histogram in [`SHADE`].
@@ -314,10 +327,12 @@ pub fn js_module() -> String {
     for (name, src) in [
         ("AGGREGATE_WGSL", AGGREGATE),
         ("RESOLVE_WGSL", RESOLVE),
+        ("MIXING_WGSL", MIXING),
         ("SHADE_WGSL", SHADE),
         ("SPREAD_WGSL", SPREAD),
         ("SELECT_WGSL", SELECT),
         ("WHERE_WGSL", WHERE),
+        ("LABEL_WGSL", LABEL),
     ] {
         let body = src
             .replace('\\', "\\\\")
@@ -329,11 +344,15 @@ pub fn js_module() -> String {
     for (name, v) in [
         ("WORKGROUP", WORKGROUP as i64),
         ("SUM_STRIDE", SUM_STRIDE as i64),
+        ("MIX_ENTROPY", MIX_ENTROPY as i64),
+        ("MIX_PURITY", MIX_PURITY as i64),
         ("FLAG_HAS_VALUES", FLAG_HAS_VALUES as i64),
         ("FLAG_PRECISE", FLAG_PRECISE as i64),
         ("FLAG_MASK", FLAG_MASK as i64),
         ("FLAG_MASK_INVERT", FLAG_MASK_INVERT as i64),
         ("FLAG_MASK_CATEGORY", FLAG_MASK_CATEGORY as i64),
+        ("FLAG_QUANT", FLAG_QUANT as i64),
+        ("FLAG_ROWS", FLAG_ROWS as i64),
         ("FIXED_BITS", FIXED_BITS as i64),
         ("HIST_BINS", HIST_BINS as i64),
         ("SHADE_STATS_LEN", SHADE_STATS_LEN as i64),

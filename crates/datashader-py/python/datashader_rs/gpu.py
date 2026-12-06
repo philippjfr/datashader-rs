@@ -11,6 +11,8 @@ fixed point and are deterministic.
 to aggregate only the selected rows, or the others with ``unselected=True``;
 `Points.count_split` counts both sides as two categories per pixel. The selection is written
 to a mask on the GPU next to the points, which are not uploaded again.
+`Points.assign_label` uses the same mask to write a label into the selected rows' codes on
+the GPU (live labeling); `Points.read_codes` reads the label column back.
 
 Present in builds with the ``gpu`` cargo feature (the default); importing it otherwise
 raises ImportError. `is_available` reports whether a device can be opened. Set
@@ -41,6 +43,7 @@ __all__ = [
     "memory_limit",
     "points_aggregate",
     "points_count_cat",
+    "points_mixing",
 ]
 
 
@@ -82,6 +85,25 @@ def points_count_cat(x, y, codes, ncat, x_range, y_range, width, height):
     """
     return _native.points_count_cat(
         x, y, codes, ncat, tuple(map(float, x_range)), tuple(map(float, y_range)), width, height
+    )
+
+
+def points_mixing(x, y, codes, ncat, x_range, y_range, width, height, measure):
+    """Entropy or purity of the categories of each pixel on the GPU, ``(height, width)`` float64.
+
+    The same measures as `datashader_rs.mixing`, computed in float32 on the device from the
+    per-category counts, which are not read back. NaN marks empty pixels.
+    """
+    return _native.points_mixing(
+        x,
+        y,
+        codes,
+        ncat,
+        tuple(map(float, x_range)),
+        tuple(map(float, y_range)),
+        width,
+        height,
+        measure,
     )
 
 

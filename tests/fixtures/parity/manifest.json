@@ -480,6 +480,108 @@
    }
   },
   {
+   "id": "rand-37x23-entropy",
+   "dataset": "rand",
+   "agg": "entropy",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "12676d726ffae07004c0ee3e36fd9119d89f210524e1d8bc6d12008b0edc465d",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "e0e63e7eea922668c3a060438fc4a156bed2409fd8111b6db41452857ffdaa16",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-37x23-purity",
+   "dataset": "rand",
+   "agg": "purity",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-37x23-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "e8ee6d9414f19f8d5ca13737940ef9d73521f76b1233be28a57e6b9949aba70a",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-37x23-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "ed15a6f8008766104a0f78af1d303faf93f1a84ab1a3d2b43d4ef838d23fa36d",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
    "id": "rand-32x24-count",
    "dataset": "rand",
    "agg": "count",
@@ -776,6 +878,108 @@
       5
      ],
      "sha256": "0392bd247c24af112b79d2b25eb8aab3ef8fe1712d83094e43895a6667ce7f6a",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-entropy",
+   "dataset": "rand",
+   "agg": "entropy",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c31507f562cba2a7f77a2b917d65d3e1d959860edcd45abd0512eb7a44a24133",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "98f3e050439681a253d1122e4e1b84570258fc505157f3e8116972c21bb0f199",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-purity",
+   "dataset": "rand",
+   "agg": "purity",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "e220c6ea7ec30403183bf6259d0579c1edb0f9fefc61e0d3ea8c9e5aebef6b70",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "f180b7e9e156a6ec4ebdd7ff9bcbda81b47513cd8cad7109c708020c0f02136d",
      "x_range": [
       2.4793059825897217,
       6.979306221008301
@@ -1096,6 +1300,108 @@
    }
   },
   {
+   "id": "rand-1x1-entropy",
+   "dataset": "rand",
+   "agg": "entropy",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "b0d18d0aac8dc2a030d3ae85eb444e0b7269fbc2aeca4708888dadeb6fd00943",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "63bd7e3e72e6d2dd57ee1d9659963071d993b00bf1dcbe0f4e3d8516b78a95b8",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-1x1-purity",
+   "dataset": "rand",
+   "agg": "purity",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-1x1-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "6797941be2fa64e3c747a860c70c10b1b529834c228efb8505c275240f1f14d4",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-1x1-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "c71e1b34e2d44604517983a1740b5ce8188f665973f333534b53cdc8f71ed780",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
    "id": "rand-3x70-count",
    "dataset": "rand",
    "agg": "count",
@@ -1392,6 +1698,108 @@
       5
      ],
      "sha256": "a9269efac3bec224d99c616788fc2a96ae7a280caad73fab37a6428eab335589",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-entropy",
+   "dataset": "rand",
+   "agg": "entropy",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "d56d71b7557e0f59bb6991df89f87b5848f52a979c709e2a6508a6d96de9ccca",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "f3529618893c7baf353827ced8792f6d1b8e0ade0f4216be729f1a06669b568e",
+     "x_range": [
+      2.4793059825897217,
+      6.979306221008301
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-3x70-purity",
+   "dataset": "rand",
+   "agg": "purity",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-3x70-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "cebc356aa2fad440c6203541cedf17a32b798527d084b004efe338f99e9f563a",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-3x70-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "95fea4f5124f29153ec9fef87de27b102619071d7a434a8ec7b8097121e27701",
      "x_range": [
       2.4793059825897217,
       6.979306221008301
@@ -1712,6 +2120,108 @@
    }
   },
   {
+   "id": "rand-32x24-zoom-entropy",
+   "dataset": "rand",
+   "agg": "entropy",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "5da760998025bf9bbac852aac4328b2ac161e15e91e5cbd1dd29f8f9097b03f5",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "5da760998025bf9bbac852aac4328b2ac161e15e91e5cbd1dd29f8f9097b03f5",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
+   "id": "rand-32x24-zoom-purity",
+   "dataset": "rand",
+   "agg": "purity",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.45,
+    0.8
+   ],
+   "y_range": [
+    0.31,
+    1.07
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/rand-32x24-zoom-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "469e0a3e83bb5c903f8c0a6dd613ec281adc85d2255381988efa50b5b84bf455",
+     "x_range": [
+      -0.45,
+      0.8
+     ],
+     "y_range": [
+      0.31,
+      1.07
+     ]
+    },
+    "float32": {
+     "file": "expected/rand-32x24-zoom-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "469e0a3e83bb5c903f8c0a6dd613ec281adc85d2255381988efa50b5b84bf455",
+     "x_range": [
+      4.029305934906006,
+      5.279305934906006
+     ],
+     "y_range": [
+      50.310001373291016,
+      51.06999969482422
+     ]
+    }
+   }
+  },
+  {
    "id": "far-37x23-count",
    "dataset": "far",
    "agg": "count",
@@ -2008,6 +2518,108 @@
       3
      ],
      "sha256": "639f49994a121a00c481524320c0a90c307e520121c7dd737c6405b0b8922af4",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-entropy",
+   "dataset": "far",
+   "agg": "entropy",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "9327a7c2d51b7d095be82ea82b9397a42e5db7bb799551bea4fb2e7af5b36850",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "95e86faaf676cc5cf3d133ec6833b55ddb4d533f7ca7c8701d2851fec44c8863",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-37x23-purity",
+   "dataset": "far",
+   "agg": "purity",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-37x23-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "7b0512ca8f98569a1b07fb7b209f6108523b17d4fbbe8ca8fd53c25c42164b22",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-37x23-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "25ca00a6477747bca31739113c9d5b8e7b411de6c03af011b6f685019687f593",
      "x_range": [
       2.058565855026245,
       6.558566093444824
@@ -2328,6 +2940,108 @@
    }
   },
   {
+   "id": "far-32x24-entropy",
+   "dataset": "far",
+   "agg": "entropy",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "1b578681e4172aedc4a02ff18b60b24bfb8b5e689164a5e974014f4dd8867247",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "bea5902ab36499305a44a467a90a4d577645fd7a18dc41b3422b0132e67e3f3c",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-32x24-purity",
+   "dataset": "far",
+   "agg": "purity",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-32x24-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "4db5b572cc15526af12812c2a36c30a5e89f651856917b38d3e0201dede38677",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-32x24-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7a561d11a54c0d0dbb4258c8e23b151a6a3a5fa10137f29adf5cef704c6c6655",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
    "id": "far-1x1-count",
    "dataset": "far",
    "agg": "count",
@@ -2636,6 +3350,108 @@
    }
   },
   {
+   "id": "far-1x1-entropy",
+   "dataset": "far",
+   "agg": "entropy",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "f1d0be8ba2d2b48aa059aa4d2bd5ecf74fa801a5eb86078495f15cfaaaaae33b",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "5bf6462161b52ff2cd1c77658b38c132e152ddb5b829f387339ad7b1562ead6f",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-1x1-purity",
+   "dataset": "far",
+   "agg": "purity",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-1x1-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "a44db7c23af4fe064648af313f2b8b21eda85ad0efea5cf21f96e70a201bb989",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-1x1-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "ba7cdb6a4a509e06ce941493a81120e22872da86cb0fdbaec52d2c1b8c4e6377",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
    "id": "far-3x70-count",
    "dataset": "far",
    "agg": "count",
@@ -2932,6 +3748,108 @@
       3
      ],
      "sha256": "bb4b93cfcdd393243e6afc1ed9b6c1240caf151fb4243eaee05bd3fcc1e4b423",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-entropy",
+   "dataset": "far",
+   "agg": "entropy",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "95c1b31a244f21d8096b5cdb497f2ea789015f8810ec82c109173f9b7b0f84d3",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "2e9ca6422e00841dc6211187c1fb8db79275aa8a03406ae3d9953665451c97fa",
+     "x_range": [
+      2.058565855026245,
+      6.558566093444824
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "far-3x70-purity",
+   "dataset": "far",
+   "agg": "purity",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    999998.0,
+    1000002.5
+   ],
+   "y_range": [
+    -500001.5,
+    -499998.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/far-3x70-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "fd24d857e026df8fae6d3bbcde8528f0f3c94e87d7454245529202ebfc71646b",
+     "x_range": [
+      999998.0,
+      1000002.5
+     ],
+     "y_range": [
+      -500001.5,
+      -499998.0
+     ]
+    },
+    "float32": {
+     "file": "expected/far-3x70-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "00792bca1496053d01dcf25c5856791c18492fe424761fd8d430924b9cf01746",
      "x_range": [
       2.058565855026245,
       6.558566093444824
@@ -3456,6 +4374,108 @@
    }
   },
   {
+   "id": "clustered-37x23-entropy",
+   "dataset": "clustered",
+   "agg": "entropy",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "b19de59e05fd915bbeb44d4471a63605e7084e83206750a84b8608a463d02f77",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "2335bd65bf6f6cd38d3090e06441d1a6ec2f8ee6fc743f8f885439e0f8b732e2",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-37x23-purity",
+   "dataset": "clustered",
+   "agg": "purity",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-37x23-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "f84a3e7a457a7bf94bf697a90ec7d852fe4b6db3f462dcfbf3990c2fcaaed4ae",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-37x23-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "3b6ee00e90b4b935fa0c6269f857364abdb7dc755edfd89b4ab3beb1cf1514f6",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
    "id": "clustered-32x24-count",
    "dataset": "clustered",
    "agg": "count",
@@ -3752,6 +4772,108 @@
       2
      ],
      "sha256": "fa5ad30930633293ffb7ac05ac9f4cf8c3fbfbdae66b54e578612be2d3a74b75",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-entropy",
+   "dataset": "clustered",
+   "agg": "entropy",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "2db618dfbb90feb8332c8b23e6341bbdeeb6b22d460ca73b65c1805d9d83dc12",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "17f3766efc6bbd3d564e2f2cfa16d377cf7d530342ff39eed55dd10b9e001649",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-32x24-purity",
+   "dataset": "clustered",
+   "agg": "purity",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-32x24-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b6ab633b9e7f2197d424e2b32d0ad9a5de611c0488c4cf3b35995c6952286701",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-32x24-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "684438489204a29d0051ab4c48f51e54ff55d78a83c7130fc4c0c47089f66aab",
      "x_range": [
       1.3923567533493042,
       5.892356872558594
@@ -4072,6 +5194,108 @@
    }
   },
   {
+   "id": "clustered-1x1-entropy",
+   "dataset": "clustered",
+   "agg": "entropy",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "411a1ccb1f986e591a578b6ebbe9fe719c849b282149e53210c9814a45710ad9",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "9fc9ca72c6d851f2b874f783fa022a8c3cbbfd48afba868cfa94f98caf88ebe8",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-1x1-purity",
+   "dataset": "clustered",
+   "agg": "purity",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-1x1-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "2b2b7d4d181831308db784ae60988f5fc7f652e67d87234bc353fb0bc74bab59",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-1x1-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "e0ec608fe675cfb7765e7600441e42254d7811be7948e3bd7e3e8c63f879cae1",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
    "id": "clustered-3x70-count",
    "dataset": "clustered",
    "agg": "count",
@@ -4368,6 +5592,108 @@
       2
      ],
      "sha256": "e884f79c71269490d2b463b8f99e78a850e4e53ae6407f51948510ab5d21312d",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-entropy",
+   "dataset": "clustered",
+   "agg": "entropy",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "dd6e3e9e84d7b094df8dbf845fea8e07ee35129ec8de5300518ff3f0ac2377f7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "2ba33b5417d743863ceb2c74deef8f6b144f8aef18fe1e33664b4dd4ff32666b",
+     "x_range": [
+      1.3923567533493042,
+      5.892356872558594
+     ],
+     "y_range": [
+      48.5,
+      52.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "clustered-3x70-purity",
+   "dataset": "clustered",
+   "agg": "purity",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/clustered-3x70-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "1d2664c076e229504085819f56c0c2fc9a2279de448644cd0323ed89c3034f44",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/clustered-3x70-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "6705e7dc02efd331cd002e02a575cfdacb1e1791cbd9666e2c0625cc54975aef",
      "x_range": [
       1.3923567533493042,
       5.892356872558594
@@ -4688,6 +6014,108 @@
    }
   },
   {
+   "id": "empty-37x23-entropy",
+   "dataset": "empty",
+   "agg": "entropy",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-37x23-purity",
+   "dataset": "empty",
+   "agg": "purity",
+   "width": 37,
+   "height": 23,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-37x23-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-37x23-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      23,
+      37
+     ],
+     "sha256": "051d54b3b0ca00470bbf75d16ce0648290405192c84b71e3528a0534fb6382a5",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
    "id": "empty-32x24-count",
    "dataset": "empty",
    "agg": "count",
@@ -4984,6 +6412,108 @@
       2
      ],
      "sha256": "fd9243e1ba57263ed469c3bdbd7ade6ec5254e7ed924a9f5737fa44749933cc0",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-entropy",
+   "dataset": "empty",
+   "agg": "entropy",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-32x24-purity",
+   "dataset": "empty",
+   "agg": "purity",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-32x24-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-32x24-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
      "x_range": [
       -2.0,
       2.5
@@ -5304,6 +6834,108 @@
    }
   },
   {
+   "id": "empty-1x1-entropy",
+   "dataset": "empty",
+   "agg": "entropy",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-1x1-purity",
+   "dataset": "empty",
+   "agg": "purity",
+   "width": 1,
+   "height": 1,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-1x1-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-1x1-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      1,
+      1
+     ],
+     "sha256": "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
    "id": "empty-3x70-count",
    "dataset": "empty",
    "agg": "count",
@@ -5600,6 +7232,108 @@
       2
      ],
      "sha256": "065cc6b2b996ca729f6aa0208e13ac4b494dd0d74a4c4df6053d08b0c11da865",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-entropy",
+   "dataset": "empty",
+   "agg": "entropy",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-entropy.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-entropy.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-3x70-purity",
+   "dataset": "empty",
+   "agg": "purity",
+   "width": 3,
+   "height": 70,
+   "x_range": [
+    -2.0,
+    2.5
+   ],
+   "y_range": [
+    -1.5,
+    2.0
+   ],
+   "expected": {
+    "float64": {
+     "file": "expected/empty-3x70-purity.float64.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
+     "x_range": [
+      -2.0,
+      2.5
+     ],
+     "y_range": [
+      -1.5,
+      2.0
+     ]
+    },
+    "float32": {
+     "file": "expected/empty-3x70-purity.float32.f64",
+     "dtype": "float64",
+     "shape": [
+      70,
+      3
+     ],
+     "sha256": "994ced840206ee07fb46504f9faf14d2924ac4e526ce0cf302f50426c08175d7",
      "x_range": [
       -2.0,
       2.5

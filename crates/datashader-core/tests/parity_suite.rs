@@ -4,8 +4,13 @@
 #[path = "../../../tests/fixtures/parity/parity.rs"]
 mod parity;
 
-use datashader_core::{aggregate, count_cat, Canvas, Float, Options, Output, Reduction, Strategy};
-use parity::{cases, check_f64, check_u32, datasets, expected, manifest, ranges, size, Value};
+use datashader_core::{
+    aggregate, count_cat, Canvas, Float, Mixing, Options, Output, Reduction, Strategy,
+};
+use parity::{
+    cases, check_close, check_f64, check_u32, datasets, expected, is_mixing, manifest, ranges,
+    size, Value,
+};
 
 fn strategies() -> Vec<Strategy> {
     [
@@ -47,6 +52,10 @@ fn run<T: Float>(
             if agg == "count_cat" {
                 let g = count_cat(x, y, codes.unwrap(), ncat, &canvas, &opts).unwrap();
                 check_u32(&tag, &g.data, &want);
+            } else if is_mixing(agg) {
+                let m: Mixing = agg.parse().unwrap();
+                let g = count_cat(x, y, codes.unwrap(), ncat, &canvas, &opts).unwrap();
+                check_close(&tag, &g.mixing(m).data.into_f64(), &want, 1e-12);
             } else {
                 let r: Reduction = agg.parse().unwrap();
                 match (
@@ -111,4 +120,7 @@ fn manifest_covers_every_reduction() {
         assert!(aggs.contains(r.name()), "{}", r.name());
     }
     assert!(aggs.contains("count_cat"));
+    for m in Mixing::ALL {
+        assert!(aggs.contains(m.name()), "{}", m.name());
+    }
 }

@@ -22,6 +22,7 @@
 //! ```
 
 mod encode;
+mod labels;
 mod predicate;
 mod query;
 mod stats;
@@ -33,6 +34,7 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, N
 use crate::Error;
 
 pub use encode::FORMAT_VERSION;
+pub use labels::assign_label;
 pub use predicate::{select, select_within, Column, Predicate};
 pub use query::{ColumnRef, Query, Shape, Source, Table};
 pub use stats::{

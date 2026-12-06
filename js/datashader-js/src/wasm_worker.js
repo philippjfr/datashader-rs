@@ -127,27 +127,28 @@ const ops = {
   aggregate({ h, agg, view, words, mode, f64 }) {
     const { pts } = shard(h);
     const [, , , , width, height] = view;
-    const cells = width * height * (mode === 'split' ? 2 : agg === 'count_cat' ? pts.ncat : 1);
-    const Ctor = agg === 'count' || agg === 'count_cat' || mode === 'split' ? Uint32Array : f64 ? Float64Array : Float32Array;
-    // Over the memory limit, core raises its error before anything is allocated here.
-    if (!(cells * Ctor.BYTES_PER_ELEMENT <= view[6])) pts.aggregate(agg, ...view);
-    const out = take(Ctor, cells);
+    const split = mode === 'split';
+    const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : 1);
+    const Ctor = agg === 'count' || agg === 'count_cat' || split ? Uint32Array : f64 ? Float64Array : Float32Array;
+    const sel = words ? wasmSelection(pts.length, words) : null;
     try {
-      if (!words) pts.aggregateInto(out, agg, ...view);
-      else {
-        const sel = wasmSelection(pts.length, words);
-        try {
-          if (mode === 'unselected') sel.invert();
-          pts.aggregateSelectedInto(out, sel, mode === 'split' ? 'count_split' : agg, ...view);
-        } finally {
-          sel.free();
-        }
+      if (mode === 'unselected') sel?.invert();
+      const into = (/** @type {any} */ out) =>
+        sel ? pts.aggregateSelectedInto(out, sel, split ? 'count_split' : agg, ...view) : pts.aggregateInto(out, agg, ...view);
+      // Over the memory limit, core raises its error before writing, so nothing is allocated
+      // here. The comparison is core's: a null limit means its default, NaN means none.
+      if (cells * Ctor.BYTES_PER_ELEMENT > (view[6] ?? wasm.defaultMemoryLimit())) into(new Ctor(0));
+      const out = take(Ctor, cells);
+      try {
+        into(out);
+      } catch (e) {
+        give([out]);
+        throw e;
       }
-    } catch (e) {
-      give([out]);
-      throw e;
+      return out;
+    } finally {
+      sel?.free();
     }
-    return out;
   },
 
   recycle({ arrays }) {
@@ -223,7 +224,7 @@ const ops = {
       if (part) give(Object.values(part));
       throw new Error(error);
     }
-    return finish(part);
+    return finish(part, args);
   },
 };
 
@@ -253,20 +254,38 @@ function inbox(req, from) {
   return new Promise((resolve) => pending.set(key, resolve));
 }
 
+/** Reductions of the count_cat aggregate: shards merge counts, the root takes the measure. */
+const MIXING = ['entropy', 'purity'];
+
 /**
  * A shard's partial aggregate for merging: `{v}` with the counts or the float32 min/max, `{s}`
- * with float64 sums for sum, `{s, c}` with sums and counts for mean.
+ * with float64 sums for sum, `{s, c}` with sums and counts for mean, `{k}` with the per-category
+ * counts for entropy and purity.
  */
 function partial(args) {
   const { agg } = args;
+  if (MIXING.includes(agg) && args.mode !== 'split') return { k: ops.aggregate({ ...args, agg: 'count_cat' }) };
   if (agg === 'mean') return { s: ops.aggregate({ ...args, agg: 'sum', f64: true }), c: ops.aggregate({ ...args, agg: 'count' }) };
   if (agg === 'sum') return { s: ops.aggregate({ ...args, f64: true }) };
   return { v: ops.aggregate(args) };
 }
 
 /** The merged partial as the aggregate a single shard returns. */
-function finish(part) {
+function finish(part, { h, agg }) {
   if (part.v) return part.v;
+  if (part.k) {
+    const ncat = shard(h).pts.ncat;
+    const out = take(Float32Array, part.k.length / ncat);
+    try {
+      wasm.mixingInto(out, part.k, ncat, agg);
+    } catch (e) {
+      give([out]);
+      throw e;
+    } finally {
+      give([part.k]);
+    }
+    return out;
+  }
   const out = take(Float32Array, part.s.length);
   if (part.c) for (let i = 0; i < out.length; i++) out[i] = part.c[i] ? part.s[i] / part.c[i] : NaN;
   else out.set(part.s);
@@ -285,7 +304,8 @@ function partBuffers(part) {
  * monomorphic, which V8 runs several times faster.
  */
 function combine(kind, a, b) {
-  if (a.s) {
+  if (a.k) addCounts(a.k, b.k);
+  else if (a.s) {
     addSums(a.s, b.s);
     if (a.c) addCounts(a.c, b.c);
   } else if (kind === 'min') minInto(a.v, b.v);

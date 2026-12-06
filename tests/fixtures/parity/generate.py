@@ -42,6 +42,8 @@ SIZES = [(37, 23), (32, 24), (1, 1), (3, 70)]
 ZOOM = ((-0.45, 0.8), (0.31, 1.07), (32, 24))
 
 REDUCTIONS = ["count", "sum", "min", "max", "mean"]
+# Reductions of the count_cat aggregate that datashader does not have; see `mixing`.
+MIXING = ["entropy", "purity"]
 
 
 def shifted(rng_, dx, dy):
@@ -137,7 +139,7 @@ def cases_of(spec):
     if "cells" in spec:
         return spec["cases"]
     aggs = (REDUCTIONS if spec["values"] else ["count"]) + (
-        ["count_cat"] if spec["ncat"] else []
+        ["count_cat", *MIXING] if spec["ncat"] else []
     )
     return [(*c, aggs) for c in canvases(spec)]
 
@@ -268,7 +270,32 @@ def make_dataset(name, spec):
     return out
 
 
+def mixing(counts, agg):
+    """The numpy reference for entropy and purity of a (height, width, ncat) count aggregate.
+
+    entropy: -sum(p ln p) / ln(ncat) over the non-zero shares p = c / n of each pixel, 0 for
+    ncat == 1. purity: max(c) / n. Both are NaN where n == 0.
+    """
+    c = counts.astype(np.float64)
+    n = c.sum(axis=-1)
+    ncat = counts.shape[-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if agg == "purity":
+            h = c.max(axis=-1) / n
+        else:
+            p = c / n[..., None]
+            plogp = np.where(c > 0, p * np.log(np.where(c > 0, p, 1.0)), 0.0)
+            h = -plogp.sum(axis=-1) / np.log(ncat) if ncat > 1 else np.zeros(n.shape)
+    # Empty pixels get np.nan rather than 0 / 0, whose sign differs between x86 and arm64, so
+    # the fixtures are the same bytes on every machine. + 0.0 turns the -0.0 of a pure pixel
+    # into 0.0.
+    return np.where(n > 0, np.clip(h, 0.0, 1.0) + 0.0, np.nan)
+
+
 def expected(data, spec, view, xr, yr, w, h, agg):
+    if agg in MIXING:
+        counts, ranges = expected(data, spec, view, xr, yr, w, h, "count_cat")
+        return mixing(counts, agg).astype("<f8"), ranges
     x, y = data["x"], data["y"]
     v = data.get("v")
     if view == "float32":
