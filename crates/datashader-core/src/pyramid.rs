@@ -110,11 +110,16 @@ impl Pyramid {
         Some((x0, y0, if side > 0.0 { side } else { 1.0 }))
     }
 
+    /// Bytes all levels of a pyramid with a base of `2^bits` cells a side take, saturating.
+    pub fn bytes_for(kind: PyramidKind, bits: u32) -> usize {
+        let cells: u128 = (0..=bits.min(63)).map(|k| 1u128 << (2 * k)).sum();
+        usize::try_from(cells * kind.bytes_per_cell() as u128).unwrap_or(usize::MAX)
+    }
+
     /// The largest `bits` (at most [`MAX_BITS`]) whose pyramid fits in `budget` bytes.
     pub fn bits_for_budget(kind: PyramidKind, budget: usize) -> u32 {
-        let per = kind.bytes_per_cell() as u128;
         let mut bits = 0;
-        while bits < MAX_BITS && (per * 4u128.pow(bits + 1) * 4 / 3) <= budget as u128 {
+        while bits < MAX_BITS && Self::bytes_for(kind, bits + 1) <= budget {
             bits += 1;
         }
         bits
@@ -545,5 +550,9 @@ mod tests {
         assert_eq!(b, 12);
         assert!(20 * 4usize.pow(b) * 4 / 3 <= 512 << 20);
         assert_eq!(Pyramid::bits_for_budget(k, 0), 0);
+        let (x, y, _, c) = points(1_000);
+        let square = Pyramid::extent(&x, &y).unwrap();
+        let p = Pyramid::build(k, &x, &y, None, Some(&c), square, 6, &Options::serial()).unwrap();
+        assert_eq!(p.bytes(), Pyramid::bytes_for(k, 6));
     }
 }

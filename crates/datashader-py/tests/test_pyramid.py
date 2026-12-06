@@ -76,3 +76,13 @@ def test_invalid_arguments(pts):
         d.Pyramid(x, y, "sum")
     with pytest.raises(ValueError, match="bits"):
         d.Pyramid(x, y, "count", bits=20)
+
+
+def test_bits_over_the_budget_are_refused_before_allocating(pts):
+    x, y, _, codes = pts
+    with pytest.raises(ValueError, match="budget"):
+        d.Pyramid(x, y, "count_cat", codes=codes, ncat=64, bits=14)
+    need = d.Pyramid.nbytes_for("count", 1 << 20)
+    p = d.Pyramid(x, y, "count", budget=1 << 20)
+    assert p.nbytes == need
+    assert d.Pyramid(x, y, "count", bits=p.bits, budget=need).nbytes == need

@@ -16,7 +16,8 @@ use crate::value_error;
 /// ``reduction`` is count, sum, min, max, mean or count_cat (with ``codes`` and ``ncat``).
 /// The base grid has ``2**bits`` cells a side over ``square=(x0, y0, side)``, by default the
 /// square anchored at the data minimum whose side is the larger span. Without ``bits`` the
-/// base is the finest that fits ``budget`` bytes (all levels together).
+/// base is the finest that fits ``budget`` bytes (all levels together); an explicit ``bits``
+/// whose pyramid takes more than ``budget`` is refused before anything is allocated.
 ///
 /// Every level equals ``points_aggregate`` or ``points_count_cat`` on that level's canvas:
 /// bit for bit for counts, min and max, up to summation order for sum and mean.
@@ -41,13 +42,7 @@ impl Pyramid {
         budget: usize,
         parallel: bool,
     ) -> PyResult<Self> {
-        let kind = if reduction == "count_cat" {
-            PyramidKind::CountCat(
-                ncat.ok_or_else(|| PyValueError::new_err("count_cat needs ncat"))?,
-            )
-        } else {
-            PyramidKind::Reduction(reduction.parse().map_err(value_error)?)
-        };
+        let kind = kind(reduction, ncat)?;
         let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
         let cv = values.map(|v| Column::extract("values", v)).transpose()?;
         let cs = codes.as_ref().map(|c| c.as_slice()).transpose()?;
@@ -57,6 +52,12 @@ impl Pyramid {
             Options::serial()
         };
         let bits = bits.unwrap_or_else(|| CorePyramid::bits_for_budget(kind, budget));
+        let need = CorePyramid::bytes_for(kind, bits);
+        if bits <= datashader_core::pyramid::MAX_BITS && need > budget {
+            return Err(PyValueError::new_err(format!(
+                "a pyramid with bits={bits} takes {need} bytes, more than budget={budget}"
+            )));
+        }
         let p = with_floats!((&cx, &cy, cv.as_ref()), |xs, ys, vs| py.detach(|| {
             let square = match square {
                 Some(s) => s,
@@ -68,6 +69,18 @@ impl Pyramid {
         }))
         .map_err(value_error)?;
         Ok(Self(p))
+    }
+
+    /// Bytes the pyramid that ``Pyramid(..., reduction, ncat=ncat, budget=budget)`` builds
+    /// takes, without building it.
+    #[staticmethod]
+    #[pyo3(signature = (reduction, budget, ncat=None))]
+    fn nbytes_for(reduction: &str, budget: usize, ncat: Option<usize>) -> PyResult<usize> {
+        let kind = kind(reduction, ncat)?;
+        Ok(CorePyramid::bytes_for(
+            kind,
+            CorePyramid::bits_for_budget(kind, budget),
+        ))
     }
 
     /// ``(x0, y0, side)`` of the square the pyramid covers.
@@ -127,4 +140,12 @@ impl Pyramid {
         out.set_item("level", f.level)?;
         Ok(Some(out))
     }
+}
+
+fn kind(reduction: &str, ncat: Option<usize>) -> PyResult<PyramidKind> {
+    Ok(if reduction == "count_cat" {
+        PyramidKind::CountCat(ncat.ok_or_else(|| PyValueError::new_err("count_cat needs ncat"))?)
+    } else {
+        PyramidKind::Reduction(reduction.parse().map_err(value_error)?)
+    })
 }
