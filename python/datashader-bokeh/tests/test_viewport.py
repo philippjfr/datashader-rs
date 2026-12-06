@@ -99,13 +99,13 @@ def test_wide_views_stay_on_the_server():
     assert len(agg.requests) == 1 and agg.requests[0]["origin"] == h.origin
     assert r.aggregate_response is not None
     assert len(r.source.data["x"]) == 0 and r.resident_region is None and h.shipped == 0
-    # The count stops at the budget rather than walking every row.
-    assert index.limits == [100, 100]
+    # One count, stopped at the budget rather than walking every row; the view alone is not tried.
+    assert index.limits == [100]
 
 
 def test_small_views_ship_their_rows_and_box():
     r = renderer(agg="mean")
-    h, agg, _ = hybrid(r, budget=200)
+    h, agg, _ = hybrid(r, budget=200, min_margin=0.5, max_margin=0.5)
     ask(r, (4, 5), (4, 5), rid=7)
     box = ((3.5, 5.5), (3.5, 5.5))
     rows = in_box(h, box)
@@ -121,16 +121,98 @@ def test_small_views_ship_their_rows_and_box():
     assert request["origin"] == h.origin == tuple(r.origin) == (h.columns["x"].min(), h.columns["y"].min())
 
 
-def test_falls_back_to_the_view_without_margin():
+def test_box_grows_to_a_share_of_the_budget():
+    r = renderer(agg="count")
+    h, _, index = hybrid(r, budget=400, box_fraction=0.5)
+    view = ((4.5, 5), (4.5, 5))
+    ask(r, *view)
+    (x0, x1), (y0, y1) = view
+    bx0, bx1, by0, by1 = r.resident_region
+    margin = (x1 - bx1) / (x0 - x1)
+    # The widest doubling of the margin from 0.25 that holds at most half the budget.
+    assert margin in (0.25, 0.5, 1, 2, 4, 8, 16) and margin > 0.25
+    assert len(r.source.data["x"]) == len(in_box(h, ((bx0, bx1), (by0, by1)))) <= 200
+    wider = (np.array([x0, x1]) + np.array([-1, 1]) * 2 * margin * (x1 - x0),) * 2
+    assert len(in_box(h, wider)) > 200
+    # Every count stopped at the budget.
+    assert set(index.limits) == {400}
+
+
+def test_box_takes_the_smallest_margin_when_only_the_budget_fits():
     r = renderer(agg="count")
     data = make()
     h, _, _ = hybrid(r, data, budget=10**6)
-    view, widened = ((4, 5), (4, 5)), ((3.5, 5.5), (3.5, 5.5))
-    n_view, n_wide = len(in_box(h, view)), len(in_box(h, widened))
-    assert n_view < n_wide
-    h.budget = n_view
+    view, smallest = ((4, 5), (4, 5)), ((3.75, 5.25), (3.75, 5.25))
+    h.budget = len(in_box(h, smallest))
     ask(r, *view)
-    assert r.resident_region == (4, 5, 4, 5) and len(r.source.data["x"]) == n_view
+    assert r.resident_region == (3.75, 5.25, 3.75, 5.25) and len(r.source.data["x"]) == h.budget
+
+
+def test_a_box_no_wider_than_the_view_is_never_shipped():
+    """The taxi preview shipped the view itself when its padded box was over the budget."""
+    r = renderer(agg="count")
+    h, agg, _ = hybrid(r, budget=10**6)
+    view, smallest = ((4, 5), (4, 5)), ((3.75, 5.25), (3.75, 5.25))
+    assert len(in_box(h, view)) < len(in_box(h, smallest))
+    h.budget = len(in_box(h, smallest)) - 1
+    ask(r, *view)
+    assert len(agg.requests) == 1 and h.shipped == 0 and r.resident_region is None
+    assert len(r.source.data["x"]) == 0
+
+
+def pan_and_zoom(r, h, views):
+    """Plays views as the browser would: inside the resident box they stay local, else they ask."""
+    frames = 0
+    for view in views:
+        box = r.resident_region
+        (x0, x1), (y0, y1) = view
+        if (
+            box is not None
+            and r.aggregation == "server"
+            and box[0] <= x0
+            and x1 <= box[1]
+            and box[2] <= y0
+            and y1 <= box[3]
+        ):
+            continue
+        if r.aggregation == "client":
+            continue
+        ask(r, *view, rid=frames)
+        frames += 1
+    return frames, h.shipped
+
+
+def sweep(start, step, n):
+    (x0, x1), (y0, y1) = start
+    return [((x0 + i * step, x1 + i * step), (y0, y1)) for i in range(n)]
+
+
+def test_pans_stay_inside_a_budget_sized_box():
+    data = make(20_000, seed=3)
+    # Pan right by a fifth of the view, 25 times: four view widths and a half in all.
+    views = sweep(((2, 2.5), (5, 5.5)), 0.1, 25)
+    fixed = ViewportHybrid(
+        r1 := renderer(agg="count"),
+        data,
+        aggregate=Recorder(),
+        index=ScanIndex(np.float32(data["x"]), np.float32(data["y"])),
+        budget=5000,
+        min_margin=0.5,
+        max_margin=0.5,
+    )
+    grown = ViewportHybrid(
+        r2 := renderer(agg="count"),
+        data,
+        aggregate=Recorder(),
+        index=ScanIndex(np.float32(data["x"]), np.float32(data["y"])),
+        budget=5000,
+    )
+    frames_fixed, shipped_fixed = pan_and_zoom(r1, fixed, views)
+    frames_grown, shipped_grown = pan_and_zoom(r2, grown, views)
+    # A fixed half-view margin is left every third pan; a box grown to a quarter of the budget
+    # (five view widths across here) holds eight pans or more.
+    assert (frames_fixed, shipped_fixed) == (9, 9)
+    assert (frames_grown, shipped_grown) == (3, 3)
 
 
 def test_rows_of_every_view_go_to_client_mode():
@@ -152,7 +234,7 @@ def test_policy_keeps_rows_on_the_server():
 
 def test_leaving_the_region_ships_the_next_one():
     r = renderer(agg="count")
-    h, _, _ = hybrid(r, budget=300)
+    h, _, _ = hybrid(r, budget=300, min_margin=0.5, max_margin=0.5)
     ask(r, (1, 2), (1, 2), rid=0)
     ask(r, (7, 8), (7, 8), rid=1)
     assert h.shipped == 2 and r.resident_region == (6.5, 8.5, 6.5, 8.5)
@@ -174,7 +256,11 @@ def test_default_budget_follows_the_capability_report():
 
 def test_rejects_bad_arguments():
     with pytest.raises(ValueError, match="margin"):
-        hybrid(renderer(), margin=-1)
+        hybrid(renderer(), min_margin=0)
+    with pytest.raises(ValueError, match="margin"):
+        hybrid(renderer(), min_margin=2, max_margin=1)
+    with pytest.raises(ValueError, match="box_fraction"):
+        hybrid(renderer(), box_fraction=1.5)
     with pytest.raises(ValueError, match="budget"):
         hybrid(renderer(), budget=-1)
 
@@ -206,7 +292,8 @@ APP = textwrap.dedent(
     r = DatashaderRenderer(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg,
                            how="linear", backend=backend)
     index = server_stub.ScanIndex(pts[:, 0].astype(np.float32), pts[:, 1].astype(np.float32))
-    h = ViewportHybrid(r, data, aggregate=server_stub.aggregate, index=index, budget=30_000)
+    h = ViewportHybrid(r, data, aggregate=server_stub.aggregate, index=index, budget=30_000,
+                       min_margin=0.5, max_margin=0.5)
     # The test holds the rows back until it has read the server's frame of the same view.
     ship = h._ship
     h._ship = lambda: ship() if r.tags == ["go"] else None
@@ -281,6 +368,10 @@ def test_zoom_into_region_is_invisible_and_local(browser, app_url, agg, backend)
         rows = pg.evaluate(SOURCE_ROWS)
         assert 0 < rows <= 30_000
         assert pg.evaluate("() => window.__ds().r.rows_resident") is False
+        # The browser timed the answer: the server's aggregate and the rows shipped with it.
+        transfer = pg.evaluate("() => window.__ds().r.model.transfer")
+        assert transfer["id"] == state["stats"]["requests"] - 1
+        assert transfer["bytes"] > rows * 8 and transfer["ms"] > 0
         local_px, _ = grab_frame(pg)
         diff = np.abs(server_px.astype(int) - local_px.astype(int)).max(axis=-1)
         print(f"{agg} {backend}: {rows} rows; {int((diff > 0).sum())} of {diff.size} pixels differ, by {diff.max()}")

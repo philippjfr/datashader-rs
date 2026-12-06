@@ -146,6 +146,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly hovers = new ServerQueries<HoverRows>()
   // The selection this view made or accepted last, written back if an older answer lands.
   private current_selection: {id: number, buf: ArrayBuffer | null} | null = null
+  // Timing of the answer to the last aggregate request: its aggregate and any rows sent with it,
+  // reported as `transfer` so the server can plan with the throughput this page receives.
+  private transfer_sample: {id: number, t0: number, bytes: number, last: number} | null = null
+  private transfer_timer: ReturnType<typeof setTimeout> | null = null
   private torn_down = false
 
   override connect_signals(): void {
@@ -223,6 +227,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private _source: ColumnDataSource | null = null
   private readonly _on_data = () => {
+    this.count_received_rows()
     this.data_changed()
     this.received_replaced = true
     this.report_received()
@@ -701,6 +706,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const id = this.next_request_id++
       this.requested_id = id
       this.stats.requests++
+      this.transfer_sample = {id, t0: performance.now(), bytes: 0, last: 0}
       this.model.aggregate_request = {id, ...request}
     }, REQUEST_DEBOUNCE_MS)
   }
@@ -720,6 +726,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (buf == null || !this.server) {
       return
     }
+    const arrived = performance.now()
     this.decoding++
     try {
       const aggregate = await ds.aggregateFromWire(buf)
@@ -731,6 +738,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         return
       }
       this.received_id = id
+      if (wire_id != NO_ID) {
+        this.count_received(id, buf.byteLength, arrived)
+      }
       this.drop_aggregate()
       this.aggregate = aggregate
       this.server_seq++
@@ -741,6 +751,42 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.decoding--
       this.request_paint()
       this.notify_finished_after_paint()
+    }
+  }
+
+  // Rows replacing the source in server mode answer the last request (ViewportHybrid ships them
+  // right after its aggregate).
+  private count_received_rows(): void {
+    const sample = this.transfer_sample
+    if (sample == null || this.model.aggregation != "server") {
+      return
+    }
+    let bytes = 0
+    for (const name of this.model.source.columns()) {
+      const col = this.model.source.get_column(name) as ArrayLike<unknown> | null
+      if (col != null) {
+        bytes += ArrayBuffer.isView(col) ? col.byteLength : 8 * col.length
+      }
+    }
+    this.count_received(sample.id, bytes, performance.now())
+  }
+
+  private count_received(id: number, bytes: number, at: number): void {
+    const sample = this.transfer_sample
+    if (sample == null || sample.id != id || bytes <= 0) {
+      return
+    }
+    sample.bytes += bytes
+    sample.last = Math.max(sample.last, at)
+    // Deferred, so that an aggregate and the rows sent with it make one report.
+    if (this.transfer_timer == null) {
+      this.transfer_timer = setTimeout(() => {
+        this.transfer_timer = null
+        const s = this.transfer_sample
+        if (s != null && !this.torn_down) {
+          this.model.transfer = {id: s.id, bytes: s.bytes, ms: Math.max(s.last - s.t0, 0.1)}
+        }
+      }, 0)
     }
   }
 
@@ -1216,6 +1262,7 @@ export namespace DatashaderRenderer {
     bandwidth_probe: p.Property<string | null>
     capabilities: p.Property<Dict<unknown> | null>
     received_rows: p.Property<number | null>
+    transfer: p.Property<Dict<unknown> | null>
     selection: p.Property<ArrayBuffer | null>
     selection_id: p.Property<number>
     selection_request: p.Property<SelectionRequest | null>
@@ -1275,6 +1322,7 @@ export class DatashaderRenderer extends Renderer {
       bandwidth_probe: [ Nullable(Str), null ],
       capabilities:   [ Nullable(Dict(Unknown)), null ],
       received_rows:  [ Nullable(Int), null ],
+      transfer:       [ Nullable(Dict(Unknown)), null ],
       selection:      [ Nullable(Bytes), null ],
       selection_id:   [ Int, -1 ],
       selection_request: [ Nullable(Any), null ],
