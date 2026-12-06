@@ -203,7 +203,9 @@ fn summary<'py>(
     let out = py
         .detach(|| datashader_core::mixing::summary(data, ncat, kind, true))
         .map_err(value_error)?;
-    Ok(PyArray1::from_vec(py, out).reshape([kind.planes(), h, w])?.into_any())
+    Ok(PyArray1::from_vec(py, out)
+        .reshape([kind.planes(), h, w])?
+        .into_any())
 }
 
 /// `mixing(points_count_cat(...), measure)` in one call, without returning the counts.

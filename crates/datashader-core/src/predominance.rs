@@ -317,10 +317,18 @@ pub fn shade_entropy(
     })
 }
 
-fn check_summary(summary: &[u32], height: usize, width: usize, ncat: usize, kind: SummaryKind) -> Result<(), Error> {
+fn check_summary(
+    summary: &[u32],
+    height: usize,
+    width: usize,
+    ncat: usize,
+    kind: SummaryKind,
+) -> Result<(), Error> {
     crate::check_len("summary", summary.len(), kind.planes() * height * width)?;
     if ncat == 0 || ncat > crate::mixing::SUMMARY_MAX_CATEGORIES {
-        return Err(Error::Invalid(format!("a summary needs ncat in 1..=256, got {ncat}")));
+        return Err(Error::Invalid(format!(
+            "a summary needs ncat in 1..=256, got {ncat}"
+        )));
     }
     Ok(())
 }
@@ -521,25 +529,44 @@ mod tests {
     fn summary_shading_matches_shading_the_counts() {
         let (h, w) = (37, 53);
         let stops = [[0, 0, 80], [200, 40, 160], [255, 240, 80]];
-        let colors = [[0, 200, 255], [76, 255, 76], [255, 60, 60], [255, 76, 255], [255, 228, 76]];
+        let colors = [
+            [0, 200, 255],
+            [76, 255, 76],
+            [255, 60, 60],
+            [255, 76, 255],
+            [255, 228, 76],
+        ];
         for ncat in [1, 2, 5] {
             let counts = mixed_counts(h * w, ncat);
-            let pred = crate::mixing::summary(&counts, ncat, SummaryKind::Predominance, false).unwrap();
+            let pred =
+                crate::mixing::summary(&counts, ncat, SummaryKind::Predominance, false).unwrap();
             let ent = crate::mixing::summary(&counts, ncat, SummaryKind::Entropy, false).unwrap();
             for how in [How::Linear, How::Log, How::Cbrt, How::EqHist] {
                 let opts = ShadeOptions {
                     how,
                     ..ShadeOptions::default()
                 };
-                let full = shade_predominance(&counts, h, w, ncat, &colors, DEFAULT_LIGHTNESS, &opts).unwrap();
-                let compact =
-                    shade_summary_predominance(&pred, h, w, ncat, &colors, DEFAULT_LIGHTNESS, &opts).unwrap();
+                let full =
+                    shade_predominance(&counts, h, w, ncat, &colors, DEFAULT_LIGHTNESS, &opts)
+                        .unwrap();
+                let compact = shade_summary_predominance(
+                    &pred,
+                    h,
+                    w,
+                    ncat,
+                    &colors,
+                    DEFAULT_LIGHTNESS,
+                    &opts,
+                )
+                .unwrap();
                 let d = max_channel_diff(&full, &compact);
                 assert_eq!(d, 0, "predominance ncat {ncat} {how:?}");
-                let full = shade_entropy(&counts, h, w, ncat, &stops, DEFAULT_LIGHTNESS, &opts).unwrap();
+                let full =
+                    shade_entropy(&counts, h, w, ncat, &stops, DEFAULT_LIGHTNESS, &opts).unwrap();
                 let compact =
-                    shade_summary_entropy(&ent, h, w, ncat, &stops, DEFAULT_LIGHTNESS, &opts).unwrap();
-                                let d = max_channel_diff(&full, &compact);
+                    shade_summary_entropy(&ent, h, w, ncat, &stops, DEFAULT_LIGHTNESS, &opts)
+                        .unwrap();
+                let d = max_channel_diff(&full, &compact);
                 assert!(d <= 3, "entropy ncat {ncat} {how:?}");
             }
         }
@@ -547,7 +574,25 @@ mod tests {
 
     #[test]
     fn summary_rejects_bad_shapes() {
-        assert!(shade_summary_predominance(&[0; 5], 1, 3, 2, &[[0; 3]; 2], DEFAULT_LIGHTNESS, &ShadeOptions::default()).is_err());
-        assert!(shade_summary_entropy(&[0; 6], 1, 3, 0, &[[0; 3]], DEFAULT_LIGHTNESS, &ShadeOptions::default()).is_err());
+        assert!(shade_summary_predominance(
+            &[0; 5],
+            1,
+            3,
+            2,
+            &[[0; 3]; 2],
+            DEFAULT_LIGHTNESS,
+            &ShadeOptions::default()
+        )
+        .is_err());
+        assert!(shade_summary_entropy(
+            &[0; 6],
+            1,
+            3,
+            0,
+            &[[0; 3]],
+            DEFAULT_LIGHTNESS,
+            &ShadeOptions::default()
+        )
+        .is_err());
     }
 }

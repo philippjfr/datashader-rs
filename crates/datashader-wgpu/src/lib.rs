@@ -1804,7 +1804,17 @@ pub async fn summary_async(
     let decode = |raw: &[u32]| raw[..planes * cells].to_vec();
     // The staging buffer is sized for the counters; with few categories a summary is larger.
     let words = words.max(planes * cells);
-    run(ctx, pts, Kernel::CountCat, params, None, words, Some(mix), decode).await
+    run(
+        ctx,
+        pts,
+        Kernel::CountCat,
+        params,
+        None,
+        words,
+        Some(mix),
+        decode,
+    )
+    .await
 }
 
 fn too_big() -> Error {

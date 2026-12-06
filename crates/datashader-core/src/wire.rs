@@ -200,7 +200,9 @@ fn check_ncat(reduction: WireReduction, ncat: u32) -> Result<(), String> {
         return Err("ncat must be positive for count_cat and summaries and 0 otherwise".into());
     }
     if reduction.summary().is_some() && ncat as usize > crate::mixing::SUMMARY_MAX_CATEGORIES {
-        return Err(format!("a summary holds at most 256 categories, got {ncat}"));
+        return Err(format!(
+            "a summary holds at most 256 categories, got {ncat}"
+        ));
     }
     Ok(())
 }

@@ -37,7 +37,11 @@ fn points(n: usize, ncat: usize) -> (Vec<f32>, Vec<f32>, Vec<i32>) {
         x.push(cluster / 7.0 + spread * (next() - 0.5));
         y.push((cluster * 3.0 % 7.0) / 7.0 + spread * (next() - 0.5));
         let pure = (cluster as usize) % ncat;
-        codes.push(if next() < 0.6 { pure } else { (next() * ncat as f32) as usize % ncat } as i32);
+        codes.push(if next() < 0.6 {
+            pure
+        } else {
+            (next() * ncat as f32) as usize % ncat
+        } as i32);
     }
     (x, y, codes)
 }
@@ -68,7 +72,10 @@ fn summary_matches_core() {
         for i in 0..n {
             // The kernel computes the entropy in f32.
             let (a, b) = (got[n + i], want[n + i]);
-            assert!(a.abs_diff(b) <= 1, "entropy of pixel {i}: {a} vs {b}, ncat {ncat}");
+            assert!(
+                a.abs_diff(b) <= 1,
+                "entropy of pixel {i}: {a} vs {b}, ncat {ncat}"
+            );
         }
     }
 }

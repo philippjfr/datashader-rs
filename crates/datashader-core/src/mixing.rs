@@ -158,7 +158,12 @@ impl SummaryKind {
 /// plane after plane: `kind.planes() * pixels` words. They carry what the predominance or
 /// entropy shading needs in 8 or 12 bytes a pixel instead of `4 * ncat`, and are what the
 /// aggregate wire format sends as `predominance` and `entropy_count`.
-pub fn summary(counts: &[u32], ncat: usize, kind: SummaryKind, parallel: bool) -> Result<Vec<u32>, Error> {
+pub fn summary(
+    counts: &[u32],
+    ncat: usize,
+    kind: SummaryKind,
+    parallel: bool,
+) -> Result<Vec<u32>, Error> {
     if ncat == 0 || ncat > SUMMARY_MAX_CATEGORIES || !counts.len().is_multiple_of(ncat) {
         return Err(Error::Invalid(format!(
             "{} counts are not a whole number of pixels with ncat {ncat} (1 to {SUMMARY_MAX_CATEGORIES})",
@@ -166,7 +171,9 @@ pub fn summary(counts: &[u32], ncat: usize, kind: SummaryKind, parallel: bool) -
         )));
     }
     let n = counts.len() / ncat;
-    let cells = crate::shade::pmap(n, parallel, |i| kind.cell(&counts[i * ncat..(i + 1) * ncat]));
+    let cells = crate::shade::pmap(n, parallel, |i| {
+        kind.cell(&counts[i * ncat..(i + 1) * ncat])
+    });
     let planes = kind.planes();
     let mut out = vec![0u32; planes * n];
     for (i, cell) in cells.into_iter().enumerate() {
@@ -303,7 +310,10 @@ mod tests {
         let q = |c: &[u32]| quantize_unit(Mixing::Entropy.cell(c));
         assert_eq!(e, [4, 0, 4, 5, q(&[0, 3, 1]), 0, q(&[2, 2, 0]), 0]);
         for kind in [SummaryKind::Predominance, SummaryKind::Entropy] {
-            assert_eq!(summary(&counts, 3, kind, true).unwrap(), summary(&counts, 3, kind, false).unwrap());
+            assert_eq!(
+                summary(&counts, 3, kind, true).unwrap(),
+                summary(&counts, 3, kind, false).unwrap()
+            );
             assert!(summary(&counts, 5, kind, false).is_err());
             assert!(summary(&[0; 257], 257, kind, false).is_err());
         }
