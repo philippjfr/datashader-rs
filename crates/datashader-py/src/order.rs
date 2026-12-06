@@ -1,4 +1,4 @@
-//! `RowOrder`: datashader-core's Morton row permutation.
+//! `RowOrder`: datashader-core's Morton and Hilbert row permutations.
 
 use datashader_core::index::RowOrder as CoreOrder;
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
@@ -8,7 +8,8 @@ use pyo3::prelude::*;
 use crate::selection::Selection;
 use crate::value_error;
 
-/// A row permutation that sorts points by Morton-ordered grid cell, so a spatial selection
+/// A row permutation that sorts points by Morton-ordered grid cell (``morton``) or along
+/// a Hilbert curve (``hilbert``), so a spatial selection
 /// over the reordered rows is a few long runs and its ``Selection.encode()`` bytes are
 /// small (a 30% lasso over 1e8 rows: 12.5 MB in original order, about 55 KB sorted).
 ///
@@ -19,19 +20,50 @@ use crate::value_error;
 #[pyclass(module = "datashader_rs", frozen)]
 pub struct RowOrder(CoreOrder);
 
-fn morton<T: datashader_core::Float + numpy::Element>(
+fn build<T: datashader_core::Float + numpy::Element>(
     py: Python<'_>,
     x: &Bound<'_, PyArray1<T>>,
     y: &Bound<'_, PyArray1<T>>,
     cells: Option<usize>,
+    hilbert: bool,
 ) -> PyResult<CoreOrder> {
     let (xr, yr) = (x.readonly(), y.readonly());
     let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-    py.detach(|| match cells {
-        Some(c) => CoreOrder::morton_with_cells(xs, ys, c),
-        None => CoreOrder::morton(xs, ys),
+    py.detach(|| match (hilbert, cells) {
+        (true, _) => CoreOrder::hilbert(xs, ys),
+        (false, Some(c)) => CoreOrder::morton_with_cells(xs, ys, c),
+        (false, None) => CoreOrder::morton(xs, ys),
     })
     .map_err(value_error)
+}
+
+fn build_any(
+    py: Python<'_>,
+    x: &Bound<'_, PyAny>,
+    y: &Bound<'_, PyAny>,
+    cells: Option<usize>,
+    hilbert: bool,
+) -> PyResult<CoreOrder> {
+    let contiguous = |a: &Bound<'_, PyAny>| {
+        a.getattr("flags")
+            .and_then(|f| f.get_item("C_CONTIGUOUS"))
+            .and_then(|c| c.extract::<bool>())
+            .unwrap_or(false)
+    };
+    if !(contiguous(x) && contiguous(y)) {
+        return Err(PyValueError::new_err(
+            "x and y must be contiguous 1D numpy arrays",
+        ));
+    }
+    if let (Ok(xa), Ok(ya)) = (x.cast::<PyArray1<f64>>(), y.cast::<PyArray1<f64>>()) {
+        return build(py, xa, ya, cells, hilbert);
+    }
+    if let (Ok(xa), Ok(ya)) = (x.cast::<PyArray1<f32>>(), y.cast::<PyArray1<f32>>()) {
+        return build(py, xa, ya, cells, hilbert);
+    }
+    Err(PyValueError::new_err(
+        "x and y must be 1D numpy arrays, both float32 or both float64",
+    ))
 }
 
 fn gather<'py, T: numpy::Element + Copy + Send + Sync>(
@@ -99,26 +131,16 @@ impl RowOrder {
         y: &Bound<'_, PyAny>,
         cells: Option<usize>,
     ) -> PyResult<Self> {
-        let contiguous = |a: &Bound<'_, PyAny>| {
-            a.getattr("flags")
-                .and_then(|f| f.get_item("C_CONTIGUOUS"))
-                .and_then(|c| c.extract::<bool>())
-                .unwrap_or(false)
-        };
-        if !(contiguous(x) && contiguous(y)) {
-            return Err(PyValueError::new_err(
-                "x and y must be contiguous 1D numpy arrays",
-            ));
-        }
-        if let (Ok(xa), Ok(ya)) = (x.cast::<PyArray1<f64>>(), y.cast::<PyArray1<f64>>()) {
-            return morton(py, xa, ya, cells).map(Self);
-        }
-        if let (Ok(xa), Ok(ya)) = (x.cast::<PyArray1<f32>>(), y.cast::<PyArray1<f32>>()) {
-            return morton(py, xa, ya, cells).map(Self);
-        }
-        Err(PyValueError::new_err(
-            "x and y must be 1D numpy arrays, both float32 or both float64",
-        ))
+        build_any(py, x, y, cells, false).map(Self)
+    }
+
+    /// Rows sorted by their distance along a Hilbert curve of order 16 over the extent of
+    /// the finite points (contiguous ``x`` and ``y``, both float32 or both float64), equal
+    /// distances in row order. Columns reordered by it keep every quadtree cell in one run
+    /// of rows; ``HilbertIndex`` indexes them.
+    #[staticmethod]
+    fn hilbert(py: Python<'_>, x: &Bound<'_, PyAny>, y: &Bound<'_, PyAny>) -> PyResult<Self> {
+        build_any(py, x, y, None, true).map(Self)
     }
 
     fn __len__(&self) -> usize {

@@ -22,6 +22,7 @@
 //! cache lines scale poorly), the threads first partition the selected rows by row range,
 //! and then each range's words are set by one thread.
 
+mod hilbert;
 mod order;
 mod polygon;
 mod region;
@@ -29,6 +30,9 @@ mod region;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+pub use hilbert::{
+    hilbert_distance, partitions, HilbertCurve, HilbertIndex, RowPartition, RowRange, HILBERT_BITS,
+};
 pub use order::RowOrder;
 pub use polygon::Polygon;
 pub use region::{Circle, Coverage, Rect, Region};
@@ -839,9 +843,9 @@ impl Ord for Block {
 
 /// A kNN candidate, ordered by distance and then row so ties resolve like a stable sort.
 #[derive(Clone, Copy, Debug)]
-struct Near {
-    d2: f64,
-    row: u32,
+pub(crate) struct Near {
+    pub(crate) d2: f64,
+    pub(crate) row: u32,
 }
 
 impl PartialEq for Near {

@@ -8,6 +8,7 @@ mod gpu;
 mod shade;
 
 mod columns;
+mod hilbert;
 mod index;
 mod order;
 mod pyramid;
@@ -339,6 +340,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(columns::_ipc_layout, m)?)?;
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
+    m.add_class::<hilbert::HilbertIndex>()?;
+    m.add_function(wrap_pyfunction!(hilbert::partitions, m)?)?;
     m.add_class::<order::RowOrder>()?;
     m.add_class::<pyramid::Pyramid>()?;
     m.add_class::<quant::Quantized>()?;
