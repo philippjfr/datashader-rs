@@ -75,9 +75,11 @@ it settled in 0.9-1.8 s, the rest within 340 ms. That browser work is the bottle
 Gestures inside a shipped box settle in 1-20 ms. The box ships once the view holds fewer people
 than the browser's budget: at about 40-80 km, 5.9-7.9M people (53-71 MB).
 
-In one trace a single frame (2 MB) failed to inflate in the browser and the next frame replaced
-it. Re-encoding that view 40 times gave identical bytes that the Rust decoder, zlib and
-datashader-js all accept, so I put it down to this desktop's bit flips.
+Some traces had one frame that failed to inflate in the browser ("invalid distance code") until
+the next frame replaced it. That was the parallel deflate, not the transport: a piece that
+deflated to a little more than its starting buffer lost output when the sync flush resumed, so
+the same view always encoded to the same broken stream (the 2930x1780 frame zooming out of the
+Manhattan box, for one). Each piece now gets a buffer for its worst case.
 
 ## Physical spatial ordering
 
