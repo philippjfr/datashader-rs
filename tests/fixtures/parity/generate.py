@@ -281,11 +281,14 @@ def mixing(counts, agg):
     ncat = counts.shape[-1]
     with np.errstate(divide="ignore", invalid="ignore"):
         if agg == "purity":
-            return c.max(axis=-1) / n
-        p = c / n[..., None]
-        plogp = np.where(c > 0, p * np.log(np.where(c > 0, p, 1.0)), 0.0)
-        h = -plogp.sum(axis=-1) / np.log(ncat) if ncat > 1 else np.zeros(n.shape)
-    # + 0.0 turns the -0.0 of a pure pixel into 0.0.
+            h = c.max(axis=-1) / n
+        else:
+            p = c / n[..., None]
+            plogp = np.where(c > 0, p * np.log(np.where(c > 0, p, 1.0)), 0.0)
+            h = -plogp.sum(axis=-1) / np.log(ncat) if ncat > 1 else np.zeros(n.shape)
+    # Empty pixels get np.nan rather than 0 / 0, whose sign differs between x86 and arm64, so
+    # the fixtures are the same bytes on every machine. + 0.0 turns the -0.0 of a pure pixel
+    # into 0.0.
     return np.where(n > 0, np.clip(h, 0.0, 1.0) + 0.0, np.nan)
 
 

@@ -43,7 +43,11 @@
 //!   dependencies, which is what `wasm32-unknown-unknown` builds use.
 //! - `wire`: the [`wire`] module, which encodes and decodes aggregates for sending to a
 //!   client that shades them (pulls in `flate2` with its pure-Rust backend).
+//! - `arrow`: the [`arrow`] module, a dependency-free reader for Arrow IPC streams and files
+//!   that locates columns in the input without copying them.
 
+#[cfg(feature = "arrow")]
+pub mod arrow;
 mod auto;
 mod axis;
 mod color_names;

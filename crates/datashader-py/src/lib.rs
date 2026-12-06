@@ -7,6 +7,7 @@ mod cuda;
 mod gpu;
 mod shade;
 
+mod columns;
 mod index;
 mod order;
 mod query;
@@ -14,6 +15,7 @@ mod selection;
 mod server;
 mod stats;
 
+use columns::{with_floats, Column};
 use datashader_core::{Canvas, Error, Mixing, Options, Output, Reduction, Strategy};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -45,21 +47,22 @@ pub(crate) fn grid_to_numpy<'py>(
 /// Aggregate 2D points onto a `(height, width)` grid like `ds.Canvas.points`.
 ///
 /// `reduction` is one of count, sum, min, max, mean. `count` returns uint32 and the
-/// others float64 with NaN for empty bins. Arrays must be contiguous float64. With a
+/// others float64 with NaN for empty bins. Arrays must be contiguous float32 or float64;
+/// when all of them are float32 they are aggregated without a conversion. With a
 /// `selection`, only the selected rows are aggregated (`strategy` is then ignored).
 #[pyfunction]
 #[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, parallel=false, strategy="auto", selection=None))]
 #[allow(clippy::too_many_arguments)]
 fn points_aggregate<'py>(
     py: Python<'py>,
-    x: PyReadonlyArray1<'py, f64>,
-    y: PyReadonlyArray1<'py, f64>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
     x_range: (f64, f64),
     y_range: (f64, f64),
     width: usize,
     height: usize,
     reduction: &str,
-    values: Option<PyReadonlyArray1<'py, f64>>,
+    values: Option<&Bound<'py, PyAny>>,
     parallel: bool,
     strategy: &str,
     selection: Option<PyRef<'py, selection::Selection>>,
@@ -67,18 +70,21 @@ fn points_aggregate<'py>(
     let red = self::reduction(reduction)?;
     let strategy = Strategy::parse(strategy).map_err(value_error)?;
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-    let vs = values.as_ref().map(|v| v.as_slice()).transpose()?;
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let cv = values.map(|v| Column::extract("values", v)).transpose()?;
     let options = Options { parallel, strategy };
     let sel = selection.as_deref().map(|s| &s.0);
-    let grid = py
-        .detach(|| match sel {
-            Some(s) => datashader_core::selection::aggregate_selected(
-                red, xs, ys, vs, s, &canvas, &options,
-            ),
+    let grid = with_floats!((&cx, &cy, cv.as_ref()), |xs, ys, vs| py.detach(
+        || match sel {
+            Some(s) => {
+                datashader_core::selection::aggregate_selected(
+                    red, xs, ys, vs, s, &canvas, &options,
+                )
+            }
             None => datashader_core::aggregate(red, xs, ys, vs, &canvas, &options),
-        })
-        .map_err(value_error)?;
+        }
+    ))
+    .map_err(value_error)?;
     let shape = grid.shape();
     grid_to_numpy(py, grid.data, shape)
 }
@@ -92,8 +98,8 @@ fn points_aggregate<'py>(
 #[allow(clippy::too_many_arguments)]
 fn points_count_cat<'py>(
     py: Python<'py>,
-    x: PyReadonlyArray1<'py, f64>,
-    y: PyReadonlyArray1<'py, f64>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
     codes: PyReadonlyArray1<'py, i32>,
     ncat: usize,
     x_range: (f64, f64),
@@ -104,20 +110,20 @@ fn points_count_cat<'py>(
     selection: Option<PyRef<'py, selection::Selection>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (xs, ys, cs) = (x.as_slice()?, y.as_slice()?, codes.as_slice()?);
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let cs = codes.as_slice()?;
     let options = Options {
         parallel,
         ..Options::default()
     };
     let sel = selection.as_deref().map(|s| &s.0);
-    let grid = py
-        .detach(|| match sel {
-            Some(s) => datashader_core::selection::count_cat_selected(
-                xs, ys, cs, ncat, s, &canvas, &options,
-            ),
-            None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
-        })
-        .map_err(value_error)?;
+    let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| match sel {
+        Some(s) => {
+            datashader_core::selection::count_cat_selected(xs, ys, cs, ncat, s, &canvas, &options)
+        }
+        None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
+    }))
+    .map_err(value_error)?;
     let shape = grid.shape();
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
@@ -163,8 +169,8 @@ fn mixing<'py>(
 #[allow(clippy::too_many_arguments)]
 fn points_mixing<'py>(
     py: Python<'py>,
-    x: PyReadonlyArray1<'py, f64>,
-    y: PyReadonlyArray1<'py, f64>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
     codes: PyReadonlyArray1<'py, i32>,
     ncat: usize,
     x_range: (f64, f64),
@@ -177,23 +183,23 @@ fn points_mixing<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let m = mixing_measure(measure)?;
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (xs, ys, cs) = (x.as_slice()?, y.as_slice()?, codes.as_slice()?);
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let cs = codes.as_slice()?;
     let options = Options {
         parallel,
         ..Options::default()
     };
     let sel = selection.as_deref().map(|s| &s.0);
-    let grid = py
-        .detach(|| {
-            match sel {
-                Some(s) => datashader_core::selection::count_cat_selected(
-                    xs, ys, cs, ncat, s, &canvas, &options,
-                ),
-                None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
+    let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| {
+        match sel {
+            Some(s) => {
+                datashader_core::selection::count_cat_selected(xs, ys, cs, ncat, s, &canvas, &options)
             }
-            .map(|g| g.mixing(m))
-        })
-        .map_err(value_error)?;
+            None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
+        }
+        .map(|g| g.mixing(m))
+    }))
+    .map_err(value_error)?;
     let shape = grid.shape();
     grid_to_numpy(py, grid.data, shape)
 }
@@ -206,8 +212,8 @@ fn points_mixing<'py>(
 #[allow(clippy::too_many_arguments)]
 fn points_count_split<'py>(
     py: Python<'py>,
-    x: PyReadonlyArray1<'py, f64>,
-    y: PyReadonlyArray1<'py, f64>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
     selection: PyRef<'py, selection::Selection>,
     x_range: (f64, f64),
     y_range: (f64, f64),
@@ -216,15 +222,16 @@ fn points_count_split<'py>(
     parallel: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
     let options = Options {
         parallel,
         ..Options::default()
     };
     let sel = &selection.0;
-    let grid = py
-        .detach(|| datashader_core::selection::count_split(xs, ys, sel, &canvas, &options))
-        .map_err(value_error)?;
+    let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| {
+        datashader_core::selection::count_split(xs, ys, sel, &canvas, &options)
+    }))
+    .map_err(value_error)?;
     let shape = grid.shape();
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
@@ -234,8 +241,8 @@ fn points_count_split<'py>(
 #[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, parallel=true))]
 #[allow(clippy::too_many_arguments)]
 fn auto_strategy(
-    x: PyReadonlyArray1<'_, f64>,
-    y: PyReadonlyArray1<'_, f64>,
+    x: &Bound<'_, PyAny>,
+    y: &Bound<'_, PyAny>,
     x_range: (f64, f64),
     y_range: (f64, f64),
     width: usize,
@@ -245,9 +252,11 @@ fn auto_strategy(
 ) -> PyResult<String> {
     let red = self::reduction(reduction)?;
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-    let strategy =
-        datashader_core::auto_strategy(red, xs, ys, &canvas, parallel).map_err(value_error)?;
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let strategy = with_floats!((&cx, &cy, None), |xs, ys, _vs| {
+        datashader_core::auto_strategy(red, xs, ys, &canvas, parallel)
+    })
+    .map_err(value_error)?;
     Ok(strategy.to_string())
 }
 
@@ -261,6 +270,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;
     m.add_function(wrap_pyfunction!(selection::select, m)?)?;
     m.add_function(wrap_pyfunction!(query::query, m)?)?;
+    m.add_function(wrap_pyfunction!(columns::_ipc_layout, m)?)?;
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
     m.add_class::<order::RowOrder>()?;

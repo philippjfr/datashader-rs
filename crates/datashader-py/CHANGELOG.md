@@ -6,6 +6,7 @@ datashader-rs on PyPI.
 
 First release.
 
+- `read_ipc` reads Arrow IPC streams and files without pyarrow into numpy arrays that view the input; `points_aggregate`, `points_count_cat`, `points_count_split` and `auto_strategy` take float32 as well as float64 columns.
 - `points_aggregate` and `points_count_cat` over numpy arrays with datashader's pixel mapping, single-threaded or parallel, with the GIL released.
 - `datashader_rs.tf`: `shade`, `spread`, `dynspread` and `set_background` with the same pixels as `datashader.transfer_functions`, optionally multi-threaded.
 - `datashader_rs.gpu`: aggregation and `count_cat` on any GPU through wgpu (Vulkan, Metal, DX12), on the WGSL kernels shared with datashader-js, with resident `Points`.

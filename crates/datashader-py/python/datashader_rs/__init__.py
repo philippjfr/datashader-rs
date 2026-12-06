@@ -15,6 +15,7 @@ for clients that shade the aggregate themselves and encodes it in the aggregate 
 `points_count_split` counts selected and unselected rows as two categories per pixel.
 `mixing` and `points_mixing` reduce per-category counts to the entropy or purity of each
 pixel, for checking how well batches or samples mix in an embedding.
+`read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 """
 
 from ._native import (
@@ -36,10 +37,12 @@ from ._native import (
     query,
     select,
 )
+from .arrow import ArrowTable, read_ipc
 from .server import AggregationService
 
 __all__ = [
     "AggregationService",
+    "ArrowTable",
     "RowOrder",
     "Selection",
     "SpatialIndex",
@@ -56,5 +59,6 @@ __all__ = [
     "points_count_split",
     "points_mixing",
     "query",
+    "read_ipc",
     "select",
 ]
