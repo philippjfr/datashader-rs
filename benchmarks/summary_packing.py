@@ -1,6 +1,7 @@
 """Bytes of census predominance frames on the wire: the current 3 x u32 planes against byte planes.
 
-    CENSUS_DATA=~/data/census/npy CENSUS_BACKEND=cpu python benchmarks/summary_packing.py [--out packing.json]
+    CENSUS_DATA=~/data/census/npy CENSUS_BACKEND=cpu \
+        python benchmarks/summary_packing.py [--out packing.json]
 
 Asks the census service (examples/bokeh/census_hybrid) for predominance summaries of views from
 the whole US down to a few blocks of Manhattan, at the frame sizes max_server_pixels allows for
@@ -23,20 +24,30 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "bokeh" / "census_hybrid"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "examples" / "bokeh" / "census_hybrid")
+)
 from census_data import dataset  # noqa: E402
-
 from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel  # noqa: E402
 from datashader_bokeh.wire import HEADER, decode_aggregate  # noqa: E402
 
 MANHATTAN = (-8_236_000.0, 4_975_000.0)
 # Half the width of each view in metres, from the whole US to a few blocks.
-VIEWS = {"us": None, "state": 600_000, "metro": 60_000, "city": 12_000, "neighbourhood": 3_000, "blocks": 600}
+VIEWS = {
+    "us": None,
+    "state": 600_000,
+    "metro": 60_000,
+    "city": 12_000,
+    "neighbourhood": 3_000,
+    "blocks": 600,
+}
 SCREENS = {"1500x900": (3000, 1800), "3840x2160": (7680, 4320)}
 
 
 def deflate(planes):
-    body = b"".join(np.frombuffer(p.tobytes(), np.uint8).reshape(-1, p.itemsize).T.tobytes() for p in planes)
+    body = b"".join(
+        np.frombuffer(p.tobytes(), np.uint8).reshape(-1, p.itemsize).T.tobytes() for p in planes
+    )
     return len(zlib.compress(body, 1))
 
 
@@ -52,7 +63,9 @@ def main():
     x0, x1, y0, y1 = ds.bounds
     rows = []
     for screen, (dw, dh) in SCREENS.items():
-        w, h = capped_frame_size(dw, dh, 4_000_000, 64 * 2**20, frame_bytes_per_pixel("count_cat", 5, "predominance"))
+        w, h = capped_frame_size(
+            dw, dh, 4_000_000, 64 * 2**20, frame_bytes_per_pixel("count_cat", 5, "predominance")
+        )
         for name, half in VIEWS.items():
             if half is None:
                 xr, yr = [x0, x1], [y0, y1]
@@ -76,7 +89,9 @@ def main():
             assert header["agg"] == "predominance", header["agg"]
             total, outside, dominant = planes
             largest = total - outside
-            purity = np.where(total > 0, np.rint(255 * largest / np.maximum(total, 1)), 0).astype(np.uint8)
+            purity = np.where(total > 0, np.rint(255 * largest / np.maximum(total, 1)), 0).astype(
+                np.uint8
+            )
             row = {
                 "screen": screen,
                 "view": name,
