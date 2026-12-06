@@ -102,6 +102,10 @@ Workers do not see the page's import map, so the backend resolves `datashader-wa
 
 Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker and give exactly the `'wasm'` backend's aggregates. Split datasets give the same `count`, `count_cat`, `min`, `max` and selections; `sum` and `mean` add float64 partial sums pairwise, which can change the float32 result in the last bit. `Points.write` posts the rows to the workers and returns at once; later requests see them. The columns passed to `upload` and `write` are copied, so the caller keeps them; that copy, `upload`'s pass for the data minimum and a copy of each finished aggregate (so the workers can reuse their buffers) are the only work left on the main thread.
 
+`memoryLimit` applies to each shard's grid. While merging, a worker holds its own partial grid and the one it receives, so a sharded aggregate can briefly use up to about two grids per worker at once, more than the single grid `'wasm'` allocates.
+
+`'auto'` picks `'worker'` over `'wasm'` whenever both are registered, to keep the main thread free. A single `'wasm'` aggregate is faster on small datasets (about 6 against 10 ms at 1e6 points into 1200x800); pass `registerWorkerBackend({ auto: false })` to keep `'auto'` on `'wasm'` and choose `'worker'` explicitly for large uploads.
+
 ### Bundles
 
 `datashader-js/bundle` (`dist/datashader.mjs`) has WebGPU and the JS CPU loop. `datashader-js/bundle-wasm` (`dist/datashader-wasm.mjs`, 85 KB gzipped against 36 KB) also has the WASM backend registered, with the `.wasm` embedded, so one file gives WebGPU, WASM and the JS fallback without another request. Both have a `.min` variant.
