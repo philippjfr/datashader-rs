@@ -18,6 +18,8 @@ def aggregate(data, request, x="x", y="y"):
     px, py = (xs - ox).astype(f), (ys - oy).astype(f)
     (x0, x1), (y0, y1) = request["x_range"], request["y_range"]
     w, h, agg = request["width"], request["height"], request["agg"]
+    if agg in ("entropy", "purity"):
+        return mixing(aggregate(data, {**request, "agg": "count_cat"}, x, y), agg)
     xlo, xhi, ylo, yhi = f(x0 - ox), f(x1 - ox), f(y0 - oy), f(y1 - oy)
     sx, sy = f(w / (x1 - x0)), f(h / (y1 - y0))
     keep = (xlo <= px) & (px <= xhi) & (ylo <= py) & (py <= yhi)
@@ -50,6 +52,25 @@ def aggregate(data, request, x="x", y="y"):
     out = out.astype(f)
     out[cnt == 0] = np.nan
     return out.reshape(h, w)
+
+
+def mixing(counts, measure):
+    """Entropy or purity of each pixel's counts as float32, NaN when empty, summed in category
+    order like datashader-js."""
+    c = counts.astype(np.float64)
+    total = c.sum(-1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if measure == "purity":
+            out = c.max(-1) / total
+        else:
+            h = np.zeros(total.shape)
+            for k in range(c.shape[-1]):
+                p = c[..., k] / total
+                h -= np.where(c[..., k] > 0, p * np.log(np.where(c[..., k] > 0, p, 1)), 0)
+            out = np.clip(h / np.log(c.shape[-1]), 0, 1) if c.shape[-1] > 1 else np.zeros(total.shape)
+    out = out.astype(np.float32)
+    out[total == 0] = np.nan
+    return out
 
 
 def inside_polygon(xs, ys, polygon):

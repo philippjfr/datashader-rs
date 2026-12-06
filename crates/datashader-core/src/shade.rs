@@ -911,7 +911,11 @@ pub(crate) fn interp(x: f64, xp: &[f64], fp: &[f64], left: f64, right: Option<f6
 }
 
 /// `(0..n).map(f).collect()`, on rayon when `parallel`.
-pub(crate) fn pmap<U: Send>(n: usize, parallel: bool, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
+pub(crate) fn pmap<U: Send>(
+    n: usize,
+    parallel: bool,
+    f: impl Fn(usize) -> U + Sync + Send,
+) -> Vec<U> {
     #[cfg(feature = "parallel")]
     if parallel {
         use rayon::prelude::*;

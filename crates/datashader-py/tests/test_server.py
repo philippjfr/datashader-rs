@@ -5,7 +5,14 @@ import datashader as ds
 import numpy as np
 import pandas as pd
 import pytest
-from datashader_rs import AggregationService, Selection, decode_aggregate, encode_aggregate, server
+from datashader_rs import (
+    AggregationService,
+    Selection,
+    decode_aggregate,
+    encode_aggregate,
+    mixing,
+    server,
+)
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
 WIDTH, HEIGHT = 41, 27
@@ -79,6 +86,21 @@ def test_service_count_cat_matches_datashader(df):
     np.testing.assert_array_equal(agg, expected)
     totals = agg.sum(axis=2)
     assert header["span"] == (totals[totals > 0].min(), totals.max())
+
+
+@pytest.mark.parametrize("value_dtype", ["float64", "float32"])
+@pytest.mark.parametrize("measure", ["entropy", "purity"])
+def test_service_entropy_and_purity(df, measure, value_dtype):
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, value_dtype=value_dtype)
+    agg, header = decode_aggregate(svc.handle(request(measure, "cat")))
+    counts = svc.aggregate(request("count_cat", "cat"))
+    expected = mixing(counts, measure).astype(value_dtype)
+    assert header["reduction"] == measure and header["ncat"] == 0
+    assert agg.dtype == np.dtype(value_dtype) and agg.shape == (HEIGHT, WIDTH)
+    np.testing.assert_array_equal(agg, expected)
+    assert np.isnan(agg[counts.sum(-1) == 0]).all()
+    with pytest.raises(ValueError, match="categorical column"):
+        svc.handle(request(measure, None))
 
 
 def test_float32_columns_match_float64_mapping(df):

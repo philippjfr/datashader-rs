@@ -8,7 +8,7 @@ export const AGGREGATE_WIRE_HEADER_BYTES = 96;
 export const AGGREGATE_WIRE_MAX_BYTES = 2 ** 31;
 
 const MAGIC = [0x44, 0x53, 0x41, 0x47]; // "DSAG"
-const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat'];
+const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat', 'entropy', 'purity'];
 const DTYPES = ['uint32', 'float32', 'float64'];
 const DTYPE_SIZE = [4, 4, 8];
 const CODECS = ['none', 'deflate'];
@@ -19,7 +19,7 @@ const FILTER_SHUFFLE = 2;
  * @typedef {object} AggregateWireHeader
  * @property {number} version
  * @property {number} headerBytes
- * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat'} reduction
+ * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat' | 'entropy' | 'purity'} reduction
  * @property {'uint32' | 'float32' | 'float64'} dtype
  * @property {'none' | 'deflate'} codec
  * @property {number} filters Bitmask: 1 delta, 2 byte shuffle.

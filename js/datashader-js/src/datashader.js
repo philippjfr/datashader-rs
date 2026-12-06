@@ -17,7 +17,7 @@
 
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
-import { DEFAULT_LIGHTNESS, SHADINGS, shadeLightness } from './oklab.js';
+import { DEFAULT_LIGHTNESS, SHADINGS, entropyAt, shadeLightness } from './oklab.js';
 import { GpuSpread } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
@@ -143,6 +143,25 @@ export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'e
  * @type {readonly Reduction[]}
  */
 export const MIXING_REDUCTIONS = Object.freeze(['entropy', 'purity']);
+
+// entropy or purity of each cell of cell-major category counts, NaN for empty cells
+// (datashader_core::Mixing).
+function mixingOf(counts, ncat, measure) {
+  const n = counts.length / ncat;
+  // Float32Array like the WebGPU and WASM backends.
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let total = 0;
+    let max = 0;
+    for (let k = 0; k < ncat; k++) {
+      const c = counts[i * ncat + k];
+      total += c;
+      if (c > max) max = c;
+    }
+    out[i] = total === 0 ? NaN : measure === 'purity' ? max / total : entropyAt(counts, i, ncat, total);
+  }
+  return out;
+}
 
 /**
  * Reductions of the JS CPU backend. The backend is frozen as the fallback for pages that cannot
@@ -1394,7 +1413,7 @@ export class Canvas {
    * of codes in [0, ncat); other codes are skipped) into a (height, width, ncat) aggregate.
    * With a resident `x`, the categories uploaded with it are used. `agg: 'entropy'` and
    * `'purity'` reduce those per-category counts to one float per pixel (see
-   * {@link MIXING_REDUCTIONS}); they run on the webgpu and wasm backends.
+   * {@link MIXING_REDUCTIONS}); the JS CPU backend computes them from a count_cat aggregate.
    *
    * @param {NumericArray | Points} x
    * @param {NumericArray | null} [y]
@@ -1436,7 +1455,10 @@ export class Canvas {
     if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
     const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
     try {
-      if (!pts.reductions.includes(agg)) {
+      // Backends without entropy and purity (the frozen JS CPU loop) reduce a count_cat
+      // aggregate here instead.
+      const viaCounts = MIXING_REDUCTIONS.includes(agg) && !pts.reductions.includes(agg) && pts.reductions.includes('count_cat');
+      if (!pts.reductions.includes(agg) && !viaCounts) {
         throw new NotSupportedError(`agg '${agg}'`, pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
       }
       if (agg !== 'count' && !byCat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
@@ -1465,7 +1487,8 @@ export class Canvas {
       const yRange = this.yRange ?? (bounds ? [bounds[2], bounds[3]] : dataRange(pts, 'y'));
       const t0 = performance.now();
       const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode };
-      const res = await pts.aggregate(this.width, this.height, xRange, yRange, agg, opts);
+      let res = await pts.aggregate(this.width, this.height, xRange, yRange, viaCounts ? 'count_cat' : agg, opts);
+      if (viaCounts) res = { ...res, data: mixingOf(res.data, pts.ncat, agg) };
       const timings = { aggregate_ms: performance.now() - t0 };
       return new Aggregate({
         ...res,

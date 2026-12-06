@@ -23,7 +23,9 @@ from .capabilities import CAPABILITIES_VERSION, ClientCapabilities
 MODES = ("auto", "client", "server")
 
 #: Reductions datashader-js aggregates in the browser, on every backend.
-CLIENT_REDUCTIONS = frozenset({"count", "sum", "mean", "min", "max", "count_cat"})
+CLIENT_REDUCTIONS = frozenset({"count", "sum", "mean", "min", "max", "count_cat", "entropy", "purity"})
+#: Reductions that count points per category.
+CATEGORICAL_REDUCTIONS = frozenset({"count_cat", "entropy", "purity"})
 #: Geometries datashader-js aggregates in the browser.
 CLIENT_GEOMETRIES = frozenset({"points"})
 #: Most categories a client count_cat aggregate may have (datashader-js ``MAX_CATEGORIES``).
@@ -141,14 +143,14 @@ def unsupported(reduction: str, geometry: str = "points", ncat: int | None = Non
         return f"the browser aggregates points only, not {geometry}"
     if reduction not in CLIENT_REDUCTIONS:
         return f"the browser has no {reduction} reduction"
-    if reduction == "count_cat" and ncat is not None and ncat > CLIENT_MAX_CATEGORIES:
-        return f"count_cat in the browser takes at most {CLIENT_MAX_CATEGORIES} categories, not {ncat}"
+    if reduction in CATEGORICAL_REDUCTIONS and ncat is not None and ncat > CLIENT_MAX_CATEGORIES:
+        return f"{reduction} in the browser takes at most {CLIENT_MAX_CATEGORIES} categories, not {ncat}"
     return None
 
 
 def _columns(reduction):
     """Columns besides x and y the browser needs: (values, codes)."""
-    return reduction in ("sum", "mean", "min", "max"), reduction == "count_cat"
+    return reduction in ("sum", "mean", "min", "max"), reduction in CATEGORICAL_REDUCTIONS
 
 
 def effective_mbps(capabilities: ClientCapabilities | None, limits: Limits = DEFAULT_LIMITS) -> float | None:
@@ -281,7 +283,7 @@ def resolve(
 def resolve_for(renderer, rows: int, **kwargs) -> Decision:
     """:func:`resolve` with the reduction, categories and capabilities of a ``DatashaderRenderer``."""
     kwargs.setdefault("reduction", renderer.agg)
-    if renderer.agg == "count_cat" and renderer.categories is not None:
+    if renderer.agg in CATEGORICAL_REDUCTIONS and renderer.categories is not None:
         kwargs.setdefault("ncat", len(renderer.categories))
     kwargs.setdefault("capabilities", renderer.client_capabilities)
     return resolve(rows, **kwargs)

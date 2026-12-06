@@ -3,8 +3,8 @@
 
 use std::borrow::Cow;
 
-use datashader_core::shade::{self as core_shade, Cells, Colormap, How, Rgb, ShadeOptions};
 use datashader_core::predominance as core_pred;
+use datashader_core::shade::{self as core_shade, Cells, Colormap, How, Rgb, ShadeOptions};
 use datashader_core::spread::{self as core_spread, ArrayOp, ImageOp, SpreadMask};
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};

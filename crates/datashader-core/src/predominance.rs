@@ -313,7 +313,13 @@ mod tests {
         let r = rgb_to_oklab([255, 0, 0]);
         assert!((r.l - 0.627955).abs() < 1e-4, "{r:?}");
         assert!((r.a - 0.224863).abs() < 1e-4 && (r.b - 0.125846).abs() < 1e-4);
-        for c in [[255, 0, 0], [0, 255, 255], [12, 200, 90], [0, 0, 0], [128, 128, 128]] {
+        for c in [
+            [255, 0, 0],
+            [0, 255, 255],
+            [12, 200, 90],
+            [0, 0, 0],
+            [128, 128, 128],
+        ] {
             let lab = rgb_to_oklab(c);
             let hc = HueChroma::of(lab);
             assert_eq!(oklch_to_rgb(lab.l, hc, hc.chroma), c);
@@ -342,10 +348,17 @@ mod tests {
         let img = shade_predominance(&counts, 1, 4, 2, &colors, (0.3, 0.9), &opts).unwrap();
         let px: Vec<[u8; 4]> = img.data.iter().map(|&p| unpack(p)).collect();
         assert_eq!(px[3], [0; 4]);
-        let lab: Vec<Oklab> = px[..3].iter().map(|p| rgb_to_oklab([p[0], p[1], p[2]])).collect();
+        let lab: Vec<Oklab> = px[..3]
+            .iter()
+            .map(|p| rgb_to_oklab([p[0], p[1], p[2]]))
+            .collect();
         assert!((lab[0].l - 0.3).abs() < 0.01 && (lab[1].l - 0.9).abs() < 0.01);
         assert!(lab[0].a > 0.05, "pure red keeps its hue: {:?}", lab[0]);
-        assert!(lab[2].a.hypot(lab[2].b) < 0.005, "an even split is grey: {:?}", lab[2]);
+        assert!(
+            lab[2].a.hypot(lab[2].b) < 0.005,
+            "an even split is grey: {:?}",
+            lab[2]
+        );
         assert!(px[..3].iter().all(|p| p[3] == 255));
     }
 

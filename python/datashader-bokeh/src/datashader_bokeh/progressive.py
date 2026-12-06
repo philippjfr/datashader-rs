@@ -112,7 +112,7 @@ def extra_bytes_per_row(renderer, columns, limits=DEFAULT_LIMITS) -> int:
     """Bytes per row ``columns`` take beyond what the resolver assumes for the renderer's reduction."""
     assumed = 2 * limits.coordinate_bytes
     assumed += limits.value_bytes * (renderer.agg in ("sum", "mean", "min", "max"))
-    assumed += limits.code_bytes * (renderer.agg == "count_cat")
+    assumed += limits.code_bytes * (renderer.agg in ("count_cat", "entropy", "purity"))
     sent = sum(col.dtype.itemsize for col in columns.values())
     return max(sent - assumed, 0)
 
