@@ -21,6 +21,7 @@ live labeling followed by a `points_count_cat` re-render.
 """
 
 from ._native import (
+    Pyramid,
     RowOrder,
     Selection,
     SpatialIndex,
@@ -46,6 +47,7 @@ from .server import AggregationService
 __all__ = [
     "AggregationService",
     "ArrowTable",
+    "Pyramid",
     "RowOrder",
     "Selection",
     "SpatialIndex",

@@ -11,6 +11,7 @@ backend; ``"cpu"`` is the Rust core on rayon, ``"gpu"`` the native wgpu host of
 from __future__ import annotations
 
 import inspect
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,7 @@ import numpy as np
 
 from ._native import (
     WIRE_VERSION,
+    Pyramid,
     Selection,
     SpatialIndex,
     decode_aggregate,
@@ -323,6 +325,7 @@ class AggregationService:
         value_dtype: str | None = None,
         origin=None,
         index_share: float = 0.1,
+        pyramid_budget: int = 256 << 20,
     ):
         self.x = _float_column(x)
         self.y = _float_column(y, self.x.dtype)
@@ -363,6 +366,10 @@ class AggregationService:
         if not 0 <= index_share <= 1:
             raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
         self.index_share = float(index_share)
+        self.pyramid_budget = int(pyramid_budget)
+        self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
+        self._pyramid_lock = threading.Lock()
+        self._pyramid_builds: set[tuple[str, str | None]] = set()
 
     def __len__(self) -> int:
         return len(self.x)
@@ -464,6 +471,124 @@ class AggregationService:
             codec=self.codec,
             level=self.level,
         )
+
+    def _columns_for(self, reduction: str, column: str | None):
+        """The binned values or codes a reduction reads: ``(values, codes, ncat)``."""
+        if reduction == "count_cat":
+            if column not in self._categories:
+                raise ValueError(f"count_cat needs a categorical column, got {column!r}")
+            codes, ncat = self._categories[column]
+            return None, np.ascontiguousarray(codes, dtype=np.int32), ncat
+        if column is None:
+            if reduction != "count":
+                raise ValueError(f"{reduction} needs a values column")
+            return None, None, None
+        if column not in self._values:
+            raise ValueError(f"unknown values column {column!r}")
+        values = self._values[column]
+        if self.origin is not None and values.dtype != np.float32:
+            values = values.astype(np.float32)
+        return values, None, None
+
+    def pyramid(
+        self, reduction: str, column: str | None = None, *, build: bool = True
+    ) -> Pyramid | None:
+        """The aggregate pyramid (`Pyramid`) of a reduction, built on first use and kept.
+
+        It aggregates what `aggregate` bins (the offsets from ``origin`` when it is set) and
+        takes at most ``pyramid_budget`` bytes; None when that is 0 or, with ``build=False``,
+        while it is not built yet. Safe to call from several threads: one of them builds.
+        """
+        key = (reduction, column)
+        if self.pyramid_budget <= 0:
+            return None
+        if key in self._pyramids or not build:
+            return self._pyramids.get(key)
+        with self._pyramid_lock:
+            if key not in self._pyramids:
+                values, codes, ncat = self._columns_for(reduction, column)
+                if (
+                    self.origin is not None
+                    and values is not None
+                    and values.dtype != self._bx.dtype
+                ):
+                    values = values.astype(self._bx.dtype)
+                try:
+                    p = Pyramid(
+                        self._bx,
+                        self._by,
+                        reduction,
+                        values=values,
+                        codes=codes,
+                        ncat=ncat,
+                        budget=self.pyramid_budget,
+                    )
+                except ValueError:
+                    p = None
+                self._pyramids[key] = p
+        return self._pyramids[key]
+
+    def preview(
+        self,
+        request: AggregateRequest | Mapping[str, Any],
+        *,
+        min_rows: int = 1_000_000,
+        max_coarsening: float = 4.0,
+    ) -> bytes | None:
+        """An instant approximation of `handle`'s answer from the aggregate pyramid, or None.
+
+        The aggregate is exact on the pyramid's grid, whose cells are no smaller than the
+        request's pixels and at most twice their size (unless the pyramid's base is coarser),
+        and covers the requested ranges with whole cells; the encoded ranges are those of the
+        cells, and the id is the request's, so a client draws it in place and replaces it with
+        the exact aggregate when that arrives. None when the pyramid is not built yet (the
+        first call starts building it on a background thread), its base is more than
+        ``max_coarsening`` pixels across, or the spatial index (once built) finds fewer than
+        ``min_rows`` rows in the view, where the exact aggregate is cheap.
+        """
+        req = (
+            request
+            if isinstance(request, AggregateRequest)
+            else AggregateRequest.from_dict(request)
+        )
+        p = self.pyramid(req.reduction, req.column, build=False)
+        if p is None:
+            self._build_in_background(req.reduction, req.column)
+            return None
+        if self._index is not None and min_rows > 0:
+            if (
+                self._index.count_box(tuple(req.x_range), tuple(req.y_range), limit=min_rows)
+                < min_rows
+            ):
+                return None
+        ox, oy = self.origin if self.origin is not None else (0.0, 0.0)
+        f = p.query(
+            (req.x_range[0] - ox, req.x_range[1] - ox),
+            (req.y_range[0] - oy, req.y_range[1] - oy),
+            req.width,
+            req.height,
+            max_coarsening,
+        )
+        if f is None:
+            return None
+        agg = f["data"]
+        if agg.dtype.kind == "f" and agg.dtype != self.value_dtype:
+            agg = agg.astype(self.value_dtype)
+        x_range = (f["x_range"][0] + ox, f["x_range"][1] + ox)
+        y_range = (f["y_range"][0] + oy, f["y_range"][1] + oy)
+        return encode_aggregate(
+            agg, req.reduction, x_range, y_range, id=req.id, codec=self.codec, level=self.level
+        )
+
+    def _build_in_background(self, reduction: str, column: str | None) -> None:
+        key = (reduction, column)
+        with self._pyramid_lock:
+            if self.pyramid_budget <= 0 or key in self._pyramids or key in self._pyramid_builds:
+                return
+            self._pyramid_builds.add(key)
+        threading.Thread(
+            target=self.pyramid, args=key, daemon=True, name="datashader-pyramid"
+        ).start()
 
     @property
     def index(self) -> SpatialIndex:

@@ -1,0 +1,114 @@
+# Interactivity: instant preview, exact refinement
+
+Every interaction gets an immediate approximate answer, then exact results replace it. This
+note says which stages that takes, what each may cost, who owns it and what crosses the wire.
+The target is the 306M-point census in the Bokeh hybrid renderer (H12) feeling instant at
+every zoom; the NYC taxi data (11.8M) is the second test case.
+
+## Where the time goes today
+
+A pan or zoom in server mode (`DatashaderRenderer` with `ViewportHybrid`):
+
+1. The browser stretches the last frame to the new range at once (`_paint`), so the first
+   response already costs nothing. Areas the last frame did not cover stay blank.
+2. After a 50 ms debounce it sends `aggregate_request`.
+3. The server aggregates every point (`AggregationService.handle`), encodes (deflate) and sets
+   `aggregate_response`. Bokeh runs the callback on its event loop, so a slow aggregate blocks
+   every later request, which then all run in order even though only the last one matters.
+4. The browser decodes, drops responses older than the last one drawn, and shades.
+
+Step 3 is the problem. Aggregation costs grow with the points in the view, not with the
+pixels, so a wide view of the census scans all 306M rows (count_cat on the CPU: around a
+second), and a burst of wheel events queues that many seconds of work.
+
+Two candidate techniques do not help with that cost:
+
+- A lower-resolution frame first (1/4 or 1/8 of the cells) is not 16-64x cheaper to
+  aggregate: the work is one scattered write per point at any resolution. It only saves
+  encoding, transfer and shading, which are already small next to the aggregate.
+- Coarse frames from a row sample do scale with the sample, but need rows in an order where
+  every k-th row of a range is a fair sample. That is H12's Hilbert ordering; until it lands, a
+  sample means a gather over random rows.
+
+What does make wide views cheap is that count, count_cat, sum, min and max (and mean, as sum
+and count) are exact under 2x2 pooling.
+
+## Stages
+
+| stage | answers | budget | owner |
+|---|---|---|---|
+| 0. transform | the last frame redrawn under the new view, a cached overview underneath where it does not reach | within the frame (< 16 ms), no request | browser (`datashader_renderer.ts`) |
+| 1. pyramid preview | an exact aggregate on the pyramid's grid, at most 2x coarser than the view | server < 20 ms + transfer | server (`datashader_core::pyramid`, `AggregationService.preview`) |
+| 2. exact | the aggregate on the view's own grid | target < 100 ms; never blocks a newer stage 1 | server (spatial index, GPU: H12) or the browser inside a shipped box (H11) |
+
+Stage 1 is skipped where the pyramid runs out (views finer than its base cells), and stage 2
+where the browser holds the rows (`resident_region`), which is already instant.
+
+### Aggregate pyramid
+
+`datashader_core::pyramid::Pyramid` aggregates the whole dataset once onto a square base grid
+of 2^B x 2^B cells over the data's extent (B from a memory budget; 2^12 cells a side with 5
+categories is 320 MB), then pools it 2x2 into every coarser level. Levels are related by
+powers of two, so the bin of a point at a coarser level is exactly its base bin shifted
+right: each level equals `count_cat` (or `aggregate`) run directly on that level's canvas, bit
+for bit.
+
+A query takes the view's ranges and pixel size and picks the finest level whose cells are no
+smaller than a pixel (so the frame is at most 2x coarser per axis and drawing it stretched
+never drops a cell). It returns the level's cells covering the view, with the ranges they
+cover, or nothing when even the base cells are more than 4x a pixel. The cost is one copy of
+the output cells, independent of the number of points.
+
+Building costs one full-view aggregation, once, plus a third of the base grid's memory for the
+coarser levels. A data change (streaming, a filter) rebuilds it; selections are answered by
+stage 2 only.
+
+### Latest-wins scheduling
+
+`DatashaderRenderer.on_aggregate_request(callback, background=True, preview=...)` (the
+background queue is H12's, #59) answers a request with the pyramid preview immediately, inside
+the Bokeh callback, and runs the exact aggregate on a worker thread, one at a time. A request
+that arrives meanwhile replaces the one waiting, and an answer overtaken by a newer request is
+dropped unsent. So a burst of wheel events costs at most two exact aggregates, and every
+intermediate view still gets its preview.
+
+## The wire
+
+No format change. A preview is an ordinary v1 aggregate (`docs/aggregate-wire-format.md`)
+whose `x_range` and `y_range` are the pyramid cells it covers rather than the requested
+ranges, carrying the request's id. The exact aggregate follows with the same id and replaces
+it, which the browser already does for a response with the id it drew last. The browser draws
+every frame at the ranges in its header, so a preview lands in the right place. Renderer stats
+gain `previews` and per-request timings (request to first pixel, request to exact).
+
+## Later stages, in order of expected payoff
+
+1. Overview underlay (browser): keep the first whole-extent frame and draw it under the
+   stretched last frame, so zooming out or panning past the edge shows coarse data instead of
+   blank. Cheap, purely client-side.
+2. Stable colour across stages (with B7, T148): the preview's cells cover up to 4x the area of
+   a pixel, so linear and log spans jump by up to 4x when the exact frame lands. Normalise the
+   preview by the cell-to-pixel area ratio for display, keep eq_hist's breakpoints from the
+   previous frame until the exact one lands, and cross-fade.
+3. Margins: the exact stage aggregates the view widened by a quarter on each side at the same
+   pixel density, so small pans reveal computed pixels. Costs 2.25x cells, and only pays where
+   aggregation is cheap per point (the spatial index, the GPU).
+4. Lazy deep levels: pyramid tiles finer than the base, built on demand from the rows the
+   spatial index finds in the tile and cached under a byte budget, so stage 1 also covers city
+   and neighbourhood zoom.
+5. Sampled streaming (after H12's Hilbert ordering): for views where the pyramid runs out and
+   the box exceeds the browser budget, aggregate every k-th row of the view's row ranges,
+   scaled by 1/fraction, then stream further rows as additive partial aggregates.
+6. Speculation: prefetch the exact frame for the next zoom level around the cursor and
+   neighbouring pans along the pan velocity while idle. Only worth it once exact frames are
+   cheap enough that wasted ones do not delay real ones.
+
+The resident overview sample (a stratified 1-5M-row sample kept in the browser) overlaps with
+the pyramid preview and the shipped boxes; it is not planned unless the network round trip
+turns out to dominate stage 1.
+
+## Measuring
+
+Each stage reports, per scripted pan/zoom trace: time from request to first pixel, time to the
+exact frame, server frames computed and skipped, and frames dropped. Numbers come from the
+laptop browser; the census runs on the desktop server (H12), the taxi data locally.

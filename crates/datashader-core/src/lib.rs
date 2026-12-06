@@ -56,6 +56,7 @@ pub mod index;
 mod kernels;
 mod layout;
 mod mixing;
+pub mod pyramid;
 mod reduction;
 pub mod selection;
 pub mod shade;

@@ -75,6 +75,12 @@ class ViewportHybrid:
     ``background=True`` answers requests on a worker thread and drops answers to views the
     browser has already left (see :meth:`DatashaderRenderer.on_aggregate_request`).
 
+    With ``preview_frames`` (and the built-in service) each request is first answered from the
+    service's aggregate pyramid (``AggregationService.preview``), built in the background at
+    start: an exact aggregate on a grid at most twice as coarse as the view, sent at once, which
+    the exact aggregate replaces when it is done. Views with fewer than ``preview_min_rows`` rows
+    are cheap to aggregate exactly and get no preview.
+
     ``region`` is the box the browser holds, or None; ``shipped`` counts the boxes sent and
     ``shipped_rows`` their rows.
     """
@@ -92,6 +98,8 @@ class ViewportHybrid:
         serve_rows: bool | None = None,
         limits=DEFAULT_LIMITS,
         background: bool = False,
+        preview_frames: bool = True,
+        preview_min_rows: int = 1_000_000,
     ):
         if margin < 0:
             raise ValueError(f"margin must be non-negative, got {margin}")
@@ -131,7 +139,15 @@ class ViewportHybrid:
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.resident_region = None
         renderer.aggregation = "server"
-        renderer.on_aggregate_request(self._answer, background=background)
+        self.service = service
+        preview = None
+        if preview_frames and aggregate is None and service is not None:
+            preview = lambda request: service.preview(  # noqa: E731
+                {**request, "origin": self.origin}, min_rows=preview_min_rows
+            )
+            column = renderer.category if renderer.agg == "count_cat" else renderer.values
+            service._build_in_background(renderer.agg, column)
+        renderer.on_aggregate_request(self._answer, background=background, preview=preview)
         # The rows follow the aggregate that answers the same request.
         renderer.on_aggregate_answered(lambda request: self._ship())
         if serve_rows is None:
