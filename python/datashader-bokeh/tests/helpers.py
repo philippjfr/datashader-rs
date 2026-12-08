@@ -161,3 +161,89 @@ def compare(actual, ref, inked=False):
         # Painted means coloured: grid lines, ticks and the frame outline are grey.
         keep &= (ref[:h, :w, 3] > 0) | (act.max(axis=-1) - act.min(axis=-1) > 24)
     return (diff[keep] <= 8).mean(), diff[keep].mean()
+
+
+# Zoom-to-points: the rows in a view, and the state of the first DatashaderRenderer and its
+# points renderer.
+
+
+def in_view(x, y, view):
+    (x0, x1), (y0, y1) = view
+    return np.flatnonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
+
+
+POINTS_STATE_JS = """() => {
+  const {view, r} = window.__ds()
+  const glyph = r.model.points_renderer
+  const gv = view.views.find_one(glyph)
+  return {
+    points_mode: r.points_mode, busy: r.busy, stats: {...r.stats},
+    shown: r.points_shown == null ? [] : Array.from(r.points_shown),
+    drawn_rows: gv.all_indices.count,
+    marker_x: Array.from(glyph.data_source.get_column(r.model.x) ?? []),
+    selected: Array.from(glyph.data_source.selected.indices),
+  }
+}"""
+
+
+def zoom(page, view, switches=None):
+    """Sets the ranges and waits for the frame or markers of the new view."""
+    before = page.evaluate(POINTS_STATE_JS)["stats"]
+    (x0, x1), (y0, y1) = view
+    page.evaluate(
+        """([x0, x1, y0, y1]) => {
+      const {view} = window.__ds()
+      view.frame.x_range.setv({start: x0, end: x1})
+      view.frame.y_range.setv({start: y0, end: y1})
+    }""",
+        [x0, x1, y0, y1],
+    )
+    key = json_view(view)
+    page.wait_for_function(
+        """([key, switches]) => {
+      const {r} = window.__ds()
+      return !r.busy && r.last_key != null && r.last_key.startsWith(key) &&
+        (switches == null || r.stats.points_switches == switches)
+    }""",
+        arg=[key, switches],
+        timeout=30000,
+    )
+    page.wait_for_timeout(150)
+    state = page.evaluate(POINTS_STATE_JS)
+    state["before"] = before
+    return state
+
+
+def json_view(view):
+    (x0, x1), (y0, y1) = view
+    return f'[{{"xr":[{_num(x0)},{_num(x1)}],"yr":[{_num(y0)},{_num(y1)}]'
+
+
+def _num(v):
+    return str(int(v)) if float(v).is_integer() else repr(float(v))
+
+
+def pixel(page, x, y):
+    """RGBA of Bokeh's canvas at data point (x, y)."""
+    return page.evaluate(
+        """([x, y]) => {
+      const {view} = window.__ds()
+      const dpr = view.canvas_view.pixel_ratio
+      const sx = view.frame.x_scale.compute(x), sy = view.frame.y_scale.compute(y)
+      const ctx = view.canvas_view.primary.ctx
+      return Array.from(ctx.getImageData(Math.round(sx*dpr), Math.round(sy*dpr), 1, 1).data)
+    }""",
+        [x, y],
+    )
+
+
+def hex_rgb(c):
+    return [int(c[i : i + 2], 16) for i in (1, 3, 5)]
+
+
+def isolated_rows(data, rows, min_dist):
+    """Rows of `rows` with no other row within `min_dist`, so a marker's centre shows its colour."""
+    x, y = data["x"][rows], data["y"][rows]
+    d = np.hypot(x[:, None] - x[None, :], y[:, None] - y[None, :])
+    np.fill_diagonal(d, np.inf)
+    return rows[d.min(axis=1) > min_dist]

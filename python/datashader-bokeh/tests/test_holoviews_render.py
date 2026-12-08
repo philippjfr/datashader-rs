@@ -10,7 +10,18 @@ from bokeh.embed import file_html  # noqa: E402
 from bokeh.resources import INLINE  # noqa: E402
 
 from datashader_bokeh import DatashaderRenderer  # noqa: E402
-from helpers import BACKENDS, compare, grab_frame, open_page, reference  # noqa: E402
+from helpers import (  # noqa: E402
+    BACKENDS,
+    POINTS_STATE_JS,
+    compare,
+    grab_frame,
+    in_view,
+    isolated_rows,
+    open_page,
+    pixel,
+    reference,
+    zoom,
+)
 
 N = 1_000_000
 
@@ -85,3 +96,41 @@ def test_datashaded_points_match_datashader(browser, built):
     # The image is mostly inked (1e6 normal points), so the whole frame is compared.
     assert (ref[..., 3] > 0).mean() > 0.2
     assert same > 0.99
+
+
+# A sparse corner of the normal cloud: a few dozen rows, far below points_threshold.
+SPARSE_VIEW = ((2.5, 3.5), (2.5, 3.5))
+
+
+def test_zoomed_in_rows_are_drawn_as_markers(browser, built):
+    from PIL import ImageColor
+
+    r = built["renderer"]
+    glyph = r.points_renderer
+    assert r.points_threshold == 10_000 and glyph is not None
+    x, y = r.source.data["x"], r.source.data["y"]
+    page = open_page(browser, built["url"])
+    try:
+        frames = page.evaluate(POINTS_STATE_JS)["stats"]["frames"]
+        state = zoom(page, SPARSE_VIEW, switches=1)
+        rows = in_view(x, y, SPARSE_VIEW)
+        assert state["points_mode"] and state["shown"] == rows.tolist()
+        assert state["drawn_rows"] == len(rows) > 10
+        assert state["stats"]["frames"] == frames
+        color = glyph.glyph.fill_color
+        for row in isolated_rows({"x": x, "y": y}, rows, 0.03)[:10]:
+            if r.agg == "count_cat":
+                want = color.transform.palette[r.source.data[r.category][row]]
+                assert want == r.color_key[r.source.data[r.category][row]]
+            else:
+                want = color
+            rgba = pixel(page, x[row], y[row])
+            want = ImageColor.getrgb(want)[:3]
+            assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 3, (row, rgba, want)
+        state = zoom(page, ((-4, 4), (-4, 4)), switches=2)
+        assert not state["points_mode"] and state["drawn_rows"] == 0
+        assert state["stats"]["frames"] > frames
+        errors = [e for e in page.errors if not e.startswith("Failed to load resource")]
+        assert not errors, errors
+    finally:
+        page.close()

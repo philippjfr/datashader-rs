@@ -10,7 +10,7 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
-from helpers import BACKENDS, FRAME_JS, open_page
+from helpers import BACKENDS, POINTS_STATE_JS, hex_rgb, in_view, isolated_rows, open_page, pixel, zoom
 
 N = 1_000_000
 SPARSE = 20_000
@@ -30,11 +30,6 @@ def make_points(n=N, sparse=SPARSE):
     xy = np.concatenate([dense, background])
     cat = rng.integers(0, len(NAMES), n).astype(np.int16)
     return xy[:, 0], xy[:, 1], cat
-
-
-def in_view(x, y, view):
-    (x0, x1), (y0, y1) = view
-    return np.flatnonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
 
 
 @pytest.fixture(scope="module")
@@ -60,8 +55,8 @@ def built(request, server, pages_dir, data):
     fig.renderers.append(renderer)
     glyph = renderer.add_points(fig, threshold=data["threshold"], size=9, line_color=None)
     fig.add_tools(DatashaderHoverTool(renderers=[renderer]))
-    assert glyph.data_source is source
-    assert list(glyph.view.filter.indices) == []
+    assert glyph.data_source is not source
+    assert glyph.data_source.data == {"x": [], "y": [], "cat": []}
     name = f"points_{backend}.html"
     (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
     return {"url": f"{server}/{name}", "backend": backend}
@@ -74,92 +69,17 @@ def page(browser, built):
     pg.close()
 
 
-STATE_JS = """() => {
-  const {view, r} = window.__ds()
-  const glyph = r.model.points_renderer
-  const gv = view.views.find_one(glyph)
-  return {
-    points_mode: r.points_mode, busy: r.busy, stats: {...r.stats},
-    filter: Array.from(glyph.view.filter.indices ?? []),
-    drawn_rows: gv.all_indices.count,
-    selected: Array.from(r.model.source.selected.indices),
-  }
-}"""
-
-
-def zoom(page, view, switches=None):
-    """Sets the ranges and waits for the frame or markers of the new view."""
-    before = page.evaluate(STATE_JS)["stats"]
-    (x0, x1), (y0, y1) = view
-    page.evaluate(
-        """([x0, x1, y0, y1]) => {
-      const {view} = window.__ds()
-      view.frame.x_range.setv({start: x0, end: x1})
-      view.frame.y_range.setv({start: y0, end: y1})
-    }""",
-        [x0, x1, y0, y1],
-    )
-    key = json_view(view)
-    page.wait_for_function(
-        """([key, switches]) => {
-      const {r} = window.__ds()
-      return !r.busy && r.last_key != null && r.last_key.startsWith(key) &&
-        (switches == null || r.stats.points_switches == switches)
-    }""",
-        arg=[key, switches],
-        timeout=30000,
-    )
-    page.wait_for_timeout(150)
-    state = page.evaluate(STATE_JS)
-    state["before"] = before
-    return state
-
-
-def json_view(view):
-    (x0, x1), (y0, y1) = view
-    return '[{"xr":[%s,%s],"yr":[%s,%s]' % tuple(_num(v) for v in (x0, x1, y0, y1))
-
-
-def _num(v):
-    return str(int(v)) if float(v).is_integer() else repr(float(v))
-
-
-def pixel(page, x, y):
-    """RGBA of Bokeh's canvas at data point (x, y)."""
-    return page.evaluate(
-        """([x, y]) => {
-      const {view} = window.__ds()
-      const dpr = view.canvas_view.pixel_ratio
-      const sx = view.frame.x_scale.compute(x), sy = view.frame.y_scale.compute(y)
-      const ctx = view.canvas_view.primary.ctx
-      return Array.from(ctx.getImageData(Math.round(sx*dpr), Math.round(sy*dpr), 1, 1).data)
-    }""",
-        [x, y],
-    )
-
-
-def hex_rgb(c):
-    return [int(c[i : i + 2], 16) for i in (1, 3, 5)]
-
-
-def isolated_rows(data, rows, min_dist):
-    """Rows of `rows` with no other row within `min_dist`, so a marker's centre shows its colour."""
-    x, y = data["x"][rows], data["y"][rows]
-    d = np.hypot(x[:, None] - x[None, :], y[:, None] - y[None, :])
-    np.fill_diagonal(d, np.inf)
-    return rows[d.min(axis=1) > min_dist]
-
-
 def test_switches_to_markers_and_back(page, data):
-    state = page.evaluate(STATE_JS)
-    assert not state["points_mode"] and state["filter"] == [] and state["drawn_rows"] == 0
+    state = page.evaluate(POINTS_STATE_JS)
+    assert not state["points_mode"] and state["shown"] == [] and state["drawn_rows"] == 0
     frames = state["stats"]["frames"]
 
     state = zoom(page, SMALL, switches=1)
     expected = in_view(data["x"], data["y"], SMALL)
     assert state["points_mode"]
-    assert state["filter"] == expected.tolist()
+    assert state["shown"] == expected.tolist()
     assert state["drawn_rows"] == len(expected)
+    assert state["marker_x"] == data["x"][expected].tolist()
     assert state["stats"]["points_rows"] == len(expected)
     into = state["stats"]
     # No image was shaded for the zoomed view.
@@ -174,7 +94,7 @@ def test_switches_to_markers_and_back(page, data):
 
     state = zoom(page, FULL, switches=2)
     assert not state["points_mode"]
-    assert state["filter"] == [] and state["drawn_rows"] == 0
+    assert state["shown"] == [] and state["drawn_rows"] == 0
     assert state["stats"]["frames"] > frames
     out = state["stats"]
     print(
@@ -191,12 +111,12 @@ def test_hysteresis(page, data):
     assert state["points_mode"]
     # More than the threshold, but within 1.25 times it: the markers stay.
     state = zoom(page, LARGE, switches=1)
-    assert state["points_mode"] and state["filter"] == large.tolist()
+    assert state["points_mode"] and state["shown"] == large.tolist()
     state = zoom(page, FULL, switches=2)
     assert not state["points_mode"]
     # Coming from the aggregate, the same view stays aggregated.
     state = zoom(page, LARGE, switches=2)
-    assert not state["points_mode"] and state["filter"] == []
+    assert not state["points_mode"] and state["shown"] == []
     assert state["stats"]["frames"] > state["before"]["frames"]
     assert not page.errors, page.errors
 
@@ -210,13 +130,16 @@ def test_selection_and_hover_on_markers(page, data):
         [box[0][0], box[0][1], box[1][0], box[1][1]],
     )
     page.wait_for_function(
-        "() => { const {r} = window.__ds(); return !r.busy && r.model.source.selected.indices.length > 0 }",
+        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
         timeout=30000,
     )
-    state = page.evaluate(STATE_JS)
+    state = page.evaluate(POINTS_STATE_JS)
     assert state["stats"]["local_selections"] == 1
-    assert state["selected"] == in_view(data["x"], data["y"], box).tolist()
-    assert state["points_mode"] and state["filter"] == visible.tolist()
+    selected = in_view(data["x"], data["y"], box)
+    assert state["selected"] == np.flatnonzero(np.isin(visible, selected)).tolist()
+    # Python's copy of the source never sees the markers' selection.
+    assert page.evaluate("() => window.__ds().r.model.source.selected.indices.length") == 0
+    assert state["points_mode"] and state["shown"] == visible.tolist()
 
     # The aggregate behind the markers still answers the hover tool.
     row = int(visible[0])

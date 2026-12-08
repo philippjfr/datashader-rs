@@ -27,7 +27,7 @@ from bokeh.core.properties import (
     String,
     Tuple,
 )
-from bokeh.models import CDSView, ColumnDataSource, GlyphRenderer, IndexFilter, LinearColorMapper, Renderer
+from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Renderer
 
 from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
@@ -374,9 +374,9 @@ class DatashaderRenderer(Renderer):
     points_renderer = Nullable(
         Instance(GlyphRenderer),
         help="Glyph renderer that draws the rows in view as markers when there are at most points_threshold "
-        "of them (client mode, or server mode inside resident_region); the image is not drawn meanwhile. It "
-        "must draw this renderer's source; its view gets an IndexFilter that this renderer sets. See "
-        ":meth:`add_points`.",
+        "of them (client mode, or server mode inside resident_region); the image is not drawn meanwhile. "
+        "Its source is filled in the browser with those rows of every column of ``source``, so its glyph "
+        "refers to the same column names; it must not be ``source`` itself. See :meth:`add_points`.",
     )
     points_threshold = Int(
         default=0,
@@ -403,14 +403,26 @@ class DatashaderRenderer(Renderer):
             self._attach_points()
 
     def _attach_points(self):
-        """Points ``points_renderer`` at this renderer's source through an empty IndexFilter."""
+        """Gives ``points_renderer`` an empty source of its own with the columns of ``source``."""
         glyph = self.points_renderer
         if glyph is None:
             return
-        if glyph.data_source is not self.source:
-            glyph.data_source = self.source
-        if not isinstance(glyph.view.filter, IndexFilter):
-            glyph.view = CDSView(filter=IndexFilter(indices=[]))
+        columns = self._points_columns()
+        if glyph.data_source is self.source or not isinstance(glyph.data_source, ColumnDataSource):
+            glyph.data_source = ColumnDataSource({name: [] for name in columns})
+        else:
+            missing = {name: [] for name in columns if name not in glyph.data_source.data}
+            if missing and not any(len(v) for v in glyph.data_source.data.values()):
+                glyph.data_source.data = {**glyph.data_source.data, **missing}
+
+    def _points_columns(self):
+        """The columns the browser fills points_renderer's source with: those of ``source``, and
+        the coordinate and category columns before a server-mode source has them."""
+        names = list(self.source.data) if self.source is not None else []
+        for name in (self.x, self.y, self.category):
+            if name is not None and name not in names:
+                names.append(name)
+        return names
 
     def add_points(self, plot, threshold=10_000, **kwargs):
         """Adds a scatter glyph to ``plot`` that draws the rows in view once there are at most
@@ -423,7 +435,8 @@ class DatashaderRenderer(Renderer):
         kwargs.setdefault("color", self.points_color())
         kwargs.setdefault("x_range_name", self.x_range_name)
         kwargs.setdefault("y_range_name", self.y_range_name)
-        glyph = plot.scatter(x=self.x, y=self.y, source=self.source, **kwargs)
+        source = ColumnDataSource({name: [] for name in self._points_columns()})
+        glyph = plot.scatter(x=self.x, y=self.y, source=source, **kwargs)
         self.points_renderer = glyph
         self.points_threshold = threshold
         return glyph
