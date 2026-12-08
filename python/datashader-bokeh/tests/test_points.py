@@ -286,3 +286,24 @@ def test_hiding_the_renderer_hides_the_markers(page, data):
     assert state["shown"] == shown and state["drawn_rows"] == len(shown)
     assert pixel(page, data["x"][row], data["y"][row]) == marker
     assert not page.errors, page.errors
+
+
+def test_failed_frame_leaves_the_markers(page, data):
+    """Zooming out of points mode to a view whose aggregate fails clears the markers and draws
+    the last image again, instead of leaving the markers of the view that was left."""
+    frames = zoom(page, SMALL, switches=1)["stats"]["frames"]
+    page.evaluate(
+        """() => {
+      const {r} = window.__ds()
+      r.points.aggregate = () => Promise.reject(new Error("forced aggregation failure"))
+    }"""
+    )
+    state = zoom(page, FULL, switches=2)
+    assert not state["points_mode"]
+    assert state["shown"] == [] and state["drawn_rows"] == 0 and state["marker_x"] == []
+    assert state["stats"]["frames"] == frames
+    # The first frame, of FULL, is drawn again: the dense cluster at the origin, an even mix of
+    # the four colours, is dark where the background and grid lines are near white.
+    rgba = pixel(page, 0.3, 0.3)
+    assert max(rgba[:3]) < 200, rgba
+    assert len(page.errors) == 1 and "forced aggregation failure" in page.errors[0], page.errors
