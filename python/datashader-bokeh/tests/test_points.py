@@ -163,3 +163,22 @@ def test_selection_and_hover_on_markers(page, data):
     state = zoom(page, FULL, switches=2)
     assert state["selected"] == []
     assert not page.errors, page.errors
+
+
+def test_markers_follow_patched_rows(page, data):
+    zoom(page, SMALL, switches=1)
+    visible = in_view(data["x"], data["y"], SMALL)
+    row, pos = int(visible[3]), 3
+    code = (int(data["cat"][row]) + 1) % len(NAMES)
+    page.evaluate("([row, code]) => window.__ds().r.model.source.patch(new Map([['cat', [[row, code]]]]))", [row, code])
+    page.wait_for_function(
+        """([pos, code]) => {
+      const {r} = window.__ds()
+      return !r.busy && r.model.points_renderer.data_source.get_column("cat")[pos] == code
+    }""",
+        arg=[pos, code],
+        timeout=30000,
+    )
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["points_mode"] and state["shown"] == visible.tolist()
+    assert not page.errors, page.errors

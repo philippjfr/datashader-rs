@@ -346,6 +346,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private stream_changed(): void {
     this.local_index.invalidate()
+    this.points_fill_key = null
     this.streaming = true
     this.streams.push({k: null, rollover: null})
     this._bounds = null
@@ -466,6 +467,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private data_changed(): void {
     this.prefill_failed = false
+    this.points_fill_key = null
     if (this.prefilling) {
       this.local_index.invalidate()
       this.data_dirty = true
