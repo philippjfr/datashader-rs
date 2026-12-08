@@ -14,7 +14,7 @@ import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
-import {SelectionGeometry} from "@bokehjs/core/bokeh_events"
+import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
 import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
@@ -222,6 +222,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (!this.torn_down && event.final && (event.geometry.type == "rect" || event.geometry.type == "poly") &&
           !(tool_selecting.renderers?.has(this.model) ?? false)) {
         void this.select_geometry(event.geometry as Geometry)
+      }
+    })
+    // PlotView.reset() clears only the selections of glyph renderers' sources.
+    plot.on_event(Reset, () => {
+      if (!this.torn_down && plot.reset_policy == "standard") {
+        this.clear_selection()
       }
     })
     this.model.document?.event_manager.subscribed_models.add(plot)
