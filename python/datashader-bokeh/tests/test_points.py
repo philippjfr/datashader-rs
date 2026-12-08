@@ -244,3 +244,45 @@ def test_zooming_in_and_panning_within_the_box_keep_the_rows(page, data):
     assert state["points_mode"] and state["stats"]["points_fills"] == fills + 1
     assert state["shown"] == points_rows(data["x"], data["y"], view, data["threshold"], hysteresis=True).tolist()
     assert not page.errors, page.errors
+
+
+def test_selection_away_from_the_markers(page, data):
+    warnings = []
+    page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
+    state = zoom(page, SMALL, switches=1)
+    shown = state["shown"]
+    row = int(np.intersect1d(isolated_rows(data, np.array(shown), 0.12), in_view(data["x"], data["y"], SMALL))[0])
+    before = pixel(page, data["x"][row], data["y"][row])
+    page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: -9, x1: -8, y0: -9, y1: -8})")
+    page.wait_for_function(
+        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
+        timeout=30000,
+    )
+    for dx in (0.01, 0.02):
+        state = zoom(page, ((5 + dx, 7 + dx), (5, 7)))
+    # Every marker is drawn as not selected: one more, never drawn, row is the selected one.
+    assert state["points_mode"] and state["shown"] == shown
+    assert state["selected"] == [len(shown)]
+    assert math.isnan(state["marker_x"][-1]) and state["marker_x"][:-1] == data["x"][shown].tolist()
+    assert pixel(page, data["x"][row], data["y"][row]) != before
+    assert not [w for w in warnings if "out of bounds" in w], warnings
+    assert not page.errors, page.errors
+
+
+def test_hiding_the_renderer_hides_the_markers(page, data):
+    shown = zoom(page, SMALL, switches=1)["shown"]
+    row = int(np.intersect1d(isolated_rows(data, np.array(shown), 0.12), in_view(data["x"], data["y"], SMALL))[0])
+    marker = pixel(page, data["x"][row], data["y"][row])
+    page.evaluate("() => { window.__ds().r.model.visible = false }")
+    page.wait_for_function("() => window.__ds().r.model.points_renderer.data_source.get_length() == 0", timeout=30000)
+    page.wait_for_timeout(150)
+    state = page.evaluate(POINTS_STATE_JS)
+    assert not state["points_mode"] and state["drawn_rows"] == 0
+    assert pixel(page, data["x"][row], data["y"][row]) != marker
+    page.evaluate("() => { window.__ds().r.model.visible = true }")
+    page.wait_for_function("() => { const {r} = window.__ds(); return !r.busy && r.points_mode }", timeout=30000)
+    page.wait_for_timeout(150)
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["shown"] == shown and state["drawn_rows"] == len(shown)
+    assert pixel(page, data["x"][row], data["y"][row]) == marker
+    assert not page.errors, page.errors
