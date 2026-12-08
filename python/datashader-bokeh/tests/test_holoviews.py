@@ -220,7 +220,12 @@ def test_alpha_warns_unless_count_cat(caplog):
         (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, alpha=0.5)))
     assert renderer.agg == "count"
     msgs = [r.getMessage() for r in caplog.records if "alpha only sets" in r.getMessage()]
-    assert len(msgs) == 1 and "agg='count'" in msgs[0]
+    assert len(msgs) == 1 and "agg='count'" in msgs[0] and "markers" in msgs[0]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        hv.render(points(2000, datashade_threshold=0, points_threshold=0, alpha=0.5))
+    msgs = [r.getMessage() for r in caplog.records if "alpha only sets" in r.getMessage()]
+    assert len(msgs) == 1 and msgs[0].endswith("is ignored.")
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, color="c", alpha=0.5)))

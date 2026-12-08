@@ -204,7 +204,12 @@ class DatashaderPointPlot(PointPlot):
             self._warn_once(
                 "alpha",
                 f"alpha only sets the opacity of the densest pixels of a count_cat aggregate; it has no "
-                f"effect with agg={props['agg']!r} and is ignored.",
+                f"effect on the agg={props['agg']!r} aggregate"
+                + (
+                    " and only applies to the markers drawn when zoomed in."
+                    if self.points_threshold
+                    else " and is ignored."
+                ),
             )
         return data, mapping, props
 
