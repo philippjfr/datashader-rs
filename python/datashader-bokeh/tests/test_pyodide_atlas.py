@@ -76,15 +76,22 @@ def open_app(browser, site, backend):
 
 
 def zoom_frame_ms(page, steps=6):
-    """Wheel-zooms into the middle of the plot and back out, returning each frame's total ms."""
+    """Wheel-zooms into the middle of the plot and back out, returning each aggregate frame's
+    total ms (with zoom-to-points the deepest steps may show markers instead)."""
     geo = page.evaluate(FRAME_JS)
     page.mouse.move(geo["left"] + geo["width"] / 2, geo["top"] + geo["height"] / 2)
     times = []
     for dy in [-200] * steps + [200] * steps:
         frames = page.evaluate(FRAME_JS)["stats"]["frames"]
         page.mouse.wheel(0, dy)
-        page.wait_for_function(WAIT_FRAME, arg=frames + 1, timeout=30_000)
-        times.append(page.evaluate(FRAME_JS)["stats"]["last_ms"]["total"])
+        page.wait_for_function(
+            f"(n) => ({WAIT_FRAME})(n) || (window.__ds().r.points_mode && !window.__ds().r.busy)",
+            arg=frames + 1,
+            timeout=30_000,
+        )
+        stats = page.evaluate(FRAME_JS)["stats"]
+        if stats["frames"] > frames:
+            times.append(stats["last_ms"]["total"])
     return times
 
 
