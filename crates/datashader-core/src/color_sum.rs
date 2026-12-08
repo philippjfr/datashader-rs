@@ -123,7 +123,10 @@ impl<'a> Accumulator<'a> {
     }
 
     pub(crate) fn merge(mut self, other: Self) -> Self {
-        self.out.iter_mut().zip(other.out).for_each(|(a, b)| *a += b);
+        self.out
+            .iter_mut()
+            .zip(other.out)
+            .for_each(|(a, b)| *a += b);
         self
     }
 }
@@ -219,14 +222,20 @@ pub fn cell_counts<T: Float>(
 
 /// Why a [`ColorSumGrid`] cannot be shaded with some `color_baseline` and needs the
 /// per-category counts instead; `None` when it can. See the module docs.
-pub fn needs_counts(totals: &[u32], ncat: usize, color_baseline: Option<f64>) -> Option<&'static str> {
+pub fn needs_counts(
+    totals: &[u32],
+    ncat: usize,
+    color_baseline: Option<f64>,
+) -> Option<&'static str> {
     match color_baseline {
         Some(b) if b > 0.0 => Some("a positive color_baseline clips counts"),
         Some(_) => None,
         // The default baseline is the smallest count of any pixel and category: 0 when some
         // pixel holds fewer points than there are categories, unknown otherwise.
         None if ncat <= 1 || totals.iter().any(|&t| (t as usize) < ncat) => None,
-        None => Some("every pixel may hold every category, so the default color_baseline is unknown"),
+        None => {
+            Some("every pixel may hold every category, so the default color_baseline is unknown")
+        }
     }
 }
 
@@ -258,7 +267,9 @@ pub fn shade_color_sum(
     let colors = &colors[..ncat];
     let totals = &sums[..n];
     if let Some(why) = needs_counts(totals, ncat, color_baseline) {
-        return Err(Error::Invalid(format!("colour sums cannot be shaded here: {why}")));
+        return Err(Error::Invalid(format!(
+            "colour sums cannot be shaded here: {why}"
+        )));
     }
     let baseline = match color_baseline {
         Some(b) => b,
@@ -277,7 +288,11 @@ pub fn shade_color_sum(
     let b = baseline as f32;
     let total_w = |t: u32| (t as f64 - baseline * ncat as f64) as f32;
     let rgb = pmap(n, opts.parallel, |i| {
-        let w = if baseline == 0.0 { totals[i] as f32 } else { total_w(totals[i]) };
+        let w = if baseline == 0.0 {
+            totals[i] as f32
+        } else {
+            total_w(totals[i])
+        };
         if w == 0.0 {
             return fallback;
         }

@@ -229,8 +229,16 @@ pub fn shade_color_sum(
     let ncat = to_usize("ncat", ncat)?;
     let opts = options(how, alpha, min_alpha, span_min, span_max, rescale)?;
     let colors = rgb_stops(colors)?;
-    let img = datashader_core::color_sum::shade_color_sum(sums, h, w, ncat, &colors, color_baseline, &opts)
-        .map_err(err)?;
+    let img = datashader_core::color_sum::shade_color_sum(
+        sums,
+        h,
+        w,
+        ncat,
+        &colors,
+        color_baseline,
+        &opts,
+    )
+    .map_err(err)?;
     Ok(u32_array(&img.data))
 }
 

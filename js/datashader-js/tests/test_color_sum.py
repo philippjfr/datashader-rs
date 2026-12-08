@@ -12,7 +12,7 @@ HOWS = ["linear", "log", "cbrt", "eq_hist"]
 
 def palette(ncat):
     rng = np.random.default_rng(ncat)
-    return ["#%02x%02x%02x" % tuple(rng.integers(0, 256, 3)) for _ in range(ncat)]
+    return ["#" + "".join(f"{v:02x}" for v in rng.integers(0, 256, 3)) for _ in range(ncat)]
 
 
 def dataset(ncat, n=40_000, seed=5):
@@ -83,14 +83,25 @@ def run(page, backend, ncat, cells):
     enc = lambda a: [None if np.isnan(t) else float(t) for t in a]  # noqa: E731
     res = page.evaluate(
         RUN_JS,
-        dict(backend=backend, x=enc(x), y=enc(y), c=c.tolist(), ncat=ncat, w=W, h=H,
-             colors=palette(ncat), cells=cells, shades=SHADES, gpu=backend == "webgpu"),
+        dict(
+            backend=backend,
+            x=enc(x),
+            y=enc(y),
+            c=c.tolist(),
+            ncat=ncat,
+            w=W,
+            h=H,
+            colors=palette(ncat),
+            cells=cells,
+            shades=SHADES,
+            gpu=backend == "webgpu",
+        ),
     )
     return (x, y, c), res
 
 
 def sums_of(cube, colors):
-    rgb = np.array([[int(h[i:i + 2], 16) for i in (1, 3, 5)] for h in colors], np.int64)
+    rgb = np.array([[int(h[i : i + 2], 16) for i in (1, 3, 5)] for h in colors], np.int64)
     cube = cube.astype(np.int64)
     return np.stack([cube.sum(-1), *(cube @ rgb[:, k] for k in range(3))])
 
@@ -115,12 +126,12 @@ def test_color_sum_matches_count_cat(ds_page, webgpu_available, backend, ncat):
         got = np.array(a["sums"], np.int64).reshape(4, H, W)
         np.testing.assert_array_equal(got, sums_of(cube, colors), err_msg=mode)
     cube = np.array(res["aggs"]["all"]["cube"]).reshape(H, W, ncat)
-    for (col, row), counts in zip(cells, res["cells"]):
+    for (col, row), counts in zip(cells, res["cells"], strict=True):
         assert counts == cube[row, col].tolist()
-    for o, (a, b) in zip(SHADES, res["shades"] + res["gpuShades"]):
+    shaded = res["shades"] + res["gpuShades"]
+    assert len(shaded) == len(SHADES) * (2 if backend == "webgpu" else 1)
+    for o, (a, b) in zip(SHADES * 2, shaded, strict=False):
         assert a == b, o
-    if backend == "webgpu":
-        assert len(res["gpuShades"]) == len(SHADES)
 
 
 @pytest.mark.parametrize("how", HOWS)
@@ -138,8 +149,16 @@ def test_color_sum_matches_datashader(ds_page, how):
           const a = await cv.points(dec(x), dec(y), {agg: 'color_sum', categories: Uint8Array.from(c), ncat, colorKey: colors});
           return Array.from(ds.shade(a, {how}).data);
         }""",
-        dict(x=[None if np.isnan(t) else float(t) for t in x], y=[None if np.isnan(t) else float(t) for t in y],
-             c=c.tolist(), ncat=ncat, w=W, h=H, colors=colors, how=how),
+        dict(
+            x=[None if np.isnan(t) else float(t) for t in x],
+            y=[None if np.isnan(t) else float(t) for t in y],
+            c=c.tolist(),
+            ncat=ncat,
+            w=W,
+            h=H,
+            colors=colors,
+            how=how,
+        ),
     )
     got = np.array(img, np.uint8).reshape(H, W, 4)[::-1].astype(int)
     on = ref[..., 3] > 0

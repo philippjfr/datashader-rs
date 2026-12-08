@@ -42,7 +42,15 @@ fn entry_points() {
     use datashader_wgsl::*;
     assert_eq!(
         entries(AGGREGATE),
-        ["count", "count_cat", "color_sum", "cell_cat", "max_key", "min_key", "sum_fixed"]
+        [
+            "count",
+            "count_cat",
+            "color_sum",
+            "cell_cat",
+            "max_key",
+            "min_key",
+            "sum_fixed"
+        ]
     );
     assert_eq!(entries(RESOLVE), ["resolve"]);
     assert_eq!(entries(MIXING), ["mix"]);

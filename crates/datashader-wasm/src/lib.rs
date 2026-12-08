@@ -499,7 +499,9 @@ impl Points {
                 let codes = self.codes.as_deref().unwrap_or_default();
                 let key = &self.color_key;
                 let grid = match sel {
-                    Some(s) => color_sum_selected(&c.x, &c.y, codes, self.ncat, key, s, canvas, &opts),
+                    Some(s) => {
+                        color_sum_selected(&c.x, &c.y, codes, self.ncat, key, s, canvas, &opts)
+                    }
                     None => color_sum(&c.x, &c.y, codes, self.ncat, key, canvas, &opts),
                 }?;
                 Output::U32(grid.data)
@@ -1070,8 +1072,10 @@ mod tests {
     fn color_sum_and_cell_counts() {
         for dtype in [Dtype::F32, Dtype::F64] {
             let mut p = Points::try_new(6, dtype, false, 3).unwrap();
-            p.write_coords(0, &[0.1, 0.2, 0.3, 0.9, 0.95, 0.5], 0).unwrap();
-            p.write_coords(1, &[0.5, 0.5, 0.5, 0.5, 0.5, 0.5], 0).unwrap();
+            p.write_coords(0, &[0.1, 0.2, 0.3, 0.9, 0.95, 0.5], 0)
+                .unwrap();
+            p.write_coords(1, &[0.5, 0.5, 0.5, 0.5, 0.5, 0.5], 0)
+                .unwrap();
             p.write_categories(&[0, 1, 1, 2, -1, 2], 0).unwrap();
             let run = |p: &Points| p.run(Agg::ColorSum, (0.0, 1.0), (0.0, 1.0), 2, 1, 1e9);
             assert!(run(&p).unwrap_err().contains("setColorKey"));

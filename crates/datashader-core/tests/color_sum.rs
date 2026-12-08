@@ -67,14 +67,21 @@ fn color_sum_matches_the_counts() {
             let cube = count_cat(&x, &y, &c, ncat, &canvas, &Options::serial()).unwrap();
             let want = cube.color_sum(&key).unwrap();
             for opts in [Options::serial(), Options::parallel()] {
-                assert_eq!(color_sum(&x, &y, &c, ncat, &key, &canvas, &opts).unwrap(), want);
+                assert_eq!(
+                    color_sum(&x, &y, &c, ncat, &key, &canvas, &opts).unwrap(),
+                    want
+                );
             }
             let flags: Vec<bool> = (0..x.len()).map(|i| i % 3 != 1).collect();
             let sel = Selection::from_bools(&flags);
-            let cube = count_cat_selected(&x, &y, &c, ncat, &sel, &canvas, &Options::serial()).unwrap();
+            let cube =
+                count_cat_selected(&x, &y, &c, ncat, &sel, &canvas, &Options::serial()).unwrap();
             let want = cube.color_sum(&key).unwrap();
             for opts in [Options::serial(), Options::parallel()] {
-                assert_eq!(color_sum_selected(&x, &y, &c, ncat, &key, &sel, &canvas, &opts).unwrap(), want);
+                assert_eq!(
+                    color_sum_selected(&x, &y, &c, ncat, &key, &sel, &canvas, &opts).unwrap(),
+                    want
+                );
             }
         }
     }
@@ -86,9 +93,16 @@ fn cell_counts_match_the_counts() {
     let (x, y, c) = points(5_000, ncat, 3);
     for canvas in canvases() {
         let cube = count_cat(&x, &y, &c, ncat, &canvas, &Options::serial()).unwrap();
-        for (col, row) in [(0, 0), (canvas.width() / 2, canvas.height() / 2), (canvas.width() - 1, canvas.height() - 1)] {
+        for (col, row) in [
+            (0, 0),
+            (canvas.width() / 2, canvas.height() / 2),
+            (canvas.width() - 1, canvas.height() - 1),
+        ] {
             let i = (row * canvas.width() + col) * ncat;
-            assert_eq!(cell_counts(&x, &y, &c, ncat, &canvas, col, row).unwrap(), &cube.data[i..i + ncat]);
+            assert_eq!(
+                cell_counts(&x, &y, &c, ncat, &canvas, col, row).unwrap(),
+                &cube.data[i..i + ncat]
+            );
         }
         assert!(cell_counts(&x, &y, &c, ncat, &canvas, canvas.width(), 0).is_err());
     }
@@ -120,9 +134,17 @@ fn shading_the_sums_matches_shading_the_counts() {
                                     rescale_discrete_levels: rescale,
                                     ..ShadeOptions::default()
                                 };
-                                let want = shade_categorical(&cube.data, h, w, ncat, &key, baseline, &opts).unwrap();
-                                let got = shade_color_sum(&sums.data, h, w, ncat, &key, baseline, &opts).unwrap();
-                                assert_eq!(got, want, "ncat {ncat} {how:?} {alpha} {min_alpha} {span:?} {baseline:?}");
+                                let want = shade_categorical(
+                                    &cube.data, h, w, ncat, &key, baseline, &opts,
+                                )
+                                .unwrap();
+                                let got =
+                                    shade_color_sum(&sums.data, h, w, ncat, &key, baseline, &opts)
+                                        .unwrap();
+                                assert_eq!(
+                                    got, want,
+                                    "ncat {ncat} {how:?} {alpha} {min_alpha} {span:?} {baseline:?}"
+                                );
                             }
                         }
                     }
