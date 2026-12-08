@@ -201,6 +201,19 @@ def test_scatter_only_options_warn_once(caplog):
     assert not [r for r in caplog.records if "no effect" in r.getMessage()]
 
 
+def test_alpha_warns_unless_count_cat(caplog):
+    with caplog.at_level(logging.WARNING):
+        (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, alpha=0.5)))
+    assert renderer.agg == "count"
+    msgs = [r.getMessage() for r in caplog.records if "alpha only sets" in r.getMessage()]
+    assert len(msgs) == 1 and "agg='count'" in msgs[0]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, color="c", alpha=0.5)))
+    assert (renderer.agg, renderer.alpha) == ("count_cat", 128)
+    assert not [r for r in caplog.records if "alpha" in r.getMessage()]
+
+
 def test_tools_are_substituted():
     el = points(2000, datashade_threshold=0, tools=["hover", "box_select", "lasso_select"])
     fig = hv.render(el)
@@ -271,6 +284,69 @@ def test_dynamic_map_swaps_renderer_in_place():
     assert renderer2 is not renderer
     (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
     assert hover.renderers == [renderer2]
+
+
+@pytest.mark.parametrize("color", [None, "c"])
+def test_swaps_in_an_overlay_leave_one_renderer_per_legend_item(color):
+    from bokeh.models import DataRenderer
+
+    def make(n):
+        opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
+        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"], label="P").opts(**opts)
+
+    # n=0 hides the points, so the overlay drops their legend items before the next crossing.
+    hmap = hv.HoloMap({n: make(n) for n in (0, 500, 5000)}, kdims="n")
+    plot = hv.renderer("bokeh").get_plot(hmap * hv.Curve([(0, 0), (1, 1)], label="line"))
+    fig = plot.state
+    for n in (5000, 500, 0, 5000, 500, 5000, 500):
+        plot.update((n,))
+        live = [item for legend in fig.legend for item in legend.items]
+        for item in [*plot.handles["legend_items"], *live]:
+            assert all(r in fig.renderers for r in item.renderers)
+        assert all(len(item.renderers) == 1 for item in live)
+        assert [m for m in fig.references() if isinstance(m, DataRenderer) and m not in fig.renderers] == []
+
+
+@pytest.mark.parametrize("color", [None, "c"])
+def test_a_crossing_computes_the_frame_data_once(dsh, monkeypatch, color):
+    calls = []
+    frame_data = dsh.DatashaderPointPlot._frame_data
+    codes = dsh.categorical_codes
+
+    def counting_frame_data(self, element, ranges, style):
+        calls.append(len(element))
+        return frame_data(self, element, ranges, style)
+
+    def counting_codes(values, factors=None):
+        calls.append("codes")
+        return codes(values, factors)
+
+    monkeypatch.setattr(dsh.DatashaderPointPlot, "_frame_data", counting_frame_data)
+    monkeypatch.setattr(dsh, "categorical_codes", counting_codes)
+
+    def make(n):
+        opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
+        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(**opts)
+
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000]))
+    codes_once = ["codes"] if color else []
+    for n in (5000, 500, 5000):
+        calls.clear()
+        plot.update((n,))
+        assert calls == ([n, *codes_once] if n > 1000 else [n])
+    assert len(plot.handles["source"].data["x"]) == 5000
+
+
+@pytest.mark.parametrize("color", [None, "c"])
+def test_a_crossing_after_an_unchanged_frame_fills_the_source(color):
+    opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
+    elements = {n: hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(**opts) for n in (500, 5000)}
+    stream = hv.streams.Stream.define("N", n=500)()
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(lambda n: elements[n], streams=[stream]))
+    # Returning the same element again leaves the source static right before each crossing.
+    for n in (500, 5000, 5000, 500):
+        stream.event(n=n)
+        assert len(plot.handles["source"].data["x"]) == n
 
 
 def test_dynamic_map_update_above_threshold_updates_renderer():
