@@ -337,6 +337,18 @@ def test_a_crossing_computes_the_frame_data_once(dsh, monkeypatch, color):
     assert len(plot.handles["source"].data["x"]) == 5000
 
 
+@pytest.mark.parametrize("color", [None, "c"])
+def test_a_crossing_after_an_unchanged_frame_fills_the_source(color):
+    opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
+    elements = {n: hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(**opts) for n in (500, 5000)}
+    stream = hv.streams.Stream.define("N", n=500)()
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(lambda n: elements[n], streams=[stream]))
+    # Returning the same element again leaves the source static right before each crossing.
+    for n in (500, 5000, 5000, 500):
+        stream.event(n=n)
+        assert len(plot.handles["source"].data["x"]) == n
+
+
 def test_dynamic_map_update_above_threshold_updates_renderer():
     def make(n):
         return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0, how="linear")

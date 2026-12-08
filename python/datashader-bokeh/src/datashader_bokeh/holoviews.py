@@ -452,6 +452,8 @@ class DatashaderPointPlot(PointPlot):
         # The new frame's data replaces the source's, without the other mode's columns.
         source.data = {}
         self.current_frame = element
+        # static_source still describes the previous frame here, and get_data's result is
+        # reused by _update_glyphs, so it must not leave out the columns of the cleared source.
         self.static_source = False
         self._swapping = True
         try:
