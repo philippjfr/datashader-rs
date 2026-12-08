@@ -32,8 +32,8 @@ _spec = importlib.util.spec_from_file_location("bokeh_conftest", TESTS / "confte
 _conf = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_conf)
 
-from datashader_bokeh import DatashaderLabels, DatashaderRenderer  # noqa: E402
-from test_labels import LABELS_JS, WAIT_LABELS  # noqa: E402
+from datashader_bokeh import DatashaderLabels, DatashaderRenderer
+from test_labels import LABELS_JS, WAIT_LABELS
 
 STEPS = 12
 
@@ -42,11 +42,25 @@ def page_html(directory, n, column):
     xy = np.load(directory / "umap.npy", mmap_mode="r")[:n]
     names = json.loads((directory / "categories.json").read_text())[column]
     codes = np.load(directory / f"{column}.npy", mmap_mode="r")[:n]
-    source = ColumnDataSource({"x": np.ascontiguousarray(xy[:, 0]), "y": np.ascontiguousarray(xy[:, 1]), "c": np.array(codes)})
+    source = ColumnDataSource(
+        {
+            "x": np.ascontiguousarray(xy[:, 0]),
+            "y": np.ascontiguousarray(xy[:, 1]),
+            "c": np.array(codes),
+        }
+    )
     x0, x1 = float(xy[:, 0].min()), float(xy[:, 0].max())
     y0, y1 = float(xy[:, 1].min()), float(xy[:, 1].max())
-    fig = figure(width=1000, height=750, x_range=(x0, x1), y_range=(y0, y1), toolbar_location=None)
-    r = DatashaderRenderer(source=source, x="x", y="y", category="c", categories=names, agg="count_cat")
+    fig = figure(
+        width=1000,
+        height=750,
+        x_range=(x0, x1),
+        y_range=(y0, y1),
+        toolbar_location=None,
+    )
+    r = DatashaderRenderer(
+        source=source, x="x", y="y", category="c", categories=names, agg="count_cat"
+    )
     fig.renderers += [r, DatashaderLabels(points=r, max_labels=40)]
     return fig, ((x0, x1), (y0, y1))
 
@@ -117,12 +131,18 @@ def main():
         browser = p.chromium.launch(args=_conf.GPU_ARGS)
         for n in args.n:
             fig, full = page_html(args.directory, n, args.column)
-            (Path(tmp) / f"labels_{n}.html").write_text(file_html(fig, INLINE, "labels"))
+            (Path(tmp) / f"labels_{n}.html").write_text(
+                file_html(fig, INLINE, "labels")
+            )
             del fig
             for backend in args.backends:
-                samples, errors = run(browser, f"{url}/labels_{n}.html", backend, full, args.shots, n)
+                samples, errors = run(
+                    browser, f"{url}/labels_{n}.html", backend, full, args.shots, n
+                )
                 parts = "  ".join(
-                    f"{k} {m:.1f}/{q:.1f}" for k in ("grid", "anchors", "place", "total") for m, q in [summary(samples, k)]
+                    f"{k} {m:.1f}/{q:.1f}"
+                    for k in ("grid", "anchors", "place", "total")
+                    for m, q in [summary(samples, k)]
                 )
                 labels = statistics.median(s["labels"] for s in samples)
                 print(
