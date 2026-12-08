@@ -88,6 +88,35 @@ def zoom_frame_ms(page, steps=6):
     return times
 
 
+def set_view(page, xr, yr):
+    page.evaluate(
+        """([x0, x1, y0, y1]) => {
+          const {view} = window.__ds()
+          view.frame.x_range.setv({start: x0, end: x1})
+          view.frame.y_range.setv({start: y0, end: y1})
+        }""",
+        [*xr, *yr],
+    )
+
+
+def check_zoom_to_points(page):
+    """With zoom-to-points, a small view around one cell shows markers and zooming out brings the
+    aggregate back. Returns the number of markers, or None without the feature."""
+    if not page.evaluate("() => window.__ds().r.model.points_threshold !== undefined"):
+        return None
+    geo = page.evaluate(FRAME_JS)
+    x, y = page.evaluate(
+        "() => { const {r} = window.__ds(), s = r.model.data_source;"
+        " return [s.get_column(r.model.x)[0], s.get_column(r.model.y)[0]] }"
+    )
+    set_view(page, (x - 0.1, x + 0.1), (y - 0.1, y + 0.1))
+    page.wait_for_function("() => { const {r} = window.__ds(); return r.points_mode && !r.busy }", timeout=30_000)
+    shown = page.evaluate("() => window.__ds().r.points_shown.length")
+    set_view(page, geo["xr"], geo["yr"])
+    page.wait_for_function("() => { const {r} = window.__ds(); return !r.points_mode && !r.busy }", timeout=30_000)
+    return shown
+
+
 def frame_colors(page):
     arr, _ = grab_frame(page)
     pixels = arr[..., :3].reshape(-1, 3)
@@ -116,6 +145,11 @@ def test_atlas_draws_switches_colour_and_labels(browser, site, backend):
 
         ms = sorted(zoom_frame_ms(page))
         print(f"{backend}: zoom frames {ms[len(ms) // 2]:.0f} ms median, {ms[-1]:.0f} ms max over {len(ms)}")
+
+        markers = check_zoom_to_points(page)
+        if markers is not None:
+            print(f"{backend}: {markers} markers around one cell")
+            assert 0 < markers <= 50_000
 
         # Colour by tissue: 15 categories instead of 77 clusters.
         uploads = geo["stats"]["uploads"]
