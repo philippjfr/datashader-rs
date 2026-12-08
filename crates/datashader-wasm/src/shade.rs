@@ -204,6 +204,36 @@ pub fn shade_categorical(
     Ok(u32_array(&img.data))
 }
 
+/// Shades colour sums (`Points.aggregate('color_sum', ...)`: four `height * width` planes of
+/// totals and red, green and blue sums) to the pixels `shadeCategorical` gives for the counts
+/// they came from. `ncat` and `colors` are those the sums were built with. Fails for a positive
+/// `colorBaseline`, or the default one when every pixel may hold every category: those need
+/// the per-category counts.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen(js_name = shadeColorSum)]
+pub fn shade_color_sum(
+    sums: &[u32],
+    width: f64,
+    height: f64,
+    ncat: f64,
+    colors: &[u8],
+    how: Option<String>,
+    alpha: Option<f64>,
+    #[wasm_bindgen(js_name = minAlpha)] min_alpha: Option<f64>,
+    #[wasm_bindgen(js_name = colorBaseline)] color_baseline: Option<f64>,
+    #[wasm_bindgen(js_name = spanMin)] span_min: Option<f64>,
+    #[wasm_bindgen(js_name = spanMax)] span_max: Option<f64>,
+    #[wasm_bindgen(js_name = rescaleDiscreteLevels)] rescale: Option<bool>,
+) -> Result<Uint32Array, JsError> {
+    let (w, h) = dims(width, height)?;
+    let ncat = to_usize("ncat", ncat)?;
+    let opts = options(how, alpha, min_alpha, span_min, span_max, rescale)?;
+    let colors = rgb_stops(colors)?;
+    let img = datashader_core::color_sum::shade_color_sum(sums, h, w, ncat, &colors, color_baseline, &opts)
+        .map_err(err)?;
+    Ok(u32_array(&img.data))
+}
+
 /// Shades per-category counts in OKLab (`datashader_core::predominance`): lightness from the
 /// pixel's total normalised with `how`, mapped onto `[lightnessMin, lightnessMax]` (default
 /// 0.35 to 0.9), and alpha `alpha`. `shading` is `'predominance'` (hue of the dominant

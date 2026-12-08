@@ -51,6 +51,7 @@ pub mod arrow;
 mod auto;
 mod axis;
 pub mod cluster_labels;
+pub mod color_sum;
 mod color_names;
 mod error;
 pub mod index;
