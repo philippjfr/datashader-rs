@@ -8,12 +8,7 @@ mode on the same data.
 
 import base64
 import os
-import socket
-import subprocess
-import sys
 import textwrap
-import time
-import urllib.request
 
 import numpy as np
 import pytest
@@ -24,7 +19,7 @@ from bokeh.resources import INLINE
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel
 from datashader_bokeh.wire import decode_aggregate, encode_aggregate
-from helpers import FRAME_JS, HELPER_JS, grab_frame
+from helpers import FRAME_JS, HELPER_JS, bokeh_serve, grab_frame
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 
@@ -576,37 +571,8 @@ APP = textwrap.dedent(
 def agg_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("agg_app")
     (d / "main.py").write_text(APP.format(tests=TESTS))
-    log = d / "bokeh.log"
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/{d.name}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
-            try:
-                urllib.request.urlopen(f"{url}?mode=client&agg=count", timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        else:
-            pytest.fail("bokeh server did not start")
-        yield url, log
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-    assert "Error running application handler" not in log.read_text(), log.read_text()
-    assert "Traceback" not in log.read_text(), log.read_text()
+    with bokeh_serve(d, "?mode=client&agg=count") as server:
+        yield server
 
 
 VIEWS = [((-4, 4), (-3, 4)), ((-0.5, 2.5), (-0.4, 2.1)), ((0.3, 3.3), (0.1, 2.6)), ((-2.7, -0.9), (-2.2, -0.1))]

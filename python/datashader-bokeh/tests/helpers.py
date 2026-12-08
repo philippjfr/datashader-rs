@@ -1,6 +1,12 @@
-"""Page helpers and the datashader reference shared by the browser tests."""
+"""Page helpers, the Bokeh server runner and the datashader reference shared by the browser tests."""
 
+import contextlib
 import math
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
 
 import datashader as ds
 import numpy as np
@@ -266,3 +272,55 @@ def points_rows(x, y, view, threshold, hysteresis=False):
         if len(padded) <= threshold:
             return padded
     return rows
+
+
+@contextlib.contextmanager
+def bokeh_serve(app_dir, probe="", port=0, log=None):
+    """Runs `bokeh serve app_dir` and yields (url, log); fails if the log shows a server error.
+
+    The server is stopped only after it has logged as many websocket closes as opens. Bokeh
+    detaches every connection's session when it gets SIGTERM, and a websocket whose close it
+    handles after that fails in `WSHandler.on_close` (bokeh/server/views/ws.py) with
+    `assert self._session is not None` from `ServerConnection.session`. A page closed just before
+    the fixture's teardown would otherwise race the shutdown.
+    """
+    log = log or app_dir / "bokeh.log"
+    if not port:
+        with socket.socket() as s:
+            s.bind(("localhost", 0))
+            port = s.getsockname()[1]
+    url = f"http://localhost:{port}/{app_dir.name}"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "bokeh", "serve", str(app_dir), "--port", str(port)],
+        stdout=log.open("w"),
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        for _ in range(60):
+            if proc.poll() is not None:
+                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
+            try:
+                urllib.request.urlopen(f"{url}{probe}", timeout=5).close()
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            pytest.fail("bokeh server did not start")
+        yield url, log
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and open_websockets(log.read_text()) > 0:
+            time.sleep(0.05)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(10)
+    text = log.read_text()
+    assert "Error running application handler" not in text, text
+    assert "Traceback" not in text, text
+
+
+def open_websockets(log_text):
+    return log_text.count("WebSocket connection opened") - log_text.count("WebSocket connection closed")

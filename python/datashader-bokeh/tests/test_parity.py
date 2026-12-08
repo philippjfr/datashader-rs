@@ -14,19 +14,15 @@ conftest.py). DATASHADER_RS_REQUIRED=1 (set in CI) turns the skip into an error.
 
 import base64
 import os
-import socket
-import subprocess
 import sys
 import textwrap
-import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 import pytest
 from test_server_aggregation import STATE_JS, WAIT_SETTLED, open_raw, set_view
 
-from helpers import BACKENDS, grab_frame
+from helpers import BACKENDS, bokeh_serve, grab_frame
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parents[2]
@@ -118,38 +114,8 @@ APP = textwrap.dedent(
 def parity_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("parity_app")
     (d / "main.py").write_text(APP.format(fixtures=str(FIXTURES)))
-    log = d / "bokeh.log"
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/{d.name}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
-            try:
-                urllib.request.urlopen(f"{url}?dataset=blobs&agg=count&mode=server", timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        else:
-            pytest.fail("bokeh server did not start")
-        yield url, log
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-    text = log.read_text()
-    assert "Error running application handler" not in text, text
-    assert "Traceback" not in text, text
+    with bokeh_serve(d, "?dataset=blobs&agg=count&mode=server") as server:
+        yield server
 
 
 def drawn(pg):

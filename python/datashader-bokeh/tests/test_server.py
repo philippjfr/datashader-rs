@@ -1,16 +1,12 @@
 """The bokeh serve example: the server serves the extension and the app renders and round-trips."""
 
 import os
-import subprocess
-import sys
-import time
-import urllib.request
 
 import numpy as np
 import pytest
 
 from conftest import EXAMPLES
-from helpers import FRAME_JS, WAIT_UPLOADS_GT, grab_frame, open_page
+from helpers import FRAME_JS, WAIT_UPLOADS_GT, bokeh_serve, grab_frame, open_page
 
 # Not 5077/5078, which other demos on this machine use; DSB_TEST_PORT moves it.
 PORT = int(os.environ.get("DSB_TEST_PORT", "5081"))
@@ -19,32 +15,9 @@ URL = f"http://localhost:{PORT}/server_app"
 
 @pytest.fixture(scope="module")
 def bokeh_server(tmp_path_factory):
-    """Starts the example app and yields the path of its log; stops the server afterwards."""
-    log = tmp_path_factory.mktemp("server") / "bokeh.log"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(EXAMPLES / "server_app"), "--port", str(PORT)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}")
-            try:
-                urllib.request.urlopen(URL, timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        else:
-            pytest.fail("bokeh server did not start")
-        yield log
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
+    """Serves the example app; stops the server and checks its log afterwards."""
+    with bokeh_serve(EXAMPLES / "server_app", port=PORT, log=tmp_path_factory.mktemp("server") / "bokeh.log"):
+        yield
 
 
 def test_server_app_renders_and_round_trips(bokeh_server, browser):
@@ -115,4 +88,3 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         assert not pg.errors, pg.errors
     finally:
         pg.close()
-    assert "Error running application handler" not in bokeh_server.read_text(), bokeh_server.read_text()
