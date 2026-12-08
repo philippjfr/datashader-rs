@@ -35,6 +35,9 @@ pub struct LabelOptions {
     pub min_share: f64,
     /// Rows a component needs to be labelled.
     pub min_count: u64,
+    /// Share of all rows in a component's cells (of every category) that must be of its
+    /// category, so a category sprinkled through another's cluster gets no label there.
+    pub min_purity: f64,
     /// Share of the grid's cells a coarse group's components must cover before
     /// [`hierarchical_anchors`] shows its fine categories instead.
     pub fine_coverage: f64,
@@ -46,7 +49,8 @@ impl Default for LabelOptions {
             smooth: 1,
             threshold: 0.15,
             min_share: 0.1,
-            min_count: 1,
+            min_count: 10,
+            min_purity: 0.2,
             fine_coverage: 0.2,
         }
     }
@@ -125,7 +129,7 @@ pub fn anchors(
     check_options(options)?;
     let mut out = Vec::new();
     let mut used = vec![false; previous.len()];
-    let mut scratch = Scratch::new(grid.width, grid.height);
+    let mut scratch = Scratch::new(grid);
     for c in 0..grid.ncat {
         category_anchors(
             grid,
@@ -171,7 +175,7 @@ pub fn hierarchical_anchors(
     let total = (coarse.width * coarse.height).max(1) as f64;
     let mut out = Vec::new();
     let mut used = vec![false; previous.len()];
-    let mut scratch = Scratch::new(coarse.width, coarse.height);
+    let mut scratch = Scratch::new(coarse);
     let mut expanded = vec![false; coarse.ncat];
     for (c, exp) in expanded.iter_mut().enumerate() {
         let start = out.len();
@@ -263,6 +267,7 @@ fn check_options(o: &LabelOptions) -> Result<(), Error> {
     };
     share("threshold", o.threshold)?;
     share("min_share", o.min_share)?;
+    share("min_purity", o.min_purity)?;
     share("fine_coverage", o.fine_coverage)?;
     if o.smooth > 64 {
         return Err(Error::Invalid(format!(
@@ -293,12 +298,24 @@ struct Scratch {
     tmp: Vec<f32>,
     label: Vec<u32>,
     stack: Vec<usize>,
+    /// Rows of every category per cell.
+    all: Vec<u64>,
 }
 
 impl Scratch {
-    fn new(w: usize, h: usize) -> Self {
+    fn new(grid: CategoryCounts<'_>) -> Self {
+        let (w, h) = (grid.width, grid.height);
         let n = w * h;
+        let all = if grid.ncat == 0 {
+            vec![0; n]
+        } else {
+            grid.counts
+                .chunks_exact(grid.ncat)
+                .map(|cell| cell.iter().map(|&v| v as u64).sum())
+                .collect()
+        };
         Self {
+            all,
             w,
             h,
             raw: vec![0.0; n],
@@ -312,6 +329,7 @@ impl Scratch {
 
 struct Component {
     count: u64,
+    all: u64,
     cells: u32,
     peak: f32,
     peak_cell: usize,
@@ -360,6 +378,7 @@ fn category_anchors(
         let id = comps.len() as u32 + 1;
         let mut comp = Component {
             count: 0,
+            all: 0,
             cells: 0,
             peak: 0.0,
             peak_cell: start,
@@ -369,6 +388,7 @@ fn category_anchors(
         s.stack.push(start);
         while let Some(i) = s.stack.pop() {
             comp.count += s.raw[i] as u64;
+            comp.all += s.all[i];
             comp.cells += 1;
             if s.density[i] > comp.peak || (s.density[i] == comp.peak && i < comp.peak_cell) {
                 comp.peak = s.density[i];
@@ -394,7 +414,10 @@ fn category_anchors(
     }
     let min = (options.min_share * total as f64).max(options.min_count as f64);
     for (ci, comp) in comps.iter().enumerate() {
-        if (comp.count as f64) < min || comp.count == 0 {
+        if (comp.count as f64) < min
+            || comp.count == 0
+            || (comp.count as f64) < options.min_purity * comp.all as f64
+        {
             continue;
         }
         let id = ci as u32 + 1;
@@ -743,7 +766,7 @@ mod tests {
         let (w, h) = (40, 30);
         let mut cells = blob(0, 10, 10, 2, 3);
         cells.extend(blob(1, 28, 18, 3, 9));
-        cells.extend(blob(2, 10, 22, 1, 1));
+        cells.extend(blob(2, 10, 22, 1, 2));
         let g = grid(w, h, 3, &cells);
         let a = anchors(
             CategoryCounts::new(&g, w, h, 3).unwrap(),
@@ -753,6 +776,41 @@ mod tests {
         .unwrap();
         let cats: Vec<u32> = a.iter().map(|a| a.category).collect();
         assert_eq!(cats, [1, 0, 2]);
+    }
+
+    #[test]
+    fn a_category_sprinkled_through_another_cluster_is_not_labelled_there() {
+        let (w, h) = (40, 30);
+        let mut cells = blob(0, 15, 15, 6, 20);
+        // Category 1: one row in every other cell of category 0's cluster, plus its own blob.
+        for row in (9..=21).step_by(2) {
+            for col in (9..=21).step_by(2) {
+                cells.push((1, col, row, 1));
+            }
+        }
+        cells.extend(blob(1, 33, 6, 2, 1));
+        let g = grid(w, h, 2, &cells);
+        let counts = CategoryCounts::new(&g, w, h, 2).unwrap();
+        let opts = LabelOptions {
+            min_share: 0.0,
+            ..Default::default()
+        };
+        let a = anchors(counts, &opts, &[]).unwrap();
+        let ones: Vec<_> = a.iter().filter(|a| a.category == 1).collect();
+        assert_eq!(ones.len(), 1, "{a:?}");
+        assert!((ones[0].x - 33.5).abs() < 1.0);
+        let any = LabelOptions {
+            min_purity: 0.0,
+            ..opts
+        };
+        assert_eq!(
+            anchors(counts, &any, &[])
+                .unwrap()
+                .iter()
+                .filter(|a| a.category == 1)
+                .count(),
+            2
+        );
     }
 
     #[test]

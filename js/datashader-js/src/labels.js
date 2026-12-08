@@ -16,13 +16,15 @@ const PLACED_STRIDE = 4;
  *   part of one of its components.
  * @property {number} [minShare=0.1] Share of a category's visible rows a component needs to
  *   get a label.
- * @property {number} [minCount=1] Rows a component needs to get a label.
+ * @property {number} [minCount=10] Rows a component needs to get a label.
+ * @property {number} [minPurity=0.2] Share of all rows in a component's cells that must be of
+ *   its category.
  * @property {number} [fineCoverage=0.2] Share of the grid a coarse group must cover before its
  *   fine categories are labelled instead (with `fine`).
  */
 
 /** @type {Required<LabelOptions>} */
-export const LABEL_DEFAULTS = Object.freeze({ smooth: 1, threshold: 0.15, minShare: 0.1, minCount: 1, fineCoverage: 0.2 });
+export const LABEL_DEFAULTS = Object.freeze({ smooth: 1, threshold: 0.15, minShare: 0.1, minCount: 10, minPurity: 0.2, fineCoverage: 0.2 });
 
 /**
  * @typedef {object} LabelAnchor
@@ -86,6 +88,7 @@ export async function labelAnchors(agg, { fine = null, parents = null, previous 
     o.threshold,
     o.minShare,
     o.minCount,
+    o.minPurity,
     o.fineCoverage,
     prev,
   );

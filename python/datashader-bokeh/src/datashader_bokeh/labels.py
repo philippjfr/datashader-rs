@@ -64,6 +64,12 @@ class DatashaderLabels(Renderer):
     smooth = NonNegative(Int, default=1, help="Radius in cells of the smoothing of each category's density.")
     threshold = Float(default=0.15, help="Share of a category's peak density that bounds its dense regions.")
     min_share = Float(default=0.1, help="Share of a category's visible points a region needs to be labelled.")
+    min_count = NonNegative(Int, default=10, help="Points a region needs to be labelled.")
+    min_purity = Float(
+        default=0.2,
+        help="Share of all points in a region that must be of its category, so a category "
+        "sprinkled through another's cluster is not labelled there.",
+    )
     fine_coverage = Float(
         default=0.2, help="Share of the view a coarse group must cover before its fine categories are shown."
     )

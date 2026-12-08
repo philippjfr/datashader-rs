@@ -42,6 +42,7 @@ pub fn label_anchors(
     threshold: f64,
     #[wasm_bindgen(js_name = minShare)] min_share: f64,
     #[wasm_bindgen(js_name = minCount)] min_count: f64,
+    #[wasm_bindgen(js_name = minPurity)] min_purity: f64,
     #[wasm_bindgen(js_name = fineCoverage)] fine_coverage: f64,
     previous: &[f64],
 ) -> Result<Float64Array, JsError> {
@@ -57,6 +58,7 @@ pub fn label_anchors(
         threshold,
         min_share,
         min_count: to_usize("minCount", min_count)? as u64,
+        min_purity,
         fine_coverage,
     };
     if !previous.len().is_multiple_of(PREVIOUS_STRIDE) {

@@ -24,7 +24,7 @@ function blobs() {
 test('labelAnchors finds one anchor per island, most rows first', () => {
   const pts = blobs();
   const counts = pts.aggregate('count_cat', 0, 1, 0, 1, 50, 40);
-  const a = ds.labelAnchors(counts, 50, 40, 2, undefined, undefined, undefined, 1, 0.15, 0.1, 1, 0.2, new Float64Array());
+  const a = ds.labelAnchors(counts, 50, 40, 2, undefined, undefined, undefined, 1, 0.15, 0.1, 1, 0.2, 0.2, new Float64Array());
   assert.equal(a.length, 3 * 7);
   const rows = [0, 1, 2].map((i) => Array.from(a.subarray(i * 7, i * 7 + 7)));
   assert.deepEqual(rows.map((r) => [r[0], r[1], r[4]]), [[0, 0, 4000], [0, 0, 3000], [0, 1, 2000]]);
@@ -34,7 +34,7 @@ test('labelAnchors finds one anchor per island, most rows first', () => {
 
   // Previous anchors are kept and reported.
   const prev = Float64Array.of(0, 1, rows[2][2] + 0.5, rows[2][3]);
-  const b = ds.labelAnchors(counts, 50, 40, 2, undefined, undefined, undefined, 1, 0.15, 0.1, 1, 0.2, prev);
+  const b = ds.labelAnchors(counts, 50, 40, 2, undefined, undefined, undefined, 1, 0.15, 0.1, 1, 0.2, 0.2, prev);
   assert.equal(b[2 * 7 + 6], 0);
   assert.equal(b[2 * 7 + 2], rows[2][2] + 0.5);
   pts.free();
@@ -48,9 +48,9 @@ test('labelAnchors switches a group that fills the grid to its fine categories',
   const fine = new Uint32Array(20 * 20 * 3);
   for (let cell = 0; cell < 400; cell++) fine[cell * 3 + 2] = counts[cell * 2];
   const parents = Int32Array.of(1, 1, 0);
-  const a = ds.labelAnchors(counts, 20, 20, 2, fine, 3, parents, 1, 0.15, 0.1, 1, 0.2, new Float64Array());
+  const a = ds.labelAnchors(counts, 20, 20, 2, fine, 3, parents, 1, 0.15, 0.1, 1, 0.2, 0.2, new Float64Array());
   assert.deepEqual([a[0], a[1]], [1, 2]);
-  assert.throws(() => ds.labelAnchors(counts, 20, 20, 2, fine, 3, undefined, 1, 0.15, 0.1, 1, 0.2, new Float64Array()));
+  assert.throws(() => ds.labelAnchors(counts, 20, 20, 2, fine, 3, undefined, 1, 0.15, 0.1, 1, 0.2, 0.2, new Float64Array()));
   pts.free();
 });
 

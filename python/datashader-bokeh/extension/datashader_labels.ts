@@ -76,7 +76,7 @@ export class DatashaderLabelsView extends RendererView {
       this.connect(prop.change, data_changed)
     }
     for (const prop of [pr.font_size, pr.font_weight, pr.font_family, pr.max_labels, pr.cell_size, pr.smooth,
-                        pr.threshold, pr.min_share, pr.fine_coverage, pr.gap]) {
+                        pr.threshold, pr.min_share, pr.min_count, pr.min_purity, pr.fine_coverage, pr.gap]) {
       this.connect(prop.change, () => this.request_paint())
     }
   }
@@ -97,7 +97,7 @@ export class DatashaderLabelsView extends RendererView {
     const m = this.model
     this.wanted = JSON.stringify([
       x_range.start, x_range.end, y_range.start, y_range.end, bbox.width, bbox.height, this.data_version,
-      this.font, m.max_labels, m.cell_size, m.smooth, m.threshold, m.min_share, m.fine_coverage, m.gap,
+      this.font, m.max_labels, m.cell_size, m.smooth, m.threshold, m.min_share, m.min_count, m.min_purity, m.fine_coverage, m.gap,
       m.points.agg, m.points.aggregation,
     ])
     if (this.wanted != this.laid_out && !this.running && this.timer == null) {
@@ -215,7 +215,8 @@ export class DatashaderLabelsView extends RendererView {
       const {model} = this
       const anchors = await ds.labelAnchors(agg, {
         fine: fine_agg, parents, previous: this.previous,
-        smooth: model.smooth, threshold: model.threshold, minShare: model.min_share, fineCoverage: model.fine_coverage,
+        smooth: model.smooth, threshold: model.threshold, minShare: model.min_share, minCount: model.min_count,
+        minPurity: model.min_purity, fineCoverage: model.fine_coverage,
       })
       agg.destroy()
       fine_agg?.destroy()
@@ -352,6 +353,8 @@ export namespace DatashaderLabels {
     smooth: p.Property<number>
     threshold: p.Property<number>
     min_share: p.Property<number>
+    min_count: p.Property<number>
+    min_purity: p.Property<number>
     fine_coverage: p.Property<number>
     gap: p.Property<number>
     leader_lines: p.Property<boolean>
@@ -391,6 +394,8 @@ export class DatashaderLabels extends Renderer {
       smooth:          [ Int, 1 ],
       threshold:       [ Float, 0.15 ],
       min_share:       [ Float, 0.1 ],
+      min_count:       [ Int, 10 ],
+      min_purity:      [ Float, 0.2 ],
       fine_coverage:   [ Float, 0.2 ],
       gap:             [ Float, 4 ],
       leader_lines:    [ Bool, true ],
