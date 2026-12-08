@@ -69,6 +69,40 @@ def page(browser, built):
     pg.close()
 
 
+HOVER_JS = """() => {
+  const {view} = window.__ds()
+  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
+  const [tooltip] = tv.ttmodels.values()
+  const rows = [...tooltip.content.querySelectorAll("div")].filter(d => d.style.display == "table-row")
+  return {
+    visible: tooltip.position != null && rows.length > 0,
+    rows: rows.map(r => [r.children[0].textContent.replace(/: $/, ""), r.children[1].textContent.trim()]),
+    stats: {...tv.stats},
+  }
+}"""
+WAIT_HOVER = """(n) => {
+  const {view} = window.__ds()
+  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
+  return tv.stats.shown + tv.stats.hidden > n && !tv.reading && tv.pending == null
+}"""
+
+
+def hover_at(page, x, y):
+    """Moves the mouse to data point (x, y) and returns the hover tooltip."""
+    before = page.evaluate(HOVER_JS)["stats"]
+    sx, sy = page.evaluate(
+        """([x, y]) => {
+      const {view} = window.__ds()
+      return [view.frame.x_scale.compute(x), view.frame.y_scale.compute(y)]
+    }""",
+        [float(x), float(y)],
+    )
+    box = page.locator(".bk-Figure").first.bounding_box()
+    page.mouse.move(box["x"] + sx, box["y"] + sy)
+    page.wait_for_function(WAIT_HOVER, arg=before["shown"] + before["hidden"], timeout=10000)
+    return page.evaluate(HOVER_JS)
+
+
 def test_switches_to_markers_and_back(page, data):
     state = page.evaluate(POINTS_STATE_JS)
     assert not state["points_mode"] and state["shown"] == [] and state["drawn_rows"] == 0
@@ -142,22 +176,22 @@ def test_selection_and_hover_on_markers(page, data):
     assert page.evaluate("() => window.__ds().r.model.source.selected.indices.length") == 0
     assert state["points_mode"] and state["shown"] == visible.tolist()
 
-    # The hover tool's first look asks for an aggregate behind the markers, and the next finds it.
-    row = int(visible[0])
-    hover = """([x, y]) => {
-      const {view, r} = window.__ds()
-      const c = r.hover_cell(view.frame.x_scale.compute(x), view.frame.y_scale.compute(y))
-      return c == null ? null : [c.col, c.row]
-    }"""
-    at = [float(data["x"][row]), float(data["y"][row])]
+    # The hover tool describes the marker under the cursor: its row's values, codes as names.
+    row = int(isolated_rows(data, visible, 0.1)[0])
     aggregations = page.evaluate(POINTS_STATE_JS)["stats"]["aggregations"]
-    assert page.evaluate(hover, at) is None
-    page.wait_for_function(
-        "(n) => { const {r} = window.__ds(); return !r.busy && r.stats.aggregations > n }", arg=aggregations
-    )
-    assert page.evaluate(hover, at) is not None
+    tip = hover_at(page, data["x"][row], data["y"][row])
+    assert tip["visible"] and tip["stats"]["last_row"] == row
+    assert dict(tip["rows"]) == {
+        "x": f"{data['x'][row]:.3f}",
+        "y": f"{data['y'][row]:.3f}",
+        "cat": NAMES[data["cat"][row]],
+    }
+    # Away from every marker there is no tooltip, and no aggregate was made for it.
+    tip = hover_at(page, 6.995, 5.005)
+    assert not tip["visible"]
     state = page.evaluate(POINTS_STATE_JS)
     assert state["points_mode"] and state["stats"]["frames"] == frames
+    assert state["stats"]["aggregations"] == aggregations
 
     # Back on the image the selection lives in `selection` only.
     state = zoom(page, FULL, switches=2)

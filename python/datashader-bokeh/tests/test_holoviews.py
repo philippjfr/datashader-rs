@@ -550,3 +550,13 @@ def test_swaps_add_and_remove_the_points_renderer():
         else:
             assert not ds and len(scatter) == 1
             assert scatter[0].data_source is plot.handles["source"]
+
+
+def test_marker_tooltips_name_the_dimensions():
+    el = hv.Points(frame(2000), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0, color="c", tools=["hover"])
+    fig = hv.render(el.redim.label(x="Easting", c="Kind"))
+    (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
+    assert hover.point_tooltips == [("Easting", "@{x}"), ("y", "@{y}"), ("Kind", f"@{{{CATEGORY_COLUMN}}}")]
+    fig = hv.render(points(2000, datashade_threshold=0, color="v", tools=["hover"]))
+    (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
+    assert hover.point_tooltips == [("x", "@{x}"), ("y", "@{y}"), ("v", f"@{{{VALUES_COLUMN}}}")]

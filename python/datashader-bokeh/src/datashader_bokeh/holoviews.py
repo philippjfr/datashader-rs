@@ -373,6 +373,7 @@ class DatashaderPointPlot(PointPlot):
         plot.renderers.append(renderer)
         self._init_points(plot, renderer, props)
         if self._ds_hover is not None:
+            self._ds_hover.point_tooltips = self._point_tooltips(renderer)
             self._ds_hover.renderers = [*self._ds_hover.renderers, renderer]
         self._update_legend(plot, renderer)
         self._watch_selection(renderer)
@@ -493,6 +494,20 @@ class DatashaderPointPlot(PointPlot):
         if isinstance(color, str) and validate("color", color) is True:
             return color
         return renderer.points_color()
+
+    def _point_tooltips(self, renderer):
+        """Tooltip rows for a marker, as HoloViews' scatter hover lists them: the coordinates and
+        the colour dimension, under the element's dimension labels."""
+        element = self.current_frame
+        dims = element.dimensions()
+        xdim, ydim = (dims[1], dims[0]) if self.invert_axes else (dims[0], dims[1])
+        rows = [(xdim.pprint_label, f"@{{{renderer.x}}}"), (ydim.pprint_label, f"@{{{renderer.y}}}")]
+        color = self._color_dim(element, self.style[self.cyclic_index])
+        column = renderer.category or renderer.values
+        if color is not None and column is not None:
+            label = getattr(color.dimension, "pprint_label", None) or str(color)
+            rows.append((label, f"@{{{column}}}"))
+        return rows
 
     def _update_points(self, renderer):
         glyph = self.handles.get("points_renderer")
