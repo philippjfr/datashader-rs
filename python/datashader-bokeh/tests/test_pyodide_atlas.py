@@ -1,0 +1,134 @@
+"""The fetal atlas Pyodide app: 4,062,980 cells read from Parquet in a Pyodide worker and drawn by
+DatashaderPointPlot on the main thread.
+
+Needs examples/pyodide/fetal_atlas/dist built with a local copy of the data
+(`pixi run -e bokeh build-pyodide-atlas --data <fetal_atlas_umap.parq>`) and network access to
+the Pyodide CDN, PyPI and the Panel and Bokeh CDNs; deselected unless `-m slow`. Prints the
+time to each step and the memory in use, for the PR's numbers.
+"""
+
+import json
+import time
+
+import numpy as np
+import pytest
+
+from conftest import REPO, static_server
+from helpers import BACKENDS, FRAME_JS, HELPER_JS, WAIT_FRAME, WAIT_UPLOADS_GT, grab_frame
+
+DIST = REPO / "examples" / "pyodide" / "fetal_atlas" / "dist"
+N = 4_062_980
+BOOT_TIMEOUT = 300_000
+
+pytestmark = pytest.mark.slow
+
+# Whether the plot drew its labels: smart labels (a renderer of its own) or the per-group text
+# glyphs the app falls back to.
+LABELS_JS = """() => {
+  const {view} = window.__ds()
+  const counts = []
+  for (const rv of view.renderer_views.values()) {
+    const m = rv.model
+    if (!m.visible) continue
+    if (m.glyph?.type == "Text") counts.push(m.data_source.get_length() ?? 0)
+    else if (/Label/.test(m.type)) counts.push(1)
+  }
+  return counts.reduce((a, b) => a + b, 0)
+}"""
+
+
+TITLE_JS = "() => window.__ds().view.model.title.text"
+
+
+@pytest.fixture(scope="module")
+def site():
+    if not (DIST / "index.html").exists():
+        pytest.skip("examples/pyodide/fetal_atlas/dist not built (pixi run -e bokeh build-pyodide-atlas)")
+    if not (DIST / "fetal_atlas_umap.parq").exists():
+        pytest.skip("no local data: build with --data <fetal_atlas_umap.parq>")
+    url, _, srv = static_server(DIST)
+    yield url
+    srv.shutdown()
+    srv.server_close()
+
+
+def open_app(browser, site, backend):
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    page.errors, page.timings = [], []
+
+    def on_console(msg):
+        if msg.text.startswith("fetal-atlas "):
+            page.timings.append(json.loads(msg.text.split(" ", 1)[1]))
+        elif msg.type == "error":
+            page.errors.append(msg.text)
+
+    page.on("console", on_console)
+    page.on("pageerror", lambda e: page.errors.append(str(e)))
+    page.goto(f"{site}/?data=fetal_atlas_umap.parq&backend={backend}")
+    deadline = time.monotonic() + BOOT_TIMEOUT / 1000
+    page.wait_for_function("window.Bokeh && Bokeh.index", timeout=BOOT_TIMEOUT)
+    page.evaluate(HELPER_JS)
+    while not page.evaluate(f"({WAIT_FRAME})(1)"):
+        assert not page.errors, page.errors
+        assert time.monotonic() < deadline, "no frame drawn"
+        time.sleep(0.1)
+    return page
+
+
+def zoom_frame_ms(page, steps=6):
+    """Wheel-zooms into the middle of the plot and back out, returning each frame's total ms."""
+    geo = page.evaluate(FRAME_JS)
+    page.mouse.move(geo["left"] + geo["width"] / 2, geo["top"] + geo["height"] / 2)
+    times = []
+    for dy in [-200] * steps + [200] * steps:
+        frames = page.evaluate(FRAME_JS)["stats"]["frames"]
+        page.mouse.wheel(0, dy)
+        page.wait_for_function(WAIT_FRAME, arg=frames + 1, timeout=30_000)
+        times.append(page.evaluate(FRAME_JS)["stats"]["last_ms"]["total"])
+    return times
+
+
+def frame_colors(page):
+    arr, _ = grab_frame(page)
+    pixels = arr[..., :3].reshape(-1, 3)
+    return len(np.unique(pixels[arr[..., 3].reshape(-1) > 0], axis=0))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_atlas_draws_switches_colour_and_labels(browser, site, backend):
+    page = open_app(browser, site, backend)
+    try:
+        first_frame = page.evaluate("performance.timeOrigin + performance.now()")
+        origin = page.evaluate("performance.timeOrigin")
+        t = {s["step"]: s for s in page.timings}["rendered"]
+        print(
+            f"\n{backend}: first frame {(first_frame - origin) / 1000:.1f} s after navigation: Pyodide and "
+            f"packages {(t['started_ms'] - origin) / 1000:.1f} s, imports {(t['imported_ms'] - t['started_ms']) / 1000:.1f} s, "
+            f"fetch {t['fetch_s']} s ({t['fetch_mb']} MB), read {t['parse_s']} s, plot {t['render_s']} s, "
+            f"transfer and first frame {(first_frame - t['t_epoch_ms']) / 1000:.1f} s; WASM heap "
+            f"{t['wasm_heap_mb']:.0f} MB, main-thread JS heap {page.evaluate('performance.memory.usedJSHeapSize') / 1e6:.0f} MB"
+        )
+        geo = page.evaluate(FRAME_JS)
+        assert geo["active_backend"] == backend
+        assert page.get_by_text(f"{N:,} cells:").count() == 1
+        assert page.evaluate(TITLE_JS).endswith("coloured by cluster")
+        assert frame_colors(page) > 20
+
+        ms = sorted(zoom_frame_ms(page))
+        print(f"{backend}: zoom frames {ms[len(ms) // 2]:.0f} ms median, {ms[-1]:.0f} ms max over {len(ms)}")
+
+        # Colour by tissue: 15 categories instead of 77 clusters.
+        uploads = geo["stats"]["uploads"]
+        t0 = time.monotonic()
+        page.get_by_role("combobox").click()
+        page.get_by_role("option", name="Tissue", exact=True).click()
+        page.wait_for_function(WAIT_UPLOADS_GT, arg=uploads, timeout=120_000)
+        print(f"{backend}: colour-by switch drawn after {time.monotonic() - t0:.1f} s")
+        page.wait_for_function(f"() => ({TITLE_JS})().endsWith('coloured by tissue')", timeout=30_000)
+
+        assert page.evaluate(LABELS_JS) > 0
+        page.get_by_label("Labels").click()
+        page.wait_for_function(f"() => ({LABELS_JS})() == 0", timeout=60_000)
+        assert not page.errors, page.errors
+    finally:
+        page.close()
