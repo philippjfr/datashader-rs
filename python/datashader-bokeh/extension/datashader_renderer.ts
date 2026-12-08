@@ -234,6 +234,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.request_paint()
       })
     }
+    // Bokeh does not paint a hidden renderer, so its markers are taken down here.
+    this.connect(pr.visible.change, () => {
+      if (!this.model.visible) {
+        this.leave_points(null)
+      }
+      this.last_key = null
+      this.request_paint()
+    })
     this.connect(pr.resident_region.change, () => this.request_paint())
     this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
