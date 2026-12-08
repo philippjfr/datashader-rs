@@ -6,6 +6,7 @@ The crate on crates.io and the package on npm are released together under the sa
 
 First release.
 
+- `labelAnchors`, `labelParents` and `placeLabels`: datashader-core's `cluster_labels` over flat typed arrays.
 - `Points` columns allocated in WASM memory (`float32` offsets from a `float64` origin, or `float64`), with optional values and category codes, written in chunks or through live views.
 - `aggregate` for `count`, `sum`, `mean`, `min`, `max` and `count_cat`, returning typed arrays, plus `aggregateF64`.
 - `shade`, `shadeCategorical`, `spreadImage`, `spreadAggregate`, `dynspreadImage`, `dynspreadAggregate` and `setBackground`, matching datashader's transfer functions pixel for pixel.

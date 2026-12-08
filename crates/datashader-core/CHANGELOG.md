@@ -4,6 +4,7 @@
 
 First release.
 
+- `cluster_labels`: label anchors for the categories of a count_cat grid (smoothed per-category density, dense regions as connected components, an anchor at each region's peak with share, count and purity floors, and a coarse/fine hierarchy with `hierarchical_anchors` and `parents`), greedy overlap-free placement of label boxes with eight offsets (`place`), both keeping the previous frame's positions across small pans.
 - `mixing::summary`: what the predominance or entropy shading needs of a count_cat aggregate (`SummaryKind::Predominance`: totals, totals minus the largest counts and dominant categories; `SummaryKind::Entropy`: totals and 12-bit entropies), sent by the aggregate wire format as the new reductions `predominance` and `entropy_count`, and `predominance::shade_summary_predominance` and `shade_summary_entropy` to shade them.
 - `pyramid::Pyramid`: the whole dataset aggregated once onto a square `2^bits` grid and pooled 2x2 into every coarser level (count, sum, min, max, mean, count_cat), each level bit for bit what `aggregate` gives on its canvas; `query` returns the cells covering a view from the finest level no finer than a pixel, so wide views cost a copy of cells instead of a pass over the points.
 - `arrow::read_ipc` behind the `arrow` feature: a dependency-free Arrow IPC stream and file reader that locates each column's buffers without copying, with typed access (`Ipc::column`, `Ipc::codes`) that borrows single aligned chunks.
