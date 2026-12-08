@@ -56,7 +56,15 @@ class DatashaderLabels(Renderer):
     )
     halo_width = NonNegative(Float, default=2.5, help="Width of the outline in pixels; 0 draws none.")
     category_colors = Bool(default=False, help="Colour each label like its category in the renderer's ``color_key``.")
-    font_size = NonNegative(Float, default=13, help="Font size in pixels.")
+    font_size = NonNegative(
+        Float, default=15, help="Font size in CSS pixels of the label with the most visible points."
+    )
+    min_font_size = Nullable(
+        NonNegative(Float),
+        default=11,
+        help="Font size of the label with the fewest visible points; the others scale with the square root "
+        "of their share. None draws every label at ``font_size``.",
+    )
     font_weight = String(default="bold", help="CSS font weight.")
     font_family = String(default="sans-serif", help="CSS font family.")
     max_labels = NonNegative(Int, default=60, help="Most labels drawn at once.")

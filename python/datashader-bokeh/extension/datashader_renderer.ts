@@ -665,14 +665,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
-  // The resident points and the backend holding them, for DatashaderLabels; null in server
-  // mode, where the browser does not hold the rows.
-  async label_points(): Promise<{points: Points, backend: string} | null> {
+  // The resident points and the backend holding them, for DatashaderLabels: "server" in server
+  // mode, where the browser does not hold the rows, and "pending" until the points are
+  // uploaded and current (labels never trigger an upload of their own).
+  label_points(): {points: Points, backend: string} | "server" | "pending" {
     if (this.server) {
-      return null
+      return "server"
     }
-    const points = await this.ensure_points()
-    return {points, backend: this.backend}
+    if (this.points == null || this.data_dirty || this.streams.length > 0) {
+      return "pending"
+    }
+    return {points: this.points, backend: this.backend}
   }
 
   category_names(ncat: number): string[] {

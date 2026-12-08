@@ -129,6 +129,9 @@ def test_labels_name_every_cluster_without_overlap(page, built):
     # Zoomed out: coarse names only, T cell once per island.
     assert texts == sorted(NAMES + ["T cell"]), texts
     check_layout(res)
+    # Sizes in CSS pixels by visible points: the largest cluster at font_size, none below min_font_size.
+    sizes = [label["size"] for label in res["labels"]]
+    assert max(sizes) == 15 and min(sizes) >= 11, sizes
     print(f"labels ({built['backend']}): {res['stats']['last_ms']}")
 
 
