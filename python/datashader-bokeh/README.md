@@ -130,6 +130,31 @@ renderer = DatashaderRenderer(..., selection_color=None, nonselection_alpha=0.2,
 
 While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike.
 
+## HoloViews
+
+`datashader_bokeh.holoviews` draws `hv.Points` through a `DatashaderRenderer` once they have more than `datashade_threshold` rows (100,000 by default), so a normal HoloViews workflow works with millions of points. At or below the threshold the plot is HoloViews' own `PointPlot` with its scatter glyph. It needs HoloViews (`pip install datashader-bokeh[holoviews]`); `import datashader_bokeh` does not import it.
+
+```python
+import holoviews as hv
+
+from datashader_bokeh.holoviews import register
+
+hv.extension("bokeh")
+register()  # DatashaderPointPlot becomes the bokeh plot class of hv.Points; unregister() restores the old one
+
+hv.Points(df, ["x", "y"], ["species"]).opts(color="species", cmap="Category10", tools=["hover", "box_select"])
+```
+
+The colour decides the reduction: a categorical `color` dimension (a column name or a `dim` expression) is aggregated with `count_cat` and coloured from `cmap` (a list, a colormap name or a dict of category to colour), with a legend of the categories; a numeric one with `mean`; without one the points are counted and shaded with `cmap`. The plot options `agg`, `how`, `spread`, `dynspread`, `max_px`, `threshold` and `shading` have the `DatashaderRenderer` names and defaults, and `agg` overrides the reduction picked from the colour. `nonselection_alpha`, `selection_color` and `nonselection_color` carry over. Style options that only make sense for markers (`size`, `marker`, `angle`, `line_*` and the like) are ignored with one warning, and `colorbar` is not drawn.
+
+`hover` becomes a `DatashaderHoverTool` showing the aggregate under the cursor, and `box_select` and `lasso_select` become `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool`. A `Selection1D` stream on the element receives the selected rows, and the `selected` plot option sets the selection.
+
+When a `DynamicMap`, `HoloMap` or stream update crosses the threshold, the plot swaps the renderer, the hover tool and the legend in place and keeps the data source. `datashade_threshold=0` always uses the `DatashaderRenderer` and `None` never does. Without `register()`, `DatashaderPointPlot(element, renderer=hv.renderer("bokeh"), datashade_threshold=0)` builds the plot directly; the new options are only accepted by `.opts` once it is registered.
+
+Batched overlays (many `Points` in one `NdOverlay`) keep the scatter glyph, and the points are aggregated in the browser only: server aggregation (`aggregation="server"`, `ViewportHybrid`) is not wired into HoloViews. [examples/holoviews/points.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/points.py) draws 3 million points with four categories.
+
+Importing `holoviews.plotting.bokeh` imports Panel, whose models add an `es-module-shims` script to every page Bokeh renders afterwards; pages saved with `INLINE` resources then request it from `static/extensions/panel/`, which fails harmlessly when nothing serves it.
+
 ## Server aggregation
 
 With `aggregation="server"` the points stay on the server and the browser only shades. On every pan, zoom or resize (debounced by 50 ms) the renderer sets `aggregate_request` to the view's ranges and size in device pixels, and the server answers with the aggregate for it. Shading, spreading, the colorbar and `DatashaderHoverTool` work exactly as in client mode, and a response older than the one drawn last is dropped. This needs a Bokeh server.
@@ -267,6 +292,7 @@ pixi run -e bokeh playwright install chromium
 pixi run -e bokeh build-js       # npm ci, the WASM module if stale, then bokeh build into src/datashader_bokeh/dist/
 pixi run -e bokeh test-bokeh     # Playwright suite on WebGPU, WASM and CPU (-m 'not gpu' without WebGPU)
 pixi run -e bokeh demo           # writes examples/bokeh/demo.html
+pixi run -e bokeh demo-holoviews # writes examples/holoviews/points.html
 pixi run -e bokeh serve          # examples/bokeh/server_app on port 5080
 pixi run -e bokeh dist-bokeh     # sdist and wheel in dist/datashader-bokeh/, twine check
 pixi run -e bokeh build-pyodide   # examples/pyodide/dist: the page and a locally built wheel

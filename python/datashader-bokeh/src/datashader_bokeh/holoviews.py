@@ -8,7 +8,7 @@ Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
 
 import numpy as np
 import param
-from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LegendItem
+from bokeh.models import BoxSelectTool, LassoSelectTool
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
 from holoviews.element import Points
@@ -27,6 +27,8 @@ __all__ = ["DatashaderPointPlot", "register", "unregister"]
 #: Source columns holding the category codes and the values of a ``color`` dimension.
 CATEGORY_COLUMN = "_ds_category"
 VALUES_COLUMN = "_ds_values"
+#: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
+LEGEND_TAG = "datashader_legend"
 
 #: Style options the DatashaderRenderer uses; the others only apply to the scatter glyph.
 _DATASHADER_STYLE = {
@@ -122,7 +124,7 @@ class DatashaderPointPlot(PointPlot):
                 tools[i] = self._select_tool(DatashaderLassoSelectTool, tool)
                 self.handles["lasso_select"] = tools[i]
         box, lasso = self.handles.get("box_select"), self.handles.get("lasso_select")
-        if box is not None and lasso is not None and not box.js_property_callbacks:
+        if box is not None and lasso is not None:
             box.js_link("mode", lasso, "mode")
             lasso.js_link("mode", box, "mode")
         self._scatter_hover = self.handles.get("hover")
@@ -136,7 +138,10 @@ class DatashaderPointPlot(PointPlot):
     def _select_tool(cls, tool):
         if isinstance(tool, str):
             return cls()
-        return cls(**tool.properties_with_values(include_defaults=False))
+        props = tool.properties_with_values(include_defaults=False)
+        # HoloViews links box and lasso modes on the originals; the copies are linked again.
+        props.pop("js_property_callbacks", None)
+        return cls(**props)
 
     def _swap_hover(self, datashade):
         old, new = (self._scatter_hover, self._ds_hover) if datashade else (self._ds_hover, self._scatter_hover)
@@ -251,14 +256,22 @@ class DatashaderPointPlot(PointPlot):
         color = self._color_dim(element, style)
         if color is None:
             return {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
+        count = {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
+        mean = {"agg": "mean", "values": VALUES_COLUMN, "category": None, "cmap": self._palette(cmap)}
         if self.static_source:
+            # The source keeps the columns of the frame that filled it.
             values = None
+            source = self.handles["source"].data
+            if VALUES_COLUMN in source:
+                return mean
+            if CATEGORY_COLUMN not in source or self._categories is None:
+                return count
         else:
             values = color.apply(element, ranges=ranges, flat=True)
         kind = getattr(getattr(values, "dtype", None), "kind", None)
         if values is not None and kind in "iuf":
             data[VALUES_COLUMN] = np.asarray(values, dtype=np.float32)
-            return {"agg": "mean", "values": VALUES_COLUMN, "category": None, "cmap": self._palette(cmap)}
+            return mean
         if values is not None:
             factors = ranges.get(dim_range_key(color), {}).get("factors")
             if kind == "b":
@@ -271,11 +284,9 @@ class DatashaderPointPlot(PointPlot):
                     "categories",
                     f"{color!r} has more than {MAX_CATEGORIES} categories; the points are counted instead.",
                 )
-                return {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
+                return count
             data[CATEGORY_COLUMN] = np.asarray(codes, dtype=np.int16)
             self._categories = list(names)
-        elif self._categories is None:
-            return {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
         names = self._categories
         if isinstance(cmap, dict):
             color_key = {str(k): v for k, v in cmap.items()}
@@ -357,7 +368,7 @@ class DatashaderPointPlot(PointPlot):
         super()._update_selected(cds)
 
     def _update_legend(self, plot, renderer):
-        """A legend for the DatashaderRenderer, drawn by a scatter glyph with no visible points."""
+        """Legend entries for the DatashaderRenderer: its categories, or its label in an overlay."""
         if renderer.agg == "count_cat" and self.show_legend and renderer.categories:
             labels = list(renderer.categories)
             colors = list(renderer.color_key or [])[: len(labels)]
@@ -367,25 +378,19 @@ class DatashaderPointPlot(PointPlot):
             labels, colors = [self._legend_label], [list(renderer.cmap)[-len(renderer.cmap) // 4]]
         else:
             labels = colors = []
-        proxy = self.handles.get("legend_proxy")
-        data = {"x": [np.nan] * len(labels), "y": [np.nan] * len(labels), "color": colors, "label": labels}
-        if proxy is None:
-            if not labels:
-                return
-            # legend_label only makes Bokeh add the legend; the items are replaced below.
-            proxy = plot.scatter("x", "y", source=ColumnDataSource(data), color="color", size=8, legend_label=labels[0])
-            proxy.name = "datashader_legend"
-            self.handles["legend_proxy"] = proxy
-        elif proxy.data_source.data["label"] == labels and proxy.data_source.data["color"] == colors:
+        proxies = self.handles.get("legend_proxies", [])
+        if [(p.name, p.glyph.fill_color) for p in proxies] == list(zip(labels, colors, strict=True)):
             return
-        else:
-            proxy.data_source.data = data
-        legends = [leg for leg in plot.legend if any(proxy in it.renderers for it in leg.items)]
-        legend = legends[0] if legends else (plot.legend[0] if plot.legend else None)
-        if legend is None:
-            return
-        items = [it for it in legend.items if proxy not in it.renderers]
-        legend.items = items + [LegendItem(label=lbl, renderers=[proxy], index=i) for i, lbl in enumerate(labels)]
+        for proxy in proxies:
+            self._remove_renderer(plot, proxy)
+        # One glyph without visible points per entry: HoloViews' overlay legend keeps one item
+        # per renderer. legend_label makes Bokeh add the legend if the plot has none.
+        proxies = []
+        for label, color in zip(labels, colors, strict=True):
+            proxy = plot.scatter([np.nan], [np.nan], color=color, size=8, legend_label=label, name=label)
+            proxy.tags = [LEGEND_TAG]
+            proxies.append(proxy)
+        self.handles["legend_proxies"] = proxies
 
     def _remove_renderer(self, plot, renderer):
         plot.renderers = [r for r in plot.renderers if r is not renderer]
@@ -402,8 +407,7 @@ class DatashaderPointPlot(PointPlot):
         plot = self.handles["plot"]
         datashade = not self._datashaded
         self._remove_renderer(plot, self.handles.get("glyph_renderer"))
-        proxy = self.handles.pop("legend_proxy", None)
-        if proxy is not None:
+        for proxy in self.handles.pop("legend_proxies", []):
             self._remove_renderer(plot, proxy)
         self._swap_hover(datashade)
         source = self.handles["source"]

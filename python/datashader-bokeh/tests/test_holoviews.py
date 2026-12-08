@@ -62,7 +62,7 @@ def ds_renderers(fig):
 
 
 def glyph_renderers(fig):
-    return [r for r in fig.renderers if isinstance(r, GlyphRenderer) and r.name != "datashader_legend"]
+    return [r for r in fig.renderers if isinstance(r, GlyphRenderer) and "datashader_legend" not in r.tags]
 
 
 def test_register_and_unregister(dsh):
@@ -264,7 +264,7 @@ def test_dynamic_map_swaps_renderer_in_place():
     assert len(source.data["x"]) == 500
     assert _hovers(fig) == [HoverTool]
     assert plot.handles["hover"].renderers == [glyph]
-    assert not [r for r in fig.renderers if r.name == "datashader_legend"]
+    assert not [r for r in fig.renderers if "datashader_legend" in r.tags]
 
     plot.update((5000,))
     (renderer2,) = ds_renderers(fig)
@@ -322,3 +322,46 @@ def test_direct_use_without_register(dsh):
     dsh.unregister()
     plot = dsh.DatashaderPointPlot(points(10), renderer=hv.renderer("bokeh"), datashade_threshold=0)
     assert ds_renderers(plot.initialize_plot())
+
+
+def test_holomap_swaps_renderer():
+    hmap = hv.HoloMap({n: points(n, datashade_threshold=1000) for n in (500, 5000)}, kdims="n")
+    plot = hv.renderer("bokeh").get_plot(hmap)
+    # The plot is built from the last frame, then shows the first.
+    assert not ds_renderers(plot.state) and glyph_renderers(plot.state)
+    assert len(plot.handles["source"].data["x"]) == 500
+    plot.update((5000,))
+    assert ds_renderers(plot.state) and not glyph_renderers(plot.state)
+    assert len(plot.handles["source"].data["x"]) == 5000
+
+
+def test_box_and_lasso_modes_are_linked_between_the_new_tools():
+    el = points(2000, datashade_threshold=0, tools=[BoxSelectTool(), LassoSelectTool()])
+    tools = hv.render(el).toolbar.tools
+    (box,) = [t for t in tools if isinstance(t, DatashaderBoxSelectTool)]
+    (lasso,) = [t for t in tools if isinstance(t, DatashaderLassoSelectTool)]
+    (link,) = box.js_property_callbacks["change:mode"]
+    assert link.args["other"] is lasso
+    (link,) = lasso.js_property_callbacks["change:mode"]
+    assert link.args["other"] is box
+
+
+def test_same_element_again_keeps_the_reduction():
+    stream = hv.streams.Stream.define("How", how="eq_hist")()
+    el = points(2000, datashade_threshold=0, color="v")
+    dmap = hv.DynamicMap(lambda how: el.opts(how=how), streams=[stream])
+    plot = hv.renderer("bokeh").get_plot(dmap)
+    (renderer,) = ds_renderers(plot.state)
+    stream.event(how="log")
+    assert plot.static_source
+    assert (renderer.agg, renderer.values, renderer.how) == ("mean", VALUES_COLUMN, "log")
+
+
+def test_overlay_legends():
+    cat = points(2000, datashade_threshold=0, color="c", cmap=["red", "green", "blue"])
+    fig = hv.render(cat * hv.Curve([(0, 0), (1, 1)], label="line"))
+    labels = [item.label.value for leg in fig.legend for item in leg.items]
+    assert sorted(labels) == ["a", "b", "c", "line"]
+    fig = hv.render(points(2000, datashade_threshold=0).relabel("A") * points(3000, datashade_threshold=0).relabel("B"))
+    assert [item.label.value for leg in fig.legend for item in leg.items] == ["A", "B"]
+    assert len(ds_renderers(fig)) == 2
