@@ -24,7 +24,7 @@ type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n
 // The cell of the kept aggregate under a screen point, for DatashaderHoverTool. x and y are the
 // point's data coordinates.
 export type HoverCell = {aggregate: Aggregate, col: number, row: number, x: number, y: number}
-type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
+export type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
 // One source.stream() call: rows added and its rollover. k is null until the document event
 // that carries the streamed data has been seen.
 type Stream = {k: number | null, rollover: number | null}
@@ -663,6 +663,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.hovers.answer(fields.id as number, rows)) {
       this.stats.server_hovers++
     }
+  }
+
+  // The resident points and the backend holding them, for DatashaderLabels; null in server
+  // mode, where the browser does not hold the rows.
+  async label_points(): Promise<{points: Points, backend: string} | null> {
+    if (this.server) {
+      return null
+    }
+    const points = await this.ensure_points()
+    return {points, backend: this.backend}
   }
 
   category_names(ncat: number): string[] {
@@ -1545,7 +1555,7 @@ function rows(col: Arrayable<unknown>, start: number, end: number): ArrayLike<un
 
 // Integer codes for a category column: int arrays as they are, labels through `names`
 // (unknown ones get -1, which is not counted), other numbers converted.
-function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
+export function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
   if (is_int_array(col)) {
     return col
   }
@@ -1560,7 +1570,7 @@ function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCode
   })
 }
 
-function max_code(codes: CategoryCodes): number {
+export function max_code(codes: CategoryCodes): number {
   let hi = -1
   for (let i = 0; i < codes.length; i++) hi = Math.max(hi, codes[i])
   return hi

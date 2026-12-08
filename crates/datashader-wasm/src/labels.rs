@@ -59,7 +59,7 @@ pub fn label_anchors(
         min_count: to_usize("minCount", min_count)? as u64,
         fine_coverage,
     };
-    if previous.len() % PREVIOUS_STRIDE != 0 {
+    if !previous.len().is_multiple_of(PREVIOUS_STRIDE) {
         return Err(js_err(format!(
             "previous holds {PREVIOUS_STRIDE} values per anchor"
         )));
@@ -127,7 +127,7 @@ pub fn place_labels(
     #[wasm_bindgen(js_name = maxLabels)] max_labels: f64,
     offsets: bool,
 ) -> Result<Float64Array, JsError> {
-    if boxes.len() % BOX_STRIDE != 0 {
+    if !boxes.len().is_multiple_of(BOX_STRIDE) {
         return Err(js_err(format!("boxes hold {BOX_STRIDE} values per label")));
     }
     let boxes: Vec<LabelBox> = boxes

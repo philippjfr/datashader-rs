@@ -59,6 +59,9 @@ export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabili
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, evaluateQuery, select } from './selection.js';
 export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';
+/** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
+/** @typedef {import('./labels.js').LabelBox} LabelBox */
+/** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */
 export { ArrowError, ArrowTable, readArrow } from './arrow.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,

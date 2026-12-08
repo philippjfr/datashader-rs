@@ -185,8 +185,7 @@ pub fn hierarchical_anchors(
             &mut scratch,
             &mut out,
         );
-        if covered as f64 >= options.fine_coverage * total && parents.iter().any(|&p| p == c as i32)
-        {
+        if covered as f64 >= options.fine_coverage * total && parents.contains(&(c as i32)) {
             *exp = true;
             for a in &out[start..] {
                 if let Some(i) = a.previous {
@@ -477,7 +476,7 @@ fn box_line(src: &[f32], dst: &mut [f32], n: usize, r: usize) {
     let mut sum = 0.0f64;
     let mut lo = 0usize;
     let mut hi = 0usize;
-    for i in 0..n {
+    for (i, d) in dst.iter_mut().enumerate().take(n) {
         let want_hi = (i + r + 1).min(n);
         while hi < want_hi {
             sum += src[hi] as f64;
@@ -488,7 +487,7 @@ fn box_line(src: &[f32], dst: &mut [f32], n: usize, r: usize) {
             sum -= src[lo] as f64;
             lo += 1;
         }
-        dst[i] = (sum / (hi - lo) as f64) as f32;
+        *d = (sum / (hi - lo) as f64) as f32;
     }
 }
 
