@@ -6,6 +6,8 @@ import "datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
+import {GlyphRenderer} from "@bokehjs/models/renderers/glyph_renderer"
+import {IndexFilter} from "@bokehjs/models/filters/index_filter"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
@@ -82,6 +84,13 @@ export type RenderStats = {
   // first and its exact frame (the last STAGE_TRACE requests).
   previews: number
   stages: StageTrace[]
+  // Zoom-to-points: switches between the aggregate and points_renderer, the rows shown as
+  // markers, and the ms of the last visible-rows pass and of the last switch (from the paint
+  // that started it to the frame that showed the other state).
+  points_switches: number
+  points_rows: number
+  points_pass_ms: number | null
+  points_switch_ms: number | null
 }
 
 type StageTrace = {id: number, first_ms: number | null, exact_ms: number | null}
@@ -97,6 +106,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
     local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
     local_hovers: 0, hover_requests: 0, server_hovers: 0, previews: 0, stages: [],
+    points_switches: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
   }
 
   busy = false
@@ -184,6 +194,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // when a newer request was sent meanwhile.
   private rows_answer: number | null = null
   private torn_down = false
+  // Zoom-to-points: whether points_renderer draws the visible rows instead of the image, the
+  // rows it draws, and whether this view wrote source.selected for it.
+  private points_mode = false
+  private points_shown: Int32Array | null = null
+  private points_selected = false
+  private points_filter_used: IndexFilter | null = null
+  private points_warned = false
+  private switch_t0: number | null = null
 
   override connect_signals(): void {
     super.connect_signals()
@@ -205,6 +223,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
+    for (const prop of [pr.points_renderer, pr.points_threshold]) {
+      this.connect(prop.change, () => {
+        this.last_key = null
+        this.request_paint()
+      })
+    }
     this.connect(pr.resident_region.change, () => this.request_paint())
     this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
@@ -734,9 +758,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       dpr,
     }
 
-    // Draw the last frame stretched to the current range, so panning never flashes.
-    const r = this.result
-    this.paint_overview(ctx, r)
+    if (this.switch_t0 != null) {
+      this.stats.points_switch_ms = performance.now() - this.switch_t0
+      this.switch_t0 = null
+    }
+    // Draw the last frame stretched to the current range, so panning never flashes. In points
+    // mode points_renderer draws the rows instead.
+    const r = this.points_mode ? null : this.result
+    if (!this.points_mode) {
+      this.paint_overview(ctx, r)
+    }
     if (r != null) {
       const l = x_scale.compute(r.xr[0]), rr = x_scale.compute(r.xr[1])
       const b = y_scale.compute(r.yr[0]), t = y_scale.compute(r.yr[1])
@@ -754,11 +785,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
     this.update_local(view)
     if (this.server) {
+      // Server aggregates come without the rows, so there are no markers to draw.
+      this.leave_points(null)
       this.paint_server(view)
       return
     }
 
-    const key = JSON.stringify([view, this.model.agg, this.shade_options(), this.selection_style_key()])
+    const {points_renderer, points_threshold} = this.model
+    const key = JSON.stringify([view, this.model.agg, this.shade_options(), this.selection_style_key(),
+                                points_renderer?.id ?? null, points_threshold])
     if (key == this.last_key && !this.data_dirty && this.streams.length == 0) {
       this.mark_finished()
       return
@@ -1362,13 +1397,121 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
 
+  // points_renderer's IndexFilter, or null when zoom-to-points is off or not set up: the points
+  // renderer must draw this renderer's source through a CDSView with an IndexFilter.
+  private points_filter(): IndexFilter | null {
+    const {points_renderer, points_threshold, source} = this.model
+    if (points_renderer == null || points_threshold <= 0) {
+      return null
+    }
+    const {filter} = points_renderer.view
+    if (!(filter instanceof IndexFilter) || points_renderer.data_source !== source) {
+      if (!this.points_warned) {
+        this.points_warned = true
+        console.warn("DatashaderRenderer: points_renderer needs this renderer's source and a CDSView with an IndexFilter")
+      }
+      return null
+    }
+    return filter
+  }
+
+  // The rows in the view when they are few enough to draw as markers, else null. Once markers
+  // are shown they stay until the view holds more than POINTS_HYSTERESIS times the threshold,
+  // so a view at the boundary does not flip between the two.
+  private visible_points(view: View): Int32Array | null {
+    const threshold = this.model.points_threshold
+    if (this.points_filter() == null) {
+      return null
+    }
+    const limit = this.points_mode ? Math.floor(threshold*POINTS_HYSTERESIS) : threshold
+    const t0 = performance.now()
+    const rows = rows_in_view(this.column(this.model.x), this.column(this.model.y), view.xr, view.yr, limit)
+    this.stats.points_pass_ms = performance.now() - t0
+    return rows
+  }
+
+  private show_points(rows: Int32Array, started: number): void {
+    const filter = this.points_filter()!
+    if (this.points_filter_used != null && this.points_filter_used !== filter) {
+      this.points_filter_used.setv({indices: []}, {sync: false})
+    }
+    if (!this.points_mode) {
+      this.points_mode = true
+      this.stats.points_switches++
+      this.switch_t0 = started
+    }
+    this.points_shown = rows
+    this.points_filter_used = filter
+    this.stats.points_rows = rows.length
+    // Not synced: the indices follow the view, and the server has no use for them.
+    filter.setv({indices: rows}, {sync: false})
+    this.show_points_selection()
+  }
+
+  // Back to the image once the frame that replaces the markers is ready (`started` is when its
+  // paint began), or at once with null.
+  private leave_points(started: number | null): void {
+    if (this.points_filter_used != null) {
+      this.points_filter_used.setv({indices: []}, {sync: false})
+      this.points_filter_used = null
+    }
+    if (!this.points_mode) {
+      return
+    }
+    this.points_mode = false
+    this.points_shown = null
+    this.stats.points_switches++
+    this.stats.points_rows = 0
+    this.switch_t0 = started
+    this.show_points_selection()
+  }
+
+  // The selection on the markers. points_renderer draws source.selected, which this view sets
+  // to the selected visible rows without syncing or signalling it: the selection itself stays
+  // in `selection`, and anything watching source.selected (a HoloViews Selection1D stream, a
+  // CustomJS) would see only the rows in view.
+  private show_points_selection(): void {
+    const rows = this.points_shown
+    const sel = rows != null && this.model.show_selection && this.rows_resident ? this.decoded_selection() : null
+    const n = this.model.source.get_length() ?? 0
+    let indices: number[] = []
+    if (rows != null && sel != null && sel.length == n) {
+      for (const i of rows) {
+        if (sel.get(i)) {
+          indices.push(i)
+        }
+      }
+      if (indices.length == 0) {
+        // Bokeh draws an empty selection as no selection; a selected row that is not drawn
+        // makes it draw every marker as not selected.
+        const hidden = first_missing(rows, n)
+        indices = hidden == null ? [] : [hidden]
+      }
+    }
+    const {selected} = this.model.source
+    if (indices.length == 0 && !this.points_selected) {
+      return
+    }
+    this.points_selected = indices.length > 0
+    selected.setv({indices}, {silent: true})
+    const renderer = this.model.points_renderer
+    if (renderer != null) {
+      this.plot_view.request_paint(renderer)
+    }
+  }
+
   // Not `render`, which DOMView already defines.
   private async ds_render(view: View, key: string): Promise<void> {
     this.busy = true
+    const started = performance.now()
     const {model} = this
     try {
       // In server mode the aggregate is the one received last, for the view it was requested for.
       const points = this.server ? null : await this.ensure_points()
+      const shown = points != null ? this.visible_points(view) : null
+      if (shown != null) {
+        this.show_points(shown, started)
+      }
       const t0 = performance.now()
       const agg_key = JSON.stringify([view, model.agg])
       if (points != null && (this.aggregate == null || this.agg_key != agg_key)) {
@@ -1377,6 +1520,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.aggregate = await canvas.points(points, null, {agg: model.agg, keepOnGpu: this.gpu})
         this.agg_key = agg_key
         this.stats.aggregations++
+      }
+      if (shown != null) {
+        // Nothing is shaded while the markers stand in for the image; the aggregate still
+        // answers DatashaderHoverTool.
+        this.drop_sel_aggs()
+        this.drop_handoff()
+        this.last_key = key
+        return
       }
       let aggregate = this.aggregate
       // A summary only shades with the shading it was asked for: the aggregate asked for after
@@ -1437,6 +1588,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.frames++
       this.result = {bitmap, xr: aggregate.xRange, yr: aggregate.yRange, n: this.stats.frames}
       this.last_key = key
+      this.leave_points(started)
       const wire_id = (aggregate as {wire?: {id: bigint}}).wire?.id
       if (this.server && wire_id != null && wire_id != NO_ID) {
         this.server_frame_drawn(this.result, Number(wire_id))
@@ -1467,6 +1619,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       clearTimeout(this.received_timer)
     }
     this.drop_handoff()
+    this.leave_points(null)
     this.stop_loss_listener?.()
     this.model.document?.remove_on_change(this._on_document_change)
     this.drop_aggregate()
@@ -1478,6 +1631,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 }
 
 const MAX_LOSSES = 3
+const POINTS_HYSTERESIS = 1.25
 const REQUEST_DEBOUNCE_MS = 50
 // How long a view rests at server_pixel_ratio before it is asked for at full resolution.
 const REFINE_MS = 300
@@ -1582,6 +1736,34 @@ function inside(view: View, region: [number, number, number, number] | null): bo
     Math.min(y0, y1) <= Math.min(...yr) && Math.max(...yr) <= Math.max(y0, y1)
 }
 
+// The rows with x in xr and y in yr, in order, or null when there are more than `limit`. Stops
+// at the first row over the limit, so a wide view costs little.
+function rows_in_view(x: ArrayLike<number>, y: ArrayLike<number>, xr: [number, number], yr: [number, number],
+    limit: number): Int32Array | null {
+  const x0 = Math.min(xr[0], xr[1]), x1 = Math.max(xr[0], xr[1])
+  const y0 = Math.min(yr[0], yr[1]), y1 = Math.max(yr[0], yr[1])
+  const out = new Int32Array(limit)
+  let k = 0
+  const n = Math.min(x.length, y.length)
+  for (let i = 0; i < n; i++) {
+    const xi = x[i], yi = y[i]
+    if (xi >= x0 && xi <= x1 && yi >= y0 && yi <= y1) {
+      if (k == limit) {
+        return null
+      }
+      out[k++] = i
+    }
+  }
+  return out.slice(0, k)
+}
+
+// The smallest row below n that is not in `rows` (ascending), or null.
+function first_missing(rows: ArrayLike<number>, n: number): number | null {
+  let i = 0
+  for (; i < rows.length && rows[i] == i; i++) {}
+  return i < n ? i : null
+}
+
 function minmax(a: ArrayLike<unknown>): [number, number] {
   let lo = Infinity, hi = -Infinity
   for (let i = 0; i < a.length; i++) {
@@ -1642,6 +1824,8 @@ export namespace DatashaderRenderer {
     hover_request: p.Property<HoverRequest | null>
     hover_response: p.Property<unknown>
     hover_columns: p.Property<string[] | null>
+    points_renderer: p.Property<GlyphRenderer | null>
+    points_threshold: p.Property<number>
   }
 }
 
@@ -1708,6 +1892,8 @@ export class DatashaderRenderer extends Renderer {
       hover_request:  [ Nullable(Any), null ],
       hover_response: [ Nullable(Any), null ],
       hover_columns:  [ Nullable(List(Str)), null ],
+      points_renderer: [ Nullable(Ref(GlyphRenderer)), null ],
+      points_threshold: [ Int, 0 ],
     }))
 
     this.override<DatashaderRenderer.Props>({level: "image"})
