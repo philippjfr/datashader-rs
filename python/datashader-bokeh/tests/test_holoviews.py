@@ -1,0 +1,367 @@
+"""DatashaderPointPlot: hv.Points drawn by a DatashaderRenderer above datashade_threshold rows."""
+
+import logging
+
+import numpy as np
+import pandas as pd
+import pytest
+
+hv = pytest.importorskip("holoviews")
+
+from bokeh.models import BoxSelectTool, GlyphRenderer, HoverTool, LassoSelectTool  # noqa: E402
+from holoviews.core.options import Store  # noqa: E402
+
+from datashader_bokeh import (  # noqa: E402
+    DatashaderBoxSelectTool,
+    DatashaderHoverTool,
+    DatashaderLassoSelectTool,
+    DatashaderRenderer,
+)
+
+# holoviews.plotting.bokeh imports Panel, whose models add a script to every page Bokeh
+# renders in this process afterwards, so it is imported by the fixture, and conftest runs
+# these tests after the other browser tests.
+CATEGORY_COLUMN = "_ds_category"
+VALUES_COLUMN = "_ds_values"
+
+
+@pytest.fixture(scope="module")
+def dsh():
+    hv.extension("bokeh")
+    import datashader_bokeh.holoviews as dsh
+
+    assert (dsh.CATEGORY_COLUMN, dsh.VALUES_COLUMN) == (CATEGORY_COLUMN, VALUES_COLUMN)
+    return dsh
+
+
+@pytest.fixture(autouse=True)
+def registered(dsh):
+    dsh.register()
+    yield
+    dsh.unregister()
+
+
+def frame(n, seed=0):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame(
+        {
+            "x": rng.normal(size=n),
+            "y": rng.normal(size=n),
+            "v": rng.random(n),
+            "c": rng.choice(["a", "b", "c"], n),
+        }
+    )
+
+
+def points(n, **opts):
+    return hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(**opts)
+
+
+def ds_renderers(fig):
+    return [r for r in fig.renderers if isinstance(r, DatashaderRenderer)]
+
+
+def glyph_renderers(fig):
+    return [r for r in fig.renderers if isinstance(r, GlyphRenderer) and "datashader_legend" not in r.tags]
+
+
+def test_register_and_unregister(dsh):
+    from holoviews.plotting.bokeh.chart import PointPlot
+
+    assert Store.registry["bokeh"][hv.Points] is dsh.DatashaderPointPlot
+    dsh.unregister()
+    assert Store.registry["bokeh"][hv.Points] is PointPlot
+    dsh.register()
+    dsh.register()
+    dsh.unregister()
+    assert Store.registry["bokeh"][hv.Points] is PointPlot
+    dsh.register()
+
+
+def test_options_validate_once_registered(dsh):
+    el = points(10, datashade_threshold=0, how="log", spread=1)
+    assert ds_renderers(hv.render(el))
+    dsh.unregister()
+    assert not ds_renderers(hv.render(points(10)))
+
+
+def test_above_threshold_draws_through_datashader_renderer():
+    fig = hv.render(points(2000, datashade_threshold=1000))
+    (renderer,) = ds_renderers(fig)
+    assert not glyph_renderers(fig)
+    assert (renderer.x, renderer.y, renderer.agg, renderer.how) == ("x", "y", "count", "eq_hist")
+    assert renderer.source.data["x"].shape == (2000,)
+    # Only the coordinates go to the browser; hover columns are not needed for aggregates.
+    assert sorted(renderer.source.data) == ["x", "y"]
+    assert len(renderer.cmap) == 256
+
+
+def test_at_or_below_threshold_is_a_plain_point_plot(dsh):
+    el = points(1000, datashade_threshold=1000, color="c", size=4)
+    fig = hv.render(el)
+    dsh.unregister()
+    ref = hv.render(el)
+    assert not ds_renderers(fig)
+    (glyph,) = glyph_renderers(fig)
+    (ref_glyph,) = glyph_renderers(ref)
+    assert type(glyph.glyph) is type(ref_glyph.glyph)
+    assert sorted(glyph.data_source.data) == sorted(ref_glyph.data_source.data)
+    assert glyph.glyph.size == ref_glyph.glyph.size
+
+
+def test_threshold_zero_and_none():
+    assert ds_renderers(hv.render(points(10, datashade_threshold=0)))
+    assert not ds_renderers(hv.render(points(200_000, datashade_threshold=None)))
+
+
+def test_default_threshold(dsh):
+    assert dsh.DatashaderPointPlot.datashade_threshold == 100_000
+    assert not ds_renderers(hv.render(points(100_000)))
+    assert ds_renderers(hv.render(points(100_001)))
+
+
+def test_categorical_color_is_count_cat():
+    fig = hv.render(points(2000, datashade_threshold=0, color="c", cmap=["red", "green", "blue"]))
+    (renderer,) = ds_renderers(fig)
+    assert renderer.agg == "count_cat"
+    assert renderer.category == CATEGORY_COLUMN
+    codes = renderer.source.data[CATEGORY_COLUMN]
+    assert codes.dtype == np.int16
+    names = renderer.categories
+    assert sorted(names) == ["a", "b", "c"]
+    np.testing.assert_array_equal(np.array(names)[codes], frame(2000)["c"].to_numpy())
+    assert renderer.color_key == ["red", "green", "blue"]
+    # The legend lists the categories with their colours.
+    (legend,) = fig.legend
+    assert [item.label.value for item in legend.items] == names
+
+
+def test_categorical_dim_expression_and_dict_cmap():
+    cmap = {"a": "#ff0000", "b": "#00ff00", "c": "#0000ff"}
+    fig = hv.render(points(2000, datashade_threshold=0, color=hv.dim("c"), cmap=cmap))
+    (renderer,) = ds_renderers(fig)
+    assert renderer.agg == "count_cat"
+    assert dict(zip(renderer.categories, renderer.color_key, strict=True)) == cmap
+
+
+def test_numeric_color_is_mean():
+    fig = hv.render(points(2000, datashade_threshold=0, color="v"))
+    (renderer,) = ds_renderers(fig)
+    assert (renderer.agg, renderer.values) == ("mean", VALUES_COLUMN)
+    data = renderer.source.data[VALUES_COLUMN]
+    assert data.dtype == np.float32
+    np.testing.assert_allclose(data, frame(2000)["v"].to_numpy(), rtol=1e-6)
+    fig = hv.render(points(2000, datashade_threshold=0, color=hv.dim("v") * 2))
+    (renderer,) = ds_renderers(fig)
+    np.testing.assert_allclose(renderer.source.data[VALUES_COLUMN], 2 * frame(2000)["v"].to_numpy(), rtol=1e-6)
+
+
+def test_plot_options_map_to_renderer():
+    el = points(
+        2000,
+        datashade_threshold=0,
+        agg="count",
+        how="log",
+        spread=2,
+        dynspread=True,
+        max_px=5,
+        threshold=0.7,
+        shading="predominance",
+        cmap="fire",
+        nonselection_alpha=0.1,
+        selection_color="red",
+    )
+    (renderer,) = ds_renderers(hv.render(el))
+    props = {k: getattr(renderer, k) for k in ("agg", "how", "spread", "dynspread", "max_px", "threshold", "shading")}
+    assert props == {
+        "agg": "count",
+        "how": "log",
+        "spread": 2,
+        "dynspread": True,
+        "max_px": 5,
+        "threshold": 0.7,
+        "shading": "predominance",
+    }
+    assert (renderer.nonselection_alpha, renderer.selection_color) == (0.1, "red")
+    import colorcet
+
+    assert renderer.cmap[0].lower() == colorcet.fire[0].lower()
+
+
+def test_scatter_only_options_warn_once(caplog):
+    el = points(2000, datashade_threshold=0, size=10, marker="square", line_width=2)
+    with caplog.at_level(logging.WARNING):
+        hv.render(el)
+    msgs = [r.getMessage() for r in caplog.records if "no effect" in r.getMessage()]
+    assert len(msgs) == 1
+    assert "line_width, marker, size" in msgs[0]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        hv.render(points(2000, datashade_threshold=0))
+    assert not [r for r in caplog.records if "no effect" in r.getMessage()]
+
+
+def test_tools_are_substituted():
+    el = points(2000, datashade_threshold=0, tools=["hover", "box_select", "lasso_select"])
+    fig = hv.render(el)
+    tools = fig.toolbar.tools
+    (renderer,) = ds_renderers(fig)
+    (hover,) = [t for t in tools if isinstance(t, DatashaderHoverTool)]
+    assert hover.renderers == [renderer]
+    assert not [t for t in tools if isinstance(t, HoverTool)]
+    assert [type(t) for t in tools if isinstance(t, BoxSelectTool)] == [DatashaderBoxSelectTool]
+    assert [type(t) for t in tools if isinstance(t, LassoSelectTool)] == [DatashaderLassoSelectTool]
+
+
+def test_select_tool_instances_keep_their_properties():
+    el = points(2000, datashade_threshold=0, tools=[BoxSelectTool(dimensions="width")])
+    (box,) = [t for t in hv.render(el).toolbar.tools if isinstance(t, BoxSelectTool)]
+    assert type(box) is DatashaderBoxSelectTool
+    assert box.dimensions == "width"
+
+
+def test_below_threshold_keeps_hover_tool():
+    fig = hv.render(points(100, tools=["hover"]))
+    assert [type(t) for t in fig.toolbar.tools if "Hover" in type(t).__name__] == [HoverTool]
+
+
+def _dmap():
+    def make(n):
+        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(
+            color="c", tools=["hover"], datashade_threshold=1000
+        )
+
+    return hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000])
+
+
+def _hovers(fig):
+    return [type(t) for t in fig.toolbar.tools if "Hover" in type(t).__name__]
+
+
+def test_dynamic_map_swaps_renderer_in_place():
+    plot = hv.renderer("bokeh").get_plot(_dmap())
+    fig, source = plot.state, plot.handles["source"]
+    assert glyph_renderers(fig) and not ds_renderers(fig)
+    assert _hovers(fig) == [HoverTool]
+
+    plot.update((5000,))
+    (renderer,) = ds_renderers(fig)
+    assert not glyph_renderers(fig)
+    assert plot.handles["glyph_renderer"] is renderer
+    assert renderer.source is source is plot.handles["source"]
+    assert sorted(source.data) == [CATEGORY_COLUMN, "x", "y"]
+    assert len(source.data["x"]) == 5000
+    assert _hovers(fig) == [DatashaderHoverTool]
+    assert "hover" not in plot.handles
+    assert [i.label.value for i in fig.legend[0].items] == renderer.categories
+
+    plot.update((500,))
+    assert not ds_renderers(fig)
+    (glyph,) = glyph_renderers(fig)
+    assert plot.handles["glyph_renderer"] is glyph
+    assert glyph.data_source is source
+    assert CATEGORY_COLUMN not in source.data
+    assert len(source.data["x"]) == 500
+    assert _hovers(fig) == [HoverTool]
+    assert plot.handles["hover"].renderers == [glyph]
+    assert not [r for r in fig.renderers if "datashader_legend" in r.tags]
+
+    plot.update((5000,))
+    (renderer2,) = ds_renderers(fig)
+    assert renderer2 is not renderer
+    (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
+    assert hover.renderers == [renderer2]
+
+
+def test_dynamic_map_update_above_threshold_updates_renderer():
+    def make(n):
+        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0, how="linear")
+
+    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 3000])
+    plot = hv.renderer("bokeh").get_plot(dmap)
+    (renderer,) = ds_renderers(plot.state)
+    plot.update((3000,))
+    assert ds_renderers(plot.state) == [renderer]
+    assert len(renderer.source.data["x"]) == 3000
+    assert renderer.how == "linear"
+
+
+def test_stream_updates_options():
+    stream = hv.streams.Stream.define("Agg", how="eq_hist")()
+    dmap = hv.DynamicMap(lambda how: points(2000, datashade_threshold=0, how=how), streams=[stream])
+    plot = hv.renderer("bokeh").get_plot(dmap)
+    (renderer,) = ds_renderers(plot.state)
+    stream.event(how="cbrt")
+    assert renderer.how == "cbrt"
+
+
+def test_selection1d_stream_receives_renderer_selection():
+    el = points(2000, datashade_threshold=0, tools=["box_select"])
+    sel = hv.streams.Selection1D(source=el)
+    plot = hv.renderer("bokeh").get_plot(el)
+    (renderer,) = ds_renderers(plot.state)
+    mask = np.zeros(2000, bool)
+    mask[[3, 10, 1999]] = True
+    renderer.set_selection(mask)
+    assert sel.index == [3, 10, 1999]
+
+
+def test_selected_option_sets_renderer_selection():
+    (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, selected=[1, 5])))
+    assert np.flatnonzero(renderer.selection_mask(2000)).tolist() == [1, 5]
+
+
+def test_overlay_with_curve():
+    el = points(2000, datashade_threshold=0) * hv.Curve([(0, 0), (1, 1)])
+    fig = hv.render(el)
+    assert len(ds_renderers(fig)) == 1
+    assert len(glyph_renderers(fig)) == 1
+
+
+def test_direct_use_without_register(dsh):
+    dsh.unregister()
+    plot = dsh.DatashaderPointPlot(points(10), renderer=hv.renderer("bokeh"), datashade_threshold=0)
+    assert ds_renderers(plot.initialize_plot())
+
+
+def test_holomap_swaps_renderer():
+    hmap = hv.HoloMap({n: points(n, datashade_threshold=1000) for n in (500, 5000)}, kdims="n")
+    plot = hv.renderer("bokeh").get_plot(hmap)
+    # The plot is built from the last frame, then shows the first.
+    assert not ds_renderers(plot.state) and glyph_renderers(plot.state)
+    assert len(plot.handles["source"].data["x"]) == 500
+    plot.update((5000,))
+    assert ds_renderers(plot.state) and not glyph_renderers(plot.state)
+    assert len(plot.handles["source"].data["x"]) == 5000
+
+
+def test_box_and_lasso_modes_are_linked_between_the_new_tools():
+    el = points(2000, datashade_threshold=0, tools=[BoxSelectTool(), LassoSelectTool()])
+    tools = hv.render(el).toolbar.tools
+    (box,) = [t for t in tools if isinstance(t, DatashaderBoxSelectTool)]
+    (lasso,) = [t for t in tools if isinstance(t, DatashaderLassoSelectTool)]
+    (link,) = box.js_property_callbacks["change:mode"]
+    assert link.args["other"] is lasso
+    (link,) = lasso.js_property_callbacks["change:mode"]
+    assert link.args["other"] is box
+
+
+def test_same_element_again_keeps_the_reduction():
+    stream = hv.streams.Stream.define("How", how="eq_hist")()
+    el = points(2000, datashade_threshold=0, color="v")
+    dmap = hv.DynamicMap(lambda how: el.opts(how=how), streams=[stream])
+    plot = hv.renderer("bokeh").get_plot(dmap)
+    (renderer,) = ds_renderers(plot.state)
+    stream.event(how="log")
+    assert plot.static_source
+    assert (renderer.agg, renderer.values, renderer.how) == ("mean", VALUES_COLUMN, "log")
+
+
+def test_overlay_legends():
+    cat = points(2000, datashade_threshold=0, color="c", cmap=["red", "green", "blue"])
+    fig = hv.render(cat * hv.Curve([(0, 0), (1, 1)], label="line"))
+    labels = [item.label.value for leg in fig.legend for item in leg.items]
+    assert sorted(labels) == ["a", "b", "c", "line"]
+    fig = hv.render(points(2000, datashade_threshold=0).relabel("A") * points(3000, datashade_threshold=0).relabel("B"))
+    assert [item.label.value for leg in fig.legend for item in leg.items] == ["A", "B"]
+    assert len(ds_renderers(fig)) == 2

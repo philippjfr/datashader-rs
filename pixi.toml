@@ -116,6 +116,7 @@ bokeh = "3.10.*"
 numpy = "*"
 pandas = "*"
 datashader = "*"
+holoviews = "*"
 matplotlib-base = "*"
 pillow = "*"
 pytest = "*"
@@ -140,10 +141,11 @@ no-build-isolation = ["datashader-bokeh"]
 build-js = { cmd = "python python/datashader-bokeh/hatch_build.py", depends-on = ["npm-install"] }
 test-bokeh = { cmd = "pytest python/datashader-bokeh/tests -v", depends-on = ["build-js"] }
 demo = { cmd = "python examples/bokeh/demo.py", depends-on = ["build-js"] }
+demo-holoviews = { cmd = "python examples/holoviews/points.py", depends-on = ["build-js"] }
 # 5e6 points times three float32 columns exceeds Tornado's default message size.
 serve = { cmd = "bokeh serve examples/bokeh/server_app --port 5080 --websocket-max-message-size 1073741824", depends-on = ["build-js"] }
 dist-bokeh = { cmd = "rm -rf dist/datashader-bokeh && python -m build python/datashader-bokeh --outdir dist/datashader-bokeh && twine check --strict dist/datashader-bokeh/*", depends-on = ["npm-install"] }
-lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh examples/pyodide && ruff format --check python/datashader-bokeh examples/bokeh examples/pyodide"
+lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh examples/holoviews examples/pyodide && ruff format --check python/datashader-bokeh examples/bokeh examples/holoviews examples/pyodide"
 # examples/pyodide: the page, app.py and the datashader-bokeh wheel in examples/pyodide/dist.
 build-pyodide = { cmd = "python examples/pyodide/build.py", depends-on = ["build-js"] }
 serve-pyodide = "python -m http.server 5086 --bind 127.0.0.1 --directory examples/pyodide/dist"

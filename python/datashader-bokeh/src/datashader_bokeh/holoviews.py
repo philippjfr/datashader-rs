@@ -1,0 +1,465 @@
+"""HoloViews integration: ``hv.Points`` drawn by a DatashaderRenderer once they have many rows.
+
+``DatashaderPointPlot`` is HoloViews' bokeh ``PointPlot`` with the scatter glyph replaced by a
+``DatashaderRenderer`` above ``datashade_threshold`` rows; at or below it the plot is a plain
+``PointPlot``. ``register()`` makes it the plot class of ``hv.Points`` for the bokeh backend.
+Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
+"""
+
+import numpy as np
+import param
+from bokeh.models import BoxSelectTool, LassoSelectTool
+from holoviews.core.dimension import Dimension
+from holoviews.core.options import Cycle, Store
+from holoviews.element import Points
+from holoviews.plotting.bokeh.chart import PointPlot
+from holoviews.plotting.bokeh.styles import validate
+from holoviews.plotting.util import dim_range_key, process_cmap
+from holoviews.streams import Selection1D
+from holoviews.util.transform import dim
+
+from .hover import DatashaderHoverTool
+from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
+from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
+
+__all__ = ["DatashaderPointPlot", "register", "unregister"]
+
+#: Source columns holding the category codes and the values of a ``color`` dimension.
+CATEGORY_COLUMN = "_ds_category"
+VALUES_COLUMN = "_ds_values"
+#: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
+LEGEND_TAG = "datashader_legend"
+
+#: Style options the DatashaderRenderer uses; the others only apply to the scatter glyph.
+_DATASHADER_STYLE = {
+    "cmap",
+    "palette",
+    "color",
+    "alpha",
+    "visible",
+    "selection_color",
+    "nonselection_color",
+    "nonselection_alpha",
+}
+
+
+class DatashaderPointPlot(PointPlot):
+    """A ``PointPlot`` that draws through a ``DatashaderRenderer`` above ``datashade_threshold`` rows.
+
+    A categorical ``color`` dimension is aggregated with ``count_cat`` and coloured from ``cmap``,
+    a numeric one with ``mean``, and without one the points are counted and shaded with
+    ``cmap``. ``hover`` becomes a ``DatashaderHoverTool`` and box and lasso select become
+    ``DatashaderBoxSelectTool`` and ``DatashaderLassoSelectTool``. When an update crosses the
+    threshold the renderer is swapped in place, keeping the source and its streams.
+    """
+
+    datashade_threshold = param.Integer(
+        default=100_000,
+        bounds=(0, None),
+        allow_None=True,
+        doc="""
+        Rows above which the points are drawn by a DatashaderRenderer; at or below it they
+        are drawn as a scatter glyph. 0 always uses the DatashaderRenderer, None never.""",
+    )
+
+    agg = param.Selector(
+        default=None,
+        objects=[None, "count", "sum", "mean", "min", "max", "count_cat", "entropy", "purity"],
+        doc="""
+        DatashaderRenderer reduction. None picks it from the colour: count_cat for a
+        categorical color dimension, mean for a numeric one, count without one.""",
+    )
+
+    how = param.Selector(
+        default="eq_hist",
+        objects=["linear", "log", "cbrt", "eq_hist"],
+        doc="Normalization before colormapping, as in tf.shade.",
+    )
+
+    shading = param.Selector(
+        default="mix",
+        objects=["mix", "predominance", "entropy"],
+        doc="How count_cat is coloured (see DatashaderRenderer.shading).",
+    )
+
+    spread = param.Integer(default=0, bounds=(0, None), doc="Spread each non-empty pixel by this many pixels.")
+
+    dynspread = param.Boolean(default=False, doc="Spread adaptively as tf.dynspread; overrides spread.")
+
+    max_px = param.Integer(default=3, bounds=(0, None), doc="Largest radius dynspread may choose.")
+
+    threshold = param.Number(default=0.5, bounds=(0, 1), doc="dynspread threshold.")
+
+    def __init__(self, element, plot=None, **params):
+        self._datashaded = None
+        self._warned = set()
+        self._scatter_hover = None
+        self._ds_hover = None
+        self._categories = None
+        self._selection_watched = False
+        super().__init__(element, plot=plot, **params)
+
+    # Mode
+
+    def _datashade(self, element):
+        threshold = self.datashade_threshold
+        if threshold is None or self.batched or element is None:
+            return False
+        return threshold == 0 or len(element) > threshold
+
+    def _warn_once(self, key, msg):
+        if key not in self._warned:
+            self._warned.add(key)
+            self.param.warning(msg)
+
+    # Tools
+
+    def _init_tools(self, element, callbacks=None):
+        tools = super()._init_tools(element, callbacks)
+        for i, tool in enumerate(tools):
+            if tool == "box_select" or type(tool) is BoxSelectTool:
+                tools[i] = self._select_tool(DatashaderBoxSelectTool, tool)
+                self.handles["box_select"] = tools[i]
+            elif tool == "lasso_select" or type(tool) is LassoSelectTool:
+                tools[i] = self._select_tool(DatashaderLassoSelectTool, tool)
+                self.handles["lasso_select"] = tools[i]
+        box, lasso = self.handles.get("box_select"), self.handles.get("lasso_select")
+        if box is not None and lasso is not None:
+            box.js_link("mode", lasso, "mode")
+            lasso.js_link("mode", box, "mode")
+        self._scatter_hover = self.handles.get("hover")
+        if self._datashade(element) and self._scatter_hover is not None:
+            self._ds_hover = DatashaderHoverTool(renderers=[])
+            tools[tools.index(self._scatter_hover)] = self._ds_hover
+            del self.handles["hover"]
+        return tools
+
+    @staticmethod
+    def _select_tool(cls, tool):
+        if isinstance(tool, str):
+            return cls()
+        props = tool.properties_with_values(include_defaults=False)
+        # HoloViews links box and lasso modes on the originals; the copies are linked again.
+        props.pop("js_property_callbacks", None)
+        return cls(**props)
+
+    def _swap_hover(self, datashade):
+        old, new = (self._scatter_hover, self._ds_hover) if datashade else (self._ds_hover, self._scatter_hover)
+        if self._scatter_hover is None:
+            return
+        if datashade and new is None:
+            new = self._ds_hover = DatashaderHoverTool(renderers=[])
+        toolbar = self.handles["plot"].toolbar
+        toolbar.tools = [new if t is old else t for t in toolbar.tools]
+        if datashade:
+            self.handles.pop("hover", None)
+        else:
+            self.handles["hover"] = new
+
+    # Data and style
+
+    def get_data(self, element, ranges, style):
+        if not self._datashade(element):
+            return super().get_data(element, ranges, style)
+        dims = element.dimensions(label=True)
+        xidx, yidx = (1, 0) if self.invert_axes else (0, 1)
+        data = {}
+        if not self.static_source:
+            data[dims[0]] = element.dimension_values(0)
+            data[dims[1]] = element.dimension_values(1)
+        mapping = {"x": dims[xidx], "y": dims[yidx]}
+        props = self._shading_props(element, style)
+        props.update(self._color_props(element, ranges, style, data))
+        if self.agg is not None:
+            props["agg"] = self.agg
+        return data, mapping, props
+
+    def _apply_transforms(self, element, data, ranges, style, group=None):
+        if self._datashade(element):
+            return style
+        return super()._apply_transforms(element, data, ranges, style, group)
+
+    def _user_style(self, element):
+        """The style options set on the element, as opposed to the backend's defaults."""
+        options = self.lookup_options(element, "style").kwargs
+        try:
+            defaults = getattr(Store.options(backend=self.renderer.backend), type(element).__name__)
+            defaults = defaults.groups["style"].kwargs
+        except (AttributeError, KeyError):
+            defaults = {}
+        user = {}
+        for k, v in options.items():
+            default = defaults.get(k, Ellipsis)
+            if v is default or (isinstance(v, Cycle) and isinstance(default, Cycle)):
+                continue
+            try:
+                if bool(v == default):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            user[k] = v
+        return user
+
+    def _shading_props(self, element, style):
+        user = self._user_style(element)
+        ignored = sorted(k for k in user if k not in _DATASHADER_STYLE)
+        if ignored:
+            self._warn_once(
+                "style",
+                f"{', '.join(ignored)} {'has' if len(ignored) == 1 else 'have'} no effect when the points are "
+                f"drawn by a DatashaderRenderer and {'is' if len(ignored) == 1 else 'are'} ignored.",
+            )
+        if self.colorbar:
+            self._warn_once("colorbar", "DatashaderRenderer does not draw a colorbar; colorbar=True is ignored.")
+        props = {
+            "how": self.how,
+            "shading": self.shading,
+            "spread": self.spread,
+            "dynspread": self.dynspread,
+            "max_px": self.max_px,
+            "threshold": self.threshold,
+        }
+        for k in ("selection_color", "nonselection_color"):
+            if k in user and isinstance(style.get(k), str):
+                props[k] = style[k]
+        if isinstance(style.get("nonselection_alpha"), int | float):
+            props["nonselection_alpha"] = float(style["nonselection_alpha"])
+        if "alpha" in user and isinstance(style.get("alpha"), int | float):
+            props["alpha"] = round(255 * float(style["alpha"]))
+        if "visible" in style:
+            props["visible"] = bool(style["visible"])
+        return props
+
+    def _cmap(self, style):
+        cmap = style.get("cmap", style.get("palette"))
+        return "kbc_r" if cmap is None else cmap
+
+    def _color_dim(self, element, style):
+        color = style.get("color")
+        if isinstance(color, Dimension):
+            color = dim(color)
+        elif isinstance(color, str) and validate("color", color) is not True and color in element:
+            color = dim(element.get_dimension(color))
+        if isinstance(color, dim):
+            if color.applies(element):
+                return color
+            self._warn_once("color", f"color dim transform {color!r} could not be applied to the element.")
+        elif color is not None and "color" in self._user_style(element):
+            self._warn_once(
+                "scalar_color",
+                "A single color has no effect on points drawn by a DatashaderRenderer; set cmap instead.",
+            )
+        return None
+
+    def _color_props(self, element, ranges, style, data):
+        cmap = self._cmap(style)
+        color = self._color_dim(element, style)
+        if color is None:
+            return {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
+        count = {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
+        mean = {"agg": "mean", "values": VALUES_COLUMN, "category": None, "cmap": self._palette(cmap)}
+        if self.static_source:
+            # The source keeps the columns of the frame that filled it.
+            values = None
+            source = self.handles["source"].data
+            if VALUES_COLUMN in source:
+                return mean
+            if CATEGORY_COLUMN not in source or self._categories is None:
+                return count
+        else:
+            values = color.apply(element, ranges=ranges, flat=True)
+        kind = getattr(getattr(values, "dtype", None), "kind", None)
+        if values is not None and kind in "iuf":
+            data[VALUES_COLUMN] = np.asarray(values, dtype=np.float32)
+            return mean
+        if values is not None:
+            factors = ranges.get(dim_range_key(color), {}).get("factors")
+            if kind == "b":
+                values = np.asarray(values).astype(str)
+                factors = None if factors is None else [str(f) for f in factors]
+            try:
+                codes, names = categorical_codes(values, factors)
+            except ValueError:
+                self._warn_once(
+                    "categories",
+                    f"{color!r} has more than {MAX_CATEGORIES} categories; the points are counted instead.",
+                )
+                return count
+            data[CATEGORY_COLUMN] = np.asarray(codes, dtype=np.int16)
+            self._categories = list(names)
+        names = self._categories
+        if isinstance(cmap, dict):
+            color_key = {str(k): v for k, v in cmap.items()}
+            color_key = [color_key.get(n, self._default_nan) for n in names]
+        else:
+            color_key = process_cmap(cmap, len(names), categorical=True)
+        return {
+            "agg": "count_cat",
+            "category": CATEGORY_COLUMN,
+            "categories": names,
+            "color_key": list(color_key),
+            "values": None,
+            "cmap": self._palette(cmap if not isinstance(cmap, dict) else "kbc_r"),
+        }
+
+    @staticmethod
+    def _palette(cmap):
+        if isinstance(cmap, dict):
+            cmap = list(cmap.values())
+        return list(process_cmap(cmap, 256))
+
+    # Glyphs
+
+    def _glyph_properties(self, plot, element, source, ranges, style, group=None):
+        props = super()._glyph_properties(plot, element, source, ranges, style, group)
+        if self._datashade(element):
+            self._legend_label = props.pop("legend_label", None)
+        return props
+
+    def _init_glyph(self, plot, mapping, properties):
+        if not self._datashade(self.current_frame):
+            self._datashaded = False
+            return super()._init_glyph(plot, mapping, properties)
+        self._datashaded = True
+        props = dict(properties, **mapping)
+        props.pop("legend_field", None)
+        for axis in ("x", "y"):
+            rng = self.handles[f"{axis}_range"]
+            if rng.name in getattr(plot, f"extra_{axis}_ranges") and not self.subcoordinate_y:
+                props[f"{axis}_range_name"] = rng.name
+        renderer = DatashaderRenderer(**props)
+        plot.renderers.append(renderer)
+        if self._ds_hover is not None:
+            self._ds_hover.renderers = [*self._ds_hover.renderers, renderer]
+        self._update_legend(plot, renderer)
+        self._watch_selection(renderer)
+        return renderer, renderer
+
+    def _update_glyph(self, renderer, properties, mapping, glyph, source, data):
+        if not isinstance(renderer, DatashaderRenderer):
+            return super()._update_glyph(renderer, properties, mapping, glyph, source, data)
+        props = {k: v for k, v in dict(properties, **mapping).items() if k not in ("source", "legend_field")}
+        if data is not None and not self.static_source:
+            self._update_datasource(source, data)
+        changed = {}
+        for k, v in props.items():
+            try:
+                same = getattr(renderer, k) == v
+                same = bool(np.all(same)) if not isinstance(same, bool) else same
+            except (TypeError, ValueError):
+                same = False
+            if not same:
+                changed[k] = v
+        # values and category before agg: the renderer checks that the reduction's column is set.
+        for k in ("values", "category", "categories"):
+            if k in changed:
+                setattr(renderer, k, changed.pop(k))
+        renderer.update(**changed)
+        self._update_legend(self.handles["plot"], renderer)
+        if self.selected is not None:
+            mask = np.zeros(len(source.data[renderer.x]), dtype=bool)
+            mask[np.asarray(self.selected, dtype=int)] = True
+            renderer.set_selection(mask)
+
+    def _update_selected(self, cds):
+        renderer = self.handles.get("glyph_renderer")
+        if isinstance(renderer, DatashaderRenderer):
+            return
+        super()._update_selected(cds)
+
+    def _update_legend(self, plot, renderer):
+        """Legend entries for the DatashaderRenderer: its categories, or its label in an overlay."""
+        if renderer.agg == "count_cat" and self.show_legend and renderer.categories:
+            labels = list(renderer.categories)
+            colors = list(renderer.color_key or [])[: len(labels)]
+            if len(colors) < len(labels):
+                labels = labels[: len(colors)]
+        elif getattr(self, "_legend_label", None):
+            labels, colors = [self._legend_label], [list(renderer.cmap)[-len(renderer.cmap) // 4]]
+        else:
+            labels = colors = []
+        proxies = self.handles.get("legend_proxies", [])
+        if [(p.name, p.glyph.fill_color) for p in proxies] == list(zip(labels, colors, strict=True)):
+            return
+        for proxy in proxies:
+            self._remove_renderer(plot, proxy)
+        # One glyph without visible points per entry: HoloViews' overlay legend keeps one item
+        # per renderer. legend_label makes Bokeh add the legend if the plot has none.
+        proxies = []
+        for label, color in zip(labels, colors, strict=True):
+            proxy = plot.scatter([np.nan], [np.nan], color=color, size=8, legend_label=label, name=label)
+            proxy.tags = [LEGEND_TAG]
+            proxies.append(proxy)
+        self.handles["legend_proxies"] = proxies
+
+    def _remove_renderer(self, plot, renderer):
+        plot.renderers = [r for r in plot.renderers if r is not renderer]
+        for legend in plot.legend:
+            items = [it for it in legend.items if renderer not in it.renderers]
+            if len(items) != len(legend.items):
+                legend.items = items
+        for tool in plot.toolbar.tools:
+            renderers = getattr(tool, "renderers", None)
+            if isinstance(renderers, list) and renderer in renderers:
+                tool.renderers = [r for r in renderers if r is not renderer]
+
+    def _swap(self, element, ranges):
+        plot = self.handles["plot"]
+        datashade = not self._datashaded
+        self._remove_renderer(plot, self.handles.get("glyph_renderer"))
+        for proxy in self.handles.pop("legend_proxies", []):
+            self._remove_renderer(plot, proxy)
+        self._swap_hover(datashade)
+        source = self.handles["source"]
+        # The new frame's data replaces the source's, without the other mode's columns.
+        source.data = {}
+        self.current_frame = element
+        self._init_glyphs(plot, element, ranges, source)
+        self.handles["previous_id"] = None
+
+    def _init_glyphs(self, plot, element, ranges, source):
+        self.current_frame = element
+        super()._init_glyphs(plot, element, ranges, source)
+
+    def _update_glyphs(self, element, ranges, style):
+        if self._datashaded is not None and self._datashade(element) != self._datashaded:
+            self._swap(element, ranges)
+        super()._update_glyphs(element, ranges, style)
+
+    # Selection
+
+    def _watch_selection(self, renderer):
+        streams = [s for cb in self.callbacks for s in cb.streams if isinstance(s, Selection1D)]
+        if not streams:
+            return
+
+        def on_selection(attr, old, new):
+            n = len(renderer.source.data.get(renderer.x, []))
+            mask = renderer.selection_mask(n)
+            index = [] if mask is None else np.flatnonzero(mask).tolist()
+            for stream in streams:
+                stream.event(index=index)
+
+        renderer.on_change("selection", on_selection)
+
+
+_previous = {}
+
+
+def register(backend="bokeh"):
+    """Makes ``DatashaderPointPlot`` the plot class of ``hv.Points`` for ``backend``.
+
+    The previous class is kept and restored by ``unregister()``. The new plot options
+    (``datashade_threshold``, ``agg``, ``how``, ...) become valid in ``.opts``.
+    """
+    current = Store.registry.get(backend, {}).get(Points)
+    if current is not DatashaderPointPlot:
+        _previous[backend] = current
+    Store.register({Points: DatashaderPointPlot}, backend)
+
+
+def unregister(backend="bokeh"):
+    """Restores the plot class ``hv.Points`` had before ``register()``."""
+    previous = _previous.pop(backend, None)
+    if previous is not None:
+        Store.register({Points: previous}, backend)

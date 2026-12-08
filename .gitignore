@@ -13,4 +13,5 @@ screenshots/
 *.tsbuildinfo
 .claude/
 examples/bokeh/demo.html
+examples/holoviews/points.html
 python/datashader-bokeh/extension/.bokeh

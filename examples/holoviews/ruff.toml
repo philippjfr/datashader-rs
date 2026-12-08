@@ -1,0 +1,2 @@
+extend = "../../python/datashader-bokeh/ruff.toml"
+
