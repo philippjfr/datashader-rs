@@ -29,12 +29,12 @@ Apple Silicon laptop (Metal), headless Chromium, 2026-12-08. Median / p90 ms per
 
 | points | backend | grid (count_cat) | anchors | place | total |
 |---|---|---|---|---|---|
-| 1,000,000 | WebGPU | 11.1 / 16.7 | 1.9 / 4.1 | 0.1 / 0.1 | 14.4 / 18.2 |
-| 1,000,000 | WASM | 2.2 / 3.4 | 1.0 / 2.4 | 0.0 / 0.1 | 3.0 / 6.4 |
-| 1,000,000 | JS CPU | 2.6 / 5.6 | 1.2 / 2.6 | 0.0 / 0.1 | 3.8 / 9.2 |
-| 4,062,980 | WebGPU | 15.6 / 18.6 | 2.6 / 7.5 | 0.1 / 0.2 | 19.0 / 23.1 |
-| 4,062,980 | WASM | 8.9 / 13.3 | 2.2 / 6.2 | 0.1 / 0.2 | 12.7 / 17.7 |
-| 4,062,980 | JS CPU | 15.1 / 20.9 | 2.7 / 6.7 | 0.1 / 0.2 | 17.1 / 27.8 |
+| 1,000,000 | WebGPU | 9.6 / 11.5 | 1.6 / 3.0 | 0.1 / 0.2 | 12.3 / 13.7 |
+| 1,000,000 | WASM | 2.0 / 3.7 | 1.4 / 2.5 | 0.1 / 0.2 | 3.6 / 6.1 |
+| 1,000,000 | JS CPU | 2.5 / 5.3 | 1.3 / 3.1 | 0.1 / 0.2 | 3.9 / 9.2 |
+| 4,062,980 | WebGPU | 11.2 / 14.7 | 2.9 / 7.0 | 0.2 / 0.3 | 16.8 / 19.4 |
+| 4,062,980 | WASM | 9.4 / 14.2 | 2.3 / 6.7 | 0.1 / 0.3 | 13.8 / 18.6 |
+| 4,062,980 | JS CPU | 15.5 / 21.0 | 2.5 / 7.0 | 0.2 / 0.2 | 17.9 / 29.2 |
 
 On WebGPU the grid step is dominated by the readback (`mapAsync`) of the 122 x 90 x 77 counts,
 not by the aggregation. The first 1M rows of the file cover only some tissues, so most of the
