@@ -1,6 +1,7 @@
 """cluster_label_anchors and label_parents, and parity with datashader-wasm's labelAnchors."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -59,8 +60,10 @@ def test_hierarchy_and_parents():
         dsr.cluster_label_anchors(cc, threshold=2.0)
 
 
+# CI builds the package and sets DATASHADER_RS_TEST_WASM=1, so the comparison can't skip there.
 @pytest.mark.skipif(
-    shutil.which("node") is None or not WASM_PKG.exists(),
+    os.environ.get("DATASHADER_RS_TEST_WASM") != "1"
+    and (shutil.which("node") is None or not WASM_PKG.exists()),
     reason="needs node and the built wasm package",
 )
 def test_matches_wasm(tmp_path):
