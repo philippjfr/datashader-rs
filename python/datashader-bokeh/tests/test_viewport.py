@@ -754,7 +754,9 @@ def test_markers_inside_the_resident_region(browser, app_url, backend):
         rows = pg.evaluate(ROWS_IN_VIEW, [*view[0], *view[1]])
         assert 0 < len(rows) <= 500
         state = zoom(pg, view, switches=1)
-        assert state["points_mode"] and state["shown"] == rows and state["drawn_rows"] == len(rows)
+        # The rows of a box around the view, all from the region's source.
+        assert state["points_mode"] and set(rows) <= set(state["shown"])
+        assert state["drawn_rows"] == len(state["shown"]) <= 500
         requests = state["stats"]["requests"]
         # Out of the region the server aggregates again and the markers go.
         set_view(pg, (-4, 4), (-3, 4))

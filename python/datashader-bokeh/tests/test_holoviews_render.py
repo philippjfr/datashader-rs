@@ -19,6 +19,7 @@ from helpers import (  # noqa: E402
     isolated_rows,
     open_page,
     pixel,
+    points_rows,
     reference,
     zoom,
 )
@@ -113,12 +114,14 @@ def test_zoomed_in_rows_are_drawn_as_markers(browser, built):
     try:
         frames = page.evaluate(POINTS_STATE_JS)["stats"]["frames"]
         state = zoom(page, SPARSE_VIEW, switches=1)
+        shown = points_rows(x, y, SPARSE_VIEW, r.points_threshold)
+        assert state["points_mode"] and state["shown"] == shown.tolist()
+        assert state["drawn_rows"] == len(shown)
         rows = in_view(x, y, SPARSE_VIEW)
-        assert state["points_mode"] and state["shown"] == rows.tolist()
-        assert state["drawn_rows"] == len(rows) > 10
+        assert len(rows) > 10
         assert state["stats"]["frames"] == frames
         color = glyph.glyph.fill_color
-        for row in isolated_rows({"x": x, "y": y}, rows, 0.03)[:10]:
+        for row in np.intersect1d(isolated_rows({"x": x, "y": y}, shown, 0.03), rows)[:10]:
             if r.agg == "count_cat":
                 want = color.transform.palette[r.source.data[r.category][row]]
                 assert want == r.color_key[r.source.data[r.category][row]]

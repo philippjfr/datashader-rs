@@ -1,5 +1,7 @@
 """Page helpers and the datashader reference shared by the browser tests."""
 
+import math
+
 import datashader as ds
 import numpy as np
 import pandas as pd
@@ -247,3 +249,20 @@ def isolated_rows(data, rows, min_dist):
     d = np.hypot(x[:, None] - x[None, :], y[:, None] - y[None, :])
     np.fill_diagonal(d, np.inf)
     return rows[d.min(axis=1) > min_dist]
+
+
+def points_rows(x, y, view, threshold, hysteresis=False):
+    """The rows a DatashaderRenderer draws as markers for `view`, as its points mode picks them:
+    those of the view grown by 50% per side, else 25%, while that holds at most `threshold`
+    rows, else the view's (up to 1.25 times the threshold with `hysteresis`); None for too many."""
+    rows = in_view(x, y, view)
+    if len(rows) > (math.floor(threshold * 1.25) if hysteresis else threshold):
+        return None
+    for pad in (0.5, 0.25):
+        if len(rows) * (1 + 2 * pad) ** 2 > 2 * threshold:
+            continue
+        box = [(min(a, b) - (max(a, b) - min(a, b)) * pad, max(a, b) + (max(a, b) - min(a, b)) * pad) for a, b in view]
+        padded = in_view(x, y, box)
+        if len(padded) <= threshold:
+            return padded
+    return rows

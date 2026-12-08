@@ -10,7 +10,17 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
-from helpers import BACKENDS, POINTS_STATE_JS, hex_rgb, in_view, isolated_rows, open_page, pixel, zoom
+from helpers import (
+    BACKENDS,
+    POINTS_STATE_JS,
+    hex_rgb,
+    in_view,
+    isolated_rows,
+    open_page,
+    pixel,
+    points_rows,
+    zoom,
+)
 
 N = 1_000_000
 SPARSE = 20_000
@@ -109,7 +119,9 @@ def test_switches_to_markers_and_back(page, data):
     frames = state["stats"]["frames"]
 
     state = zoom(page, SMALL, switches=1)
-    expected = in_view(data["x"], data["y"], SMALL)
+    expected = points_rows(data["x"], data["y"], SMALL, data["threshold"])
+    # The rows of a box around the view, so that zooming in and small pans need no others.
+    assert len(expected) > len(in_view(data["x"], data["y"], SMALL))
     assert state["points_mode"]
     assert state["shown"] == expected.tolist()
     assert state["drawn_rows"] == len(expected)
@@ -120,9 +132,9 @@ def test_switches_to_markers_and_back(page, data):
     assert state["stats"]["frames"] == frames
     assert state["stats"]["aggregations"] == state["before"]["aggregations"]
     # Each marker has its category's colour from color_key, at full opacity.
-    rows = isolated_rows(data, expected, 0.12)
-    assert len(rows) > 20
-    for row in rows[:20]:
+    rows = np.intersect1d(isolated_rows(data, expected, 0.12), in_view(data["x"], data["y"], SMALL))
+    assert len(rows) >= 10
+    for row in rows[:10]:
         rgba = pixel(page, data["x"][row], data["y"][row])
         want = hex_rgb(COLORS[data["cat"][row]])
         assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 3, (row, rgba, want)
@@ -141,7 +153,7 @@ def test_switches_to_markers_and_back(page, data):
 
 
 def test_hysteresis(page, data):
-    large = in_view(data["x"], data["y"], LARGE)
+    large = points_rows(data["x"], data["y"], LARGE, data["threshold"], hysteresis=True)
     state = zoom(page, SMALL, switches=1)
     assert state["points_mode"]
     # More than the threshold, but within 1.25 times it: the markers stay.
@@ -158,7 +170,7 @@ def test_hysteresis(page, data):
 
 def test_selection_and_hover_on_markers(page, data):
     frames = zoom(page, SMALL, switches=1)["stats"]["frames"]
-    visible = in_view(data["x"], data["y"], SMALL)
+    visible = points_rows(data["x"], data["y"], SMALL, data["threshold"])
     box = ((5, 6), (5, 7))
     page.evaluate(
         """([x0, x1, y0, y1]) => window.__ds().r.select_geometry({type: "rect", x0, x1, y0, y1})""",
@@ -177,7 +189,7 @@ def test_selection_and_hover_on_markers(page, data):
     assert state["points_mode"] and state["shown"] == visible.tolist()
 
     # The hover tool describes the marker under the cursor: its row's values, codes as names.
-    row = int(isolated_rows(data, visible, 0.1)[0])
+    row = int(np.intersect1d(isolated_rows(data, visible, 0.1), in_view(data["x"], data["y"], SMALL))[0])
     aggregations = page.evaluate(POINTS_STATE_JS)["stats"]["aggregations"]
     tip = hover_at(page, data["x"][row], data["y"][row])
     assert tip["visible"] and tip["stats"]["last_row"] == row
@@ -201,7 +213,7 @@ def test_selection_and_hover_on_markers(page, data):
 
 def test_markers_follow_patched_rows(page, data):
     zoom(page, SMALL, switches=1)
-    visible = in_view(data["x"], data["y"], SMALL)
+    visible = points_rows(data["x"], data["y"], SMALL, data["threshold"])
     row, pos = int(visible[3]), 3
     code = (int(data["cat"][row]) + 1) % len(NAMES)
     page.evaluate("([row, code]) => window.__ds().r.model.source.patch(new Map([['cat', [[row, code]]]]))", [row, code])
@@ -215,4 +227,20 @@ def test_markers_follow_patched_rows(page, data):
     )
     state = page.evaluate(POINTS_STATE_JS)
     assert state["points_mode"] and state["shown"] == visible.tolist()
+    assert not page.errors, page.errors
+
+
+def test_zooming_in_and_panning_within_the_box_keep_the_rows(page, data):
+    state = zoom(page, SMALL, switches=1)
+    shown, fills = state["shown"], state["stats"]["points_fills"]
+    # SMALL's box reaches a quarter of its size past each side.
+    for view in [((5.5, 6.5), (5.5, 6.5)), ((5.8, 6.3), (5.6, 6.1)), ((4.8, 6.8), (5.2, 7.2))]:
+        state = zoom(page, view)
+        assert state["points_mode"] and state["shown"] == shown
+        assert state["stats"]["points_fills"] == fills
+    # Past the box, the rows are found again for the new view.
+    view = ((7.0, 9.0), (5, 7))
+    state = zoom(page, view)
+    assert state["points_mode"] and state["stats"]["points_fills"] == fills + 1
+    assert state["shown"] == points_rows(data["x"], data["y"], view, data["threshold"], hysteresis=True).tolist()
     assert not page.errors, page.errors
