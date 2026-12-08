@@ -1,0 +1,213 @@
+"""Client mode at a high device pixel ratio with many categories: the count_cat aggregate is made
+smaller than the device pixels so it fits max_client_bytes, and is drawn scaled up."""
+
+import base64
+
+import colorcet
+import numpy as np
+import pytest
+from bokeh.embed import file_html
+from bokeh.models import ColumnDataSource
+from bokeh.plotting import figure
+from bokeh.resources import INLINE
+
+from datashader_bokeh import DatashaderRenderer
+from datashader_bokeh.renderer import capped_frame_size
+from helpers import (
+    BACKENDS,
+    FRAME_JS,
+    HELPER_JS,
+    WAIT_FRAME,
+    WAIT_FRAMES_GT,
+    compare,
+    open_page,
+    reference,
+)
+
+N = 400_000
+NCAT = 77
+DPR = 3
+DEFAULT_BYTES = 512 * 2**20
+COLORS = colorcet.glasbey[:NCAT]
+NAMES = [f"c{i:02d}" for i in range(NCAT)]
+
+
+def make_data(n=N):
+    rng = np.random.default_rng(3)
+    k = rng.integers(0, NCAT, n)
+    # One blob per category on a ring, so neighbouring pixels mostly hold a few categories.
+    angle = 2 * np.pi * k / NCAT
+    x = 2 * np.cos(angle) + rng.normal(0, 0.35, n)
+    y = 2 * np.sin(angle) + rng.normal(0, 0.35, n)
+    return x.astype(np.float32), y.astype(np.float32), k.astype(np.int16)
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
+def built(request, server, pages_dir):
+    backend = request.param
+    x, y, codes = make_data()
+    source = ColumnDataSource({"x": x, "y": y, "cat": codes})
+    fig = figure(width=800, height=600, x_range=(-3.5, 3.5), y_range=(-3, 3))
+    renderer = DatashaderRenderer(
+        source=source,
+        x="x",
+        y="y",
+        category="cat",
+        categories=NAMES,
+        color_key=COLORS,
+        agg="count_cat",
+        backend=backend,
+    )
+    fig.renderers.append(renderer)
+    name = f"client_budget_{backend}.html"
+    (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
+    return {"url": f"{server}/{name}", "data": {"x": x, "y": y, "cat": codes}, "backend": backend}
+
+
+@pytest.fixture
+def page(browser, built):
+    pg = open_page(browser, built["url"], dpr=DPR)
+    pg.wait_for_timeout(200)
+    yield pg
+    pg.close()
+
+
+def grab_frame(page):
+    """helpers.grab_frame, with the pixels sent as base64: at pixel ratio 3 a frame has 15M bytes."""
+    geo = page.evaluate(FRAME_JS)
+    data = page.evaluate(
+        """() => {
+      const {view} = window.__ds()
+      const fb = view.frame.bbox, dpr = view.canvas_view.pixel_ratio
+      const ctx = view.canvas_view.primary.ctx
+      const [x, y, w, h] = [fb.left, fb.top, fb.width, fb.height].map(v => Math.round(v*dpr))
+      const bytes = new Uint8Array(ctx.getImageData(x, y, w, h).data.buffer)
+      let s = ""
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      }
+      return {w, h, data: btoa(s)}
+    }"""
+    )
+    arr = np.frombuffer(base64.b64decode(data["data"]), dtype=np.uint8).reshape(data["h"], data["w"], 4)
+    return arr, geo
+
+
+def device_size(geo):
+    return round(geo["width"] * geo["dpr"]), round(geo["height"] * geo["dpr"])
+
+
+def upscaled(img, h, w):
+    """`img` drawn into h x w with nearest-neighbour sampling, as drawImage without smoothing."""
+    rows = ((np.arange(h) + 0.5) * img.shape[0] / h).astype(int)
+    cols = ((np.arange(w) + 0.5) * img.shape[1] / w).astype(int)
+    return img[rows][:, cols]
+
+
+def check_drawn(page, built, budget):
+    arr, geo = grab_frame(page)
+    assert not page.errors, page.errors
+    assert geo["dpr"] == DPR
+    full = device_size(geo)
+    size = tuple(geo["stats"]["client_size"])
+    assert size == capped_frame_size(*full, None, budget, NCAT * 4)
+    assert size[0] * size[1] < full[0] * full[1]
+    ref = reference(built["data"], geo["xr"], geo["yr"], *size, agg="count_cat", categories=NAMES, color_key=COLORS)
+    same, mae = compare(arr, upscaled(ref, *arr.shape[:2]), inked=True)
+    inked = (arr[..., :3].max(axis=-1) - arr[..., :3].min(axis=-1) > 24).mean()
+    print(
+        f"{built['backend']}: {full[0]}x{full[1]} device px drawn from {size[0]}x{size[1]}, "
+        f"{inked:.3f} inked, {same:.4f} within 8/255, mean abs err {mae:.2f}"
+    )
+    assert inked > 0.05
+    # Edges of upscaled cells can land a device pixel apart from the reference's.
+    assert same > 0.95
+    return size, geo
+
+
+def test_high_dpr_count_cat_fits_the_default_budget(page, built):
+    size, geo = check_drawn(page, built, DEFAULT_BYTES)
+    w, h = device_size(geo)
+    full_bytes = w * h * NCAT * 4
+    # Without the budget this view needs more than datashader-js's 512 MB limit.
+    assert full_bytes > 512 * 2**20
+    assert size[0] * size[1] * NCAT * 4 <= DEFAULT_BYTES
+
+
+def test_budget_below_one_pixel_per_css_pixel(page, built):
+    s0 = page.evaluate(FRAME_JS)["stats"]
+    budget = 8 * 2**20
+    page.evaluate("(b) => { window.__ds().r.model.max_client_bytes = b }", budget)
+    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    size, geo = check_drawn(page, built, budget)
+    assert size[0] < geo["width"]
+
+
+def test_hover_and_selection_at_reduced_resolution(page, built):
+    geo = page.evaluate(FRAME_JS)
+    size = geo["stats"]["client_size"]
+    # Screen point of the blob of category 0, at data (2, 0).
+    cell = page.evaluate(
+        """() => {
+      const {view, r} = window.__ds()
+      const sx = view.frame.x_scale.compute(2), sy = view.frame.y_scale.compute(0)
+      const c = r.hover_cell(sx, sy)
+      return c == null ? null : {col: c.col, row: c.row, w: c.aggregate.width, h: c.aggregate.height}
+    }"""
+    )
+    assert cell is not None and [cell["w"], cell["h"]] == size
+    assert 0 <= cell["col"] < size[0] and 0 <= cell["row"] < size[1]
+
+    s0 = geo["stats"]
+    page.evaluate(
+        """async () => {
+      const {r} = window.__ds()
+      await r.select_geometry({type: "rect", x0: 0, x1: 3.5, y0: -3, y1: 3})
+    }"""
+    )
+    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    page.wait_for_timeout(200)
+    after = page.evaluate(FRAME_JS)["stats"]
+    assert not page.errors, page.errors
+    assert after["local_selections"] > s0["local_selections"]
+    assert after["client_size"] == size
+    arr, _ = grab_frame(page)
+    assert (arr[..., :3].max(axis=-1) - arr[..., :3].min(axis=-1) > 24).mean() > 0.02
+
+
+# Reports a smaller storage buffer limit than the adapter's, as mobile GPUs often have, to
+# datashader-js and the renderer alike.
+SMALL_GPU_JS = """() => {
+  const limit = %d
+  for (const name of ["maxStorageBufferBindingSize", "maxBufferSize"]) {
+    const d = Object.getOwnPropertyDescriptor(GPUSupportedLimits.prototype, name)
+    Object.defineProperty(GPUSupportedLimits.prototype, name, {get() { return Math.min(d.get.call(this), limit) }})
+  }
+}"""
+
+
+@pytest.mark.gpu
+def test_webgpu_buffer_limit_caps_the_size(browser, server, built):
+    if built["backend"] != "webgpu":
+        pytest.skip("WebGPU only")
+    limit = 64 * 2**20
+    ctx = browser.new_context(viewport={"width": 1000, "height": 800}, device_scale_factor=DPR)
+    ctx.add_init_script(f"({SMALL_GPU_JS % limit})()")
+    try:
+        pg = ctx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.goto(built["url"])
+        pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=30000)
+        pg.evaluate(HELPER_JS)
+        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
+        pg.wait_for_timeout(200)
+        assert pg.evaluate("async () => (await navigator.gpu.requestAdapter()).limits.maxBufferSize") == limit
+        pg.errors = errors
+        geo = pg.evaluate(FRAME_JS)
+        assert geo["active_backend"] == "webgpu"
+        assert geo["stats"]["client_limit"] == limit
+        check_drawn(pg, built, limit)
+    finally:
+        ctx.close()
