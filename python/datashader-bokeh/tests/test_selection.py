@@ -8,12 +8,7 @@ wheel is installed, and with the numpy stand-in in server_stub otherwise.
 
 import base64
 import json
-import socket
-import subprocess
-import sys
 import textwrap
-import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +29,7 @@ from datashader_bokeh.selection import (
     encode_selection,
     hover_response,
 )
-from helpers import HELPER_JS
+from helpers import HELPER_JS, bokeh_serve
 from test_hover import HOVER_JS
 
 TESTS = Path(__file__).resolve().parent
@@ -315,36 +310,8 @@ IMPLS = [
 def sel_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("sel_app")
     (d / "main.py").write_text(APP.format(tests=str(TESTS)))
-    log = d / "bokeh.log"
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/{d.name}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
-            try:
-                urllib.request.urlopen(f"{url}?mode=client&impl=stub", timeout=5).close()
-                break
-            except OSError:
-                time.sleep(0.5)
-        else:
-            pytest.fail("bokeh server did not start")
+    with bokeh_serve(d, "?mode=client&impl=stub") as (url, _):
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-    assert "Error running application handler" not in log.read_text(), log.read_text()
 
 
 B64 = """(buf) => {

@@ -7,12 +7,7 @@ identical to the ones the browser draws after it.
 
 import importlib.util
 import os
-import socket
-import subprocess
-import sys
 import textwrap
-import time
-import urllib.request
 
 import numpy as np
 import pandas as pd
@@ -22,7 +17,7 @@ from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, se
 
 from datashader_bokeh import DatashaderRenderer, ProgressiveStart
 from datashader_bokeh.resolver import Limits
-from helpers import BACKENDS, grab_frame
+from helpers import BACKENDS, bokeh_serve, grab_frame
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 N = 1000
@@ -258,36 +253,8 @@ def app_url(tmp_path_factory):
 
 def serve_app(d, source, probe):
     (d / "main.py").write_text(source)
-    log = d / "bokeh.log"
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/{d.name}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
-            try:
-                urllib.request.urlopen(f"{url}{probe}", timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        else:
-            pytest.fail("bokeh server did not start")
+    with bokeh_serve(d, probe) as (url, _):
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-    assert "Traceback" not in log.read_text(), log.read_text()
 
 
 SWITCHED = """() => { const d = window.__ds()
