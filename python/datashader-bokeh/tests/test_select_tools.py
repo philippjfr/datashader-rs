@@ -6,12 +6,7 @@ on Escape. The renderer draws the selected rows over the others.
 """
 
 import base64
-import socket
-import subprocess
-import sys
 import textwrap
-import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +20,7 @@ from test_selection import B64, app_data
 
 from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer
 from datashader_bokeh.selection import check_selection_request, decode_selection
-from helpers import HELPER_JS, WAIT_FRAMES_GT, grab_frame, open_page
+from helpers import HELPER_JS, WAIT_FRAMES_GT, bokeh_serve, grab_frame, open_page
 
 TESTS = Path(__file__).resolve().parent
 N = 200_000
@@ -69,36 +64,8 @@ APP = textwrap.dedent(
 def tools_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("tools_app")
     (d / "main.py").write_text(APP.format(tests=str(TESTS)))
-    log = d / "bokeh.log"
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/{d.name}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
-            try:
-                urllib.request.urlopen(f"{url}?mode=client", timeout=5).close()
-                break
-            except OSError:
-                time.sleep(0.5)
-        else:
-            pytest.fail("bokeh server did not start")
+    with bokeh_serve(d, "?mode=client") as (url, _):
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-    assert "Error running application handler" not in log.read_text(), log.read_text()
 
 
 def drag(pg, points, modifiers=()):

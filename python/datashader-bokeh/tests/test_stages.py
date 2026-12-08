@@ -1,11 +1,6 @@
 """Preview then exact: the renderer's two-stage answer to aggregate requests."""
 
-import socket
-import subprocess
-import sys
 import textwrap
-import time
-import urllib.request
 
 import numpy as np
 import pytest
@@ -13,6 +8,7 @@ from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, se
 
 from datashader_bokeh import DatashaderRenderer
 from datashader_bokeh.wire import decode_aggregate, encode_aggregate
+from helpers import bokeh_serve
 
 
 def renderer():
@@ -98,36 +94,8 @@ def app_url(tmp_path_factory):
     pytest.importorskip("datashader_rs")
     d = tmp_path_factory.mktemp("stages_app")
     (d / "main.py").write_text(APP.format(delay=0.4))
-    log = d / "bokeh.log"
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/{d.name}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                pytest.fail(f"bokeh serve exited with {proc.returncode}: {log.read_text()}")
-            try:
-                urllib.request.urlopen(url, timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        else:
-            pytest.fail("bokeh server did not start")
+    with bokeh_serve(d) as (url, _):
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-    assert "Traceback" not in log.read_text(), log.read_text()
 
 
 def test_browser_draws_the_preview_then_the_exact_frame(browser, app_url):
