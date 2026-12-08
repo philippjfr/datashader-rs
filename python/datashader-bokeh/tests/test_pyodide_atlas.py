@@ -113,7 +113,7 @@ def check_zoom_to_points(page):
         return None
     geo = page.evaluate(FRAME_JS)
     x, y = page.evaluate(
-        "() => { const {r} = window.__ds(), s = r.model.data_source;"
+        "() => { const {r} = window.__ds(), s = r.model.source;"
         " return [s.get_column(r.model.x)[0], s.get_column(r.model.y)[0]] }"
     )
     set_view(page, (x - 0.1, x + 0.1), (y - 0.1, y + 0.1))
