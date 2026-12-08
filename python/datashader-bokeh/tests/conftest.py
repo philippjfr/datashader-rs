@@ -41,6 +41,9 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    # The HoloViews tests import Panel, whose models add a script to every page Bokeh
+    # renders afterwards in this process, so they run after the other tests.
+    items.sort(key=lambda item: item.path.name.startswith("test_holoviews"))
     # Not addopts = "-m 'not slow'": a -m on the command line (CI's "not gpu") would replace it.
     if "slow" in config.getoption("markexpr"):
         return

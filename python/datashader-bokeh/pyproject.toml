@@ -25,6 +25,10 @@ classifiers = [
 # releases; keep in sync with BOKEH_MINOR in src/datashader_bokeh/__init__.py.
 dependencies = ["bokeh>=3.10,<3.11", "numpy"]
 
+[project.optional-dependencies]
+# For datashader_bokeh.holoviews.
+holoviews = ["holoviews>=1.23"]
+
 [project.urls]
 Homepage = "https://github.com/philippjfr/datashader-rs/tree/main/python/datashader-bokeh"
 Repository = "https://github.com/philippjfr/datashader-rs"
