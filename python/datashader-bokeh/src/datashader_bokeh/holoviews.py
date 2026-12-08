@@ -97,6 +97,9 @@ class DatashaderPointPlot(PointPlot):
         self._ds_hover = None
         self._categories = None
         self._selection_watched = False
+        self._legend_items = []
+        self._swap_data = None
+        self._swapping = False
         super().__init__(element, plot=plot, **params)
 
     # Mode
@@ -159,6 +162,17 @@ class DatashaderPointPlot(PointPlot):
     # Data and style
 
     def get_data(self, element, ranges, style):
+        # A swap builds the new glyph from this frame and _update_glyphs then asks for the
+        # same frame's data again; reusing it avoids encoding the categories twice.
+        swapped, self._swap_data = self._swap_data, None
+        if swapped is not None and swapped[0] is element:
+            return tuple(dict(d) for d in swapped[1])
+        data, mapping, props = self._frame_data(element, ranges, style)
+        if self._swapping:
+            self._swap_data = (element, (dict(data), dict(mapping), dict(props)))
+        return data, mapping, props
+
+    def _frame_data(self, element, ranges, style):
         if not self._datashade(element):
             return super().get_data(element, ranges, style)
         dims = element.dimensions(label=True)
@@ -172,6 +186,12 @@ class DatashaderPointPlot(PointPlot):
         props.update(self._color_props(element, ranges, style, data))
         if self.agg is not None:
             props["agg"] = self.agg
+        if "alpha" in props and props["agg"] != "count_cat":
+            self._warn_once(
+                "alpha",
+                f"alpha only sets the opacity of the densest pixels of a count_cat aggregate; it has no "
+                f"effect with agg={props['agg']!r} and is ignored.",
+            )
         return data, mapping, props
 
     def _apply_transforms(self, element, data, ranges, style, group=None):
@@ -392,10 +412,28 @@ class DatashaderPointPlot(PointPlot):
             proxies.append(proxy)
         self.handles["legend_proxies"] = proxies
 
+    def _track_legend_items(self, plot):
+        """Remembers the legend items that hold this plot's renderers.
+
+        An overlay caches its legend items and merges the renderers of later frames into them,
+        including items it has since dropped from the legend, so a removed renderer has to be
+        taken out of those too.
+        """
+        own = [self.handles.get("glyph_renderer"), *self.handles.get("legend_proxies", [])]
+        for legend in plot.legend:
+            for item in legend.items:
+                if item not in self._legend_items and any(r in item.renderers for r in own if r is not None):
+                    self._legend_items.append(item)
+
     def _remove_renderer(self, plot, renderer):
         plot.renderers = [r for r in plot.renderers if r is not renderer]
+        self._track_legend_items(plot)
+        for item in self._legend_items:
+            if renderer in item.renderers:
+                item.renderers = [r for r in item.renderers if r is not renderer]
+        self._legend_items = [item for item in self._legend_items if item.renderers]
         for legend in plot.legend:
-            items = [it for it in legend.items if renderer not in it.renderers]
+            items = [it for it in legend.items if it.renderers]
             if len(items) != len(legend.items):
                 legend.items = items
         for tool in plot.toolbar.tools:
@@ -414,7 +452,12 @@ class DatashaderPointPlot(PointPlot):
         # The new frame's data replaces the source's, without the other mode's columns.
         source.data = {}
         self.current_frame = element
-        self._init_glyphs(plot, element, ranges, source)
+        self.static_source = False
+        self._swapping = True
+        try:
+            self._init_glyphs(plot, element, ranges, source)
+        finally:
+            self._swapping = False
         self.handles["previous_id"] = None
 
     def _init_glyphs(self, plot, element, ranges, source):
@@ -422,9 +465,13 @@ class DatashaderPointPlot(PointPlot):
         super()._init_glyphs(plot, element, ranges, source)
 
     def _update_glyphs(self, element, ranges, style):
+        self._track_legend_items(self.handles["plot"])
         if self._datashaded is not None and self._datashade(element) != self._datashaded:
             self._swap(element, ranges)
-        super()._update_glyphs(element, ranges, style)
+        try:
+            super()._update_glyphs(element, ranges, style)
+        finally:
+            self._swap_data = None
 
     # Selection
 
