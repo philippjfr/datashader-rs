@@ -128,7 +128,8 @@ export class DatashaderLabelsView extends RendererView {
     const m = this.model
     this.wanted = JSON.stringify([
       x_range.start, x_range.end, y_range.start, y_range.end, bbox.width, bbox.height, this.data_version,
-      m.font_size, m.min_font_size, m.font_weight, m.font_family, m.max_labels, m.cell_size, m.smooth, m.threshold, m.min_share, m.min_count, m.min_purity, m.fine_coverage, m.gap,
+      m.font_size, m.min_font_size, m.font_weight, m.font_family, m.max_labels, m.cell_size, m.smooth,
+      m.threshold, m.min_share, m.min_count, m.min_purity, m.fine_coverage, m.gap,
       m.points.agg, m.points.aggregation,
     ])
     if (this.wanted != this.laid_out && !this.running && this.timer == null && this.retry == null) {
