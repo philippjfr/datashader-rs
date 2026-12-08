@@ -58,6 +58,7 @@ def test_datashaded_points_match_datashader(browser, built):
     page = open_page(browser, built["url"], requests=requests)
     try:
         arr, geo = grab_frame(page)
+        assert geo["active_backend"] == built["backend"]
         # hv.extension imports Panel, which adds its module shim to INLINE resources; the
         # static test server does not have it and the page does not need it.
         others = [u for u in requests if u != built["url"] and "/extensions/panel/" not in u]
