@@ -1539,11 +1539,32 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // selection; null empties it. Not synced: the rows follow the view, and Python has them.
   private fill_points(target: ColumnDataSource, rows: Int32Array | null): void {
     const {source} = this.model
+    const selected = this.points_selection(rows)
+    // Bokeh draws an empty selection as no selection. When none of the markers is selected, one
+    // more row with NaN coordinates, which is never drawn, is selected so that every marker is
+    // drawn as not selected.
+    const sentinel = rows != null && rows.length > 0 && selected != null && selected.length == 0
+    let taken = rows ?? EMPTY_ROWS
+    if (sentinel) {
+      taken = new Int32Array(rows.length + 1)
+      taken.set(rows)
+      taken[rows.length] = rows[0]
+    }
     const data: Dict<Arrayable<unknown>> = {}
     for (const name of source.columns()) {
       const col = source.get_column(name)
       if (col != null) {
-        data[name] = take(col, rows ?? EMPTY_ROWS)
+        data[name] = take(col, taken)
+      }
+    }
+    if (sentinel) {
+      for (const name of [this.model.x, this.model.y]) {
+        const col = data[name]
+        if (col != null) {
+          const coords = col instanceof Float64Array || col instanceof Float32Array ? col : Float64Array.from(col as ArrayLike<number>)
+          coords[coords.length - 1] = NaN
+          data[name] = coords
+        }
       }
     }
     this.points_filled = rows == null ? null : target
@@ -1551,14 +1572,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.points_fills++
     }
     target.setv({data}, {sync: false})
-    target.selected.setv({indices: this.points_selection(rows)}, {sync: false})
+    target.selected.setv({indices: sentinel ? [rows.length] : selected ?? []}, {sync: false})
   }
 
-  // The selection on the markers: their positions among `rows` of the selected rows.
-  private points_selection(rows: Int32Array | null): number[] {
+  // The selection on the markers: their positions among `rows` of the selected rows, or null
+  // without a selection to draw.
+  private points_selection(rows: Int32Array | null): number[] | null {
     const sel = rows != null && this.model.show_selection && this.rows_resident ? this.decoded_selection() : null
     if (rows == null || sel == null || sel.length != (this.model.source.get_length() ?? 0)) {
-      return []
+      return null
     }
     const indices: number[] = []
     for (let j = 0; j < rows.length; j++) {
@@ -1566,9 +1588,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         indices.push(j)
       }
     }
-    // Bokeh draws an empty selection as no selection; a row past the end is never drawn, and
-    // makes it draw every marker as not selected.
-    return indices.length > 0 ? indices : [rows.length]
+    return indices
   }
 
   // Not `render`, which DOMView already defines.
