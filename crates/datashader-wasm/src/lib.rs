@@ -22,11 +22,13 @@ use datashader_core::{Canvas, Mixing, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
+mod labels;
 mod order;
 mod select;
 mod selection;
 mod stats;
 
+pub use labels::{label_anchors, label_parents, place_labels};
 pub use order::RowOrder;
 pub use selection::Selection;
 
