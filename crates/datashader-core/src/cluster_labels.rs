@@ -233,7 +233,11 @@ pub fn parents(
             expected: coarse.len(),
         });
     }
-    let mut counts = vec![0u64; ncoarse * nfine];
+    let n = ncoarse
+        .checked_mul(nfine)
+        .filter(|&n| n <= 1 << 24)
+        .ok_or_else(|| Error::Invalid("too many coarse and fine categories".into()))?;
+    let mut counts = vec![0u64; n];
     for (&c, &f) in coarse.iter().zip(fine) {
         if c >= 0 && (c as usize) < ncoarse && f >= 0 && (f as usize) < nfine {
             counts[f as usize * ncoarse + c as usize] += 1;
@@ -890,6 +894,8 @@ mod tests {
         let fine = [0, 0, 1, 1, 0, 3, 2, 9];
         assert_eq!(parents(&coarse, &fine, 3, 4).unwrap(), [0, 1, -1, 2]);
         assert!(parents(&coarse, &fine[..3], 3, 4).is_err());
+        assert!(parents(&coarse, &fine, usize::MAX, 2).is_err());
+        assert!(parents(&coarse, &fine, 1 << 13, 1 << 13).is_err());
     }
 
     #[test]
