@@ -7745,4 +7745,5 @@ packages:
   requires_dist:
   - bokeh>=3.10,<3.11
   - numpy
+  - holoviews>=1.23 ; extra == 'holoviews'
   requires_python: '>=3.10'
