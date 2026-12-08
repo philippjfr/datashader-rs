@@ -164,6 +164,15 @@ def test_labels_stay_put_under_a_small_pan(page):
     assert len(before) == len(after)
 
 
+def test_colour_changes_lay_the_labels_out_again(page):
+    colors = "() => new Set(window.__labels().l.labels.map((l) => l.color)).size"
+    assert page.evaluate(colors) == 1
+    n = page.evaluate("() => window.__labels().l.label_stats.layouts")
+    page.evaluate("() => { window.__labels().l.model.category_colors = true }")
+    page.wait_for_function(WAIT_LABELS, arg=n, timeout=30000)
+    assert page.evaluate(colors) > 1
+
+
 def test_labels_by_a_column_the_renderer_does_not_aggregate(browser, server, pages_dir):
     x, y, coarse, _ = make_data(50_000)
     source = ColumnDataSource({"x": x, "y": y, "v": x * y, "cell_type": coarse})
@@ -190,3 +199,36 @@ def test_model_encodes_string_columns():
     assert labels.categories == ["a", "b"] and list(source.data["c"]) == [1, 0]
     labels.fine_by = "f"
     assert labels.fine_categories == ["a1", "b2"] and list(source.data["f"]) == [1, 0]
+
+
+def test_labels_follow_a_data_change_during_their_upload(browser, server, pages_dir):
+    # `by` is not the renderer's category, so the labels upload points of their own.
+    x, y, coarse, _ = make_data(50_000)
+    source = ColumnDataSource({"x": x, "y": y, "v": x * y, "cell_type": coarse})
+    fig = figure(width=600, height=500, x_range=(-10, 10), y_range=(-10, 7.5))
+    renderer = DatashaderRenderer(source=source, x="x", y="y", values="v", agg="mean", backend="cpu")
+    labels = DatashaderLabels(points=renderer, by="cell_type")
+    fig.renderers += [renderer, labels]
+    (pages_dir / "labels_race.html").write_text(file_html(fig, INLINE, "test"))
+    pg = open_page(browser, f"{server}/labels_race.html")
+    pg.evaluate(LABELS_JS)
+    pg.wait_for_function(WAIT_LABELS, arg=0, timeout=30000)
+    n = pg.evaluate("() => window.__labels().l.label_stats.layouts")
+    # Mirror x while the labels' upload of the old columns is still in flight.
+    pg.evaluate(
+        """() => { const {l} = window.__labels()
+           const src = l.model.points.source
+           const own = l.own_points.bind(l)
+           l.own_points = (...args) => {
+             const uploading = own(...args)
+             l.own_points = own
+             src.data = {...src.data, x: src.data.x.map((v) => -v)}
+             return uploading
+           }
+           src.data = {...src.data, v: src.data.v.map((v) => v + 1)} }"""
+    )
+    pg.wait_for_function(WAIT_LABELS, arg=n + 1, timeout=30000)
+    anchors = dict(pg.evaluate("() => window.__labels().l.labels.map((l) => [l.text, l.ax])"))
+    assert not pg.errors, pg.errors
+    assert anchors["Erythroid"] < 0 and anchors["B cell"] > 0, anchors
+    pg.close()

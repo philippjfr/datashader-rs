@@ -52,6 +52,8 @@ export class DatashaderLabelsView extends RendererView {
   private readonly own = new Map<string, {backend: string, points: Points}>()
   private parents: {key: string, value: Int32Array} | null = null
   private data_version = 0
+  // Bumped by changes to the colours, which are resolved per layout.
+  private color_version = 0
   private wanted: string | null = null
   private laid_out: string | null = null
   private running = false
@@ -78,6 +80,12 @@ export class DatashaderLabelsView extends RendererView {
     for (const prop of [pr.font_size, pr.min_font_size, pr.font_weight, pr.font_family, pr.max_labels, pr.cell_size, pr.smooth,
                         pr.threshold, pr.min_share, pr.min_count, pr.min_purity, pr.fine_coverage, pr.gap]) {
       this.connect(prop.change, () => this.request_paint())
+    }
+    for (const prop of [pr.text_color, pr.category_colors, points.properties.color_key]) {
+      this.connect(prop.change, () => {
+        this.color_version++
+        this.request_paint()
+      })
     }
   }
 
@@ -130,7 +138,7 @@ export class DatashaderLabelsView extends RendererView {
       x_range.start, x_range.end, y_range.start, y_range.end, bbox.width, bbox.height, this.data_version,
       m.font_size, m.min_font_size, m.font_weight, m.font_family, m.max_labels, m.cell_size, m.smooth,
       m.threshold, m.min_share, m.min_count, m.min_purity, m.fine_coverage, m.gap,
-      m.points.agg, m.points.aggregation,
+      m.points.agg, m.points.aggregation, this.color_version,
     ])
     if (this.wanted != this.laid_out && !this.running && this.timer == null && this.retry == null) {
       const wait = Math.max(0, this.last_run + THROTTLE_MS - performance.now())
@@ -232,12 +240,16 @@ export class DatashaderLabelsView extends RendererView {
       }
       const {frame} = this.plot_view
       const {bbox, x_range, y_range} = frame
+      const version = this.data_version
       const coarse = this.column(by, this.model.categories)
       const points = by == this.model.points.category && resident.points.hasCats ? resident.points :
         await this.own_points(by, coarse, resident.backend)
       const fine_by = this.model.fine_by
       const fine = fine_by != null ? this.column(fine_by, this.model.fine_categories) : null
       const fine_points = fine_by != null ? await this.own_points(fine_by, fine!, resident.backend) : null
+      if (points == null || (fine_by != null && fine_points == null)) {
+        return
+      }
 
       const cell = Math.max(1, this.model.cell_size)
       const gw = Math.max(1, Math.round(bbox.width/cell)), gh = Math.max(1, Math.round(bbox.height/cell))
@@ -288,6 +300,10 @@ export class DatashaderLabelsView extends RendererView {
           ax: a.x, ay: a.y, dx: x - b.x, dy: y - b.y, width: b.width, height: b.height, offset, size: sizes[index],
         }
       })
+      if (version != this.data_version) {
+        // The source changed during the layout; the next one starts from the new data.
+        return
+      }
       this.previous_offsets = new Map(placed.map((p) => [p.index, p.offset]))
       this.set_labels(labels, anchors)
       const t3 = performance.now()
@@ -340,7 +356,9 @@ export class DatashaderLabelsView extends RendererView {
     return {codes, ncat, names: given ?? Array.from({length: ncat}, (_, k) => String(k))}
   }
 
-  private async own_points(name: string, col: Column, backend: string): Promise<Points> {
+  // Null when the source changed during the upload: drop_own has run, so caching the points
+  // of the old columns would keep them for every later layout.
+  private async own_points(name: string, col: Column, backend: string): Promise<Points | null> {
     const cached = this.own.get(name)
     if (cached != null && cached.backend == backend) {
       return cached.points
@@ -354,8 +372,13 @@ export class DatashaderLabelsView extends RendererView {
       }
       return v instanceof Float32Array || v instanceof Float64Array ? v : Float64Array.from(v as ArrayLike<number>)
     }
+    const version = this.data_version
     const uploaded = await ds.upload(xy(points.x), xy(points.y), null,
                                      {backend, categories: col.codes, ncat: col.ncat, origin: points.origin})
+    if (version != this.data_version) {
+      uploaded.destroy()
+      return null
+    }
     this.own.set(name, {backend, points: uploaded})
     return uploaded
   }
