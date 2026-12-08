@@ -82,8 +82,9 @@ def test_switches_to_markers_and_back(page, data):
     assert state["marker_x"] == data["x"][expected].tolist()
     assert state["stats"]["points_rows"] == len(expected)
     into = state["stats"]
-    # No image was shaded for the zoomed view.
+    # Nothing was aggregated or shaded for the zoomed view.
     assert state["stats"]["frames"] == frames
+    assert state["stats"]["aggregations"] == state["before"]["aggregations"]
     # Each marker has its category's colour from color_key, at full opacity.
     rows = isolated_rows(data, expected, 0.12)
     assert len(rows) > 20
@@ -122,7 +123,7 @@ def test_hysteresis(page, data):
 
 
 def test_selection_and_hover_on_markers(page, data):
-    zoom(page, SMALL, switches=1)
+    frames = zoom(page, SMALL, switches=1)["stats"]["frames"]
     visible = in_view(data["x"], data["y"], SMALL)
     box = ((5, 6), (5, 7))
     page.evaluate(
@@ -141,17 +142,22 @@ def test_selection_and_hover_on_markers(page, data):
     assert page.evaluate("() => window.__ds().r.model.source.selected.indices.length") == 0
     assert state["points_mode"] and state["shown"] == visible.tolist()
 
-    # The aggregate behind the markers still answers the hover tool.
+    # The hover tool's first look asks for an aggregate behind the markers, and the next finds it.
     row = int(visible[0])
-    cell = page.evaluate(
-        """([x, y]) => {
+    hover = """([x, y]) => {
       const {view, r} = window.__ds()
       const c = r.hover_cell(view.frame.x_scale.compute(x), view.frame.y_scale.compute(y))
       return c == null ? null : [c.col, c.row]
-    }""",
-        [float(data["x"][row]), float(data["y"][row])],
+    }"""
+    at = [float(data["x"][row]), float(data["y"][row])]
+    aggregations = page.evaluate(POINTS_STATE_JS)["stats"]["aggregations"]
+    assert page.evaluate(hover, at) is None
+    page.wait_for_function(
+        "(n) => { const {r} = window.__ds(); return !r.busy && r.stats.aggregations > n }", arg=aggregations
     )
-    assert cell is not None
+    assert page.evaluate(hover, at) is not None
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["points_mode"] and state["stats"]["frames"] == frames
 
     # Back on the image the selection lives in `selection` only.
     state = zoom(page, FULL, switches=2)

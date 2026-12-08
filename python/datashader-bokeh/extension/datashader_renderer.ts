@@ -199,6 +199,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   points_shown: Int32Array | null = null
   private points_filled: ColumnDataSource | null = null
   private points_warned = false
+  private points_fill_key: string | null = null
+  private hover_wanted = false
   private switch_t0: number | null = null
 
   override connect_signals(): void {
@@ -531,6 +533,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   hover_cell(sx: number, sy: number): HoverCell | null {
     const aggregate = this.aggregate ?? this.handoff
     if (aggregate == null) {
+      if (this.points_mode && !this.hover_wanted) {
+        // Markers are drawn without an aggregate; the hover tool asks again on the repaint
+        // after the one this requests.
+        this.hover_wanted = true
+        this.last_key = null
+        this.request_paint()
+      }
       return null
     }
     const {x_scale, y_scale} = this.coordinates
@@ -1439,7 +1448,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.points_switches++
       this.switch_t0 = started
     }
+    const fill_key = JSON.stringify([target.id, this.selection_style_key()])
+    if (this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows)) {
+      return
+    }
     this.points_shown = rows
+    this.points_fill_key = fill_key
     this.stats.points_rows = rows.length
     this.fill_points(target, rows)
   }
@@ -1455,6 +1469,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.points_mode = false
     this.points_shown = null
+    this.hover_wanted = false
     this.stats.points_switches++
     this.stats.points_rows = 0
     this.switch_t0 = started
@@ -1502,14 +1517,24 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // In server mode the aggregate is the one received last, for the view it was requested for.
       const points = this.server ? null : await this.ensure_points()
       const shown = points != null ? this.visible_points(view) : null
+      const agg_key = JSON.stringify([view, model.agg])
       if (shown != null) {
         this.show_points(shown, started)
-        // The markers paint first; the aggregate below is only for the hover tool, and on the
-        // CPU backends it would hold them back.
+        // The markers need no aggregate. One is made only for DatashaderHoverTool, once it
+        // asks (hover_cell), so that panning over markers costs no aggregation.
+        if (this.agg_key != agg_key) {
+          this.drop_aggregate()
+        }
+        if (!this.hover_wanted || this.aggregate != null) {
+          this.drop_sel_aggs()
+          this.drop_handoff()
+          this.last_key = key
+          return
+        }
+        this.hover_wanted = false
         await next_paint()
       }
       const t0 = performance.now()
-      const agg_key = JSON.stringify([view, model.agg])
       if (points != null && (this.aggregate == null || this.agg_key != agg_key)) {
         this.drop_aggregate()
         const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
@@ -1518,8 +1543,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.aggregations++
       }
       if (shown != null) {
-        // Nothing is shaded while the markers stand in for the image; the aggregate still
-        // answers DatashaderHoverTool.
         this.drop_sel_aggs()
         this.drop_handoff()
         this.last_key = key
@@ -1754,6 +1777,18 @@ function rows_in_view(x: ArrayLike<number>, y: ArrayLike<number>, xr: [number, n
 }
 
 const EMPTY_ROWS = new Int32Array(0)
+
+function same_rows(a: Int32Array | null, b: Int32Array): boolean {
+  if (a == null || a.length != b.length) {
+    return false
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false
+    }
+  }
+  return true
+}
 
 // `rows` of a column, in plain typed arrays for typed columns (see rows()).
 function take(col: Arrayable<unknown>, rows: Int32Array): Arrayable<unknown> {

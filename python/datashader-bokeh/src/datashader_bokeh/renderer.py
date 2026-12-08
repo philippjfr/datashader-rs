@@ -424,7 +424,7 @@ class DatashaderRenderer(Renderer):
                 names.append(name)
         return names
 
-    def add_points(self, plot, threshold=10_000, **kwargs):
+    def add_points(self, plot, threshold=50_000, **kwargs):
         """Adds a scatter glyph to ``plot`` that draws the rows in view once there are at most
         ``threshold`` of them, and returns its GlyphRenderer.
 

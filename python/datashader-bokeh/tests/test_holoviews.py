@@ -470,7 +470,7 @@ def points_renderer(fig):
 def test_points_renderer_shares_the_source_and_style():
     fig = hv.render(points(2000, datashade_threshold=0, size=7, marker="square", alpha=0.6, line_color="black"))
     renderer, glyph = points_renderer(fig)
-    assert renderer.points_threshold == 10_000
+    assert renderer.points_threshold == 50_000
     assert glyph.data_source is not renderer.source
     assert set(glyph.data_source.data) == set(renderer.source.data)
     assert not any(len(v) for v in glyph.data_source.data.values())

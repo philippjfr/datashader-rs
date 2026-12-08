@@ -107,7 +107,7 @@ def test_zoomed_in_rows_are_drawn_as_markers(browser, built):
 
     r = built["renderer"]
     glyph = r.points_renderer
-    assert r.points_threshold == 10_000 and glyph is not None
+    assert r.points_threshold == 50_000 and glyph is not None
     x, y = r.source.data["x"], r.source.data["y"]
     page = open_page(browser, built["url"])
     try:

@@ -96,7 +96,7 @@ class DatashaderPointPlot(PointPlot):
     threshold = param.Number(default=0.5, bounds=(0, 1), doc="dynspread threshold.")
 
     points_threshold = param.Integer(
-        default=10_000,
+        default=50_000,
         bounds=(0, None),
         doc="""
         Most rows in view that are drawn as scatter markers instead of the aggregate, with the
