@@ -11,10 +11,12 @@ dist/ as fetal_atlas_umap.parq, for ?data=fetal_atlas_umap.parq.
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,7 +52,16 @@ def main():
             # A path, not a name, so panel packs the wheel into app.resources.zip.
             "--requirements", *REQUIREMENTS, f"./{wheel.name}",
         ]  # fmt: skip
-        subprocess.run(cmd, cwd=stage, check=True)
+        # panel convert runs the app and inlines the extension of the datashader_bokeh it imports,
+        # which must be this checkout's, the one in the wheel, not another editable install.
+        env = dict(
+            os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(PROJECT / "src"), os.environ.get("PYTHONPATH")]))
+        )
+        subprocess.run(cmd, cwd=stage, check=True, env=env)
+        with zipfile.ZipFile(wheel) as whl:
+            bundle = whl.read("datashader_bokeh/dist/datashader_bokeh.min.js").decode()
+    if bundle not in (DIST / "app.html").read_text(encoding="utf-8"):
+        sys.exit("dist/app.html does not inline the extension in the datashader-bokeh wheel")
     shutil.copy(DIST / "app.html", DIST / "index.html")
     if args.data is not None:
         (DIST / "fetal_atlas_umap.parq").symlink_to(args.data.resolve())
