@@ -39,6 +39,9 @@ const MASK_CATEGORY: u32 = 16u;
 const QUANT: u32 = 32u;
 // Point i of xs, ys and lo is row aux[i] of vs, codes and mask: refined rows at full precision.
 const ROWS: u32 = 64u;
+// Thread i takes point codes[P.offset + i] instead of point P.offset + i: the summary kernels
+// bind the rows ordered by category (datashader_core::category_passes) in place of the codes.
+const ORDER: u32 = 128u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -92,8 +95,12 @@ fn is_inf(v: f32) -> bool {
 // per-dimension workgroup limit.
 fn point(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
-  let c = P.offset + i;
+  var c = P.offset + i;
   if (i >= P.n) { return SKIP; }
+  if ((P.flags & ORDER) != 0u) {
+    if (c >= arrayLength(&codes)) { return SKIP; }
+    c = codes[c];
+  }
   var g = c;
   if ((P.flags & QUANT) != 0u) {
     if (c >= P.tiles || c >= arrayLength(&aux)) { return SKIP; }
@@ -298,4 +305,102 @@ fn sum_fixed(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
   if (top != 0u) {
     atomicAdd(&out[base + 2u], top);
   }
+}
+
+// Predominance and entropy summaries without the count_cat aggregate, one category at a time
+// (datashader_core::category_passes). The host binds the rows of the category, P.vexp, in
+// category order (ORDER) and dispatches *_count, which counts them into a scratch plane, then
+// *_merge over the same rows: the first thread to reach a cell takes its count out of the
+// scratch plane (atomicExchange with 0), so exactly one thread per touched cell folds it into
+// the summary planes, with no other thread touching that cell during the dispatch. Folding the
+// categories in order breaks ties and adds entropy terms as mixing.wgsl does. *_finish then
+// turns the planes into those of mixing.wgsl's summary modes, one thread per cell.
+//
+// Predominance planes: totals, largest counts, dominant categories, scratch.
+// Entropy planes: totals (counted first with `count` over all the ordered rows), -sum p ln p
+// as f32 bits, scratch.
+const PRED_SCRATCH: u32 = 3u;
+const ENT_SCRATCH: u32 = 2u;
+const SUMMARY_ENTROPY_SCALE: f32 = 4095.0;
+
+// The cell of this thread's point, or SKIP; n is the cells of the canvas.
+fn summary_cell(gid: vec3<u32>, nw: vec3<u32>, n: u32) -> u32 {
+  let g = point(gid, nw);
+  if (g == SKIP) { return SKIP; }
+  let c = cell(g);
+  if (c >= n) { return SKIP; }
+  return c;
+}
+
+fn scratch_add(gid: vec3<u32>, nw: vec3<u32>, plane: u32) {
+  let n = P.width * P.height;
+  let c = summary_cell(gid, nw, n);
+  if (c == SKIP || plane * n + c >= arrayLength(&out)) { return; }
+  atomicAdd(&out[plane * n + c], 1u);
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn pred_count(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  scratch_add(gid, nw, PRED_SCRATCH);
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn ent_count(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  scratch_add(gid, nw, ENT_SCRATCH);
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn pred_merge(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let n = P.width * P.height;
+  let c = summary_cell(gid, nw, n);
+  if (c == SKIP || PRED_SCRATCH * n + c >= arrayLength(&out)) { return; }
+  let v = atomicExchange(&out[PRED_SCRATCH * n + c], 0u);
+  if (v == 0u) { return; }
+  atomicStore(&out[c], atomicLoad(&out[c]) + v);
+  if (v > atomicLoad(&out[n + c])) {
+    atomicStore(&out[n + c], v);
+    atomicStore(&out[2u * n + c], bitcast<u32>(P.vexp));
+  }
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn ent_merge(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let n = P.width * P.height;
+  let c = summary_cell(gid, nw, n);
+  if (c == SKIP || ENT_SCRATCH * n + c >= arrayLength(&out)) { return; }
+  let v = atomicExchange(&out[ENT_SCRATCH * n + c], 0u);
+  let total = atomicLoad(&out[c]);
+  if (v == 0u || total == 0u) { return; }
+  let p = f32(v) / f32(total);
+  let h = bitcast<f32>(atomicLoad(&out[n + c])) - p * log(p);
+  atomicStore(&out[n + c], bitcast<u32>(h));
+}
+
+// Index of a one-thread-per-cell dispatch, or SKIP past the canvas.
+fn summary_index(gid: vec3<u32>, nw: vec3<u32>, planes: u32) -> u32 {
+  let i = gid.y * nw.x * WORKGROUP + gid.x;
+  let n = P.width * P.height;
+  if (i >= n || (planes - 1u) * n + i >= arrayLength(&out)) { return SKIP; }
+  return i;
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn pred_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = summary_index(gid, nw, 2u);
+  if (i == SKIP) { return; }
+  let n = P.width * P.height;
+  atomicStore(&out[n + i], atomicLoad(&out[i]) - atomicLoad(&out[n + i]));
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn ent_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = summary_index(gid, nw, 2u);
+  if (i == SKIP) { return; }
+  let n = P.width * P.height;
+  var e = 0.0;
+  if (P.ncat >= 2u) {
+    e = clamp(bitcast<f32>(atomicLoad(&out[n + i])) / log(f32(P.ncat)), 0.0, 1.0);
+  }
+  let q = u32(floor(e * SUMMARY_ENTROPY_SCALE + 0.5));
+  atomicStore(&out[n + i], select(0u, q, atomicLoad(&out[i]) != 0u));
 }

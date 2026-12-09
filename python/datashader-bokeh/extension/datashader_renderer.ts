@@ -568,7 +568,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {x_scale, y_scale} = this.coordinates
     const x = x_scale.invert(sx)
     const y = y_scale.invert(sy)
-    if (aggregate.agg in ds.SUMMARY_PLANES) {
+    // A server's summary has no per-category counts to show.
+    if (aggregate.agg in ds.SUMMARY_PLANES && aggregate.cellCounts == null) {
       return null
     }
     const cell = aggregate.cellAt(x, y)
@@ -1306,7 +1307,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (color != null) {
         const [r, g, b] = color2rgba(color)
         const rgb: [number, number, number] = [r, g, b]
-        layer_opts = aggregate.agg == "count_cat" || aggregate.agg == "color_sum"
+        layer_opts = aggregate.agg == "count_cat" || aggregate.agg == "color_sum" || aggregate.agg in ds.SUMMARY_PLANES
           ? {...layer_opts, colorKey: this.uniform_key(aggregate.ncat, color)}
           : {...layer_opts, cmap: [rgb, rgb]}
       }
@@ -1339,13 +1340,20 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   // count_cat shaded with the default colour mixing aggregates colour sums (datashader-js
-  // color_sum): four words per pixel whatever the number of categories, where the counts
-  // take one per category. The counts are aggregated only for the shadings that need them,
-  // predominance, entropy and a positive color_baseline.
+  // color_sum), and with predominance or entropy shading just the summary planes those need,
+  // built one category at a time: a few words per pixel whatever the number of categories,
+  // where the counts take one per category. The counts are aggregated only for a positive
+  // color_baseline.
   private local_agg(): Reduction {
     const {agg, shading, color_baseline} = this.model
+    if (agg != "count_cat") {
+      return agg
+    }
+    if (shading != "mix") {
+      return shading == "predominance" ? "predominance" : "entropy_count"
+    }
     const clips = color_baseline != null && color_baseline > 0
-    return agg == "count_cat" && shading == "mix" && !clips ? "color_sum" : agg
+    return clips ? agg : "color_sum"
   }
 
   // Colour sums depend on the colour key, so a new key aggregates again.
@@ -1880,11 +1888,14 @@ function default_client_bytes(): number {
 }
 
 // Bytes per pixel of an aggregate made in the browser, the largest any backend holds: the four
-// planes of colour sums, ncat counters of a count_cat, plus a float for entropy and purity, and
-// five words of a WebGPU sum or mean.
+// planes of colour sums, the working planes of a summary, ncat counters of a count_cat, plus a
+// float for entropy and purity, and five words of a WebGPU sum or mean.
 function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
   if (agg == "color_sum") {
     return 4*4
+  }
+  if (agg == "predominance" || agg == "entropy_count") {
+    return ds.SUMMARY_WORKING_WORDS[agg]*4
   }
   if (agg == "count_cat") {
     return Math.max(1, ncat)*4

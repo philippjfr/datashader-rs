@@ -162,12 +162,14 @@ AGG_JS = "() => { const a = window.__ds().r.aggregate; return {agg: a.agg, ncat:
 
 
 def test_mix_keeps_colour_sums(page, built):
-    """count_cat with the default mixing keeps colour sums; the shadings and baselines that
-    need every category's count aggregate those."""
+    """count_cat with the default mixing keeps colour sums and the predominance and entropy
+    shadings their summaries; a positive color_baseline needs every category's count."""
     restyle(page, {"shading": "mix", "color_baseline": None, "how": "linear"})
     assert page.evaluate(AGG_JS) == {"agg": "color_sum", "ncat": 4}
-    for attrs in ({"color_baseline": 1}, {"color_baseline": None, "shading": "predominance"}):
-        restyle(page, attrs)
-        assert page.evaluate(AGG_JS) == {"agg": "count_cat", "ncat": 4}, attrs
+    restyle(page, {"color_baseline": 1})
+    assert page.evaluate(AGG_JS) == {"agg": "count_cat", "ncat": 4}
+    for shading, agg in (("predominance", "predominance"), ("entropy", "entropy_count")):
+        restyle(page, {"color_baseline": None, "shading": shading})
+        assert page.evaluate(AGG_JS) == {"agg": agg, "ncat": 4}, shading
     restyle(page, {"shading": "mix"})
     assert page.evaluate(AGG_JS)["agg"] == "color_sum"

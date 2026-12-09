@@ -129,8 +129,8 @@ const ops = {
     const [, , , , width, height] = view;
     const split = mode === 'split';
     if (key) pts.setColorKey(key);
-    const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : agg === 'color_sum' ? 4 : 1);
-    const Ctor = agg === 'count' || agg === 'count_cat' || agg === 'color_sum' || split ? Uint32Array : f64 ? Float64Array : Float32Array;
+    const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : agg === 'color_sum' ? 4 : (SUMMARY_PLANES[agg] ?? 1));
+    const Ctor = agg === 'count' || agg === 'count_cat' || agg === 'color_sum' || agg in SUMMARY_PLANES || split ? Uint32Array : f64 ? Float64Array : Float32Array;
     const sel = words ? wasmSelection(pts.length, words) : null;
     try {
       if (mode === 'unselected') sel?.invert();
@@ -214,7 +214,7 @@ const ops = {
         const msg = await inbox(req, rank + step);
         if (msg.error) error ??= msg.error;
         else {
-          if (!error) part = combine(kind, part, msg.part);
+          if (!error) part = combine(kind, part, msg.part, shard(args.h).pts.ncat);
           const back = Object.values(msg.part);
           peers.get(rank + step).postMessage({ recycle: back }, back.map((a) => a.buffer));
         }
@@ -263,12 +263,30 @@ function inbox(req, from) {
 const MIXING = ['entropy', 'purity'];
 
 /**
+ * Planes of the summaries of count_cat. Shards cannot merge partial summaries, so they send
+ * their non-zero per-category counts (datashader-wasm's categoryCells, at most one pair per
+ * row), which merge by concatenation, and the root folds them into the summary.
+ */
+const SUMMARY_PLANES = { predominance: 3, entropy_count: 2 };
+
+/**
  * A shard's partial aggregate for merging: `{v}` with the counts or the float32 min/max, `{s}`
  * with float64 sums for sum, `{s, c}` with sums and counts for mean, `{k}` with the per-category
  * counts for entropy and purity.
  */
 function partial(args) {
   const { agg } = args;
+  if (agg in SUMMARY_PLANES) {
+    const { pts } = shard(args.h);
+    const view = args.view.slice(0, 6);
+    const sel = args.words ? wasmSelection(pts.length, args.words) : null;
+    try {
+      if (args.mode === 'unselected') sel?.invert();
+      return { q: sel ? pts.categoryCellsSelected(sel, ...view) : pts.categoryCells(...view) };
+    } finally {
+      sel?.free();
+    }
+  }
   if (MIXING.includes(agg) && args.mode !== 'split') return { k: ops.aggregate({ ...args, agg: 'count_cat' }) };
   if (agg === 'mean') return { s: ops.aggregate({ ...args, agg: 'sum', f64: true }), c: ops.aggregate({ ...args, agg: 'count' }) };
   if (agg === 'sum') return { s: ops.aggregate({ ...args, f64: true }) };
@@ -276,8 +294,9 @@ function partial(args) {
 }
 
 /** The merged partial as the aggregate a single shard returns. */
-function finish(part, { h, agg }) {
+function finish(part, { h, agg, view }) {
   if (part.v) return part.v;
+  if (part.q) return wasm.summaryOfCells(part.q, shard(h).pts.ncat, view[4] * view[5], agg);
   if (part.k) {
     const ncat = shard(h).pts.ncat;
     const out = take(Float32Array, part.k.length / ncat);
@@ -308,8 +327,9 @@ function partBuffers(part) {
  * keep the extreme value and rank -0 below 0. One loop per array type keeps each loop
  * monomorphic, which V8 runs several times faster.
  */
-function combine(kind, a, b) {
-  if (a.k) addCounts(a.k, b.k);
+function combine(kind, a, b, ncat) {
+  if (a.q) a.q = mergeCells(a.q, b.q, ncat);
+  else if (a.k) addCounts(a.k, b.k);
   else if (a.s) {
     addSums(a.s, b.s);
     if (a.c) addCounts(a.c, b.c);
@@ -317,6 +337,32 @@ function combine(kind, a, b) {
   else if (kind === 'max') maxInto(a.v, b.v);
   else addCounts(a.v, b.v);
   return a;
+}
+
+/**
+ * Two packed categoryCells of `ncat` categories (the ncat + 1 starts, the cells, the counts)
+ * as one, category by category (datashader-core's CategoryCells::merge).
+ * @param {Uint32Array} a @param {Uint32Array} b @param {number} ncat
+ */
+function mergeCells(a, b, ncat) {
+  const ma = a[ncat];
+  const mb = b[ncat];
+  const out = new Uint32Array(ncat + 1 + 2 * (ma + mb));
+  const cells = ncat + 1;
+  const counts = cells + ma + mb;
+  let w = 0;
+  for (let k = 0; k < ncat; k++) {
+    out[k] = w;
+    for (const [p, m] of [[a, ma], [b, mb]]) {
+      const s = p[k];
+      const e = p[k + 1];
+      out.set(p.subarray(cells + s, cells + e), cells + w);
+      out.set(p.subarray(cells + m + s, cells + m + e), counts + w);
+      w += e - s;
+    }
+  }
+  out[ncat] = w;
+  return out;
 }
 
 /** @param {Uint32Array} a @param {Uint32Array} b */

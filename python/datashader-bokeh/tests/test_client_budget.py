@@ -32,8 +32,10 @@ DPR = 3
 HARD_LIMIT = 512 * 2**20
 COLORS = colorcet.glasbey[:NCAT]
 NAMES = [f"c{i:02d}" for i in range(NCAT)]
-# Bytes per pixel of colour sums (count, red, green, blue) and of the per-category counts.
+# Bytes per pixel of colour sums (count, red, green, blue), of building the predominance and
+# entropy summaries (datashader-js SUMMARY_WORKING_WORDS) and of the per-category counts.
 SUMS = 4 * 4
+SUMMARIES = {"predominance": 5 * 4, "entropy": 6 * 4}
 CUBE = NCAT * 4
 
 
@@ -156,12 +158,16 @@ def test_colour_sums_draw_at_full_resolution(page, built):
     assert size[0] * size[1] * SUMS <= budget
 
 
-def test_shading_from_counts_fits_the_default_budget(page, built):
+@pytest.mark.parametrize("shading", ["predominance", "entropy"])
+def test_summaries_draw_at_full_resolution(page, built, shading):
+    """Predominance and entropy aggregate their summaries one category at a time, a few words
+    per pixel, so they fit the default budget where the counts would not."""
     budget = default_bytes(page.evaluate("navigator.deviceMemory ?? null"))
-    set_and_wait(page, "() => { window.__ds().r.model.shading = 'predominance' }")
-    assert page.evaluate("() => window.__ds().r.aggregate.agg") in ("count_cat", "predominance")
-    size, _, _ = check_drawn(page, built, budget, bpp=CUBE, mix=False)
-    assert size[0] * size[1] * CUBE <= budget
+    set_and_wait(page, "(s) => { window.__ds().r.model.shading = s }", shading)
+    want = "predominance" if shading == "predominance" else "entropy_count"
+    assert page.evaluate("() => window.__ds().r.aggregate.agg") == want
+    size, _, _ = check_drawn(page, built, budget, bpp=SUMMARIES[shading], shrunk=False, min_inked=0.02, mix=False)
+    assert size[0] * size[1] * CUBE > HARD_LIMIT
 
 
 def test_counts_fallback_fits_the_budget(page, built):

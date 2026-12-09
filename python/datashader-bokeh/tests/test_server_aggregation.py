@@ -627,10 +627,14 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hove
     query = f"agg={agg}&shading={shading}&hover={int(hover)}"
     client = open_raw(browser, f"{url}?mode=client&{query}")
     srv = open_raw(browser, f"{url}?mode=server&backend=cpu&{query}")
-    summary = agg == "count_cat" and shading != "mix" and not hover
+    # The client aggregates the summary its shading needs; the server sends it unless the
+    # hover tool shows per-category counts.
+    client_summary = agg == "count_cat" and shading != "mix"
+    summary = client_summary and not hover
+    name = "predominance" if shading == "predominance" else "entropy_count"
     # Both shade on the CPU. The entropy summary carries 12-bit entropies, which on a 256-stop
     # ramp can move a pixel on a stop boundary a few steps; predominance is exact.
-    tolerance = 6 if summary and shading == "entropy" else 0
+    tolerance = 6 if client_summary and shading == "entropy" else 0
     try:
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
@@ -641,10 +645,12 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hove
                 set_view(client, xr, yr)
                 set_view(srv, xr, yr)
             a, b = client.evaluate(AGG_JS), srv.evaluate(AGG_JS)
-            if summary:
-                assert b.pop("agg") == ("predominance" if shading == "predominance" else "entropy_count")
-                assert a.pop("agg") == "count_cat"
-                a.pop("hash"), b.pop("hash")
+            if client_summary:
+                assert a.pop("agg") == name
+                assert b.pop("agg") == (name if summary else "count_cat")
+                # The client's entropy may round a 12-bit step the other way (float32 on WebGPU).
+                if not summary or shading == "entropy":
+                    a.pop("hash"), b.pop("hash")
             assert a == b, (i, a, b)
             pc, gc = grab_frame(client)
             ps, gs = grab_frame(srv)

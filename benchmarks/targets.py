@@ -116,12 +116,20 @@ TARGETS = {
         "sizes": {},
         "default_metric": ("sums_frame_ms", "ms"),
     },
+    "summaries": {
+        "title": "count_cat predominance frame, summary passes (cube, entropy in the detail)",
+        "sizes": {},
+        "default_metric": ("summary_frame_ms", "ms"),
+    },
     "selection_to_python": {
         "title": "Selection reaches Python",
         "sizes": {10_000_000: {"goal": {"webgpu": ("<", 1000), "wasm": ("<", 1000)}}},
         "pending": "T18, T23",
     },
 }
+
+# The shadings of the summaries scenario and the aggregate each draws from.
+SUMMARIES = (("predominance", "predominance"), ("entropy", "entropy_count"))
 
 # Categories of the predicate scenario: one blob's two codes and a noise-only code.
 PREDICATE_CODES = [2, 3, 9]
@@ -493,6 +501,26 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     out["correct"] = "error" not in sums and (
                         "error" in out["count_cat"]
                         or sums["hover_points"] == out["count_cat"]["hover_points"]
+                    )
+                elif scenario == "summaries":
+                    out = page.evaluate(
+                        "(a) => bench.summaries(a)",
+                        {
+                            "backend": backend,
+                            "width": args.width,
+                            "height": args.height,
+                            "extent": ctx["extent"],
+                            "frames": args.frames,
+                            "warmup": 2,
+                            "hovers": args.repeats,
+                        },
+                    )
+                    # The summaries' hovers count the same points as the cube's cells hold.
+                    pairs = [(out[f"{s}:{a}"], out[f"{s}:count_cat"]) for s, a in SUMMARIES]
+                    out["correct"] = all(
+                        "error" not in got
+                        and ("error" in cube or got["hover_points"] == cube["hover_points"])
+                        for got, cube in pairs
                     )
                 elif scenario == "selection_render":
                     out = page.evaluate(

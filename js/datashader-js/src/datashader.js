@@ -17,7 +17,7 @@
 
 import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
-import { DEFAULT_LIGHTNESS, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
+import { DEFAULT_LIGHTNESS, ENTROPY_SCALE, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
 import { GpuSpread } from './gpu_spread.js';
 export { GpuValidationError } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
@@ -36,6 +36,7 @@ import {
   FLAG_MASK_INVERT,
   FLAG_PRECISE,
   FLAG_QUANT,
+  FLAG_ORDER,
   FLAG_ROWS,
   MIX_ENTROPY,
   MIX_PURITY,
@@ -80,8 +81,9 @@ const MAX_DISPATCH_X = 65535;
 
 /**
  * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'color_sum' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} Reduction
- *   'predominance' and 'entropy_count' (summaries of count_cat) only come from the server
- *   ({@link aggregateFromWire}); Canvas#points does not produce them.
+ *   'predominance' and 'entropy_count' are the summaries of count_cat that its 'predominance'
+ *   and 'entropy' shadings need (see {@link SUMMARY_PLANES}); a server sends them
+ *   ({@link aggregateFromWire}) and Canvas#points builds them without the count_cat aggregate.
  * @typedef {'auto' | 'webgpu' | 'wasm' | 'cpu' | (string & {})} BackendName
  *   'auto' tries the registered auto backends in order (WebGPU, then 'wasm' when
  *   datashader-js/wasm is imported, then CPU). Other names come
@@ -147,7 +149,16 @@ const MAX_DISPATCH_X = 65535;
  * Reductions accepted by {@link Canvas#points}.
  * @type {Reduction[]}
  */
-export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'color_sum', 'entropy', 'purity'];
+export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'color_sum', 'predominance', 'entropy_count', 'entropy', 'purity'];
+
+/**
+ * Words per pixel that building a 'predominance' or 'entropy_count' summary holds at most on
+ * any backend: the summary planes, a scratch plane, the list of touched pixels and, for
+ * entropy, a float64 entropy sum. The summary is built one category at a time from the rows
+ * grouped by category (datashader-core's category_passes), so this does not grow with ncat;
+ * the grouping costs one u32 per row, built on first use and kept with the points.
+ */
+export const SUMMARY_WORKING_WORDS = Object.freeze({ predominance: 5, entropy_count: 6 });
 
 /**
  * Planes of a 'color_sum' aggregate: per pixel the point count, then the sums of the red,
@@ -201,7 +212,35 @@ function mixingOf(counts, ncat, measure) {
  * added to {@link REDUCTIONS} later throw {@link NotSupportedError} on it.
  * @type {readonly Reduction[]}
  */
-export const CPU_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'color_sum']);
+export const CPU_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'color_sum', 'predominance', 'entropy_count']);
+
+/**
+ * The rows of a category code column grouped by category with a counting sort: the rows of
+ * category k are `rows[starts[k]..starts[k + 1]]`, in increasing order; rows with a code
+ * outside 0..ncat are left out (datashader-core's CategoryOrder).
+ * @param {ArrayLike<number>} cats
+ * @param {number} n Rows to take from `cats`.
+ * @param {number} ncat
+ * @param {Uint32Array | null} [index] Order `index[j]` (rows `j` of a subset of rows,
+ *   whose codes are `cats[index[j]]`) instead of the rows `0..n`.
+ * @returns {{rows: Uint32Array, starts: Uint32Array}}
+ */
+export function categoryOrder(cats, n, ncat, index = null) {
+  const code = index ? (j) => cats[index[j]] : (j) => cats[j];
+  const starts = new Uint32Array(ncat + 1);
+  for (let j = 0; j < n; j++) {
+    const k = code(j);
+    if (k >= 0 && k < ncat) starts[k + 1]++;
+  }
+  for (let k = 0; k < ncat; k++) starts[k + 1] += starts[k];
+  const next = starts.slice(0, ncat);
+  const rows = new Uint32Array(starts[ncat]);
+  for (let j = 0; j < n; j++) {
+    const k = code(j);
+    if (k >= 0 && k < ncat) rows[next[k]++] = j;
+  }
+  return { rows, starts };
+}
 
 /**
  * Thrown when a backend does not implement a feature, such as a reduction or
@@ -431,7 +470,8 @@ export class Aggregate {
   colors;
   /**
    * @type {((col: number, row: number) => Promise<Uint32Array>) | null | undefined}
-   * For `color_sum`: counts the categories of one cell from the points, for readCell.
+   * For `color_sum` and the summaries made by {@link Canvas#points}: counts the categories
+   * of one cell from the points, for readCell.
    */
   cellCounts;
 
@@ -474,7 +514,9 @@ export class Aggregate {
   /**
    * Value of one cell: a number for a 2D aggregate (0 for an empty count cell, NaN for an
    * empty sum/mean/min/max cell), or the per-category counts for `count_cat`. For
-   * `color_sum` the per-category counts are counted from the points on demand
+   * `color_sum` and the 'predominance' and 'entropy_count' summaries that
+   * {@link Canvas#points} made (a server's read their totals) the per-category counts are
+   * counted from the points on demand
    * ({@link Points#cellCounts}), so the points must still be resident. A GPU-resident
    * aggregate reads back only that cell (4 bytes, or 4 * ncat), with one small copy and
    * mapAsync; the copy is submitted before this returns, so the aggregate may be destroyed
@@ -487,7 +529,7 @@ export class Aggregate {
     if (!(Number.isInteger(col) && Number.isInteger(row) && col >= 0 && row >= 0 && col < this.width && row < this.height)) {
       throw new RangeError(`cell (${col}, ${row}) is outside the ${this.width}x${this.height} aggregate`);
     }
-    if (this.agg === 'color_sum' && this.cellCounts) return await this.cellCounts(col, row);
+    if (this.cellCounts && (this.agg === 'color_sum' || this.agg in SUMMARY_PLANES)) return await this.cellCounts(col, row);
     if (planar(this)) {
       const i = row * this.width + col;
       if (this.data) return this.data[i];
@@ -823,6 +865,7 @@ class CpuPoints extends Points {
 
   write(start, x, y, values = null, categories = null) {
     const { k, xf, yf, vf, cats } = this._prepareWrite(start, x, y, values, categories);
+    this._order = null;
     this.x.set(xf, start);
     this.y.set(yf, start);
     if (vf) this.values.set(vf, start);
@@ -891,6 +934,7 @@ class GpuPoints extends Points {
   write(start, x, y, values = null, categories = null) {
     this._checkWrite(start, x, y, values, categories);
     this.ctx.assertAlive();
+    this._dropOrders();
     this._writeRows(start, x, y, this.hasValues ? values : null, this.hasCats ? categories : null);
     this.n = Math.max(this.n, start + x.length);
   }
@@ -993,6 +1037,7 @@ class GpuPoints extends Points {
    * @returns {Promise<void>}
    */
   assignLabel(selection, label) {
+    this._dropOrders();
     return assignLabelGpu(this, selection, label);
   }
 
@@ -1000,7 +1045,30 @@ class GpuPoints extends Points {
     return readCategoriesGpu(this);
   }
 
+  /**
+   * The rows grouped by category for the summary kernels, one entry per aggregation pass,
+   * built from the codes read back on first use and kept until the codes change.
+   * @returns {Promise<{buffer: GPUBuffer, starts: Uint32Array}[]>}
+   */
+  categoryOrders() {
+    this._orders ??= readCategoriesGpu(this).then(
+      (cats) => [new DeviceOrder(this.ctx, cats, this.n, this.ncat)],
+      (e) => {
+        this._orders = null;
+        throw e;
+      },
+    );
+    return this._orders;
+  }
+
+  _dropOrders() {
+    const old = this._orders;
+    this._orders = null;
+    old?.then((o) => o.forEach((x) => x.drop())).catch(() => {});
+  }
+
   destroy() {
+    this._dropOrders();
     this.xBuf.destroy();
     this.yBuf.destroy();
     this.vBuf.destroy();
@@ -1128,7 +1196,8 @@ class QuantGpuPoints extends Points {
     this.xBuf = ctx.buffer({ size: 16, usage });
     this.yBuf = ctx.buffer({ size: 16, usage });
     this.vBuf = ctx.buffer({ size: values ? Math.max(16, n * 4) : 16, usage });
-    this.cBuf = ctx.buffer({ size: cats ? Math.max(16, n * 4) : 16, usage });
+    // COPY_SRC: the summary kernels read the codes back once to group the rows by category.
+    this.cBuf = ctx.buffer({ size: cats ? Math.max(16, n * 4) : 16, usage: usage | GPUBufferUsage.COPY_SRC });
     this.maxAbs = 0;
     if (values) {
       const vf = values instanceof Float32Array ? values : Float32Array.from(values);
@@ -1253,7 +1322,27 @@ class QuantGpuPoints extends Points {
     return selectWhereGpu(this, column, op, args);
   }
 
+  /** As GpuPoints#categoryOrders, for the quantized pass and the refined rows. */
+  async categoryOrders() {
+    this._cats ??= readCategoriesGpu(this).catch((e) => {
+      this._cats = null;
+      throw e;
+    });
+    const cats = await this._cats;
+    this._order ??= new DeviceOrder(this.ctx, cats, this.n, this.ncat);
+    const f = this.refined;
+    if (!f) return [this._order];
+    if (this._refinedOf !== f) {
+      this._refinedOrder?.drop();
+      this._refinedOrder = new DeviceOrder(this.ctx, cats, f.n, this.ncat, Uint32Array.from(this._refinedRows.rows));
+      this._refinedOf = f;
+    }
+    return [this._order, this._refinedOrder];
+  }
+
   destroy() {
+    this._order?.drop();
+    this._refinedOrder?.drop();
     this._dropRefined();
     for (const b of [this.aux, this.xBuf, this.yBuf, this.vBuf, this.cBuf]) b.destroy();
   }
@@ -1891,7 +1980,8 @@ export class Canvas {
     const resident = x instanceof Points;
     const cat = agg === 'count_cat';
     const colorSum = agg === 'color_sum';
-    const byCat = cat || colorSum || MIXING_REDUCTIONS.includes(agg);
+    const summary = agg in SUMMARY_PLANES;
+    const byCat = cat || colorSum || summary || MIXING_REDUCTIONS.includes(agg);
     if (!resident && agg !== 'count' && !byCat && !values) throw new Error(`agg '${agg}' needs values`);
     if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
     const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
@@ -1912,10 +2002,10 @@ export class Canvas {
       if (byCat) {
         if (!pts.hasCats) throw new Error(`agg '${agg}' needs categories uploaded with the points`);
         // entropy and purity also hold their one float per pixel next to the counts.
-        const words = colorSum ? COLOR_SUM_PLANES : pts.ncat + (cat ? 0 : 1);
+        const words = colorSum ? COLOR_SUM_PLANES : summary ? SUMMARY_WORKING_WORDS[agg] : pts.ncat + (cat ? 0 : 1);
         const bytes = this.width * this.height * words * 4;
         if (bytes > this.memoryLimit) {
-          const what = cat || colorSum ? `${agg} aggregate` : `${agg} of a count_cat aggregate`;
+          const what = cat || colorSum || summary ? `${agg} aggregate` : `${agg} of a count_cat aggregate`;
           throw new Error(
             `${what} ${this.height}x${this.width}x${words} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
               `over the memory limit of ${(this.memoryLimit / 2 ** 20).toFixed(0)} MB ` +
@@ -1941,9 +2031,9 @@ export class Canvas {
         xRange,
         yRange,
         timings,
-        ncat: split ? 2 : cat || colorSum ? pts.ncat : 0,
-        ...(colorSum && {
-          colors,
+        ncat: split ? 2 : cat || colorSum || summary ? pts.ncat : 0,
+        ...(colorSum && { colors }),
+        ...((colorSum || summary) && {
           // Counted over every row, whatever the selection.
           cellCounts: resident ? (col, row) => pts.cellCounts(this.width, this.height, xRange, yRange, col, row) : null,
         }),
@@ -1983,6 +2073,54 @@ function relativeView(pts, xRange, yRange, width, height) {
 // CPU backend
 // ---------------------------------------------------------------------------
 
+/**
+ * datashader-core's summary_by_category: the 'predominance' or 'entropy_count' planes of rows
+ * grouped by category (`order`, see {@link categoryOrder}), with `cellOf(row)` the cell of a
+ * row or -1. One category at a time is counted into a scratch plane and the cells it touched
+ * fold into the summary, in category order, so ties and the entropy sum follow the core.
+ */
+function summaryByCategory({ rows, starts }, ncat, ncell, agg, cellOf) {
+  const entropy = agg === 'entropy_count';
+  const data = new Uint32Array(SUMMARY_PLANES[agg] * ncell);
+  const scratch = new Uint32Array(ncell);
+  const touched = new Uint32Array(ncell);
+  const h = entropy ? new Float64Array(ncell) : null;
+  if (entropy) {
+    for (let j = 0; j < rows.length; j++) {
+      const c = cellOf(rows[j]);
+      if (c >= 0) data[c]++;
+    }
+  }
+  for (let k = 0; k < ncat; k++) {
+    let nt = 0;
+    for (let j = starts[k]; j < starts[k + 1]; j++) {
+      const c = cellOf(rows[j]);
+      if (c >= 0 && scratch[c]++ === 0) touched[nt++] = c;
+    }
+    for (let t = 0; t < nt; t++) {
+      const c = touched[t];
+      const v = scratch[c];
+      scratch[c] = 0;
+      if (entropy) {
+        const p = v / data[c];
+        h[c] -= p * Math.log(p);
+      } else {
+        data[c] += v;
+        if (v > data[ncell + c]) {
+          data[ncell + c] = v;
+          data[2 * ncell + c] = k;
+        }
+      }
+    }
+  }
+  const ln = Math.log(ncat);
+  for (let c = 0; c < ncell; c++) {
+    if (!entropy) data[ncell + c] = data[c] - data[ncell + c];
+    else if (data[c] && ncat >= 2) data[ncell + c] = Math.floor(Math.min(Math.max(h[c] / ln, 0), 1) * ENTROPY_SCALE + 0.5);
+  }
+  return data;
+}
+
 function aggregateCpu(pts, width, height, xRange, yRange, agg, opts = {}) {
   if (!CPU_REDUCTIONS.includes(agg) && agg !== 'cell_cat') throw new NotSupportedError(`agg '${agg}'`, 'cpu', CPU_FROZEN_HINT);
   const view = relativeView(pts, xRange, yRange, width, height);
@@ -2015,6 +2153,19 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg, opts = {}) {
       data[(yi * width + xi) * ncat + k]++;
     }
     return { data, backend: 'cpu' };
+  }
+
+  if (agg in SUMMARY_PLANES) {
+    const cellOf = (i) => {
+      const px = x[i];
+      const py = y[i];
+      if (!(xlo <= px && px <= xhi && ylo <= py && py <= yhi)) return -1;
+      const xi = Math.min(Math.max(Math.floor(f(f(px - xlo) * sx)), 0), wm1);
+      const yi = Math.min(Math.max(Math.floor(f(f(py - ylo) * sy)), 0), hm1);
+      return yi * width + xi;
+    };
+    pts._order ??= categoryOrder(pts.cats, n, pts.ncat);
+    return { data: summaryByCategory(pts._order, pts.ncat, ncell, agg, cellOf), backend: 'cpu' };
   }
 
   if (agg === 'color_sum' || agg === 'cell_cat') {
@@ -2117,11 +2268,14 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   if (split) agg = 'count_cat';
   const mixing = MIXING_REDUCTIONS.includes(agg);
   const colorSum = agg === 'color_sum';
+  const summary = agg in SUMMARY_PLANES;
   // The categories of the one cell opts.cell, for Points#cellCounts.
   const cellOnly = agg === 'cell_cat';
-  const ncat = split ? 2 : agg === 'count_cat' || mixing || colorSum || cellOnly ? pts.ncat : 0;
-  // A categorical aggregate holds ncat counters per cell, colour sums four planes.
-  const cellBytes = cellOnly ? ncat * 4 : ncell * (colorSum ? COLOR_SUM_PLANES : Math.max(ncat, 1)) * 4;
+  const ncat = split ? 2 : agg === 'count_cat' || mixing || colorSum || summary || cellOnly ? pts.ncat : 0;
+  // A categorical aggregate holds ncat counters per cell, colour sums four planes and a
+  // summary its planes and a scratch plane (aggregate.wgsl, pred_count).
+  const words = colorSum ? COLOR_SUM_PLANES : summary ? SUMMARY_PLANES[agg] + 1 : Math.max(ncat, 1);
+  const cellBytes = cellOnly ? ncat * 4 : ncell * words * 4;
   const isSum = agg === 'sum' || agg === 'mean';
   // sum and mean keep [w0, w1, w2, count, flags] per cell (aggregate.wgsl, sum_fixed).
   const outBytes = isSum ? SUM_STRIDE * cellBytes : cellBytes;
@@ -2132,7 +2286,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
         `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
     );
   }
-  const pipeline = ctx.pipeline(mixing ? 'count_cat' : ENTRY_POINT[agg]);
+  const pipeline = summary ? null : ctx.pipeline(mixing ? 'count_cat' : ENTRY_POINT[agg]);
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   // Buffers start zeroed, the empty value of every accumulator.
   const out = ctx.buffer({ size: outBytes, usage });
@@ -2190,7 +2344,8 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     f32[18] = pts.quant.step[0];
     f32[19] = pts.quant.step[1];
   }
-  for (const p of passes) {
+  if (summary) await summaryGpu(pts, agg, params, passes, out, maskBuf, ncell);
+  else for (const p of passes) {
     const bind = device.createBindGroup({
       layout: ctx.bindLayout,
       entries: entries([paramBuf, p.x, p.y, keyBuf ?? pts.vBuf, pts.cBuf, out, p.r, maskBuf, p.aux]),
@@ -2240,7 +2395,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     device.queue.submit([enc.finish()]);
     mp.destroy();
     out.destroy();
-  } else if (agg !== 'count' && agg !== 'count_cat' && !colorSum) {
+  } else if (agg !== 'count' && agg !== 'count_cat' && !colorSum && !summary) {
     result = ctx.buffer({ size: cellBytes, usage });
     const rp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(rp, 0, new Int32Array([ncell, { sum: 0, mean: 1, min: 2, max: 3 }[agg], 0x7fc00000, k]));
@@ -2259,7 +2414,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     out.destroy();
   }
 
-  const isCount = agg === 'count' || agg === 'count_cat' || colorSum;
+  const isCount = agg === 'count' || agg === 'count_cat' || colorSum || summary;
   const outCat = mixing ? 0 : ncat;
   const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat: outCat };
   const res = { backend: 'webgpu', gpu };
@@ -2270,6 +2425,121 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     res.gpu = null;
   }
   return res;
+}
+
+/**
+ * Dispatches the category-ordered passes of a 'predominance' or 'entropy_count' summary into
+ * `out` (aggregate.wgsl, pred_count and friends): for entropy first the totals over every
+ * ordered row, then for each category its count and merge passes, then the finish pass over
+ * the cells. Every dispatch gets its own slot of one uniform buffer, written once, and the
+ * dispatches are submitted in batches of about CHUNK_POINTS points so queued work stays bounded.
+ */
+async function summaryGpu(pts, agg, params, passes, out, maskBuf, ncell) {
+  const { ctx } = pts;
+  const { device } = ctx;
+  const pre = agg === 'predominance' ? 'pred' : 'ent';
+  // Points written while the orders were built drop them; take the new ones.
+  let orders = await pts.categoryOrders();
+  while (orders.some((o) => o.dropped)) orders = await pts.categoryOrders();
+  for (const o of orders) o.use();
+  const base = new Uint32Array(params);
+  const flags = base[16];
+  /** @type {{entry: string, pass: number, offset: number, n: number, k: number}[]} */
+  const steps = [];
+  const rows = (entry, k, lo, hi) => {
+    passes.forEach((_, pass) => {
+      const { starts } = orders[pass];
+      const a = starts[lo];
+      const b = starts[hi];
+      for (let at = a; at < b; at += CHUNK_POINTS) steps.push({ entry, pass, offset: at, n: Math.min(CHUNK_POINTS, b - at), k });
+    });
+  };
+  if (pre === 'ent') rows('count', 0, 0, pts.ncat);
+  for (let k = 0; k < pts.ncat; k++) {
+    rows(`${pre}_count`, k, k, k + 1);
+    rows(`${pre}_merge`, k, k, k + 1);
+  }
+  const align = Math.max(PARAMS_BYTES, device.limits.minUniformBufferOffsetAlignment);
+  const slots = steps.length + 1;
+  const uniforms = new ArrayBuffer(slots * align);
+  steps.forEach((s, i) => {
+    const u = new Uint32Array(uniforms, i * align, PARAMS_BYTES / 4);
+    u.set(base);
+    u[0] = s.n;
+    u[1] = s.offset;
+    u[11] = s.k;
+    // Every ordered row counts, whatever its value (count would skip NaN values).
+    u[16] = (flags & ~FLAG_HAS_VALUES) | passes[s.pass].flags | FLAG_ORDER;
+  });
+  new Uint32Array(uniforms, steps.length * align, PARAMS_BYTES / 4).set(base);
+  const paramBuf = ctx.buffer({ size: uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  try {
+    device.queue.writeBuffer(paramBuf, 0, uniforms);
+    const bind = (slot, p, order) =>
+      device.createBindGroup({
+        layout: ctx.bindLayout,
+        entries: [{ buffer: paramBuf, offset: slot * align, size: PARAMS_BYTES }, p.x, p.y, pts.vBuf, order, out, p.r, maskBuf, p.aux].map(
+          (resource, binding) => ({ binding, resource: binding ? { buffer: resource } : resource }),
+        ),
+      });
+    let enc = device.createCommandEncoder();
+    let pass = enc.beginComputePass();
+    let queued = 0;
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      pass.setPipeline(ctx.pipeline(s.entry));
+      pass.setBindGroup(0, bind(i, passes[s.pass], orders[s.pass].buffer));
+      dispatch1d(pass, s.n);
+      queued += s.n;
+      if (queued >= CHUNK_POINTS) {
+        pass.end();
+        device.queue.submit([enc.finish()]);
+        await ctx.workDone();
+        enc = device.createCommandEncoder();
+        pass = enc.beginComputePass();
+        queued = 0;
+      }
+    }
+    pass.setPipeline(ctx.pipeline(`${pre}_finish`));
+    pass.setBindGroup(0, bind(steps.length, passes[0], orders[0].buffer));
+    dispatch1d(pass, ncell);
+    pass.end();
+    device.queue.submit([enc.finish()]);
+    await ctx.workDone();
+  } finally {
+    paramBuf.destroy();
+    for (const o of orders) o.release();
+  }
+}
+
+/**
+ * The rows of an aggregation pass grouped by category for the summary kernels, on the device:
+ * the order of the point rows (or for `rowsOf`, of a pass's refined rows, whose rows are
+ * `rowsOf[j]`) and its category starts. Dropped when the codes change, and freed once no
+ * aggregation uses it.
+ */
+class DeviceOrder {
+  constructor(ctx, cats, n, ncat, rowsOf = null) {
+    const { rows, starts } = categoryOrder(cats, n, ncat, rowsOf);
+    this.buffer = ctx.buffer({ size: Math.max(16, rows.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    if (rows.length) ctx.device.queue.writeBuffer(this.buffer, 0, rows);
+    this.starts = starts;
+    this.users = 0;
+    this.dropped = false;
+  }
+
+  use() {
+    this.users++;
+  }
+
+  release() {
+    if (--this.users === 0 && this.dropped) this.buffer.destroy();
+  }
+
+  drop() {
+    this.dropped = true;
+    if (this.users === 0) this.buffer.destroy();
+  }
 }
 
 function dispatch1d(pass, n) {

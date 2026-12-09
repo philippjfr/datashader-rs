@@ -194,7 +194,7 @@ function rampAt(stops, e, out) {
 }
 
 // The largest quantized entropy of an entropy_count summary (12 bits), standing for 1.
-const ENTROPY_SCALE = 4095;
+export const ENTROPY_SCALE = 4095;
 
 /**
  * Shades a summary aggregate (planes of the totals, then for predominance the totals minus

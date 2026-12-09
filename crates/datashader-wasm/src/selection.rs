@@ -296,6 +296,7 @@ impl Points {
     /// as "unlabeled". The selection must cover the allocated rows.
     #[wasm_bindgen(js_name = assignLabel)]
     pub fn assign_label(&mut self, selection: &Selection, label: i32) -> Result<f64, JsError> {
+        self.order.take();
         let codes = self
             .codes
             .as_deref_mut()
