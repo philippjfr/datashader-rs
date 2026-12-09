@@ -66,12 +66,23 @@ jobs:
         run: pixi run -e rust check-wasm
       - name: ruff
         run: pixi run -e rust lint-python
+      # The datashader-wasm package, for the datashader-rs tests that compare with it.
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: wasm-pack
+      - name: datashader-wasm package
+        if: runner.os == 'Linux'
+        run: wasm-pack build --target web --release --no-pack
+        working-directory: crates/datashader-wasm
       # The wgpu tests skip when there is no device, and on the paravirtual device of
-      # GitHub's macOS VMs. On Linux the wgpu tests must run, on lavapipe.
+      # GitHub's macOS VMs. On Linux the wgpu tests must run, on lavapipe, and so must the
+      # comparisons with datashader-wasm.
       - name: datashader-rs pytest
         run: pixi run -e rust test -rs
         env:
           DATASHADER_RS_TEST_GPU: ${{ runner.os == 'Linux' && '1' || '0' }}
+          DATASHADER_RS_TEST_WASM: ${{ runner.os == 'Linux' && '1' || '0' }}
 
   wasm:
     name: datashader-wasm
