@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from test_server_aggregation import STATE_JS, WAIT_SETTLED, open_raw, set_view
 
-from helpers import BACKENDS, bokeh_serve, grab_frame
+from helpers import AS_SUMS_JS, BACKENDS, bokeh_serve, grab_frame
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parents[2]
@@ -50,16 +50,24 @@ AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
 WEBGPU_EDGE_CELLS = 16
 WEBGPU_SHADE_LEVELS = 2
 
-# The drawn aggregate's cells as base64 bytes, with its dtype, shape and ranges.
-AGG_JS = """async () => {
-  const a = window.__ds().r.aggregate
-  const data = await a.read()
+# The drawn aggregate's cells as base64 bytes, with its dtype, shape and ranges; count_cat counts
+# as colour sums, which is what a client keeps for the mix shading.
+AGG_JS = (
+    """async () => {
+  const {r} = window.__ds()
+  const a = r.aggregate
+  await a.read()
+  const sums = a.agg === 'count_cat' || a.agg === 'color_sum'
+  const data = ("""
+    + AS_SUMS_JS
+    + """)(r, a)
   const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
   let s = ''
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return {b64: btoa(s), type: data.constructor.name, width: a.width, height: a.height, ncat: a.ncat,
-          xRange: a.xRange, yRange: a.yRange, backend: a.backend}
+          sums, xRange: a.xRange, yRange: a.yRange, backend: a.backend}
 }"""
+)
 
 # FNV-1a over the frame's pixels as grab_frame reads them, without sending them to Python.
 FRAME_HASH_JS = """() => {
@@ -122,6 +130,9 @@ def drawn(pg):
     a = pg.evaluate(AGG_JS)
     dtype = {"Uint32Array": np.uint32, "Float32Array": np.float32}[a["type"]]
     arr = np.frombuffer(base64.b64decode(a["b64"]), dtype)
+    if a["sums"]:
+        # Planes of totals and r, g, b sums, as (height, width, 4) like a count_cat cube.
+        return arr.reshape(4, a["height"], a["width"]).transpose(1, 2, 0), a
     shape = (a["height"], a["width"]) + ((a["ncat"],) if a["ncat"] else ())
     return arr.reshape(shape), a
 
