@@ -545,16 +545,21 @@ class DatashaderPointPlot(PointPlot):
         props = self._label_props(renderer)
         if props is None:
             if labels is not None:
+                labels.stop_serving()
                 self._remove_renderer(plot, self.handles.pop("labels"))
             return
         props.update(self.label_options)
         if labels is None or labels.points is not renderer:
             if labels is not None:
+                labels.stop_serving()
                 self._remove_renderer(plot, labels)
             labels = self.handles["labels"] = DatashaderLabels(points=renderer, **props)
             plot.renderers.append(labels)
         else:
             labels.update(**{k: v for k, v in props.items() if getattr(labels, k) != v})
+        if self._hybrid is not None:
+            # Views the browser holds no rows of get their anchors from the server.
+            self._hybrid.serve_labels(labels)
 
     # Glyphs
 
@@ -764,7 +769,9 @@ class DatashaderPointPlot(PointPlot):
             self._remove_renderer(plot, points)
 
         if "labels" in self.handles:
-            self._remove_renderer(plot, self.handles.pop("labels"))
+            labels = self.handles.pop("labels")
+            labels.stop_serving()
+            self._remove_renderer(plot, labels)
         for proxy in self.handles.pop("legend_proxies", []):
             self._remove_renderer(plot, proxy)
         if datashade != self._datashaded:
@@ -873,7 +880,7 @@ class DatashaderPointPlot(PointPlot):
             # Not the browser's own changes back to it, nor models HoloViews pushes itself.
             if hybrid is None or getattr(event, "setter", None) == comm.id:
                 return
-            if model is not hybrid.renderer and model is not hybrid.renderer.source:
+            if model is not hybrid.renderer and model is not hybrid.renderer.source and model is not hybrid.labels:
                 return
             msg = diff(doc, events=[event])
             if msg is not None:

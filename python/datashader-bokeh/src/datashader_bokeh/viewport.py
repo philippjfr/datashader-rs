@@ -177,7 +177,10 @@ class ViewportHybrid:
     to every box with each row's position in ``data`` (int32), set as the renderer's
     ``row_column``, so markers drawn from a box report and show the dataset's rows.
 
-    :meth:`close` stops answering for the renderer and stops a box on its way.
+    :meth:`serve_labels` answers a :class:`~datashader_bokeh.DatashaderLabels`' requests for the
+    anchors of views the browser does not hold, from the service.
+
+    :meth:`close` stops answering for the renderer and its labels and stops a box on its way.
 
     ``region`` is the box the browser holds or is being sent, or None; ``shipped`` counts the
     boxes sent (``prefetched`` of them before their view was asked for), ``shipped_rows`` their
@@ -236,6 +239,8 @@ class ViewportHybrid:
             self.columns[row_column] = np.arange(self.rows, dtype=np.int32)
         renderer.row_column = row_column
         self.closed = False
+        self.background = background
+        self.labels = None
         self.budget = budget
         self.min_margin = float(min_margin)
         self.max_margin = float(max_margin)
@@ -305,6 +310,44 @@ class ViewportHybrid:
             renderer.on_selection_request(service.select)
             renderer.on_hover_request(service.nearest_rows, cells=service.cell_counts)
 
+    def serve_labels(self, labels):
+        """Answers the label requests of ``labels`` (over this renderer) from the service.
+
+        Its ``by`` and ``fine_by`` columns, unless one is the renderer's ``category``, must be
+        columns of ``data`` holding integer codes (as ``extra_columns``, so that boxes carry them
+        too); ``categories`` and ``fine_categories`` name them. Labels served before stop being
+        answered; labels served by another ViewportHybrid before get their last request answered
+        again from this one's data.
+        """
+        if self.service is None:
+            raise ValueError("serve_labels needs the built-in AggregationService")
+        if labels.points is not self.renderer:
+            raise ValueError("the labels must be over this ViewportHybrid's renderer")
+        import pandas as pd
+
+        r = self.renderer
+        for column, names in ((labels.by, labels.categories), (labels.fine_by, labels.fine_categories)):
+            if column is None or column == r.category:
+                continue
+            try:
+                self.service.category_codes(column)
+                continue
+            except KeyError:
+                pass
+            if column not in self.columns:
+                raise ValueError(f"label column {column!r} is not a column of the data")
+            codes = np.asarray(self.columns[column]).astype(np.int32)
+            ncat = max(int(codes.max(initial=-1)) + 1, len(names or ()))
+            cats = list(names or ()) + [str(i) for i in range(len(names or ()), ncat)]
+            self.service.add_columns({column: pd.Categorical.from_codes(codes, categories=cats)})
+        if self.labels is labels and labels.server_labels:
+            return
+        if self.labels is not None and self.labels is not labels:
+            self.labels.stop_serving()
+        self.labels = labels
+        labels.serve(self.service, background=self.background)
+        labels.refresh()
+
     def close(self):
         """Stops answering the renderer's requests and sending it rows.
 
@@ -336,6 +379,9 @@ class ViewportHybrid:
         self._stream = None
         self._pending = None
         self.region = None
+        if self.labels is not None:
+            self.labels.stop_serving()
+            self.labels = None
 
     def _client_budget(self):
         r = self.renderer

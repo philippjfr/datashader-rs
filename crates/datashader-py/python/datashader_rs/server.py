@@ -462,18 +462,7 @@ class AggregationService:
             raise ValueError("x and y must have the same length")
         self._values: dict[str, np.ndarray] = {}
         self._categories: dict[str, tuple[np.ndarray, int]] = {}
-        for name, col in (columns or {}).items():
-            if _is_categorical(col):
-                codes, ncat = _codes(col)
-                self._categories[name] = (codes, ncat)
-            else:
-                self._values[name] = _float_column(col, self.x.dtype)
-        for name, arr in [
-            *self._values.items(),
-            *((k, c) for k, (c, _) in self._categories.items()),
-        ]:
-            if len(arr) != len(self.x):
-                raise ValueError(f"column {name!r} has length {len(arr)}, expected {len(self.x)}")
+        self.add_columns(columns or {})
         self.backend = backend
         self.codec = codec
         self.level = level
@@ -498,6 +487,29 @@ class AggregationService:
 
     def __len__(self) -> int:
         return len(self.x)
+
+    def add_columns(self, columns: Mapping[str, Any]) -> None:
+        """Adds value or categorical columns, converted as the constructor's ``columns``. A
+        column already there is not replaced: its aggregates may be cached in a pyramid."""
+        values, categories = {}, {}
+        for name, col in columns.items():
+            if name in self._values or name in self._categories:
+                raise ValueError(f"column {name!r} is already there")
+            if _is_categorical(col):
+                categories[name] = _codes(col)
+            else:
+                values[name] = _float_column(col, self.x.dtype)
+        for name, arr in [*values.items(), *((k, c) for k, (c, _) in categories.items())]:
+            if len(arr) != len(self.x):
+                raise ValueError(f"column {name!r} has length {len(arr)}, expected {len(self.x)}")
+        self._values.update(values)
+        self._categories.update(categories)
+
+    def category_codes(self, name: str) -> tuple[np.ndarray, int]:
+        """The int32 codes of a categorical column and its number of categories."""
+        if name not in self._categories:
+            raise KeyError(f"no categorical column {name!r}")
+        return self._categories[name]
 
     def aggregate(
         self, request: AggregateRequest | Mapping[str, Any], mask=None

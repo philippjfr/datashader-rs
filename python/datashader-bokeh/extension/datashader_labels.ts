@@ -30,15 +30,32 @@ type Label = {
 
 type Column = {codes: CategoryCodes, ncat: number, names: string[]}
 
+// The server's anchors for a label_request (DatashaderLabels.on_label_request in Python).
+type LabelResponse = {
+  id: number
+  error?: boolean
+  level: number[]
+  category: number[]
+  x: number[]
+  y: number[]
+  count: number[]
+  cells: number[]
+  previous: number[]
+  parents: number[] | null
+}
+
 export type LabelStats = {
   layouts: number
   errors: number
   grid: [number, number]
+  source?: "client" | "server"
   last_ms: {grid?: number, anchors?: number, place?: number, total?: number}
 }
 
 // Shortest time between two layouts while the view keeps changing.
 const THROTTLE_MS = 80
+// Longest wait for the server's anchors before the layout gives up; the next paint asks again.
+const SERVER_TIMEOUT_MS = 15000
 
 export class DatashaderLabelsView extends RendererView {
   declare model: DatashaderLabels
@@ -52,6 +69,13 @@ export class DatashaderLabelsView extends RendererView {
   private readonly own = new Map<string, {backend: string, points: Points}>()
   private parents: {key: string, value: Int32Array} | null = null
   private data_version = 0
+  // Bumped by changes that alter the server's anchors: the label columns, the renderer's data
+  // and a refreshed answer. The rows of a box streaming into the source do not.
+  private server_version = 0
+  private next_request_id = 0
+  private pending: {id: number, resolve: (r: LabelResponse) => void, reject: (e: Error) => void,
+                    timer: ReturnType<typeof setTimeout>} | null = null
+  private last_server_id: number | null = null
   // Bumped by changes to the colours, which are resolved per layout.
   private color_version = 0
   private wanted: string | null = null
@@ -68,15 +92,20 @@ export class DatashaderLabelsView extends RendererView {
     const points = this.model.points
     const data_changed = this._on_data
     this.connect_source(points.source)
+    const props_changed = () => {
+      this.server_version++
+      data_changed()
+    }
     this.connect(points.properties.source.change, () => {
       this.connect_source(points.source)
-      data_changed()
+      props_changed()
     })
     for (const prop of [points.properties.x, points.properties.y, points.properties.category,
                         points.properties.categories, points.properties.aggregation, pr.by, pr.fine_by,
-                        pr.categories, pr.fine_categories]) {
-      this.connect(prop.change, data_changed)
+                        pr.categories, pr.fine_categories, pr.server_labels]) {
+      this.connect(prop.change, props_changed)
     }
+    this.connect(pr.label_response.change, () => this.on_label_response())
     for (const prop of [pr.font_size, pr.min_font_size, pr.font_weight, pr.font_family, pr.max_labels, pr.cell_size, pr.smooth,
                         pr.threshold, pr.min_share, pr.min_count, pr.min_purity, pr.fine_coverage, pr.gap]) {
       this.connect(prop.change, () => this.request_paint())
@@ -134,8 +163,10 @@ export class DatashaderLabelsView extends RendererView {
     this.draw(ctx)
     const {bbox, x_range, y_range} = this.plot_view.frame
     const m = this.model
+    const server = this.points_view?.label_points() == "server"
     this.wanted = JSON.stringify([
-      x_range.start, x_range.end, y_range.start, y_range.end, bbox.width, bbox.height, this.data_version,
+      x_range.start, x_range.end, y_range.start, y_range.end, bbox.width, bbox.height,
+      server ? `server:${this.server_version}` : this.data_version,
       m.font_size, m.min_font_size, m.font_weight, m.font_family, m.max_labels, m.cell_size, m.smooth,
       m.threshold, m.min_share, m.min_count, m.min_purity, m.fine_coverage, m.gap,
       m.points.agg, m.points.aggregation, this.color_version,
@@ -234,51 +265,49 @@ export class DatashaderLabelsView extends RendererView {
         return
       }
       const by = this.model.by ?? this.model.points.category
-      if (rv == null || resident == "server" || by == null) {
+      if (rv == null || by == null || (resident == "server" && !this.model.server_labels)) {
         this.set_labels([], [])
         return
       }
       const {frame} = this.plot_view
       const {bbox, x_range, y_range} = frame
-      const version = this.data_version
-      const coarse = this.column(by, this.model.categories)
-      const points = by == this.model.points.category && resident.points.hasCats ? resident.points :
-        await this.own_points(by, coarse, resident.backend)
-      const fine_by = this.model.fine_by
-      const fine = fine_by != null ? this.column(fine_by, this.model.fine_categories) : null
-      const fine_points = fine_by != null ? await this.own_points(fine_by, fine!, resident.backend) : null
-      if (points == null || (fine_by != null && fine_points == null)) {
-        return
-      }
-
       const cell = Math.max(1, this.model.cell_size)
       const gw = Math.max(1, Math.round(bbox.width/cell)), gh = Math.max(1, Math.round(bbox.height/cell))
-      const canvas = new ds.Canvas({width: gw, height: gh, xRange: [x_range.start, x_range.end],
-                                    yRange: [y_range.start, y_range.end], backend: resident.backend})
-      const agg = await canvas.points(points, null, {agg: "count_cat"})
-      const fine_agg = fine_points != null ? await canvas.points(fine_points, null, {agg: "count_cat"}) : null
-      let parents: Int32Array | null = null
-      if (fine_agg != null) {
-        const pkey = `${this.data_version}:${by}:${fine_by}`
-        if (this.parents?.key != pkey) {
-          this.parents = {key: pkey, value: await ds.labelParents(coarse.codes, fine!.codes, coarse.ncat, fine!.ncat)}
+      let anchors: LabelAnchor[]
+      let parents: Int32Array | ArrayLike<number> | null
+      let names: string[], fine_names: string[]
+      let current: () => boolean
+      let t1: number
+      if (resident == "server") {
+        const version = this.server_version
+        const res = await this.server_anchors(gw, gh, [x_range.start, x_range.end], [y_range.start, y_range.end])
+        t1 = performance.now()
+        anchors = res.level.map((level, i) => ({
+          level, category: res.category[i], x: res.x[i], y: res.y[i], count: res.count[i], cells: res.cells[i],
+          previous: res.previous[i],
+        }))
+        parents = res.parents
+        const ncat = (level: number) => Math.max(0, ...anchors.filter((a) => a.level == level).map((a) => a.category + 1))
+        names = this.names(by, this.model.categories, ncat(0))
+        fine_names = this.model.fine_by == null ? [] : this.names(this.model.fine_by, this.model.fine_categories, ncat(1))
+        current = () => version == this.server_version
+      } else {
+        const local = await this.client_anchors(resident, by, gw, gh)
+        if (local == null) {
+          return
         }
-        parents = this.parents.value
+        t1 = local.t1
+        ;({anchors, parents} = local)
+        names = local.coarse.names
+        fine_names = local.fine?.names ?? []
+        current = local.current
       }
-      const t1 = performance.now()
-      const {model} = this
-      const anchors = await ds.labelAnchors(agg, {
-        fine: fine_agg, parents, previous: this.previous,
-        smooth: model.smooth, threshold: model.threshold, minShare: model.min_share, minCount: model.min_count,
-        minPurity: model.min_purity, fineCoverage: model.fine_coverage,
-      })
-      agg.destroy()
-      fine_agg?.destroy()
       const t2 = performance.now()
 
-      const colors = this.label_colors(rv, by, coarse.ncat)
+      const {model} = this
+      const colors = this.label_colors(rv, by, names.length)
       const pad = 2
-      const texts = anchors.map((a) => (a.level == 0 ? coarse.names : fine!.names)[a.category] ?? String(a.category))
+      const texts = anchors.map((a) => (a.level == 0 ? names : fine_names)[a.category] ?? String(a.category))
       const sizes = this.sizes(anchors.map((a) => a.count))
       const boxes = anchors.map((a, i) => {
         this.measure.font = this.font(sizes[i])
@@ -294,23 +323,25 @@ export class DatashaderLabelsView extends RendererView {
                                                   maxLabels: model.max_labels})
       const labels = placed.map(({index, offset, x, y}) => {
         const a = anchors[index], b = boxes[index]
-        const color = a.level == 0 ? colors[a.category] : colors[parents![a.category]] ?? null
+        const color = a.level == 0 ? colors[a.category] : colors[parents?.[a.category] ?? -1] ?? null
         return {
           text: texts[index], color: color ?? color2css(model.text_color), level: a.level, category: a.category,
           ax: a.x, ay: a.y, dx: x - b.x, dy: y - b.y, width: b.width, height: b.height, offset, size: sizes[index],
         }
       })
-      if (version != this.data_version) {
-        // The source changed during the layout; the next one starts from the new data.
+      if (!current()) {
+        // The data changed during the layout; the next one starts from the new data.
         return
       }
       this.previous_offsets = new Map(placed.map((p) => [p.index, p.offset]))
       this.set_labels(labels, anchors)
       const t3 = performance.now()
       this.label_stats.grid = [gw, gh]
+      this.label_stats.source = resident == "server" ? "server" : "client"
       this.label_stats.last_ms = {grid: t1 - t0, anchors: t2 - t1, place: t3 - t2, total: t3 - t0}
     } catch (error) {
-      // Points destroyed by a new upload mid-layout, or a lost device: the next paint retries.
+      // Points destroyed by a new upload mid-layout, a lost device or no answer from the
+      // server: the next paint retries.
       this.label_stats.errors++
       console.warn("DatashaderLabels: layout failed:", error)
     } finally {
@@ -321,6 +352,104 @@ export class DatashaderLabelsView extends RendererView {
         this.label_stats.layouts++
       }
       this.request_paint()
+    }
+  }
+
+  // The anchors of the view from the browser's own coarse count_cat of the resident points, or
+  // null when the source changed during an upload.
+  private async client_anchors(resident: {points: Points, backend: string}, by: string, gw: number, gh: number):
+    Promise<{anchors: LabelAnchor[], parents: Int32Array | null, coarse: Column, fine: Column | null, t1: number,
+             current: () => boolean} | null> {
+    const {x_range, y_range} = this.plot_view.frame
+    const version = this.data_version
+    const coarse = this.column(by, this.model.categories)
+    const points = by == this.model.points.category && resident.points.hasCats ? resident.points :
+      await this.own_points(by, coarse, resident.backend)
+    const fine_by = this.model.fine_by
+    const fine = fine_by != null ? this.column(fine_by, this.model.fine_categories) : null
+    const fine_points = fine_by != null ? await this.own_points(fine_by, fine!, resident.backend) : null
+    if (points == null || (fine_by != null && fine_points == null)) {
+      return null
+    }
+    const canvas = new ds.Canvas({width: gw, height: gh, xRange: [x_range.start, x_range.end],
+                                  yRange: [y_range.start, y_range.end], backend: resident.backend})
+    const agg = await canvas.points(points, null, {agg: "count_cat"})
+    const fine_agg = fine_points != null ? await canvas.points(fine_points, null, {agg: "count_cat"}) : null
+    let parents: Int32Array | null = null
+    if (fine_agg != null) {
+      const pkey = `${this.data_version}:${by}:${fine_by}`
+      if (this.parents?.key != pkey) {
+        this.parents = {key: pkey, value: await ds.labelParents(coarse.codes, fine!.codes, coarse.ncat, fine!.ncat)}
+      }
+      parents = this.parents.value
+    }
+    const t1 = performance.now()
+    const {model} = this
+    try {
+      const anchors = await ds.labelAnchors(agg, {
+        fine: fine_agg, parents, previous: this.previous,
+        smooth: model.smooth, threshold: model.threshold, minShare: model.min_share, minCount: model.min_count,
+        minPurity: model.min_purity, fineCoverage: model.fine_coverage,
+      })
+      return {anchors, parents, coarse, fine, t1, current: () => version == this.data_version}
+    } finally {
+      agg.destroy()
+      fine_agg?.destroy()
+    }
+  }
+
+  // Asks the server for the anchors of the view on a gw x gh grid; rejects after
+  // SERVER_TIMEOUT_MS without an answer, or when the server failed.
+  private server_anchors(gw: number, gh: number, xr: [number, number], yr: [number, number]): Promise<LabelResponse> {
+    this.drop_pending("superseded")
+    // Past the model's last request: a view made again over the same model would otherwise repeat
+    // it, and an equal request is not sent (nor an equal answer sent back).
+    const last = (this.model.label_request as {id?: number} | null)?.id ?? -1
+    this.next_request_id = Math.max(this.next_request_id, last + 1)
+    const id = this.next_request_id++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending?.id == id) {
+          this.pending = null
+          reject(new Error("no answer from the server"))
+        }
+      }, SERVER_TIMEOUT_MS)
+      this.pending = {id, resolve, reject, timer}
+      this.model.label_request = {
+        id, x_range: xr, y_range: yr, width: gw, height: gh,
+        previous: this.previous.map((a) => [a.level, a.category, a.x, a.y]),
+      }
+    })
+  }
+
+  private on_label_response(): void {
+    const res = this.model.label_response as LabelResponse | null
+    if (res == null) {
+      return
+    }
+    const p = this.pending
+    if (p != null && res.id == p.id) {
+      this.pending = null
+      clearTimeout(p.timer)
+      this.last_server_id = res.id
+      if (res.error === true) {
+        p.reject(new Error("the server failed to compute the anchors"))
+      } else {
+        p.resolve(res)
+      }
+    } else if (p == null && res.id == this.last_server_id) {
+      // The server answered the last request again (refresh) with other anchors.
+      this.server_version++
+      this.request_paint()
+    }
+  }
+
+  private drop_pending(reason: string): void {
+    const p = this.pending
+    if (p != null) {
+      this.pending = null
+      clearTimeout(p.timer)
+      p.reject(new Error(reason))
     }
   }
 
@@ -338,6 +467,12 @@ export class DatashaderLabelsView extends RendererView {
       return new Array(ncat).fill(null)
     }
     return rv.category_colors(ncat)
+  }
+
+  // The names of ncat codes of a label column the browser does not hold.
+  private names(name: string, given: string[] | null, ncat: number): string[] {
+    const known = given ?? (name == this.model.points.category ? this.model.points.categories : null) ?? []
+    return Array.from({length: Math.max(ncat, known.length)}, (_, k) => known[k] ?? String(k))
   }
 
   // The codes, number of categories and names of a label column of the shared source.
@@ -400,6 +535,7 @@ export class DatashaderLabelsView extends RendererView {
       }
     }
     this.drop_own()
+    this.drop_pending("removed")
     super.remove()
   }
 }
@@ -430,6 +566,9 @@ export namespace DatashaderLabels {
     fine_coverage: p.Property<number>
     gap: p.Property<number>
     leader_lines: p.Property<boolean>
+    server_labels: p.Property<boolean>
+    label_request: p.Property<unknown | null>
+    label_response: p.Property<unknown | null>
   }
 }
 
@@ -448,7 +587,7 @@ export class DatashaderLabels extends Renderer {
   static {
     this.prototype.default_view = DatashaderLabelsView
 
-    this.define<DatashaderLabels.Props>(({Bool, Str, Int, Float, List, Nullable, Color, Ref}) => ({
+    this.define<DatashaderLabels.Props>(({Any, Bool, Str, Int, Float, List, Nullable, Color, Ref}) => ({
       points:          [ Ref(DatashaderRenderer) ],
       by:              [ Nullable(Str), null ],
       categories:      [ Nullable(List(Str)), null ],
@@ -472,6 +611,9 @@ export class DatashaderLabels extends Renderer {
       fine_coverage:   [ Float, 0.2 ],
       gap:             [ Float, 4 ],
       leader_lines:    [ Bool, true ],
+      server_labels:   [ Bool, false ],
+      label_request:   [ Nullable(Any), null ],
+      label_response:  [ Nullable(Any), null ],
     }))
 
     this.override<DatashaderLabels.Props>({level: "annotation"})
