@@ -24,6 +24,8 @@ live labeling followed by a `points_count_cat` re-render.
 `cluster_label_anchors` finds where to label the categories of a coarse count grid (one anchor
 per dense region, at its density peak), and `label_parents` maps fine categories to coarse
 ones for two-level labels.
+`datashader_rs.datashader.register()` runs datashader's own ``Canvas.points`` on these
+kernels when it can, so existing datashader, HoloViews and hvPlot code speeds up unchanged.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 `quantize` packs coordinates into 16 bits per axis (`Quantized`) for clients that keep 4 bytes
 a point and fetch full-precision tiles on deep zoom.

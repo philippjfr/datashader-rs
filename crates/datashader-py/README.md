@@ -25,6 +25,26 @@ means = datashader_rs.points_aggregate(
 - Inputs are contiguous float32 or float64 arrays; when x, y and values are all float32 they are aggregated without a conversion. NaN or out-of-range coordinates are dropped and NaN values skipped. The pixel mapping is datashader's, so counts, minima and maxima match exactly; parallel sums and means differ only by summation order.
 - The GIL is released while aggregating. `parallel=True` uses all cores; `strategy="auto"` then picks between per-thread canvases and a tiled pass. `auto_strategy(...)` reports its choice.
 
+## Accelerating datashader's Canvas
+
+`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
+
+```python
+import datashader as ds
+import datashader_rs.datashader
+
+datashader_rs.datashader.register()
+agg = ds.Canvas(800, 600).points(df, "x", "y", ds.mean("v"))  # aggregated in Rust
+
+with datashader_rs.datashader.accelerated():  # or only for a block
+    ...
+```
+
+Each call is checked first. Calls the kernels can answer exactly are aggregated in Rust on all cores and finalized by datashader, so the result is the same `xarray.DataArray` (dims, coords, the category coordinate of `by`, dtype, `x_range`/`y_range` attrs) with the same handling of NaN coordinates, points on the upper range edge and empty frames. Counts, minima, maxima, `any` and `by` are identical; sums and means differ only in summation order. Every other call goes to datashader unchanged. `unregister()` restores datashader's own pipeline.
+
+- Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
+- Falls through to datashader: lines, areas, trimeshes, rasters and quadmeshes, geometry columns, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
+
 ## Arrow IPC
 
 `read_ipc(source)` reads an Arrow IPC stream or file (bytes, any buffer, or a path, which is memory-mapped) without pyarrow. Columns are numpy arrays that view the input when they are one record batch without nulls, so float32 coordinates go into `points_aggregate` with no copy at all:

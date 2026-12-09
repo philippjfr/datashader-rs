@@ -6,6 +6,7 @@ datashader-rs on PyPI.
 
 First release.
 
+- `datashader_rs.datashader.register()` (and `accelerated()` for a block) runs datashader's own `Canvas.points` on pandas DataFrames through the Rust kernels when the reduction is `count`, `any`, `sum`, `min`, `max`, `mean` or `by(cat, count())`, returning the same `DataArray`; every other call falls through to datashader. HoloViews and hvPlot rasterization speed up without changes.
 - `cluster_label_anchors` and `label_parents`: where to label the categories of a count grid (one anchor per dense region, at its density peak, optionally with a fine level), the same anchors as datashader-wasm's `labelAnchors`.
 - `summary(counts, kind)` and `gpu.Points.summary`, and `AggregationService` requests with `"summary": "predominance"` or `"entropy"`, answered with that summary (`CategorySummary`) instead of the count_cat counts; the GPU backend computes it on the device and reads back two or three words a pixel.
 - `Pyramid` over numpy columns, and `AggregationService.pyramid` / `AggregationService.preview`: an instant aggregate from the pyramid, exact on cells at most twice a pixel, sent ahead of the exact aggregate (`pyramid_budget`, 256 MB by default).

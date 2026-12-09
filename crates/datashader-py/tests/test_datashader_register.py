@@ -1,0 +1,242 @@
+"""`datashader_rs.datashader.register()`: ds.Canvas.points with and without the Rust kernels."""
+
+import datashader as ds
+import datashader_rs.datashader as dsr
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+from datashader.core import bypixel
+
+# Summation order differs between datashader's serial loop and the parallel kernels.
+INEXACT = ("sum", "mean")
+DATASHADER_PIPELINE = bypixel.pipeline._lookup[pd.DataFrame]
+
+
+@pytest.fixture(autouse=True)
+def registered(calls):
+    dsr.register()
+
+
+def _reference(fn):
+    """`fn()` on datashader's own pipeline, whatever the registration."""
+    lookup = bypixel.pipeline._lookup
+    current = lookup[pd.DataFrame]
+    lookup[pd.DataFrame] = DATASHADER_PIPELINE
+    try:
+        return fn()
+    finally:
+        lookup[pd.DataFrame] = current
+
+
+def _frame(n=20_000, seed=0, dtype=np.float64, nans=True, lo=-3.0, hi=5.0):
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(lo - 1, hi + 1, n)
+    y = rng.uniform(lo - 1, hi + 1, n)
+    v = rng.normal(size=n)
+    if nans:
+        for a in (x, y, v):
+            a[rng.choice(n, n // 20, replace=False)] = np.nan
+    cats = rng.choice(["a", "b", "c", "d"], n).astype(object)
+    if nans:
+        cats[rng.choice(n, n // 20, replace=False)] = None
+    return pd.DataFrame(
+        {
+            "x": x.astype(dtype),
+            "y": y.astype(dtype),
+            "v": v.astype(dtype),
+            "c": pd.Categorical(cats, categories=["a", "b", "c", "d"]),
+        }
+    )
+
+
+def _edges(width, height, x_range, y_range, n=5_000, seed=1):
+    """Points on every bin edge, on both range ends and just outside them."""
+    rng = np.random.default_rng(seed)
+    xe = np.linspace(*x_range, width + 1)
+    ye = np.linspace(*y_range, height + 1)
+    x = np.concatenate([rng.choice(xe, n), [x_range[1], x_range[1], x_range[0]]])
+    y = np.concatenate([rng.choice(ye, n), [y_range[1], y_range[0], y_range[1]]])
+    x = np.append(x, [np.nextafter(x_range[1], np.inf), x_range[0], np.nan])
+    y = np.append(y, [y_range[0], np.nextafter(y_range[0], -np.inf), y_range[0]])
+    v = rng.normal(size=len(x))
+    c = pd.Categorical(rng.choice(["p", "q"], len(x)))
+    return pd.DataFrame({"x": x, "y": y, "v": v, "c": c})
+
+
+REDUCTIONS = {
+    "count": lambda: ds.count(),
+    "count_v": lambda: ds.count("v"),
+    "any": lambda: ds.any(),
+    "any_v": lambda: ds.any("v"),
+    "sum": lambda: ds.sum("v"),
+    "min": lambda: ds.min("v"),
+    "max": lambda: ds.max("v"),
+    "mean": lambda: ds.mean("v"),
+    "by": lambda: ds.by("c", ds.count()),
+    "count_cat": lambda: ds.count_cat("c"),
+}
+
+
+def _assert_same(got, want, name):
+    assert got.dtype == want.dtype
+    if name in INEXACT:
+        np.testing.assert_array_equal(np.isnan(got.values), np.isnan(want.values))
+        xr.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
+        xr.testing.assert_identical(got.copy(data=want.values), want)
+    else:
+        xr.testing.assert_identical(got, want)
+
+
+def _check(calls, canvas, df, name, x="x", y="y"):
+    want = _reference(lambda: canvas.points(df, x, y, REDUCTIONS[name]()))
+    before = dict(calls)
+    got = canvas.points(df, x, y, REDUCTIONS[name]())
+    assert calls["rust"] == before["rust"] + 1, "not accelerated"
+    assert calls["original"] == before["original"]
+    _assert_same(got, want, name)
+    return got
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+@pytest.mark.parametrize(
+    "ranges",
+    [((-3.0, 5.0), (-3.0, 5.0)), ((-1.3, 2.7), (0.5, 4.5)), (None, None), ((-2.0, 3.0), None)],
+    ids=["full", "zoomed", "auto", "x-only"],
+)
+@pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["f8", "f4"])
+def test_matches_datashader(calls, name, ranges, dtype):
+    canvas = ds.Canvas(57, 31, x_range=ranges[0], y_range=ranges[1])
+    _check(calls, canvas, _frame(dtype=dtype), name)
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+def test_bin_edges_and_upper_bound(calls, name):
+    x_range, y_range = (-3.3, 7.1), (10.0, 12.5)
+    canvas = ds.Canvas(37, 23, x_range=x_range, y_range=y_range)
+    _check(calls, canvas, _edges(37, 23, x_range, y_range), name)
+
+
+@pytest.mark.parametrize("name", ["count", "sum", "mean", "max", "by"])
+def test_large_frame_parallel(calls, name):
+    df = _frame(n=400_000, seed=3)
+    _check(calls, ds.Canvas(800, 600, x_range=(-3, 5), y_range=(-3, 5)), df, name)
+
+
+@pytest.mark.parametrize("name", ["count", "sum", "min", "mean", "any_v"])
+def test_integer_and_mixed_columns(calls, name):
+    rng = np.random.default_rng(4)
+    n = 10_000
+    df = pd.DataFrame(
+        {
+            "x": rng.integers(-50, 50, n),
+            "y": rng.integers(0, 30, n).astype(np.int32),
+            "v": rng.integers(-1000, 1000, n).astype(np.int16),
+        }
+    )
+    _check(calls, ds.Canvas(40, 20), df, name)
+    mixed = _frame(n=10_000, seed=5)
+    mixed["x"] = mixed["x"].astype(np.float32)
+    mixed["v"] = mixed["v"].astype(np.float32)
+    _check(calls, ds.Canvas(40, 20, x_range=(-3, 5), y_range=(-3, 5)), mixed, name)
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+@pytest.mark.parametrize("ranges", [((0, 1), (0, 1)), (None, None)], ids=["explicit", "auto"])
+def test_empty_frame(calls, name, ranges):
+    df = _frame(n=10).iloc[:0]
+    canvas = ds.Canvas(9, 7, x_range=ranges[0], y_range=ranges[1])
+    want = _reference(lambda: canvas.points(df, "x", "y", REDUCTIONS[name]()))
+    got = canvas.points(df, "x", "y", REDUCTIONS[name]())
+    _assert_same(got, want, name)
+
+
+def test_all_nan_coordinates(calls):
+    df = pd.DataFrame({"x": [np.nan, 1.0], "y": [0.5, np.nan], "v": [1.0, 2.0]})
+    canvas = ds.Canvas(4, 4, x_range=(0, 2), y_range=(0, 2))
+    for name in ("count", "sum", "mean"):
+        _check(calls, canvas, df, name)
+
+
+def test_missing_category_counts_like_datashader(calls):
+    # datashader counts rows with a missing category (code -1) in the last category.
+    df = pd.DataFrame(
+        {
+            "x": [0.1, 0.1, 0.9, 0.9],
+            "y": [0.1, 0.1, 0.9, 0.9],
+            "c": pd.Categorical(["a", None, "b", None], categories=["a", "b", "z"]),
+        }
+    )
+    got = _check(calls, ds.Canvas(2, 2, x_range=(0, 1), y_range=(0, 1)), df, "by")
+    assert list(got.coords["c"].values) == ["a", "b", "z"]
+    assert got.sel(c="z").values.sum() == 2
+
+
+def test_extra_columns_and_non_default_names(calls):
+    df = _frame(n=5_000)
+    df = df.rename(columns={"x": "lon", "y": "lat"}).assign(extra=1)
+    for name in ("count", "by"):
+        got = _check(calls, ds.Canvas(30, 20), df, name, x="lon", y="lat")
+        assert got.dims[:2] == ("lat", "lon")
+
+
+INELIGIBLE = {
+    "line": lambda cv, df: cv.line(df, "x", "y", ds.count()),
+    "area": lambda cv, df: cv.area(df, "x", "y", ds.count()),
+    "line-antialiased": lambda cv, df: cv.line(df, "x", "y", ds.count(), line_width=2),
+    "log-axis": lambda cv, df: ds.Canvas(20, 20, x_axis_type="log").points(
+        df.assign(x=df.x.abs() + 1), "x", "y", ds.count()
+    ),
+    "first": lambda cv, df: cv.points(df, "x", "y", ds.first("v")),
+    "last": lambda cv, df: cv.points(df, "x", "y", ds.last("v")),
+    "std": lambda cv, df: cv.points(df, "x", "y", ds.std("v")),
+    "var": lambda cv, df: cv.points(df, "x", "y", ds.var("v")),
+    "max_n": lambda cv, df: cv.points(df, "x", "y", ds.max_n("v", 3)),
+    "where": lambda cv, df: cv.points(df, "x", "y", ds.where(ds.max("v"))),
+    "summary": lambda cv, df: cv.points(df, "x", "y", ds.summary(n=ds.count(), m=ds.mean("v"))),
+    "by-sum": lambda cv, df: cv.points(df, "x", "y", ds.by("c", ds.sum("v"))),
+    "by-count-col": lambda cv, df: cv.points(df, "x", "y", ds.by("c", ds.count("v"))),
+    "by-binning": lambda cv, df: cv.points(
+        df, "x", "y", ds.by(ds.category_binning("v", -2, 2, 4), ds.count())
+    ),
+}
+
+
+@pytest.mark.parametrize("case", INELIGIBLE)
+def test_ineligible_calls_fall_through(calls, case):
+    df = _frame(n=2_000, seed=6, nans=False)
+    canvas = ds.Canvas(20, 20)
+    want = _reference(lambda: INELIGIBLE[case](canvas, df))
+    got = INELIGIBLE[case](canvas, df)
+    assert calls == {"original": 1, "rust": 0}
+    xr.testing.assert_identical(got, want)
+
+
+def test_register_and_unregister_restore_the_pipeline():
+    dsr.unregister()
+    lookup = bypixel.pipeline._lookup
+    original = lookup[pd.DataFrame]
+    assert not dsr.is_registered()
+    dsr.register()
+    dsr.register()
+    assert lookup[pd.DataFrame] is dsr._pipeline
+    dsr.unregister()
+    assert lookup[pd.DataFrame] is original
+    assert not dsr.is_registered()
+    dsr.unregister()
+    assert lookup[pd.DataFrame] is original
+
+
+def test_accelerated_context_manager_nests():
+    dsr.unregister()
+    original = bypixel.pipeline._lookup[pd.DataFrame]
+    with dsr.accelerated():
+        assert dsr.is_registered()
+        with dsr.accelerated():
+            assert dsr.is_registered()
+        assert dsr.is_registered()
+    assert bypixel.pipeline._lookup[pd.DataFrame] is original
+    dsr.register()
+    with dsr.accelerated():
+        pass
+    assert dsr.is_registered()
