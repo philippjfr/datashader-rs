@@ -43,6 +43,11 @@ class DatashaderHoverTool(InspectTool):
     ``row_radius`` pixels: ``$index`` is its row number and ``@{column}`` the values of the
     renderer's ``hover_columns``. The row comes from the points in the browser in client mode
     and from the server in server mode (``DatashaderRenderer.on_hover_request``).
+
+    While a renderer draws the rows in view as markers (``points_renderer``), the tooltip
+    describes the marker nearest to the cursor within ``radius`` or ``row_radius`` pixels
+    instead: ``point_tooltips``, or by default its coordinates and ``hover_columns`` (every
+    column without them), with category codes shown as their names.
     """
 
     __view_module__ = "datashader_bokeh"
@@ -51,6 +56,11 @@ class DatashaderHoverTool(InspectTool):
         Either(String, List(Tuple(String, String))),
         help="(label, field) rows or an HTML template, as in HoverTool. None shows x, y and the "
         "aggregate value, and for count_cat the total and each category present in the pixel.",
+    )
+    point_tooltips = Nullable(
+        Either(String, List(Tuple(String, String))),
+        help="(label, field) rows or an HTML template for a marker in points mode; fields are the "
+        "source's columns (@{column}) and $index, $x, $y. None shows x, y and hover_columns.",
     )
     formatters = Dict(
         String,

@@ -121,7 +121,7 @@ APP = textwrap.dedent(
         from datashader_bokeh.holoviews import register
         register()
         el = hv.Points(data, ["x", "y"]).opts(
-            datashade_threshold=0, tools=["box_select"], active_tools=["box_select"],
+            datashade_threshold=0, points_threshold=0, tools=["box_select"], active_tools=["box_select"],
             width=500, height=400, xlim=(-4, 4), ylim=(-4, 4),
         )
         stream = hv.streams.Selection1D(source=el)

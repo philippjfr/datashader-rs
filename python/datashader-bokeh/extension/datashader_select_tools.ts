@@ -1,6 +1,7 @@
 import {BoxSelectTool, BoxSelectToolView} from "@bokehjs/models/tools/gestures/box_select_tool"
 import {LassoSelectTool, LassoSelectToolView} from "@bokehjs/models/tools/gestures/lasso_select_tool"
 import type {PlotView} from "@bokehjs/models/plots/plot"
+import type {DataRenderer} from "@bokehjs/models/renderers/data_renderer"
 import type {Geometry as ScreenGeometry} from "@bokehjs/core/geometry"
 import type {SelectionMode} from "@bokehjs/core/enums"
 import type * as p from "@bokehjs/core/properties"
@@ -39,6 +40,18 @@ function data_geometry(plot_view: PlotView, geometry: ScreenGeometry): Geometry 
   return null
 }
 
+// The glyph renderers the base tool selects on, without the DatashaderRenderers' points
+// renderers: those draw some of a DatashaderRenderer's rows, which the tool selects through it.
+function glyph_targets(plot_view: PlotView, renderers: DataRenderer[]): DataRenderer[] {
+  const points = new Set<unknown>()
+  for (const r of plot_view.model.renderers) {
+    if (r instanceof DatashaderRenderer && r.points_renderer != null) {
+      points.add(r.points_renderer)
+    }
+  }
+  return points.size == 0 ? renderers : renderers.filter((r) => !points.has(r))
+}
+
 // What both tools add to Bokeh's: the final geometry goes to each target DatashaderRenderer
 // with the tool's mode (Bokeh's SelectionGeometry event carries no mode), and the tool's clear
 // and invert reach them too. Glyph renderers are selected as by the base tool.
@@ -66,6 +79,10 @@ function select(plot_view: PlotView, target: Target, geometry: ScreenGeometry, f
 export class DatashaderBoxSelectToolView extends BoxSelectToolView {
   declare model: DatashaderBoxSelectTool
 
+  override get computed_renderers(): DataRenderer[] {
+    return glyph_targets(this.plot_view, super.computed_renderers)
+  }
+
   override _select(geometry: ScreenGeometry, final: boolean, mode: SelectionMode): void {
     select(this.plot_view, this.model.datashader_renderers, geometry, final, mode, () => super._select(geometry, final, mode))
   }
@@ -87,6 +104,10 @@ export class DatashaderBoxSelectToolView extends BoxSelectToolView {
 
 export class DatashaderLassoSelectToolView extends LassoSelectToolView {
   declare model: DatashaderLassoSelectTool
+
+  override get computed_renderers(): DataRenderer[] {
+    return glyph_targets(this.plot_view, super.computed_renderers)
+  }
 
   override _select(geometry: ScreenGeometry, final: boolean, mode: SelectionMode): void {
     select(this.plot_view, this.model.datashader_renderers, geometry, final, mode, () => super._select(geometry, final, mode))

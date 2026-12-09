@@ -20,7 +20,7 @@ from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, se
 
 from datashader_bokeh import DatashaderRenderer, ViewportHybrid
 from datashader_bokeh.resolver import Limits
-from helpers import BACKENDS, bokeh_serve, grab_frame
+from helpers import BACKENDS, POINTS_STATE_JS, bokeh_serve, grab_frame, zoom
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 N = 2000
@@ -552,6 +552,9 @@ APP = textwrap.dedent(
     h._ship = lambda: ship() if r.tags == ["go"] else None
     r.on_change("tags", lambda attr, old, new: ship())
     fig.renderers.append(r)
+    points = int(args.get("points", [b"0"])[0])
+    if points:
+        r.add_points(fig, threshold=points, size=6)
     curdoc().add_root(fig)
     """
 )
@@ -687,6 +690,46 @@ def test_a_streamed_box_is_uploaded_chunk_by_chunk_and_drawn_once_complete(brows
             assert (diff == 0).all()
         else:
             assert (diff > 1).mean() < 1e-3
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+ROWS_IN_VIEW = """([x0, x1, y0, y1]) => {
+  const {r} = window.__ds()
+  const x = r.model.source.get_column("x"), y = r.model.source.get_column("y")
+  const rows = []
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] >= x0 && x[i] <= x1 && y[i] >= y0 && y[i] <= y1) rows.push(i)
+  }
+  return rows
+}"""
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_markers_inside_the_resident_region(browser, app_url, backend):
+    pg = open_raw(browser, f"{app_url}?agg=count_cat&backend={backend}&points=500")
+    try:
+        pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        set_view(pg, (1.5, 3.0), (1.5, 2.6))
+        # Server aggregates have no rows to draw as markers.
+        assert pg.evaluate(POINTS_STATE_JS)["stats"]["points_switches"] == 0
+        pg.evaluate('() => { window.__ds().r.model.tags = ["go"] }')
+        pg.wait_for_function(LOCAL, timeout=60000)
+        # A few hundred of the region's rows in view: drawn as markers from the source.
+        view = ((1.5, 2.0), (1.5, 2.0))
+        rows = pg.evaluate(ROWS_IN_VIEW, [*view[0], *view[1]])
+        assert 0 < len(rows) <= 500
+        state = zoom(pg, view, switches=1)
+        # The rows of a box around the view, all from the region's source.
+        assert state["points_mode"] and set(rows) <= set(state["shown"])
+        assert state["drawn_rows"] == len(state["shown"]) <= 500
+        requests = state["stats"]["requests"]
+        # Out of the region the server aggregates again and the markers go.
+        set_view(pg, (-4, 4), (-3, 4))
+        state = pg.evaluate(POINTS_STATE_JS)
+        assert state["stats"]["requests"] == requests + 1
+        assert not state["points_mode"] and state["drawn_rows"] == 0 and state["stats"]["points_switches"] == 2
         assert not pg.errors, pg.errors
     finally:
         pg.close()
