@@ -493,6 +493,18 @@ def test_a_source_file_is_served_with_dataset_rows(session_doc, parquet_frame):
     assert r.aggregate_response is not None
 
 
+def test_a_source_file_sets_the_plot_ranges(session_doc, parquet_frame):
+    """The plot opens on the file's points, not on the empty element's 0..1, alone or overlaid."""
+    df, path = parquet_frame
+    el = hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, color="c", source=str(path))
+    for obj in (el, el * hv.Points([])):
+        plot = served_plot(obj, session_doc)
+        xr, yr = plot.handles["x_range"], plot.handles["y_range"]
+        assert xr.start <= df.x.min() and df.x.max() <= xr.end
+        assert yr.start <= df.y.min() and df.y.max() <= yr.end
+        assert xr.end - xr.start < 2 * (df.x.max() - df.x.min())
+
+
 def test_a_source_file_with_numeric_colour(session_doc, parquet_frame):
     df, path = parquet_frame
     el = hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, color="v", source=str(path))

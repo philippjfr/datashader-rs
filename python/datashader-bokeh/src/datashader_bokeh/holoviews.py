@@ -221,6 +221,18 @@ class DatashaderPointPlot(PointPlot):
         points = self._points()
         return len(points) if points is not None else len(element)
 
+    def _get_range_extents(self, element, ranges, range_type, xdim, ydim, zdim):
+        points = self._points()
+        extent = None if points is None or element is None else points.extent
+        if extent is not None:
+            # The element only names the dimensions: the data range of the coordinates is the
+            # file's, so the plot opens on the data rather than on an empty frame's 0..1.
+            ranges = dict(ranges or {})
+            for d, span in zip(element.kdims[:2], (extent[:2], extent[2:]), strict=False):
+                entry = ranges.get(d.label) or {"soft": d.soft_range, "hard": d.range}
+                ranges[d.label] = {**entry, "data": span}
+        return super()._get_range_extents(element, ranges, range_type, xdim, ydim, zdim)
+
     def _mode(self, element):
         """'scatter', 'client' (the browser aggregates every row) or 'hybrid' (ViewportHybrid)."""
         threshold = self.datashade_threshold
