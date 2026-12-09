@@ -170,7 +170,9 @@ def sums_renderer(**kw):
 
 
 def sums_request(**kw):
-    return request(**{"categories": CATS, "values": None, "summary": "color_sum", "color_key": KEY, "hover": False, **kw})
+    return request(
+        **{"categories": CATS, "values": None, "summary": "color_sum", "color_key": KEY, "hover": False, **kw}
+    )
 
 
 def answered_sums(r, req):

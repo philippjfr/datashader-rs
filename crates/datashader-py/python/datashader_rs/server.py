@@ -78,7 +78,9 @@ class CategorySummary:
     ncat: int
 
 
-def register_backend(name: str, fn: Backend, *, summary: bool = False, color_sum: bool = False) -> None:
+def register_backend(
+    name: str, fn: Backend, *, summary: bool = False, color_sum: bool = False
+) -> None:
     """Make ``fn`` available as ``backend=name``.
 
     ``fn`` is called like `datashader_rs.server.aggregate` without ``backend`` and ``mask``
@@ -103,7 +105,21 @@ def backends() -> list[str]:
     return list(_BACKENDS)
 
 
-def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin=None, colors=None):
+def _cpu(
+    x,
+    y,
+    *,
+    x_range,
+    y_range,
+    width,
+    height,
+    reduction,
+    values,
+    codes,
+    ncat,
+    origin=None,
+    colors=None,
+):
     return server_aggregate(
         x,
         y,
@@ -259,7 +275,21 @@ def _takes_origin(fn) -> bool:
 
 
 def _dispatch(
-    x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, mask, backend, origin, colors=None
+    x,
+    y,
+    *,
+    x_range,
+    y_range,
+    width,
+    height,
+    reduction,
+    values,
+    codes,
+    ncat,
+    mask,
+    backend,
+    origin,
+    colors=None,
 ):
     """Runs a backend on converted columns (float32 offsets when ``origin`` is set)."""
     wire_summaries = tuple(SUMMARIES.values())
@@ -313,7 +343,9 @@ def _dispatch(
             summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat)
         )
     if measure == COLOR_SUM:
-        return CategorySummary(color_sum(np.ascontiguousarray(out, dtype=np.uint32), colors), COLOR_SUM, int(ncat))
+        return CategorySummary(
+            color_sum(np.ascontiguousarray(out, dtype=np.uint32), colors), COLOR_SUM, int(ncat)
+        )
     if reduction in (*wire_summaries, COLOR_SUM):
         return CategorySummary(out, reduction, int(ncat))
     if measure is not None:
@@ -491,15 +523,19 @@ class AggregationService:
                 values = self._binned_values[req.column]
         elif req.reduction != "count":
             raise ValueError(f"{req.reduction} needs a values column")
-        cells = req.width * req.height * (ncat or 1)
-        if cells > self.max_cells:
-            raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
         x, y, backend = self._bx, self._by, self.backend
         take = None if mask is not None else self._view_rows(req)
         if take is not None:
             x, y, backend = take(x), take(y), "cpu"
             values = None if values is None else take(values)
             codes = None if codes is None else take(codes)
+        # Colour sums made from the points take 4 cells a pixel; other backends make them from
+        # the counts. The counts a dense view falls back to hold at least ncat points a pixel,
+        # so they are no larger than the columns.
+        sums = self._summary_reduction(req, ncat) == COLOR_SUM and backend in _COLOR_SUM_BACKENDS
+        cells = req.width * req.height * (4 if sums else ncat or 1)
+        if cells > self.max_cells:
+            raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
         out = _dispatch(
             x,
             y,
@@ -516,7 +552,11 @@ class AggregationService:
             origin=self.origin,
             colors=req.color_key,
         )
-        if isinstance(out, CategorySummary) and out.reduction == COLOR_SUM and _sums_need_counts(out.data[0], ncat):
+        if (
+            isinstance(out, CategorySummary)
+            and out.reduction == COLOR_SUM
+            and _sums_need_counts(out.data[0], ncat)
+        ):
             out = _dispatch(
                 x,
                 y,
@@ -600,7 +640,11 @@ class AggregationService:
         return self._encode(agg, req, req.x_range, req.y_range)
 
     def _encode(self, agg, req: AggregateRequest, x_range, y_range) -> bytes:
-        wanted = None if isinstance(agg, CategorySummary) else self._summary_reduction(req, agg.shape[-1])
+        wanted = (
+            None
+            if isinstance(agg, CategorySummary)
+            else self._summary_reduction(req, agg.shape[-1])
+        )
         if wanted == COLOR_SUM:
             counts = np.ascontiguousarray(agg, dtype=np.uint32)
             sums = color_sum(counts, req.color_key[: counts.shape[2]])

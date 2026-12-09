@@ -10,8 +10,9 @@ out. ``--pans`` and ``--pan-width`` (a share of the plot's width per pan) set th
 settle after the last wheel or drag event (the final frame drawn and no request in flight), the
 longest gap between animation frames (jank) and the longest main-thread task (PerformanceObserver
 longtask), whether the view was drawn from server aggregates or resident points, the last
-frame's decode, GPU copy and shade times, and the renderer's request counters. ``--target x,y``
-zooms towards another point than Manhattan, for other apps. ``--mbps`` throttles the page's
+frame's decode, GPU copy and shade times, its format and its bytes on the wire and decoded,
+and the renderer's request counters. ``--target x,y`` zooms towards another point than
+Manhattan, for other apps. ``--mbps`` throttles the page's
 download bandwidth through the DevTools protocol.
 
 WebGPU is only exposed in a secure context, and a plain http page from another machine is not
@@ -77,6 +78,9 @@ STATE_JS = """() => {
     stats: {requests: r.stats.requests, responses: r.stats.responses, stale: r.stats.stale,
             frames: r.stats.frames, uploads: r.stats.uploads, last_ms: r.stats.last_ms,
             decode_ms: r.stats.decode_ms ?? null},
+    frame: r.aggregate == null || m.aggregation != "server" ? null : {agg: r.aggregate.agg, width: r.aggregate.width,
+      height: r.aggregate.height, ncat: r.aggregate.ncat, decoded_bytes: r.aggregate.data?.byteLength ?? null,
+      wire_bytes: m.aggregate_response?.byteLength ?? null},
     sx: f.x_scale.compute(%f), sy: f.y_scale.compute(%f), left: f.bbox.left, top: f.bbox.top,
     width: f.bbox.width, height: f.bbox.height,
   }
@@ -143,6 +147,7 @@ def gesture(page, kind, i, steps, pan_width=0.3):
         "shade_ms": round(s1["stats"]["last_ms"].get("shade_and_snapshot", math.nan), 1),
         "local": s1["local"],
         "backend": s1["backend"],
+        "frame": s1["frame"],
         "requests": s1["stats"]["requests"] - s0["stats"]["requests"],
         "responses": s1["stats"]["responses"] - s0["stats"]["responses"],
         "stale": s1["stats"]["stale"] - s0["stats"]["stale"],
@@ -233,6 +238,14 @@ def main():
         "server_max_frame_gap_ms": max((r["max_frame_gap_ms"] for r in server), default=None),
         "server_max_longtask_ms": max((r["max_longtask_ms"] for r in server), default=None),
         **{f"server_{k}_median": median([r[k] for r in server]) for k in ("decode_ms", "aggregate_ms", "shade_ms")},
+        "server_decode_max_ms": max((r["decode_ms"] for r in server if r["decode_ms"] is not None), default=None),
+        **{
+            f"server_{k}_median_mb": median([r["frame"][k] / 1e6 for r in server if r["frame"] and r["frame"][k]])
+            for k in ("wire_bytes", "decoded_bytes")
+        },
+        "server_frames": sorted(
+            {f"{f['agg']} {f['width']}x{f['height']}x{f['ncat']}" for f in (r["frame"] for r in server) if f}
+        ),
         "gestures": len(rows),
         "unsettled": sum(r["settle_ms"] is None for r in rows),
         "settle_median_ms": settles[len(settles) // 2] if settles else None,

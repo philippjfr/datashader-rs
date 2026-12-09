@@ -129,7 +129,14 @@ KEY = [[228, 26, 28], [55, 126, 184], [77, 175, 74], [152, 78, 163], [255, 127, 
 
 
 def sums_request(width=400, height=270, **kw):
-    return {**request("count_cat", "cat"), "width": width, "height": height, "summary": "color_sum", "color_key": KEY, **kw}
+    return {
+        **request("count_cat", "cat"),
+        "width": width,
+        "height": height,
+        "summary": "color_sum",
+        "color_key": KEY,
+        **kw,
+    }
 
 
 @pytest.mark.parametrize("origin", [None, "min"])
@@ -149,14 +156,18 @@ def test_service_color_sums(df, origin, backend):
     assert header["span"] == (agg[0][agg[0] > 0].min(), agg[0].max())
     mask = np.arange(len(df)) % 3 == 0
     masked = svc.aggregate(req, mask=mask)
-    np.testing.assert_array_equal(masked.data, color_sum(svc.aggregate({**req, "summary": None}, mask=mask), KEY))
+    np.testing.assert_array_equal(
+        masked.data, color_sum(svc.aggregate({**req, "summary": None}, mask=mask), KEY)
+    )
     # Where every pixel holds every category the default color_baseline may not be 0: counts.
     dense, header = decode_aggregate(svc.handle(sums_request(4, 3)))
     assert header["reduction"] == "count_cat" and dense.shape == (3, 4, 5)
     # Without a colour per category, or on other reductions, the request gets the counts.
     _, header = decode_aggregate(svc.handle(sums_request(color_key=KEY[:3])))
     assert header["reduction"] == "count_cat"
-    _, header = decode_aggregate(svc.handle({**sums_request(), "reduction": "count", "column": None}))
+    _, header = decode_aggregate(
+        svc.handle({**sums_request(), "reduction": "count", "column": None})
+    )
     assert header["reduction"] == "count"
     # Pyramid previews are turned into sums on the way out.
     svc.pyramid("count_cat", "cat")
@@ -166,12 +177,27 @@ def test_service_color_sums(df, origin, backend):
     np.testing.assert_array_equal(agg, color_sum(full, KEY))
 
 
+def test_color_sums_count_four_cells_a_pixel(df):
+    # 400x270 colour sums take 432,000 cells; their counts would take 540,000.
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, max_cells=500_000)
+    _, header = decode_aggregate(svc.handle(sums_request()))
+    assert header["reduction"] == "color_sum"
+    with pytest.raises(ValueError, match="max_cells"):
+        svc.handle({**sums_request(), "summary": None})
+    server.register_backend("counts", server._cpu)
+    svc.backend = "counts"
+    with pytest.raises(ValueError, match="max_cells"):
+        svc.handle(sums_request())
+
+
 @pytest.mark.parametrize("origin", [None, "min"])
 def test_cell_counts_match_the_aggregate(df, origin):
     svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, origin=origin)
     req = sums_request(width=97, height=61)
     counts = svc.aggregate({**req, "summary": None})
-    cells = [(0, 0), (96, 60), (48, 30)] + [tuple(c) for c in np.argwhere(counts.sum(-1) > 0)[:20][:, ::-1]]
+    cells = [(0, 0), (96, 60), (48, 30)] + [
+        tuple(c) for c in np.argwhere(counts.sum(-1) > 0)[:20][:, ::-1]
+    ]
     for scanned in (True, False):
         if not scanned:
             svc.index  # noqa: B018  (now only the rows around the pixel are read)

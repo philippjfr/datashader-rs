@@ -996,16 +996,18 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
     const ncat = categories?.length ?? 0
-    const sums = this.offers_color_sums() &&
+    const color_key = this.offers_color_sums() &&
       uses_color_sums(ncat, w, h, max_server_pixels, max_server_bytes, server_color_sum_categories)
+      ? this.color_key_rgb(ncat) : null
+    const sums = color_key != null
     const summary = sums ? "color_sum" : this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
     ;[w, h] = capped_frame_size(w, h, max_server_pixels, max_server_bytes, frame_bytes_per_pixel(agg, ncat, summary))
     const request: Omit<AggregateRequest, "id"> = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
     if (summary != null) {
       request.summary = summary
     }
-    if (sums) {
-      request.color_key = this.color_key_rgb(ncat)
+    if (color_key != null) {
+      request.color_key = color_key
       request.hover = this.hover_shows_counts()
     }
     const request_key = JSON.stringify(request)
@@ -1046,10 +1048,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       server_color_sum_categories != null
   }
 
-  // The categories' colours as [r, g, b], what a colour-sum frame is summed with.
-  private color_key_rgb(ncat: number): ds.RGB[] {
+  // The categories' colours as [r, g, b], what a colour-sum frame is summed with; null for a
+  // color_key that does not name every category, which shading reports.
+  private color_key_rgb(ncat: number): ds.RGB[] | null {
     const {colorKey, categoryNames} = this.shade_options()
-    return ds.resolveColorKey(colorKey ?? null, ncat, categoryNames ?? this.model.categories)
+    try {
+      return ds.resolveColorKey(colorKey ?? null, ncat, categoryNames ?? this.model.categories)
+    } catch {
+      return null
+    }
   }
 
   // The per-category counts of one pixel of a colour-sum frame from the server; its total when
