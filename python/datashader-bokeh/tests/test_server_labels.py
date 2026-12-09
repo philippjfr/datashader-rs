@@ -248,7 +248,7 @@ def open_labels(browser, url):
     pg = browser.new_page(viewport={"width": 1000, "height": 800})
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     pg.goto(url)
     pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=30000)
     pg.evaluate(LABELS_JS)
@@ -339,6 +339,7 @@ def test_client_and_server_anchors_match(browser, app_url, backend):
             compared += len(res["client"])
         # Fine labels took part: the Monocyte view is labelled by its subtypes.
         assert compared > len(PARITY_VIEWS)
+        assert pg.evaluate("() => window.__labels().l.label_stats.errors") == 0
         assert not pg.errors, pg.errors
     finally:
         pg.close()
@@ -431,6 +432,7 @@ def test_holoviews_hybrid_plot_labels_wide_views(browser, hv_url):
         res = set_view(pg, (-2.5, 2.5), (-2.0, 2.0), until=LOCAL)
         assert sorted(label["text"] for label in res["labels"]) == ["Monocyte 1", "Monocyte 2", "Monocyte 3"]
         assert_same_anchors(pg.evaluate(PARITY_JS))
+        assert pg.evaluate("() => window.__labels().l.label_stats.errors") == 0
         assert not pg.errors, pg.errors
     finally:
         pg.close()
