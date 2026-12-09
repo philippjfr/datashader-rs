@@ -401,6 +401,25 @@ def test_selection1d_stream_receives_renderer_selection():
     assert sel.index == [3, 10, 1999]
 
 
+@pytest.mark.skipif("mask" not in hv.streams.Selection1D.param, reason="Selection1D takes no mask")
+def test_selection1d_stream_receives_renderer_selection_as_mask():
+    el = points(2000, datashade_threshold=0, tools=["box_select"])
+    sel = hv.streams.Selection1D(source=el)
+    received = []
+    sel.add_subscriber(lambda mask: received.append(mask))
+    plot = hv.renderer("bokeh").get_plot(el)
+    (renderer,) = ds_renderers(plot.state)
+    mask = np.zeros(2000, bool)
+    mask[[3, 10, 1999]] = True
+    renderer.set_selection(mask)
+    assert received[-1].dtype == bool
+    np.testing.assert_array_equal(received[-1], mask)
+    assert sel.index == [3, 10, 1999]
+    renderer.selection = None
+    assert received[-1] is None
+    assert sel.index == []
+
+
 def test_selected_option_sets_renderer_selection():
     (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, selected=[1, 5])))
     assert np.flatnonzero(renderer.selection_mask(2000)).tolist() == [1, 5]
