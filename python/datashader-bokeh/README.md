@@ -200,7 +200,7 @@ Importing `holoviews.plotting.bokeh` imports Panel, whose models add an `es-modu
 
 ## Server aggregation
 
-With `aggregation="server"` the points stay on the server and the browser only shades. On every pan, zoom or resize (debounced by 50 ms) the renderer sets `aggregate_request` to the view's ranges and size in device pixels, and the server answers with the aggregate for it. Shading, spreading, the colorbar and `DatashaderHoverTool` work exactly as in client mode, and a response older than the one drawn last is dropped. This needs a Bokeh server.
+With `aggregation="server"` the points stay on the server and the browser only shades. On every pan, zoom or resize (debounced by 50 ms) the renderer sets `aggregate_request` to the view's ranges and size in device pixels, and the server answers with the aggregate for it. Shading, spreading, the colorbar and `DatashaderHoverTool` work exactly as in client mode, and a response older than the one drawn last is dropped. Frames are decoded in a Web Worker and, when the renderer's `backend` is `auto` or `webgpu` and WebGPU is available, shaded on the GPU like a client aggregate; with `backend="wasm"` or `"cpu"` they are shaded on the CPU. This needs a Bokeh server.
 
 ```python
 import datashader as ds
@@ -249,7 +249,7 @@ renderer = DatashaderRenderer(aggregation="server", x="x", y="y", values="v", or
 renderer.on_aggregate_request(svc.handle)
 ```
 
-WebGPU bins with the same float32 rule, but the rounding of its arithmetic is up to the GPU and it shades on the GPU, so it keeps the count totals with at most a few edge cells moved and pixels within 2 levels. In deep zooms where it reads the float32 residuals of the offsets it bins more finely than the server does.
+WebGPU bins with the same float32 rule, but the rounding of its arithmetic is up to the GPU, so it keeps the count totals with at most a few edge cells moved. Server frames shade on the GPU too when the renderer's backend allows it, so both modes shade alike; shaded on the CPU instead, pixels stay within a few levels of the GPU's (2 for colormaps). In deep zooms where it reads the float32 residuals of the offsets it bins more finely than the server does.
 
 ### Choosing client or server
 
