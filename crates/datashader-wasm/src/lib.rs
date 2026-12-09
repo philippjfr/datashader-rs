@@ -18,9 +18,12 @@ mod shade;
 
 pub use crate::shade::*;
 
+use datashader_core::category_passes::CategoryOrder;
+use datashader_core::mixing::SummaryKind;
 use datashader_core::shade::Rgb;
 use datashader_core::{Canvas, Mixing, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
+use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
 mod labels;
@@ -80,6 +83,9 @@ pub enum Agg {
     /// How mixed the categories of each pixel are (`entropy` or `purity`), from the
     /// count_cat aggregate.
     Mixing(Mixing),
+    /// The `predominance` or `entropy_count` summary of count_cat (datashader-core's
+    /// `mixing::summary`), built in category-ordered passes without the count_cat aggregate.
+    Summary(SummaryKind),
     /// Every row counted by whether the selection holds it, `[unselected, selected]` per cell
     /// (datashader-core's `count_split`). Needs a selection; not a name `parse` accepts.
     CountSplit,
@@ -93,13 +99,19 @@ impl Agg {
         if name == "color_sum" {
             return Ok(Self::ColorSum);
         }
+        if name == "predominance" {
+            return Ok(Self::Summary(SummaryKind::Predominance));
+        }
+        if name == "entropy_count" {
+            return Ok(Self::Summary(SummaryKind::Entropy));
+        }
         if let Ok(m) = name.parse() {
             return Ok(Self::Mixing(m));
         }
         name.parse().map(Self::Reduce).map_err(|_| {
             format!(
                 "unknown agg {name:?}, expected one of count, sum, mean, min, max, count_cat, \
-                 color_sum, entropy, purity"
+                 color_sum, entropy, purity, predominance, entropy_count"
             )
         })
     }
@@ -192,6 +204,9 @@ pub struct Points {
     index: Option<datashader_core::GridIndex>,
     /// The category colours of color_sum, set by `setColorKey`.
     color_key: Vec<Rgb>,
+    /// The rows grouped by category, built by the first summary aggregate and dropped when
+    /// the codes may have changed.
+    order: RefCell<Option<CategoryOrder>>,
 }
 
 impl Points {
@@ -220,6 +235,7 @@ impl Points {
             origin_y: 0.0,
             index: None,
             color_key: Vec::new(),
+            order: RefCell::new(None),
         })
     }
 
@@ -282,6 +298,7 @@ impl Points {
             .as_mut()
             .ok_or("these points were created without categories (ncat = 0)")?;
         dst[start..start + src.len()].copy_from_slice(src);
+        self.order.take();
         Ok(())
     }
 
@@ -378,6 +395,26 @@ impl Points {
                     format!("{height}x{width}x{}", self.ncat),
                 )
             }
+            Agg::Summary(kind) => {
+                if self.codes.is_none() {
+                    return Err(format!(
+                        "agg '{}' needs points created with ncat > 0",
+                        summary_name(kind)
+                    ));
+                }
+                // The planes, the scratch plane and the list of touched cells, and for entropy
+                // the f64 entropy sums.
+                let words = kind.planes() + 2;
+                let extra = if kind == SummaryKind::Entropy {
+                    8.0
+                } else {
+                    0.0
+                };
+                (
+                    4.0 * words as f64 + extra,
+                    format!("{}x{height}x{width}", kind.planes()),
+                )
+            }
             Agg::CountSplit => {
                 if selection.is_none() {
                     return Err("count_split needs a selection".into());
@@ -416,6 +453,59 @@ impl Points {
 }
 
 impl Points {
+    fn category_cells(
+        &self,
+        [x_min, x_max, y_min, y_max]: [f64; 4],
+        width: f64,
+        height: f64,
+        selection: Option<&Selection>,
+    ) -> Result<Uint32Array, JsError> {
+        use datashader_core::category_passes::category_cells;
+        if self.codes.is_none() {
+            return Err(js_err(
+                "categoryCells needs points created with ncat > 0".into(),
+            ));
+        }
+        let canvas = self
+            .canvas(
+                (x_min, x_max),
+                (y_min, y_max),
+                to_usize("width", width)?,
+                to_usize("height", height)?,
+            )
+            .map_err(js_err)?;
+        let order = self.category_order().map_err(|e| js_err(core_err(e)))?;
+        let order = order.as_ref().expect("built by category_order");
+        let sel = selection.map(|s| &s.0);
+        let parts = match &self.coords {
+            Coords::F32(c) => category_cells(&c.x, &c.y, order, &canvas, sel),
+            Coords::F64(c) => category_cells(&c.x, &c.y, order, &canvas, sel),
+        }
+        .map_err(|e| js_err(core_err(e)))?;
+        let packed = [&parts.starts[..], &parts.cells, &parts.counts].concat();
+        Ok(Uint32Array::from(&packed[..]))
+    }
+}
+
+fn summary_name(kind: SummaryKind) -> &'static str {
+    match kind {
+        SummaryKind::Predominance => "predominance",
+        SummaryKind::Entropy => "entropy_count",
+    }
+}
+
+impl Points {
+    /// The cached [`CategoryOrder`] of the codes, built on first use.
+    fn category_order(
+        &self,
+    ) -> Result<std::cell::Ref<'_, Option<CategoryOrder>>, datashader_core::Error> {
+        if self.order.borrow().is_none() {
+            let codes = self.codes.as_deref().unwrap_or_default();
+            *self.order.borrow_mut() = Some(CategoryOrder::new(codes, self.ncat)?);
+        }
+        Ok(self.order.borrow())
+    }
+
     /// The canvas of a view in absolute units.
     fn canvas(
         &self,
@@ -513,6 +603,12 @@ impl Points {
                     None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
                 }?;
                 grid.mixing(m).data
+            }
+            (Agg::Summary(kind), sel) => {
+                use datashader_core::category_passes::summary_by_category;
+                let order = self.category_order()?;
+                let order = order.as_ref().expect("built by category_order");
+                Output::U32(summary_by_category(&c.x, &c.y, order, kind, canvas, sel)?)
             }
             (Agg::CountSplit, Some(s)) => {
                 Output::U32(count_split(&c.x, &c.y, s, canvas, &opts)?.data)
@@ -732,6 +828,8 @@ impl Points {
     /// A live view of the category codes, or undefined without categories; see `x()`.
     #[wasm_bindgen(unchecked_return_type = "Int32Array | undefined")]
     pub fn categories(&mut self) -> JsValue {
+        // Writes through the view would leave the category order stale.
+        self.order.take();
         match &mut self.codes {
             // SAFETY: the view aliases the Vec's buffer, which lives as long as `self`; the
             // docs tell callers not to keep it across WASM calls.
@@ -784,6 +882,40 @@ impl Points {
             )
             .map_err(js_err)?;
         Ok(Uint32Array::from(&counts[..]))
+    }
+
+    /// The non-zero count of every category and pixel of a view (datashader-core's
+    /// `category_cells`), for a worker that merges these from several shards and builds a
+    /// predominance or entropy summary with `summaryOfCells`. Packed into one array: the
+    /// `ncat + 1` category starts, then the cells, then the counts.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = categoryCells)]
+    pub fn category_cells_js(
+        &self,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Uint32Array, JsError> {
+        self.category_cells([x_min, x_max, y_min, y_max], width, height, None)
+    }
+
+    /// `categoryCells` of the rows of `selection` only.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = categoryCellsSelected)]
+    pub fn category_cells_selected_js(
+        &self,
+        selection: &Selection,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Uint32Array, JsError> {
+        self.category_cells([x_min, x_max, y_min, y_max], width, height, Some(selection))
     }
 
     /// Aggregates the points onto a `width` by `height` canvas over the absolute ranges.
@@ -944,6 +1076,41 @@ fn u32_copy(v: &[u32]) -> JsValue {
     out.into()
 }
 
+/// The `predominance` or `entropy_count` summary planes of the merged `categoryCells` of
+/// `ncat` categories on a canvas of `cells` pixels: what `aggregate` returns for those agg
+/// names over all the rows the cells came from. `packed` holds the starts, then the cells,
+/// then the counts, as `categoryCells` packs them.
+#[wasm_bindgen(js_name = summaryOfCells)]
+pub fn summary_of_cells_js(
+    packed: &[u32],
+    ncat: f64,
+    cells: f64,
+    agg: &str,
+) -> Result<Uint32Array, JsError> {
+    use datashader_core::category_passes::{summary_of_cells, CategoryCells};
+    let kind = match Agg::parse(agg).map_err(js_err)? {
+        Agg::Summary(kind) => kind,
+        _ => {
+            return Err(js_err(format!(
+                "summaryOfCells builds predominance or entropy_count, not {agg}"
+            )))
+        }
+    };
+    let ncat = to_usize("ncat", ncat)?;
+    let cells = to_usize("cells", cells)?;
+    let m = packed.len().saturating_sub(ncat + 1) / 2;
+    if packed.len() != ncat + 1 + 2 * m {
+        return Err(js_err("packed category cells have the wrong length".into()));
+    }
+    let parts = CategoryCells {
+        starts: packed[..=ncat].to_vec(),
+        cells: packed[ncat + 1..ncat + 1 + m].to_vec(),
+        counts: packed[ncat + 1 + m..].to_vec(),
+    };
+    let out = summary_of_cells(&parts, cells, kind).map_err(|e| js_err(core_err(e)))?;
+    Ok(Uint32Array::from(&out[..]))
+}
+
 /// The default `memoryLimit` of `Points.aggregate` in bytes (512 MiB, as in datashader.js).
 #[wasm_bindgen(js_name = defaultMemoryLimit)]
 pub fn default_memory_limit() -> f64 {
@@ -1087,6 +1254,43 @@ mod tests {
             assert_eq!(p.cell_counts(r.0, r.1, 2, 1, 0, 0).unwrap(), vec![1, 2, 0]);
             assert_eq!(p.cell_counts(r.0, r.1, 2, 1, 1, 0).unwrap(), vec![0, 0, 2]);
             assert!(p.cell_counts(r.0, r.1, 2, 1, 2, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn summaries_match_count_cat_and_follow_new_codes() {
+        use datashader_core::mixing::summary;
+        for dtype in [Dtype::F32, Dtype::F64] {
+            let n = 500;
+            let mut p = Points::try_new(n, dtype, false, 4).unwrap();
+            let x: Vec<f64> = (0..n).map(|i| (i * 37 % 101) as f64 / 100.0).collect();
+            let y: Vec<f64> = (0..n).map(|i| (i * 53 % 89) as f64 / 88.0).collect();
+            p.write_coords(0, &x, 0).unwrap();
+            p.write_coords(1, &y, 0).unwrap();
+            let codes: Vec<i32> = (0..n).map(|i| (i * i % 7) as i32 - 2).collect();
+            p.write_categories(&codes, 0).unwrap();
+            let check = |p: &Points| {
+                let run = |agg| p.run(agg, (0.0, 1.0), (0.0, 1.0), 9, 7, 1e9).unwrap();
+                let Cells::U32(cube) = run(Agg::CountCat) else {
+                    panic!()
+                };
+                for kind in [SummaryKind::Predominance, SummaryKind::Entropy] {
+                    let want = summary(&cube, 4, kind, false).unwrap();
+                    assert_eq!(run(Agg::Summary(kind)), Cells::U32(want), "{kind:?}");
+                }
+            };
+            check(&p);
+            p.write_categories(&[3; 50], 100).unwrap();
+            check(&p);
+            let small = p.run(
+                Agg::Summary(SummaryKind::Entropy),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                9,
+                7,
+                100.0,
+            );
+            assert!(small.unwrap_err().contains("memory limit"));
         }
     }
 

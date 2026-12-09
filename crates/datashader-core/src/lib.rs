@@ -50,6 +50,7 @@
 pub mod arrow;
 mod auto;
 mod axis;
+pub mod category_passes;
 pub mod cluster_labels;
 mod color_names;
 pub mod color_sum;
