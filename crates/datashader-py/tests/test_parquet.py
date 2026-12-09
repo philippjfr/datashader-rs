@@ -213,6 +213,55 @@ def test_pyramid_and_preview_equal_the_in_memory_ones(data, path, origin, reduct
         assert mem.preview(req, min_rows=0) == pq.preview(req, min_rows=0)
 
 
+@pytest.mark.parametrize("origin", [None, "min"])
+def test_points_with_one_coordinate_not_finite(tmp_path, origin):
+    """Rows with an infinite or NaN coordinate neither widen the extent nor stop the pyramid."""
+    x, y, v, cat = census_like(20_000, seed=3)
+    x[[5, 9]], y[[6, 7]], x[8] = np.inf, np.nan, -np.inf
+    x[6], y[5] = -5e6, 5e6
+    write_parquet(tmp_path / "p.parquet", x, y, {"cat": cat}, row_group_rows=512)
+    p = read_parquet(tmp_path / "p.parquet")
+    assert np.isfinite(p.bounds[: p.group_of([p.metadata["finite_rows"]])[0]]).all()
+    mem = AggregationService(x, y, {"cat": cat}, origin=origin, pyramid_budget=1 << 20)
+    pq = AggregationService.from_parquet(p, origin=origin, pyramid_budget=1 << 20)
+    assert mem.origin == pq.origin
+    for reduction, column in [("count", None), ("count_cat", "cat")]:
+        a, b = mem.pyramid(reduction, column), pq.pyramid(reduction, column)
+        assert b is not None and (a.square, a.bits) == (b.square, b.bits)
+        req = {"x_range": (-1.2e6, 1.2e6), "y_range": (-1e6, 1e6), "width": 80, "height": 60}
+        req |= {"reduction": reduction, "column": column}
+        assert mem.preview(req, min_rows=0) == pq.preview(req, min_rows=0)
+        np.testing.assert_array_equal(mem.aggregate(req), pq.aggregate(req))
+
+
+def test_row_groups_without_statistics(data, path, monkeypatch):
+    """Row groups whose coordinates have no statistics get their bounds from their points
+    rather than being skipped by every view."""
+    import datashader_rs.parquet as dsp
+
+    with_stats = read_parquet(path)
+
+    def no_stats(buf):
+        layout = _parquet_layout(buf)
+        for f in layout["fields"]:
+            if f["name"] in ("x", "y"):
+                f["min"][:] = np.nan
+                f["max"][:] = np.nan
+        return layout
+
+    monkeypatch.setattr(dsp, "_parquet_layout", no_stats)
+    p = read_parquet(path)
+    np.testing.assert_array_equal(p.bounds, with_stats.bounds)
+    assert p.extent == with_stats.extent and p.bytes_read == 0
+    x, y, v, cat = data
+    mem = AggregationService(x, y, {"cat": cat})
+    pq = AggregationService.from_parquet(p)
+    for x_range, y_range in zooms(data, 3):
+        req = {"x_range": x_range, "y_range": y_range, "width": 60, "height": 40}
+        req |= {"reduction": "count_cat", "column": "cat"}
+        np.testing.assert_array_equal(mem.aggregate(req), pq.aggregate(req))
+
+
 def test_pyramid_builder_checks_its_input():
     b = PyramidBuilder("count_cat", (0.0, 0.0, 1.0), bits=3, ncat=2)
     with pytest.raises(ValueError):
@@ -434,3 +483,17 @@ def test_files_written_by_other_tools(tmp_path):
         read_parquet(tmp_path / "snappy.parquet", x="lon", y="lat")
     with pytest.raises(ValueError, match="x="):
         read_parquet(tmp_path / "plain.parquet")
+    required = pa.schema([pa.field(c, t[c].type, nullable=False) for c in ("lon", "lat")])
+    pq.write_table(
+        t.select(["lon", "lat"]).cast(required),
+        tmp_path / "nostats.parquet",
+        compression="none",
+        use_dictionary=False,
+        write_statistics=False,
+        row_group_size=1000,
+    )
+    p = read_parquet(tmp_path / "nostats.parquet", x="lon", y="lat")
+    agg = AggregationService.from_parquet(p).aggregate(
+        {"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8}
+    )
+    assert agg.sum() == n

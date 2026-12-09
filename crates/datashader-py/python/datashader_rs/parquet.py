@@ -170,6 +170,7 @@ def write_parquet(
     if row_ids:
         fields.append((row_ids, "uint32", None))
         getters.append(lambda idx: idx)
+    finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
     order = RowOrder.hilbert(x, y)
     # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
     # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
@@ -183,6 +184,7 @@ def write_parquet(
         "row_ids": row_ids,
         "order": "hilbert",
         "row_group_rows": int(row_group_rows),
+        "finite_rows": finite_rows,
     }
     writer = ParquetWriter(os.fspath(path), fields, [(METADATA_KEY, json.dumps(meta))])
     try:
@@ -249,6 +251,33 @@ class ParquetPoints:
         self.bounds = np.column_stack([fx["min"], fx["max"], fy["min"], fy["max"]])
         self.bytes_read = 0
         self.groups_read = 0
+        self._finite_bounds()
+
+    def _finite_bounds(self) -> None:
+        """Makes ``bounds`` those of each row group's points with both coordinates finite.
+
+        Statistics bound each column on its own, so a row with one coordinate NaN or infinite
+        widens them, and some files have none. `write_parquet` puts such rows last, from
+        ``finite_rows`` on, in groups of their own that no view needs; the other groups of a
+        file whose statistics are missing or not finite get their bounds from their points,
+        which reads their coordinates once.
+        """
+        b = self.bounds
+        unknown = ~np.isfinite(b).all(axis=1)
+        finite_rows = self.metadata.get("finite_rows")
+        if finite_rows is not None:
+            tail = self.group_start >= int(finite_rows)
+            b[tail] = np.nan
+            unknown &= ~tail
+        for g in np.flatnonzero(unknown & (self.group_rows > 0)):
+            xs, ys = self.read(self.x_name, [g]), self.read(self.y_name, [g])
+            ok = np.isfinite(xs) & np.isfinite(ys)
+            if ok.any():
+                xs, ys = xs[ok], ys[ok]
+                b[g] = (xs.min(), xs.max(), ys.min(), ys.max())
+            else:
+                b[g] = np.nan
+        self.bytes_read = self.groups_read = 0
 
     def __len__(self) -> int:
         return self.num_rows
@@ -270,7 +299,7 @@ class ParquetPoints:
 
     @property
     def extent(self) -> tuple[float, float, float, float] | None:
-        """``(x0, x1, y0, y1)`` of the finite points, from the statistics, or None."""
+        """``(x0, x1, y0, y1)`` of the points with finite coordinates, from ``bounds``, or None."""
         b = self.bounds
         if not np.isfinite(b).all(axis=1).any():
             return None
@@ -618,9 +647,14 @@ class ParquetAggregationService(AggregationService):
         if isinstance(origin, str):
             if origin != "min":
                 raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
+            # `data_origin`'s rule: each column's minimum, from its statistics when it has them.
             ext = p.extent
-            origin = (0.0, 0.0) if ext is None else (ext[0], ext[2])
-            origin = tuple(v if np.isfinite(v) else 0.0 for v in origin)
+            lo = [p.column_range(p.x_name), p.column_range(p.y_name)]
+            lo = [
+                r[0] if r is not None else (ext[2 * i] if ext is not None else 0.0)
+                for i, r in enumerate(lo)
+            ]
+            origin = tuple(v if np.isfinite(v) else 0.0 for v in lo)
         empty = np.empty(0, dtype)
         super().__init__(
             empty,
