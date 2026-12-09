@@ -179,6 +179,37 @@ def test_the_current_session_document_decides_while_building(session_doc, monkey
     assert mode(plot) == "hybrid" and not built
 
 
+class FakeComm:
+    id = "comm-1"
+
+
+def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monkeypatch):
+    import panel.io.notebook
+
+    pushed = []
+    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: pushed.append((comm, msg)))
+    comm, doc = FakeComm(), Document()
+    el = points(20_000, hybrid_options={"preview_frames": False, "budget": 100})
+    plot = hv.renderer("bokeh").get_plot(el, doc=doc, comm=comm)
+    assert mode(plot) == "hybrid"
+    r = ds_renderer(plot)
+    doc.add_root(plot.state)
+    request = {"id": 0, "x_range": [-4, 4], "y_range": [-4, 4], "width": 40, "height": 30}
+    request.update(agg=r.agg, values=r.values, category=r.category, categories=r.categories)
+    # As Panel applies the browser's message: the browser's own change is not sent back.
+    r.set_from_json("aggregate_request", request, setter=comm.id)
+    assert r.aggregate_response is not None
+    assert len(pushed) == 1 and pushed[0][0] is comm
+    events = pushed[0][1].content["events"]
+    assert [(e["attr"], e["model"]["id"]) for e in events] == [("aggregate_response", r.id)]
+
+
+def test_no_comm_hybrid_in_pyodide(monkeypatch, dsh):
+    monkeypatch.setattr(dsh, "_in_pyodide", lambda: True)
+    plot = hv.renderer("bokeh").get_plot(points(20_000), doc=Document(), comm=FakeComm())
+    assert mode(plot) == "client"
+
+
 def _dmap(**opts):
     data = frame(20_000, seed=3)
     return (

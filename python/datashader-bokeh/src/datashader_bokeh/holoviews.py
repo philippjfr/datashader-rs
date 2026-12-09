@@ -112,11 +112,12 @@ class DatashaderPointPlot(PointPlot):
         bounds=(0, None),
         allow_None=True,
         doc="""
-        Rows above which the points stay on the server in a live Bokeh or Panel server session
-        (a datashader_bokeh.ViewportHybrid): wide views are aggregated there, and the rows of a
+        Rows above which the points stay in Python while a Bokeh or Panel server session or a
+        Jupyter kernel (through Panel's comms) answers the browser, behind a
+        datashader_bokeh.ViewportHybrid: wide views are aggregated there, and the rows of a
         box around a small view are sent to the browser, which draws the views inside the box
-        itself. Without a live session (hv.save, static HTML, embedded output) every row goes
-        to the browser as below it, with a warning. None never keeps the rows on the server.""",
+        itself. Without one (hv.save, static HTML, embedded output) every row goes to the
+        browser as below it, with a warning. None never keeps the rows in Python.""",
     )
 
     hybrid_options = param.Dict(
@@ -170,6 +171,7 @@ class DatashaderPointPlot(PointPlot):
         self._hybrid = None
         self._hybrid_columns = None
         self._session_watched = None
+        self._comm_pushing = None
         super().__init__(element, plot=plot, **params)
 
     # Mode
@@ -199,11 +201,14 @@ class DatashaderPointPlot(PointPlot):
         return self.server_threshold is not None and element is not None and len(element) > self.server_threshold
 
     def _live(self):
-        """Whether Python answers the browser: a Bokeh or Panel server session.
+        """Whether Python answers the browser: a Bokeh or Panel server session, or a Jupyter
+        kernel through Panel's comms (not Pyodide, where Python runs in the browser).
 
         Before ``document`` is set (while the plot is first built) the current document of the
         server session building it stands in for it.
         """
+        if getattr(self, "comm", None) is not None:
+            return not _in_pyodide()
         if getattr(self.renderer, "mode", None) != "server":
             return False
         doc = self.document if self.document is not None else _current_document()
@@ -802,6 +807,7 @@ class DatashaderPointPlot(PointPlot):
         options = {"background": True, **self.hybrid_options}
         self._hybrid = ViewportHybrid(renderer, columns, extra_columns=extra, row_column=ROW_COLUMN, **options)
         self._watch_session()
+        self._push_over_comm(renderer)
         if restart:
             # The browser's last request is for the previous rows.
             renderer.refresh()
@@ -827,6 +833,34 @@ class DatashaderPointPlot(PointPlot):
             return
         self._session_watched = doc
         doc.on_session_destroyed(lambda session_context: self._stop_hybrid())
+
+    def _push_over_comm(self, renderer):
+        """Sends the hybrid's answers to the browser through the plot's Jupyter comm.
+
+        Panel sends a comm's browser only the changes Panel itself makes; the renderer's answers
+        are set by Bokeh callbacks once Panel has applied the browser's message and released its
+        hold of the document, so they reach the document's subscribers instead.
+        """
+        comm, doc = getattr(self, "comm", None), self.document
+        if comm is None or doc is None or self._comm_pushing == (doc, comm):
+            return
+        self._comm_pushing = (doc, comm)
+        from panel.io.model import diff
+        from panel.io.notebook import push
+
+        def changed(event):
+            hybrid = self._hybrid
+            model = getattr(event, "model", None)
+            # Not the browser's own changes back to it, nor models HoloViews pushes itself.
+            if hybrid is None or getattr(event, "setter", None) == comm.id:
+                return
+            if model is not hybrid.renderer and model is not hybrid.renderer.source:
+                return
+            msg = diff(doc, events=[event])
+            if msg is not None:
+                push(doc, comm, msg=msg)
+
+        doc.on_change(changed)
 
     def _rows(self, renderer):
         """Rows of the dataset the renderer draws: the server's in hybrid mode, else the source's."""
@@ -865,6 +899,14 @@ def _color_spec(color):
         mapper = getattr(color, "transform", None)
         return (field, tuple(mapper.palette), mapper.low, mapper.high) if mapper is not None else field
     return getattr(color, "value", color)
+
+
+def _in_pyodide():
+    try:
+        from panel.io.state import state
+    except ImportError:
+        return False
+    return bool(getattr(state, "_is_pyodide", False))
 
 
 def _has_datashader_rs():
