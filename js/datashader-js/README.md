@@ -10,6 +10,19 @@ npm install datashader-js
 
 The package is plain ES modules with TypeScript declarations. Bundlers pick up `src/`; for a page without a build step, `datashader-js/bundle` is a single self-contained file (`dist/datashader.mjs`, or `dist/datashader.min.mjs` minified).
 
+### From the CDN
+
+Every release is also on cdn.holoviz.org, at `https://cdn.holoviz.org/datashader-js/<version>/` followed by the same path as in the npm package. A page without a build step imports a bundle from there:
+
+```html
+<script type="module">
+  import { Canvas, shade } from 'https://cdn.holoviz.org/datashader-js/0.1.0/dist/datashader.min.mjs';
+  // or dist/datashader-wasm.min.mjs for the bundle with the WASM backend and its .wasm embedded
+</script>
+```
+
+The bundles need nothing else from the CDN. The versioned URLs never change, so browsers cache them for a year. datashader-wasm is at `https://cdn.holoviz.org/datashader-wasm/<version>/` in the same way, for an import map that points the `datashader-wasm` specifier of the unbundled `src/` modules there.
+
 ## Example
 
 ```js

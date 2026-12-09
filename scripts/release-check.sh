@@ -2,7 +2,8 @@
 # usage: scripts/release-check.sh [--allow-dirty]
 # Every local release dry run in one go: version consistency, cargo publish --dry-run for the
 # crates, npm pack --dry-run for both npm packages, the datashader-rs wheel and sdist and the
-# datashader-bokeh sdist and wheel with twine check, and an import of the built wheel.
+# datashader-bokeh sdist and wheel with twine check, an import of the built wheel, and the
+# cdn.holoviz.org upload of the npm packages and the BokehJS extension (listed, not uploaded).
 # Artifacts go to dist/. Publishes nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -39,5 +40,17 @@ pixi run -e rust python scripts/smoke_wheel.py "$unpacked"
 step "PyPI: datashader-bokeh sdist and wheel"
 pixi run -e bokeh dist-bokeh
 
+step "cdn.holoviz.org: datashader-wasm, datashader-js, datashader-bokeh (files and keys, no upload)"
+pixi run -e rust python -m pytest tests/test_cdn.py -q -p no:cacheprovider
+rm -rf dist/npm dist/cdn
+mkdir -p dist/npm
+for pkg in datashader-wasm datashader-js; do
+  # Packs the files the npm pack --dry-run above built.
+  pixi run -e js npm pack --ignore-scripts --workspace "$pkg" --pack-destination dist/npm
+  pixi run -e rust python scripts/cdn.py stage "$pkg" dist/npm/"$pkg"-*.tgz --out dist/cdn
+done
+pixi run -e rust python scripts/cdn.py stage datashader-bokeh dist/datashader-bokeh/datashader_bokeh-*.whl --out dist/cdn
+pixi run -e rust python scripts/cdn.py upload dist/cdn --dry-run
+
 step "release-check passed"
-ls -l dist/datashader-rs dist/datashader-bokeh
+ls -l dist/datashader-rs dist/datashader-bokeh dist/npm

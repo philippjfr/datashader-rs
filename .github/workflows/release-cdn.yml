@@ -1,0 +1,34 @@
+# Uploads the browser files a release workflow staged (artifact `cdn`, laid out as
+# <package>/<version>/ by scripts/cdn.py) to the cdn.holoviz.org bucket. Called by
+# release-npm.yml and release-datashader-bokeh.yml once the package is on its registry.
+# Refuses a version that is already on the CDN. Needs the environment `cdn` with the
+# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY secrets (environment or repository secrets).
+name: Release to cdn.holoviz.org
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    name: Upload to cdn.holoviz.org
+    runs-on: ubuntu-latest
+    environment:
+      name: cdn
+      url: https://cdn.holoviz.org/
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cdn
+          path: dist/cdn
+      - name: Upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: python3 scripts/cdn.py upload dist/cdn --tag "$GITHUB_REF_NAME"
