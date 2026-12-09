@@ -2,7 +2,7 @@
 
 The crate on crates.io and the package on npm are released together under the same version.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-09)
 
 First release.
 

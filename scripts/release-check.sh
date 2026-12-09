@@ -16,7 +16,7 @@ step() { printf '\n==> %s\n' "$*"; }
 step "versions"
 pixi run -e rust python scripts/check_versions.py
 
-step "crates.io: datashader-core, datashader-wasm"
+step "crates.io: datashader-core"
 pixi run -e rust cargo publish --workspace --dry-run "${dirty[@]+"${dirty[@]}"}"
 
 step "npm: datashader-wasm, datashader-js (prepack builds them)"

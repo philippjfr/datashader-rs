@@ -50,21 +50,21 @@ Every package is released on its own by pushing a tag `<package>-v<version>`. Th
 | Tag | Workflow | Registry |
 |---|---|---|
 | `datashader-core-v*` | `release-crates.yml` | crates.io |
-| `datashader-wasm-v*` | `release-crates.yml` and `release-npm.yml` | crates.io, npm and cdn.holoviz.org |
+| `datashader-wasm-v*` | `release-npm.yml` | npm and cdn.holoviz.org |
 | `datashader-js-v*` | `release-npm.yml` | npm and cdn.holoviz.org |
 | `datashader-rs-v*` | `release-datashader-rs.yml` | PyPI (wheels for Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64, and the sdist) |
 | `datashader-bokeh-v*` | `release-datashader-bokeh.yml` | PyPI and cdn.holoviz.org |
 
 After the registry publish, `release-cdn.yml` uploads the browser files to the `cdn.holoviz.org` S3 bucket, served at `https://cdn.holoviz.org/<package>/<version>/`: the npm packages' files as `npm pack` packed them for the release (so `dist/datashader.min.mjs` is at the same path as in the npm package), and datashader-bokeh's BokehJS extension from the wheel under `dist/`. `scripts/cdn.py` stages these files without rebuilding, sets each Content-Type and a one-year immutable Cache-Control, and refuses a version that already has files on the CDN. If an upload fails halfway, delete the partial `<package>/<version>/` prefix in the bucket before rerunning the job.
 
-The other crates are `publish = false`: datashader-py is the datashader-rs wheel, datashader-wgpu and datashader-wgsl are compiled into it (and datashader-wgsl's kernels into datashader-js as `src/wgsl.js`), and datashader-cuda is a benchmark and parity reference. `scripts/check_versions.py` fails if the publish flags and `PUBLISHED_CRATES` disagree.
+The other crates are `publish = false`: datashader-wasm is released on npm only (Rust users depend on datashader-core), datashader-py is the datashader-rs wheel, datashader-wgpu and datashader-wgsl are compiled into it (and datashader-wgsl's kernels into datashader-js as `src/wgsl.js`), and datashader-cuda is a benchmark and parity reference. `scripts/check_versions.py` fails if the publish flags and `PUBLISHED_CRATES` disagree.
 
 ### Order
 
 Dependents resolve their siblings from the registry, so release in this order:
 
-1. `datashader-core`, then `datashader-wasm` (it depends on the published core).
-2. `datashader-wasm` on npm (the same tag) before `datashader-js`, which depends on it.
+1. `datashader-core` on crates.io.
+2. `datashader-wasm` on npm before `datashader-js`, which depends on it.
 3. `datashader-rs` and `datashader-bokeh` build from the sources in the repository and do not need the others on a registry, but release them after the packages they wrap so the versions line up.
 
 ### Steps
@@ -94,18 +94,16 @@ Publishing uses short-lived OIDC credentials, so the repository holds no registr
 
 The first tagged release then creates the project.
 
-**crates.io** can only add a trusted publisher to a crate that exists, so the first version of each crate is published by hand:
+**crates.io** can only add a trusted publisher to a crate that exists, so the first version of datashader-core is published by hand (0.1.0 is on crates.io):
 
 1. Create an API token at crates.io > Account Settings > API Tokens (scope `publish-new`) and run `cargo login`.
-2. From a clean checkout of the release commit: `cargo publish -p datashader-core`, then `cargo publish -p datashader-wasm`.
-3. For each crate, under its Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-rs`, workflow `release-crates.yml` and the environment named after the crate.
-4. Revoke the token, then push the two crate tags. `release-crates.yml` finds those versions on crates.io and skips the publish step; from the next version on, the tags publish.
+2. From a clean checkout of the release commit: `cargo publish -p datashader-core`.
+3. Under the crate's Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-rs`, workflow `release-crates.yml` and the environment named after the crate.
+4. Revoke the token. A tag for a version already on crates.io skips the publish step; from the next version on, the tags publish.
 
-**npm** also needs the package to exist before a trusted publisher can be added:
+**npm** also needs the package to exist before a trusted publisher can be added. 0.1.0 of both packages was published by hand from a clean checkout (`npm publish --workspace datashader-wasm --access public`, then the same for `datashader-js`); a later first publish can instead go through `release-npm.yml` with a granular token stored as `NPM_TOKEN`.
 
-1. Create a granular access token on npmjs.com with read and write access to all packages (it can be limited to `datashader-wasm` and `datashader-js` after they exist) and store it as the repository secret `NPM_TOKEN`.
-2. Push `datashader-wasm-v0.1.0`, then `datashader-js-v0.1.0`. `release-npm.yml` publishes with the token and provenance.
-3. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
-4. Delete the `NPM_TOKEN` secret and the token. Later versions publish through OIDC with provenance.
+1. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
+2. Later versions publish through OIDC with provenance; the repository needs no `NPM_TOKEN`.
 
 **cdn.holoviz.org** uses the HoloViz AWS credentials, the one exception to OIDC. Create an environment `cdn` with a required reviewer, restricted to tags matching `datashader-wasm-v*`, `datashader-js-v*` and `datashader-bokeh-v*`, and add the secrets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to it. The key needs `s3:ListBucket` and `s3:PutObject` on the `cdn.holoviz.org` bucket.
