@@ -287,18 +287,13 @@ impl<'a> ThriftReader<'a> {
                     15 => self.varint()? as usize,
                     n => n as usize,
                 };
-                // Every element takes at least a byte, except booleans, which take one too.
+                // Every element takes at least a byte.
                 if n > self.buf.len() - self.pos {
                     return Err(err("thrift list is longer than the data"));
                 }
                 let mut items = Vec::with_capacity(n);
                 for _ in 0..n {
-                    // Booleans in lists are one byte each, 1 for true.
-                    items.push(if elem == CT_TRUE || elem == CT_FALSE {
-                        Value::Int((self.byte()? == 1) as i64)
-                    } else {
-                        self.value(elem, depth + 1)?
-                    });
+                    items.push(self.element(elem, depth + 1)?);
                 }
                 Value::List(items)
             }
@@ -306,9 +301,12 @@ impl<'a> ThriftReader<'a> {
                 let n = self.varint()? as usize;
                 if n > 0 {
                     let kv = self.byte()?;
+                    if n > self.buf.len() - self.pos {
+                        return Err(err("thrift map is longer than the data"));
+                    }
                     for _ in 0..n {
-                        self.value(kv >> 4, depth + 1)?;
-                        self.value(kv & 0x0f, depth + 1)?;
+                        self.element(kv >> 4, depth + 1)?;
+                        self.element(kv & 0x0f, depth + 1)?;
                     }
                 }
                 Value::Other
@@ -316,6 +314,15 @@ impl<'a> ThriftReader<'a> {
             CT_STRUCT => Value::Struct(self.fields(depth + 1)?),
             other => return Err(err(format!("unknown thrift type {other}"))),
         })
+    }
+
+    /// An element of a list, set or map: booleans there are a byte each, 1 for true, unlike
+    /// boolean fields, whose value is in the field header.
+    fn element(&mut self, ty: u8, depth: usize) -> Result<Value<'a>, Error> {
+        if ty == CT_TRUE || ty == CT_FALSE {
+            return Ok(Value::Int((self.byte()? == 1) as i64));
+        }
+        self.value(ty, depth)
     }
 
     fn fields(&mut self, depth: usize) -> Result<Fields<'a>, Error> {
@@ -1418,5 +1425,14 @@ mod tests {
             }
             let _ = read_layout(&b);
         }
+        // A map of 2^63 boolean pairs in a few bytes must be refused, not iterated.
+        let mut footer = vec![0x1b];
+        footer.extend_from_slice(&[0xff; 9]);
+        footer.extend_from_slice(&[0x01, 0x11]);
+        let mut b = MAGIC.to_vec();
+        b.extend_from_slice(&footer);
+        b.extend_from_slice(&(footer.len() as u32).to_le_bytes());
+        b.extend_from_slice(MAGIC);
+        assert!(read_layout(&b).is_err());
     }
 }
