@@ -10,7 +10,8 @@ session does (a document with a session context), ``panel`` as ``panel serve`` d
 (``pn.pane.HoloViews`` rendered for a Panel comm, then the notebook output serialized). Waits for
 the service's aggregate pyramid, then prints the time to the output, the process's peak RSS, and
 the RSS after each stage. ``--trace`` adds tracemalloc's view of the numpy allocations (the native
-ones of datashader_rs are only in the RSS) and what holds memory at the end.
+ones of datashader_rs are only in the RSS) and what holds memory at the end. ``--update`` shows
+the element through a DynamicMap and times a stream event that only changes the shading.
 """
 
 import argparse
@@ -84,6 +85,11 @@ def main():
         "--context", choices=["session", "panel", "jupyter"], default="session"
     )
     ap.add_argument("--trace", action="store_true")
+    ap.add_argument(
+        "--update",
+        action="store_true",
+        help="time an update that only changes the shading",
+    )
     args = ap.parse_args()
     if args.rows > 10_000_000:
         sys.exit("at most 1e7 rows on this machine")
@@ -117,16 +123,27 @@ def main():
     cat = pd.Categorical.from_codes(idx, ["a", "b", "c"])
     df = pd.DataFrame({"x": x, "y": y, "cat": cat}, copy=False)
     del x, y, idx, cat
-    el = hv.Points(df, ["x", "y"], ["cat"]).opts(
-        color="cat",
-        width=800,
-        height=600,
-        xlim=(-4, 4),
-        ylim=(-3, 4),
-        tools=["box_select"],
-        server_threshold=n // 2,
-    )
-    hv.streams.Selection1D(source=el)
+
+    def points(how="eq_hist"):
+        return hv.Points(df, ["x", "y"], ["cat"]).opts(
+            color="cat",
+            width=800,
+            height=600,
+            xlim=(-4, 4),
+            ylim=(-3, 4),
+            tools=["box_select"],
+            server_threshold=n // 2,
+            how=how,
+        )
+
+    shading = hv.streams.Stream.define("Shading", how="eq_hist")()
+    if args.update:
+        # A new element of the same DataFrame on every event, as a callback that changes the
+        # shading builds it.
+        el = hv.DynamicMap(points, streams=[shading])
+    else:
+        el = points()
+        hv.streams.Selection1D(source=el)
     gc.collect()
     stages.mark("data")
     base = rss()
@@ -214,6 +231,18 @@ def main():
         r._aggregate_background = False
         r.set_from_json("aggregate_request", request)
         stages.mark(f"first aggregate ({len(r.aggregate_response or b'') // 1024} KB)")
+    if args.update:
+        from panel.io.document import set_curdoc
+
+        hybrid = plot._hybrid
+        t0 = time.perf_counter()
+        # In the session's own thread, where HoloViews refreshes the plot at once.
+        with set_curdoc(doc):
+            shading.event(how="linear")
+        kept = plot._hybrid is hybrid and hybrid is not None
+        stages.mark(
+            f"update, same rows, {round((time.perf_counter() - t0) * 1000)} ms ({'kept' if kept else 'rebuilt'})"
+        )
     gc.collect()
     stages.mark("settled")
     out = {
