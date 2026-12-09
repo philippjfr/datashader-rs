@@ -27,9 +27,16 @@ from helpers import (
 N = 400_000
 NCAT = 77
 DPR = 3
-DEFAULT_BYTES = 512 * 2**20
+HARD_LIMIT = 512 * 2**20
 COLORS = colorcet.glasbey[:NCAT]
 NAMES = [f"c{i:02d}" for i in range(NCAT)]
+
+
+def default_bytes(device_memory):
+    """The renderer's default max_client_bytes for navigator.deviceMemory (None when absent)."""
+    if device_memory is None or device_memory <= 0:
+        return 192 * 2**20
+    return int(min(192 * 2**20, device_memory * 24 * 2**20))
 
 
 def make_data(n=N):
@@ -126,12 +133,33 @@ def check_drawn(page, built, budget):
 
 
 def test_high_dpr_count_cat_fits_the_default_budget(page, built):
-    size, geo = check_drawn(page, built, DEFAULT_BYTES)
+    budget = default_bytes(page.evaluate("navigator.deviceMemory ?? null"))
+    assert page.evaluate(FRAME_JS)["stats"]["client_limit"] == budget
+    size, geo = check_drawn(page, built, budget)
     w, h = device_size(geo)
-    full_bytes = w * h * NCAT * 4
     # Without the budget this view needs more than datashader-js's 512 MB limit.
-    assert full_bytes > 512 * 2**20
-    assert size[0] * size[1] * NCAT * 4 <= DEFAULT_BYTES
+    assert w * h * NCAT * 4 > HARD_LIMIT
+    assert size[0] * size[1] * NCAT * 4 <= budget
+
+
+def test_device_memory_lowers_the_default(browser, built):
+    ctx = browser.new_context(viewport={"width": 1000, "height": 800}, device_scale_factor=DPR)
+    ctx.add_init_script("Object.defineProperty(Navigator.prototype, 'deviceMemory', {get: () => 2})")
+    try:
+        pg = ctx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.goto(built["url"])
+        pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=30000)
+        pg.evaluate(HELPER_JS)
+        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
+        pg.wait_for_timeout(200)
+        pg.errors = errors
+        assert pg.evaluate(FRAME_JS)["stats"]["client_limit"] == 48 * 2**20
+        check_drawn(pg, built, 48 * 2**20)
+    finally:
+        ctx.close()
 
 
 def test_budget_below_one_pixel_per_css_pixel(page, built):
@@ -170,7 +198,23 @@ def test_hover_and_selection_at_reduced_resolution(page, built):
     after = page.evaluate(FRAME_JS)["stats"]
     assert not page.errors, page.errors
     assert after["local_selections"] > s0["local_selections"]
-    assert after["client_size"] == size
+    # All rows, the selected and the unselected aggregate share the budget. The JS CPU backend
+    # cannot draw a selection, so it keeps one aggregate.
+    parts = 3 if page.evaluate("() => window.__ds().r.sel_aggs != null") else 1
+    assert parts == (1 if built["backend"] == "cpu" else 3)
+    budget = default_bytes(page.evaluate("navigator.deviceMemory ?? null"))
+    assert after["client_limit"] == budget // parts
+    sel_size = list(capped_frame_size(*device_size(geo), None, budget // parts, NCAT * 4))
+    assert after["client_size"] == sel_size
+    assert parts * sel_size[0] * sel_size[1] * NCAT * 4 <= budget
+    cell = page.evaluate(
+        """() => {
+      const {view, r} = window.__ds()
+      const c = r.hover_cell(view.frame.x_scale.compute(2), view.frame.y_scale.compute(0))
+      return c == null ? null : [c.aggregate.width, c.aggregate.height]
+    }"""
+    )
+    assert cell == sel_size
     arr, _ = grab_frame(page)
     assert (arr[..., :3].max(axis=-1) - arr[..., :3].min(axis=-1) > 24).mean() > 0.02
 

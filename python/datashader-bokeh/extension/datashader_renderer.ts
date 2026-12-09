@@ -1370,11 +1370,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // Not `render`, which DOMView already defines.
   // Client mode: the aggregate size for the view, its device pixels shrunk with their aspect
-  // only as far as needed for an aggregate to fit in max_client_bytes (datashader-js's memory
-  // limit by default) and on WebGPU in one storage buffer, whose limit is often far lower on
-  // mobile GPUs. Drawn scaled up, a smaller aggregate costs resolution instead of failing.
-  private async client_size(view: View, points: Points): Promise<[number, number]> {
-    let budget = this.model.max_client_bytes ?? ds.DEFAULT_MEMORY_LIMIT
+  // only as far as needed for `parts` aggregates to fit in max_client_bytes together (a shown
+  // selection keeps three: all rows, selected and unselected) and, on WebGPU, for each to fit
+  // in one storage buffer, whose limit is often far lower on mobile GPUs. Drawn scaled up, a
+  // smaller aggregate costs resolution instead of failing.
+  private async client_size(view: View, points: Points, parts: number): Promise<[number, number]> {
+    let budget = Math.floor((this.model.max_client_bytes ?? default_client_bytes())/parts)
     if (points.backend == "webgpu") {
       this.gpu_limit ??= ds.gpuInfo().then((info) => info == null ? null : Math.min(info.maxStorageBufferBindingSize, info.maxBufferSize))
       const limit = await this.gpu_limit
@@ -1401,7 +1402,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // In server mode the aggregate is the one received last, for the view it was requested for.
       const points = this.server ? null : await this.ensure_points()
       const t0 = performance.now()
-      const size = points != null ? await this.client_size(view, points) : null
+      const mask = points != null ? this.display_selection(points) : null
+      const size = points != null ? await this.client_size(view, points, mask != null ? 3 : 1) : null
       const agg_key = JSON.stringify([view, size, model.agg])
       if (points != null && (this.aggregate == null || this.agg_key != agg_key)) {
         this.drop_aggregate()
@@ -1420,7 +1422,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (this.server && summary_shading != null) {
         aggregate = await this.summary_on_gpu(aggregate) ?? aggregate
       }
-      const mask = points != null ? this.display_selection(points) : null
       const sel_key = JSON.stringify([agg_key, this.selection_seq])
       if (mask == null) {
         this.drop_sel_aggs()
@@ -1525,6 +1526,18 @@ function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominanc
     return 2*4
   }
   return agg == "count_cat" ? Math.max(1, ncat)*4 : 4
+}
+
+// Default for max_client_bytes: well under datashader-js's hard limit, since the aggregate is
+// one allocation next to the points and the page, and less on devices that report little memory
+// (navigator.deviceMemory, Chromium only, in GB rounded and capped at 8).
+const CLIENT_BYTES = 192*2**20
+const CLIENT_BYTES_PER_GB = 24*2**20
+
+function default_client_bytes(): number {
+  const gb = (navigator as {deviceMemory?: number}).deviceMemory
+  const bytes = gb != null && gb > 0 ? Math.min(CLIENT_BYTES, gb*CLIENT_BYTES_PER_GB) : CLIENT_BYTES
+  return Math.min(bytes, ds.DEFAULT_MEMORY_LIMIT)
 }
 
 // Bytes per pixel of an aggregate made in the browser, the largest any backend holds: ncat
