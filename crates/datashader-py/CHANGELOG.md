@@ -6,6 +6,7 @@ datashader-rs on PyPI.
 
 First release.
 
+- `write_parquet` writes points to Parquet in Hilbert order, in row groups that follow the curve's quadtree, with each point's input row; `read_parquet` memory-maps such a file without pyarrow (`ParquetPoints`). `AggregationService.from_parquet` serves a dataset larger than memory from it, reading only the row groups a view meets and aggregating wide views in batches under `memory_budget`, with the same aggregates, previews, selections and hovers as the in-memory service. `partitions(..., aligned=True)` gives the quadtree-aligned chunks and `PyramidBuilder` builds a `Pyramid` from points that arrive in chunks.
 - `AggregationService.add_columns` adds value or categorical columns to a running service, and `category_codes(name)` returns a categorical column's codes and number of categories.
 - `datashader_rs.datashader.register()` (and `accelerated()` for a block) runs datashader's own `Canvas.points` on pandas DataFrames through the Rust kernels when the reduction is `count`, `any`, `sum`, `min`, `max`, `mean` or `by(cat, count())`, returning the same `DataArray`; every other call, and small `by`, `sum` and `any` calls that datashader answers as fast, falls through to datashader. HoloViews and hvPlot rasterization speed up without changes.
 - `cluster_label_anchors` and `label_parents`: where to label the categories of a count grid (one anchor per dense region, at its density peak, optionally with a fine level), the same anchors as datashader-wasm's `labelAnchors`.

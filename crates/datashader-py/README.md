@@ -65,6 +65,27 @@ agg = datashader_rs.points_count_cat(
 
 Dictionary-encoded string columns read as int32 codes with `table.categories(name)` for the strings; nulls become NaN in float columns and -1 in codes. Other column types are listed in `table.names` but raise `TypeError` when read, and compressed IPC is not supported.
 
+## Datasets larger than memory
+
+`write_parquet` sorts points along a Hilbert curve and writes them to Parquet in row groups that each cover a compact patch of the plane, with each point's input row in a `row` column. `AggregationService.from_parquet` serves such a file: every request reads only the row groups whose bounds meet the view, from a memory map, and views wider than `memory_budget` are aggregated a batch of row groups at a time, so the file can be larger than RAM:
+
+```python
+datashader_rs.write_parquet("census.parquet", x, y, {"race": race})  # race: a pandas Categorical
+svc = datashader_rs.AggregationService.from_parquet("census.parquet", origin="min")
+payload = svc.handle(
+    {
+        "x_range": [x0, x1],
+        "y_range": [y0, y1],
+        "width": 1200,
+        "height": 800,
+        "reduction": "count_cat",
+        "column": "race",
+    }
+)
+```
+
+The aggregates equal those of an `AggregationService` over the same points in memory; selections and hovers answer with input rows. The files are uncompressed Parquet that pyarrow, DuckDB or polars read too. `read_parquet` opens one as a `ParquetPoints` for reading columns or row groups directly. datashader-bokeh's `ViewportHybrid` and `DatashaderPointPlot(source=...)` take these files as well.
+
 ## Selections
 
 `SpatialIndex(x, y)` answers box, polygon (lasso), radius and nearest-neighbour queries, `select(values, op, *args)` tests one column (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`), and both return or build a `Selection` bitmask. `query(expr, columns, index=None)` combines them in one expression, the same dicts datashader-js's `Points.query` takes:

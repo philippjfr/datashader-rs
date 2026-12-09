@@ -135,6 +135,52 @@ def test_a_hilbert_index_ships_the_same_rows():
         np.testing.assert_array_equal(r.source.data[k], col[rows])
 
 
+def test_a_parquet_file_ships_boxes_with_input_rows(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    data = make(20_000, seed=3)
+    data["x"], data["y"] = (np.asarray(data[k], np.float32) for k in "xy")
+    rs.write_parquet(
+        tmp_path / "p.parquet", data["x"], data["y"], {"v": data["v"], "cat": data["cat"]}, row_group_rows=512
+    )
+    views = [((0, 10), (0, 10)), ((4, 5), (4, 5))]
+    answers = []
+    for source in (data, tmp_path / "p.parquet"):
+        r = renderer(agg="count_cat")
+        h = ViewportHybrid(
+            r, source, budget=2000, min_margin=0.5, max_margin=0.5, row_column="row", preview_frames=False
+        )
+        assert r.categories == ["a", "b", "c"] and h.rows == 20_000
+        assert r.data_bounds == (data["x"].min(), data["x"].max(), data["y"].min(), data["y"].max())
+        for i, (xr, yr) in enumerate(views):
+            ask(r, xr, yr, rid=i)
+            answers.append(r.aggregate_response)
+        ids = r.source.data["row"]
+        (x0, x1), (y0, y1) = (3.5, 5.5), (3.5, 5.5)
+        inside = np.flatnonzero((x0 <= data["x"]) & (data["x"] <= x1) & (y0 <= data["y"]) & (data["y"] <= y1))
+        np.testing.assert_array_equal(np.sort(ids), inside)
+        np.testing.assert_array_equal(r.source.data["x"], data["x"][ids])
+        np.testing.assert_array_equal(r.source.data["cat"], data["cat"].codes[ids])
+        assert r.source.data["cat"].dtype == np.int8 and r.source.data["x"].dtype == np.float32
+        selected = h.service.select({"type": "box", "x_range": (4, 5), "y_range": (4, 5)})
+        brute = (4 <= data["x"]) & (data["x"] <= 5) & (4 <= data["y"]) & (data["y"] <= 5)
+        np.testing.assert_array_equal(np.asarray(selected.to_indices()), np.flatnonzero(brute))
+        h.close()
+    # The same aggregates, from memory and from the file.
+    assert answers[:2] == answers[2:]
+
+
+def test_a_parquet_file_must_match_the_renderer(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    data = make()
+    rs.write_parquet(tmp_path / "p.parquet", data["x"], data["y"], {"cat": data["cat"]}, names=("lon", "lat"))
+    with pytest.raises(ValueError, match="coordinates"):
+        ViewportHybrid(renderer(agg="count"), tmp_path / "p.parquet")
+    rs.write_parquet(tmp_path / "q.parquet", data["x"], data["y"], {"cat": data["cat"]})
+    r = DatashaderRenderer(x="x", y="y", category="cat", categories=["c", "b", "a"], agg="count_cat")
+    with pytest.raises(ValueError, match="categories"):
+        ViewportHybrid(r, tmp_path / "q.parquet")
+
+
 def test_a_held_box_is_not_sent_again():
     r = renderer(agg="count")
     h, agg, _ = hybrid(r, budget=200, min_margin=0.5, max_margin=0.5)

@@ -459,6 +459,67 @@ def test_selection1d_gets_dataset_rows(session_doc):
     assert sel.index == []
 
 
+@pytest.fixture
+def parquet_frame(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    df = frame(20_000)
+    df["x"], df["y"] = df["x"].astype(np.float32), df["y"].astype(np.float32)
+    path = tmp_path / "points.parquet"
+    columns = {"v": df["v"].to_numpy(), "c": pd.Categorical(df["c"])}
+    rs.write_parquet(path, df["x"].to_numpy(), df["y"].to_numpy(), columns, row_group_rows=1024)
+    return df, path
+
+
+def test_a_source_file_is_served_with_dataset_rows(session_doc, parquet_frame):
+    df, path = parquet_frame
+    # The element only names the dimensions; the rows are in the file.
+    el = hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, color="c", source=str(path))
+    sel = hv.streams.Selection1D(source=el)
+    plot = served_plot(el, session_doc)
+    r = ds_renderer(plot)
+    assert mode(plot) == "hybrid" and r.agg == "count_cat" and r.categories == ["a", "b", "c"]
+    hybrid = plot._hybrid
+    assert hybrid.rows == 20_000 and hybrid.points is not None
+    assert r.data_bounds == (df.x.min(), df.x.max(), df.y.min(), df.y.max())
+    mask = np.asarray(hybrid.service.select({"type": "box", "x_range": (0.5, 1.0), "y_range": (0.5, 1.0)}).to_bools())
+    r.set_selection(mask)
+    x, y = df.x.to_numpy(), df.y.to_numpy()
+    expected = np.flatnonzero((x >= 0.5) & (x <= 1.0) & (y >= 0.5) & (y <= 1.0))
+    assert len(expected) and sel.index == expected.tolist()
+    # Server frames come from the file, under the plot's own column names.
+    request = {"id": 1, "x_range": [-1, 1], "y_range": [-1, 1], "width": 30, "height": 20}
+    request |= {"agg": r.agg, "category": r.category, "categories": r.categories}
+    r.set_from_json("aggregate_request", request)
+    assert r.aggregate_response is not None
+
+
+def test_a_source_file_sets_the_plot_ranges(session_doc, parquet_frame):
+    """The plot opens on the file's points, not on the empty element's 0..1, alone or overlaid."""
+    df, path = parquet_frame
+    el = hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, color="c", source=str(path))
+    for obj in (el, el * hv.Points([])):
+        plot = served_plot(obj, session_doc)
+        xr, yr = plot.handles["x_range"], plot.handles["y_range"]
+        assert xr.start <= df.x.min() and df.x.max() <= xr.end
+        assert yr.start <= df.y.min() and df.y.max() <= yr.end
+        assert xr.end - xr.start < 2 * (df.x.max() - df.x.min())
+
+
+def test_a_source_file_with_numeric_colour(session_doc, parquet_frame):
+    df, path = parquet_frame
+    el = hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, color="v", source=str(path))
+    plot = served_plot(el, session_doc)
+    r = ds_renderer(plot)
+    assert r.agg == "mean"
+    color = plot.handles["points_renderer"].glyph.fill_color
+    assert (color.transform.low, color.transform.high) == (df.v.min(), df.v.max())
+    with pytest.raises(ValueError, match="column of the file"):
+        served_plot(
+            hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, color=hv.dim("v") * 2, source=str(path)),
+            Document(),
+        )
+
+
 def test_selected_option_sets_a_dataset_wide_selection(session_doc):
     plot = served_plot(_dmap(selected=[1, 19_999]), session_doc)
     plot.update((20_000,))

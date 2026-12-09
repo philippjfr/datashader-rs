@@ -25,7 +25,8 @@ cuda = ["dep:datashader-cuda"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-datashader-core = { workspace = true, features = ["parallel", "wire", "arrow"] }
+datashader-core = { workspace = true, features = ["parallel", "wire", "arrow", "parquet"] }
+rayon = { workspace = true }
 numpy = { workspace = true }
 datashader-cuda = { path = "../datashader-cuda", optional = true }
 datashader-wgpu = { path = "../datashader-wgpu", optional = true }

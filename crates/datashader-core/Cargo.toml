@@ -20,6 +20,9 @@ parallel = ["dep:rayon"]
 wire = ["dep:flate2"]
 # The `arrow` module: an Arrow IPC reader with no dependencies.
 arrow = []
+# The `parquet` module: a writer and reader of uncompressed Parquet files laid out for
+# memory-mapped, row-group-at-a-time access, with no dependencies.
+parquet = []
 
 [dependencies]
 rayon = { workspace = true, optional = true }

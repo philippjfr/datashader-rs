@@ -246,6 +246,115 @@ pub fn partitions<T: Float>(x: &[T], y: &[T], rows: usize) -> Result<Vec<RowPart
         .collect())
 }
 
+/// Chunks of at most `max_rows` consecutive rows of columns in Hilbert order (as
+/// [`RowOrder::hilbert`](super::RowOrder::hilbert) sorts them) that follow the quadtree of
+/// the curve: the rows of a cell holding more than `max_rows` points are split among its four
+/// children, and consecutive children of one cell are merged while they fit. A chunk is then a
+/// few neighbouring cells, never a dense cell together with distant points of a sparse one,
+/// which [`partitions`]' fixed-size chunks do where density changes. The rows with a NaN or
+/// infinite coordinate, last in Hilbert order, come in chunks of their own.
+pub fn aligned_partitions<T: Float>(
+    x: &[T],
+    y: &[T],
+    max_rows: usize,
+) -> Result<Vec<RowPartition>, Error> {
+    if max_rows == 0 {
+        return Err(Error::InvalidQuery(
+            "partitions need at least one row each".into(),
+        ));
+    }
+    let curve = HilbertCurve::of(x, y)?;
+    let keys = curve.distances(x, y)?;
+    if keys.windows(2).any(|w| w[0] > w[1]) {
+        return Err(Error::InvalidQuery(
+            "aligned partitions need columns in Hilbert order".into(),
+        ));
+    }
+    let finite = keys.partition_point(|&k| k != u64::MAX);
+    let mut spans = Vec::new();
+    split_cell(
+        &keys[..finite],
+        0,
+        2 * HILBERT_BITS,
+        0,
+        max_rows,
+        &mut spans,
+    );
+    let mut start = finite;
+    while start < keys.len() {
+        let end = (start + max_rows).min(keys.len());
+        spans.push((start, end));
+        start = end;
+    }
+    Ok(spans
+        .into_iter()
+        .map(|(start, end)| RowPartition {
+            start,
+            end,
+            bounds: extent_of(&x[start..end], &y[start..end]),
+        })
+        .collect())
+}
+
+/// Splits the rows `offset..offset + keys.len()`, whose keys lie in the cell of `2^bits`
+/// keys starting at `first`, into spans of at most `max_rows` rows.
+fn split_cell(
+    keys: &[u64],
+    offset: usize,
+    bits: u32,
+    first: u64,
+    max_rows: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if keys.is_empty() {
+        return;
+    }
+    if keys.len() <= max_rows || bits < 2 {
+        // A single order-16 cell can hold more than max_rows equal keys: cut it plainly.
+        for start in (0..keys.len()).step_by(max_rows) {
+            out.push((offset + start, offset + (start + max_rows).min(keys.len())));
+        }
+        return;
+    }
+    let quarter = 1u64 << (bits - 2);
+    let mut bounds = [0usize; 5];
+    for (c, b) in bounds.iter_mut().enumerate().skip(1) {
+        let end = first + quarter * c as u64;
+        *b = if c == 4 {
+            keys.len()
+        } else {
+            keys.partition_point(|&k| k < end)
+        };
+    }
+    let mut pending: Option<(usize, usize)> = None;
+    for c in 0..4 {
+        let (a, b) = (bounds[c], bounds[c + 1]);
+        if a == b {
+            continue;
+        }
+        if b - a > max_rows {
+            out.extend(pending.take().map(|(s, e)| (offset + s, offset + e)));
+            split_cell(
+                &keys[a..b],
+                offset + a,
+                bits - 2,
+                first + quarter * c as u64,
+                max_rows,
+                out,
+            );
+        } else {
+            match &mut pending {
+                Some((s, e)) if b - *s <= max_rows => *e = b,
+                _ => {
+                    out.extend(pending.take().map(|(s, e)| (offset + s, offset + e)));
+                    pending = Some((a, b));
+                }
+            }
+        }
+    }
+    out.extend(pending.map(|(s, e)| (offset + s, offset + e)));
+}
+
 /// Rows `start..end` that hold points of a query. `inside` ranges hold only points in the
 /// region; the others may hold points outside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -896,6 +1005,42 @@ mod tests {
             Rect::new(3e7, 0.0, 4e7, 1.0),
             Rect::new(1e7, 5e6, 1e7, 5e6),
         ]
+    }
+
+    #[test]
+    fn aligned_partitions_follow_the_quadtree() {
+        let (mut x, mut y) = sorted(20_000, 11);
+        x.push(f64::NAN);
+        y.push(1.0);
+        let parts = aligned_partitions(&x, &y, 500).unwrap();
+        assert_eq!(parts[0].start, 0);
+        assert_eq!(parts.last().unwrap().end, x.len());
+        for w in parts.windows(2) {
+            assert_eq!(w[0].end, w[1].start);
+        }
+        assert!(parts
+            .iter()
+            .all(|p| p.end > p.start && p.end - p.start <= 500));
+        // The rows with a NaN coordinate (last in Hilbert order) are chunks of their own.
+        let first_nan = (0..x.len()).find(|&i| !(x[i].is_finite() && y[i].is_finite()));
+        let tail = parts
+            .iter()
+            .position(|p| Some(p.start) == first_nan)
+            .unwrap();
+        assert!(parts[tail..].iter().all(|p| p.bounds.x0 > p.bounds.x1));
+        // Chunks are unions of cells: their boxes overlap far less than fixed-size chunks'.
+        let area = |ps: &[RowPartition]| -> f64 {
+            ps.iter()
+                .filter(|p| p.bounds.x0 <= p.bounds.x1)
+                .map(|p| (p.bounds.x1 - p.bounds.x0) * (p.bounds.y1 - p.bounds.y0))
+                .sum()
+        };
+        let n = x.len() - 1;
+        let fixed = partitions(&x[..n], &y[..n], 500).unwrap();
+        assert!(area(&parts) < area(&fixed));
+        let mut unsorted = x.clone();
+        unsorted.swap(0, 5000);
+        assert!(aligned_partitions(&unsorted, &y, 500).is_err());
     }
 
     #[test]

@@ -24,6 +24,12 @@ use crate::value_error;
 #[pyclass(module = "datashader_rs", frozen)]
 pub struct Pyramid(CorePyramid);
 
+impl Pyramid {
+    pub(crate) fn from_core(p: CorePyramid) -> Self {
+        Self(p)
+    }
+}
+
 #[pymethods]
 impl Pyramid {
     #[new]
@@ -142,7 +148,7 @@ impl Pyramid {
     }
 }
 
-fn kind(reduction: &str, ncat: Option<usize>) -> PyResult<PyramidKind> {
+pub(crate) fn kind(reduction: &str, ncat: Option<usize>) -> PyResult<PyramidKind> {
     Ok(if reduction == "count_cat" {
         PyramidKind::CountCat(ncat.ok_or_else(|| PyValueError::new_err("count_cat needs ncat"))?)
     } else {

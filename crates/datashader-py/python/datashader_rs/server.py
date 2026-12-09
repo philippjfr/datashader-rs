@@ -485,6 +485,15 @@ class AggregationService:
         self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
         self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
+    @classmethod
+    def from_parquet(cls, source, **kwargs) -> AggregationService:
+        """A service over a Parquet file written by `datashader_rs.parquet.write_parquet` (a
+        path or a `ParquetPoints`), reading only the row groups each request needs: see
+        `datashader_rs.parquet.ParquetAggregationService` for the keywords."""
+        from .parquet import ParquetAggregationService
+
+        return ParquetAggregationService(source, **kwargs)
+
     def __len__(self) -> int:
         return len(self.x)
 
@@ -541,6 +550,10 @@ class AggregationService:
             x, y, backend = take(x), take(y), "cpu"
             values = None if values is None else take(values)
             codes = None if codes is None else take(codes)
+        return self._aggregate_rows(req, x, y, values, codes, ncat, mask, backend)
+
+    def _aggregate_rows(self, req, x, y, values, codes, ncat, mask, backend):
+        """Aggregates ``req`` over these binned columns on ``backend``."""
         # Colour sums made from the points take 4 cells a pixel; other backends make them from
         # the counts. The counts a dense view falls back to hold at least ncat points a pixel,
         # so they are no larger than the columns.
@@ -751,8 +764,6 @@ class AggregationService:
             with self._pyramid_lock:
                 self._pyramids[key] = None
             return None
-        if self.origin is not None and values is not None and values.dtype != self._bx.dtype:
-            values = values.astype(self._bx.dtype)
         with self._pyramid_lock:
             # Builds of other reductions running now hold their share of the budget too.
             busy = sum(self._pyramid_reserved.values())
@@ -766,15 +777,7 @@ class AggregationService:
             self._pyramid_reserved[key] = budget
         p = None
         try:
-            p = Pyramid(
-                self._bx,
-                self._by,
-                reduction,
-                values=values,
-                codes=codes,
-                ncat=ncat,
-                budget=budget,
-            )
+            p = self._new_pyramid(reduction, values, codes, ncat, budget)
         except ValueError:
             pass
         finally:
@@ -782,6 +785,14 @@ class AggregationService:
                 del self._pyramid_reserved[key]
                 self._pyramids[key] = p
         return p
+
+    def _new_pyramid(self, reduction, values, codes, ncat, budget) -> Pyramid:
+        """Builds the pyramid of ``reduction`` over the binned columns in ``budget`` bytes."""
+        if self.origin is not None and values is not None and values.dtype != self._bx.dtype:
+            values = values.astype(self._bx.dtype)
+        return Pyramid(
+            self._bx, self._by, reduction, values=values, codes=codes, ncat=ncat, budget=budget
+        )
 
     def preview(
         self,

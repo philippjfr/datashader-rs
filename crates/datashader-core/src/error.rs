@@ -40,6 +40,9 @@ pub enum Error {
     InvalidQuery(String),
     /// Arrow IPC data could not be parsed or a column could not be read as asked.
     InvalidArrow(String),
+    /// A Parquet file could not be written, parsed, or is laid out in a way the reader does
+    /// not support.
+    InvalidParquet(String),
 }
 
 impl fmt::Display for Error {
@@ -56,9 +59,10 @@ impl fmt::Display for Error {
             } => write!(f, "{name} has length {len}, expected {expected}"),
             Self::MissingValues(r) => write!(f, "{r} requires values"),
             Self::UnknownReduction(name) => write!(f, "unknown reduction {name:?}"),
-            Self::InvalidStrategy(msg) | Self::InvalidQuery(msg) | Self::InvalidArrow(msg) => {
-                f.write_str(msg)
-            }
+            Self::InvalidStrategy(msg)
+            | Self::InvalidQuery(msg)
+            | Self::InvalidArrow(msg)
+            | Self::InvalidParquet(msg) => f.write_str(msg),
             Self::BufferLimit {
                 round,
                 needed,
