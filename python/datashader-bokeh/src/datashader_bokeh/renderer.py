@@ -297,12 +297,13 @@ class DatashaderRenderer(Renderer):
     )
     max_client_bytes = Nullable(
         Int,
-        help="Client mode: most bytes the aggregates of a frame may take in the browser, 4 per category "
-        "and pixel for count_cat (a 1900x900 frame of 77 categories needs 520 MB), three times that while "
-        "a selection is shown. A view that needs more, or more than a WebGPU storage buffer can hold on "
-        "this device, is aggregated at a lower resolution with the same aspect, below one pixel per CSS "
-        "pixel if need be, and drawn scaled to the canvas. None uses 192 MB, less on devices that report "
-        "under 8 GB of memory (24 MB per GB).",
+        help="Client mode: most bytes the aggregates of a frame may take in the browser, three times one "
+        "aggregate while a selection is shown. count_cat shaded with shading='mix' takes 16 bytes per pixel; "
+        "with predominance, entropy or a positive color_baseline it takes 4 per category and pixel (a "
+        "1900x900 frame of 77 categories needs 520 MB). A view that needs more, or more than a WebGPU "
+        "storage buffer can hold on this device, is aggregated at a lower resolution with the same aspect, "
+        "below one pixel per CSS pixel if need be, and drawn scaled to the canvas. None uses 192 MB, less "
+        "on devices that report under 8 GB of memory (24 MB per GB).",
     )
     data_bounds = Nullable(
         Tuple(Float, Float, Float, Float),

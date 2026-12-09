@@ -1,5 +1,7 @@
-"""Client mode at a high device pixel ratio with many categories: the count_cat aggregate is made
-smaller than the device pixels so it fits max_client_bytes, and is drawn scaled up."""
+"""Client mode at a high device pixel ratio with many categories: a count_cat aggregate that would
+not fit max_client_bytes is made smaller than the device pixels and drawn scaled up. Shaded with
+colour mixing it aggregates colour sums, four words per pixel; the shadings that need every
+category's count aggregate ncat words per pixel."""
 
 import base64
 
@@ -30,6 +32,9 @@ DPR = 3
 HARD_LIMIT = 512 * 2**20
 COLORS = colorcet.glasbey[:NCAT]
 NAMES = [f"c{i:02d}" for i in range(NCAT)]
+# Bytes per pixel of colour sums (count, red, green, blue) and of the per-category counts.
+SUMS = 4 * 4
+CUBE = NCAT * 4
 
 
 def default_bytes(device_memory):
@@ -111,35 +116,77 @@ def upscaled(img, h, w):
     return img[rows][:, cols]
 
 
-def check_drawn(page, built, budget):
+def set_and_wait(page, script, arg=None):
+    s0 = page.evaluate(FRAME_JS)["stats"]
+    page.evaluate(script, arg)
+    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    page.wait_for_timeout(200)
+
+
+def check_drawn(page, built, budget, bpp=SUMS, shrunk=True, min_inked=0.05, mix=True):
+    """The frame is drawn from an aggregate of the size the budget allows at `bpp` bytes per
+    pixel, and matches datashader's when shaded with colour mixing."""
     arr, geo = grab_frame(page)
     assert not page.errors, page.errors
     assert geo["dpr"] == DPR
     full = device_size(geo)
     size = tuple(geo["stats"]["client_size"])
-    assert size == capped_frame_size(*full, None, budget, NCAT * 4)
-    assert size[0] * size[1] < full[0] * full[1]
-    ref = reference(built["data"], geo["xr"], geo["yr"], *size, agg="count_cat", categories=NAMES, color_key=COLORS)
-    same, mae = compare(arr, upscaled(ref, *arr.shape[:2]), inked=True)
+    assert size == capped_frame_size(*full, None, budget, bpp)
+    assert (size[0] * size[1] < full[0] * full[1]) == shrunk
     inked = (arr[..., :3].max(axis=-1) - arr[..., :3].min(axis=-1) > 24).mean()
-    print(
-        f"{built['backend']}: {full[0]}x{full[1]} device px drawn from {size[0]}x{size[1]}, "
-        f"{inked:.3f} inked, {same:.4f} within 8/255, mean abs err {mae:.2f}"
-    )
-    assert inked > 0.05
-    # Edges of upscaled cells can land a device pixel apart from the reference's.
-    assert same > 0.95
-    return size, geo
+    line = f"{built['backend']}: {full[0]}x{full[1]} device px drawn from {size[0]}x{size[1]}, {inked:.3f} inked"
+    if mix:
+        ref = reference(built["data"], geo["xr"], geo["yr"], *size, agg="count_cat", categories=NAMES, color_key=COLORS)
+        same, mae = compare(arr, upscaled(ref, *arr.shape[:2]), inked=True)
+        line += f", {same:.4f} within 8/255, mean abs err {mae:.2f}"
+        # Edges of upscaled cells can land a device pixel apart from the reference's.
+        assert same > 0.95
+    print(line)
+    assert inked > min_inked
+    return size, geo, arr
 
 
-def test_high_dpr_count_cat_fits_the_default_budget(page, built):
+def test_colour_sums_draw_at_full_resolution(page, built):
     budget = default_bytes(page.evaluate("navigator.deviceMemory ?? null"))
     assert page.evaluate(FRAME_JS)["stats"]["client_limit"] == budget
-    size, geo = check_drawn(page, built, budget)
-    w, h = device_size(geo)
-    # Without the budget this view needs more than datashader-js's 512 MB limit.
-    assert w * h * NCAT * 4 > HARD_LIMIT
-    assert size[0] * size[1] * NCAT * 4 <= budget
+    # At full resolution the points are sparse.
+    size, geo, _ = check_drawn(page, built, budget, shrunk=False, min_inked=0.02)
+    # Every category's count at this size would take more than datashader-js's 512 MB limit.
+    assert size[0] * size[1] * CUBE > HARD_LIMIT
+    assert size[0] * size[1] * SUMS <= budget
+
+
+def test_shading_from_counts_fits_the_default_budget(page, built):
+    budget = default_bytes(page.evaluate("navigator.deviceMemory ?? null"))
+    set_and_wait(page, "() => { window.__ds().r.model.shading = 'predominance' }")
+    assert page.evaluate("() => window.__ds().r.aggregate.agg") in ("count_cat", "predominance")
+    size, _, _ = check_drawn(page, built, budget, bpp=CUBE, mix=False)
+    assert size[0] * size[1] * CUBE <= budget
+
+
+def test_counts_fallback_fits_the_budget(page, built):
+    """On the CPU, colour sums whose pixels may each hold every category are aggregated again as
+    counts, at the smaller size those fit the budget in."""
+    if built["backend"] == "webgpu":
+        pytest.skip("WebGPU shades colour sums without the counts")
+    budget = 1500
+    page.evaluate("(b) => { window.__ds().r.model.max_client_bytes = b }", budget)
+    # Close to the blob of category 0, where every pixel at this budget holds over NCAT points.
+    set_and_wait(
+        page,
+        """() => {
+      const {view} = window.__ds()
+      const fb = view.frame.bbox, half = 0.45*fb.height/fb.width
+      view.frame.x_range.setv({start: 1.55, end: 2.45})
+      view.frame.y_range.setv({start: -half, end: half})
+    }""",
+    )
+    assert page.evaluate("() => window.__ds().r.aggregate.agg") == "count_cat"
+    # A pixel or two of mixed colours, where the colour sums took about 10 x 8.
+    size, geo, _ = check_drawn(page, built, budget, bpp=CUBE, min_inked=-1)
+    sums = capped_frame_size(*device_size(geo), None, budget, SUMS)
+    assert size[0] * size[1] * CUBE <= budget
+    assert size[0] * size[1] < sums[0] * sums[1]
 
 
 def test_device_memory_lowers_the_default(browser, built):
@@ -157,17 +204,15 @@ def test_device_memory_lowers_the_default(browser, built):
         pg.wait_for_timeout(200)
         pg.errors = errors
         assert pg.evaluate(FRAME_JS)["stats"]["client_limit"] == 48 * 2**20
-        check_drawn(pg, built, 48 * 2**20)
+        check_drawn(pg, built, 48 * 2**20, min_inked=0.02)
     finally:
         ctx.close()
 
 
 def test_budget_below_one_pixel_per_css_pixel(page, built):
-    s0 = page.evaluate(FRAME_JS)["stats"]
-    budget = 8 * 2**20
-    page.evaluate("(b) => { window.__ds().r.model.max_client_bytes = b }", budget)
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
-    size, geo = check_drawn(page, built, budget)
+    budget = 4 * 2**20
+    set_and_wait(page, "(b) => { window.__ds().r.model.max_client_bytes = b }", budget)
+    size, geo, _ = check_drawn(page, built, budget)
     assert size[0] < geo["width"]
 
 
@@ -204,9 +249,9 @@ def test_hover_and_selection_at_reduced_resolution(page, built):
     assert parts == (1 if built["backend"] == "cpu" else 3)
     budget = default_bytes(page.evaluate("navigator.deviceMemory ?? null"))
     assert after["client_limit"] == budget // parts
-    sel_size = list(capped_frame_size(*device_size(geo), None, budget // parts, NCAT * 4))
+    sel_size = list(capped_frame_size(*device_size(geo), None, budget // parts, SUMS))
     assert after["client_size"] == sel_size
-    assert parts * sel_size[0] * sel_size[1] * NCAT * 4 <= budget
+    assert parts * sel_size[0] * sel_size[1] * SUMS <= budget
     cell = page.evaluate(
         """() => {
       const {view, r} = window.__ds()
@@ -234,7 +279,7 @@ SMALL_GPU_JS = """() => {
 def test_webgpu_buffer_limit_caps_the_size(browser, server, built):
     if built["backend"] != "webgpu":
         pytest.skip("WebGPU only")
-    limit = 64 * 2**20
+    limit = 32 * 2**20
     ctx = browser.new_context(viewport={"width": 1000, "height": 800}, device_scale_factor=DPR)
     ctx.add_init_script(f"({SMALL_GPU_JS % limit})()")
     try:

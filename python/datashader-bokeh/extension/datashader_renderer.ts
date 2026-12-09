@@ -121,6 +121,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private gpu_summary: {src: ds.Aggregate, agg: ds.Aggregate} | null = null
   private gpu_summary_failed = false
   private gpu_limit: Promise<number | null> | null = null
+  private client_budget = 1
   // Device-loss recovery: each loss drops what was resident on the device and the next frame
   // uploads again. More than MAX_LOSSES within LOSS_WINDOW_MS means the GPU is unstable, and
   // the view stays on datashader-js's fallback backend for the rest of its life.
@@ -1292,16 +1293,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const below = await layer(unselected, model.nonselection_color)
     const above = await layer(selected, model.selection_color)
-    const canvas = new OffscreenCanvas(above.width, above.height)
+    const canvas = new OffscreenCanvas(Math.max(above.width, below.width), Math.max(above.height, below.height))
     const ctx = canvas.getContext("2d")!
     if (opts.background != null) {
       ctx.fillStyle = opts.background
       ctx.fillRect(0, 0, canvas.width, canvas.height)
     }
     ctx.globalAlpha = model.nonselection_alpha
-    ctx.drawImage(below, 0, 0)
+    // A layer that fell back to counts on the CPU may have been aggregated smaller.
+    ctx.drawImage(below, 0, 0, canvas.width, canvas.height)
     ctx.globalAlpha = 1
-    ctx.drawImage(above, 0, 0)
+    ctx.drawImage(above, 0, 0, canvas.width, canvas.height)
     below.close()
     above.close()
     return createImageBitmap(canvas)
@@ -1337,7 +1339,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     // Shading on the CPU takes datashader's default color_baseline, the smallest count of any
     // pixel and category, which the sums only know once a pixel lacks a category.
     if (aggregate.agg == "color_sum" && !aggregate.isGpu && ds.colorSumNeedsCounts(aggregate, this.model.color_baseline) != null) {
-      return canvas.points(points, null, {...opts, agg: "count_cat"})
+      // The counts take ncat words per pixel where the sums took four, so they may need a
+      // smaller canvas to stay within the same budget.
+      const [w, h] = capped_frame_size(view.w, view.h, null, this.client_budget, client_bytes_per_pixel("count_cat", points.ncat))
+      const counts = w == size[0] && h == size[1] ? canvas : this.client_canvas(view, [w, h])
+      return counts.points(points, null, {...opts, agg: "count_cat"})
     }
     return aggregate
   }
@@ -1666,8 +1672,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         budget = Math.min(budget, limit)
       }
     }
+    this.client_budget = Math.max(1, budget)
     this.stats.client_limit = budget
-    return capped_frame_size(view.w, view.h, null, Math.max(1, budget), client_bytes_per_pixel(this.model.agg, points.ncat))
+    return capped_frame_size(view.w, view.h, null, this.client_budget, client_bytes_per_pixel(this.local_agg(), points.ncat))
   }
 
   private client_canvas(view: View, [width, height]: [number, number]): ds.Canvas {
@@ -1845,10 +1852,13 @@ function default_client_bytes(): number {
   return Math.min(bytes, ds.DEFAULT_MEMORY_LIMIT)
 }
 
-// Bytes per pixel of an aggregate made in the browser, the largest any backend holds: ncat
-// counters of a count_cat, plus a float for entropy and purity, and five words of a WebGPU
-// sum or mean.
+// Bytes per pixel of an aggregate made in the browser, the largest any backend holds: the four
+// planes of colour sums, ncat counters of a count_cat, plus a float for entropy and purity, and
+// five words of a WebGPU sum or mean.
 function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
+  if (agg == "color_sum") {
+    return 4*4
+  }
   if (agg == "count_cat") {
     return Math.max(1, ncat)*4
   }
