@@ -44,6 +44,9 @@ FINE_LABEL_COLUMN = "_ds_fine_label"
 ROW_COLUMN = "_ds_row"
 #: Fields of an aggregate request that must match the renderer for it to be answered.
 _REQUEST_KEYS = ("agg", "values", "category", "categories")
+
+#: Whether Selection1D takes a boolean ``mask``, so a selection need not become a list of rows.
+_SELECTION1D_MASK = "mask" in Selection1D.param
 #: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
 LEGEND_TAG = "datashader_legend"
 
@@ -982,9 +985,12 @@ class DatashaderPointPlot(PointPlot):
 
         def on_selection(attr, old, new):
             mask = renderer.selection_mask(self._rows(renderer))
-            index = [] if mask is None else np.flatnonzero(mask).tolist()
+            if _SELECTION1D_MASK:
+                selection = {"mask": mask}
+            else:
+                selection = {"index": [] if mask is None else np.flatnonzero(mask).tolist()}
             for stream in streams:
-                stream.event(index=index)
+                stream.event(**selection)
 
         renderer.on_change("selection", on_selection)
 
