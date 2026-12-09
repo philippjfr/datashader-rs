@@ -60,6 +60,9 @@ RUN_JS = """async ({backend, x, y, c, ncat, w, h, cells, gpu}) => {
       entropy_count: await run('entropy_count', extra),
     };
   }
+  out.stages = [];
+  const mark = async (w) => gpu && out.stages.push([w, (await ds.gpuStats()).liveBuffers]);
+  await mark('aggs');
   const cube = await cv.points(pts, null, {agg: 'count_cat'});
   const opts = {how: 'eq_hist', cmap: 'fire'};
   for (const [agg, shading] of [['predominance', 'predominance'], ['entropy_count', 'entropy']]) {
@@ -78,13 +81,19 @@ RUN_JS = """async ({backend, x, y, c, ncat, w, h, cells, gpu}) => {
       gs.destroy();
     }
   }
-  // Writing new codes regroups the rows.
+  await mark('shades');
+  // Writing new codes regroups the rows, also while a summary is being aggregated.
   if (pts.writable) {
     const k = Math.min(500, pts.n);
+    const inflight = cv.points(pts, null, {agg: 'predominance'});
     pts.write(0, dec(x).subarray(0, k), dec(y).subarray(0, k), null, new Int32Array(k).fill(ncat - 1));
+    await inflight;
     out.written = {cube: await run('count_cat'), predominance: await run('predominance'), entropy_count: await run('entropy_count')};
   }
+  await mark('written');
   pts.destroy();
+  await mark('destroyed');
+  if (gpu) out.uncaptured = (await ds.gpuStats()).uncaptured;
   return out;
 }"""
 
@@ -137,6 +146,13 @@ def test_summaries_match_count_cat(ds_page, webgpu_available, backend, ncat):
         check_summaries(a, ncat, mode)
     if "written" in res:
         check_summaries(res["written"], ncat, "after write")
+    if backend == "webgpu":
+        # The write replaces the order buffer and destroy() frees the points' buffers, the
+        # order included; the shader's own buffers stay with the device.
+        live = dict(res["stages"])
+        assert res["uncaptured"] == 0
+        assert live["written"] == live["shades"], live
+        assert live["destroyed"] == live["shades"] - live["aggs"], live
     cube = np.array(res["aggs"]["all"]["cube"]).reshape(H, W, ncat)
     for kind in SHADINGS:
         for (col, row), counts in zip(cells, res["cells"][kind], strict=True):

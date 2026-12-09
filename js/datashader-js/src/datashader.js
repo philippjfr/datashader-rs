@@ -1050,15 +1050,20 @@ class GpuPoints extends Points {
    * @returns {Promise<{buffer: GPUBuffer, starts: Uint32Array}[]>}
    */
   categoryOrders() {
-    this._orders ??= readCategoriesGpu(this).then((cats) => [uploadOrder(this.ctx, cats, this.n, this.ncat)]);
+    this._orders ??= readCategoriesGpu(this).then(
+      (cats) => [new DeviceOrder(this.ctx, cats, this.n, this.ncat)],
+      (e) => {
+        this._orders = null;
+        throw e;
+      },
+    );
     return this._orders;
   }
 
-  // Aggregations already running keep the old order buffers; they are freed once replaced.
   _dropOrders() {
     const old = this._orders;
     this._orders = null;
-    old?.then((o) => this.ctx.workDone().then(() => o.forEach((x) => x.buffer.destroy()))).catch(() => {});
+    old?.then((o) => o.forEach((x) => x.drop())).catch(() => {});
   }
 
   destroy() {
@@ -1318,22 +1323,25 @@ class QuantGpuPoints extends Points {
 
   /** As GpuPoints#categoryOrders, for the quantized pass and the refined rows. */
   async categoryOrders() {
-    this._cats ??= readCategoriesGpu(this);
+    this._cats ??= readCategoriesGpu(this).catch((e) => {
+      this._cats = null;
+      throw e;
+    });
     const cats = await this._cats;
-    this._order ??= uploadOrder(this.ctx, cats, this.n, this.ncat);
+    this._order ??= new DeviceOrder(this.ctx, cats, this.n, this.ncat);
     const f = this.refined;
     if (!f) return [this._order];
-    if (this._refinedOrder?.of !== f) {
-      this._refinedOrder?.buffer.destroy();
-      const rows = Uint32Array.from(this._refinedRows.rows);
-      this._refinedOrder = { of: f, ...uploadOrder(this.ctx, cats, f.n, this.ncat, rows) };
+    if (this._refinedOf !== f) {
+      this._refinedOrder?.drop();
+      this._refinedOrder = new DeviceOrder(this.ctx, cats, f.n, this.ncat, Uint32Array.from(this._refinedRows.rows));
+      this._refinedOf = f;
     }
     return [this._order, this._refinedOrder];
   }
 
   destroy() {
-    this._order?.buffer.destroy();
-    this._refinedOrder?.buffer.destroy();
+    this._order?.drop();
+    this._refinedOrder?.drop();
     this._dropRefined();
     for (const b of [this.aux, this.xBuf, this.yBuf, this.vBuf, this.cBuf]) b.destroy();
   }
@@ -2429,7 +2437,10 @@ async function summaryGpu(pts, agg, params, passes, out, maskBuf, ncell) {
   const { ctx } = pts;
   const { device } = ctx;
   const pre = agg === 'predominance' ? 'pred' : 'ent';
-  const orders = await pts.categoryOrders();
+  // Points written while the orders were built drop them; take the new ones.
+  let orders = await pts.categoryOrders();
+  while (orders.some((o) => o.dropped)) orders = await pts.categoryOrders();
+  for (const o of orders) o.use();
   const base = new Uint32Array(params);
   const flags = base[16];
   /** @type {{entry: string, pass: number, offset: number, n: number, k: number}[]} */
@@ -2496,19 +2507,38 @@ async function summaryGpu(pts, agg, params, passes, out, maskBuf, ncell) {
     await ctx.workDone();
   } finally {
     paramBuf.destroy();
+    for (const o of orders) o.release();
   }
 }
 
 /**
- * The rows of each of `passes` grouped by category for the summary kernels, uploaded: the
- * order of the point rows (or for `rowsOf`, of a pass's refined rows, whose rows are
- * `rowsOf[j]`) and its category starts.
+ * The rows of an aggregation pass grouped by category for the summary kernels, on the device:
+ * the order of the point rows (or for `rowsOf`, of a pass's refined rows, whose rows are
+ * `rowsOf[j]`) and its category starts. Dropped when the codes change, and freed once no
+ * aggregation uses it.
  */
-function uploadOrder(ctx, cats, n, ncat, rowsOf = null) {
-  const { rows, starts } = categoryOrder(cats, n, ncat, rowsOf);
-  const buffer = ctx.buffer({ size: Math.max(16, rows.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  if (rows.length) ctx.device.queue.writeBuffer(buffer, 0, rows);
-  return { buffer, starts };
+class DeviceOrder {
+  constructor(ctx, cats, n, ncat, rowsOf = null) {
+    const { rows, starts } = categoryOrder(cats, n, ncat, rowsOf);
+    this.buffer = ctx.buffer({ size: Math.max(16, rows.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    if (rows.length) ctx.device.queue.writeBuffer(this.buffer, 0, rows);
+    this.starts = starts;
+    this.users = 0;
+    this.dropped = false;
+  }
+
+  use() {
+    this.users++;
+  }
+
+  release() {
+    if (--this.users === 0 && this.dropped) this.buffer.destroy();
+  }
+
+  drop() {
+    this.dropped = true;
+    if (this.users === 0) this.buffer.destroy();
+  }
 }
 
 function dispatch1d(pass, n) {
