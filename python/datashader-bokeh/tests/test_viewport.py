@@ -317,6 +317,67 @@ def test_a_box_streams_in_chunks_and_becomes_resident_after_the_last():
         assert r.source.data[k].dtype == col.dtype
 
 
+def test_extra_and_row_columns_go_with_every_box():
+    data = {**make(), "label": np.arange(N, dtype=np.int16) % 5}
+    r = renderer(agg="count")
+    h, _, _ = hybrid(r, data, budget=200, min_margin=0.5, max_margin=0.5, extra_columns=["label"], row_column="row")
+    assert r.row_column == "row"
+    assert h.columns["row"].dtype == np.int32 and h.columns["label"].dtype == np.int16
+    ask(r, (4, 5), (4, 5))
+    rows = in_box(h, ((3.5, 5.5), (3.5, 5.5)))
+    np.testing.assert_array_equal(r.source.data["row"], rows)
+    np.testing.assert_array_equal(r.source.data["label"], data["label"][rows])
+
+
+def test_close_stops_answering_and_sending():
+    data = make(20_000, seed=1)
+    r = renderer(agg="count")
+    h, agg, _ = hybrid(r, data, budget=4000, min_margin=0.5, max_margin=0.5, chunk_rows=200)
+    _doc, _session = in_session(r)
+    ask(r, (4, 5), (4, 5), rid=0)
+    assert len(r.source.data["x"]) == 200 and h._stream is not None
+    h.close()
+    assert h.closed and h.region is None and h._stream is None
+    # No more chunks, answers, selections or hovers from this hybrid.
+    ack(r)
+    assert len(r.source.data["x"]) == 200 and r.resident_region is None
+    ask(r, (0, 10), (0, 10), rid=1)
+    assert len(agg.requests) == 1
+    assert getattr(r, "_answered_callbacks", []) == []
+    # Another one can take the renderer over.
+    h2, agg2, _ = hybrid(r, data, budget=4000)
+    ask(r, (0, 10), (0, 10), rid=2)
+    assert len(agg2.requests) == 1 and len(agg.requests) == 1
+    h.close()
+    ask(r, (0, 10), (0, 10), rid=3)
+    assert len(agg2.requests) == 2
+
+
+def test_close_drops_a_background_answer_in_flight():
+    import threading
+
+    r = renderer(agg="count")
+    release = threading.Event()
+
+    def slow(columns, request):
+        release.wait(5)
+        return np.zeros((request["height"], request["width"]), np.uint32)
+
+    index = ScanIndex(np.asarray(make()["x"], np.float32), np.asarray(make()["y"], np.float32))
+    h = ViewportHybrid(r, make(), aggregate=slow, index=index, background=True)
+    doc, _session = in_session(r)
+    ticks = []
+    doc.add_next_tick_callback = ticks.append
+    ask(r, (0, 10), (0, 10), rid=0)
+    pool = r._background["pool"]
+    h.close()
+    release.set()
+    pool.shutdown(wait=True)
+    for tick in ticks:
+        tick()
+    assert r.aggregate_response is None and r.stage_counts["answers"] == 0
+
+
 def test_a_newer_box_replaces_the_one_on_its_way():
     data = make(20_000, seed=1)
     r = renderer(agg="count")
