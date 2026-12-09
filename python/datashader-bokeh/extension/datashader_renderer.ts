@@ -1821,10 +1821,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.aggregations++
       }
       let aggregate = this.aggregate
-      // A summary only shades with the shading it was asked for: the aggregate asked for after
-      // the shading changed replaces it.
+      // A summary only shades with the shading it was asked for, and colour sums only with mix
+      // and no positive color_baseline: the aggregate asked for after the change replaces them.
       const summary_shading = aggregate?.agg == "predominance" ? "predominance" : aggregate?.agg == "entropy_count" ? "entropy" : null
-      if (aggregate == null || (summary_shading != null && model.shading != summary_shading)) {
+      const sums_unshadable = aggregate?.agg == "color_sum" &&
+        (model.shading != "mix" || (model.color_baseline != null && model.color_baseline > 0))
+      if (aggregate == null || sums_unshadable || (summary_shading != null && model.shading != summary_shading)) {
         return
       }
       if (this.server) {

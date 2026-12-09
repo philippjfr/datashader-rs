@@ -881,3 +881,21 @@ def test_server_frames_shade_on_the_gpu(browser, agg_server, agg, shading, toler
     finally:
         gpu.close()
         cpu.close()
+
+
+@pytest.mark.parametrize("change", [{"shading": "predominance"}, {"color_baseline": 1.0}])
+def test_style_changes_wait_for_the_counts_of_a_color_sum_frame(browser, agg_server, change):
+    """A colour-sum frame is not shaded with a style it cannot reproduce; the counts asked for
+    after the change replace it."""
+    url, _ = agg_server
+    srv = open_raw(browser, f"{url}?mode=server&backend=cpu&agg=count_cat&shading=mix&hover=1&sums=1")
+    try:
+        srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        assert srv.evaluate("() => window.__ds().r.aggregate.agg") == "color_sum"
+        n = srv.evaluate("() => window.__ds().r.stats.frames")
+        srv.evaluate("(change) => Object.assign(window.__ds().r.model, change)", change)
+        srv.wait_for_function(WAIT_SETTLED, arg=n, timeout=30000)
+        assert srv.evaluate("() => window.__ds().r.aggregate.agg") == "count_cat"
+        assert not srv.errors, srv.errors
+    finally:
+        srv.close()
