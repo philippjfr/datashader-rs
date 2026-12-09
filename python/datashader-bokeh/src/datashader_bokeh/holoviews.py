@@ -11,6 +11,7 @@ backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import i
 """
 
 import importlib.util
+import weakref
 
 import numpy as np
 import param
@@ -837,7 +838,16 @@ class DatashaderPointPlot(PointPlot):
         if doc is None or doc.session_context is None or self._session_watched is doc:
             return
         self._session_watched = doc
-        doc.on_session_destroyed(lambda session_context: self._stop_hybrid())
+        # The document keeps its callbacks until the session ends, so they must not keep the
+        # plot, and with it the rows, alive after the plot is cleaned up or dropped.
+        ref = weakref.ref(self)
+
+        def destroyed(session_context):
+            plot = ref()
+            if plot is not None:
+                plot._stop_hybrid()
+
+        doc.on_session_destroyed(destroyed)
 
     def _push_over_comm(self, renderer):
         """Sends the hybrid's answers to the browser through the plot's Jupyter comm.
@@ -847,14 +857,18 @@ class DatashaderPointPlot(PointPlot):
         hold of the document, so they reach the document's subscribers instead.
         """
         comm, doc = getattr(self, "comm", None), self.document
-        if comm is None or doc is None or self._comm_pushing == (doc, comm):
+        pushing = self._comm_pushing
+        if comm is None or doc is None or (pushing is not None and pushing[:2] == (doc, comm)):
             return
-        self._comm_pushing = (doc, comm)
+        self._unpush_over_comm()
         from panel.io.model import diff
         from panel.io.notebook import push
 
+        ref = weakref.ref(self)
+
         def changed(event):
-            hybrid = self._hybrid
+            plot = ref()
+            hybrid = None if plot is None else plot._hybrid
             model = getattr(event, "model", None)
             # Not the browser's own changes back to it, nor models HoloViews pushes itself.
             if hybrid is None or getattr(event, "setter", None) == comm.id:
@@ -865,7 +879,19 @@ class DatashaderPointPlot(PointPlot):
             if msg is not None:
                 push(doc, comm, msg=msg)
 
+        self._comm_pushing = (doc, comm, changed)
         doc.on_change(changed)
+
+    def _unpush_over_comm(self):
+        pushing, self._comm_pushing = self._comm_pushing, None
+        if pushing is not None:
+            pushing[0].remove_on_change(pushing[2])
+
+    def cleanup(self):
+        # HoloViews calls this on the root plot only; a subplot's hybrid goes with the plot.
+        self._stop_hybrid()
+        self._unpush_over_comm()
+        super().cleanup()
 
     def _rows(self, renderer):
         """Rows of the dataset the renderer draws: the server's in hybrid mode, else the source's."""

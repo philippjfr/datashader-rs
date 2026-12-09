@@ -265,6 +265,47 @@ def test_session_end_closes_the_hybrid(session_doc):
     assert hybrid.closed and plot._hybrid is None
 
 
+def _collected(ref):
+    import gc
+
+    gc.collect()
+    return ref() is None
+
+
+def test_cleanup_closes_the_hybrid_and_lets_the_plot_go(session_doc):
+    # As when a Panel pane's object is replaced: the session goes on, the plot is cleaned up.
+    plot = served_plot(points(20_000), session_doc)
+    hybrid, ref = plot._hybrid, weakref.ref(plot)
+    plot.cleanup()
+    assert hybrid.closed and plot._hybrid is None
+    del plot
+    assert _collected(ref)
+
+
+def test_a_cleaned_up_overlay_lets_its_hybrid_layer_go(session_doc, dsh):
+    plot = served_plot(points(20_000) * hv.Curve([(0, 0), (1, 1)]), session_doc)
+    (layer,) = [p for p in plot.traverse(lambda p: p) if isinstance(p, dsh.DatashaderPointPlot)]
+    assert layer._shown_mode() == "hybrid"
+    ref = weakref.ref(layer)
+    plot.cleanup()
+    del plot, layer
+    assert _collected(ref)
+
+
+def test_cleanup_stops_the_comm_pushes(monkeypatch):
+    import panel.io.notebook
+
+    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: None)
+    doc = Document()
+    plot = hv.renderer("bokeh").get_plot(points(20_000), doc=doc, comm=FakeComm())
+    hooks = len(doc.callbacks._change_callbacks)
+    ref = weakref.ref(plot)
+    plot.cleanup()
+    assert len(doc.callbacks._change_callbacks) == hooks - 1
+    del plot
+    assert _collected(ref)
+
+
 def test_selection1d_gets_dataset_rows(session_doc):
     el = points(20_000)
     sel = hv.streams.Selection1D(source=el)
