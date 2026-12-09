@@ -50,10 +50,12 @@ Every package is released on its own by pushing a tag `<package>-v<version>`. Th
 | Tag | Workflow | Registry |
 |---|---|---|
 | `datashader-core-v*` | `release-crates.yml` | crates.io |
-| `datashader-wasm-v*` | `release-crates.yml` and `release-npm.yml` | crates.io and npm |
-| `datashader-js-v*` | `release-npm.yml` | npm |
+| `datashader-wasm-v*` | `release-crates.yml` and `release-npm.yml` | crates.io, npm and cdn.holoviz.org |
+| `datashader-js-v*` | `release-npm.yml` | npm and cdn.holoviz.org |
 | `datashader-rs-v*` | `release-datashader-rs.yml` | PyPI (wheels for Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64, and the sdist) |
-| `datashader-bokeh-v*` | `release-datashader-bokeh.yml` | PyPI |
+| `datashader-bokeh-v*` | `release-datashader-bokeh.yml` | PyPI and cdn.holoviz.org |
+
+After the registry publish, `release-cdn.yml` uploads the browser files to the `cdn.holoviz.org` S3 bucket, served at `https://cdn.holoviz.org/<package>/<version>/`: the npm packages' files as `npm pack` packed them for the release (so `dist/datashader.min.mjs` is at the same path as in the npm package), and datashader-bokeh's BokehJS extension from the wheel under `dist/`. `scripts/cdn.py` stages these files without rebuilding, sets each Content-Type and a one-year immutable Cache-Control, and refuses a version that already has files on the CDN. If an upload fails halfway, delete the partial `<package>/<version>/` prefix in the bucket before rerunning the job.
 
 The other crates are `publish = false`: datashader-py is the datashader-rs wheel, datashader-wgpu and datashader-wgsl are compiled into it (and datashader-wgsl's kernels into datashader-js as `src/wgsl.js`), and datashader-cuda is a benchmark and parity reference. `scripts/check_versions.py` fails if the publish flags and `PUBLISHED_CRATES` disagree.
 
@@ -69,7 +71,7 @@ Dependents resolve their siblings from the registry, so release in this order:
 
 1. Bump the version. The crates and datashader-rs share `version` in the root `Cargo.toml` (`[workspace.package]`), and the sibling pins in `[workspace.dependencies]` go with it. npm versions are in `crates/datashader-wasm/package.json` and `js/datashader-js/package.json` (and the dependency pins on each other and in `python/datashader-bokeh/extension/package.json`); run `npm install` afterwards to update `package-lock.json`. datashader-bokeh's version is in its `pyproject.toml` and `__init__.py`.
 2. Add the release to the package's CHANGELOG.md and replace `(unreleased)` in its heading with the date, e.g. `## 0.1.0 (2026-12-08)`. The tag check refuses a tag whose CHANGELOG section is missing or still unreleased.
-3. Run `scripts/release-check.sh`: version consistency, publish flags and CHANGELOG sections, `cargo publish --workspace --dry-run`, `npm pack --dry-run` for both npm packages, the datashader-rs wheel and sdist (including a wheel built from the sdist and an import of the wheel) and the datashader-bokeh sdist and wheel with `twine check`. CI runs the same script.
+3. Run `scripts/release-check.sh`: version consistency, publish flags and CHANGELOG sections, `cargo publish --workspace --dry-run`, `npm pack --dry-run` for both npm packages, the datashader-rs wheel and sdist (including a wheel built from the sdist and an import of the wheel), the datashader-bokeh sdist and wheel with `twine check`, and the list of files, Content-Types and keys the CDN upload would write (`dist/cdn`). CI runs the same script.
 4. Commit, then tag and push each tag in the order above, waiting for each release workflow to finish before the next tag:
 
    ```
@@ -105,3 +107,5 @@ The first tagged release then creates the project.
 2. Push `datashader-wasm-v0.1.0`, then `datashader-js-v0.1.0`. `release-npm.yml` publishes with the token and provenance.
 3. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
 4. Delete the `NPM_TOKEN` secret and the token. Later versions publish through OIDC with provenance.
+
+**cdn.holoviz.org** uses the HoloViz AWS credentials, the one exception to OIDC. Create an environment `cdn` with a required reviewer, restricted to tags matching `datashader-wasm-v*`, `datashader-js-v*` and `datashader-bokeh-v*`, and add the secrets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to it. The key needs `s3:ListBucket` and `s3:PutObject` on the `cdn.holoviz.org` bucket.

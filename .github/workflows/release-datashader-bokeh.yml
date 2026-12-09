@@ -1,6 +1,7 @@
 # Builds the datashader-bokeh sdist and wheel (the sdist carries the built BokehJS extension,
 # so neither needs Node to install) and publishes them to PyPI with trusted publishing for a
-# tag datashader-bokeh-v<version>.
+# tag datashader-bokeh-v<version>. After PyPI, release-cdn.yml uploads the extension from the
+# wheel to cdn.holoviz.org/datashader-bokeh/<version>/dist/.
 name: Release datashader-bokeh
 
 on:
@@ -45,6 +46,13 @@ jobs:
           cache: true
       - name: sdist and wheel, twine check
         run: pixi run -e bokeh dist-bokeh
+      # On a tag, --tag checks the wheel's version names the same CDN prefix before PyPI.
+      - name: Stage the CDN files from the wheel
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          python3 scripts/cdn.py stage datashader-bokeh dist/datashader-bokeh/datashader_bokeh-*.whl --out dist/cdn
+          python3 scripts/cdn.py upload dist/cdn --dry-run ${TAG:+--tag "$TAG"}
       - run: pixi run -e bokeh playwright install --with-deps chromium
       - name: tests (CPU backend, including the install from the wheel)
         run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
@@ -52,6 +60,11 @@ jobs:
         with:
           name: dist
           path: dist/datashader-bokeh/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdn
+          path: dist/cdn/
+          if-no-files-found: error
 
   publish:
     name: Publish to PyPI
@@ -70,3 +83,10 @@ jobs:
           path: dist
       - run: ls -l dist
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  cdn:
+    name: Upload to cdn.holoviz.org
+    needs: publish
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/release-cdn.yml
+    secrets: inherit

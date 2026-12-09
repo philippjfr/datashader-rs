@@ -2,6 +2,7 @@
 # Order: datashader-wasm before datashader-js, which depends on the published version.
 # Authentication is npm trusted publishing (OIDC). The NPM_TOKEN secret is only needed for a
 # package's very first publish, before its trusted publisher can be configured on npmjs.com.
+# After npm, release-cdn.yml uploads the package's files to cdn.holoviz.org/<package>/<version>/.
 name: Release npm
 
 on:
@@ -54,7 +55,27 @@ jobs:
       - run: npm run build
       - name: Node tests
         run: npm test --workspace "${{ needs.check.outputs.package }}"
+      # The CDN gets the tested build as npm packs it; --ignore-scripts skips the prepack rebuild.
+      - name: Stage the CDN files
+        env:
+          PACKAGE: ${{ needs.check.outputs.package }}
+        run: |
+          mkdir -p dist/npm
+          npm pack --ignore-scripts --workspace "$PACKAGE" --pack-destination dist/npm
+          python3 scripts/cdn.py stage "$PACKAGE" dist/npm/"$PACKAGE"-*.tgz --out dist/cdn
+          python3 scripts/cdn.py upload dist/cdn --tag "$GITHUB_REF_NAME" --dry-run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdn
+          path: dist/cdn/
+          if-no-files-found: error
       - name: Publish
         run: npm publish --workspace "${{ needs.check.outputs.package }}" --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  cdn:
+    name: Upload ${{ needs.check.outputs.package }} to cdn.holoviz.org
+    needs: [check, publish]
+    uses: ./.github/workflows/release-cdn.yml
+    secrets: inherit

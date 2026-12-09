@@ -29,7 +29,15 @@ fig.renderers.append(DatashaderRenderer(source=source, x="x", y="y", cmap="fire"
 save(fig, "points.html")
 ```
 
-`save`, `file_html` and `show` produce a page that works on its own: BokehJS, the extension and the data are inlined with INLINE resources. With CDN resources BokehJS comes from cdn.bokeh.org and the extension is still inlined, since it is not published to npm. `bokeh serve` apps work unchanged; the server serves the extension at `/static/extensions/datashader_bokeh/`.
+`save`, `file_html` and `show` produce a page that works on its own: BokehJS, the extension and the data are inlined with INLINE resources. With CDN resources BokehJS comes from cdn.bokeh.org and the extension is still inlined: Bokeh only loads an extension from a CDN when it is an npm package, from unpkg. `bokeh serve` apps work unchanged; the server serves the extension at `/static/extensions/datashader_bokeh/`.
+
+Each release's extension is also on cdn.holoviz.org, for pages that embed documents with `json_item` and load the scripts themselves (after BokehJS 3.10):
+
+```html
+<script src="https://cdn.holoviz.org/datashader-bokeh/0.1.0/dist/datashader_bokeh.min.js"></script>
+```
+
+`dist/datashader_bokeh.js` is the unminified build and `dist/build-info.json` records the Bokeh version it was built against.
 
 ## Properties
 
