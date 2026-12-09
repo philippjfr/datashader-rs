@@ -17,6 +17,7 @@ use crate::{Axis, Error, Float, Kind, LayoutKind, Output, Reduction, Strategy, T
 pub(crate) const MIN_CHUNK: usize = 1 << 16;
 
 /// Threads a parallel call spreads over.
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))]
 pub(crate) fn threads() -> usize {
     #[cfg(feature = "parallel")]
     return rayon::current_num_threads();
@@ -90,12 +91,30 @@ fn accumulate<L: Layout, T: Float>(
     g
 }
 
+#[cfg(feature = "parallel")]
+fn chunk_size(len: usize, cells: usize) -> usize {
+    let min = len.div_ceil(threads()).max(MIN_CHUNK).max(cells);
+    // Spread the remainder over whole chunks instead of giving it a grid of its own.
+    len.div_ceil((len / min).max(1)).max(1)
+}
+
+/// How many grids of `cells` cells a parallel grid pass over `len` points allocates.
+pub(crate) fn grid_count(len: usize, cells: usize) -> usize {
+    #[cfg(feature = "parallel")]
+    return len.div_ceil(chunk_size(len, cells)).max(1);
+    #[cfg(not(feature = "parallel"))]
+    return {
+        let _ = (len, cells);
+        1
+    };
+}
+
 /// Row ranges, at most one per thread, each with its own grid of `cells` cells. A range
 /// holds at least `cells` points: below that, clearing and merging its grid costs more than
 /// accumulating the points (a zoomed-in view over a large canvas).
 #[cfg(feature = "parallel")]
 pub(crate) fn chunks(len: usize, cells: usize) -> Vec<Range<usize>> {
-    let size = len.div_ceil(threads()).max(MIN_CHUNK).max(cells);
+    let size = chunk_size(len, cells);
     (0..len)
         .step_by(size)
         .map(|s| s..(s + size).min(len))
@@ -111,6 +130,8 @@ fn grid<L: Layout, T: Float>(
     parallel: bool,
 ) -> Output {
     let cells = ax.n * ay.n;
+    // With a single grid, waking the pool for it and for a parallel finish only adds latency.
+    let parallel = parallel && grid_count(xs.len(), cells) > 1;
     #[cfg(feature = "parallel")]
     let mut grids: Vec<L> = if parallel {
         chunks(xs.len(), cells)
@@ -243,6 +264,9 @@ pub(crate) fn count_cat<T: Float>(
             if let Some(out) = crate::tiled::count_cat(xs, ys, codes, ncat, (ax, ay), tuning) {
                 return out;
             }
+        }
+        if grid_count(xs.len(), ax.n * ay.n * ncat) == 1 {
+            return Ok(accumulate_cat(xs, ys, codes, ncat, ax, ay));
         }
         return Ok(chunks(xs.len(), ax.n * ay.n * ncat)
             .into_par_iter()
