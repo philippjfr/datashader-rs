@@ -1710,6 +1710,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       } else {
         console.error("DatashaderRenderer failed:", error)
         this.last_key = key
+        // The markers belong to a view this frame left; the last image is drawn instead.
+        this.leave_points(null)
       }
     } finally {
       this.busy = false
