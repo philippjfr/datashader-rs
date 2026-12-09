@@ -139,7 +139,8 @@ class DatashaderRenderer(Renderer):
     """Aggregates the points of a ``ColumnDataSource`` onto the plot frame and shades them.
 
     The browser aggregates at the frame size times the device pixel ratio on every range
-    change, on WebGPU when available and on the CPU otherwise.
+    change, on WebGPU when available and on the CPU otherwise, at a lower resolution when that
+    aggregate would take more than ``max_client_bytes``.
 
     With ``aggregation="server"`` the points stay on the server: on every range or size change
     the browser sends an ``aggregate_request`` and draws the aggregate the server answers
@@ -293,6 +294,16 @@ class DatashaderRenderer(Renderer):
         "(one plane per category of a count_cat aggregate, three for a predominance summary, two for "
         "entropy, one otherwise). The default is half the smallest storage binding WebGPU guarantees, "
         "so frames shade on the GPU. None for no limit.",
+    )
+    max_client_bytes = Nullable(
+        Int,
+        help="Client mode: most bytes the aggregates of a frame may take in the browser, three times one "
+        "aggregate while a selection is shown. count_cat shaded with shading='mix' takes 16 bytes per pixel; "
+        "with predominance, entropy or a positive color_baseline it takes 4 per category and pixel (a "
+        "1900x900 frame of 77 categories needs 520 MB). A view that needs more, or more than a WebGPU "
+        "storage buffer can hold on this device, is aggregated at a lower resolution with the same aspect, "
+        "below one pixel per CSS pixel if need be, and drawn scaled to the canvas. None uses 192 MB, less "
+        "on devices that report under 8 GB of memory (24 MB per GB).",
     )
     data_bounds = Nullable(
         Tuple(Float, Float, Float, Float),

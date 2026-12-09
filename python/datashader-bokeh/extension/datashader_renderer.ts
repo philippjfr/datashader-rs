@@ -85,6 +85,9 @@ export type RenderStats = {
   // first and its exact frame (the last STAGE_TRACE requests).
   previews: number
   stages: StageTrace[]
+  // Client mode: width and height of the aggregate made last, and the bytes it had to fit in.
+  client_size: [number, number] | null
+  client_limit: number | null
   // Zoom-to-points: switches between the aggregate and points_renderer, updates of its
   // source, the rows shown as markers, and the ms of the last visible-rows pass and of the last switch (from the paint
   // that started it to the frame that showed the other state).
@@ -108,6 +111,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
     local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
     local_hovers: 0, hover_requests: 0, server_hovers: 0, previews: 0, stages: [],
+    client_size: null, client_limit: null,
     points_switches: 0, points_fills: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
   }
 
@@ -116,6 +120,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly gpu_canvas = document.createElement("canvas")
   private gpu_summary: {src: ds.Aggregate, agg: ds.Aggregate} | null = null
   private gpu_summary_failed = false
+  private gpu_limit: Promise<number | null> | null = null
+  private client_budget = 1
   // Device-loss recovery: each loss drops what was resident on the device and the next frame
   // uploads again. More than MAX_LOSSES within LOSS_WINDOW_MS means the GPU is unstable, and
   // the view stays on datashader-js's fallback backend for the rest of its life.
@@ -243,6 +249,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.request_paint()
     })
     this.connect(pr.resident_region.change, () => this.request_paint())
+    this.connect(pr.max_client_bytes.change, () => this.request_paint())
     this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.selection.change, () => {
@@ -853,7 +860,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
 
     const {points_renderer, points_threshold} = this.model
-    const key = JSON.stringify([view, this.model.agg, this.shade_options(), this.selection_style_key(),
+    const key = JSON.stringify([view, this.model.agg, this.model.max_client_bytes, this.shade_options(), this.selection_style_key(),
                                 points_renderer?.id ?? null, points_threshold])
     if (key == this.last_key && !this.data_dirty && this.streams.length == 0) {
       this.mark_finished()
@@ -1286,16 +1293,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const below = await layer(unselected, model.nonselection_color)
     const above = await layer(selected, model.selection_color)
-    const canvas = new OffscreenCanvas(above.width, above.height)
+    const canvas = new OffscreenCanvas(Math.max(above.width, below.width), Math.max(above.height, below.height))
     const ctx = canvas.getContext("2d")!
     if (opts.background != null) {
       ctx.fillStyle = opts.background
       ctx.fillRect(0, 0, canvas.width, canvas.height)
     }
     ctx.globalAlpha = model.nonselection_alpha
-    ctx.drawImage(below, 0, 0)
+    // A layer that fell back to counts on the CPU may have been aggregated smaller.
+    ctx.drawImage(below, 0, 0, canvas.width, canvas.height)
     ctx.globalAlpha = 1
-    ctx.drawImage(above, 0, 0)
+    ctx.drawImage(above, 0, 0, canvas.width, canvas.height)
     below.close()
     above.close()
     return createImageBitmap(canvas)
@@ -1316,22 +1324,26 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   // Colour sums depend on the colour key, so a new key aggregates again.
-  private local_agg_key(view: View): string {
+  private local_agg_key(view: View, size: [number, number] | null): string {
     const agg = this.local_agg()
     const {colorKey, categoryNames} = this.shade_options()
-    return JSON.stringify([view, agg, agg == "color_sum" ? [colorKey, categoryNames] : null])
+    return JSON.stringify([view, size, agg, agg == "color_sum" ? [colorKey, categoryNames] : null])
   }
 
-  private async aggregate_points(points: Points, view: View,
+  private async aggregate_points(points: Points, view: View, size: [number, number],
       extra: {selection?: ds.Selection, selectionMode?: "selected" | "unselected", colorKey?: string[]} = {}): Promise<Aggregate> {
-    const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
+    const canvas = this.client_canvas(view, size)
     const {colorKey, categoryNames} = this.shade_options()
     const opts = {agg: this.local_agg(), keepOnGpu: this.gpu, colorKey, categoryNames, ...extra}
     const aggregate = await canvas.points(points, null, opts)
     // Shading on the CPU takes datashader's default color_baseline, the smallest count of any
     // pixel and category, which the sums only know once a pixel lacks a category.
     if (aggregate.agg == "color_sum" && !aggregate.isGpu && ds.colorSumNeedsCounts(aggregate, this.model.color_baseline) != null) {
-      return canvas.points(points, null, {...opts, agg: "count_cat"})
+      // The counts take ncat words per pixel where the sums took four, so they may need a
+      // smaller canvas to stay within the same budget.
+      const [w, h] = capped_frame_size(view.w, view.h, null, this.client_budget, client_bytes_per_pixel("count_cat", points.ncat))
+      const counts = w == size[0] && h == size[1] ? canvas : this.client_canvas(view, [w, h])
+      return counts.points(points, null, {...opts, agg: "count_cat"})
     }
     return aggregate
   }
@@ -1646,6 +1658,33 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   // Not `render`, which DOMView already defines.
+  // Client mode: the aggregate size for the view, its device pixels shrunk with their aspect
+  // only as far as needed for `parts` aggregates to fit in max_client_bytes together (a shown
+  // selection keeps three: all rows, selected and unselected) and, on WebGPU, for each to fit
+  // in one storage buffer, whose limit is often far lower on mobile GPUs. Drawn scaled up, a
+  // smaller aggregate costs resolution instead of failing.
+  private async client_size(view: View, points: Points, parts: number): Promise<[number, number]> {
+    let budget = Math.floor((this.model.max_client_bytes ?? default_client_bytes())/parts)
+    if (points.backend == "webgpu") {
+      this.gpu_limit ??= ds.gpuInfo().then((info) => info == null ? null : Math.min(info.maxStorageBufferBindingSize, info.maxBufferSize))
+      const limit = await this.gpu_limit
+      if (limit != null) {
+        budget = Math.min(budget, limit)
+      }
+    }
+    this.client_budget = Math.max(1, budget)
+    this.stats.client_limit = budget
+    return capped_frame_size(view.w, view.h, null, this.client_budget, client_bytes_per_pixel(this.local_agg(), points.ncat))
+  }
+
+  private client_canvas(view: View, [width, height]: [number, number]): ds.Canvas {
+    // The size already fits max_client_bytes, which may be set above datashader-js's limit.
+    const memoryLimit = Math.max(ds.DEFAULT_MEMORY_LIMIT, this.model.max_client_bytes ?? 0)
+    const canvas = new ds.Canvas({width, height, xRange: view.xr, yRange: view.yr, backend: this.backend, memoryLimit})
+    this.stats.client_size = [width, height]
+    return canvas
+  }
+
   private async ds_render(view: View, key: string): Promise<void> {
     this.busy = true
     const started = performance.now()
@@ -1654,7 +1693,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // In server mode the aggregate is the one received last, for the view it was requested for.
       const points = this.server ? null : await this.ensure_points()
       const shown = points != null ? this.visible_points(view) : null
-      const agg_key = this.local_agg_key(view)
+      const mask = points != null ? this.display_selection(points) : null
+      const size = points != null ? await this.client_size(view, points, mask != null ? 3 : 1) : null
+      const agg_key = this.local_agg_key(view, size)
       if (shown != null) {
         this.show_points(shown.rows, shown.box, started)
         // The markers need no aggregate, and DatashaderHoverTool reads their rows instead.
@@ -1669,7 +1710,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const t0 = performance.now()
       if (points != null && (this.aggregate == null || this.agg_key != agg_key)) {
         this.drop_aggregate()
-        this.aggregate = await this.aggregate_points(points, view)
+        this.aggregate = await this.aggregate_points(points, view, size!)
         this.agg_key = agg_key
         this.stats.aggregations++
       }
@@ -1683,7 +1724,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (this.server && summary_shading != null) {
         aggregate = await this.summary_on_gpu(aggregate) ?? aggregate
       }
-      const mask = points != null ? this.display_selection(points) : null
       const sel_key = JSON.stringify([agg_key, this.selection_seq, model.selection_color, model.nonselection_color])
       if (mask == null) {
         this.drop_sel_aggs()
@@ -1691,9 +1731,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.drop_sel_aggs()
         // Colour sums of a layer drawn in one colour are summed with that colour.
         const layer_key = (color: Color | null) => color == null ? {} : {colorKey: this.uniform_key(points!.ncat, color)}
-        const selected = await this.aggregate_points(points!, view,
+        const selected = await this.aggregate_points(points!, view, size!,
           {selection: mask, selectionMode: "selected", ...layer_key(model.selection_color)})
-        const unselected = await this.aggregate_points(points!, view,
+        const unselected = await this.aggregate_points(points!, view, size!,
           {selection: mask, selectionMode: "unselected", ...layer_key(model.nonselection_color)})
         this.sel_aggs = {key: sel_key, selected, unselected}
         this.stats.aggregations += 2
@@ -1798,6 +1838,34 @@ function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominanc
     return 2*4
   }
   return agg == "count_cat" ? Math.max(1, ncat)*4 : 4
+}
+
+// Default for max_client_bytes: well under datashader-js's hard limit, since the aggregate is
+// one allocation next to the points and the page, and less on devices that report little memory
+// (navigator.deviceMemory, Chromium only, in GB rounded and capped at 8).
+const CLIENT_BYTES = 192*2**20
+const CLIENT_BYTES_PER_GB = 24*2**20
+
+function default_client_bytes(): number {
+  const gb = (navigator as {deviceMemory?: number}).deviceMemory
+  const bytes = gb != null && gb > 0 ? Math.min(CLIENT_BYTES, gb*CLIENT_BYTES_PER_GB) : CLIENT_BYTES
+  return Math.min(bytes, ds.DEFAULT_MEMORY_LIMIT)
+}
+
+// Bytes per pixel of an aggregate made in the browser, the largest any backend holds: the four
+// planes of colour sums, ncat counters of a count_cat, plus a float for entropy and purity, and
+// five words of a WebGPU sum or mean.
+function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
+  if (agg == "color_sum") {
+    return 4*4
+  }
+  if (agg == "count_cat") {
+    return Math.max(1, ncat)*4
+  }
+  if (agg == "entropy" || agg == "purity") {
+    return (Math.max(1, ncat) + 1)*4
+  }
+  return agg == "sum" || agg == "mean" ? 5*4 : 4
 }
 
 // The largest size with the aspect of w x h whose pixels and bytes stay within the caps;
@@ -1988,6 +2056,7 @@ export namespace DatashaderRenderer {
     server_pixel_ratio: p.Property<number | null>
     max_server_pixels: p.Property<number | null>
     max_server_bytes: p.Property<number | null>
+    max_client_bytes: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
     bandwidth_probe: p.Property<string | null>
@@ -2056,6 +2125,7 @@ export class DatashaderRenderer extends Renderer {
       server_pixel_ratio: [ Nullable(Float), null ],
       max_server_pixels: [ Nullable(Int), 4_000_000 ],
       max_server_bytes: [ Nullable(Int), 64*2**20 ],
+      max_client_bytes: [ Nullable(Int), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],
       bandwidth_probe: [ Nullable(Str), null ],
