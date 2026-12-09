@@ -26,3 +26,16 @@ def calls(monkeypatch):
     monkeypatch.setattr(dsr, "points_count_cat", wrap("rust", dsr.points_count_cat))
     yield counts
     dsr.unregister()
+
+
+@pytest.fixture
+def always_accelerate(monkeypatch):
+    """Lifts the size thresholds below which `datashader_rs.datashader` leaves calls to
+    datashader for speed, so small test frames take the Rust path. Returns the defaults."""
+    pytest.importorskip("datashader")
+    import datashader_rs.datashader as dsr
+
+    defaults = {"BY_MIN_ROWS": dsr.BY_MIN_ROWS, "MIN_POINTS_PER_PIXEL": dsr.MIN_POINTS_PER_PIXEL}
+    monkeypatch.setattr(dsr, "BY_MIN_ROWS", 0)
+    monkeypatch.setattr(dsr, "MIN_POINTS_PER_PIXEL", {})
+    return defaults

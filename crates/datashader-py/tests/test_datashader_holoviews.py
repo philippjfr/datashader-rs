@@ -11,6 +11,11 @@ hv = pytest.importorskip("holoviews")
 from holoviews.operation.datashader import datashade, rasterize  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _accelerate_small_frames(always_accelerate):
+    pass
+
+
 @pytest.fixture(scope="module")
 def df():
     rng = np.random.default_rng(0)

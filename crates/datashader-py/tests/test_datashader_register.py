@@ -14,7 +14,7 @@ DATASHADER_PIPELINE = bypixel.pipeline._lookup[pd.DataFrame]
 
 
 @pytest.fixture(autouse=True)
-def registered(calls):
+def registered(calls, always_accelerate):
     dsr.register()
 
 
@@ -200,6 +200,33 @@ INELIGIBLE = {
         df, "x", "y", ds.by(ds.category_binning("v", -2, 2, 4), ds.count())
     ),
 }
+
+
+@pytest.mark.parametrize(
+    ("name", "rows", "rust"),
+    [
+        ("by", 10_000, False),
+        ("count_cat", 10_000, False),
+        ("sum", 1_100, False),
+        ("any", 1_100, False),
+        ("any_v", 1_100, False),
+        ("sum", 1_300, True),
+        ("any", 1_300, True),
+        ("count", 100, True),
+        ("mean", 100, True),
+    ],
+)
+def test_small_calls_that_datashader_answers_as_fast_stay_there(
+    monkeypatch, calls, always_accelerate, name, rows, rust
+):
+    for attr, default in always_accelerate.items():
+        monkeypatch.setattr(dsr, attr, default)
+    df = _frame(n=rows, seed=7)
+    canvas = ds.Canvas(20, 20, x_range=(-3, 5), y_range=(-3, 5))
+    want = _reference(lambda: canvas.points(df, "x", "y", REDUCTIONS[name]()))
+    got = canvas.points(df, "x", "y", REDUCTIONS[name]())
+    assert calls == ({"original": 0, "rust": 1} if rust else {"original": 1, "rust": 0})
+    _assert_same(got, want, name)
 
 
 @pytest.mark.parametrize("case", INELIGIBLE)

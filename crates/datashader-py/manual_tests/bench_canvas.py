@@ -15,11 +15,10 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-REPEATS = 5
 RANGE = (-4.0, 4.0)
 
 
-def median_of(fn, repeats=REPEATS):
+def median_of(fn, repeats):
     times = []
     for _ in range(repeats):
         start = time.perf_counter()
@@ -42,8 +41,9 @@ def frame(n):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sizes", type=float, nargs="+", default=[1e6, 1e7])
+    parser.add_argument("--sizes", type=float, nargs="+", default=[1e5, 1e6, 1e7])
     parser.add_argument("--canvases", nargs="+", default=["800x600", "2000x1500"])
+    parser.add_argument("--repeats", type=int, default=21)
     args = parser.parse_args()
 
     aggs = {"count": ds.count, "mean": lambda: ds.mean("v"), "by(count)": lambda: ds.by("c")}
@@ -57,10 +57,10 @@ def main():
             for name, agg in aggs.items():
                 run = partial(cvs.points, df, "x", "y", agg())
                 want = run()
-                t_ds = median_of(run)
+                t_ds = median_of(run, args.repeats)
                 with dsr.accelerated():
                     got = run()
-                    t_rs = median_of(run)
+                    t_rs = median_of(run, args.repeats)
                 xr.testing.assert_allclose(got, want, rtol=1e-9)
                 print(
                     f"{size:>7.0e} {canvas:>10} {name:>10} {t_ds * 1e3:>9.1f}ms "

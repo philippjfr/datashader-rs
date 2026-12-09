@@ -26,6 +26,15 @@ __all__ = ["accelerated", "is_registered", "register", "unregister"]
 
 _original = None
 
+# Calls that datashader's single-threaded loop answers as fast stay with datashader. Measured
+# on an 18-core Apple M5 Pro from 1e5 to 1e7 points at 300x300 to 2000x1500:
+# - by(count) below 4e6 rows: the per-category grid is a memory-bound scatter either way,
+#   and only the parallel tiled pass pulls ahead.
+# - sum and any below 3 points a pixel: sum is the same f64 scatter as datashader's, and any
+#   is a count plus a pass over the grid where datashader only writes booleans.
+BY_MIN_ROWS = 4_000_000
+MIN_POINTS_PER_PIXEL = {"sum": 3, "any": 3}
+
 
 def _lookup():
     import datashader.data_libraries.pandas  # noqa: F401  (registers the pandas pipeline)
@@ -110,6 +119,10 @@ def _plan(df, canvas, glyph, agg):
         return None
 
     kind = type(agg)
+    if kind.__name__ in MIN_POINTS_PER_PIXEL:
+        pixels = canvas.plot_width * canvas.plot_height
+        if len(df) < MIN_POINTS_PER_PIXEL[kind.__name__] * pixels:
+            return None
     if kind in (rd.count, rd.any):
         if agg.column is not None and agg.column not in df.columns:
             return None
@@ -123,6 +136,8 @@ def _plan(df, canvas, glyph, agg):
         if type(agg.categorizer) is not rd.category_codes:
             return None
         if type(inner) is not rd.count or inner.column is not None:
+            return None
+        if len(df) < BY_MIN_ROWS:
             return None
         return ("count_cat", agg.cat_column, False)
     return None
