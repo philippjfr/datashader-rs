@@ -53,12 +53,15 @@ WAIT_UPLOADS_GT = (
 )
 
 
-def open_page(browser, url, dpr=1, requests=None):
+def open_page(browser, url, dpr=1, requests=None, init_script=None):
     """Open `url`, wait for the first frame and collect console and page errors in page.errors.
 
-    If `requests` is a list, every URL the page requests is appended to it.
+    If `requests` is a list, every URL the page requests is appended to it. `init_script` runs
+    in the page before its own scripts.
     """
     pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
+    if init_script is not None:
+        pg.add_init_script(init_script)
     if requests is not None:
         pg.on("request", lambda r: requests.append(r.url))
     errors = []

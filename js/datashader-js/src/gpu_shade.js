@@ -15,6 +15,7 @@
 // crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
 
 import { hueChroma } from './oklab.js';
+import { GpuValidationError } from './gpu_spread.js';
 import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL } from './wgsl.js';
 
 const WG = 256;
@@ -433,8 +434,12 @@ export class GpuShader {
   async encodePostPasses(texture, bufs, agg, { spread, background, premultiplied, ts }) {
     const { ctx } = this;
     const { device } = ctx;
-    // newPass hands out a one-pass recorder; flush submits it and waits for the GPU.
+    // newPass hands out a one-pass recorder; flush submits it and waits for the GPU. Every
+    // pass binds the target texture, so each runs in a validation error scope: an unusable
+    // canvas texture would otherwise only show up as an uncaptured error and a blank canvas.
+    // The recorder is filled and submitted without an await, so no other work lands in the scope.
     const newPass = (last = false) => {
+      device.pushErrorScope('validation');
       const enc = device.createCommandEncoder();
       return {
         enc,
@@ -456,7 +461,10 @@ export class GpuShader {
         rec.enc.copyBufferToBuffer(ts.resolve, 0, ts.read, 0, 16);
       }
       device.queue.submit([rec.enc.finish()]);
+      const scope = device.popErrorScope().catch(() => null);
       await ctx.workDone();
+      const error = await scope;
+      if (error) throw new GpuValidationError(error.message);
     };
     return ctx.spread.encodePost(texture, bufs, {
       width: agg.width,
