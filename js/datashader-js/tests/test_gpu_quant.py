@@ -9,7 +9,7 @@ from conftest import enable_wasm, enable_worker
 
 pytestmark = pytest.mark.gpu
 
-AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
+AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "predominance", "entropy_count"]
 
 RUN = """async ({views, deep, aggs}) => {
   const get = async (k, T) => new T(await (await fetch(`/_cols/${k}`)).arrayBuffer());
@@ -38,15 +38,17 @@ RUN = """async ({views, deep, aggs}) => {
     return {rows, x: rows.map((r) => x[r]), y: rows.map((r) => y[r])};
   };
   // Compared here: the grids are too large to send back whole. Sums and means may differ by
-  // the GPU's fixed-point rounding.
+  // the GPU's fixed-point rounding, and the 12-bit entropy of entropy_count by one step (float32
+  // on the GPU).
   const diff = (agg, a, b) => {
     const tol = agg === 'sum' || agg === 'mean';
+    const slack = agg === 'entropy_count' ? 1 : 0;
     let bad = 0, total = 0;
     for (let i = 0; i < a.length; i++) {
       const [p, r] = [a[i], b[i]];
       if (p === p) total += 1;
       if (p !== p || r !== r) { if ((p !== p) !== (r !== r)) bad++; continue; }
-      if (tol ? Math.abs(p - r) > 1e-4 + 1e-5 * Math.abs(r) : p !== r) bad++;
+      if (tol ? Math.abs(p - r) > 1e-4 + 1e-5 * Math.abs(r) : Math.abs(p - r) > slack) bad++;
     }
     return {bad, total, len: a.length === b.length};
   };

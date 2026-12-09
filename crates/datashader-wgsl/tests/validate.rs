@@ -49,7 +49,13 @@ fn entry_points() {
             "cell_cat",
             "max_key",
             "min_key",
-            "sum_fixed"
+            "sum_fixed",
+            "pred_count",
+            "ent_count",
+            "pred_merge",
+            "ent_merge",
+            "pred_finish",
+            "ent_finish"
         ]
     );
     assert_eq!(entries(RESOLVE), ["resolve"]);

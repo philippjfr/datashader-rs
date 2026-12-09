@@ -80,11 +80,14 @@ DOWNSTREAM = """async () => {
       r.push({agg, backend: a.backend, type: a.data.constructor.name, ncat: a.ncat,
                dropped: a.dropped, hasTiming: a.timings.aggregate_ms >= 0,
                data: Array.from(a.data).map(String).join(',')});
+      // The summaries of count_cat shade with their own shading.
+      const shading = {predominance: 'predominance', entropy_count: 'entropy'}[agg];
       for (const how of ['eq_hist', 'linear', 'log']) {
-        const opts = {how, background: '#000000', spread: {mode: 'dynspread', maxPx: 2}};
+        const opts = {how, background: '#000000', spread: {mode: 'dynspread', maxPx: 2}, ...(shading && {shading})};
         const {image, px} = ds.shadeWithInfo(a, opts);
         r.push({agg, how, px, image: Array.from(image.data).join(',')});
       }
+      if (shading) continue;
       const spread = agg === 'count_cat'
         ? ds.spreadAggregate(a.data, W, H, {px: 1, ncat: 4})
         : ds.dynspreadAggregate(a.data, W, H, {maxPx: 2});
