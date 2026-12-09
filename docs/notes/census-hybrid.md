@@ -81,6 +81,48 @@ deflated to a little more than its starting buffer lost output when the sync flu
 the same view always encoded to the same broken stream (the 2930x1780 frame zooming out of the
 Manhattan box, for one). Each piece now gets a buffer for its worst case.
 
+## Server frames on the GPU
+
+Since the decode moved to a Web Worker, the CPU shade was the last step of a server frame on the
+main thread. With WebGPU the renderer now copies each decoded frame to the device
+(`uploadAggregate`) and shades it there, as it already did for the predominance and entropy
+summaries. Measured on a MacBook (Apple M5 Pro, 48 GB, Metal, headless Chromium, dpr 2) with
+`trace.py` against a plain server-mode app (no ViewportHybrid): 1e7 synthetic census-like points
+in the census coordinates, 5 categories, frames asked for at the device ratio with the frame
+caps lifted, so every frame is 2930x1780x5 (104 MB decoded, 4.4 MB on the wire at full extent);
+and the fetal atlas (4.06M cells, 77 categories) at the default caps (598x363x77, 67 MB). 28 and
+14 gestures, eq_hist and mix shading:
+
+| | longest main-thread task | longest frame gap | shade (median / max) | settled (median) |
+|---|---|---|---|---|
+| census, main (CPU shade) | 156 ms (22 of 28 gestures over 50 ms) | 150 ms | 62 / 146 ms | 199 ms |
+| census, GPU shade | none over 50 ms | 16.8 ms | 21 / 35 ms + 5 ms copy | 118 ms |
+| atlas, main (CPU shade) | 109 ms (4 of 14) | 100 ms | 38 / 96 ms | 109 ms |
+| atlas, GPU shade | none over 50 ms | 16.8 ms | 10 / 35 ms + 4 ms copy | 95 ms |
+
+Shade times are wall times including the snapshot; the GPU's first frame also compiles its
+pipelines (431 ms, asynchronous). The worker decode takes 56 ms median and up to 290 ms for the
+census frames, off the main thread in both builds. The M5's CPU shade (62 ms median) is much
+faster than the 300-560 ms measured above, so main's stalls are about 150 ms here rather than the
+desktop's 870 ms. The desktop is not measured with this change (its census data is unavailable).
+
+Colour sums instead of counts for count_cat frames (4 planes whatever the number of
+categories, as client mode aggregates since #77) pay off with many categories only: the same
+counts encoded as 4 planes take
+
+| frame | counts: decoded / wire / decode | colour sums: decoded / wire / decode |
+|---|---|---|
+| census 2930x1780x5, full extent | 104 / 4.4 MB / 163 ms | 83 / 9.7 MB / 158 ms |
+| census 2930x1780x5, Manhattan | 104 / 1.2 MB / 131 ms | 83 / 2.2 MB / 115 ms |
+| atlas 900x546x77 | 151 / 1.5 MB / 180 ms | 7.9 / 1.1 MB / 17 ms |
+| atlas 600x364x77 | 67 / 0.76 MB / 99 ms | 3.5 / 0.58 MB / 8 ms |
+
+(Node 26, `decodeAggregate` on the main thread, best of the shuffle and shuffle+delta filters for
+the sums.) Sums of colour channels compress worse than sparse counts, so 5 categories would send
+twice the bytes; 77 categories would decode 10x faster and need a 19x smaller frame on the device,
+which would also lift the cap that makes atlas frames 598x363. That needs a colour_sum wire
+reduction, the colour key in the request, and the hover's category counts from the server.
+
 ## Physical spatial ordering
 
 Sorting the columns themselves by a space-filling curve turns a view into a few contiguous row

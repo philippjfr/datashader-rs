@@ -44,9 +44,9 @@ AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
 # keep their totals and at most this many cells differ. In deep zooms where it reads the
 # float32 residuals of the offsets (gpu_precise), it bins and clips at the view bounds more
 # finely than the float32 rule, so there only the shape is held (on the edges dataset about
-# 2900 cells and the count totals differ). It also shades on the GPU, which differs from the
-# CPU shade a server aggregate gets by up to 2 levels per channel with viridis and
-# `how="linear"` (1 with a grey ramp, test_gpu_shade.py).
+# 2900 cells and the count totals differ). Server frames shade on the backend the page asks
+# for, so with WebGPU both modes shade on the GPU. Client count_cat is kept as colour sums and a
+# server one as counts, whose pixels are held to WEBGPU_SHADE_LEVELS.
 WEBGPU_EDGE_CELLS = 16
 WEBGPU_SHADE_LEVELS = 2
 
@@ -104,7 +104,7 @@ APP = textwrap.dedent(
     kw = dict(x="x", y="y", values="v", category="cat", categories=parity.CATEGORIES, agg=agg, how="linear",
               origin=data_origin(data["x"], data["y"]))
     if mode == "server":
-        r = DatashaderRenderer(aggregation="server", data_bounds=(x0, x1, y0, y1), **kw)
+        r = DatashaderRenderer(aggregation="server", data_bounds=(x0, x1, y0, y1), backend=args["backend"], **kw)
         ncat = len(parity.CATEGORIES)
         codes = np.where(data["cat"] < ncat, data["cat"], -1)
         cat = pd.Categorical.from_codes(codes, categories=parity.CATEGORIES)
@@ -122,7 +122,7 @@ APP = textwrap.dedent(
 def parity_server(tmp_path_factory):
     d = tmp_path_factory.mktemp("parity_app")
     (d / "main.py").write_text(APP.format(fixtures=str(FIXTURES)))
-    with bokeh_serve(d, "?dataset=blobs&agg=count&mode=server") as server:
+    with bokeh_serve(d, "?dataset=blobs&agg=count&mode=server&backend=cpu") as server:
         yield server
 
 
@@ -190,7 +190,7 @@ def describe(a, b):
 def test_server_and_client_draw_the_same(browser, parity_server, name, agg, backend):
     url, _ = parity_server
     client = open_raw(browser, f"{url}?dataset={name}&agg={agg}&mode=client&backend={backend}")
-    srv = open_raw(browser, f"{url}?dataset={name}&agg={agg}&mode=server")
+    srv = open_raw(browser, f"{url}?dataset={name}&agg={agg}&mode=server&backend={backend}")
     try:
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=60000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=60000)
