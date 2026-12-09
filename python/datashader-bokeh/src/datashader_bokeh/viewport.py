@@ -276,7 +276,7 @@ class ViewportHybrid:
             serve_rows = service is not None and index is None
         if serve_rows and service is not None:
             renderer.on_selection_request(service.select)
-            renderer.on_hover_request(service.nearest_rows)
+            renderer.on_hover_request(service.nearest_rows, cells=service.cell_counts)
 
     def _client_budget(self):
         r = self.renderer

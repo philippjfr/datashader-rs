@@ -89,6 +89,10 @@ code_enum! {
         /// [`SummaryKind::Entropy`](crate::mixing::SummaryKind): two u32 planes, the totals and
         /// the entropies in 12 bits.
         EntropyCount = 9 => "entropy_count",
+        /// [`ColorSumGrid`](crate::color_sum::ColorSumGrid) of a count_cat aggregate: `ncat`
+        /// is the number of categories and the u32 payload holds four planes, the totals and
+        /// the sums of the red, green and blue components of the category colours.
+        ColorSum = 10 => "color_sum",
     }
 }
 
@@ -174,9 +178,18 @@ impl Meta {
 impl WireReduction {
     /// Payload elements per pixel: `ncat` for count_cat, the planes of a summary, otherwise 1.
     pub fn values_per_pixel(self, ncat: u32) -> u64 {
-        match self.summary() {
-            Some(kind) => kind.planes() as u64,
+        match self.planes() {
+            Some(planes) => planes as u64,
             None => ncat.max(1) as u64,
+        }
+    }
+
+    /// The planes of a planar reduction (a summary or colour sums), each `height * width`
+    /// u32 values with the totals first; None for the others.
+    pub fn planes(self) -> Option<usize> {
+        match self {
+            Self::ColorSum => Some(crate::color_sum::COLOR_SUM_PLANES),
+            _ => self.summary().map(|kind| kind.planes()),
         }
     }
 
@@ -191,13 +204,15 @@ impl WireReduction {
 
     /// Whether `ncat` is the number of categories (positive) rather than 0.
     pub fn has_categories(self) -> bool {
-        self == Self::CountCat || self.summary().is_some()
+        self == Self::CountCat || self.planes().is_some()
     }
 }
 
 fn check_ncat(reduction: WireReduction, ncat: u32) -> Result<(), String> {
     if reduction.has_categories() != (ncat > 0) {
-        return Err("ncat must be positive for count_cat and summaries and 0 otherwise".into());
+        return Err(
+            "ncat must be positive for count_cat, summaries and colour sums and 0 otherwise".into(),
+        );
     }
     if reduction.summary().is_some() && ncat as usize > crate::mixing::SUMMARY_MAX_CATEGORIES {
         return Err(format!(
@@ -233,8 +248,8 @@ impl Header {
     /// `[height, width]`, `[height, width, ncat]` for count_cat, or `[planes, height, width]`
     /// for a summary.
     pub fn shape(&self) -> Vec<usize> {
-        if let Some(kind) = self.reduction.summary() {
-            return vec![kind.planes(), self.height as usize, self.width as usize];
+        if let Some(planes) = self.reduction.planes() {
+            return vec![planes, self.height as usize, self.width as usize];
         }
         let mut s = vec![self.height as usize, self.width as usize];
         if self.ncat > 0 {
@@ -441,7 +456,7 @@ impl std::error::Error for WireError {}
 
 fn check_combination(reduction: WireReduction, dtype: Dtype, filters: u8) -> Result<(), WireError> {
     let counts = matches!(reduction, WireReduction::Count | WireReduction::CountCat)
-        || reduction.summary().is_some();
+        || reduction.planes().is_some();
     if counts != (dtype == Dtype::U32) {
         return Err(WireError::InvalidCombination(format!(
             "{reduction} aggregates cannot be {dtype}"
@@ -457,9 +472,9 @@ fn check_combination(reduction: WireReduction, dtype: Dtype, filters: u8) -> Res
             "the delta filter only applies to uint32".into(),
         ));
     }
-    if filters & FILTER_DELTA != 0 && reduction.summary().is_some() {
+    if filters & FILTER_DELTA != 0 && reduction.planes().is_some() {
         return Err(WireError::InvalidCombination(
-            "the delta filter does not apply to a summary".into(),
+            "the delta filter does not apply to a summary or colour sums".into(),
         ));
     }
     Ok(())
@@ -739,7 +754,7 @@ pub fn encode(
 
     let (lo, hi) = match data {
         // The span of the totals, which come first.
-        DataRef::U32(v) if meta.reduction.summary().is_some() => {
+        DataRef::U32(v) if meta.reduction.planes().is_some() => {
             let n = meta.width as usize * meta.height as usize;
             span(DataRef::U32(&v[..n]), 0)
         }
@@ -1024,6 +1039,37 @@ mod tests {
             assert_eq!(joined, adler32(&bytes), "split at {split}");
         }
         assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+    }
+
+    #[test]
+    fn colour_sums_are_planes_with_the_totals_first() {
+        // 3x2 pixels: totals, then the red, green and blue sums.
+        let sums: Vec<u32> = vec![
+            0, 2, 1, 5, 0, 3, //
+            0, 510, 255, 600, 0, 30, //
+            0, 0, 0, 255, 0, 765, //
+            0, 255, 0, 0, 0, 3,
+        ];
+        let m = meta(WireReduction::ColorSum, 3, 2, 77);
+        let bytes = encode(&m, DataRef::U32(&sums), &EncodeOptions::default()).unwrap();
+        let d = decode(&bytes).unwrap();
+        assert_eq!(d.header.reduction, WireReduction::ColorSum);
+        assert_eq!(d.header.shape(), vec![4, 2, 3]);
+        assert_eq!(d.header.ncat, 77);
+        assert_eq!(d.header.span, (1.0, 5.0));
+        assert_eq!(d.data.as_u32().unwrap(), &sums[..]);
+        let delta = EncodeOptions {
+            filters: Some(FILTER_DELTA),
+            ..EncodeOptions::default()
+        };
+        assert!(encode(&m, DataRef::U32(&sums), &delta).is_err());
+        assert!(encode(
+            &meta(WireReduction::ColorSum, 3, 2, 0),
+            DataRef::U32(&sums),
+            &EncodeOptions::default()
+        )
+        .is_err());
+        assert!(encode(&m, DataRef::U32(&sums[..18]), &EncodeOptions::default()).is_err());
     }
 
     #[test]

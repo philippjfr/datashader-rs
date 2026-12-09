@@ -596,13 +596,15 @@ export class Aggregate {
  * narrowed to float32, the precision every shading path works in; the decoded header,
  * including the request `id` and the value `span`, is on `agg.wire`. The summaries of a
  * count_cat aggregate, 'predominance' and 'entropy_count', shade with the 'predominance' and
- * 'entropy' shading respectively and read their totals as cell values. `worker: true` decodes
+ * 'entropy' shading respectively and read their totals as cell values. Colour sums
+ * ('color_sum') shade like the counts they came from with the colours they were summed with,
+ * `colors`, one [r, g, b] per category (the server does not send them). `worker: true` decodes
  * in a Web Worker (see `decodeAggregate`).
  * @param {ArrayBuffer | ArrayBufferView} buf
- * @param {{worker?: boolean}} [options]
+ * @param {{worker?: boolean, colors?: RGB[] | null}} [options]
  * @returns {Promise<Aggregate & {wire: import('./aggregate_wire.js').AggregateWireHeader}>}
  */
-export async function aggregateFromWire(buf, { worker = false } = {}) {
+export async function aggregateFromWire(buf, { worker = false, colors = null } = {}) {
   const { data, ...wire } = await decodeAggregate(buf, { worker, float32: true });
   const agg = new Aggregate({
     data,
@@ -613,6 +615,7 @@ export async function aggregateFromWire(buf, { worker = false } = {}) {
     yRange: wire.yRange,
     backend: 'server',
     ncat: wire.ncat,
+    ...(wire.reduction === 'color_sum' && colors ? { colors: colors.slice(0, wire.ncat) } : {}),
   });
   return Object.assign(agg, { wire });
 }
@@ -1562,6 +1565,7 @@ async function getGpuContext() {
         requiredLimits: {
           maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
           maxBufferSize: adapter.limits.maxBufferSize,
+          maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
         },
       });
       gpuContext = new GpuContext(adapter, device);
@@ -3373,7 +3377,8 @@ export async function gpuStats() {
  * {@link shadeToCanvas} shades it on the GPU; null without WebGPU. uint32 data (count,
  * count_cat, colour sums and the summaries) or float32 with NaN for empty cells (sum, mean,
  * min, max, entropy, purity). Throws a RangeError when the data is larger than a storage
- * buffer binding on this device. Destroy it when done.
+ * buffer binding on this device, or wider or taller than its largest texture. Destroy it when
+ * done.
  * @param {Aggregate} agg
  * @returns {Promise<Aggregate | null>}
  */
@@ -3383,7 +3388,11 @@ export async function uploadAggregate(agg) {
   const ctx = await getGpuContext();
   if (!ctx) return null;
   const bytes = agg.data.byteLength;
-  const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = ctx.device.limits;
+  const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf, maxTextureDimension2D: maxDim } = ctx.device.limits;
+  // shadeToCanvas draws into a texture of the aggregate's size.
+  if (agg.width > maxDim || agg.height > maxDim) {
+    throw new RangeError(`a ${agg.width}x${agg.height} aggregate is larger than a texture on this device (maxTextureDimension2D=${maxDim})`);
+  }
   if (bytes > maxBind || bytes > maxBuf) {
     throw new RangeError(
       `a ${agg.width}x${agg.height} ${agg.agg} aggregate needs ${bytes} bytes, over the device limit ` +

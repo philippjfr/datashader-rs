@@ -30,7 +30,7 @@ fn options(
     })
 }
 
-fn colors(list: Vec<Bound<'_, PyAny>>) -> PyResult<Vec<Rgb>> {
+pub(crate) fn colors(list: Vec<Bound<'_, PyAny>>) -> PyResult<Vec<Rgb>> {
     list.iter().map(color).collect()
 }
 
@@ -38,7 +38,14 @@ fn color(c: &Bound<'_, PyAny>) -> PyResult<Rgb> {
     if let Ok(s) = c.extract::<String>() {
         return core_shade::parse_color(&s).map_err(value_error);
     }
-    if let Ok((r, g, b)) = c.extract::<(i64, i64, i64)>() {
+    let triple = c
+        .extract::<(i64, i64, i64)>()
+        .ok()
+        .or_else(|| match c.extract::<Vec<i64>>() {
+            Ok(v) if v.len() == 3 => Some((v[0], v[1], v[2])),
+            _ => None,
+        });
+    if let Some((r, g, b)) = triple {
         let ch = |v: i64| u8::try_from(v).map_err(|_| PyValueError::new_err("Invalid RGB tuple"));
         return Ok([ch(r)?, ch(g)?, ch(b)?]);
     }

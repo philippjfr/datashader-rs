@@ -17,6 +17,9 @@ export type SelectMode = "replace" | "append" | "intersect" | "subtract" | "xor"
 export type SelectionRequest = {id: number, geometry: Geometry, mode: SelectMode}
 export type HoverRequest = {id: number, x: number, y: number, max_dist: number, k: number}
 export type HoverRows = {rows: number[], data: Dict<unknown[]>}
+// The per-category counts of pixel (col, row) of a frame with these ranges and size.
+export type CellRequest = {id: number, cell: {x_range: [number, number], y_range: [number, number], width: number,
+  height: number, col: number, row: number}}
 
 type WasmPoints = {
   free(): void

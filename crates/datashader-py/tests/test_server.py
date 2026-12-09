@@ -11,6 +11,7 @@ from datashader_rs import (
     AggregationService,
     RowOrder,
     Selection,
+    color_sum,
     decode_aggregate,
     encode_aggregate,
     mixing,
@@ -122,6 +123,63 @@ def test_service_summary(df, kind, wire):
     agg, header = decode_aggregate(svc.preview(req, min_rows=0))
     assert header["reduction"] == wire
     np.testing.assert_array_equal(agg, summary(full, kind))
+
+
+KEY = [[228, 26, 28], [55, 126, 184], [77, 175, 74], [152, 78, 163], [255, 127, 0]]
+
+
+def sums_request(width=400, height=270, **kw):
+    return {**request("count_cat", "cat"), "width": width, "height": height, "summary": "color_sum", "color_key": KEY, **kw}
+
+
+@pytest.mark.parametrize("origin", [None, "min"])
+@pytest.mark.parametrize("backend", ["cpu", "counts"])
+def test_service_color_sums(df, origin, backend):
+    # "counts" stands for a backend without its own colour sums: they are made from its count_cat.
+    server.register_backend("counts", server._cpu)
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, origin=origin, backend=backend)
+    req = sums_request()
+    counts = svc.aggregate({**req, "summary": None})
+    expected = color_sum(counts, KEY)
+    agg, header = decode_aggregate(svc.handle(req))
+    assert header["reduction"] == "color_sum" and header["ncat"] == 5 and header["id"] == 7
+    assert agg.shape == (4, 270, 400)
+    np.testing.assert_array_equal(agg, expected)
+    np.testing.assert_array_equal(agg[0], counts.sum(axis=2))
+    assert header["span"] == (agg[0][agg[0] > 0].min(), agg[0].max())
+    mask = np.arange(len(df)) % 3 == 0
+    masked = svc.aggregate(req, mask=mask)
+    np.testing.assert_array_equal(masked.data, color_sum(svc.aggregate({**req, "summary": None}, mask=mask), KEY))
+    # Where every pixel holds every category the default color_baseline may not be 0: counts.
+    dense, header = decode_aggregate(svc.handle(sums_request(4, 3)))
+    assert header["reduction"] == "count_cat" and dense.shape == (3, 4, 5)
+    # Without a colour per category, or on other reductions, the request gets the counts.
+    _, header = decode_aggregate(svc.handle(sums_request(color_key=KEY[:3])))
+    assert header["reduction"] == "count_cat"
+    _, header = decode_aggregate(svc.handle({**sums_request(), "reduction": "count", "column": None}))
+    assert header["reduction"] == "count"
+    # Pyramid previews are turned into sums on the way out.
+    svc.pyramid("count_cat", "cat")
+    full, _ = decode_aggregate(svc.preview({**req, "summary": None}, min_rows=0))
+    agg, header = decode_aggregate(svc.preview(req, min_rows=0))
+    assert header["reduction"] == "color_sum"
+    np.testing.assert_array_equal(agg, color_sum(full, KEY))
+
+
+@pytest.mark.parametrize("origin", [None, "min"])
+def test_cell_counts_match_the_aggregate(df, origin):
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, origin=origin)
+    req = sums_request(width=97, height=61)
+    counts = svc.aggregate({**req, "summary": None})
+    cells = [(0, 0), (96, 60), (48, 30)] + [tuple(c) for c in np.argwhere(counts.sum(-1) > 0)[:20][:, ::-1]]
+    for scanned in (True, False):
+        if not scanned:
+            svc.index  # noqa: B018  (now only the rows around the pixel are read)
+        for col, row in cells:
+            got = svc.cell_counts({**req, "col": int(col), "row": int(row)})
+            assert got == counts[row, col].tolist(), (scanned, col, row)
+    with pytest.raises(ValueError, match="categorical column"):
+        svc.cell_counts({**req, "column": "x", "col": 0, "row": 0})
 
 
 @pytest.mark.parametrize("kind", ["predominance", "entropy"])

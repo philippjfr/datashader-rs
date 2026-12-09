@@ -17,7 +17,7 @@ for (const c of manifest) {
     const d = await decodeAggregate(bytes);
     assert.equal(d.reduction, c.reduction);
     assert.equal(d.dtype, c.dtype);
-    const planes = SUMMARY_PLANES[d.reduction];
+    const planes = d.reduction === 'color_sum' ? 4 : SUMMARY_PLANES[d.reduction];
     const shape = planes ? [planes, d.height, d.width] : d.ncat ? [d.height, d.width, d.ncat] : [d.height, d.width];
     assert.deepEqual(c.shape, shape);
     assert.equal(d.id, BigInt(c.id));
@@ -33,6 +33,16 @@ for (const c of manifest) {
     }
   });
 }
+
+test('aggregateFromWire gives colour sums the colours they were summed with', async () => {
+  const c = manifest.find((m) => m.name === 'color_sum');
+  const colors = [[228, 26, 28], [55, 126, 184], [77, 175, 74], [1, 2, 3]];
+  const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)), { colors });
+  assert.equal(agg.agg, 'color_sum');
+  assert.equal(agg.ncat, 3);
+  assert.deepEqual(agg.colors, colors.slice(0, 3));
+  assert.equal(await agg.readCell(0, 0), c.values[0]);
+});
 
 test('aggregateFromWire gives an Aggregate in float32', async () => {
   const c = manifest.find((m) => m.name === 'mean_f64');
