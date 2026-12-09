@@ -11,6 +11,7 @@ backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import i
 """
 
 import importlib.util
+import os
 import weakref
 
 import numpy as np
@@ -135,6 +136,18 @@ class DatashaderPointPlot(PointPlot):
         extra_columns and row_column itself.""",
     )
 
+    source = param.Parameter(
+        default=None,
+        doc="""
+        A Parquet file written by datashader_rs.write_parquet (its path or a
+        datashader_rs.ParquetPoints) holding the element's points, for datasets larger than
+        memory. The element then only names the dimensions (an empty DataFrame with the same
+        columns will do): in a live session the plot serves the file through a ViewportHybrid,
+        which reads only the row groups each view meets, and Selection1D streams get rows of the
+        data the file was written from. The key dimensions are the file's coordinates and the
+        color dimension one of its columns, with the file's categories.""",
+    )
+
     points_threshold = param.Integer(
         default=50_000,
         bounds=(0, None),
@@ -184,16 +197,36 @@ class DatashaderPointPlot(PointPlot):
         self._undecided = False
         self._session_watched = None
         self._comm_pushing = None
+        self._source_points = None
+        # Renderer columns standing for columns of the source file with other names.
+        self._source_aliases = {}
         super().__init__(element, plot=plot, **params)
 
     # Mode
+
+    def _points(self):
+        """The source file as a ``datashader_rs.ParquetPoints``, or None."""
+        if self.source is None:
+            return None
+        if self._source_points is None:
+            if isinstance(self.source, (str, os.PathLike)):
+                from datashader_rs import read_parquet
+
+                self._source_points = read_parquet(self.source)
+            else:
+                self._source_points = self.source
+        return self._source_points
+
+    def _element_rows(self, element):
+        points = self._points()
+        return len(points) if points is not None else len(element)
 
     def _mode(self, element):
         """'scatter', 'client' (the browser aggregates every row) or 'hybrid' (ViewportHybrid)."""
         threshold = self.datashade_threshold
         if threshold is None or self.batched or element is None:
             return "scatter"
-        rows = len(element)
+        rows = self._element_rows(element)
         if threshold != 0 and rows <= threshold:
             return "scatter"
         if not self._above_server_threshold(element):
@@ -220,7 +253,14 @@ class DatashaderPointPlot(PointPlot):
         return self.document is None and getattr(self, "comm", None) is None
 
     def _above_server_threshold(self, element):
-        return self.server_threshold is not None and element is not None and len(element) > self.server_threshold
+        if self.source is not None:
+            # The rows of a file can only be served.
+            return element is not None
+        return (
+            self.server_threshold is not None
+            and element is not None
+            and self._element_rows(element) > self.server_threshold
+        )
 
     def _live(self):
         """Whether Python answers the browser: a Bokeh or Panel server session, or a Jupyter
@@ -479,7 +519,18 @@ class DatashaderPointPlot(PointPlot):
             return {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
         count = {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
         mean = {"agg": "mean", "values": VALUES_COLUMN, "category": None, "cmap": self._palette(cmap)}
-        if self.static_source:
+        points = self._points()
+        if points is not None:
+            name = getattr(color.dimension, "name", None)
+            if name not in points.names or color.ops:
+                raise ValueError(f"the color of a plot with a source must be a column of the file, got {color!r}")
+            if points.dtype(name) != "dictionary":
+                self._source_aliases[VALUES_COLUMN] = name
+                return mean
+            self._source_aliases[CATEGORY_COLUMN] = name
+            self._categories = points.categories(name)
+            values = None
+        elif self.static_source:
             # The source keeps the columns of the frame that filled it.
             values = None
             source = self.handles["source"].data
@@ -744,9 +795,14 @@ class DatashaderPointPlot(PointPlot):
             return renderer.points_color()
         if renderer.values is not None:
             values = self._column(renderer, renderer.values)
-            finite = np.asarray(values if values is not None else [], dtype=float)
-            finite = finite[np.isfinite(finite)]
-            low, high = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+            if self._points() is not None:
+                # Not every row of the file: its statistics.
+                span = self._points().column_range(self._source_aliases[VALUES_COLUMN])
+                low, high = span or (0.0, 1.0)
+            else:
+                finite = np.asarray(values if values is not None else [], dtype=float)
+                finite = finite[np.isfinite(finite)]
+                low, high = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
             mapper = LinearColorMapper(palette=list(renderer.cmap), low=low, high=high)
             return {"field": renderer.values, "transform": mapper}
         color = self.style[self.cyclic_index].get("color")
@@ -873,7 +929,16 @@ class DatashaderPointPlot(PointPlot):
         renderer.update(origin=None, data_bounds=None)
         extra = [c for c in (LABEL_COLUMN, FINE_LABEL_COLUMN) if c in columns]
         options = {"background": True, **self.hybrid_options}
-        self._hybrid = ViewportHybrid(renderer, columns, extra_columns=extra, row_column=ROW_COLUMN, **options)
+        points = self._points()
+        if points is not None:
+            if extra:
+                raise ValueError("labels are not supported on a plot with a source file")
+            kdims = self.current_frame.kdims
+            aliases = {kdims[0].name: points.x_name, kdims[1].name: points.y_name, **self._source_aliases}
+            data, options["aliases"] = points, aliases
+        else:
+            data = columns
+        self._hybrid = ViewportHybrid(renderer, data, extra_columns=extra, row_column=ROW_COLUMN, **options)
         # The renderer's categories as the hybrid set them. Kept columns that are views of the
         # element's data, or the hybrid's own, cost no memory.
         self._hybrid_source = (_hybrid_key(renderer), columns)

@@ -29,6 +29,7 @@ Works in a Bokeh server session.
 from __future__ import annotations
 
 import logging
+import os
 
 import numpy as np
 
@@ -128,6 +129,53 @@ def _covers(box, bounds):
     return x0 <= bx0 and bx1 <= x1 and y0 <= by0 and by1 <= y1
 
 
+def _parquet_points(data):
+    """``data`` as a ``datashader_rs.ParquetPoints`` when it is one or the path of a Parquet file,
+    else None."""
+    if isinstance(data, (str, os.PathLike)):
+        from datashader_rs import read_parquet
+
+        return read_parquet(data)
+    if type(data).__name__ == "ParquetPoints" and hasattr(data, "take"):
+        return data
+    return None
+
+
+def _parquet_column(points, name, dtype=None):
+    from datashader_rs.parquet import ParquetColumn
+
+    if name not in points.names:
+        raise ValueError(f"no column {name!r} in {points.path}")
+    return ParquetColumn(points, name, dtype)
+
+
+def _parquet_columns(renderer, points, aliases):
+    """The renderer's columns of a Parquet file, read a box at a time, as ``quantize`` makes them.
+
+    ``aliases`` maps the renderer's column names to the file's. Coordinates keep their type;
+    values become float32, category codes int8 (int16 above 127 categories), with the file's
+    categories.
+    """
+    file = lambda name: aliases.get(name, name)  # noqa: E731
+    if (file(renderer.x), file(renderer.y)) != (points.x_name, points.y_name):
+        raise ValueError(
+            f"the renderer's x and y must be the file's coordinates {points.x_name!r} and {points.y_name!r}"
+        )
+    columns = {name: _parquet_column(points, file(name)) for name in (renderer.x, renderer.y)}
+    if renderer.values is not None and renderer.values not in columns:
+        columns[renderer.values] = _parquet_column(points, file(renderer.values), np.float32)
+    names = renderer.categories
+    if renderer.category is not None:
+        category = file(renderer.category)
+        if points.dtype(category) != "dictionary":
+            raise ValueError(f"category column {category!r} is not categorical in {points.path}")
+        names = points.categories(category)
+        if renderer.categories is not None and list(renderer.categories) != names:
+            raise ValueError(f"the renderer's categories differ from the file's {names}")
+        columns[renderer.category] = _parquet_column(points, category, np.int8 if len(names) <= 127 else np.int16)
+    return columns, names
+
+
 class ViewportHybrid:
     """Aggregate ``data`` on the server for wide views and in the browser for small ones.
 
@@ -135,6 +183,14 @@ class ViewportHybrid:
     ``x``, ``y``, ``values`` and ``category`` columns. They are quantized as for a progressive
     start (:func:`datashader_bokeh.progressive.quantize`), and both the server's aggregates and
     the rows sent to the browser come from the quantized columns.
+
+    ``data`` can also be a Parquet file written by ``datashader_rs.write_parquet`` (its path or a
+    ``datashader_rs.ParquetPoints``), for datasets larger than memory: aggregates come from
+    ``AggregationService.from_parquet``, which reads only the row groups a view meets, boxes read
+    their rows from the file, and ``row_column``, selections and hovers give each point's row in
+    the data the file was written from. The renderer's ``x`` and ``y`` must be the file's
+    coordinate columns; ``aliases`` maps the renderer's column names to the file's where they
+    differ.
 
     ``budget`` is the most rows sent to the browser at once; by default the resolver's
     :func:`~datashader_bokeh.resolver.client_budget` for the browser's capability report (and its
@@ -210,6 +266,7 @@ class ViewportHybrid:
         preview_min_rows: int = 1_000_000,
         extra_columns=(),
         row_column: str | None = None,
+        aliases=None,
     ):
         if not 0 < min_margin <= max_margin:
             raise ValueError(f"margins must satisfy 0 < min_margin <= max_margin, got {min_margin} and {max_margin}")
@@ -224,13 +281,23 @@ class ViewportHybrid:
         if budget is not None and budget < 0:
             raise ValueError(f"budget must be non-negative, got {budget}")
         self.renderer = renderer
-        self.columns, names = quantize(renderer, data)
+        self.points = _parquet_points(data)
+        self.aliases = dict(aliases or {})
+        if self.aliases and self.points is None:
+            raise ValueError("aliases name the columns of a Parquet file")
+        if self.points is not None:
+            self.columns, names = _parquet_columns(renderer, self.points, self.aliases)
+        else:
+            self.columns, names = quantize(renderer, data)
         if renderer.category is not None:
             renderer.categories = names
         self.rows = len(self.columns[renderer.x])
         for name in extra_columns:
             if name not in self.columns:
-                col = np.asarray(data[name])
+                if self.points is not None:
+                    col = _parquet_column(self.points, self.aliases.get(name, name))
+                else:
+                    col = np.asarray(data[name])
                 if len(col) != self.rows:
                     raise ValueError(f"column {name!r} has {len(col)} rows, expected {self.rows}")
                 self.columns[name] = col
@@ -265,7 +332,11 @@ class ViewportHybrid:
         self._stream = None
 
         xr = yr = None
-        if renderer.origin is None or renderer.data_bounds is None:
+        if self.points is not None:
+            extent = self.points.extent
+            if extent is not None:
+                xr, yr = extent[:2], extent[2:]
+        elif renderer.origin is None or renderer.data_bounds is None:
             xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
         if renderer.origin is not None:
             self.origin = tuple(renderer.origin)
@@ -278,7 +349,14 @@ class ViewportHybrid:
 
         service = None
         if aggregate is None or index is None:
-            service = _service(renderer, self.columns, names, self.origin)
+            if self.points is not None:
+                from datashader_rs.server import AggregationService
+
+                service = AggregationService.from_parquet(
+                    self.points, origin=self.origin, value_dtype="float32", aliases=self.aliases
+                )
+            else:
+                service = _service(renderer, self.columns, names, self.origin)
         self._aggregate = aggregate or (lambda cols, request: service.handle(request))
         self.index = index if index is not None else service.index
         renderer.source.data = self._subset(np.arange(0))
@@ -485,7 +563,8 @@ class ViewportHybrid:
         """The columns of ``rows`` (sorted row numbers) as the browser gets them."""
         subset = {k: v[rows] for k, v in self.columns.items()}
         if self.row_column is not None:
-            subset[self.row_column] = np.asarray(rows, dtype=np.int32)
+            ids = rows if self.points is None else self.points.original_rows(rows)
+            subset[self.row_column] = np.asarray(ids, dtype=np.int32)
         return subset
 
     def _on_its_way(self, x_range, y_range):

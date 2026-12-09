@@ -1,0 +1,406 @@
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from datashader_rs import (
+    AggregationService,
+    ParquetPoints,
+    Pyramid,
+    Selection,
+    read_ipc,
+    read_parquet,
+    write_parquet,
+)
+from datashader_rs._native import PyramidBuilder, _parquet_layout
+from datashader_rs.parquet import ParquetAggregationService, ParquetColumn
+
+N = 200_000
+GROUP = 2048
+
+
+def census_like(n, seed=7):
+    """Clustered points (towns of different sizes) with a few NaN coordinates, a value column
+    and five categories with missing codes."""
+    rng = np.random.default_rng(seed)
+    centres = rng.uniform(-1e6, 1e6, (40, 2))
+    sizes = rng.dirichlet(np.ones(40) * 0.5)
+    town = rng.choice(40, n, p=sizes)
+    spread = rng.uniform(1e3, 8e4, 40)[town]
+    x = (centres[town, 0] + rng.normal(0, 1, n) * spread).astype(np.float32)
+    y = (centres[town, 1] + rng.normal(0, 1, n) * spread).astype(np.float32)
+    x[rng.choice(n, 50, replace=False)] = np.nan
+    v = rng.normal(size=n)
+    v[rng.choice(n, n // 30, replace=False)] = np.nan
+    codes = (town + rng.integers(0, 2, n)) % 6 - 1
+    cat = pd.Categorical.from_codes(codes, ["w", "b", "a", "h", "o"])
+    return x, y, v, cat
+
+
+@pytest.fixture(scope="module")
+def data():
+    return census_like(N)
+
+
+@pytest.fixture(scope="module")
+def path(data, tmp_path_factory):
+    x, y, v, cat = data
+    p = tmp_path_factory.mktemp("parquet") / "points.parquet"
+    write_parquet(
+        p, x, y, {"v": v, "cat": cat, "k": np.arange(N, dtype=np.int16)}, row_group_rows=GROUP
+    )
+    return p
+
+
+def zooms(data, levels=8):
+    """Views from the whole extent down to a few hundred metres, centred on a busy town."""
+    x, y, _, _ = data
+    cx, cy = float(np.nanmedian(x[:1000])), float(np.nanmedian(y[:1000]))
+    half = 1.2e6
+    for _ in range(levels):
+        yield (cx - half, cx + half), (cy - half * 0.6, cy + half * 0.6)
+        half /= 4
+
+
+def test_round_trip(data, path):
+    x, y, v, cat = data
+    p = read_parquet(path)
+    assert isinstance(p, ParquetPoints)
+    assert len(p) == N and p.row_groups >= -(-N // GROUP)
+    assert p.group_rows.max() <= GROUP
+    assert p.names == ["x", "y", "v", "cat", "k", "row"]
+    assert [p.dtype(n) for n in p.names] == [
+        "float32",
+        "float32",
+        "float64",
+        "dictionary",
+        "int32",
+        "uint32",
+    ]
+    assert p.categories("cat") == ["w", "b", "a", "h", "o"]
+    assert p.metadata["order"] == "hilbert"
+    row = p.read("row")
+    assert sorted(row) == list(range(N))
+    order = np.argsort(row)
+    np.testing.assert_array_equal(p.read("x")[order], x)
+    np.testing.assert_array_equal(p.read("v")[order], v)
+    np.testing.assert_array_equal(p.read("cat")[order], cat.codes)
+    np.testing.assert_array_equal(p.read("k")[order], np.arange(N, dtype=np.int16))
+    # The non-finite points go last, in a row group of their own.
+    assert np.isnan(p.read("x", [p.row_groups - 1])).all() and p.group_rows[-1] == 50
+    assert np.isfinite(p.bounds[:-1]).all() and np.isnan(p.bounds[-1, :2]).all()
+
+
+def test_row_groups_are_views_on_the_map(path):
+    p = read_parquet(path)
+    layout = _parquet_layout(p._buf)
+    for f in layout["fields"]:
+        if f["type"] != "dictionary":
+            assert (f["values"] % 64 == 0).all()
+    one = p.read("x", [3])
+    assert not one.flags.writeable and not one.flags.owndata
+    assert np.shares_memory(one, p._buf)
+
+
+def test_bounds_hold_their_points(path):
+    p = read_parquet(path)
+    x, y = p.read("x"), p.read("y")
+    for g in range(p.row_groups - 1):
+        s, n = p.group_start[g], p.group_rows[g]
+        xs, ys = x[s : s + n], y[s : s + n]
+        assert (p.bounds[g] == [xs.min(), xs.max(), ys.min(), ys.max()]).all()
+
+
+def test_hilbert_groups_are_compact(path):
+    # Each row group's box is a small share of the extent: a view meets few of them.
+    p = read_parquet(path)
+    x0, x1, y0, y1 = p.extent
+    b = p.bounds[np.isfinite(p.bounds).all(axis=1)]
+    share = (b[:, 1] - b[:, 0]) * (b[:, 3] - b[:, 2]) / ((x1 - x0) * (y1 - y0))
+    assert np.median(share) < 0.01
+
+
+@pytest.mark.parametrize("origin", [None, "min"])
+@pytest.mark.parametrize("memory_budget", [1 << 30, 1 << 20])
+@pytest.mark.parametrize(
+    "reduction, column",
+    [
+        ("count", None),
+        ("count", "v"),
+        ("count_cat", "cat"),
+        ("sum", "v"),
+        ("mean", "v"),
+        ("min", "v"),
+        ("max", "v"),
+        ("entropy", "cat"),
+    ],
+)
+def test_aggregates_equal_the_in_memory_service(
+    data, path, origin, memory_budget, reduction, column
+):
+    x, y, v, cat = data
+    mem = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin)
+    pq = AggregationService.from_parquet(path, origin=origin, memory_budget=memory_budget)
+    assert isinstance(pq, ParquetAggregationService)
+    assert pq.origin == mem.origin
+    for x_range, y_range in zooms(data):
+        req = {"x_range": x_range, "y_range": y_range, "width": 120, "height": 80}
+        req |= {"reduction": reduction, "column": column}
+        a, b = mem.aggregate(req), pq.aggregate(req)
+        if reduction in ("count", "count_cat", "min", "max"):
+            np.testing.assert_array_equal(a, b)
+        else:
+            np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("memory_budget", [1 << 30, 1 << 20])
+@pytest.mark.parametrize("kind", ["predominance", "entropy", "color_sum"])
+def test_summaries_encode_like_the_in_memory_service(data, path, memory_budget, kind):
+    x, y, v, cat = data
+    mem = AggregationService(x, y, {"cat": cat}, origin="min")
+    pq = AggregationService.from_parquet(path, origin="min", memory_budget=memory_budget)
+    key = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [9, 9, 9], [200, 100, 0]]
+    for i, (x_range, y_range) in enumerate(zooms(data, 5)):
+        req = {"id": i, "x_range": x_range, "y_range": y_range, "width": 90, "height": 60}
+        req |= {"reduction": "count_cat", "column": "cat", "summary": kind, "color_key": key}
+        assert mem.handle(req) == pq.handle(req)
+
+
+def test_wide_views_go_in_batches_and_narrow_ones_prune(data, path):
+    p = read_parquet(path)
+    pq = AggregationService.from_parquet(p, origin="min", memory_budget=1 << 20)
+    x0, x1, y0, y1 = p.extent
+    views = [((x0, x1), (y0, y1)), *zooms(data)]
+    read = []
+    for x_range, y_range in views:
+        before = p.groups_read
+        pq.aggregate({"x_range": x_range, "y_range": y_range, "width": 100, "height": 60})
+        read.append(p.groups_read - before)
+    # x and y of every group with a finite point at full extent (in batches of about 1 MB), a
+    # handful at the deepest zoom.
+    assert read[0] == 2 * (p.row_groups - 1)
+    assert read == sorted(read, reverse=True)
+    assert read[-1] <= 8
+
+
+def test_mask_is_over_file_rows(data, path):
+    x, y, v, cat = data
+    p = read_parquet(path)
+    keep = p.read("row") % 3 == 0
+    mem = AggregationService(x, y)
+    pq = AggregationService.from_parquet(p, memory_budget=1 << 20)
+    req = {"x_range": (-1.2e6, 1.2e6), "y_range": (-1.2e6, 1.2e6), "width": 64, "height": 64}
+    np.testing.assert_array_equal(
+        mem.aggregate(req, mask=np.arange(N) % 3 == 0), pq.aggregate(req, mask=keep)
+    )
+    with pytest.raises(ValueError, match="mask"):
+        pq.aggregate(req, mask=keep[:-1])
+
+
+@pytest.mark.parametrize("origin", [None, "min"])
+@pytest.mark.parametrize("reduction, column", [("count", None), ("count_cat", "cat"), ("max", "v")])
+def test_pyramid_and_preview_equal_the_in_memory_ones(data, path, origin, reduction, column):
+    x, y, v, cat = data
+    mem = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, pyramid_budget=4 << 20)
+    pq = AggregationService.from_parquet(
+        path, origin=origin, pyramid_budget=4 << 20, memory_budget=1 << 20
+    )
+    a, b = mem.pyramid(reduction, column), pq.pyramid(reduction, column)
+    assert (a.square, a.bits, a.nbytes) == (b.square, b.bits, b.nbytes)
+    for x_range, y_range in zooms(data, 4):
+        req = {"x_range": x_range, "y_range": y_range, "width": 100, "height": 60}
+        req |= {"reduction": reduction, "column": column}
+        assert mem.preview(req, min_rows=0) == pq.preview(req, min_rows=0)
+
+
+def test_pyramid_builder_checks_its_input():
+    b = PyramidBuilder("count_cat", (0.0, 0.0, 1.0), bits=3, ncat=2)
+    with pytest.raises(ValueError):
+        b.add(np.zeros(3), np.zeros(2), codes=np.zeros(3, np.int32))
+    b.add(np.array([0.1, 0.9]), np.array([0.1, 0.9]), codes=np.array([0, 1], np.int32))
+    p = b.finish()
+    assert isinstance(p, Pyramid) and p.bits == 3
+    with pytest.raises(ValueError, match="finished"):
+        b.finish()
+    with pytest.raises(ValueError):
+        PyramidBuilder("count_cat", (0.0, 0.0, 1.0), bits=3)
+
+
+def boxes(data):
+    for x_range, y_range in zooms(data, 6):
+        yield {"type": "box", "x_range": x_range, "y_range": y_range}
+
+
+def test_selections_return_input_rows(data, path):
+    x, y, v, cat = data
+    mem = AggregationService(x, y)
+    pq = AggregationService.from_parquet(path)
+    for req in boxes(data):
+        a, b = mem.select(req), pq.select(req)
+        assert isinstance(b, Selection)
+        np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
+    cx, cy = float(np.nanmedian(x[:1000])), float(np.nanmedian(y[:1000]))
+    t = np.linspace(0, 2 * np.pi, 9)[:-1]
+    star = np.column_stack([cx + 2e5 * np.cos(t) * (1 + (np.arange(8) % 2)), cy + 2e5 * np.sin(t)])
+    for polygon in (star, [star, star + 6e5]):
+        req = {"type": "polygon", "polygon": polygon}
+        a, b = mem.select(req), pq.select(req)
+        assert len(b.to_indices()) > 0
+        np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
+
+
+def test_index_answers_like_the_spatial_index(data, path):
+    x, y, _, _ = data
+    p = read_parquet(path)
+    pq = AggregationService.from_parquet(p)
+    xs, ys = p.read("x"), p.read("y")
+    from datashader_rs import SpatialIndex
+
+    ref = SpatialIndex(xs, ys)
+    for req in boxes(data):
+        box = (req["x_range"], req["y_range"])
+        exact = ref.count_box(*box)
+        assert pq.index.count_box(*box) == exact
+        assert pq.index.count_box(*box, limit=10) >= min(exact, 11)
+        rows = pq.index.rows_box(*box)
+        expected = np.flatnonzero(Selection.from_words(N, ref.select_box(*box)).to_bools())
+        np.testing.assert_array_equal(rows, expected)
+        np.testing.assert_array_equal(pq.index.select_box(*box), ref.select_box(*box))
+        cover = pq.index.cover_box(*box)
+        assert all(any(a <= r < b for a, b in cover) for r in rows[:: max(1, len(rows) // 50)])
+
+
+def test_nearest_rows_are_input_rows(data, path):
+    x, y, v, cat = data
+    mem = AggregationService(x, y, {"v": v, "cat": cat})
+    pq = AggregationService.from_parquet(path)
+    rng = np.random.default_rng(1)
+    for i in rng.choice(np.flatnonzero(np.isfinite(x)), 20, replace=False):
+        req = {
+            "x": float(x[i]) + 10.0,
+            "y": float(y[i]) - 7.0,
+            "k": 5,
+            "columns": ["x", "v", "cat", "nope"],
+        }
+        # As JSON, where NaN equals NaN.
+        assert json.dumps(pq.nearest_rows(req)) == json.dumps(mem.nearest_rows(req))
+        req["max_dist"] = 50.0
+        assert json.dumps(pq.nearest_rows(req)) == json.dumps(mem.nearest_rows(req))
+    assert pq.nearest_rows({"x": 1e9, "y": 1e9, "max_dist": 1.0}) == {"rows": [], "data": {}}
+
+
+def test_cell_counts_equal_the_in_memory_service(data, path):
+    x, y, v, cat = data
+    mem = AggregationService(x, y, {"cat": cat}, origin="min")
+    pq = AggregationService.from_parquet(path, origin="min")
+    for x_range, y_range in zooms(data, 6):
+        for col, row in [(10, 10), (50, 30), (0, 0)]:
+            req = {"x_range": x_range, "y_range": y_range, "width": 60, "height": 40}
+            req |= {"col": col, "row": row, "column": "cat"}
+            assert pq.cell_counts(req) == mem.cell_counts(req)
+
+
+def test_columns_read_only_the_rows_asked_for(path):
+    p = read_parquet(path)
+    col = ParquetColumn(p, "cat", np.int8)
+    assert len(col) == N and col.dtype == np.int8
+    rows = np.array([5, 70_000, 70_001, N - 1])
+    before = p.groups_read
+    out = col[rows]
+    assert out.dtype == np.int8 and p.groups_read - before == 3
+    np.testing.assert_array_equal(out, p.read("cat")[rows])
+    np.testing.assert_array_equal(p.original_rows(rows), p.read("row")[rows])
+    np.testing.assert_array_equal(np.asarray(col), p.read("cat").astype(np.int8))
+    with pytest.raises(IndexError):
+        p.take("x", [N])
+
+
+def test_sources_and_options(tmp_path):
+    rng = np.random.default_rng(0)
+    x, y = rng.random(1000), rng.random(1000)
+    codes = rng.integers(0, 3, 1000)
+    write_parquet(
+        tmp_path / "a.parquet",
+        x,
+        y,
+        {"c": (codes, ["p", "q", "r"]), "big": np.arange(1000, dtype=np.int64)},
+        names=("lon", "lat"),
+        row_ids=None,
+        row_group_rows=100,
+    )
+    p = read_parquet(tmp_path / "a.parquet")
+    assert p.names == ["lon", "lat", "c", "big"] and p.row_ids is None
+    assert p.dtype("lon") == "float64" and p.dtype("big") == "int64"
+    np.testing.assert_array_equal(p.original_rows([3, 4]), [3, 4])
+    svc = AggregationService.from_parquet(p)
+    out = svc.nearest_rows({"x": 0.5, "y": 0.5, "columns": ["x", "lon", "c"]})
+    assert set(out["data"]) == {"x", "lon", "c"} and out["data"]["x"] == out["data"]["lon"]
+    with pytest.raises(ValueError, match="unique"):
+        write_parquet(tmp_path / "b.parquet", x, y, {"row": x})
+    with pytest.raises(ValueError, match="rows"):
+        write_parquet(tmp_path / "b.parquet", x, y, {"v": x[:5]})
+    with pytest.raises(ValueError, match="from its file"):
+        svc.add_columns({"v": x})
+    with pytest.raises(ValueError, match="categorical"):
+        svc.aggregate(
+            {
+                "x_range": (0, 1),
+                "y_range": (0, 1),
+                "width": 4,
+                "height": 4,
+                "reduction": "count_cat",
+            }
+        )
+
+
+def test_memory_mapped_sources(tmp_path, data):
+    # Columns larger than memory come in as maps; they are gathered a row group at a time.
+    x, y, v, _ = data
+    np.save(tmp_path / "v.npy", v)
+    vm = np.load(tmp_path / "v.npy", mmap_mode="r")
+    write_parquet(tmp_path / "m.parquet", x, y, {"v": vm}, row_group_rows=GROUP)
+    p = read_parquet(tmp_path / "m.parquet")
+    np.testing.assert_array_equal(p.read("v")[np.argsort(p.read("row"))], v)
+
+
+def test_arrow_ipc_columns(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    t = pa.table(
+        {
+            "x": [0.0, 1.0, 2.0],
+            "y": [0.0, 1.0, 2.0],
+            "c": pa.array(["a", "b", "a"]).dictionary_encode(),
+        }
+    )
+    with pa.ipc.new_file(tmp_path / "t.arrow", t.schema) as w:
+        w.write_table(t)
+    ipc = read_ipc(tmp_path / "t.arrow")
+    write_parquet(
+        tmp_path / "t.parquet", ipc["x"], ipc["y"], {"c": (ipc.codes("c"), ipc.categories("c"))}
+    )
+    assert read_parquet(tmp_path / "t.parquet").categories("c") == ["a", "b"]
+
+
+def test_empty_and_unreadable_files(tmp_path):
+    write_parquet(tmp_path / "e.parquet", np.empty(0), np.empty(0))
+    p = read_parquet(tmp_path / "e.parquet")
+    assert len(p) == 0 and p.row_groups == 0 and p.extent is None
+    svc = AggregationService.from_parquet(p)
+    agg = svc.aggregate({"x_range": (0, 1), "y_range": (0, 1), "width": 4, "height": 3})
+    assert agg.shape == (3, 4) and agg.sum() == 0
+    assert svc.pyramid("count") is None
+    (tmp_path / "bad.parquet").write_bytes(b"PAR1 not really PAR1")
+    with pytest.raises(ValueError):
+        read_parquet(tmp_path / "bad.parquet")
+    (tmp_path / "zero.parquet").write_bytes(b"")
+    with pytest.raises(ValueError, match="empty"):
+        read_parquet(tmp_path / "zero.parquet")
+
+
+def test_pyarrow_reads_the_files(path):
+    pq = pytest.importorskip("pyarrow.parquet")
+    t = pq.read_table(path)
+    assert t.num_rows == N
+    f = pq.ParquetFile(path)
+    stats = f.metadata.row_group(0).column(0).statistics
+    assert stats.has_min_max

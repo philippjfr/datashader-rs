@@ -300,28 +300,40 @@ impl HilbertIndex {
 /// ``(n, 2)`` uint64 array of ``[start, end)`` and an ``(n, 4)`` float64 array of
 /// ``(x0, x1, y0, y1)`` (NaN for a chunk without a finite point). Over columns in Hilbert
 /// order the chunks are spatially compact, like row groups of a Hilbert-sorted Parquet file.
+/// ``aligned=True`` (columns in Hilbert order only) makes chunks of at most ``rows`` rows that
+/// follow the curve's quadtree instead, so that no chunk joins a dense cell with distant points
+/// of a sparse one.
 #[pyfunction]
+#[pyo3(signature = (x, y, rows, aligned=false))]
 pub fn partitions<'py>(
     py: Python<'py>,
     x: &Bound<'py, PyAny>,
     y: &Bound<'py, PyAny>,
     rows: usize,
+    aligned: bool,
 ) -> PyResult<Partitions<'py>> {
     fn run<T: Float + numpy::Element>(
         py: Python<'_>,
         xa: &Bound<'_, PyArray1<T>>,
         ya: &Bound<'_, PyArray1<T>>,
         rows: usize,
+        aligned: bool,
     ) -> PyResult<Vec<datashader_core::index::RowPartition>> {
         let (xr, yr) = (xa.readonly(), ya.readonly());
         let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-        py.detach(|| core_partitions(xs, ys, rows))
-            .map_err(value_error)
+        py.detach(|| {
+            if aligned {
+                datashader_core::index::aligned_partitions(xs, ys, rows)
+            } else {
+                core_partitions(xs, ys, rows)
+            }
+        })
+        .map_err(value_error)
     }
     let parts = if let Some((xa, ya)) = contiguous_pair::<f64>(x, y)? {
-        run(py, &xa, &ya, rows)?
+        run(py, &xa, &ya, rows, aligned)?
     } else if let Some((xa, ya)) = contiguous_pair::<f32>(x, y)? {
-        run(py, &xa, &ya, rows)?
+        run(py, &xa, &ya, rows, aligned)?
     } else {
         return Err(PyValueError::new_err(
             "x and y must be 1D numpy arrays, both float32 or both float64",

@@ -59,6 +59,8 @@ pub mod index;
 mod kernels;
 mod layout;
 pub mod mixing;
+#[cfg(feature = "parquet")]
+pub mod parquet;
 pub mod predominance;
 pub mod pyramid;
 pub mod quant;

@@ -20,6 +20,7 @@ The `shade` and `spread` modules turn aggregates into images like datashader's `
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.
+- `parquet` adds a dependency-free Parquet writer and reader (`parquet::Writer`, `parquet::read_layout`) for uncompressed files whose numeric values are 64-byte aligned, so a memory-mapped row group can be read in place.
 - Without default features the crate has no dependencies and builds for `wasm32-unknown-unknown`.
 
 The Python package [datashader-rs](https://pypi.org/project/datashader-rs/) wraps this crate for numpy arrays.

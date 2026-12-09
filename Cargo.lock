@@ -223,6 +223,7 @@ dependencies = [
  "datashader-wgpu",
  "numpy",
  "pyo3",
+ "rayon",
 ]
 
 [[package]]

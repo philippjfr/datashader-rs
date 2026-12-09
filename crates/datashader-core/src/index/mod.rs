@@ -31,7 +31,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 pub use hilbert::{
-    hilbert_distance, partitions, HilbertCurve, HilbertIndex, RowPartition, RowRange, HILBERT_BITS,
+    hilbert_distance, aligned_partitions, partitions, HilbertCurve, HilbertIndex, RowPartition, RowRange, HILBERT_BITS,
 };
 pub use order::RowOrder;
 pub use polygon::Polygon;

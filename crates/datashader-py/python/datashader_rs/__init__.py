@@ -28,6 +28,9 @@ ones for two-level labels.
 `datashader_rs.datashader.register()` runs datashader's own ``Canvas.points`` on these
 kernels when it can, so existing datashader, HoloViews and hvPlot code speeds up unchanged.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
+`write_parquet` writes points to Parquet sorted along a Hilbert curve, and `read_parquet` maps
+such a file so that a view reads only the row groups it meets; `AggregationService.from_parquet`
+serves a dataset larger than memory from it.
 `quantize` packs coordinates into 16 bits per axis (`Quantized`) for clients that keep 4 bytes
 a point and fetch full-precision tiles on deep zoom.
 """
@@ -64,12 +67,14 @@ from ._native import (
     summary,
 )
 from .arrow import ArrowTable, read_ipc
+from .parquet import ParquetPoints, read_parquet, write_parquet
 from .server import AggregationService
 
 __all__ = [
     "AggregationService",
     "ArrowTable",
     "HilbertIndex",
+    "ParquetPoints",
     "Pyramid",
     "Quantized",
     "RowOrder",
@@ -97,6 +102,8 @@ __all__ = [
     "quantiles",
     "query",
     "read_ipc",
+    "read_parquet",
     "select",
     "summary",
+    "write_parquet",
 ]
