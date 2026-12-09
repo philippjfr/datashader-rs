@@ -9,6 +9,8 @@ those rows as markers. ``register()`` makes it the plot class of ``hv.Points`` f
 backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
 """
 
+import importlib.util
+
 import numpy as np
 import param
 from bokeh.io import curdoc
@@ -181,7 +183,13 @@ class DatashaderPointPlot(PointPlot):
         if threshold != 0 and rows <= threshold:
             return "scatter"
         if self._above_server_threshold(element) and self._live():
-            return "hybrid"
+            if _has_datashader_rs():
+                return "hybrid"
+            self._warn_once(
+                "datashader_rs",
+                f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
+                "server needs datashader-rs; every row is sent to the browser instead.",
+            )
         return "client"
 
     def _datashade(self, element):
@@ -224,7 +232,7 @@ class DatashaderPointPlot(PointPlot):
         return "hybrid" if self._hybrid is not None else "client"
 
     def _warn_no_server(self, element):
-        if self._shown_mode() == "client" and self._above_server_threshold(element):
+        if self._shown_mode() == "client" and self._above_server_threshold(element) and not self._live():
             self._warn_once(
                 "server",
                 f"{len(element):,} rows is above server_threshold ({self.server_threshold:,}): in a Bokeh or "
@@ -857,6 +865,10 @@ def _color_spec(color):
         mapper = getattr(color, "transform", None)
         return (field, tuple(mapper.palette), mapper.low, mapper.high) if mapper is not None else field
     return getattr(color, "value", color)
+
+
+def _has_datashader_rs():
+    return importlib.util.find_spec("datashader_rs") is not None
 
 
 def _current_document():

@@ -257,6 +257,33 @@ def test_selected_option_sets_a_dataset_wide_selection(session_doc):
     assert np.flatnonzero(r.selection_mask(20_000)).tolist() == [1, 19_999]
 
 
+def test_link_selections_selects_over_the_whole_element(session_doc, dsh):
+    def selection_xy():
+        streams = hv.streams.Stream.registry.values()
+        return {id(s): s for ss in streams for s in ss if isinstance(s, hv.streams.SelectionXY)}
+
+    before = selection_xy()
+    el = points(20_000)
+    ls = hv.link_selections.instance()
+    plot = served_plot(ls(el), session_doc)
+    layers = [p for p in plot.traverse(lambda p: p) if isinstance(p, dsh.DatashaderPointPlot)]
+    assert [p._shown_mode() for p in layers] == ["hybrid", "hybrid"]
+    # The box select tool's geometry event, as HoloViews' SelectionXY callback passes it on.
+    (stream,) = [s for k, s in selection_xy().items() if k not in before]
+    stream.event(bounds=(0.5, 0.5, 1.0, 1.0), x_selection=(0.5, 1.0), y_selection=(0.5, 1.0))
+    x, y = el.dimension_values("x"), el.dimension_values("y")
+    assert len(ls.filter(el)) == int(((x >= 0.5) & (x <= 1) & (y >= 0.5) & (y <= 1)).sum()) > 0
+
+
+def test_without_datashader_rs_the_browser_gets_every_row(session_doc, dsh, monkeypatch, caplog):
+    monkeypatch.setattr(dsh, "_has_datashader_rs", lambda: False)
+    with caplog.at_level(logging.WARNING):
+        plot = served_plot(points(20_000), session_doc)
+    assert mode(plot) == "client"
+    (warning,) = [r.getMessage() for r in caplog.records if "server_threshold" in r.getMessage()]
+    assert "needs datashader-rs" in warning
+
+
 # ---------------------------------------------------------------- Bokeh server
 
 N = 200_000
