@@ -229,9 +229,7 @@ fn color_sum<'py>(
         width,
         ncat,
     };
-    let sums = py
-        .detach(|| grid.color_sum(&colors))
-        .map_err(value_error)?;
+    let sums = py.detach(|| grid.color_sum(&colors)).map_err(value_error)?;
     let shape = sums.shape();
     Ok(PyArray1::from_vec(py, sums.data).reshape(shape)?.into_any())
 }
