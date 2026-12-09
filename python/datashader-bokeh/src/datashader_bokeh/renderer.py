@@ -121,18 +121,12 @@ def frame_bytes_per_pixel(agg, ncat, summary=None):
 
 
 def uses_color_sums(ncat, width, height, max_pixels, max_bytes, min_categories):
-    """Whether a count_cat frame of ``ncat`` categories asked for at ``width`` x ``height`` is
-    sent as colour sums (4 planes) rather than counts (``ncat`` planes): with at least
-    ``min_categories`` categories (None: never), and with more than 4, where sums take fewer
-    bytes, when ``max_bytes`` would cap the counts to a smaller frame than the sums. The
+    """Whether a count_cat frame of ``ncat`` categories is sent as colour sums (4 planes) rather
+    than counts (``ncat`` planes): with at least ``min_categories`` categories (None: never).
+    Below that, counts are smaller on the wire, which matters more than the larger frame sums
+    would allow under ``max_bytes``. The size and caps are taken so the rule can grow; the
     browser applies the same rule to size its request."""
-    if min_categories is None or ncat < 1:
-        return False
-    if ncat >= min_categories:
-        return True
-    return ncat > 4 and capped_frame_size(width, height, max_pixels, max_bytes, 4 * ncat) != capped_frame_size(
-        width, height, max_pixels, max_bytes, 16
-    )
+    return min_categories is not None and ncat >= 1 and ncat >= min_categories
 
 
 def capped_frame_size(width, height, max_pixels, max_bytes, bytes_per_pixel):
@@ -323,8 +317,7 @@ class DatashaderRenderer(Renderer):
         help="Server mode, count_cat shaded with shading='mix' and no positive color_baseline: frames of at "
         "least this many categories are sent as colour sums, 4 planes per pixel (the totals and the red, "
         "green and blue sums of the color_key colours) instead of one per category, and shade to the same "
-        "pixels. Frames of 5 or more categories are too when max_server_bytes would otherwise make them "
-        "smaller. They decode faster, fit max_server_bytes at a higher resolution and with many categories "
+        "pixels. They decode faster, fit max_server_bytes at a higher resolution and with many categories "
         "take fewer bytes on the wire; with few categories the counts compress better. A DatashaderHoverTool "
         "asks the server for a pixel's per-category counts (on_hover_request with cells); without that "
         "callback such frames are sent as counts. A pixel holding at least ncat points everywhere (where "

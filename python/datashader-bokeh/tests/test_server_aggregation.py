@@ -185,15 +185,15 @@ def answered_sums(r, req):
 
 def test_color_sum_rule():
     assert frame_bytes_per_pixel("count_cat", 77, "color_sum") == 16
-    # From min_categories on always; with 5 to 7 only when the byte cap shrinks the counts more.
+    # From min_categories on; fewer categories stay counts even where the byte cap bites.
     assert uses_color_sums(8, 10, 10, None, None, 8) and not uses_color_sums(7, 10, 10, None, None, 8)
-    assert uses_color_sums(5, 2930, 1780, 4_000_000, 64 * 2**20, 8)
-    assert not uses_color_sums(5, 1000, 800, 4_000_000, 64 * 2**20, 8)
+    assert not uses_color_sums(5, 2930, 1780, 4_000_000, 64 * 2**20, 8)
+    assert uses_color_sums(5, 2930, 1780, 4_000_000, 64 * 2**20, 5)
     assert not uses_color_sums(4, 2930, 1780, None, 2**20, 8)
     assert not uses_color_sums(77, 10, 10, None, None, None) and uses_color_sums(1, 10, 10, None, None, 1)
     # Sized for sums by the browser, the request still gets them from the server.
     w, h = capped_frame_size(2930, 1780, 4_000_000, 64 * 2**20, 16)
-    assert uses_color_sums(5, w, h, 4_000_000, 64 * 2**20, 8)
+    assert uses_color_sums(8, w, h, 4_000_000, 64 * 2**20, 8)
 
 
 def test_color_sums_are_sent_for_many_categories():

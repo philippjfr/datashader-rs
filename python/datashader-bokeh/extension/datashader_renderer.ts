@@ -1988,20 +1988,13 @@ function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
   return agg == "sum" || agg == "mean" ? 5*4 : 4
 }
 
-// Whether a count_cat frame of ncat categories asked for at w x h comes as colour sums: with at
-// least min_categories categories, or more than 4 (where sums are smaller) when max_bytes would
-// cap the counts to a smaller frame. DatashaderRenderer.uses_color_sums in Python is the same rule.
-function uses_color_sums(ncat: number, w: number, h: number, max_pixels: number | null, max_bytes: number | null,
+// Whether a count_cat frame of ncat categories comes as colour sums: with at least
+// min_categories categories. Below that, counts are smaller on the wire, which matters more than
+// the larger frame sums would allow under max_bytes. DatashaderRenderer.uses_color_sums in Python
+// is the same rule.
+function uses_color_sums(ncat: number, _w: number, _h: number, _max_pixels: number | null, _max_bytes: number | null,
     min_categories: number | null): boolean {
-  if (min_categories == null || ncat < 1) {
-    return false
-  }
-  if (ncat >= min_categories) {
-    return true
-  }
-  const [cw, ch] = capped_frame_size(w, h, max_pixels, max_bytes, 4*ncat)
-  const [sw, sh] = capped_frame_size(w, h, max_pixels, max_bytes, 16)
-  return ncat > 4 && (cw != sw || ch != sh)
+  return min_categories != null && ncat >= 1 && ncat >= min_categories
 }
 
 // The largest size with the aspect of w x h whose pixels and bytes stay within the caps;
