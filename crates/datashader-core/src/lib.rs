@@ -50,6 +50,7 @@
 pub mod arrow;
 mod auto;
 mod axis;
+pub mod cluster_labels;
 mod color_names;
 mod error;
 pub mod index;

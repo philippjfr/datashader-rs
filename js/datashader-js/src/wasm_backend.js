@@ -247,6 +247,8 @@ export function registerWasm({ module, wasm, auto = true }) {
         await mod.default(wasm === undefined ? undefined : { module_or_path: wasm });
         return {
           upload: (/** @type {any[]} */ ...args) => new WasmPoints(mod, ...args),
+          // For the datashader-core algorithms that run on the main thread (cluster labels).
+          module: mod,
         };
       })();
       try {

@@ -15,7 +15,7 @@ import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
-import {SelectionGeometry} from "@bokehjs/core/bokeh_events"
+import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
 import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
@@ -27,7 +27,7 @@ type Frame = {bitmap: ImageBitmap, xr: [number, number], yr: [number, number], n
 // The cell of the kept aggregate under a screen point, for DatashaderHoverTool. x and y are the
 // point's data coordinates.
 export type HoverCell = {aggregate: Aggregate, col: number, row: number, x: number, y: number}
-type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
+export type CategoryCodes = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
 // One source.stream() call: rows added and its rollover. k is null until the document event
 // that carries the streamed data has been seen.
 type Stream = {k: number | null, rollover: number | null}
@@ -259,6 +259,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (!this.torn_down && event.final && (event.geometry.type == "rect" || event.geometry.type == "poly") &&
           !(tool_selecting.renderers?.has(this.model) ?? false)) {
         void this.select_geometry(event.geometry as Geometry)
+      }
+    })
+    // PlotView.reset() clears only the selections of glyph renderers' sources.
+    plot.on_event(Reset, () => {
+      if (!this.torn_down && plot.reset_policy == "standard") {
+        this.clear_selection()
       }
     })
     this.model.document?.event_manager.subscribed_models.add(plot)
@@ -729,6 +735,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.hovers.answer(fields.id as number, rows)) {
       this.stats.server_hovers++
     }
+  }
+
+  // The resident points and the backend holding them, for DatashaderLabels: "server" in server
+  // mode, where the browser does not hold the rows, and "pending" until the points are
+  // uploaded and current (labels never trigger an upload of their own).
+  label_points(): {points: Points, backend: string} | "server" | "pending" {
+    if (this.server) {
+      return "server"
+    }
+    if (this.points == null || this.data_dirty || this.streams.length > 0) {
+      return "pending"
+    }
+    return {points: this.points, backend: this.backend}
   }
 
   category_names(ncat: number): string[] {
@@ -1793,7 +1812,7 @@ function rows(col: Arrayable<unknown>, start: number, end: number): ArrayLike<un
 
 // Integer codes for a category column: int arrays as they are, labels through `names`
 // (unknown ones get -1, which is not counted), other numbers converted.
-function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
+export function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
   if (is_int_array(col)) {
     return col
   }
@@ -1808,7 +1827,7 @@ function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCode
   })
 }
 
-function max_code(codes: CategoryCodes): number {
+export function max_code(codes: CategoryCodes): number {
   let hi = -1
   for (let i = 0; i < codes.length; i++) hi = Math.max(hi, codes[i])
   return hi

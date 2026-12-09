@@ -4,6 +4,7 @@
 
 First release.
 
+- `labelAnchors`, `labelParents` and `placeLabels`: cluster labels from a count_cat aggregate of any backend (anchors at the density peak of each dense region, optionally two-level) and overlap-free placement of label boxes, through datashader-core in the WASM module (needs `datashader-js/wasm` or `wasm-inline`). `wasmModule()` returns the loaded module.
 - `aggregateFromWire` and `decodeAggregate` read the `predominance` and `entropy_count` summaries, which `shade` draws with the matching shading, and take `{worker: true}` to inflate and unfilter the payload in a Web Worker. `uploadAggregate` copies a server aggregate to the device so `shadeToCanvas` shades it on the GPU, summaries included.
 - `readArrow` and `uploadArrow`: Arrow IPC streams and files as typed-array views on the buffer (float32, float64, integers, and dictionary-encoded strings as category codes with `Points.categoryNames`), with no Arrow library.
 - `Canvas.points` for `count`, `sum`, `mean`, `min`, `max` and `count_cat` on WebGPU, with a JS CPU fallback, matching datashader cell for cell apart from points within float32 rounding of a pixel edge.

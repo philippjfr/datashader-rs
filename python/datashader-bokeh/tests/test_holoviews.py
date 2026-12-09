@@ -565,3 +565,61 @@ def test_marker_tooltips_name_the_dimensions():
     fig = hv.render(points(2000, datashade_threshold=0, color="v", tools=["hover"]))
     (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
     assert hover.point_tooltips == [("x", "@{x}"), ("y", "@{y}"), ("v", f"@{{{VALUES_COLUMN}}}")]
+
+
+def labelled(fig):
+    from datashader_bokeh import DatashaderLabels
+
+    return [r for r in fig.renderers if isinstance(r, DatashaderLabels)]
+
+
+def test_labels_true_labels_the_color_categories():
+    fig = hv.render(points(200, color="c", labels=True, datashade_threshold=0))
+    (r,) = ds_renderers(fig)
+    (labels,) = labelled(fig)
+    assert labels.points is r and labels.by is None and labels.fine_by is None
+    assert fig.renderers.index(labels) > fig.renderers.index(r)
+    # Labelling the color dimension by name reuses the renderer's category column too.
+    fig = hv.render(points(200, color="c", labels="c", datashade_threshold=0))
+    assert labelled(fig)[0].by is None
+
+
+def test_labels_by_another_dimension_with_fine_labels_and_options():
+    df = frame(300)
+    df["coarse"] = np.where(df.x > 0, "right", "left")
+    df["fine"] = df.coarse + np.where(df.y > 0, " top", " bottom")
+    el = hv.Points(df, ["x", "y"], ["v", "c", "coarse", "fine"]).opts(
+        color="v", labels="coarse", fine_labels="fine", label_options={"font_size": 16}, datashade_threshold=0
+    )
+    fig = hv.render(el)
+    (r,) = ds_renderers(fig)
+    (labels,) = labelled(fig)
+    assert r.agg == "mean"
+    assert labels.by == "_ds_label" and labels.categories == ["left", "right"]
+    assert labels.fine_by == "_ds_fine_label" and len(labels.fine_categories) == 4
+    assert labels.font_size == 16
+    codes = r.source.data["_ds_label"]
+    assert codes.dtype == np.int16 and (codes == (df.x > 0)).all()
+
+
+def test_labels_true_without_categories_warns(caplog):
+    with caplog.at_level(logging.WARNING):
+        fig = hv.render(points(200, labels=True, datashade_threshold=0))
+    assert not labelled(fig)
+    assert "labels=True needs a categorical color dimension" in caplog.text
+
+
+def test_labels_follow_the_renderer_across_swaps():
+    def make(n):
+        return points(n, color="c")
+
+    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[50, 500]).opts(labels=True, datashade_threshold=100)
+    plot = hv.renderer("bokeh").get_plot(dmap)
+    fig = plot.state
+    assert not labelled(fig)
+    plot.update((500,))
+    (r,) = ds_renderers(fig)
+    (labels,) = labelled(fig)
+    assert labels.points is r
+    plot.update((50,))
+    assert not labelled(fig) and not ds_renderers(fig)

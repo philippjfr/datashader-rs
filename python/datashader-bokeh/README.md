@@ -143,6 +143,24 @@ renderer.add_points(fig, threshold=50_000, size=6, marker="circle")
 
 Keyword arguments go to `fig.scatter`. Without a `color`, the markers take the category's `color_key` colour for `count_cat`, so they match the image, and otherwise the last colour of `cmap`. The glyph is `renderer.points_renderer` and the threshold `renderer.points_threshold` (0 turns it off); any glyph renderer whose fields name columns of `source` can be set there. Its source is a separate `ColumnDataSource` that the browser fills with the rows in view, never synced back to Python. Finding them is one pass over the x and y columns, about 2.5 ms for 3 million rows. The selection is drawn on the markers with the glyph's selection styling, and the Datashader select tools keep selecting the renderer's rows. Nothing is aggregated while the markers are shown: `DatashaderHoverTool` describes the marker under the cursor instead, with `point_tooltips` (by default x, y and `hover_columns`, or every column), category codes shown as names. This works in client mode and inside a `ViewportHybrid`'s `resident_region`; server aggregates stay images. Use `output_backend="webgl"` for thresholds in the tens of thousands: 42,000 markers pan at 60 fps with WebGL and about 30 fps on a 2D canvas.
 
+### Cluster labels
+
+`DatashaderLabels` names the clusters of a categorical column over a `DatashaderRenderer`, where they are dense in the current view. It holds no data of its own: it reads the renderer's source, and when it labels the renderer's own `category` it reuses the points the renderer already holds, so adding labels transfers nothing.
+
+```python
+from datashader_bokeh import DatashaderLabels
+
+renderer = DatashaderRenderer(source=source, x="x", y="y", category="cell_type", agg="count_cat")
+labels = DatashaderLabels(points=renderer, fine_by="subtype", category_colors=True)
+fig.renderers += [renderer, labels]
+```
+
+On every pan and zoom the labels are laid out again for the view: the points are counted per category on a coarse grid (`cell_size` screen pixels per cell, on the renderer's backend), each category's density is smoothed and split into dense regions, and each region with enough of the category's visible points (`min_share`, `min_count`) and enough of all points in it (`min_purity`) gets a label at its density peak. A category split into islands gets a label on each, a curved cluster gets its label on the points rather than at its mean, and a category sprinkled through another's cluster gets none there. Labels go in order of points, on their anchor or next to it with a leader line, never overlapping and at most `max_labels`; after a small pan or zoom a label stays where it was while that is still on its cluster.
+
+`by` labels another column than the renderer's `category` (the points are then uploaded once more with its codes), and `fine_by` names a finer column, such as subtypes of the types in `by`: a type whose regions cover `fine_coverage` of the view (20% by default) is labelled by its subtypes instead. String and categorical columns are encoded to codes as for `category`. The text is drawn in `text_color` with a halo in the background colour (`halo_color`, `halo_width`), or in each category's colour with `category_colors=True`. Sizes are in CSS pixels and do not change with zoom: the label with the most visible points is drawn at `font_size` (15) and the others scale with the square root of their share down to `min_font_size` (11; None for one size). `font_weight` and `font_family` set the font.
+
+Labels are computed where the browser holds the rows: in client mode, and in server mode only while a `resident_region` holds the view.
+
 ## HoloViews
 
 `datashader_bokeh.holoviews` draws `hv.Points` through a `DatashaderRenderer` once they have more than `datashade_threshold` rows (100,000 by default), so a normal HoloViews workflow works with millions of points. At or below the threshold the plot is HoloViews' own `PointPlot` with its scatter glyph. It needs HoloViews (`pip install datashader-bokeh[holoviews]`); `import datashader_bokeh` does not import it.
@@ -165,6 +183,16 @@ Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns
 `hover` becomes a `DatashaderHoverTool` showing the aggregate under the cursor, or the hovered marker's coordinates and colour dimension when zoomed in to markers, and `box_select` and `lasso_select` become `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool`. A `Selection1D` stream on the element receives the selected rows, and the `selected` plot option sets the selection.
 
 When a `DynamicMap`, `HoloMap` or stream update crosses the threshold, the plot swaps the renderer, the hover tool and the legend in place and keeps the data source. `datashade_threshold=0` always uses the `DatashaderRenderer` and `None` never does. Without `register()`, `DatashaderPointPlot(element, renderer=hv.renderer("bokeh"), datashade_threshold=0)` builds the plot directly; the new options are only accepted by `.opts` once it is registered.
+
+`labels=True` adds a `DatashaderLabels` for the categorical colour dimension, and `labels="dim"` for another dimension; `fine_labels="dim"` names the finer dimension shown when a cluster fills the view, and `label_options` passes further `DatashaderLabels` properties:
+
+```python
+hv.Points(df, ["x", "y"], ["cell_type", "subtype"]).opts(
+    color="cell_type", labels=True, fine_labels="subtype", label_options={"max_labels": 40}
+)
+```
+
+[examples/holoviews/labels.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/labels.py) labels a single-cell embedding.
 
 Batched overlays (many `Points` in one `NdOverlay`) keep the scatter glyph, and the points are aggregated in the browser only: server aggregation (`aggregation="server"`, `ViewportHybrid`) is not wired into HoloViews. [examples/holoviews/points.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/points.py) draws 3 million points with four categories.
 

@@ -58,6 +58,10 @@ export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabili
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, evaluateQuery, select } from './selection.js';
+export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';
+/** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
+/** @typedef {import('./labels.js').LabelBox} LabelBox */
+/** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */
 export { ArrowError, ArrowTable, readArrow } from './arrow.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
@@ -1509,6 +1513,18 @@ export async function fallbackBackend() {
     if (await backendLoaders.get(n)({ explicit: false })) return n;
   }
   return 'cpu';
+}
+
+/**
+ * The loaded datashader-wasm module of the 'wasm' backend, for the datashader-core algorithms
+ * that run on the main thread (see labels.js), or null when datashader-js/wasm (or
+ * wasm-inline) is not imported or the module failed to load.
+ * @returns {Promise<any>}
+ */
+export async function wasmModule() {
+  const loader = backendLoaders.get('wasm');
+  const b = loader ? await loader({ explicit: false }) : null;
+  return b?.module ?? null;
 }
 
 /** @param {BackendName} name */

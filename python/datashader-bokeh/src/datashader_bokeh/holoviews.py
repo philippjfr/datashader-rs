@@ -20,6 +20,7 @@ from holoviews.streams import Selection1D
 from holoviews.util.transform import dim
 
 from .hover import DatashaderHoverTool
+from .labels import DatashaderLabels
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
 
@@ -28,6 +29,9 @@ __all__ = ["DatashaderPointPlot", "register", "unregister"]
 #: Source columns holding the category codes and the values of a ``color`` dimension.
 CATEGORY_COLUMN = "_ds_category"
 VALUES_COLUMN = "_ds_values"
+#: Source columns holding the codes of the ``labels`` and ``fine_labels`` dimensions.
+LABEL_COLUMN = "_ds_label"
+FINE_LABEL_COLUMN = "_ds_fine_label"
 #: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
 LEGEND_TAG = "datashader_legend"
 
@@ -104,12 +108,34 @@ class DatashaderPointPlot(PointPlot):
         to more than 1.25 times as many rows brings the aggregate back. 0 always aggregates.""",
     )
 
+    labels = param.ClassSelector(
+        default=None,
+        class_=(bool, str),
+        doc="""
+        Name the clusters of a categorical dimension with a DatashaderLabels renderer: True
+        for the categorical color dimension, or the name of a dimension of the element.""",
+    )
+
+    fine_labels = param.String(
+        default=None,
+        doc="""
+        A finer categorical dimension (subtypes of ``labels``) whose names replace a cluster's
+        label once it fills enough of the view.""",
+    )
+
+    label_options = param.Dict(
+        default={},
+        doc="Further DatashaderLabels properties, such as font_size, max_labels or category_colors.",
+    )
+
     def __init__(self, element, plot=None, **params):
         self._datashaded = None
         self._warned = set()
         self._scatter_hover = None
         self._ds_hover = None
         self._categories = None
+        self._label_names = {}
+        self._label_by = False
         self._selection_watched = False
         self._legend_items = []
         self._swap_data = None
@@ -211,6 +237,7 @@ class DatashaderPointPlot(PointPlot):
                     else " and is ignored."
                 ),
             )
+        self._label_columns(element, style, data, props)
         return data, mapping, props
 
     def _apply_transforms(self, element, data, ranges, style, group=None):
@@ -355,6 +382,73 @@ class DatashaderPointPlot(PointPlot):
             cmap = list(cmap.values())
         return list(process_cmap(cmap, 256))
 
+    # Labels
+
+    def _label_dimension(self, element, style, props):
+        """The dimension ``labels`` names, None when it is the renderer's category column, or
+        False without labels."""
+        if self.labels is True:
+            return None
+        if self.labels in (None, False):
+            return False
+        color = self._color_dim(element, style)
+        if props.get("category") == CATEGORY_COLUMN and color is not None and str(color) == str(dim(self.labels)):
+            return None
+        return self.labels
+
+    def _label_columns(self, element, style, data, props):
+        """Codes of the label dimensions in ``data``, and their names kept for the labels renderer."""
+        self._label_by = self._label_dimension(element, style, props)
+        for key, name, column in (
+            ("by", self._label_by, LABEL_COLUMN),
+            ("fine_by", self.fine_labels, FINE_LABEL_COLUMN),
+        ):
+            if name in (None, False) or self.static_source or name not in element:
+                continue
+            try:
+                codes, names = categorical_codes(element.dimension_values(name))
+            except ValueError:
+                self._warn_once(
+                    f"labels_{key}", f"{name!r} has more than {MAX_CATEGORIES} categories; it is not labelled."
+                )
+                self._label_names.pop(key, None)
+                continue
+            data[column] = np.asarray(codes, dtype=np.int16)
+            self._label_names[key] = None if names is None else list(names)
+
+    def _label_props(self, renderer):
+        by = self._label_by
+        if by is False:
+            return None
+        if by is None and renderer.category is None:
+            self._warn_once("labels", "labels=True needs a categorical color dimension; no labels are drawn.")
+            return None
+        if by is not None and "by" not in self._label_names:
+            return None
+        props = {"by": None, "categories": None, "fine_by": None, "fine_categories": None}
+        if by is not None:
+            props.update(by=LABEL_COLUMN, categories=self._label_names["by"])
+        if self.fine_labels is not None and "fine_by" in self._label_names:
+            props.update(fine_by=FINE_LABEL_COLUMN, fine_categories=self._label_names["fine_by"])
+        return props
+
+    def _sync_labels(self, plot, renderer):
+        """Adds, updates or removes the DatashaderLabels of ``renderer``."""
+        labels = self.handles.get("labels")
+        props = self._label_props(renderer)
+        if props is None:
+            if labels is not None:
+                self._remove_renderer(plot, self.handles.pop("labels"))
+            return
+        props.update(self.label_options)
+        if labels is None or labels.points is not renderer:
+            if labels is not None:
+                self._remove_renderer(plot, labels)
+            labels = self.handles["labels"] = DatashaderLabels(points=renderer, **props)
+            plot.renderers.append(labels)
+        else:
+            labels.update(**{k: v for k, v in props.items() if getattr(labels, k) != v})
+
     # Glyphs
 
     def _glyph_properties(self, plot, element, source, ranges, style, group=None):
@@ -381,6 +475,7 @@ class DatashaderPointPlot(PointPlot):
             self._ds_hover.point_tooltips = self._point_tooltips(renderer)
             self._ds_hover.renderers = [*self._ds_hover.renderers, renderer]
         self._update_legend(plot, renderer)
+        self._sync_labels(plot, renderer)
         self._watch_selection(renderer)
         return renderer, renderer
 
@@ -406,6 +501,7 @@ class DatashaderPointPlot(PointPlot):
         renderer.update(**changed)
         self._update_points(renderer)
         self._update_legend(self.handles["plot"], renderer)
+        self._sync_labels(self.handles["plot"], renderer)
         if self.selected is not None:
             mask = np.zeros(len(source.data[renderer.x]), dtype=bool)
             mask[np.asarray(self.selected, dtype=int)] = True
@@ -554,6 +650,10 @@ class DatashaderPointPlot(PointPlot):
         points = self.handles.pop("points_renderer", None)
         if points is not None:
             self._remove_renderer(plot, points)
+
+
+        if "labels" in self.handles:
+            self._remove_renderer(plot, self.handles.pop("labels"))
         for proxy in self.handles.pop("legend_proxies", []):
             self._remove_renderer(plot, proxy)
         self._swap_hover(datashade)
