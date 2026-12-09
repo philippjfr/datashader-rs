@@ -2,8 +2,9 @@
 
 ``DatashaderPointPlot`` is HoloViews' bokeh ``PointPlot`` with the scatter glyph replaced by a
 ``DatashaderRenderer`` above ``datashade_threshold`` rows; at or below it the plot is a plain
-``PointPlot``. Above ``server_threshold`` rows in a live Bokeh or Panel server session the rows
-stay on the server behind a :class:`~datashader_bokeh.ViewportHybrid`. Zoomed in to at most
+``PointPlot``. Above ``server_threshold`` rows, while a Bokeh or Panel server session or a
+Jupyter kernel answers the browser, the rows stay in Python behind a
+:class:`~datashader_bokeh.ViewportHybrid`. Zoomed in to at most
 ``points_threshold`` rows in view, the DatashaderRenderer hands over to a scatter glyph that draws
 those rows as markers. ``register()`` makes it the plot class of ``hv.Points`` for the bokeh
 backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
@@ -40,6 +41,8 @@ LABEL_COLUMN = "_ds_label"
 FINE_LABEL_COLUMN = "_ds_fine_label"
 #: Column of a hybrid plot's boxes with each row's position in the element.
 ROW_COLUMN = "_ds_row"
+#: Fields of an aggregate request that must match the renderer for it to be answered.
+_REQUEST_KEYS = ("agg", "values", "category", "categories")
 #: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
 LEGEND_TAG = "datashader_legend"
 
@@ -808,8 +811,10 @@ class DatashaderPointPlot(PointPlot):
         self._hybrid = ViewportHybrid(renderer, columns, extra_columns=extra, row_column=ROW_COLUMN, **options)
         self._watch_session()
         self._push_over_comm(renderer)
-        if restart:
-            # The browser's last request is for the previous rows.
+        request = renderer.aggregate_request
+        if restart and request is not None and all(request.get(k) == getattr(renderer, k) for k in _REQUEST_KEYS):
+            # The browser's last frame is of the previous rows. A request for other categories or
+            # another reduction is not answered: the browser asks again for those.
             renderer.refresh()
 
     def _stop_hybrid(self):

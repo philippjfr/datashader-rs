@@ -476,6 +476,16 @@ def test_served_hybrid_plot(browser, app_url):
                 f"{n}:{seq}",
             )
 
+        # New data above the threshold: the same renderer, a new ViewportHybrid and a new frame.
+        before = pg.evaluate("() => { const r = window.__ds().r; return [r.model.id, r.stats.responses] }")
+        send(100_000)
+        pg.wait_for_function(
+            "([id, n]) => { const r = window.__ds().r; return r.model.id == id && r.stats.responses > n "
+            "&& r.model.aggregation == 'server' && !r.busy }",
+            arg=before,
+            timeout=30000,
+        )
+
         send(30_000)
         pg.wait_for_function(
             "() => { const d = window.__ds(); return d != null && d.r.model.aggregation == 'client' "
