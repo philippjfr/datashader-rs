@@ -130,6 +130,19 @@ renderer = DatashaderRenderer(..., selection_color=None, nonselection_alpha=0.2,
 
 While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike.
 
+### Zooming in to points
+
+Zoomed in far enough, an aggregate of a few scattered points is hard to read. `add_points` adds a scatter glyph that takes over from the image whenever the view holds at most `threshold` rows, and hands back to the image once it holds more than 1.25 times as many, so a view near the boundary does not flicker:
+
+```python
+fig = figure(output_backend="webgl")
+renderer = DatashaderRenderer(source=source, x="x", y="y", agg="count_cat", category="species", ...)
+fig.renderers.append(renderer)
+renderer.add_points(fig, threshold=50_000, size=6, marker="circle")
+```
+
+Keyword arguments go to `fig.scatter`. Without a `color`, the markers take the category's `color_key` colour for `count_cat`, so they match the image, and otherwise the last colour of `cmap`. The glyph is `renderer.points_renderer` and the threshold `renderer.points_threshold` (0 turns it off); any glyph renderer whose fields name columns of `source` can be set there. Its source is a separate `ColumnDataSource` that the browser fills with the rows in view, never synced back to Python. Finding them is one pass over the x and y columns, about 2.5 ms for 3 million rows. The selection is drawn on the markers with the glyph's selection styling, and the Datashader select tools keep selecting the renderer's rows. Nothing is aggregated while the markers are shown: `DatashaderHoverTool` describes the marker under the cursor instead, with `point_tooltips` (by default x, y and `hover_columns`, or every column), category codes shown as names. This works in client mode and inside a `ViewportHybrid`'s `resident_region`; server aggregates stay images. Use `output_backend="webgl"` for thresholds in the tens of thousands: 42,000 markers pan at 60 fps with WebGL and about 30 fps on a 2D canvas.
+
 ### Cluster labels
 
 `DatashaderLabels` names the clusters of a categorical column over a `DatashaderRenderer`, where they are dense in the current view. It holds no data of its own: it reads the renderer's source, and when it labels the renderer's own `category` it reuses the points the renderer already holds, so adding labels transfers nothing.
@@ -163,9 +176,11 @@ register()  # DatashaderPointPlot becomes the bokeh plot class of hv.Points; unr
 hv.Points(df, ["x", "y"], ["species"]).opts(color="species", cmap="Category10", tools=["hover", "box_select"])
 ```
 
-The colour decides the reduction: a categorical `color` dimension (a column name or a `dim` expression) is aggregated with `count_cat` and coloured from `cmap` (a list, a colormap name or a dict of category to colour), with a legend of the categories; a numeric one with `mean`; without one the points are counted and shaded with `cmap`. The plot options `agg`, `how`, `spread`, `dynspread`, `max_px`, `threshold` and `shading` have the `DatashaderRenderer` names and defaults, and `agg` overrides the reduction picked from the colour. `nonselection_alpha`, `selection_color` and `nonselection_color` carry over. Style options that only make sense for markers (`size`, `marker`, `angle`, `line_*` and the like) are ignored with one warning, and `colorbar` is not drawn.
+The colour decides the reduction: a categorical `color` dimension (a column name or a `dim` expression) is aggregated with `count_cat` and coloured from `cmap` (a list, a colormap name or a dict of category to colour), with a legend of the categories; a numeric one with `mean`; without one the points are counted and shaded with `cmap`. The plot options `agg`, `how`, `spread`, `dynspread`, `max_px`, `threshold` and `shading` have the `DatashaderRenderer` names and defaults, and `agg` overrides the reduction picked from the colour. `nonselection_alpha`, `selection_color` and `nonselection_color` carry over. Style options for markers (`size`, `marker`, `angle`, `line_*` and the like) apply to the markers drawn when zoomed in; `radius` and style options mapped to a dimension are ignored with one warning (all marker options are with `points_threshold=0`), and `colorbar` is not drawn.
 
-`hover` becomes a `DatashaderHoverTool` showing the aggregate under the cursor, and `box_select` and `lasso_select` become `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool`. A `Selection1D` stream on the element receives the selected rows, and the `selected` plot option sets the selection.
+Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns it off), the rows are drawn as scatter markers with the element's style (`size`, `marker`, `alpha`, `line_*` and the like) instead of the aggregate, coloured as the aggregate is: per category with the same colours, by the colormap for a numeric colour, and in the element's `color` without one. Zooming out past 1.25 times the threshold brings the aggregate back (see [Zooming in to points](#zooming-in-to-points)). The legend keeps one entry per category in both states.
+
+`hover` becomes a `DatashaderHoverTool` showing the aggregate under the cursor, or the hovered marker's coordinates and colour dimension when zoomed in to markers, and `box_select` and `lasso_select` become `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool`. A `Selection1D` stream on the element receives the selected rows, and the `selected` plot option sets the selection.
 
 When a `DynamicMap`, `HoloMap` or stream update crosses the threshold, the plot swaps the renderer, the hover tool and the legend in place and keeps the data source. `datashade_threshold=0` always uses the `DatashaderRenderer` and `None` never does. Without `register()`, `DatashaderPointPlot(element, renderer=hv.renderer("bokeh"), datashade_threshold=0)` builds the plot directly; the new options are only accepted by `.opts` once it is registered.
 

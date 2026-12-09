@@ -5,6 +5,7 @@ import math
 import time
 from collections import OrderedDict
 
+import bokeh.palettes
 import numpy as np
 from bokeh.core.properties import (
     Alpha,
@@ -26,7 +27,7 @@ from bokeh.core.properties import (
     String,
     Tuple,
 )
-from bokeh.models import ColumnDataSource, Renderer
+from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Renderer
 
 from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
@@ -54,6 +55,13 @@ TRANSFER_SAMPLES = 8
 #: misattributed answer time cannot inflate the throughput more than fivefold.
 MAX_SERVER_SHARE = 0.8
 
+#: datashader's default categorical colours, used when ``color_key`` is None.
+SETS1TO3 = [
+    "#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00", "#ffff33", "#a65628", "#f781bf",
+    "#999999", "#66c2a5", "#fc8d62", "#8da0cb", "#a6d854", "#ffd92f", "#e5c494", "#ffffb3",
+    "#fb8072", "#fdb462", "#fccde5", "#d9d9d9", "#ccebc5", "#ffed6f",
+]  # fmt: skip
+
 log = logging.getLogger(__name__)
 
 
@@ -71,10 +79,16 @@ def categorical_codes(values, categories=None):
     if cat is not None:
         values = values.array
     if hasattr(values, "categories") and hasattr(values, "codes"):
+        own = [str(c) for c in values.categories]
         if categories is None:
-            names = [str(c) for c in values.categories]
-            return np.asarray(values.codes, dtype=np.int16), _check(names)
-        values = np.asarray(values.astype(str))
+            return np.asarray(values.codes, dtype=np.int16), _check(own)
+        import pandas as pd
+
+        names = _check([str(c) for c in categories])
+        # Remap the codes rather than compare labels: a string array of millions of rows takes
+        # rows times the longest label in memory. The appended -1 keeps missing values at -1.
+        remap = np.append(pd.Index(names).get_indexer(own), -1).astype(np.int16)
+        return remap[np.asarray(values.codes)], names
     arr = np.asarray(values)
     if arr.dtype.kind in "iu":
         return arr, None if categories is None else _check(list(categories))
@@ -363,10 +377,23 @@ class DatashaderRenderer(Renderer):
         help="Columns whose values a row hover may show. In server mode only these leave the server; "
         "None allows none, so only the row number is shown.",
     )
+    points_renderer = Nullable(
+        Instance(GlyphRenderer),
+        help="Glyph renderer that draws the rows in view as markers when there are at most points_threshold "
+        "of them (client mode, or server mode inside resident_region); the image is not drawn meanwhile. "
+        "Its source is filled in the browser with those rows of every column of ``source``, so its glyph "
+        "refers to the same column names; it must not be ``source`` itself. See :meth:`add_points`.",
+    )
+    points_threshold = Int(
+        default=0,
+        help="Most rows in view that points_renderer draws instead of the image; 0 turns it off. Once the "
+        "markers are shown they stay until the view holds more than 1.25 times this many rows.",
+    )
     level = Override(default="image")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._attach_points()
         self._encode_categories()
         self._answer_seconds = OrderedDict()
         self._transfers = OrderedDict()
@@ -378,6 +405,71 @@ class DatashaderRenderer(Renderer):
         super().__setattr__(name, value)
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
+        if name in ("points_renderer", "source") and getattr(self, "_initialized", False):
+            self._attach_points()
+
+    def _attach_points(self):
+        """Gives ``points_renderer`` an empty source of its own with the columns of ``source``."""
+        glyph = self.points_renderer
+        if glyph is None:
+            return
+        columns = self._points_columns()
+        if glyph.data_source is self.source or not isinstance(glyph.data_source, ColumnDataSource):
+            glyph.data_source = ColumnDataSource({name: [] for name in columns})
+        else:
+            missing = {name: [] for name in columns if name not in glyph.data_source.data}
+            if missing and not any(len(v) for v in glyph.data_source.data.values()):
+                glyph.data_source.data = {**glyph.data_source.data, **missing}
+
+    def _points_columns(self):
+        """The columns the browser fills points_renderer's source with: those of ``source``, and
+        the coordinate and category columns before a server-mode source has them."""
+        names = list(self.source.data) if self.source is not None else []
+        for name in (self.x, self.y, self.category):
+            if name is not None and name not in names:
+                names.append(name)
+        return names
+
+    def add_points(self, plot, threshold=50_000, **kwargs):
+        """Adds a scatter glyph to ``plot`` that draws the rows in view once there are at most
+        ``threshold`` of them, and returns its GlyphRenderer.
+
+        ``kwargs`` go to ``plot.scatter`` (size, marker, alpha, ...). Without a ``color``,
+        the markers are coloured as the aggregate is: by ``color_key`` for ``count_cat``,
+        otherwise with the last colour of ``cmap``.
+        """
+        kwargs.setdefault("color", self.points_color())
+        kwargs.setdefault("x_range_name", self.x_range_name)
+        kwargs.setdefault("y_range_name", self.y_range_name)
+        source = ColumnDataSource({name: [] for name in self._points_columns()})
+        glyph = plot.scatter(x=self.x, y=self.y, source=source, **kwargs)
+        self.points_renderer = glyph
+        self.points_threshold = threshold
+        return glyph
+
+    def points_color(self):
+        """A colour spec for markers of these rows that matches the shading: the category's
+        ``color_key`` colour for ``count_cat``, otherwise the last colour of ``cmap`` (black for
+        a name Bokeh has no 256-colour palette for)."""
+        if self.agg == "count_cat" and self.category is not None:
+            names = self.categories or []
+            key = self.color_key
+            if key is None:
+                n = max(len(names), 1)
+                palette = [SETS1TO3[i % len(SETS1TO3)] for i in range(n)]
+            elif isinstance(key, dict):
+                palette = [key[name] for name in names]
+            else:
+                palette = list(key)
+            if palette:
+                # Codes are integers, so a linear mapper with one bin per code maps each to its colour.
+                mapper = LinearColorMapper(palette=palette, low=-0.5, high=len(palette) - 0.5)
+                return {"field": self.category, "transform": mapper}
+        cmap = self.cmap
+        if isinstance(cmap, list):
+            return cmap[-1] if cmap else "black"
+        palette = getattr(bokeh.palettes, f"{cmap[:1].upper()}{cmap[1:]}256", None)
+        return palette[-1] if palette else "black"
 
     def on_aggregate_request(self, callback, *, background: bool = False, preview=None):
         """Answers the browser's aggregate requests in server mode with ``callback(request)``.

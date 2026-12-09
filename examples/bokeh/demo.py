@@ -1,6 +1,7 @@
 """Write demo.html: 1e6 gaussian-blob points aggregated in the browser inside a Bokeh figure.
 
-The file is self-contained (BokehJS, the extension and the data are inlined). WebGPU needs a
+Zoomed in to at most 50,000 points, they are drawn as markers instead of the aggregate
+(`add_points`). The file is self-contained (BokehJS, the extension and the data are inlined). WebGPU needs a
 secure context, so open it from a localhost server; from file:// it uses the CPU backend:
 
     pixi run -e bokeh demo
@@ -48,6 +49,8 @@ def make_figure(n=1_000_000, width=800, height=600, **renderer_kw):
 
 
 if __name__ == "__main__":
-    fig, _, _ = make_figure()
+    fig, renderer, _ = make_figure()
+    fig.output_backend = "webgl"
+    renderer.add_points(fig, size=4, color="#3b528b")
     (HERE / "demo.html").write_text(file_html(fig, INLINE, "datashader-bokeh demo"))
     print("wrote demo.html")

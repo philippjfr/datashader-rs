@@ -146,6 +146,10 @@ def test_string_labels_in_the_browser_are_mapped_by_name(browser, server, pages_
 def test_categorical_codes():
     codes, names = categorical_codes(pd.Series(pd.Categorical(["x", "y", "x"], categories=["y", "x"])))
     assert names == ["y", "x"] and codes.tolist() == [1, 0, 1]
+    codes, names = categorical_codes(
+        pd.Categorical(["x", None, "z", "y"], categories=["x", "y", "z"]), categories=["y", "x"]
+    )
+    assert names == ["y", "x"] and codes.tolist() == [1, -1, -1, 0]
     codes, names = categorical_codes(np.array(["b", "a", "c"]), categories=["c", "b"])
     assert names == ["c", "b"] and codes.tolist() == [1, -1, 0]
     codes, names = categorical_codes(np.array([2, 0], np.int64))
