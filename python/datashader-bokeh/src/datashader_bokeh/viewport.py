@@ -172,6 +172,13 @@ class ViewportHybrid:
     box for the view that many times narrower, about the point the last two requests zoomed
     about, while requests keep narrowing and their own views are still too wide for a box.
 
+    ``extra_columns`` names further columns of ``data`` sent unchanged with every box, such as the
+    codes a :class:`~datashader_bokeh.DatashaderLabels` reads. ``row_column`` names a column added
+    to every box with each row's position in ``data`` (int32), set as the renderer's
+    ``row_column``, so markers drawn from a box report and show the dataset's rows.
+
+    :meth:`close` stops answering for the renderer and stops a box on its way.
+
     ``region`` is the box the browser holds or is being sent, or None; ``shipped`` counts the
     boxes sent (``prefetched`` of them before their view was asked for), ``shipped_rows`` their
     rows, ``cancelled`` the boxes stopped part way and ``chunks`` the messages sent.
@@ -197,6 +204,8 @@ class ViewportHybrid:
         background: bool = False,
         preview_frames: bool = True,
         preview_min_rows: int = 1_000_000,
+        extra_columns=(),
+        row_column: str | None = None,
     ):
         if not 0 < min_margin <= max_margin:
             raise ValueError(f"margins must satisfy 0 < min_margin <= max_margin, got {min_margin} and {max_margin}")
@@ -215,6 +224,18 @@ class ViewportHybrid:
         if renderer.category is not None:
             renderer.categories = names
         self.rows = len(self.columns[renderer.x])
+        for name in extra_columns:
+            if name not in self.columns:
+                col = np.asarray(data[name])
+                if len(col) != self.rows:
+                    raise ValueError(f"column {name!r} has {len(col)} rows, expected {self.rows}")
+                self.columns[name] = col
+        if row_column is not None:
+            if self.rows >= 2**31:
+                raise ValueError(f"row_column needs fewer than 2**31 rows, got {self.rows}")
+            self.columns[row_column] = np.arange(self.rows, dtype=np.int32)
+        renderer.row_column = row_column
+        self.closed = False
         self.budget = budget
         self.min_margin = float(min_margin)
         self.max_margin = float(max_margin)
@@ -265,18 +286,56 @@ class ViewportHybrid:
             service._build_in_background(renderer.agg, column)
         renderer.on_aggregate_request(self._answer, background=background, preview=preview)
         # The rows follow the aggregate that answers the same request.
-        renderer.on_aggregate_answered(lambda request: self._ship())
-        renderer.on_change("received_rows", lambda attr, old, new: self._received(new))
-        # Chunks wait while a request is answered, so its aggregate is not queued behind them.
+        self._answered_callbacks = [lambda request: self._ship(), self._resume]
+        self._watchers = {
+            "received_rows": lambda attr, old, new: self._received(new),
+            # Chunks wait while a request is answered, so its aggregate is not queued behind them.
+            "aggregate_request": lambda attr, old, new: self._hold(new),
+        }
         self._holding = None
         self._answered = -1
-        renderer.on_change("aggregate_request", lambda attr, old, new: self._hold(new))
-        renderer.on_aggregate_answered(self._resume)
+        for attr, callback in self._watchers.items():
+            renderer.on_change(attr, callback)
+        for callback in self._answered_callbacks:
+            renderer.on_aggregate_answered(callback)
         if serve_rows is None:
             serve_rows = service is not None and index is None
-        if serve_rows and service is not None:
+        self._serves_rows = bool(serve_rows and service is not None)
+        if self._serves_rows:
             renderer.on_selection_request(service.select)
             renderer.on_hover_request(service.nearest_rows, cells=service.cell_counts)
+
+    def close(self):
+        """Stops answering the renderer's requests and sending it rows.
+
+        The renderer keeps its source and last frame; a box on its way stops, and the worker
+        thread of ``background=True`` is shut down once its answer in flight is done. Another
+        ``ViewportHybrid`` (or client mode) can then take the renderer over.
+        """
+        if self.closed:
+            return
+        self.closed = True
+        r = self.renderer
+        for attr, callback in self._watchers.items():
+            r.remove_on_change(attr, callback)
+        answered = getattr(r, "_answered_callbacks", [])
+        answered[:] = [c for c in answered if not any(c is mine for mine in self._answered_callbacks)]
+        if getattr(r, "_aggregate_callback", None) == self._answer:
+            r._aggregate_callback = None
+            r._preview_callback = None
+        if self._serves_rows and getattr(r, "_selection_callback", None) == self.service.select:
+            r._selection_callback = None
+            r._hover_callback = None
+            r._cells_callback = None
+        background = r.__dict__.pop("_background", None)
+        if background is not None and background["pool"] is not None:
+            # Its answer in flight is dropped unsent.
+            background["closed"] = True
+            background["waiting"] = None
+            background["pool"].shutdown(wait=False)
+        self._stream = None
+        self._pending = None
+        self.region = None
 
     def _client_budget(self):
         r = self.renderer
@@ -345,6 +404,8 @@ class ViewportHybrid:
         return found
 
     def _answer(self, request):
+        if self.closed:
+            return None
         self._pending = None
         xr, yr = request["x_range"], request["y_range"]
         last, self._last_view = self._last_view, (xr, yr)
@@ -407,7 +468,7 @@ class ViewportHybrid:
 
     def _ship(self):
         pending, self._pending = self._pending, None
-        if pending is None:
+        if pending is None or self.closed:
             return
         r = self.renderer
         if pending == "cancel":
