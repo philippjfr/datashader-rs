@@ -278,8 +278,9 @@ def points_rows(x, y, view, threshold, hysteresis=False):
 
 
 @contextlib.contextmanager
-def bokeh_serve(app_dir, probe="", port=0, log=None):
-    """Runs `bokeh serve app_dir` and yields (url, log); fails if the log shows a server error.
+def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh"):
+    """Runs `bokeh serve app_dir` (`panel serve` with command="panel") and yields (url, log);
+    fails if the log shows a server error.
 
     The server is stopped only after it has logged as many websocket closes as opens. Bokeh
     detaches every connection's session when it gets SIGTERM, and a websocket whose close it
@@ -294,7 +295,7 @@ def bokeh_serve(app_dir, probe="", port=0, log=None):
             port = s.getsockname()[1]
     url = f"http://localhost:{port}/{app_dir.name}"
     proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(app_dir), "--port", str(port)],
+        [sys.executable, "-m", command, "serve", str(app_dir), "--port", str(port)],
         stdout=log.open("w"),
         stderr=subprocess.STDOUT,
     )
