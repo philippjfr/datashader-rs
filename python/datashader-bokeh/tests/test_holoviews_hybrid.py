@@ -204,6 +204,24 @@ def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monk
     assert [(e["attr"], e["model"]["id"]) for e in events] == [("aggregate_response", r.id)]
 
 
+def test_a_jupyter_comm_pushes_the_label_answers(monkeypatch):
+    import panel.io.notebook
+
+    pushed = []
+    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: pushed.append((comm, msg)))
+    comm, doc = FakeComm(), Document()
+    el = points(20_000, color="c", labels=True, hybrid_options={"preview_frames": False, "budget": 100})
+    plot = hv.renderer("bokeh").get_plot(el, doc=doc, comm=comm)
+    doc.add_root(plot.state)
+    labels = plot.handles["labels"]
+    assert labels.server_labels
+    request = {"id": 0, "x_range": [-4, 4], "y_range": [-4, 4], "width": 50, "height": 40, "previous": []}
+    labels.set_from_json("label_request", request, setter=comm.id)
+    assert labels.label_response["id"] == 0
+    events = [e for _, msg in pushed for e in msg.content["events"]]
+    assert [(e["attr"], e["model"]["id"]) for e in events] == [("label_response", labels.id)]
+
+
 def test_no_comm_hybrid_in_pyodide(monkeypatch, dsh):
     monkeypatch.setattr(dsh, "_in_pyodide", lambda: True)
     plot = hv.renderer("bokeh").get_plot(points(20_000), doc=Document(), comm=FakeComm())

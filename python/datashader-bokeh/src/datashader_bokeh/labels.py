@@ -166,6 +166,7 @@ class DatashaderLabels(Renderer):
     def refresh(self):
         """Answers the last label request again, after the server's data changed; the browser
         lays the labels out again when the anchors differ."""
+        self.__dict__.pop("_parents", None)
         if self.label_request is not None:
             self._answer_labels(self.label_request)
 
