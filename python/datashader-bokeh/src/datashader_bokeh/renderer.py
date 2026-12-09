@@ -71,10 +71,16 @@ def categorical_codes(values, categories=None):
     if cat is not None:
         values = values.array
     if hasattr(values, "categories") and hasattr(values, "codes"):
+        own = [str(c) for c in values.categories]
         if categories is None:
-            names = [str(c) for c in values.categories]
-            return np.asarray(values.codes, dtype=np.int16), _check(names)
-        values = np.asarray(values.astype(str))
+            return np.asarray(values.codes, dtype=np.int16), _check(own)
+        import pandas as pd
+
+        names = _check([str(c) for c in categories])
+        # Remap the codes rather than compare labels: a string array of millions of rows takes
+        # rows times the longest label in memory. The appended -1 keeps missing values at -1.
+        remap = np.append(pd.Index(names).get_indexer(own), -1).astype(np.int16)
+        return remap[np.asarray(values.codes)], names
     arr = np.asarray(values)
     if arr.dtype.kind in "iu":
         return arr, None if categories is None else _check(list(categories))
