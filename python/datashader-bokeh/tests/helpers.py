@@ -324,3 +324,23 @@ def bokeh_serve(app_dir, probe="", port=0, log=None):
 
 def open_websockets(log_text):
     return log_text.count("WebSocket connection opened") - log_text.count("WebSocket connection closed")
+
+
+# A JS function (r, a) => cells: the data of the renderer r's aggregate a, with a count_cat
+# aggregate's counts turned into the colour sums a client keeps for the mix shading
+# (datashader-js color_sum, planes of totals and r, g, b sums), in r's category colours. A
+# server's count_cat frame and a client's colour sums compare with it.
+AS_SUMS_JS = """(r, a) => {
+  if (a.agg !== 'count_cat') return a.data
+  const n = a.width * a.height, k = a.ncat
+  const rgb = r.category_colors(k).map((c) => c.match(/\\d+/g).map(Number))
+  const out = new Uint32Array(4 * n)
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < k; j++) {
+      const v = a.data[i * k + j]
+      out[i] += v
+      for (let c = 0; c < 3; c++) out[(c + 1) * n + i] += v * rgb[j][c]
+    }
+  }
+  return out
+}"""

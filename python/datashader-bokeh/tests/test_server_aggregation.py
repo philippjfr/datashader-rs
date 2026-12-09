@@ -19,7 +19,7 @@ from bokeh.resources import INLINE
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel
 from datashader_bokeh.wire import decode_aggregate, encode_aggregate
-from helpers import FRAME_JS, HELPER_JS, bokeh_serve, grab_frame
+from helpers import AS_SUMS_JS, FRAME_JS, HELPER_JS, bokeh_serve, grab_frame
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 
@@ -39,14 +39,23 @@ STATE_JS = """() => {
   return {stats: {...r.stats}, request: r.model.aggregate_request, active_backend: r.model.active_backend,
           finished: r.has_finished()}
 }"""
-# FNV-1a over the bytes of the drawn aggregate, its shape and ranges.
-AGG_JS = """() => {
-  const a = window.__ds().r.aggregate
-  const bytes = new Uint8Array(a.data.buffer, a.data.byteOffset, a.data.byteLength)
+# FNV-1a over the bytes of the drawn aggregate, its shape and ranges. count_cat counts are
+# hashed as colour sums and colour sums reported as count_cat, so a server's counts and a
+# client's colour sums compare equal.
+AGG_JS = (
+    """() => {
+  const {r} = window.__ds()
+  const a = r.aggregate
+  const data = ("""
+    + AS_SUMS_JS
+    + """)(r, a)
+  const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
   let h = 0x811c9dc5
   for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193) >>> 0 }
-  return {hash: h, agg: a.agg, width: a.width, height: a.height, ncat: a.ncat, xRange: a.xRange, yRange: a.yRange}
+  const agg = a.agg === 'color_sum' ? 'count_cat' : a.agg
+  return {hash: h, agg, width: a.width, height: a.height, ncat: a.ncat, xRange: a.xRange, yRange: a.yRange}
 }"""
+)
 
 
 def open_raw(browser, url, dpr=1):

@@ -1274,8 +1274,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (color != null) {
         const [r, g, b] = color2rgba(color)
         const rgb: [number, number, number] = [r, g, b]
-        layer_opts = aggregate.agg == "count_cat"
-          ? {...layer_opts, colorKey: new Array(Math.max(aggregate.ncat ?? 1, 1)).fill(color2hexrgb(color))}
+        layer_opts = aggregate.agg == "count_cat" || aggregate.agg == "color_sum"
+          ? {...layer_opts, colorKey: this.uniform_key(aggregate.ncat, color)}
           : {...layer_opts, cmap: [rgb, rgb]}
       }
       if (aggregate.isGpu) {
@@ -1299,6 +1299,41 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     below.close()
     above.close()
     return createImageBitmap(canvas)
+  }
+
+  private uniform_key(ncat: number, color: Color): string[] {
+    return new Array(Math.max(ncat, 1)).fill(color2hexrgb(color))
+  }
+
+  // count_cat shaded with the default colour mixing aggregates colour sums (datashader-js
+  // color_sum): four words per pixel whatever the number of categories, where the counts
+  // take one per category. The counts are aggregated only for the shadings that need them,
+  // predominance, entropy and a positive color_baseline.
+  private local_agg(): Reduction {
+    const {agg, shading, color_baseline} = this.model
+    const clips = color_baseline != null && color_baseline > 0
+    return agg == "count_cat" && shading == "mix" && !clips ? "color_sum" : agg
+  }
+
+  // Colour sums depend on the colour key, so a new key aggregates again.
+  private local_agg_key(view: View): string {
+    const agg = this.local_agg()
+    const {colorKey, categoryNames} = this.shade_options()
+    return JSON.stringify([view, agg, agg == "color_sum" ? [colorKey, categoryNames] : null])
+  }
+
+  private async aggregate_points(points: Points, view: View,
+      extra: {selection?: ds.Selection, selectionMode?: "selected" | "unselected", colorKey?: string[]} = {}): Promise<Aggregate> {
+    const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
+    const {colorKey, categoryNames} = this.shade_options()
+    const opts = {agg: this.local_agg(), keepOnGpu: this.gpu, colorKey, categoryNames, ...extra}
+    const aggregate = await canvas.points(points, null, opts)
+    // Shading on the CPU takes datashader's default color_baseline, the smallest count of any
+    // pixel and category, which the sums only know once a pixel lacks a category.
+    if (aggregate.agg == "color_sum" && !aggregate.isGpu && ds.colorSumNeedsCounts(aggregate, this.model.color_baseline) != null) {
+      return canvas.points(points, null, {...opts, agg: "count_cat"})
+    }
+    return aggregate
   }
 
   private drop_handoff(): void {
@@ -1619,7 +1654,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // In server mode the aggregate is the one received last, for the view it was requested for.
       const points = this.server ? null : await this.ensure_points()
       const shown = points != null ? this.visible_points(view) : null
-      const agg_key = JSON.stringify([view, model.agg])
+      const agg_key = this.local_agg_key(view)
       if (shown != null) {
         this.show_points(shown.rows, shown.box, started)
         // The markers need no aggregate, and DatashaderHoverTool reads their rows instead.
@@ -1634,8 +1669,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       const t0 = performance.now()
       if (points != null && (this.aggregate == null || this.agg_key != agg_key)) {
         this.drop_aggregate()
-        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
-        this.aggregate = await canvas.points(points, null, {agg: model.agg, keepOnGpu: this.gpu})
+        this.aggregate = await this.aggregate_points(points, view)
         this.agg_key = agg_key
         this.stats.aggregations++
       }
@@ -1650,15 +1684,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         aggregate = await this.summary_on_gpu(aggregate) ?? aggregate
       }
       const mask = points != null ? this.display_selection(points) : null
-      const sel_key = JSON.stringify([agg_key, this.selection_seq])
+      const sel_key = JSON.stringify([agg_key, this.selection_seq, model.selection_color, model.nonselection_color])
       if (mask == null) {
         this.drop_sel_aggs()
       } else if (this.sel_aggs?.key != sel_key) {
         this.drop_sel_aggs()
-        const canvas = new ds.Canvas({width: view.w, height: view.h, xRange: view.xr, yRange: view.yr, backend: this.backend})
-        const opts = {agg: model.agg, keepOnGpu: this.gpu, selection: mask}
-        const selected = await canvas.points(points!, null, {...opts, selectionMode: "selected"})
-        const unselected = await canvas.points(points!, null, {...opts, selectionMode: "unselected"})
+        // Colour sums of a layer drawn in one colour are summed with that colour.
+        const layer_key = (color: Color | null) => color == null ? {} : {colorKey: this.uniform_key(points!.ncat, color)}
+        const selected = await this.aggregate_points(points!, view,
+          {selection: mask, selectionMode: "selected", ...layer_key(model.selection_color)})
+        const unselected = await this.aggregate_points(points!, view,
+          {selection: mask, selectionMode: "unselected", ...layer_key(model.nonselection_color)})
         this.sel_aggs = {key: sel_key, selected, unselected}
         this.stats.aggregations += 2
       }

@@ -85,7 +85,8 @@ def test_default_color_key_matches_datashader(page, built):
     ids=["list", "dict-log", "linear-alpha", "cbrt-baseline"],
 )
 def test_shading_options_match_datashader(page, built, attrs, kw):
-    """Categorical shading options re-shade the kept aggregate and match tf.shade."""
+    """Categorical shading options match tf.shade. count_cat with the default mixing keeps
+    colour sums, so a new colour key aggregates again and other options re-shade."""
     s0 = restyle(page, attrs)
     ref_kw = dict(attrs)
     if isinstance(ref_kw.get("color_key"), dict):
@@ -94,7 +95,7 @@ def test_shading_options_match_datashader(page, built, attrs, kw):
         ref_kw["color_key"] = {k: to_hex(c) for k, c in ref_kw["color_key"].items()}
     stats = check(page, built, str(attrs), **ref_kw, **kw)
     assert stats["uploads"] == s0["uploads"]
-    assert stats["aggregations"] == s0["aggregations"]
+    assert stats["aggregations"] == s0["aggregations"] + ("color_key" in attrs)
 
 
 def test_switching_agg_keeps_the_upload(page, built):
@@ -155,3 +156,18 @@ def test_categorical_codes():
     assert names is None and codes.tolist() == [2, 0]
     with pytest.raises(ValueError, match="at most 256"):
         categorical_codes(np.arange(300).astype(str))
+
+
+AGG_JS = "() => { const a = window.__ds().r.aggregate; return {agg: a.agg, ncat: a.ncat} }"
+
+
+def test_mix_keeps_colour_sums(page, built):
+    """count_cat with the default mixing keeps colour sums; the shadings and baselines that
+    need every category's count aggregate those."""
+    restyle(page, {"shading": "mix", "color_baseline": None, "how": "linear"})
+    assert page.evaluate(AGG_JS) == {"agg": "color_sum", "ncat": 4}
+    for attrs in ({"color_baseline": 1}, {"color_baseline": None, "shading": "predominance"}):
+        restyle(page, attrs)
+        assert page.evaluate(AGG_JS) == {"agg": "count_cat", "ncat": 4}, attrs
+    restyle(page, {"shading": "mix"})
+    assert page.evaluate(AGG_JS)["agg"] == "color_sum"

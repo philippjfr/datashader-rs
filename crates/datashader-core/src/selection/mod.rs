@@ -38,8 +38,8 @@ pub use labels::assign_label;
 pub use predicate::{select, select_within, Column, Predicate};
 pub use query::{ColumnRef, Query, Shape, Source, Table};
 pub use stats::{
-    aggregate_selected, category_counts, column_stats, count_cat_selected, count_split, histogram,
-    percentile_span, quantiles, ColumnStats,
+    aggregate_selected, category_counts, color_sum_selected, column_stats, count_cat_selected,
+    count_split, histogram, percentile_span, quantiles, ColumnStats,
 };
 
 /// The largest number of rows a selection can hold; row indices are `u32`.

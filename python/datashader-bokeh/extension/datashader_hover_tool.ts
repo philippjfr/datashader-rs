@@ -35,9 +35,15 @@ export type HoverStats = {
   last_cell: [number, number] | null, last_row: number | null
 }
 
-// Whether a cell's values hold data: 0 is empty for count and count_cat, NaN for the value reductions.
+// Aggregates whose empty cells are 0 rather than NaN.
+function counts(agg: string): boolean {
+  return agg == "count" || agg == "count_cat" || agg == "color_sum"
+}
+
+// Whether a cell's values hold data: 0 is empty for count, count_cat and color_sum (whose
+// windows hold the totals), NaN for the value reductions.
 function filled(agg: string, data: Uint32Array | Float32Array, offset: number, k: number): boolean {
-  if (agg == "count" || agg == "count_cat") {
+  if (counts(agg)) {
     for (let i = 0; i < k; i++) {
       if (data[offset + i] > 0) {
         return true
@@ -256,14 +262,19 @@ export class DatashaderHoverToolView extends InspectToolView {
     } else {
       this.stats.cached++
     }
-    const k = Math.max(aggregate.ncat, 1)
+    // Colour sums read their totals; the categories of the chosen cell are counted on demand.
+    const sums = aggregate.agg == "color_sum"
+    const k = sums ? 1 : Math.max(aggregate.ncat, 1)
     const at = (c: number, r: number) => ((r - win.row)*win.width + (c - win.col))*k
-    const value_at = (c: number, r: number): number | Uint32Array => {
+    const value_at = async (c: number, r: number): Promise<number | Uint32Array> => {
+      if (sums) {
+        return aggregate.readCell(c, r)
+      }
       const o = at(c, r)
       return aggregate.ncat > 0 ? Uint32Array.from(win.data.subarray(o, o + k)) : win.data[o]
     }
     if (filled(aggregate.agg, win.data, at(cell.col, cell.row), k)) {
-      return {target: cell, value: value_at(cell.col, cell.row)}
+      return {target: cell, value: await value_at(cell.col, cell.row)}
     }
     let best: [number, number] | null = null
     let best_d = Infinity
@@ -278,12 +289,12 @@ export class DatashaderHoverToolView extends InspectToolView {
       }
     }
     if (best == null) {
-      return {target: cell, value: value_at(cell.col, cell.row)}
+      return {target: cell, value: await value_at(cell.col, cell.row)}
     }
     const [col, row] = best
     const x = x0 + (col + 0.5)*(x1 - x0)/width
     const y = y0 + (row + 0.5)*(y1 - y0)/height
-    return {target: {aggregate, col, row, x, y}, value: value_at(col, row)}
+    return {target: {aggregate, col, row, x, y}, value: await value_at(col, row)}
   }
 
   // row_radius in data units: the larger of the two axes' extents of that many screen pixels,
@@ -331,8 +342,8 @@ export class DatashaderHoverToolView extends InspectToolView {
     }
     this.stats.last_cell = [cell.col, cell.row]
     this.stats.last_row = row
-    // Empty cells: 0 for count and count_cat, NaN for the value reductions.
-    if (row == null && !(total > 0 || (agg != "count" && agg != "count_cat" && !Number.isNaN(total)))) {
+    // Empty cells: 0 for the counts, NaN for the value reductions.
+    if (row == null && !(total > 0 || (!counts(agg) && !Number.isNaN(total)))) {
       this.stats.hidden++
       tooltip.clear()
       return

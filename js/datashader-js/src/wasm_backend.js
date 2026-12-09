@@ -94,8 +94,9 @@ export class WasmPoints extends Points {
    * @param {string} agg One of {@link REDUCTIONS}.
    * @param {import('./datashader.js').AggregateOptions} [opts]
    */
-  aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected' } = {}) {
+  aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null } = {}) {
     const pts = this.live();
+    if (agg === 'color_sum') pts.setColorKey(Uint8Array.from(colors.flat()));
     checkRange(xRange, width, 'x');
     checkRange(yRange, height, 'y');
     // count_cat is checked against memoryLimit by Canvas.points; the cap here also covers the
@@ -111,6 +112,13 @@ export class WasmPoints extends Points {
     } finally {
       sel.free();
     }
+  }
+
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    this._checkCell(width, height, col, row);
+    checkRange(xRange, width, 'x');
+    checkRange(yRange, height, 'y');
+    return this.live().cellCounts(xRange[0], xRange[1], yRange[0], yRange[1], width, height, col, row);
   }
 
   /**

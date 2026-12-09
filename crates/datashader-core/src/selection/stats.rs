@@ -528,6 +528,50 @@ pub fn count_cat_selected<T: Float>(
     })
 }
 
+/// [`color_sum`](crate::color_sum::color_sum) over the selected rows only. Fails if a slice
+/// and the selection differ in length or `colors` has fewer than `ncat` entries.
+#[allow(clippy::too_many_arguments)]
+pub fn color_sum_selected<T: Float>(
+    x: &[T],
+    y: &[T],
+    codes: &[i32],
+    ncat: usize,
+    colors: &[crate::shade::Rgb],
+    selection: &Selection,
+    canvas: &Canvas,
+    options: &Options,
+) -> Result<crate::color_sum::ColorSumGrid, Error> {
+    use crate::color_sum::{Accumulator, ColorSumGrid, COLOR_SUM_PLANES};
+    check_rows("x", x.len(), selection)?;
+    check_rows("y", y.len(), selection)?;
+    check_rows("codes", codes.len(), selection)?;
+    if colors.len() < ncat {
+        return Err(Error::Invalid(format!(
+            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
+            colors.len()
+        )));
+    }
+    let (ax, ay) = (canvas.x(), canvas.y());
+    let cells = canvas.cells();
+    let acc = fold_rows(
+        selection,
+        options.parallel,
+        COLOR_SUM_PLANES * cells * 4,
+        || Accumulator::new(cells, colors, ncat),
+        |acc, i| {
+            if let (Some(px), Some(py)) = (ax.pixel(x[i].to_f64()), ay.pixel(y[i].to_f64())) {
+                acc.add(py * ax.n + px, codes[i]);
+            }
+        },
+        Accumulator::merge,
+    );
+    Ok(ColorSumGrid {
+        data: acc.out,
+        height: canvas.height(),
+        width: canvas.width(),
+    })
+}
+
 /// Counts every row by whether it is selected: a [`count_cat`](crate::count_cat) with two
 /// categories, `[unselected, selected]` per pixel, so a view can draw the selection over a
 /// dimmed base from one aggregate. Fails if a slice and the selection differ in length.

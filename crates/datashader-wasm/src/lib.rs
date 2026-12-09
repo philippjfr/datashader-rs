@@ -18,6 +18,7 @@ mod shade;
 
 pub use crate::shade::*;
 
+use datashader_core::shade::Rgb;
 use datashader_core::{Canvas, Mixing, Options, Output, Reduction};
 use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use wasm_bindgen::prelude::*;
@@ -73,6 +74,9 @@ impl Dtype {
 pub enum Agg {
     Reduce(Reduction),
     CountCat,
+    /// The colour sums of count_cat with the colour key set by `setColorKey`: four planes of
+    /// totals and red, green and blue sums (datashader-core's `color_sum`).
+    ColorSum,
     /// How mixed the categories of each pixel are (`entropy` or `purity`), from the
     /// count_cat aggregate.
     Mixing(Mixing),
@@ -86,13 +90,16 @@ impl Agg {
         if name == "count_cat" {
             return Ok(Self::CountCat);
         }
+        if name == "color_sum" {
+            return Ok(Self::ColorSum);
+        }
         if let Ok(m) = name.parse() {
             return Ok(Self::Mixing(m));
         }
         name.parse().map(Self::Reduce).map_err(|_| {
             format!(
                 "unknown agg {name:?}, expected one of count, sum, mean, min, max, count_cat, \
-                 entropy, purity"
+                 color_sum, entropy, purity"
             )
         })
     }
@@ -183,6 +190,8 @@ pub struct Points {
     /// Spatial index over the stored coordinates, built by the first selection query and
     /// dropped by `setX`/`setY`.
     index: Option<datashader_core::GridIndex>,
+    /// The category colours of color_sum, set by `setColorKey`.
+    color_key: Vec<Rgb>,
 }
 
 impl Points {
@@ -210,6 +219,7 @@ impl Points {
             origin_x: 0.0,
             origin_y: 0.0,
             index: None,
+            color_key: Vec::new(),
         })
     }
 
@@ -345,6 +355,19 @@ impl Points {
                     format!("{height}x{width}x{}", self.ncat),
                 )
             }
+            Agg::ColorSum => {
+                if self.codes.is_none() {
+                    return Err("agg 'color_sum' needs points created with ncat > 0".into());
+                }
+                if self.color_key.len() < self.ncat {
+                    return Err(format!(
+                        "agg 'color_sum' needs a colour per category: setColorKey with {} colours, got {}",
+                        self.ncat,
+                        self.color_key.len()
+                    ));
+                }
+                (16.0, format!("4x{height}x{width}"))
+            }
             Agg::Mixing(m) => {
                 if self.codes.is_none() {
                     return Err(format!("agg '{m}' needs points created with ncat > 0"));
@@ -379,11 +402,33 @@ impl Points {
                 mb(memory_limit),
             ));
         }
+        let canvas = self.canvas(x_range, y_range, width, height)?;
+        let out = match &self.coords {
+            Coords::F32(c) => self.reduce(agg, c, selection, &canvas),
+            Coords::F64(c) => self.reduce(agg, c, selection, &canvas),
+        }
+        .map_err(core_err)?;
+        Ok(match out {
+            Output::U32(v) => Cells::U32(v),
+            Output::F64(v) => Cells::F64(v),
+        })
+    }
+}
+
+impl Points {
+    /// The canvas of a view in absolute units.
+    fn canvas(
+        &self,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+    ) -> Result<Canvas, String> {
         // Float32 points bin with datashader.js's float32 rule on their offsets, so WASM,
         // the JS CPU loop, WebGPU and a server using the same origin agree cell for cell.
         // Float64 points keep the core's float64 rule on bounds relative to the origin.
         let (ox, oy) = (self.origin_x, self.origin_y);
-        let canvas = match self.coords {
+        match self.coords {
             Coords::F32(_) => Canvas::browser(x_range, y_range, width, height, (ox, oy)),
             Coords::F64(_) => Canvas::new(
                 (x_range.0 - ox, x_range.1 - ox),
@@ -401,20 +446,34 @@ impl Points {
                 num(y_range.0),
                 num(y_range.1)
             ),
-        })?;
-        let out = match &self.coords {
-            Coords::F32(c) => self.reduce(agg, c, selection, &canvas),
-            Coords::F64(c) => self.reduce(agg, c, selection, &canvas),
-        }
-        .map_err(core_err)?;
-        Ok(match out {
-            Output::U32(v) => Cells::U32(v),
-            Output::F64(v) => Cells::F64(v),
         })
     }
-}
 
-impl Points {
+    /// The per-category counts of the pixel `(col, row)` of a view (row 0 at `y_range.0`),
+    /// binned as `run` bins them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cell_counts(
+        &self,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        width: usize,
+        height: usize,
+        col: usize,
+        row: usize,
+    ) -> Result<Vec<u32>, String> {
+        use datashader_core::color_sum::cell_counts;
+        let codes = self
+            .codes
+            .as_deref()
+            .ok_or("cellCounts needs points created with ncat > 0")?;
+        let canvas = self.canvas(x_range, y_range, width, height)?;
+        match &self.coords {
+            Coords::F32(c) => cell_counts(&c.x, &c.y, codes, self.ncat, &canvas, col, row),
+            Coords::F64(c) => cell_counts(&c.x, &c.y, codes, self.ncat, &canvas, col, row),
+        }
+        .map_err(core_err)
+    }
+
     fn reduce<T: datashader_core::Float>(
         &self,
         agg: Agg,
@@ -431,6 +490,19 @@ impl Points {
                 let grid = match sel {
                     Some(s) => count_cat_selected(&c.x, &c.y, codes, self.ncat, s, canvas, &opts),
                     None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
+                }?;
+                Output::U32(grid.data)
+            }
+            (Agg::ColorSum, sel) => {
+                use datashader_core::color_sum::color_sum;
+                use datashader_core::selection::color_sum_selected;
+                let codes = self.codes.as_deref().unwrap_or_default();
+                let key = &self.color_key;
+                let grid = match sel {
+                    Some(s) => {
+                        color_sum_selected(&c.x, &c.y, codes, self.ncat, key, s, canvas, &opts)
+                    }
+                    None => color_sum(&c.x, &c.y, codes, self.ncat, key, canvas, &opts),
                 }?;
                 Output::U32(grid.data)
             }
@@ -674,12 +746,53 @@ impl Points {
         Float64Array::from(&self.data_bounds()[..])
     }
 
+    /// Sets the category colours that agg 'color_sum' mixes: `[r0, g0, b0, r1, ...]`, one
+    /// triple per category.
+    #[wasm_bindgen(js_name = setColorKey)]
+    pub fn set_color_key(&mut self, colors: &[u8]) -> Result<(), JsError> {
+        if !colors.len().is_multiple_of(3) {
+            return Err(JsError::new("the colour key holds r, g, b triples"));
+        }
+        self.color_key = colors.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        Ok(())
+    }
+
+    /// The per-category counts of the cell `(col, row)` of the `width` by `height` canvas over
+    /// the absolute ranges (row 0 at `yMin`), counted from the points as count_cat bins them:
+    /// the breakdown that a color_sum aggregate does not keep. A scan over every point.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = cellCounts)]
+    pub fn cell_counts_js(
+        &self,
+        #[wasm_bindgen(js_name = xMin)] x_min: f64,
+        #[wasm_bindgen(js_name = xMax)] x_max: f64,
+        #[wasm_bindgen(js_name = yMin)] y_min: f64,
+        #[wasm_bindgen(js_name = yMax)] y_max: f64,
+        width: f64,
+        height: f64,
+        col: f64,
+        row: f64,
+    ) -> Result<Uint32Array, JsError> {
+        let counts = self
+            .cell_counts(
+                (x_min, x_max),
+                (y_min, y_max),
+                to_usize("width", width)?,
+                to_usize("height", height)?,
+                to_usize("col", col)?,
+                to_usize("row", row)?,
+            )
+            .map_err(js_err)?;
+        Ok(Uint32Array::from(&counts[..]))
+    }
+
     /// Aggregates the points onto a `width` by `height` canvas over the absolute ranges.
     ///
-    /// `agg` is one of count, sum, mean, min, max, count_cat, entropy or purity. count
-    /// returns a Uint32Array (0 = empty; with values it counts only non-NaN values),
+    /// `agg` is one of count, sum, mean, min, max, count_cat, color_sum, entropy or purity.
+    /// count returns a Uint32Array (0 = empty; with values it counts only non-NaN values),
     /// count_cat a Uint32Array of `height * width * ncat` with the categories of a pixel
-    /// contiguous, and the others a Float32Array with NaN for empty cells. entropy and purity
+    /// contiguous, color_sum a Uint32Array of four `height * width` planes (totals, then the
+    /// red, green and blue sums of the colours set with `setColorKey`), and the others a Float32Array with NaN for empty cells. entropy and purity
     /// measure how mixed the categories of each pixel are (see datashader-core's `Mixing`). Row 0 is `yMin`. The arrays are JavaScript
     /// copies, independent of WASM memory. `memoryLimit` (bytes, default 512 MiB) caps the
     /// size of the aggregate.
@@ -953,6 +1066,28 @@ mod tests {
             .unwrap();
         // Code 5 is out of range and the fourth point was never written.
         assert_eq!(c, Cells::U32(vec![1, 1]));
+    }
+
+    #[test]
+    fn color_sum_and_cell_counts() {
+        for dtype in [Dtype::F32, Dtype::F64] {
+            let mut p = Points::try_new(6, dtype, false, 3).unwrap();
+            p.write_coords(0, &[0.1, 0.2, 0.3, 0.9, 0.95, 0.5], 0)
+                .unwrap();
+            p.write_coords(1, &[0.5, 0.5, 0.5, 0.5, 0.5, 0.5], 0)
+                .unwrap();
+            p.write_categories(&[0, 1, 1, 2, -1, 2], 0).unwrap();
+            let run = |p: &Points| p.run(Agg::ColorSum, (0.0, 1.0), (0.0, 1.0), 2, 1, 1e9);
+            assert!(run(&p).unwrap_err().contains("setColorKey"));
+            p.set_color_key(&[255, 0, 0, 0, 255, 0, 0, 0, 10]).unwrap();
+            // Planes: totals, red, green, blue over the two pixels.
+            let want = vec![3, 2, 255, 0, 510, 0, 0, 20];
+            assert_eq!(run(&p).unwrap(), Cells::U32(want));
+            let r = ((0.0, 1.0), (0.0, 1.0));
+            assert_eq!(p.cell_counts(r.0, r.1, 2, 1, 0, 0).unwrap(), vec![1, 2, 0]);
+            assert_eq!(p.cell_counts(r.0, r.1, 2, 1, 1, 0).unwrap(), vec![0, 0, 2]);
+            assert!(p.cell_counts(r.0, r.1, 2, 1, 2, 0).is_err());
+        }
     }
 
     #[test]
