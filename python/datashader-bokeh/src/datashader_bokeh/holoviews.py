@@ -651,7 +651,6 @@ class DatashaderPointPlot(PointPlot):
         if points is not None:
             self._remove_renderer(plot, points)
 
-
         if "labels" in self.handles:
             self._remove_renderer(plot, self.handles.pop("labels"))
         for proxy in self.handles.pop("legend_proxies", []):
