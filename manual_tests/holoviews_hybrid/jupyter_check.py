@@ -11,6 +11,10 @@ checks the first frame comes from the kernel, zooms into a view that gets a box 
 waits until it is drawn in the browser, zooms to markers, selects a box and reads the
 Selection1D index back from the kernel. Prints the kernel's view of it and the largest comm
 message the kernel sent (the bytes of its buffers plus its JSON).
+
+``--first-frame`` stops after the first frame of the display cell, printing the time from
+running that cell to the frame and the kernel's peak RSS; ``--src`` makes the kernel import
+another checkout's ``datashader_bokeh`` (its ``python/datashader-bokeh/src``) for a comparison.
 """
 
 import argparse
@@ -36,8 +40,8 @@ from conftest import GPU_ARGS
 from helpers import HELPER_JS
 
 SETUP = """
-import json, sys
-sys.path[:0] = [{rs!r}, {tests!r}]
+import json, resource, sys
+sys.path[:0] = [{src}{rs!r}, {tests!r}]
 import pyviz_comms
 
 SIZES = []
@@ -64,14 +68,25 @@ dsh.register()
 rng = np.random.default_rng(5)
 N = {rows}
 centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-idx = rng.integers(0, 3, N)
-pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
-df = pd.DataFrame({{"x": pts[:, 0], "y": pts[:, 1], "cat": pd.Categorical(np.array(["a", "b", "c"])[idx])}})
+# Made in chunks, so that the kernel's peak RSS is the plot's rather than the data's temporaries.
+idx = rng.integers(0, 3, N).astype(np.int8)
+scale = np.array([0.5, 0.35, 0.25])
+x, y = np.empty(N), np.empty(N)
+for start in range(0, N, 1 << 20):
+    i = idx[start : start + (1 << 20)]
+    z = rng.normal(0, 1, (len(i), 2)) * scale[i, None] + centers[i]
+    x[start : start + len(i)], y[start : start + len(i)] = z[:, 0], z[:, 1]
+df = pd.DataFrame({{"x": x, "y": y, "cat": pd.Categorical.from_codes(idx, ["a", "b", "c"])}}, copy=False)
+del x, y, z, idx
 el = hv.Points(df, ["x", "y"], ["cat"]).opts(
     color="cat", width=500, height=400, xlim=(-4, 4), ylim=(-3, 4), tools=["box_select"],
     server_threshold=N // 4, datashade_threshold=10_000, points_threshold=300, hybrid_options={hybrid},
 )
 sel = hv.streams.Selection1D(source=el)
+print("READY")
+"""
+
+SHOW = """
 pane = pn.pane.HoloViews(el)
 pane
 """
@@ -81,7 +96,8 @@ plot = next(iter(pane._plots.values()))[0]
 r = plot.handles["glyph_renderer"]
 print("REPORT" + json.dumps({"mode": plot._shown_mode(), "request": r.aggregate_request, "answered": r.stage_counts,
     "capabilities": r.capabilities is not None, "selected": len(sel.index), "max_index": max(sel.index, default=-1),
-    "messages": len(SIZES), "largest": max(SIZES, default=0), "shipped_rows": plot._hybrid.shipped_rows if plot._hybrid else None}))
+    "messages": len(SIZES), "largest": max(SIZES, default=0), "shipped_rows": plot._hybrid.shipped_rows if plot._hybrid else None,
+    "peak_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (1 << (20 if sys.platform == "darwin" else 10))}))
 """
 
 STATE = """() => { const d = window.__ds && window.__ds(); if (d == null) return null; const r = d.r
@@ -89,12 +105,19 @@ STATE = """() => { const d = window.__ds && window.__ds(); if (d == null) return
           region: r.model.resident_region, frames: r.stats.frames, busy: r.busy, points: r.points_mode} }"""
 
 
-def notebook(rows, budget):
+def notebook(rows, budget, src=None):
     hybrid = repr(
         {"budget": budget, "min_margin": 0.5, "max_margin": 0.5} if budget else {}
     )
     cells = [
-        SETUP.format(rs=str(RS_PYTHON), tests=str(TESTS), rows=rows, hybrid=hybrid),
+        SETUP.format(
+            src=f"{str(src)!r}, " if src else "",
+            rs=str(RS_PYTHON),
+            tests=str(TESTS),
+            rows=rows,
+            hybrid=hybrid,
+        ),
+        SHOW,
         REPORT,
     ]
     return {
@@ -144,12 +167,24 @@ def main():
         default=30_000,
         help="ViewportHybrid budget; 0 for the resolver's",
     )
+    ap.add_argument(
+        "--src", help="a datashader_bokeh source directory the kernel imports first"
+    )
+    ap.add_argument(
+        "--first-frame",
+        action="store_true",
+        help="only time the first frame of the display cell and report the kernel's peak RSS",
+    )
     args = ap.parse_args()
+    if args.rows > 10_000_000:
+        sys.exit("at most 1e7 rows on this machine")
     with socket.socket() as s:
         s.bind(("localhost", 0))
         port = s.getsockname()[1]
     work = Path(tempfile.mkdtemp(prefix="hv_hybrid_nb"))
-    (work / "check.ipynb").write_text(json.dumps(notebook(args.rows, args.budget)))
+    (work / "check.ipynb").write_text(
+        json.dumps(notebook(args.rows, args.budget, args.src))
+    )
     env = dict(os.environ, JUPYTER_PATH=str(Path(sys.prefix) / "share" / "jupyter"))
     log = (work / "jupyter.log").open("w")
     proc = subprocess.Popen(
@@ -190,15 +225,23 @@ def main():
             page.wait_for_timeout(3000)
             run_cell(page, 0)
             page.wait_for_function(
+                "() => document.body.innerText.includes('READY')", timeout=300000
+            )
+            t0 = time.perf_counter()
+            run_cell(page, 1)
+            page.wait_for_function(
                 "() => window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0",
-                timeout=120000,
+                timeout=300000,
+                polling=20,
             )
             page.evaluate(HELPER_JS)
             try:
                 page.wait_for_function(
                     "() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 && !d.r.busy }",
-                    timeout=30000,
+                    timeout=120000,
+                    polling=20,
                 )
+                print("first frame ms:", round((time.perf_counter() - t0) * 1000))
             except PlaywrightTimeout:
                 print(
                     "no first frame:",
@@ -211,13 +254,23 @@ def main():
                     )[-3000:]
                 )
                 print("page errors:", errors)
-                run_cell(page, 1)
+                run_cell(page, 2)
                 page.wait_for_function(
                     "() => document.body.innerText.includes('REPORT{')", timeout=60000
                 )
                 text = page.evaluate("() => document.body.innerText")
                 print(text[text.index("REPORT{") :][:2000])
                 raise
+            if args.first_frame:
+                run_cell(page, 2)
+                page.wait_for_function(
+                    "() => document.body.innerText.includes('REPORT{')", timeout=60000
+                )
+                text = page.evaluate("() => document.body.innerText")
+                print("kernel:", text[text.index("REPORT{") + 6 :].split("\n")[0])
+                print("page errors:", errors)
+                browser.close()
+                return
             first = page.evaluate(STATE)
             print("first frame:", first)
             set_view(page, (1.6, 2.4), (1.2, 1.8))
@@ -236,7 +289,7 @@ def main():
                 "() => window.__ds().r.select_geometry({type: 'rect', x0: 1.85, x1: 2.1, y0: 1.35, y1: 1.5}, 'replace')"
             )
             page.wait_for_timeout(2000)
-            run_cell(page, 1)
+            run_cell(page, 2)
             page.wait_for_function(
                 "() => document.body.innerText.includes('REPORT{')", timeout=60000
             )
