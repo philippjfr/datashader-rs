@@ -73,6 +73,8 @@ export type RenderStats = {
   // The frame count of the last frame drawn onto Bokeh's canvas.
   drawn: number
   last_ms: {aggregate?: number, shade_and_snapshot?: number, total?: number}
+  // Wall time from a server frame's arrival until it was decoded (off the main thread).
+  decode_ms: number | null
   // Selections computed here on resident points, asked of the server, answered by it, and
   // server answers dropped as older than the selection made last; the same for row hovers.
   local_selections: number
@@ -110,7 +112,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Counters read by the tests.
   readonly stats: RenderStats = {
     uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, gpu_errors: 0, shades: 0,
-    requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
+    requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {}, decode_ms: null,
     local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
     local_hovers: 0, hover_requests: 0, server_hovers: 0, previews: 0, stages: [],
     client_size: null, client_limit: null,
@@ -120,8 +122,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   busy = false
   private gpu = false
   private readonly gpu_canvas = document.createElement("canvas")
-  private gpu_summary: {src: ds.Aggregate, agg: ds.Aggregate} | null = null
-  private gpu_summary_failed = false
+  private gpu_frame: {src: ds.Aggregate, agg: ds.Aggregate} | null = null
+  private gpu_frame_failed = false
   private gpu_limit: Promise<number | null> | null = null
   private client_budget = 1
   // Device-loss recovery: each loss drops what was resident on the device and the next frame
@@ -1088,6 +1090,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     try {
       // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
       const aggregate = await ds.aggregateFromWire(buf, {worker: true})
+      this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
       const wire_id = aggregate.wire.id
       const id = wire_id == NO_ID ? this.received_id : Number(wire_id)
@@ -1192,12 +1195,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       console.warn("DatashaderRenderer: WebGPU cannot draw here, switching to a CPU backend:", error.message)
     }
     this.fallback_pending = true
-    this.gpu_summary_failed = true
+    this.gpu_frame_failed = true
     this.points?.destroy()
     this.points = null
     this.resident = null
     if (this.server) {
-      this.drop_gpu_summary()
+      this.drop_gpu_frame()
       this.drop_sel_aggs()
     } else {
       this.drop_aggregate()
@@ -1217,42 +1220,43 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private drop_aggregate(): void {
-    this.drop_gpu_summary()
+    this.drop_gpu_frame()
     this.aggregate?.destroy()
     this.aggregate = null
     this.agg_key = null
     this.drop_sel_aggs()
   }
 
-  private drop_gpu_summary(): void {
-    this.gpu_summary?.agg.destroy()
-    this.gpu_summary = null
+  private drop_gpu_frame(): void {
+    this.gpu_frame?.agg.destroy()
+    this.gpu_frame = null
   }
 
-  // A device copy of a server summary, which shades on the GPU; null without WebGPU.
-  private async summary_on_gpu(aggregate: ds.Aggregate): Promise<ds.Aggregate | null> {
-    if (!(this.backend == "auto" || this.backend == "webgpu") || this.gpu_summary_failed) {
+  // A device copy of a server frame, which shades on the GPU like a client aggregate does;
+  // null without WebGPU or with another backend chosen, which shade on the CPU.
+  private async frame_on_gpu(aggregate: ds.Aggregate): Promise<ds.Aggregate | null> {
+    if (!(this.backend == "auto" || this.backend == "webgpu") || this.gpu_frame_failed) {
       return null
     }
-    const cached = this.gpu_summary
+    const cached = this.gpu_frame
     const ctx = (cached?.agg.gpu as unknown as {ctx?: {lost: unknown}} | null)?.ctx
     if (cached?.src === aggregate && ctx?.lost == null) {
       return cached.agg
     }
-    this.drop_gpu_summary()
+    this.drop_gpu_frame()
     try {
       const agg = await ds.uploadAggregate(aggregate)
       if (agg == null) {
-        this.gpu_summary_failed = true
+        this.gpu_frame_failed = true
         return null
       }
-      this.gpu_summary = {src: aggregate, agg}
+      this.gpu_frame = {src: aggregate, agg}
       return agg
     } catch (error) {
       console.warn("DatashaderRenderer: shading server frames on the CPU:", error)
       // A frame too large for the device does not stop smaller ones from using it.
       if (!(error instanceof RangeError)) {
-        this.gpu_summary_failed = true
+        this.gpu_frame_failed = true
       }
       return null
     }
@@ -1754,8 +1758,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (aggregate == null || (summary_shading != null && model.shading != summary_shading)) {
         return
       }
-      if (this.server && summary_shading != null) {
-        aggregate = await this.summary_on_gpu(aggregate) ?? aggregate
+      if (this.server) {
+        aggregate = await this.frame_on_gpu(aggregate) ?? aggregate
       }
       const sel_key = JSON.stringify([agg_key, this.selection_seq, model.selection_color, model.nonselection_color])
       if (mask == null) {

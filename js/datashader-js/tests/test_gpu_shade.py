@@ -174,6 +174,56 @@ def test_gpu_shade_matches_cpu_after_gpu_aggregation(ds_page):
         assert md <= 3, f"{key}: max diff {md}"
 
 
+def test_uploaded_aggregate_shades_like_one_made_on_the_gpu(ds_page):
+    """A CPU aggregate (a server frame) copied to the device with uploadAggregate shades to
+    the same pixels as the aggregate WebGPU made, for counts, floats and count_cat."""
+    res = ds_page.evaluate(
+        """async () => {
+          const n = 200000, x = new Float64Array(n), y = new Float64Array(n), v = new Float64Array(n);
+          const c = new Uint8Array(n);
+          let s = 11; const r = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+          for (let i = 0; i < n; i++) { x[i] = r() * r(); y[i] = r(); v[i] = x[i] - y[i]; c[i] = (r() * 5) | 0; }
+          const pts = await ds.upload(x, y, v, {backend: 'webgpu', categories: c, ncat: 5});
+          const cv = new ds.Canvas({width: 120, height: 90, xRange: [0, 1], yRange: [0, 1], backend: 'webgpu'});
+          const colorKey = ['#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00'];
+          const out = {};
+          for (const [agg, how] of [['count', 'eq_hist'], ['mean', 'eq_hist'], ['max', 'linear'],
+                                    ['count_cat', 'eq_hist'], ['count_cat', 'log']]) {
+            const a = await cv.points(pts, null, {agg, keepOnGpu: true});
+            const opts = {how, cmap: 'viridis', colorKey};
+            const g = await ds.shadeGpuToImageData(a, opts);
+            const data = (await a.read()).slice();
+            const {width, height, xRange, yRange, ncat} = a;
+            const cpu = new ds.Aggregate({data, width, height, xRange, yRange, ncat, agg: a.agg, backend: 'server'});
+            const up = await ds.uploadAggregate(cpu);
+            const u = await ds.shadeGpuToImageData(up, opts);
+            let diff = 0, on = 0;
+            for (let i = 0; i < g.data.length; i++) { diff += g.data[i] !== u.data[i]; on += g.data[i] !== 0; }
+            out[agg + '/' + how] = {diff, on, type: up.gpu.type, isGpu: up.isGpu};
+            a.destroy();
+            up.destroy();
+          }
+          pts.destroy();
+          return out;
+        }"""
+    )
+    for key, r in res.items():
+        assert r["isGpu"] and r["on"] > 0, (key, r)
+        assert r["type"] == ("f32" if key.split("/")[0] in ("mean", "max") else "u32"), (key, r)
+        assert r["diff"] == 0, (key, r)
+
+
+def test_upload_aggregate_rejects_categorical_floats(ds_page):
+    msg = ds_page.evaluate(
+        """async () => {
+          const agg = new ds.Aggregate({data: new Float32Array(8), width: 2, height: 2, ncat: 2,
+                                        agg: 'count_cat', xRange: [0, 1], yRange: [0, 1], backend: 'server'});
+          try { await ds.uploadAggregate(agg); return 'no error'; } catch (e) { return e.message; }
+        }"""
+    )
+    assert "uploadAggregate takes" in msg
+
+
 # --- readback and leak checks -------------------------------------------------
 
 

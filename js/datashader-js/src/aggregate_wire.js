@@ -189,10 +189,14 @@ async function decodePayload(payload, plan, inflateFn, unshuffleFn) {
     // Uint32Array stores wrap modulo 2^32, matching the encoder's wrapping subtraction.
     for (let i = plan.stride; i < u.length; i++) u[i] = u[i] + u[i - plan.stride];
   }
+  if (plan.narrow) {
+    const f = Float32Array.from(new Float64Array(raw.buffer, raw.byteOffset, raw.length / 8));
+    raw = new Uint8Array(f.buffer);
+  }
   return raw;
 }
 
-function plan(header) {
+function plan(header, float32) {
   return {
     deflate: header.codec === 'deflate',
     rawBytes: header.rawBytes,
@@ -200,12 +204,13 @@ function plan(header) {
     size: DTYPE_SIZE[DTYPES.indexOf(header.dtype)],
     delta: (header.filters & FILTER_DELTA) !== 0,
     stride: Math.max(header.ncat, 1),
+    narrow: float32 && header.dtype === 'float64',
   };
 }
 
-function typed(header, raw) {
+function typed(header, raw, narrowed) {
   if (header.dtype === 'uint32') return new Uint32Array(raw.buffer, raw.byteOffset, raw.length / 4);
-  if (header.dtype === 'float32') return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+  if (header.dtype === 'float32' || narrowed) return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
   return new Float64Array(raw.buffer, raw.byteOffset, raw.length / 8);
 }
 
@@ -218,20 +223,22 @@ function typed(header, raw) {
  *
  * With `worker: true` the payload is inflated and unfiltered in a shared Web Worker, so the
  * calling thread never blocks on it; the compressed payload is copied there and the decoded
- * buffer transferred back. Without Worker support it decodes here.
+ * buffer transferred back. Without Worker support it decodes here. `float32: true` narrows
+ * float64 data to float32 as part of the decode (in the worker with `worker: true`); `dtype`
+ * still names the wire's.
  * @param {ArrayBuffer | ArrayBufferView} buf
- * @param {{worker?: boolean}} [options]
+ * @param {{worker?: boolean, float32?: boolean}} [options]
  * @returns {Promise<DecodedAggregate>}
  */
-export async function decodeAggregate(buf, { worker = false } = {}) {
+export async function decodeAggregate(buf, { worker = false, float32 = false } = {}) {
   if (!littleEndian) throw new Error('decodeAggregate needs a little-endian platform');
   const bytes = asBytes(buf);
   const header = readAggregateHeader(bytes);
   const payload = bytes.subarray(header.headerBytes, header.headerBytes + header.payloadBytes);
-  const p = plan(header);
+  const p = plan(header, float32);
   const off = worker ? decodeWorker() : null;
   const raw = off ? await off.decode(payload, p) : await decodePayload(payload, p, inflate, unshuffle);
-  return { ...header, data: typed(header, raw) };
+  return { ...header, data: typed(header, raw, p.narrow) };
 }
 
 /** @type {{decode: (payload: Uint8Array, plan: object) => Promise<Uint8Array>} | null | undefined} */

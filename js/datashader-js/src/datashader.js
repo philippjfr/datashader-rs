@@ -603,9 +603,9 @@ export class Aggregate {
  * @returns {Promise<Aggregate & {wire: import('./aggregate_wire.js').AggregateWireHeader}>}
  */
 export async function aggregateFromWire(buf, { worker = false } = {}) {
-  const { data, ...wire } = await decodeAggregate(buf, { worker });
+  const { data, ...wire } = await decodeAggregate(buf, { worker, float32: true });
   const agg = new Aggregate({
-    data: data instanceof Float64Array ? Float32Array.from(data) : data,
+    data,
     width: wire.width,
     height: wire.height,
     agg: wire.reduction,
@@ -3370,14 +3370,16 @@ export async function gpuStats() {
 
 /**
  * A copy of a CPU aggregate (from the server, say) in a device buffer, so that
- * {@link shadeToCanvas} shades it on the GPU; null without WebGPU. uint32 data only (count,
- * count_cat and the summaries). Throws a RangeError when the data is larger than a storage
+ * {@link shadeToCanvas} shades it on the GPU; null without WebGPU. uint32 data (count,
+ * count_cat, colour sums and the summaries) or float32 with NaN for empty cells (sum, mean,
+ * min, max, entropy, purity). Throws a RangeError when the data is larger than a storage
  * buffer binding on this device. Destroy it when done.
  * @param {Aggregate} agg
  * @returns {Promise<Aggregate | null>}
  */
 export async function uploadAggregate(agg) {
-  if (!(agg.data instanceof Uint32Array)) throw new Error('uploadAggregate takes uint32 aggregates');
+  const type = agg.data instanceof Uint32Array ? 'u32' : agg.data instanceof Float32Array && !agg.ncat ? 'f32' : null;
+  if (!type) throw new Error('uploadAggregate takes uint32 aggregates or 2D float32 ones');
   const ctx = await getGpuContext();
   if (!ctx) return null;
   const bytes = agg.data.byteLength;
@@ -3393,7 +3395,7 @@ export async function uploadAggregate(agg) {
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
   });
   ctx.device.queue.writeBuffer(buffer, 0, agg.data);
-  const gpu = { buffer, ctx, destroy: () => buffer.destroy(), type: 'u32', ncat: agg.ncat };
+  const gpu = { buffer, ctx, destroy: () => buffer.destroy(), type, ncat: agg.ncat };
   const { width, height, xRange, yRange, ncat } = agg;
   return Object.assign(
     new Aggregate({ width, height, xRange, yRange, ncat, agg: agg.agg, colors: agg.colors, backend: 'webgpu', gpu, data: agg.data }),

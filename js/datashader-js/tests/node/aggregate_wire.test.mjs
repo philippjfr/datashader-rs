@@ -44,6 +44,18 @@ test('aggregateFromWire gives an Aggregate in float32', async () => {
   assert.equal(agg.wire.id, BigInt(c.id));
 });
 
+test('float32: true narrows float64 frames in the decode and leaves others alone', async () => {
+  for (const name of ['mean_f64', 'count']) {
+    const c = manifest.find((m) => m.name === name);
+    const bytes = readFileSync(new URL(c.file, fixtures));
+    const d = await decodeAggregate(bytes, { float32: true });
+    assert.equal(d.dtype, c.dtype);
+    const ctor = c.dtype === 'float64' ? Float32Array : Uint32Array;
+    assert.ok(d.data instanceof ctor);
+    assert.deepEqual(asNumbers(d.data), asNumbers(ctor.from(c.values, (v) => (v === null ? NaN : v))));
+  }
+});
+
 test('rejects malformed buffers', async () => {
   const good = readFileSync(new URL('count.dsag', fixtures));
   assert.throws(() => readAggregateHeader(new Uint8Array(100)), /DSAG/);

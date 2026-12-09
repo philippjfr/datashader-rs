@@ -689,7 +689,7 @@ def test_server_summary_shades_on_the_gpu(browser, agg_server, shading):
     query = f"agg=count_cat&shading={shading}&hover=0&backend=webgpu"
     client = open_raw(browser, f"{url}?mode=client&{query}")
     srv = open_raw(browser, f"{url}?mode=server&{query}")
-    gpu_js = "() => { const r = window.__ds().r; return [r.aggregate.isGpu, r.gpu_summary?.agg.isGpu ?? false] }"
+    gpu_js = "() => { const r = window.__ds().r; return [r.aggregate.isGpu, r.gpu_frame?.agg.isGpu ?? false] }"
     try:
         client.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
@@ -706,3 +706,50 @@ def test_server_summary_shades_on_the_gpu(browser, agg_server, shading):
     finally:
         client.close()
         srv.close()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "agg,shading,tolerance",
+    [
+        ("count", "mix", 2),
+        ("mean", "mix", 2),
+        ("entropy", "mix", 2),
+        ("count_cat", "mix", 3),
+        ("count_cat", "entropy", 6),
+    ],
+)
+def test_server_frames_shade_on_the_gpu(browser, agg_server, agg, shading, tolerance):
+    """With WebGPU every server frame is shaded on the device, like the same frame on the CPU.
+
+    GPU shading works in float32 and differs from the CPU shade by a few levels per channel
+    (test_gpu_shade.py); the aggregates are the same server answer.
+    """
+    url, _ = agg_server
+    query = f"agg={agg}&shading={shading}&hover=1"
+    gpu = open_raw(browser, f"{url}?mode=server&backend=webgpu&{query}")
+    cpu = open_raw(browser, f"{url}?mode=server&backend=cpu&{query}")
+    gpu_js = "() => { const r = window.__ds().r; return [r.aggregate.isGpu, r.gpu_frame?.agg.isGpu ?? false] }"
+    try:
+        gpu.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        cpu.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        for i, (xr, yr) in enumerate(VIEWS):
+            if i:
+                set_view(gpu, xr, yr)
+                set_view(cpu, xr, yr)
+            # The decoded frame stays on the CPU for the hover tool; a device copy is shaded.
+            assert gpu.evaluate(gpu_js) == [False, True], i
+            assert cpu.evaluate(gpu_js) == [False, False], i
+            assert gpu.evaluate(AGG_JS) == cpu.evaluate(AGG_JS), i
+            pg, gg = grab_frame(gpu)
+            pc, gc = grab_frame(cpu)
+            assert gg["xr"] == gc["xr"] and gg["yr"] == gc["yr"]
+            diff = np.abs(pg.astype(int) - pc.astype(int)).max(axis=-1)
+            # The snapshot's edge pixels are filtered against what lies outside it, which differs
+            # between the premultiplied WebGPU canvas and straight-alpha image data.
+            diff = diff[1:-1, 1:-1]
+            assert diff.max() <= tolerance, (i, int(diff.max()), int((diff > tolerance).sum()))
+        assert not gpu.errors, gpu.errors
+    finally:
+        gpu.close()
+        cpu.close()
