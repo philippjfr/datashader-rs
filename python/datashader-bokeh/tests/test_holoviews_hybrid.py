@@ -7,7 +7,6 @@ dataset rows, box and lasso selections reaching Selection1D as dataset rows, res
 between the three modes on element updates.
 """
 
-import json
 import logging
 import os
 import textwrap
