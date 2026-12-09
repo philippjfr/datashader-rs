@@ -1750,17 +1750,30 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // The selection on the markers: their positions among `rows` of the selected rows, or null
   // without a selection to draw.
   private points_selection(rows: Int32Array | null): number[] | null {
-    const sel = rows != null && this.model.show_selection && this.rows_resident ? this.decoded_selection() : null
-    if (rows == null || sel == null || sel.length != (this.model.source.get_length() ?? 0)) {
+    if (rows == null || !this.model.show_selection) {
+      return null
+    }
+    // A box of the dataset's rows: the selection is over the dataset, found through row_column.
+    const ids = this.model.aggregation == "server" ? this.dataset_rows() : null
+    const sel = ids != null || this.rows_resident ? this.decoded_selection() : null
+    if (sel == null || (ids == null && sel.length != (this.model.source.get_length() ?? 0))) {
       return null
     }
     const indices: number[] = []
     for (let j = 0; j < rows.length; j++) {
-      if (sel.get(rows[j])) {
+      const row = ids != null ? ids[rows[j]] : rows[j]
+      if (row < sel.length && sel.get(row)) {
         indices.push(j)
       }
     }
     return indices
+  }
+
+  // The row_column of the source: each row's position in the whole dataset, or null.
+  dataset_rows(): ArrayLike<number> | null {
+    const name = this.model.row_column
+    const col = name != null ? this.model.source.get_column(name) : null
+    return col != null && col.length == (this.model.source.get_length() ?? 0) ? col as ArrayLike<number> : null
   }
 
   // Not `render`, which DOMView already defines.
@@ -2205,6 +2218,7 @@ export namespace DatashaderRenderer {
     hover_columns: p.Property<string[] | null>
     points_renderer: p.Property<GlyphRenderer | null>
     points_threshold: p.Property<number>
+    row_column: p.Property<string | null>
   }
 }
 
@@ -2275,6 +2289,7 @@ export class DatashaderRenderer extends Renderer {
       hover_columns:  [ Nullable(List(Str)), null ],
       points_renderer: [ Nullable(Ref(GlyphRenderer)), null ],
       points_threshold: [ Int, 0 ],
+      row_column:     [ Nullable(Str), null ],
     }))
 
     this.override<DatashaderRenderer.Props>({level: "image"})

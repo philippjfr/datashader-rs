@@ -404,10 +404,12 @@ export class DatashaderHoverToolView extends InspectToolView {
       data[name] = [v]
     }
     this.source.data = data as Dict<number[]>
+    // The row in the whole dataset when the source holds a box of it.
+    const index = view.dataset_rows()?.[hit.row] ?? hit.row
     this.stats.last_cell = null
-    this.stats.last_row = hit.row
+    this.stats.last_row = index
     const x = data[renderer.x]?.[0] as number, y = data[renderer.y]?.[0] as number
-    const vars = {x, y, sx, sy, index: hit.row, name: renderer.name}
+    const vars = {x, y, sx, sy, index, name: renderer.name}
     const {point_tooltips} = this.model
     let rows: Row[] | string
     if (typeof point_tooltips == "string") {

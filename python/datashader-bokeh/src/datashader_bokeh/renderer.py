@@ -428,6 +428,12 @@ class DatashaderRenderer(Renderer):
         help="Most rows in view that points_renderer draws instead of the image; 0 turns it off. Once the "
         "markers are shown they stay until the view holds more than 1.25 times this many rows.",
     )
+    row_column = Nullable(
+        String,
+        help="Column of ``source`` with each row's position in the whole dataset, for a source that holds "
+        "only some of its rows (a ViewportHybrid box): hovered markers report it as their index, and a "
+        "selection over the whole dataset is drawn on the markers through it.",
+    )
     level = Override(default="image")
 
     def __init__(self, *args, **kwargs):
@@ -818,6 +824,8 @@ class DatashaderRenderer(Renderer):
             state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-aggregate")
 
         def done(result, seconds):
+            if state.get("closed"):
+                return
             try:
                 # A newer request is waiting: this view is already left, so its bytes are not sent.
                 if state["waiting"] is None:

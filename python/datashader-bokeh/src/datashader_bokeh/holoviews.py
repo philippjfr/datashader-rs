@@ -2,13 +2,20 @@
 
 ``DatashaderPointPlot`` is HoloViews' bokeh ``PointPlot`` with the scatter glyph replaced by a
 ``DatashaderRenderer`` above ``datashade_threshold`` rows; at or below it the plot is a plain
-``PointPlot``. Zoomed in to at most ``points_threshold`` rows in view, the DatashaderRenderer
-hands over to a scatter glyph that draws those rows as markers. ``register()`` makes it the plot
-class of ``hv.Points`` for the bokeh backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
+``PointPlot``. Above ``server_threshold`` rows, while a Bokeh or Panel server session or a
+Jupyter kernel answers the browser, the rows stay in Python behind a
+:class:`~datashader_bokeh.ViewportHybrid`. Zoomed in to at most
+``points_threshold`` rows in view, the DatashaderRenderer hands over to a scatter glyph that draws
+those rows as markers. ``register()`` makes it the plot class of ``hv.Points`` for the bokeh
+backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
 """
+
+import importlib.util
+import weakref
 
 import numpy as np
 import param
+from bokeh.io import curdoc
 from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
@@ -23,6 +30,7 @@ from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
+from .viewport import ViewportHybrid
 
 __all__ = ["DatashaderPointPlot", "register", "unregister"]
 
@@ -32,6 +40,10 @@ VALUES_COLUMN = "_ds_values"
 #: Source columns holding the codes of the ``labels`` and ``fine_labels`` dimensions.
 LABEL_COLUMN = "_ds_label"
 FINE_LABEL_COLUMN = "_ds_fine_label"
+#: Column of a hybrid plot's boxes with each row's position in the element.
+ROW_COLUMN = "_ds_row"
+#: Fields of an aggregate request that must match the renderer for it to be answered.
+_REQUEST_KEYS = ("agg", "values", "category", "categories")
 #: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
 LEGEND_TAG = "datashader_legend"
 
@@ -99,6 +111,26 @@ class DatashaderPointPlot(PointPlot):
 
     threshold = param.Number(default=0.5, bounds=(0, 1), doc="dynspread threshold.")
 
+    server_threshold = param.Integer(
+        default=10_000_000,
+        bounds=(0, None),
+        allow_None=True,
+        doc="""
+        Rows above which the points stay in Python while a Bokeh or Panel server session or a
+        Jupyter kernel (through Panel's comms) answers the browser, behind a
+        datashader_bokeh.ViewportHybrid: wide views are aggregated there, and the rows of a
+        box around a small view are sent to the browser, which draws the views inside the box
+        itself. Without one (hv.save, static HTML, embedded output) every row goes to the
+        browser as below it, with a warning. None never keeps the rows in Python.""",
+    )
+
+    hybrid_options = param.Dict(
+        default={},
+        doc="""
+        Further ViewportHybrid arguments for plots above server_threshold, such as budget,
+        min_margin, preview_frames or background (True by default).""",
+    )
+
     points_threshold = param.Integer(
         default=50_000,
         bounds=(0, None),
@@ -140,15 +172,81 @@ class DatashaderPointPlot(PointPlot):
         self._legend_items = []
         self._swap_data = None
         self._swapping = False
+        self._hybrid = None
+        self._hybrid_columns = None
+        self._session_watched = None
+        self._comm_pushing = None
         super().__init__(element, plot=plot, **params)
 
     # Mode
 
-    def _datashade(self, element):
+    def _mode(self, element):
+        """'scatter', 'client' (the browser aggregates every row) or 'hybrid' (ViewportHybrid)."""
         threshold = self.datashade_threshold
         if threshold is None or self.batched or element is None:
+            return "scatter"
+        rows = len(element)
+        if threshold != 0 and rows <= threshold:
+            return "scatter"
+        if self._above_server_threshold(element) and self._live():
+            if _has_datashader_rs():
+                return "hybrid"
+            self._warn_once(
+                "datashader_rs",
+                f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
+                "server needs datashader-rs; every row is sent to the browser instead.",
+            )
+        return "client"
+
+    def _datashade(self, element):
+        return self._mode(element) != "scatter"
+
+    def _above_server_threshold(self, element):
+        return self.server_threshold is not None and element is not None and len(element) > self.server_threshold
+
+    def _live(self):
+        """Whether Python answers the browser: a Bokeh or Panel server session, or a Jupyter
+        kernel through Panel's comms (not Pyodide, where Python runs in the browser).
+
+        Before ``document`` is set (while the plot is first built) the current document of the
+        server session building it stands in for it.
+        """
+        if getattr(self, "comm", None) is not None:
+            return not _in_pyodide()
+        if getattr(self.renderer, "mode", None) != "server":
             return False
-        return threshold == 0 or len(element) > threshold
+        doc = self.document if self.document is not None else _current_document()
+        return doc is not None and doc.session_context is not None
+
+    @property
+    def document(self):
+        return self._document
+
+    @document.setter
+    def document(self, doc):
+        PointPlot.document.fset(self, doc)
+        # The plot is built before HoloViews hands it its document: the mode chosen then may
+        # not hold for this one. Nothing has been sent to a browser yet, so the swap is free.
+        frame = getattr(self, "current_frame", None)
+        if doc is None or self._datashaded is None or "plot" not in self.handles:
+            return
+        mode = self._mode(frame)
+        if mode != self._shown_mode():
+            self._swap(frame, getattr(self, "current_ranges", None) or {})
+        self._warn_no_server(frame)
+
+    def _shown_mode(self):
+        if not self._datashaded:
+            return "scatter"
+        return "hybrid" if self._hybrid is not None else "client"
+
+    def _warn_no_server(self, element):
+        if self._shown_mode() == "client" and self._above_server_threshold(element) and not self._live():
+            self._warn_once(
+                "server",
+                f"{len(element):,} rows is above server_threshold ({self.server_threshold:,}): in a Bokeh or "
+                "Panel server session they would stay on the server; here every row is sent to the browser.",
+            )
 
     def _warn_once(self, key, msg):
         if key not in self._warned:
@@ -238,6 +336,15 @@ class DatashaderPointPlot(PointPlot):
                 ),
             )
         self._label_columns(element, style, data, props)
+        mode = self._mode(element)
+        # A server-mode renderer hands the plot its document next, which decides it.
+        if mode == "client" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
+            self._warn_no_server(element)
+        if mode == "hybrid":
+            # The rows go to the ViewportHybrid, which sends the browser boxes of them.
+            if not self.static_source:
+                self._hybrid_columns = data
+            data = {}
         return data, mapping, props
 
     def _apply_transforms(self, element, data, ranges, style, group=None):
@@ -470,6 +577,8 @@ class DatashaderPointPlot(PointPlot):
                 props[f"{axis}_range_name"] = rng.name
         renderer = DatashaderRenderer(**props)
         plot.renderers.append(renderer)
+        if self._mode(self.current_frame) == "hybrid":
+            self._start_hybrid(renderer)
         self._init_points(plot, renderer, props)
         if self._ds_hover is not None:
             self._ds_hover.point_tooltips = self._point_tooltips(renderer)
@@ -483,7 +592,7 @@ class DatashaderPointPlot(PointPlot):
         if not isinstance(renderer, DatashaderRenderer):
             return super()._update_glyph(renderer, properties, mapping, glyph, source, data)
         props = {k: v for k, v in dict(properties, **mapping).items() if k not in ("source", "legend_field")}
-        if data is not None and not self.static_source:
+        if data is not None and not self.static_source and self._hybrid is None:
             self._update_datasource(source, data)
         changed = {}
         for k, v in props.items():
@@ -499,11 +608,13 @@ class DatashaderPointPlot(PointPlot):
             if k in changed:
                 setattr(renderer, k, changed.pop(k))
         renderer.update(**changed)
+        if self._hybrid is not None and self._hybrid_columns is not None:
+            self._start_hybrid(renderer)
         self._update_points(renderer)
         self._update_legend(self.handles["plot"], renderer)
         self._sync_labels(self.handles["plot"], renderer)
         if self.selected is not None:
-            mask = np.zeros(len(source.data[renderer.x]), dtype=bool)
+            mask = np.zeros(self._rows(renderer), dtype=bool)
             mask[np.asarray(self.selected, dtype=int)] = True
             renderer.set_selection(mask)
 
@@ -585,7 +696,7 @@ class DatashaderPointPlot(PointPlot):
         if renderer.agg == "count_cat" or renderer.category is not None:
             return renderer.points_color()
         if renderer.values is not None:
-            values = renderer.source.data.get(renderer.values)
+            values = self._column(renderer, renderer.values)
             finite = np.asarray(values if values is not None else [], dtype=float)
             finite = finite[np.isfinite(finite)]
             low, high = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
@@ -645,7 +756,8 @@ class DatashaderPointPlot(PointPlot):
 
     def _swap(self, element, ranges):
         plot = self.handles["plot"]
-        datashade = not self._datashaded
+        datashade = self._datashade(element)
+        self._stop_hybrid()
         self._remove_renderer(plot, self.handles.get("glyph_renderer"))
         points = self.handles.pop("points_renderer", None)
         if points is not None:
@@ -655,7 +767,8 @@ class DatashaderPointPlot(PointPlot):
             self._remove_renderer(plot, self.handles.pop("labels"))
         for proxy in self.handles.pop("legend_proxies", []):
             self._remove_renderer(plot, proxy)
-        self._swap_hover(datashade)
+        if datashade != self._datashaded:
+            self._swap_hover(datashade)
         source = self.handles["source"]
         # The new frame's data replaces the source's, without the other mode's columns.
         source.data = {}
@@ -676,12 +789,120 @@ class DatashaderPointPlot(PointPlot):
 
     def _update_glyphs(self, element, ranges, style):
         self._track_legend_items(self.handles["plot"])
-        if self._datashaded is not None and self._datashade(element) != self._datashaded:
+        if self._datashaded is not None and self._mode(element) != self._shown_mode():
             self._swap(element, ranges)
         try:
             super()._update_glyphs(element, ranges, style)
         finally:
             self._swap_data = None
+
+    # Rows on the server
+
+    def _start_hybrid(self, renderer):
+        """Hands the frame's columns to a new ViewportHybrid, replacing the previous one."""
+        columns, self._hybrid_columns = self._hybrid_columns, None
+        if columns is None:
+            return
+        restart = self._hybrid is not None
+        self._stop_hybrid()
+        # A new dataset has its own bounds, and the browser stores its rows from its own origin.
+        renderer.update(origin=None, data_bounds=None)
+        extra = [c for c in (LABEL_COLUMN, FINE_LABEL_COLUMN) if c in columns]
+        options = {"background": True, **self.hybrid_options}
+        self._hybrid = ViewportHybrid(renderer, columns, extra_columns=extra, row_column=ROW_COLUMN, **options)
+        self._watch_session()
+        self._push_over_comm(renderer)
+        request = renderer.aggregate_request
+        if restart and request is not None and all(request.get(k) == getattr(renderer, k) for k in _REQUEST_KEYS):
+            # The browser's last frame is of the previous rows. A request for other categories or
+            # another reduction is not answered: the browser asks again for those.
+            renderer.refresh()
+
+    def _stop_hybrid(self):
+        hybrid, self._hybrid = self._hybrid, None
+        if hybrid is None:
+            return
+        hybrid.close()
+        r = hybrid.renderer
+        r.update(
+            aggregation="client",
+            resident_region=None,
+            incoming_rows=None,
+            origin=None,
+            data_bounds=None,
+            row_column=None,
+        )
+
+    def _watch_session(self):
+        doc = self.document if self.document is not None else _current_document()
+        if doc is None or doc.session_context is None or self._session_watched is doc:
+            return
+        self._session_watched = doc
+        # The document keeps its callbacks until the session ends, so they must not keep the
+        # plot, and with it the rows, alive after the plot is cleaned up or dropped.
+        ref = weakref.ref(self)
+
+        def destroyed(session_context):
+            plot = ref()
+            if plot is not None:
+                plot._stop_hybrid()
+
+        doc.on_session_destroyed(destroyed)
+
+    def _push_over_comm(self, renderer):
+        """Sends the hybrid's answers to the browser through the plot's Jupyter comm.
+
+        Panel sends a comm's browser only the changes Panel itself makes; the renderer's answers
+        are set by Bokeh callbacks once Panel has applied the browser's message and released its
+        hold of the document, so they reach the document's subscribers instead.
+        """
+        comm, doc = getattr(self, "comm", None), self.document
+        pushing = self._comm_pushing
+        if comm is None or doc is None or (pushing is not None and pushing[:2] == (doc, comm)):
+            return
+        self._unpush_over_comm()
+        from panel.io.model import diff
+        from panel.io.notebook import push
+
+        ref = weakref.ref(self)
+
+        def changed(event):
+            plot = ref()
+            hybrid = None if plot is None else plot._hybrid
+            model = getattr(event, "model", None)
+            # Not the browser's own changes back to it, nor models HoloViews pushes itself.
+            if hybrid is None or getattr(event, "setter", None) == comm.id:
+                return
+            if model is not hybrid.renderer and model is not hybrid.renderer.source:
+                return
+            msg = diff(doc, events=[event])
+            if msg is not None:
+                push(doc, comm, msg=msg)
+
+        self._comm_pushing = (doc, comm, changed)
+        doc.on_change(changed)
+
+    def _unpush_over_comm(self):
+        pushing, self._comm_pushing = self._comm_pushing, None
+        if pushing is not None:
+            pushing[0].remove_on_change(pushing[2])
+
+    def cleanup(self):
+        # HoloViews calls this on the root plot only; a subplot's hybrid goes with the plot.
+        self._stop_hybrid()
+        self._unpush_over_comm()
+        super().cleanup()
+
+    def _rows(self, renderer):
+        """Rows of the dataset the renderer draws: the server's in hybrid mode, else the source's."""
+        if self._hybrid is not None:
+            return self._hybrid.rows
+        return len(renderer.source.data.get(renderer.x, []))
+
+    def _column(self, renderer, name):
+        if self._hybrid is not None:
+            return self._hybrid.columns.get(name)
+        return renderer.source.data.get(name)
 
     # Selection
 
@@ -691,8 +912,7 @@ class DatashaderPointPlot(PointPlot):
             return
 
         def on_selection(attr, old, new):
-            n = len(renderer.source.data.get(renderer.x, []))
-            mask = renderer.selection_mask(n)
+            mask = renderer.selection_mask(self._rows(renderer))
             index = [] if mask is None else np.flatnonzero(mask).tolist()
             for stream in streams:
                 stream.event(index=index)
@@ -710,6 +930,27 @@ def _color_spec(color):
         mapper = getattr(color, "transform", None)
         return (field, tuple(mapper.palette), mapper.low, mapper.high) if mapper is not None else field
     return getattr(color, "value", color)
+
+
+def _in_pyodide():
+    try:
+        from panel.io.state import state
+    except ImportError:
+        return False
+    return bool(getattr(state, "_is_pyodide", False))
+
+
+def _has_datashader_rs():
+    return importlib.util.find_spec("datashader_rs") is not None
+
+
+def _current_document():
+    try:
+        from panel.io.state import state
+    except ImportError:
+        state = None
+    doc = getattr(state, "curdoc", None)
+    return doc if doc is not None else curdoc()
 
 
 _previous = {}
