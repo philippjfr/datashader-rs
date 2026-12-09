@@ -45,8 +45,8 @@ AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
 # float32 residuals of the offsets (gpu_precise), it bins and clips at the view bounds more
 # finely than the float32 rule, so there only the shape is held (on the edges dataset about
 # 2900 cells and the count totals differ). Server frames shade on the backend the page asks
-# for, so with WebGPU both modes shade on the GPU; client count_cat is kept as colour sums and
-# a server one as counts, which the GPU mixes by up to 2 levels per channel apart.
+# for, so with WebGPU both modes shade on the GPU. Client count_cat is kept as colour sums and a
+# server one as counts, whose pixels are held to WEBGPU_SHADE_LEVELS.
 WEBGPU_EDGE_CELLS = 16
 WEBGPU_SHADE_LEVELS = 2
 
