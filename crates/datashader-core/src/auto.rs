@@ -5,7 +5,7 @@
 //! that tiling pays for an extra pass over the points, so it only wins when it avoids
 //! misses or the cost of allocating and merging one grid per thread.
 
-use crate::kernels::threads;
+use crate::kernels::grid_count;
 use crate::{Axis, Float, Kind, LayoutKind, Reduction};
 
 /// Cache line size used to count touched memory.
@@ -19,16 +19,23 @@ const SAMPLE: usize = 1 << 18;
 /// Allocating and merging one grid per thread costs about as much as this many bytes
 /// of grid per point; beyond it tiling wins even for cache-friendly input.
 const GRID_BYTES_PER_POINT: usize = 48;
-/// Below this many points a single thread's chunk is all there is, so grids are free.
-const MIN_TILED_POINTS: usize = 1 << 19;
+/// Below this many points tiling's fixed cost (binning buffers, a second pass) is more than
+/// grids cost, even when the grids miss L2.
+const MIN_TILED_POINTS: usize = 1 << 21;
+/// `count_cat` grids are `ncat` times larger, so tiling pays from fewer points.
+#[cfg(feature = "parallel")]
+const MIN_TILED_POINTS_CAT: usize = 1 << 19;
 /// Canvases smaller than this keep the plain u32 layouts, where narrow counters do not pay.
 const NARROW_MIN_CELLS: usize = 1 << 16;
 
 /// Narrow counters need no extra memory (sparse carries) and shrink the footprint,
-/// so they are the default once the canvas is big enough to matter.
-fn layout(red: Reduction, cells: usize) -> LayoutKind {
+/// so they are the default once the canvas is big enough to matter. A count with fewer
+/// points than cells keeps u32 counters: its grid is mostly untouched zero pages, which the
+/// u32 output can be without a pass that widens every narrow counter.
+fn layout(red: Reduction, cells: usize, points: usize) -> LayoutKind {
     match (red, cells >= NARROW_MIN_CELLS) {
-        (Reduction::Count | Reduction::Mean, true) => LayoutKind::U8,
+        (Reduction::Count, true) if points >= cells => LayoutKind::U8,
+        (Reduction::Mean, true) => LayoutKind::U8,
         (Reduction::Mean, false) => LayoutKind::Packed,
         _ => LayoutKind::Separate,
     }
@@ -50,8 +57,16 @@ pub(crate) fn choose<T: Float>(
     axes: (&Axis, &Axis),
     parallel: bool,
 ) -> (Kind, LayoutKind) {
-    let layout = layout(red, axes.0.n * axes.1.n);
-    match kind(points, axes, cell_bytes(red, layout), parallel) {
+    let cells = axes.0.n * axes.1.n;
+    let layout = layout(red, cells, points.0.len());
+    match kind(
+        points,
+        axes,
+        cell_bytes(red, layout),
+        cells,
+        MIN_TILED_POINTS,
+        parallel,
+    ) {
         Kind::Grid => (Kind::Grid, layout),
         Kind::Tiled if red == Reduction::Mean => (Kind::Tiled, LayoutKind::Packed),
         Kind::Tiled => (Kind::Tiled, LayoutKind::Separate),
@@ -66,16 +81,25 @@ pub(crate) fn choose_cat<T: Float>(
     ncat: usize,
     parallel: bool,
 ) -> Kind {
-    kind(points, axes, 4 * ncat.max(1), parallel)
+    let cells = axes.0.n * axes.1.n * ncat.max(1);
+    kind(
+        points,
+        axes,
+        4 * ncat.max(1),
+        cells,
+        MIN_TILED_POINTS_CAT,
+        parallel,
+    )
 }
 
 fn kind<T: Float>(
     (xs, ys): (&[T], &[T]),
     (ax, ay): (&Axis, &Axis),
     cell_bytes: usize,
+    grid_cells: usize,
+    min_tiled_points: usize,
     parallel: bool,
 ) -> Kind {
-    let threads = if parallel { threads() } else { 1 };
     let budget = if parallel {
         L2_BUDGET
     } else {
@@ -83,16 +107,23 @@ fn kind<T: Float>(
     };
     let n = xs.len();
     let bytes = ax.n * ay.n * cell_bytes;
-    if n < MIN_TILED_POINTS {
+    if n < min_tiled_points {
         return Kind::Grid;
     }
-    if threads * bytes > GRID_BYTES_PER_POINT * n {
+    // A grid pass gives each grid at least as many points as it has cells, so with few
+    // points per cell it allocates fewer grids than there are threads.
+    let grids = if parallel {
+        grid_count(n, grid_cells)
+    } else {
+        1
+    };
+    if grids * bytes > GRID_BYTES_PER_POINT * n {
         return Kind::Tiled;
     }
     if bytes <= budget {
         return Kind::Grid;
     }
-    if working_set(xs, ys, (ax, ay), cell_bytes, n / threads) > budget {
+    if working_set(xs, ys, (ax, ay), cell_bytes, n / grids) > budget {
         Kind::Tiled
     } else {
         Kind::Grid

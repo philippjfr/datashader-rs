@@ -268,8 +268,15 @@ def test_auto_strategy_follows_working_set():
     # A large canvas with spread-out points does not fit L2 per thread.
     assert pick(*uniform, *unit, 2000, 2000, "mean") == "tiled_packed"
     assert pick(*uniform, *unit, 3000, 3000, "count") == "tiled_separate"
-    # Few points never tile: one grid per thread is cheap next to the binning pass.
+    # Few points never tile: one grid per thread is cheap next to the binning pass. Counts
+    # keep u32 counters, which a sparse grid needs no pass to widen.
     few = uniform[0][:1000], uniform[1][:1000]
     assert pick(*few, *unit, 2000, 2000, "mean") == "grid_u8"
+    assert pick(*few, *unit, 2000, 2000, "count") == "grid_separate"
+    # About a point per pixel: a single grid gets all the points, which beats tiling's fixed
+    # cost, and a sparse count keeps u32 counters.
+    mid = uniform[0][:1_000_000], uniform[1][:1_000_000]
+    assert pick(*mid, *unit, 2000, 1500, "count") == "grid_separate"
+    assert pick(*mid, *unit, 800, 600, "mean") == "grid_u8"
     # Serial calls keep grids while they fit the larger single-thread cache budget.
     assert pick(*uniform, *unit, 600, 600, "mean", parallel=False) == "grid_u8"

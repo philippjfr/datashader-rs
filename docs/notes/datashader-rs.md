@@ -97,11 +97,11 @@ Across the 94 recorded configurations (1e6 and 2e7 points, 5 distributions, 4 ca
 
 For `parallel=True`, `strategy="auto"` chooses as follows, where `bytes` is the size of one grid in the narrowest layout that applies:
 
-1. Layout for grids: count and mean use u8 counters once the canvas has at least 65536 cells; smaller canvases use u32 counts and packed cells for mean. Sum, min and max use one f64 array.
-2. Fewer than 524288 points: grids.
-3. If `threads * bytes` exceeds 48 bytes per input point, the cost of allocating and merging one grid per thread outweighs binning: tiled.
+1. Layout for grids: count and mean use u8 counters once the canvas has at least 65536 cells (count only with at least as many points as cells: a sparse u32 grid is mostly untouched zero pages, while widening u8 counters writes all of it); smaller canvases use u32 counts and packed cells for mean. Sum, min and max use one f64 array.
+2. Fewer than 2097152 points (524288 for `count_cat`): grids. Tiling has a fixed cost of a few ms at 2000x1500 (binning buffers, the second pass), and at 1e6 points it lost to grids in every case measured on the M5 Pro.
+3. A grid pass gives each grid at least as many points as it has cells (and at least 65536), spread evenly so there is no small remainder grid, so `grids` is at most the thread count and often fewer; a pass with a single grid runs serially. If `grids * bytes` exceeds 48 bytes per input point, the cost of allocating and merging the grids outweighs binning: tiled.
 4. If `bytes` fits in 3 MB: grids.
-5. Otherwise estimate the cache lines one thread touches in its share of the input, from a 262144 point sample taken from the middle of the input (sorted data then looks like one thread's slice, scaled to the full per-thread count with a coupon-collector model). If that working set is over 3 MB: tiled. Otherwise grids. The estimate costs about 0.25 ms.
+5. Otherwise estimate the cache lines one grid touches in its share of the input, from a 262144 point sample taken from the middle of the input (sorted data then looks like one thread's slice, scaled to the full per-thread count with a coupon-collector model). If that working set is over 3 MB: tiled. Otherwise grids. The estimate costs about 0.25 ms.
 
 Serial calls use the same layouts with a larger cache budget (8 MB) and never allocate more than one grid. Tiled uses packed cells for mean. Count and sum, min and max tile with the plain layouts.
 
