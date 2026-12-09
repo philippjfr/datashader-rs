@@ -419,6 +419,31 @@ def test_hybrid_labels_come_from_the_server_until_a_box_holds_the_view(browser, 
         pg.close()
 
 
+def test_a_view_made_again_over_the_same_labels_asks_the_server_again(browser, app_url):
+    pg = open_labels(browser, f"{app_url}?mode=hybrid&backend=cpu")
+    try:
+        res = set_view(pg, (-10, 10), (-10, 7.5), until=SERVER)
+        assert res["labels"]
+        # The new view's first request is for the view the model's last request was for.
+        pg.evaluate(
+            """async () => { const {view, l} = window.__labels()
+               view.renderer_views.delete(l.model)
+               l.remove()
+               await view.build_renderer_views()
+               view.request_paint(view.renderer_views.get(l.model)) }"""
+        )
+        pg.wait_for_function(
+            f"() => {{ const d = window.__labels(); return d != null && ({WAIT_LABELS})(0) && d.l.label_stats.source == 'server' }}",
+            timeout=10000,
+        )
+        res = placed(pg)
+        assert sorted(label["text"] for label in res["labels"]) == sorted(NAMES + ["T cell"])
+        assert pg.evaluate("() => window.__labels().l.label_stats.errors") == 0
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
 HV_APP = textwrap.dedent(
     """
     import sys

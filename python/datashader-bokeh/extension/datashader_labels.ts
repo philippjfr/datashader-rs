@@ -402,6 +402,10 @@ export class DatashaderLabelsView extends RendererView {
   // SERVER_TIMEOUT_MS without an answer, or when the server failed.
   private server_anchors(gw: number, gh: number, xr: [number, number], yr: [number, number]): Promise<LabelResponse> {
     this.drop_pending("superseded")
+    // Past the model's last request: a view made again over the same model would otherwise repeat
+    // it, and an equal request is not sent (nor an equal answer sent back).
+    const last = (this.model.label_request as {id?: number} | null)?.id ?? -1
+    this.next_request_id = Math.max(this.next_request_id, last + 1)
     const id = this.next_request_id++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
