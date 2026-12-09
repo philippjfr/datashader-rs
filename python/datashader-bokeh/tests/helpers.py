@@ -148,8 +148,9 @@ def grab_frame(page):
 def compare(actual, ref, inked=False):
     """Agreement of a frame read-back with datashader's image flattened on white.
 
-    Bokeh draws grid lines over the image, so rows and columns within 1 px of a grid line
-    are excluded (their positions are the pixels that differ most from the reference).
+    Grid lines show through where the image is transparent, so rows and columns within 1 px of
+    a grid line are excluded (their positions are the pixels that differ most from the
+    reference).
     Returns (fraction of remaining pixels within 8/255, mean abs error on them). With
     `inked`, only pixels the reference or the frame colours count, for sparse images that are
     mostly background.
@@ -246,6 +247,15 @@ def pixel(page, x, y):
     }""",
         [x, y],
     )
+
+
+# The order in which a Bokeh plot paints its render levels.
+LEVELS = ["image", "underlay", "glyph", "guide", "annotation", "overlay"]
+
+
+def draw_order(fig):
+    """The plot's renderers in the order Bokeh paints them: by level, then as added."""
+    return sorted(fig.renderers, key=lambda r: LEVELS.index(r.level))
 
 
 def hex_rgb(c):

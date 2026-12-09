@@ -13,6 +13,7 @@ from helpers import (
     WAIT_FRAMES_GT,
     WAIT_UPLOADS_GT,
     compare,
+    draw_order,
     grab_frame,
     open_page,
     reference,
@@ -222,3 +223,18 @@ def test_data_range_autoranges_to_the_data(browser, server, pages_dir):
         assert not pg.errors, pg.errors
     finally:
         pg.close()
+
+
+def test_draws_over_tiles_and_under_later_glyphs():
+    from bokeh.models import WMTSTileSource
+    from bokeh.plotting import figure
+
+    from datashader_bokeh import DatashaderRenderer
+
+    fig = figure(x_axis_type="mercator", y_axis_type="mercator")
+    renderer = DatashaderRenderer(x="x", y="y")
+    fig.renderers.append(renderer)
+    tiles = fig.add_tile(WMTSTileSource(url="http://x/{Z}/{X}/{Y}.png"))
+    markers = fig.scatter([0], [0])
+    assert renderer.level == "glyph"
+    assert draw_order(fig) == [tiles, renderer, markers]

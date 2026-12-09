@@ -14,9 +14,11 @@ from holoviews.core.options import Store  # noqa: E402
 from datashader_bokeh import (  # noqa: E402
     DatashaderBoxSelectTool,
     DatashaderHoverTool,
+    DatashaderLabels,
     DatashaderLassoSelectTool,
     DatashaderRenderer,
 )
+from helpers import draw_order  # noqa: E402
 
 # holoviews.plotting.bokeh imports Panel, whose models add a script to every page Bokeh
 # renders in this process afterwards, so it is imported by the fixture, and conftest runs
@@ -430,6 +432,21 @@ def test_overlay_with_curve():
     fig = hv.render(el)
     assert len(ds_renderers(fig)) == 1
     assert len(glyph_renderers(fig)) == 1
+
+
+def test_draws_over_tiles_and_under_the_elements_after_it():
+    from bokeh.models import TileRenderer
+
+    cat = points(2000, datashade_threshold=0, color="c", cmap=["red", "green", "blue"], labels=True)
+    fig = hv.render(hv.Tiles("http://x/{Z}/{X}/{Y}.png") * cat * hv.Points([(0, 0)]))
+    (tiles,) = [r for r in fig.renderers if isinstance(r, TileRenderer)]
+    (renderer,) = ds_renderers(fig)
+    (markers,) = glyph_renderers(fig)
+    (labels,) = [r for r in fig.renderers if isinstance(r, DatashaderLabels)]
+    order = draw_order(fig)
+    assert order.index(tiles) < order.index(renderer) < order.index(markers) < order.index(labels)
+    # The renderer's own markers take its place when zoomed in.
+    assert order.index(tiles) < order.index(renderer.points_renderer) < order.index(markers)
 
 
 def test_direct_use_without_register(dsh):
