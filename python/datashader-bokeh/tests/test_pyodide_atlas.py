@@ -52,8 +52,8 @@ def site():
     srv.server_close()
 
 
-def open_app(browser, site, backend):
-    page = browser.new_page(viewport={"width": 1400, "height": 900})
+def open_app(browser, site, backend, **page_options):
+    page = browser.new_page(**{"viewport": {"width": 1400, "height": 900}, **page_options})
     page.errors, page.timings = [], []
 
     def on_console(msg):
@@ -149,6 +149,7 @@ def test_atlas_draws_switches_colour_and_labels(browser, site, backend):
         assert page.get_by_text(f"{N:,} cells:").count() == 1
         assert page.evaluate(TITLE_JS).endswith("coloured by cluster")
         assert frame_colors(page) > 20
+        assert page.get_by_role("button", name="Close drawer").is_visible()
 
         ms = sorted(zoom_frame_ms(page))
         print(f"{backend}: zoom frames {ms[len(ms) // 2]:.0f} ms median, {ms[-1]:.0f} ms max over {len(ms)}")
@@ -170,6 +171,22 @@ def test_atlas_draws_switches_colour_and_labels(browser, site, backend):
         assert page.evaluate(LABELS_JS) > 0
         page.get_by_label("Labels").click()
         page.wait_for_function(f"() => ({LABELS_JS})() == 0", timeout=60_000)
+        assert not page.errors, page.errors
+    finally:
+        page.close()
+
+
+def test_sidebar_starts_closed_on_phones(browser, site):
+    """On a phone-sized viewport the sidebar would cover the plot, so it starts closed and the menu
+    button opens it. Pixel 7's viewport at device scale 1, which keeps the aggregate small."""
+    page = open_app(browser, site, "cpu", viewport={"width": 412, "height": 839}, is_mobile=True, has_touch=True)
+    try:
+        page.wait_for_function(f"() => ({TITLE_JS})().startsWith('{N:,} cells')", timeout=60_000)
+        assert page.get_by_role("button", name="Open drawer").is_visible()
+        assert not page.get_by_role("combobox").is_visible()
+        assert frame_colors(page) > 20
+        page.get_by_role("button", name="Open drawer").click()
+        page.get_by_role("combobox").wait_for(state="visible", timeout=10_000)
         assert not page.errors, page.errors
     finally:
         page.close()

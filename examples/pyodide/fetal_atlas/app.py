@@ -25,6 +25,8 @@ import holoviews as hv  # noqa: E402
 import pandas as pd  # noqa: E402
 import panel as pn  # noqa: E402
 import panel_material_ui as pmui  # noqa: E402
+import param  # noqa: E402
+from panel.custom import JSComponent  # noqa: E402
 
 from datashader_bokeh import DatashaderRenderer  # noqa: E402
 from datashader_bokeh.holoviews import DatashaderPointPlot, register  # noqa: E402
@@ -53,10 +55,37 @@ credit = pn.pane.Markdown(
     sizing_mode="stretch_width",
     styles={"font-size": "0.8em"},
 )
+
+
+class NarrowScreen(JSComponent):
+    """Whether the page is narrower than Material UI's sm breakpoint (600 px), where Page shows
+    its sidebar as an overlay; only the browser knows, a Pyodide worker or server does not."""
+
+    narrow = param.Boolean(default=False)
+
+    _esm = """
+    export function render({ model }) {
+      model.narrow = window.matchMedia("(max-width: 599.95px)").matches
+    }
+    """
+
+
+narrow_screen = NarrowScreen(width=0, height=0, margin=0)
 main = pn.Column(pmui.LoadingSpinner(value=True, size=60, margin=40), sizing_mode="stretch_both", min_height=600)
 # Page replaces its default site_url "/" after creating its model, an edit the held document of
 # a Pyodide worker cannot serialize; any other value avoids it.
-page = pmui.Page(title=TITLE, site_url="./", sidebar=[color_by, show_labels, status, credit], main=[main])
+page = pmui.Page(
+    title=TITLE, site_url="./", sidebar=[color_by, show_labels, status, credit], main=[narrow_screen, main]
+)
+
+
+def close_sidebar_on_phones(event):
+    # Page keeps sidebar_open on small screens and draws the sidebar over the plot.
+    if event.new:
+        page.sidebar_open = False
+
+
+narrow_screen.param.watch(close_sidebar_on_phones, "narrow")
 
 # Steps in s and epoch timestamps in ms, printed to the console for the benchmark in the tests.
 timings = {"started_ms": STARTED_MS, "imported_ms": IMPORTED_MS}
