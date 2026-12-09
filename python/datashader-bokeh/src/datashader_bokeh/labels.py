@@ -219,11 +219,13 @@ class DatashaderLabels(Renderer):
         if getattr(self, "_label_background", False) and doc is not None and doc.session_context is not None:
             self._queue_labels(doc, job)
             return
-        self.label_response = self._label_answer(job, counts, getattr(self, "_label_codes", None))
+        self.label_response = self._label_answer(
+            job, counts, getattr(self, "_label_codes", None), self._parents_cache()
+        )
 
-    def _label_answer(self, job, counts, codes):
+    def _label_answer(self, job, counts, codes, parents):
         try:
-            return {"id": job["id"], **label_anchors(job, counts, codes, self._parents_cache())}
+            return {"id": job["id"], **label_anchors(job, counts, codes, parents)}
         except Exception:
             log.exception("DatashaderLabels: label request %s failed", job["id"])
             return {"id": job["id"], "error": True}
@@ -247,7 +249,9 @@ class DatashaderLabels(Renderer):
             from concurrent.futures import ThreadPoolExecutor
 
             state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-labels")
-        counts, codes = self._label_counts, getattr(self, "_label_codes", None)
+        # Taken here on the session thread: a worker must not fill the cache of data served after
+        # its job was queued with parents of the old codes.
+        counts, codes, parents = self._label_counts, getattr(self, "_label_codes", None), self._parents_cache()
 
         def done(response):
             try:
@@ -258,7 +262,7 @@ class DatashaderLabels(Renderer):
                 self._next_labels(doc, state)
 
         def work():
-            response = self._label_answer(job, counts, codes)
+            response = self._label_answer(job, counts, codes, parents)
             doc.add_next_tick_callback(lambda: done(response))
 
         state["pool"].submit(work)

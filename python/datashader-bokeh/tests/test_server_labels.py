@@ -175,6 +175,41 @@ def test_background_answers_go_out_on_the_session_thread_and_latest_wins():
     assert labels._label_counts is None
 
 
+def test_a_job_queued_before_new_data_does_not_cache_its_parents_for_it():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from datashader_rs import label_parents
+
+    h, labels, _ = hybrid(n=20_000, background=True)
+    doc = Document()
+    session = Session()
+    doc._session_context = weakref.ref(session)
+    doc.add_root(h.renderer)
+    doc.add_root(labels)
+    doc.add_next_tick_callback = lambda cb: None
+    h.serve_labels(labels)
+    # The worker is busy, so the job waits in its queue while new data is served.
+    release = threading.Event()
+    pool = ThreadPoolExecutor(1)
+    pool.submit(release.wait)
+    labels.__dict__["_label_worker"] = {"busy": False, "waiting": None, "pool": pool}
+    ask(labels, id=1)
+    h.close()
+    labels.set_from_json("label_request", None)
+    x, y, coarse, fine = make_data(20_000)
+    codes, names = subtype_codes(fine)
+    moved = ((codes + 1) % len(names)).astype(np.int16)
+    data = {"x": x, "y": y, "cell_type": coarse, "subtype": moved}
+    h2 = ViewportHybrid(h.renderer, data, extra_columns=["subtype"], budget=50_000, preview_frames=False)
+    h2.serve_labels(labels)
+    release.set()
+    pool.shutdown(wait=True)
+    (c, nc), (f, nf) = h2.service.category_codes("cell_type"), h2.service.category_codes("subtype")
+    want = label_parents(c, f, nc, nf).tolist()
+    assert ask(labels, id=2)["parents"][: len(want)] == want
+
+
 def test_service_columns_can_be_added_once():
     from datashader_rs.server import AggregationService
 
