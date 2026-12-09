@@ -46,10 +46,13 @@ jobs:
           cache: true
       - name: sdist and wheel, twine check
         run: pixi run -e bokeh dist-bokeh
+      # On a tag, --tag checks the wheel's version names the same CDN prefix before PyPI.
       - name: Stage the CDN files from the wheel
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
           python3 scripts/cdn.py stage datashader-bokeh dist/datashader-bokeh/datashader_bokeh-*.whl --out dist/cdn
-          python3 scripts/cdn.py upload dist/cdn --dry-run
+          python3 scripts/cdn.py upload dist/cdn --dry-run ${TAG:+--tag "$TAG"}
       - run: pixi run -e bokeh playwright install --with-deps chromium
       - name: tests (CPU backend, including the install from the wheel)
         run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
