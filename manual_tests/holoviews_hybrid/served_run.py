@@ -9,7 +9,7 @@ Times are from the action to the settled frame: the first frame after navigation
 whole view (a server aggregate), a zoom that gets a box of rows (until it is drawn in the
 browser), a zoom to markers inside the box, and a box selection of the whole view until the
 Selection1D stream has the rows. Also prints the rows of the box, the boxes sent and the server
-process's peak RSS. ``--budget`` caps the rows sent to the browser at once (on localhost the
+process's current and peak RSS after each step. ``--budget`` caps the rows sent to the browser at once (on localhost the
 resolver's budget may hold every row, and the plot then ends in client mode).
 """
 
@@ -21,6 +21,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from helpers import HELPER_JS
 
 APP = textwrap.dedent(
     """
-    import json, resource, sys, time
+    import json, os, resource, subprocess, sys, time
     import holoviews as hv
     import numpy as np
     import pandas as pd
@@ -49,10 +50,16 @@ APP = textwrap.dedent(
     N = {rows}
     rng = np.random.default_rng(5)
     centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
-    df = pd.DataFrame({{"x": pts[:, 0], "y": pts[:, 1], "cat": pd.Categorical.from_codes(idx, ["a", "b", "c"])}})
-    del pts, idx
+    # Made in chunks, so that the peak RSS is the plot's rather than the data's temporaries.
+    idx = rng.integers(0, 3, N).astype(np.int8)
+    scale = np.array([0.5, 0.35, 0.25])
+    x, y = np.empty(N), np.empty(N)
+    for start in range(0, N, 1 << 20):
+        i = idx[start : start + (1 << 20)]
+        z = rng.normal(0, 1, (len(i), 2)) * scale[i, None] + centers[i]
+        x[start : start + len(i)], y[start : start + len(i)] = z[:, 0], z[:, 1]
+    df = pd.DataFrame({{"x": x, "y": y, "cat": pd.Categorical.from_codes(idx, ["a", "b", "c"])}}, copy=False)
+    del x, y, idx, z
     el = hv.Points(df, ["x", "y"], ["cat"]).opts(
         color="cat", width=800, height=600, xlim=(-4, 4), ylim=(-3, 4), tools=["box_select"],
         server_threshold=N // 2, hybrid_options={hybrid},
@@ -66,14 +73,19 @@ APP = textwrap.dedent(
     sel.add_subscriber(report)
     pane = pn.pane.HoloViews(el)
 
+    samples = []
+
     def stats():
         plot = next(iter(pane._plots.values()))[0]
         h = plot._hybrid
         # Bytes on macOS, KiB on Linux.
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1 << (30 if sys.platform == "darwin" else 20))
+        scale = 1 << (30 if sys.platform == "darwin" else 20)
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / scale
+        current = int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())])) / (1 << 20)
+        samples.append([round(current, 2), round(peak, 2)])
         info.tags = [json.dumps({{"mode": plot._shown_mode(), "shipped_rows": h and h.shipped_rows,
                                  "shipped": h and h.shipped, "max_rows": h and h.max_rows, "box_rows": h and h.box_rows,
-                                 "chunks": h and h.chunks, "peak_rss_gb": round(rss, 2)}})]
+                                 "chunks": h and h.chunks, "peak_rss_gb": round(peak, 2), "rss_gb": samples}})]
 
     btn = pn.widgets.Button(name="stats")
     btn.on_click(lambda e: stats())
@@ -96,6 +108,22 @@ def set_view(page, xr, yr):
           view.frame.x_range.setv({start: xr[0], end: xr[1]}); view.frame.y_range.setv({start: yr[0], end: yr[1]}) }""",
         [list(xr), list(yr)],
     )
+
+
+def sample(page, samples, phase):
+    """Asks the server for its current and peak RSS after a phase."""
+    n = len(samples)
+    page.get_by_role("button", name="stats").click()
+    page.wait_for_function(
+        f"() => {{ const t = Bokeh.documents[0].get_model_by_name('info').tags; return t.length > 0 && JSON.parse(t[0]).rss_gb.length > {n} }}",
+        timeout=30_000,
+    )
+    stats = json.loads(
+        page.evaluate("() => Bokeh.documents[0].get_model_by_name('info').tags[0]")
+    )
+    current, peak = stats["rss_gb"][-1]
+    samples.append({"phase": phase, "rss_gb": current, "peak_rss_gb": peak})
+    return stats
 
 
 def timed(page, action, condition, timeout=120_000):
@@ -148,7 +176,13 @@ def main():
     try:
         for _ in range(60):
             try:
-                urllib.request.urlopen(f"http://localhost:{port}/", timeout=2).close()
+                # A request for the app would start a session of its own, with its own copy of
+                # the plot: any answer for another path shows the server is up.
+                urllib.request.urlopen(
+                    f"http://localhost:{port}/ready", timeout=2
+                ).close()
+                break
+            except urllib.error.HTTPError:
                 break
             except OSError:
                 time.sleep(1)
@@ -167,6 +201,8 @@ def main():
             page.wait_for_function(SETTLED, timeout=300_000)
             results["first_frame_ms"] = round((time.perf_counter() - t0) * 1000)
             results["first"] = page.evaluate(STATE)
+            samples = results["memory"] = []
+            sample(page, samples, "first frame")
             results["pan_ms"] = timed(
                 page, lambda: set_view(page, (-3.8, 4.2), (-3, 4)), SETTLED
             )
@@ -174,6 +210,7 @@ def main():
                 page, lambda: set_view(page, (1.6, 2.4), (1.2, 1.8)), LOCAL
             )
             results["box"] = page.evaluate(STATE)
+            sample(page, samples, "pan and box")
             results["markers_ms"] = timed(
                 page,
                 lambda: set_view(page, (1.8, 2.2), (1.3, 1.6)),
@@ -181,6 +218,7 @@ def main():
             )
             set_view(page, (-4, 4), (-3, 4))
             page.wait_for_function(SETTLED, timeout=120_000)
+            sample(page, samples, "markers and back out")
             results["select_ms"] = timed(
                 page,
                 lambda: page.evaluate(
@@ -191,16 +229,7 @@ def main():
             results["selected"] = page.evaluate(
                 "() => JSON.parse(Bokeh.documents[0].get_model_by_name('info').text).n"
             )
-            page.get_by_role("button", name="stats").click()
-            page.wait_for_function(
-                "() => Bokeh.documents[0].get_model_by_name('info').tags.length > 0",
-                timeout=30_000,
-            )
-            results["server"] = json.loads(
-                page.evaluate(
-                    "() => Bokeh.documents[0].get_model_by_name('info').tags[0]"
-                )
-            )
+            results["server"] = sample(page, samples, "selection")
             results["page_errors"] = errors
             browser.close()
     finally:

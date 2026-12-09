@@ -100,19 +100,20 @@ def test_above_server_threshold_in_a_session_keeps_the_rows_on_the_server(sessio
     assert mode(plot) == "hybrid"
     assert r.row_column == ROW_COLUMN
     assert {k: len(v) for k, v in r.source.data.items()} == {"x": 0, "y": 0, "_ds_category": 0, ROW_COLUMN: 0}
-    assert r.agg == "count_cat" and r.categories == ["a", "b", "c"]
+    # In order of appearance, as in client mode.
+    assert r.agg == "count_cat" and r.categories == ["a", "c", "b"]
     assert r.origin is not None and r.data_bounds is not None
     hybrid = plot._hybrid
     assert hybrid.rows == 20_000
-    assert hybrid.columns[ROW_COLUMN].tolist() == list(range(20_000))
+    assert ROW_COLUMN not in hybrid.columns
 
 
 def test_numeric_colour_and_labels_go_with_the_boxes(session_doc):
     plot = served_plot(points(20_000, color="v", labels="c"), session_doc)
     r = ds_renderer(plot)
     assert r.agg == "mean"
-    assert set(plot._hybrid.columns) == {"x", "y", "_ds_values", "_ds_label", ROW_COLUMN}
-    assert "_ds_label" in r.source.data
+    assert set(plot._hybrid.columns) == {"x", "y", "_ds_values", "_ds_label"}
+    assert set(r.source.data) == {"x", "y", "_ds_values", "_ds_label", ROW_COLUMN}
     # The markers' colormap spans the dataset's values, not the empty source's.
     color = plot.handles["points_renderer"].glyph.fill_color
     low, high = color.transform.low, color.transform.high
@@ -159,15 +160,57 @@ def test_a_server_mode_render_into_a_plain_document_stays_in_the_browser(caplog)
     assert sum("server_threshold" in r.getMessage() for r in caplog.records) == 1
 
 
-def test_the_session_document_decides_after_the_plot_is_built(session_doc, caplog):
-    # HoloViews builds the plot before it sets the document: built as client mode, the plot
-    # swaps to hybrid once it learns of the session, before anything was sent, and does not warn.
+def _count_builds(monkeypatch, dsh):
+    """Counts the frames' columns made and the swaps between modes."""
+    counts = {"frames": 0, "swaps": 0}
+    frame_data, swap = dsh.DatashaderPointPlot._frame_data, dsh.DatashaderPointPlot._swap
+
+    def counted_frame_data(self, *a):
+        counts["frames"] += 1
+        return frame_data(self, *a)
+
+    def counted_swap(self, *a):
+        counts["swaps"] += 1
+        return swap(self, *a)
+
+    monkeypatch.setattr(dsh.DatashaderPointPlot, "_frame_data", counted_frame_data)
+    monkeypatch.setattr(dsh.DatashaderPointPlot, "_swap", counted_swap)
+    return counts
+
+
+def test_the_session_document_decides_after_the_plot_is_built(session_doc, caplog, monkeypatch, dsh):
+    # HoloViews builds the plot before it sets the document: the rows wait for it, and go to the
+    # ViewportHybrid once it shows a session, with no columns made for the browser first.
+    counts = _count_builds(monkeypatch, dsh)
     with caplog.at_level(logging.WARNING):
         plot = served_plot(points(20_000), session_doc)
     assert plot.document is session_doc
-    assert mode(plot) == "hybrid"
+    assert mode(plot) == "hybrid" and plot._shown_mode() == "hybrid"
+    assert counts == {"frames": 1, "swaps": 0}
     assert len([r for r in plot.state.renderers if isinstance(r, DatashaderRenderer)]) == 1
     assert not [r for r in caplog.records if "server_threshold" in r.getMessage()]
+
+
+def test_without_a_session_the_held_rows_go_to_the_browser(monkeypatch, dsh):
+    counts = _count_builds(monkeypatch, dsh)
+    plot = hv.renderer("bokeh").get_plot(points(20_000, color="v"))
+    assert mode(plot) == "client" and plot._shown_mode() == "client"
+    assert counts == {"frames": 1, "swaps": 0}
+    r = ds_renderer(plot)
+    assert {k: len(v) for k, v in r.source.data.items()} == {"x": 20_000, "y": 20_000, "_ds_values": 20_000}
+    # The markers' colormap was set from the held rows.
+    color = plot.handles["points_renderer"].glyph.fill_color
+    assert 0 <= color.transform.low < 0.01 and 0.99 < color.transform.high <= 1
+
+
+def test_a_jupyter_comm_gets_the_rows_to_the_kernel_without_a_swap(monkeypatch, dsh):
+    pn = pytest.importorskip("panel")
+    counts = _count_builds(monkeypatch, dsh)
+    pane = pn.pane.HoloViews(points(20_000, color="c", labels=True))
+    pane.get_root(Document(), FakeComm())
+    (plot,) = [p for p, _ in pane._plots.values()]
+    assert mode(plot) == "hybrid" and counts == {"frames": 1, "swaps": 0}
+    assert plot._hybrid.labels is plot.handles["labels"]
 
 
 def test_the_current_session_document_decides_while_building(session_doc, monkeypatch, dsh):
@@ -220,6 +263,25 @@ def test_a_jupyter_comm_pushes_the_label_answers(monkeypatch):
     assert labels.label_response["id"] == 0
     events = [e for _, msg in pushed for e in msg.content["events"]]
     assert [(e["attr"], e["model"]["id"]) for e in events] == [("label_response", labels.id)]
+
+
+@pytest.mark.parametrize("streams", [False, True])
+def test_a_notebook_display_is_hybrid_only_with_a_live_comm(monkeypatch, dsh, streams):
+    # HoloViews embeds a notebook plot without streams: the output has no comm back to the
+    # kernel, so the browser gets the rows.
+    pytest.importorskip("panel")
+    counts = _count_builds(monkeypatch, dsh)
+    renderer = hv.renderer("bokeh").instance()
+    monkeypatch.setattr(renderer, "notebook_context", True)
+    el = points(20_000, tools=["box_select"])
+    if streams:
+        hv.streams.Selection1D(source=el)
+    html = renderer.components(el)[0]["text/html"]
+    plot = renderer.last_plot
+    assert ("CommManager" in html) == streams
+    assert mode(plot) == ("hybrid" if streams else "client")
+    assert len(ds_renderer(plot).source.data["x"]) == (0 if streams else 20_000)
+    assert counts == {"frames": 1, "swaps": 0}
 
 
 def test_no_comm_hybrid_in_pyodide(monkeypatch, dsh):
@@ -290,6 +352,46 @@ def test_hybrid_labels_are_answered_by_the_server_and_follow_the_swaps(session_d
     # Client mode: the browser holds every row and labels them itself.
     plot.update((3000,))
     assert not labels.server_labels
+
+
+def test_an_update_with_the_same_rows_keeps_the_hybrid(session_doc):
+    from panel.io.document import set_curdoc
+
+    data = frame(20_000, seed=3)
+    frames = {"same": data, "copy": data.copy(), "moved": data.assign(x=data["x"] + 1)}
+    stream = hv.streams.Stream.define("Frame", key="same", how="eq_hist", color="c")()
+    dmap = hv.DynamicMap(
+        lambda key, how, color: hv.Points(frames[key], ["x", "y"], ["v", "c"]).opts(how=how, color=color),
+        streams=[stream],
+    ).opts(hv.opts.Points(**OPTS))
+    plot = served_plot(dmap, session_doc)
+
+    def event(**kwargs):
+        # As in the session's own thread, where HoloViews refreshes the plot at once.
+        with set_curdoc(session_doc):
+            stream.event(**kwargs)
+
+    first = plot._hybrid
+    r = first.renderer
+    # A new element of the same DataFrame, then of an equal copy of it: the index and the box
+    # the browser holds stay.
+    event(how="linear")
+    assert r.how == "linear" and plot._hybrid is first and not first.closed
+    event(key="copy")
+    assert plot._hybrid is first and not first.closed
+    event(key="moved")
+    assert first.closed and plot._hybrid is not first and plot._hybrid.renderer is r
+    second = plot._hybrid
+    assert r.data_bounds[:2] == (float(second.columns["x"].min()), float(second.columns["x"].max()))
+    # Another colour dimension is another column.
+    event(color="v")
+    assert second.closed and plot._hybrid.renderer.agg == "mean"
+
+
+@pytest.mark.parametrize("option", ["extra_columns", "row_column"])
+def test_hybrid_options_cannot_set_the_columns(session_doc, option):
+    with pytest.raises(ValueError, match=f"hybrid_options cannot set {option}"):
+        served_plot(points(20_000, hybrid_options={option: None}), session_doc)
 
 
 def test_session_end_closes_the_hybrid(session_doc):

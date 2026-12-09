@@ -128,7 +128,8 @@ class DatashaderPointPlot(PointPlot):
         default={},
         doc="""
         Further ViewportHybrid arguments for plots above server_threshold, such as budget,
-        min_margin, preview_frames or background (True by default).""",
+        min_margin, preview_frames or background (True by default). The plot sets
+        extra_columns and row_column itself.""",
     )
 
     points_threshold = param.Integer(
@@ -174,6 +175,10 @@ class DatashaderPointPlot(PointPlot):
         self._swapping = False
         self._hybrid = None
         self._hybrid_columns = None
+        # The key and columns the current ViewportHybrid was made from, to tell new rows from old.
+        self._hybrid_source = None
+        # Whether the rows wait in _hybrid_columns for the document to decide where they go.
+        self._undecided = False
         self._session_watched = None
         self._comm_pushing = None
         super().__init__(element, plot=plot, **params)
@@ -188,7 +193,9 @@ class DatashaderPointPlot(PointPlot):
         rows = len(element)
         if threshold != 0 and rows <= threshold:
             return "scatter"
-        if self._above_server_threshold(element) and self._live():
+        if not self._above_server_threshold(element):
+            return "client"
+        if self._live():
             if _has_datashader_rs():
                 return "hybrid"
             self._warn_once(
@@ -196,23 +203,34 @@ class DatashaderPointPlot(PointPlot):
                 f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
                 "server needs datashader-rs; every row is sent to the browser instead.",
             )
+        elif self._unplaced() and _has_datashader_rs():
+            # HoloViews builds the plot before it hands it its comm and document, which say
+            # whether Python will answer the browser. The rows wait for them rather than being
+            # encoded for the browser first: 'pending' until the document is set.
+            return "pending"
         return "client"
 
     def _datashade(self, element):
         return self._mode(element) != "scatter"
+
+    def _unplaced(self):
+        return self.document is None and getattr(self, "comm", None) is None
 
     def _above_server_threshold(self, element):
         return self.server_threshold is not None and element is not None and len(element) > self.server_threshold
 
     def _live(self):
         """Whether Python answers the browser: a Bokeh or Panel server session, or a Jupyter
-        kernel through Panel's comms (not Pyodide, where Python runs in the browser).
+        kernel through Panel's comms (not Pyodide, where Python runs in the browser, nor
+        embedded output).
 
         Before ``document`` is set (while the plot is first built) the current document of the
         server session building it stands in for it.
         """
         if getattr(self, "comm", None) is not None:
-            return not _in_pyodide()
+            # Embedded output (HoloViews embeds a notebook plot without streams) has no comm
+            # back to the kernel.
+            return not _in_pyodide() and not _embedded()
         if getattr(self.renderer, "mode", None) != "server":
             return False
         doc = self.document if self.document is not None else _current_document()
@@ -225,20 +243,38 @@ class DatashaderPointPlot(PointPlot):
     @document.setter
     def document(self, doc):
         PointPlot.document.fset(self, doc)
-        # The plot is built before HoloViews hands it its document: the mode chosen then may
-        # not hold for this one. Nothing has been sent to a browser yet, so the swap is free.
+        # The plot is built before HoloViews hands it its document, which decides where rows
+        # held back while building go. A mode chosen without it (by a session's current
+        # document) may not hold for this one: nothing has been sent to a browser yet, so the
+        # swap is free.
         frame = getattr(self, "current_frame", None)
         if doc is None or self._datashaded is None or "plot" not in self.handles:
             return
         mode = self._mode(frame)
-        if mode != self._shown_mode():
+        if self._undecided:
+            self._decide(mode)
+        elif mode != self._shown_mode():
             self._swap(frame, getattr(self, "current_ranges", None) or {})
         self._warn_no_server(frame)
+
+    def _decide(self, mode):
+        """Hands the rows held back while the plot was built to a ViewportHybrid or the browser."""
+        self._undecided = False
+        renderer = self.handles["glyph_renderer"]
+        if mode == "hybrid":
+            self._start_hybrid(renderer)
+            self._sync_labels(self.handles["plot"], renderer)
+            return
+        columns, self._hybrid_columns = self._hybrid_columns, None
+        if columns is not None:
+            renderer.source.data = columns
 
     def _shown_mode(self):
         if not self._datashaded:
             return "scatter"
-        return "hybrid" if self._hybrid is not None else "client"
+        if self._hybrid is not None:
+            return "hybrid"
+        return "pending" if self._undecided else "client"
 
     def _warn_no_server(self, element):
         if self._shown_mode() == "client" and self._above_server_threshold(element) and not self._live():
@@ -317,8 +353,8 @@ class DatashaderPointPlot(PointPlot):
         xidx, yidx = (1, 0) if self.invert_axes else (0, 1)
         data = {}
         if not self.static_source:
-            data[dims[0]] = element.dimension_values(0)
-            data[dims[1]] = element.dimension_values(1)
+            data[dims[0]] = _column_values(element, 0)
+            data[dims[1]] = _column_values(element, 1)
         mapping = {"x": dims[xidx], "y": dims[yidx]}
         props = self._shading_props(element, style)
         props.update(self._color_props(element, ranges, style, data))
@@ -340,8 +376,9 @@ class DatashaderPointPlot(PointPlot):
         # A server-mode renderer hands the plot its document next, which decides it.
         if mode == "client" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
             self._warn_no_server(element)
-        if mode == "hybrid":
-            # The rows go to the ViewportHybrid, which sends the browser boxes of them.
+        if mode in ("hybrid", "pending"):
+            # The rows go to the ViewportHybrid, which sends the browser boxes of them, or wait
+            # for the document to decide.
             if not self.static_source:
                 self._hybrid_columns = data
             data = {}
@@ -582,7 +619,9 @@ class DatashaderPointPlot(PointPlot):
                 props[f"{axis}_range_name"] = rng.name
         renderer = DatashaderRenderer(**props)
         plot.renderers.append(renderer)
-        if self._mode(self.current_frame) == "hybrid":
+        mode = self._mode(self.current_frame)
+        self._undecided = mode == "pending"
+        if mode == "hybrid":
             self._start_hybrid(renderer)
         self._init_points(plot, renderer, props)
         if self._ds_hover is not None:
@@ -806,9 +845,24 @@ class DatashaderPointPlot(PointPlot):
     # Rows on the server
 
     def _start_hybrid(self, renderer):
-        """Hands the frame's columns to a new ViewportHybrid, replacing the previous one."""
+        """Hands the frame's columns to a new ViewportHybrid, replacing the previous one, unless
+        they are the columns it already has."""
         columns, self._hybrid_columns = self._hybrid_columns, None
         if columns is None:
+            return
+        reserved = sorted({"extra_columns", "row_column"} & set(self.hybrid_options))
+        if reserved:
+            raise ValueError(
+                f"hybrid_options cannot set {' or '.join(reserved)}: DatashaderPointPlot sends the columns "
+                "it draws, the label codes and the dataset row of each point with every box itself."
+            )
+        if (
+            self._hybrid is not None
+            and self._hybrid_source is not None
+            and self._hybrid_source[0] == _hybrid_key(renderer)
+            and _same_columns(self._hybrid_source[1], columns)
+        ):
+            # Its index, its preview pyramid and the box the browser holds are still good.
             return
         restart = self._hybrid is not None
         self._stop_hybrid()
@@ -817,6 +871,9 @@ class DatashaderPointPlot(PointPlot):
         extra = [c for c in (LABEL_COLUMN, FINE_LABEL_COLUMN) if c in columns]
         options = {"background": True, **self.hybrid_options}
         self._hybrid = ViewportHybrid(renderer, columns, extra_columns=extra, row_column=ROW_COLUMN, **options)
+        # The renderer's categories as the hybrid set them. Kept columns that are views of the
+        # element's data, or the hybrid's own, cost no memory.
+        self._hybrid_source = (_hybrid_key(renderer), columns)
         self._watch_session()
         self._push_over_comm(renderer)
         request = renderer.aggregate_request
@@ -827,6 +884,7 @@ class DatashaderPointPlot(PointPlot):
 
     def _stop_hybrid(self):
         hybrid, self._hybrid = self._hybrid, None
+        self._hybrid_source = None
         if hybrid is None:
             return
         hybrid.close()
@@ -901,14 +959,18 @@ class DatashaderPointPlot(PointPlot):
         super().cleanup()
 
     def _rows(self, renderer):
-        """Rows of the dataset the renderer draws: the server's in hybrid mode, else the source's."""
+        """Rows of the dataset the renderer draws: the server's in hybrid mode, the held ones
+        until the document decides, else the source's."""
         if self._hybrid is not None:
             return self._hybrid.rows
-        return len(renderer.source.data.get(renderer.x, []))
+        x = self._column(renderer, renderer.x)
+        return 0 if x is None else len(x)
 
     def _column(self, renderer, name):
         if self._hybrid is not None:
             return self._hybrid.columns.get(name)
+        if self._undecided and self._hybrid_columns is not None:
+            return self._hybrid_columns.get(name)
         return renderer.source.data.get(name)
 
     # Selection
@@ -937,6 +999,54 @@ def _color_spec(color):
         mapper = getattr(color, "transform", None)
         return (field, tuple(mapper.palette), mapper.low, mapper.high) if mapper is not None else field
     return getattr(color, "value", color)
+
+
+def _column_values(element, d):
+    """``element.dimension_values(d)``, but a read-only view of a pandas column rather than the
+    copy HoloViews makes of it: the plot only reads the coordinates."""
+    dimension = element.get_dimension(d, strict=True)
+    interface = element.interface
+    if (
+        getattr(interface, "datatype", None) == "dataframe"
+        and dimension.nodata is None
+        and not interface.isindex(element, dimension)
+    ):
+        column = element.data[dimension.name]
+        if column.dtype.kind in "iuf":
+            return column.to_numpy()
+    return element.dimension_values(d)
+
+
+def _hybrid_key(renderer):
+    """What a ViewportHybrid's columns depend on besides the data."""
+    return (renderer.x, renderer.y, renderer.values, renderer.category, tuple(renderer.categories or ()), renderer.agg)
+
+
+def _same_columns(old, new):
+    """Whether two frames' columns hold the same values: the same arrays, views of the same
+    memory (``old`` keeps its memory from being reused) or equal arrays."""
+    if old.keys() != new.keys():
+        return False
+    for name, b in new.items():
+        a = old[name]
+        if a is b:
+            continue
+        a, b = np.asarray(a), np.asarray(b)
+        if a.shape != b.shape or a.dtype != b.dtype:
+            return False
+        if a.__array_interface__["data"][0] == b.__array_interface__["data"][0] and a.strides == b.strides:
+            continue
+        if not np.array_equal(a, b, equal_nan=a.dtype.kind in "fc"):
+            return False
+    return True
+
+
+def _embedded():
+    try:
+        from panel.config import config
+    except ImportError:
+        return False
+    return bool(config.embed)
 
 
 def _in_pyodide():

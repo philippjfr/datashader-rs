@@ -322,11 +322,19 @@ def test_extra_and_row_columns_go_with_every_box():
     r = renderer(agg="count")
     h, _, _ = hybrid(r, data, budget=200, min_margin=0.5, max_margin=0.5, extra_columns=["label"], row_column="row")
     assert r.row_column == "row"
-    assert h.columns["row"].dtype == np.int32 and h.columns["label"].dtype == np.int16
+    # The row numbers are made for each box, not kept for every row.
+    assert "row" not in h.columns and h.columns["label"].dtype == np.int16
+    assert r.source.data["row"].dtype == np.int32 and len(r.source.data["row"]) == 0
     ask(r, (4, 5), (4, 5))
     rows = in_box(h, ((3.5, 5.5), (3.5, 5.5)))
+    assert r.source.data["row"].dtype == np.int32
     np.testing.assert_array_equal(r.source.data["row"], rows)
     np.testing.assert_array_equal(r.source.data["label"], data["label"][rows])
+
+
+def test_row_column_must_be_a_new_column():
+    with pytest.raises(ValueError, match="already a column"):
+        hybrid(renderer(agg="count"), make(), budget=200, row_column="x")
 
 
 def test_close_stops_answering_and_sending():
