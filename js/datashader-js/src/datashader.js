@@ -58,6 +58,10 @@ export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabili
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, evaluateQuery, select } from './selection.js';
+export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';
+/** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
+/** @typedef {import('./labels.js').LabelBox} LabelBox */
+/** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */
 export { ArrowError, ArrowTable, readArrow } from './arrow.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
@@ -74,7 +78,7 @@ const UPLOAD_CHUNK = 1 << 22;
 const MAX_DISPATCH_X = 65535;
 
 /**
- * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} Reduction
+ * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'color_sum' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} Reduction
  *   'predominance' and 'entropy_count' (summaries of count_cat) only come from the server
  *   ({@link aggregateFromWire}); Canvas#points does not produce them.
  * @typedef {'auto' | 'webgpu' | 'wasm' | 'cpu' | (string & {})} BackendName
@@ -142,7 +146,24 @@ const MAX_DISPATCH_X = 65535;
  * Reductions accepted by {@link Canvas#points}.
  * @type {Reduction[]}
  */
-export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'entropy', 'purity'];
+export const REDUCTIONS = ['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'color_sum', 'entropy', 'purity'];
+
+/**
+ * Planes of a 'color_sum' aggregate: per pixel the point count, then the sums of the red,
+ * green and blue (0 to 255) of the colours of its points' categories. That is everything
+ * count_cat's default colour mixing needs, in 4 words per pixel instead of ncat
+ * (datashader-core's color_sum module).
+ */
+export const COLOR_SUM_PLANES = 4;
+
+// Words per cell of an aggregate's data (all planes of a planar aggregate).
+function cellWords(agg) {
+  if (agg.agg === 'color_sum') return COLOR_SUM_PLANES;
+  return SUMMARY_PLANES[agg.agg] ?? Math.max(agg.ncat, 1);
+}
+
+// Aggregates whose data is planes of one word per cell, the totals first.
+const planar = (agg) => agg.agg === 'color_sum' || agg.agg in SUMMARY_PLANES;
 
 /**
  * Reductions of the per-category counts that measure how mixed the categories of each pixel
@@ -179,7 +200,7 @@ function mixingOf(counts, ncat, measure) {
  * added to {@link REDUCTIONS} later throw {@link NotSupportedError} on it.
  * @type {readonly Reduction[]}
  */
-export const CPU_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'count_cat']);
+export const CPU_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'count_cat', 'color_sum']);
 
 /**
  * Thrown when a backend does not implement a feature, such as a reduction or
@@ -222,6 +243,7 @@ export const SELECTION_MODES = Object.freeze(['selected', 'unselected', 'split']
  * @property {number} [memoryLimit]
  * @property {Selection | null} [selection] Validated: `n` rows, on a backend that is `selectable`.
  * @property {SelectionMode} [selectionMode]
+ * @property {RGB[] | null} [colors] The resolved category colours of color_sum.
  */
 
 // ---------------------------------------------------------------------------
@@ -373,6 +395,10 @@ function needsPrecise(mag, bin) {
  * Uint32Array of length height * width * ncat, cell-major so the categories of one pixel are
  * contiguous (the shade pass reads them together; the scatter writes are contiguous per cell
  * too, which is friendlier to atomics than a category-major layout).
+ *
+ * Colour sums (`color_sum`) keep `ncat` but hold {@link COLOR_SUM_PLANES} planes of
+ * height * width words (totals, red, green and blue sums of the colours in `colors`), so
+ * their size does not grow with the number of categories.
  */
 export class Aggregate {
   /** @type {Uint32Array | Float32Array | undefined} Cell values; undefined while GPU-resident. */
@@ -400,6 +426,13 @@ export class Aggregate {
   gpu;
   /** @type {number} Categories per cell; 0 for a 2D aggregate. */
   ncat;
+  /** @type {RGB[] | undefined} The category colours a `color_sum` aggregate was summed with. */
+  colors;
+  /**
+   * @type {((col: number, row: number) => Promise<Uint32Array>) | null | undefined}
+   * For `color_sum`: counts the categories of one cell from the points, for readCell.
+   */
+  cellCounts;
 
   /** @param {Partial<Aggregate>} fields */
   constructor(fields) {
@@ -439,7 +472,9 @@ export class Aggregate {
 
   /**
    * Value of one cell: a number for a 2D aggregate (0 for an empty count cell, NaN for an
-   * empty sum/mean/min/max cell), or the per-category counts for `count_cat`. A GPU-resident
+   * empty sum/mean/min/max cell), or the per-category counts for `count_cat`. For
+   * `color_sum` the per-category counts are counted from the points on demand
+   * ({@link Points#cellCounts}), so the points must still be resident. A GPU-resident
    * aggregate reads back only that cell (4 bytes, or 4 * ncat), with one small copy and
    * mapAsync; the copy is submitted before this returns, so the aggregate may be destroyed
    * while the read is pending.
@@ -451,9 +486,12 @@ export class Aggregate {
     if (!(Number.isInteger(col) && Number.isInteger(row) && col >= 0 && row >= 0 && col < this.width && row < this.height)) {
       throw new RangeError(`cell (${col}, ${row}) is outside the ${this.width}x${this.height} aggregate`);
     }
-    if (this.agg in SUMMARY_PLANES) {
-      if (!this.data) throw new Error('the aggregate has been destroyed');
-      return this.data[row * this.width + col];
+    if (this.agg === 'color_sum' && this.cellCounts) return await this.cellCounts(col, row);
+    if (planar(this)) {
+      const i = row * this.width + col;
+      if (this.data) return this.data[i];
+      if (this.gpu) return (await readGpuRows(this, [i], 1))[0];
+      throw new Error('the aggregate has been destroyed');
     }
     const k = Math.max(this.ncat, 1);
     const offset = (row * this.width + col) * k;
@@ -487,8 +525,8 @@ export class Aggregate {
     const w = Math.max(Math.min(col + width, this.width) - c0, 0);
     const h = Math.max(Math.min(row + height, this.height) - r0, 0);
     const rect = { col: c0, row: r0, width: w && h ? w : 0, height: w && h ? h : 0 };
-    // A summary reads its totals, which come first.
-    const k = this.agg in SUMMARY_PLANES ? 1 : Math.max(this.ncat, 1);
+    // A summary or colour sums read their totals, which come first.
+    const k = planar(this) ? 1 : Math.max(this.ncat, 1);
     const span = rect.width * k;
     const offsets = Array.from({ length: rect.height }, (_, i) => ((r0 + i) * this.width + c0) * k);
     let data;
@@ -644,6 +682,31 @@ export class Points {
   }
 
   /**
+   * The per-category counts of the cell `(col, row)` (row 0 at `yRange[0]`) of a `width` x
+   * `height` aggregate over the view, binned exactly as count_cat bins the points: the
+   * breakdown that a 'color_sum' aggregate does not keep, for a hover. One pass over the
+   * points.
+   * @param {number} width
+   * @param {number} height
+   * @param {Range} xRange
+   * @param {Range} yRange
+   * @param {number} col
+   * @param {number} row
+   * @returns {Promise<Uint32Array>}
+   */
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    throw new NotSupportedError('cellCounts', this.backend);
+  }
+
+  /** Checks the arguments of {@link Points#cellCounts}. */
+  _checkCell(width, height, col, row) {
+    if (!this.hasCats) throw new Error('cellCounts needs categories uploaded with the points');
+    if (!(Number.isInteger(col) && Number.isInteger(row) && col >= 0 && row >= 0 && col < width && row < height)) {
+      throw new RangeError(`cell (${col}, ${row}) is outside the ${width}x${height} canvas`);
+    }
+  }
+
+  /**
    * The rows inside the box `[xMin, xMax] x [yMin, yMax]` (bounds included), in data
    * coordinates. Same rule as datashader-core's GridIndex.select_box.
    * @param {number} xMin
@@ -766,8 +829,13 @@ class CpuPoints extends Points {
     this.n = Math.max(this.n, start + k);
   }
 
-  aggregate(width, height, xRange, yRange, agg) {
-    return aggregateCpu(this, width, height, xRange, yRange, agg);
+  aggregate(width, height, xRange, yRange, agg, opts) {
+    return aggregateCpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    this._checkCell(width, height, col, row);
+    return aggregateCpu(this, width, height, xRange, yRange, 'cell_cat', { cell: row * width + col }).data;
   }
 }
 
@@ -879,6 +947,11 @@ class GpuPoints extends Points {
 
   aggregate(width, height, xRange, yRange, agg, opts) {
     return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    this._checkCell(width, height, col, row);
+    return (await aggregateGpu(this, width, height, xRange, yRange, 'cell_cat', { cell: row * width + col })).data;
   }
 
   /**
@@ -1168,6 +1241,11 @@ class QuantGpuPoints extends Points {
 
   aggregate(width, height, xRange, yRange, agg, opts) {
     return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    this._checkCell(width, height, col, row);
+    return (await aggregateGpu(this, width, height, xRange, yRange, 'cell_cat', { cell: row * width + col })).data;
   }
 
   selectWhere(column, op, args = []) {
@@ -1511,6 +1589,18 @@ export async function fallbackBackend() {
   return 'cpu';
 }
 
+/**
+ * The loaded datashader-wasm module of the 'wasm' backend, for the datashader-core algorithms
+ * that run on the main thread (see labels.js), or null when datashader-js/wasm (or
+ * wasm-inline) is not imported or the module failed to load.
+ * @returns {Promise<any>}
+ */
+export async function wasmModule() {
+  const loader = backendLoaders.get('wasm');
+  const b = loader ? await loader({ explicit: false }) : null;
+  return b?.module ?? null;
+}
+
 /** @param {BackendName} name */
 async function resolveBackend(name) {
   if (name === 'auto') {
@@ -1745,6 +1835,11 @@ export class Canvas {
    * With a resident `x`, the categories uploaded with it are used. `agg: 'entropy'` and
    * `'purity'` reduce those per-category counts to one float per pixel (see
    * {@link MIXING_REDUCTIONS}); the JS CPU backend computes them from a count_cat aggregate.
+   * `agg: 'color_sum'` sums the colours of the categories instead ({@link COLOR_SUM_PLANES}
+   * words per pixel whatever ncat), which shades to the same pixels as count_cat with the
+   * default 'mix' shading and a `colorBaseline` of null or at most 0; the colours come from
+   * `colorKey` and `categoryNames` as in {@link shade}. Its `readCell` counts the categories
+   * of the cell from the points on demand.
    *
    * @param {NumericArray | Points} x
    * @param {NumericArray | null} [y]
@@ -1752,7 +1847,7 @@ export class Canvas {
    * @param {Reduction} [options.agg='count']
    * @param {NumericArray | null} [options.values] Needed by sum, mean, min and max.
    * @param {boolean} [options.keepOnGpu=false]
-   * @param {CategoryCodes | null} [options.categories] Needed by count_cat.
+   * @param {CategoryCodes | null} [options.categories] Needed by count_cat and color_sum.
    * @param {number} [options.ncat=0]
    * @param {Selection | null} [options.selection] Rows to aggregate, `n` rows long (webgpu
    *   and wasm points). With `selectionMode` 'selected' (the default) only the selected rows
@@ -1761,12 +1856,25 @@ export class Canvas {
    *   categories are `[unselected, selected]`. On WebGPU the selection is uploaded as a
    *   bitmask (n / 8 bytes) that every kernel reads; the points are not uploaded again.
    * @param {SelectionMode} [options.selectionMode='selected']
+   * @param {ColorKey | null} [options.colorKey] Category colours of color_sum.
+   * @param {string[] | null} [options.categoryNames] Category names for a colorKey object;
+   *   defaults to the names uploaded with the points.
    * @returns {Promise<Aggregate>}
    */
   async points(
     x,
     y,
-    { agg = 'count', values = null, keepOnGpu = false, categories = null, ncat = 0, selection = null, selectionMode = 'selected' } = {},
+    {
+      agg = 'count',
+      values = null,
+      keepOnGpu = false,
+      categories = null,
+      ncat = 0,
+      selection = null,
+      selectionMode = 'selected',
+      colorKey = null,
+      categoryNames = null,
+    } = {},
   ) {
     if (!REDUCTIONS.includes(agg)) throw new Error(`unknown agg '${agg}'`);
     if (selection !== null) {
@@ -1781,7 +1889,8 @@ export class Canvas {
     const split = selection !== null && selectionMode === 'split';
     const resident = x instanceof Points;
     const cat = agg === 'count_cat';
-    const byCat = cat || MIXING_REDUCTIONS.includes(agg);
+    const colorSum = agg === 'color_sum';
+    const byCat = cat || colorSum || MIXING_REDUCTIONS.includes(agg);
     if (!resident && agg !== 'count' && !byCat && !values) throw new Error(`agg '${agg}' needs values`);
     if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
     const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
@@ -1802,11 +1911,12 @@ export class Canvas {
       if (byCat) {
         if (!pts.hasCats) throw new Error(`agg '${agg}' needs categories uploaded with the points`);
         // entropy and purity also hold their one float per pixel next to the counts.
-        const bytes = this.width * this.height * (pts.ncat + (cat ? 0 : 1)) * 4;
+        const words = colorSum ? COLOR_SUM_PLANES : pts.ncat + (cat ? 0 : 1);
+        const bytes = this.width * this.height * words * 4;
         if (bytes > this.memoryLimit) {
-          const what = cat ? 'count_cat aggregate' : `${agg} of a count_cat aggregate`;
+          const what = cat || colorSum ? `${agg} aggregate` : `${agg} of a count_cat aggregate`;
           throw new Error(
-            `${what} ${this.height}x${this.width}x${pts.ncat} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
+            `${what} ${this.height}x${this.width}x${words} needs ${(bytes / 2 ** 20).toFixed(0)} MB, ` +
               `over the memory limit of ${(this.memoryLimit / 2 ** 20).toFixed(0)} MB ` +
               '(raise Canvas({memoryLimit}), shrink the canvas or use fewer categories)',
           );
@@ -1817,7 +1927,8 @@ export class Canvas {
       const xRange = this.xRange ?? (bounds ? [bounds[0], bounds[1]] : dataRange(pts, 'x'));
       const yRange = this.yRange ?? (bounds ? [bounds[2], bounds[3]] : dataRange(pts, 'y'));
       const t0 = performance.now();
-      const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode };
+      const colors = colorSum ? resolveColorKey(colorKey, pts.ncat, categoryNames ?? pts.categoryNames) : null;
+      const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode, colors };
       let res = await pts.aggregate(this.width, this.height, xRange, yRange, viaCounts ? 'count_cat' : agg, opts);
       if (viaCounts) res = { ...res, data: mixingOf(res.data, pts.ncat, agg) };
       const timings = { aggregate_ms: performance.now() - t0 };
@@ -1829,7 +1940,12 @@ export class Canvas {
         xRange,
         yRange,
         timings,
-        ncat: split ? 2 : cat ? pts.ncat : 0,
+        ncat: split ? 2 : cat || colorSum ? pts.ncat : 0,
+        ...(colorSum && {
+          colors,
+          // Counted over every row, whatever the selection.
+          cellCounts: resident ? (col, row) => pts.cellCounts(this.width, this.height, xRange, yRange, col, row) : null,
+        }),
       });
     } finally {
       if (!resident) pts.destroy();
@@ -1866,8 +1982,8 @@ function relativeView(pts, xRange, yRange, width, height) {
 // CPU backend
 // ---------------------------------------------------------------------------
 
-function aggregateCpu(pts, width, height, xRange, yRange, agg) {
-  if (!CPU_REDUCTIONS.includes(agg)) throw new NotSupportedError(`agg '${agg}'`, 'cpu', CPU_FROZEN_HINT);
+function aggregateCpu(pts, width, height, xRange, yRange, agg, opts = {}) {
+  if (!CPU_REDUCTIONS.includes(agg) && agg !== 'cell_cat') throw new NotSupportedError(`agg '${agg}'`, 'cpu', CPU_FROZEN_HINT);
   const view = relativeView(pts, xRange, yRange, width, height);
   const { x, y, values, n } = pts;
   const ncell = width * height;
@@ -1896,6 +2012,34 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg) {
       const xi = Math.min(Math.max(Math.floor(f(f(px - xlo) * sx)), 0), wm1);
       const yi = Math.min(Math.max(Math.floor(f(f(py - ylo) * sy)), 0), hm1);
       data[(yi * width + xi) * ncat + k]++;
+    }
+    return { data, backend: 'cpu' };
+  }
+
+  if (agg === 'color_sum' || agg === 'cell_cat') {
+    // color_sum: the planes of COLOR_SUM_PLANES; cell_cat: the categories of cell opts.cell.
+    const { cats, ncat } = pts;
+    const sums = agg === 'color_sum';
+    const data = new Uint32Array(sums ? COLOR_SUM_PLANES * ncell : ncat);
+    const { colors = [], cell = -1 } = opts;
+    for (let i = 0; i < n; i++) {
+      const px = x[i];
+      const py = y[i];
+      if (!(xlo <= px && px <= xhi && ylo <= py && py <= yhi)) continue;
+      const k = cats[i];
+      if (!(k >= 0 && k < ncat)) continue;
+      const xi = Math.min(Math.max(Math.floor(f(f(px - xlo) * sx)), 0), wm1);
+      const yi = Math.min(Math.max(Math.floor(f(f(py - ylo) * sy)), 0), hm1);
+      const c = yi * width + xi;
+      if (!sums) {
+        if (c === cell) data[k]++;
+        continue;
+      }
+      const rgb = colors[k];
+      data[c]++;
+      data[ncell + c] += rgb[0];
+      data[2 * ncell + c] += rgb[1];
+      data[3 * ncell + c] += rgb[2];
     }
     return { data, backend: 'cpu' };
   }
@@ -1949,7 +2093,16 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg) {
 // WebGPU backend
 // ---------------------------------------------------------------------------
 
-const ENTRY_POINT = { count: 'count', count_cat: 'count_cat', min: 'min_key', max: 'max_key', sum: 'sum_fixed', mean: 'sum_fixed' };
+const ENTRY_POINT = {
+  count: 'count',
+  count_cat: 'count_cat',
+  color_sum: 'color_sum',
+  cell_cat: 'cell_cat',
+  min: 'min_key',
+  max: 'max_key',
+  sum: 'sum_fixed',
+  mean: 'sum_fixed',
+};
 const PARAMS_BYTES = 80;
 
 async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) {
@@ -1962,9 +2115,12 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   // The split is count_cat with the selected bit as the category.
   if (split) agg = 'count_cat';
   const mixing = MIXING_REDUCTIONS.includes(agg);
-  const ncat = split ? 2 : agg === 'count_cat' || mixing ? pts.ncat : 0;
-  // A categorical aggregate holds ncat counters per cell.
-  const cellBytes = ncell * Math.max(ncat, 1) * 4;
+  const colorSum = agg === 'color_sum';
+  // The categories of the one cell opts.cell, for Points#cellCounts.
+  const cellOnly = agg === 'cell_cat';
+  const ncat = split ? 2 : agg === 'count_cat' || mixing || colorSum || cellOnly ? pts.ncat : 0;
+  // A categorical aggregate holds ncat counters per cell, colour sums four planes.
+  const cellBytes = cellOnly ? ncat * 4 : ncell * (colorSum ? COLOR_SUM_PLANES : Math.max(ncat, 1)) * 4;
   const isSum = agg === 'sum' || agg === 'mean';
   // sum and mean keep [w0, w1, w2, count, flags] per cell (aggregate.wgsl, sum_fixed).
   const outBytes = isSum ? SUM_STRIDE * cellBytes : cellBytes;
@@ -1999,7 +2155,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   f32.set([xlo, xhi, view.xscale], 4);
   u32[7] = ncat;
   f32.set([ylo, yhi, view.yscale], 8);
-  new Int32Array(params)[11] = k;
+  new Int32Array(params)[11] = cellOnly ? opts.cell : k;
   f32.set([xloLo, xhiLo, yloLo, yhiLo], 12);
   const maskFlags = !selection
     ? 0
@@ -2015,6 +2171,13 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     device.queue.writeBuffer(maskBuf, 0, selection.words);
   }
   const paramBuf = ctx.buffer({ size: PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  // color_sum reads the colour key where the values would be (aggregate.wgsl, binding 3).
+  let keyBuf = null;
+  if (colorSum) {
+    const key = Float32Array.from(opts.colors.slice(0, ncat).flat());
+    keyBuf = ctx.buffer({ size: Math.max(16, key.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(keyBuf, 0, key);
+  }
   const entries = (bufs) => bufs.map((buffer, binding) => ({ binding, resource: { buffer } }));
   // Quantized points run one pass over the codes and one over the refined rows.
   const passes = pts.passes?.() ?? [
@@ -2029,7 +2192,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   for (const p of passes) {
     const bind = device.createBindGroup({
       layout: ctx.bindLayout,
-      entries: entries([paramBuf, p.x, p.y, pts.vBuf, pts.cBuf, out, p.r, maskBuf, p.aux]),
+      entries: entries([paramBuf, p.x, p.y, keyBuf ?? pts.vBuf, pts.cBuf, out, p.r, maskBuf, p.aux]),
     });
     u32[16] = flags | p.flags;
     // Each chunk gets its own submission and is awaited so queued GPU work stays bounded.
@@ -2048,7 +2211,15 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     }
   }
   paramBuf.destroy();
+  keyBuf?.destroy();
   if (selection) maskBuf.destroy();
+  if (cellOnly) {
+    try {
+      return { data: await readGpuRows({ gpu: { ctx, buffer: out, type: 'u32' } }, [0], ncat), backend: 'webgpu' };
+    } finally {
+      out.destroy();
+    }
+  }
 
   // Resolve the raw accumulators into one value buffer: u32 for count, f32 (NaN = empty)
   // otherwise. Shading and readback both consume this single buffer.
@@ -2068,7 +2239,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     device.queue.submit([enc.finish()]);
     mp.destroy();
     out.destroy();
-  } else if (agg !== 'count' && agg !== 'count_cat') {
+  } else if (agg !== 'count' && agg !== 'count_cat' && !colorSum) {
     result = ctx.buffer({ size: cellBytes, usage });
     const rp = ctx.buffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(rp, 0, new Int32Array([ncell, { sum: 0, mean: 1, min: 2, max: 3 }[agg], 0x7fc00000, k]));
@@ -2087,12 +2258,12 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
     out.destroy();
   }
 
-  const isCount = agg === 'count' || agg === 'count_cat';
+  const isCount = agg === 'count' || agg === 'count_cat' || colorSum;
   const outCat = mixing ? 0 : ncat;
   const gpu = { buffer: result, ctx, destroy: () => result.destroy(), type: isCount ? 'u32' : 'f32', ncat: outCat };
   const res = { backend: 'webgpu', gpu };
   if (!keepOnGpu) {
-    const agg0 = new Aggregate({ ...res, width, height, ncat: outCat });
+    const agg0 = new Aggregate({ ...res, width, height, ncat: outCat, agg });
     res.data = await agg0.read();
     gpu.destroy();
     res.gpu = null;
@@ -2108,7 +2279,7 @@ function dispatch1d(pass, n) {
 
 async function readGpuAggregate(agg) {
   const { ctx, buffer, type } = agg.gpu;
-  const bytes = agg.width * agg.height * Math.max(agg.ncat, 1) * 4;
+  const bytes = agg.width * agg.height * cellWords(agg) * 4;
   const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const enc = ctx.device.createCommandEncoder();
   enc.copyBufferToBuffer(buffer, 0, rb, 0, bytes);
@@ -2465,6 +2636,76 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
 }
 
 /**
+ * Why a 'color_sum' aggregate cannot be shaded with `colorBaseline` and the per-category
+ * counts (count_cat) are needed instead, or null when it can. Colour sums reproduce the 'mix'
+ * shading of the counts for any baseline that clips no count: every explicit baseline at or
+ * below 0, and datashader's default (the smallest count of any pixel and category) once some
+ * pixel holds fewer points than there are categories, which makes it 0. WebGPU shading always
+ * takes the default baseline as 0, for colour sums as for counts.
+ * @param {Aggregate} agg A color_sum aggregate read back to the CPU.
+ * @param {number | null} [colorBaseline]
+ * @returns {string | null}
+ */
+export function colorSumNeedsCounts(agg, colorBaseline = null) {
+  if (colorBaseline != null) return colorBaseline > 0 ? 'a positive colorBaseline clips counts' : null;
+  const { ncat, data } = agg;
+  if (ncat <= 1 || !data) return null;
+  const n = agg.width * agg.height;
+  for (let i = 0; i < n; i++) if (data[i] < ncat) return null;
+  return 'every pixel may hold every category, so the default colorBaseline is unknown';
+}
+
+// The colours a color_sum aggregate was summed with, checked against a shade's colorKey.
+function colorSumColors(agg, colorKey, categoryNames) {
+  if (colorKey == null) return agg.colors;
+  const want = resolveColorKey(colorKey, agg.ncat, categoryNames);
+  if (want.some((c, k) => c.some((v, j) => v !== agg.colors[k][j]))) {
+    throw new Error('colorKey differs from the colours the color_sum aggregate was summed with; aggregate again');
+  }
+  return want;
+}
+
+/**
+ * shadeCategorical for colour sums: the same pixels as shading the counts they came from (see
+ * {@link colorSumNeedsCounts}). The weighted colour sums are rgb_sum - baseline * key_sum over
+ * total - baseline * ncat.
+ */
+function shadeColorSum(agg, { colorKey, categoryNames, how, span, alpha, minAlpha, colorBaseline }) {
+  const why = colorSumNeedsCounts(agg, colorBaseline);
+  if (why) throw new Error(`a color_sum aggregate cannot be shaded here: ${why}; aggregate count_cat`);
+  const { width, height, ncat, data } = agg;
+  const colors = colorSumColors(agg, colorKey, categoryNames);
+  const ncell = width * height;
+  const totals = data.subarray(0, ncell);
+  let baseline = colorBaseline ?? 0;
+  if (colorBaseline == null && ncat === 1) {
+    baseline = Infinity;
+    for (let i = 0; i < ncell; i++) if (totals[i] < baseline) baseline = totals[i];
+    if (baseline === Infinity) baseline = 0;
+  }
+  const key = [0, 0, 0];
+  for (const c of colors) for (let j = 0; j < 3; j++) key[j] += c[j];
+  const { values, lo, hi } = normalize({ data: totals }, how, span);
+  const img = new Uint8ClampedArray(ncell * 4);
+  const range = hi - lo;
+  for (let row = 0; row < height; row++) {
+    const dst = (height - 1 - row) * width;
+    for (let col = 0; col < width; col++) {
+      const i = row * width + col;
+      if (totals[i] === 0) continue;
+      const o = (dst + col) * 4;
+      const w = totals[i] - baseline * ncat;
+      for (let j = 0; j < 3; j++) {
+        img[o + j] = w > 0 ? Math.floor((data[(j + 1) * ncell + i] - baseline * key[j]) / w) : Math.floor(key[j] / ncat);
+      }
+      const t = range > 0 ? (values[i] - lo) / range : 1;
+      img[o + 3] = Math.floor(minAlpha + (alpha - minAlpha) * Math.min(Math.max(t, 0), 1));
+    }
+  }
+  return new ImageData(img, width, height);
+}
+
+/**
  * normalize() of Uint32 totals as a table indexed by `total - vmin` rather than a value per
  * cell, when the non-empty totals (between vmin and vmax) span fewer than NBINS levels: the
  * same numbers without a Float64Array the size of the canvas. Null when normalize() has to do
@@ -2652,6 +2893,10 @@ function shadeNoBackground(agg, opts) {
     if (shading !== want) throw new Error(`a ${agg.agg} aggregate shades with '${want}', not '${shading}'`);
     return { image: shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
   }
+  if (agg.agg === 'color_sum') {
+    if (shading !== 'mix') throw new Error(`a color_sum aggregate shades with 'mix', not '${shading}'`);
+    return { image: shadeColorSum(agg, { colorKey, categoryNames, how, span, alpha, minAlpha, colorBaseline }) };
+  }
   if (agg.ncat > 0 && shading !== 'mix') {
     return { image: shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
   }
@@ -2699,7 +2944,8 @@ function spreadOptions(spread) {
 async function encodeAny(ctx, agg, tex, opts) {
   checkPercentiles(agg, opts);
   if (agg.ncat > 0) {
-    const colors = resolveColorKey(opts.colorKey, agg.ncat, opts.categoryNames);
+    const colors =
+      agg.agg === 'color_sum' ? colorSumColors(agg, opts.colorKey, opts.categoryNames) : resolveColorKey(opts.colorKey, agg.ncat, opts.categoryNames);
     return await ctx.shader.encodeCategorical(agg, tex, {
       colors,
       how: opts.how,
@@ -2879,7 +3125,7 @@ export async function uploadAggregate(agg) {
   const gpu = { buffer, ctx, destroy: () => buffer.destroy(), type: 'u32', ncat: agg.ncat };
   const { width, height, xRange, yRange, ncat } = agg;
   return Object.assign(
-    new Aggregate({ width, height, xRange, yRange, ncat, agg: agg.agg, backend: 'webgpu', gpu, data: agg.data }),
+    new Aggregate({ width, height, xRange, yRange, ncat, agg: agg.agg, colors: agg.colors, backend: 'webgpu', gpu, data: agg.data }),
     { wire: /** @type {any} */ (agg).wire },
   );
 }

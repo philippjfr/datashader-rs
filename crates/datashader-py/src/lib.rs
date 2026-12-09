@@ -10,6 +10,7 @@ mod shade;
 mod columns;
 mod hilbert;
 mod index;
+mod labels;
 mod order;
 mod pyramid;
 mod quant;
@@ -349,6 +350,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;
     stats::register(m)?;
+    labels::register(m)?;
     let tf = PyModule::new(m.py(), "_tf")?;
     shade::register(&tf)?;
     m.add_submodule(&tf)?;

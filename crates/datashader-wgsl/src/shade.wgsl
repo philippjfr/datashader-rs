@@ -35,6 +35,7 @@ struct SP {
   has_baseline: u32,
   // light_shade: 1 predominance, 2 entropy; 3 and 4 the same from the predominance and
   // entropy summaries (datashader-core mixing::summary), whose planes agg_f holds instead of counts.
+  // cat_shade: 0 from the counts, 5 from colour sums (datashader-core color_sum).
   shading: u32,
   // Percentiles as quantile * 2^32 (fixed point), q_full bit 0 / 1 when q_lo / q_hi is 1.
   q_lo: u32,
@@ -42,6 +43,11 @@ struct SP {
   q_full: u32,
   light_lo: f32,    // OKLab lightness of the sparsest and densest pixels (light_shade)
   light_hi: f32,
+  // Sums of the colour key's r, g and b over the categories (shading 5). Scalars: a vec3
+  // would be aligned to 16 bytes and grow the struct.
+  key_r: f32,
+  key_g: f32,
+  key_b: f32,
 };
 
 @group(0) @binding(0) var<uniform> SP_: SP;
@@ -503,6 +509,25 @@ fn cat_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let base = i * SP_.ncat;
   let baseline = select(0.0, SP_.baseline, SP_.has_baseline == 1u);
+  let t = normalized(f32(total));
+  // interp(a_scaled, [lo, hi], [min_alpha, alpha]): t is already normalized into [0, 1].
+  let a = floor(SP_.min_alpha + (SP_.alpha - SP_.min_alpha) * clamp(t, 0.0, 1.0));
+  if (SP_.shading == 5u) {
+    // Planes 1 to 3 hold sum_k count_k * colour_k. With a baseline that clips no count (the
+    // host only sends those) the weighted sums are rgb_sum - baseline * key_sum over
+    // total - baseline * ncat.
+    let n = SP_.n;
+    var sum = vec3<f32>(0.0);
+    if (3u * n + i < cat_len()) {
+      sum = vec3<f32>(f32(cat_count(n + i)), f32(cat_count(2u * n + i)), f32(cat_count(3u * n + i)));
+    }
+    let key = vec3<f32>(SP_.key_r, SP_.key_g, SP_.key_b);
+    let w = f32(total) - baseline * f32(SP_.ncat);
+    let s = sum - baseline * key;
+    let rgb = select(floor(key / f32(max(SP_.ncat, 1u))), floor(s / w), w > 0.0);
+    out_px[i] = pack_px(rgb, a);
+    return;
+  }
   var acc = vec3<f32>(0.0);
   var wsum = 0.0;
   var pacc = vec3<f32>(0.0);
@@ -519,9 +544,6 @@ fn cat_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Datashader casts rgb_sum / color_total to uint8 (truncation). Pixels whose weights all
   // vanish after the baseline fall back to the mean colour of the categories.
   let rgb = select(floor(pacc / f32(max(SP_.ncat, 1u))), floor(acc / wsum), wsum > 0.0);
-  let t = normalized(f32(total));
-  // interp(a_scaled, [lo, hi], [min_alpha, alpha]): t is already normalized into [0, 1].
-  let a = floor(SP_.min_alpha + (SP_.alpha - SP_.min_alpha) * clamp(t, 0.0, 1.0));
   out_px[i] = pack_px(rgb, a);
 }
 

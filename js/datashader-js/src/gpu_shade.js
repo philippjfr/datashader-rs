@@ -180,10 +180,16 @@ export class GpuShader {
     if (span && how === 'eq_hist') throw new Error('span is not (yet) valid to use with eq_hist');
     const ncat = agg.ncat;
     if (!(ncat >= 1) || agg.gpu.type !== 'u32') throw new Error('categorical shading needs a count_cat aggregate');
-    // The predominance and entropy summaries hold planes of n words instead of the counts.
-    const planes = { predominance: 3, entropy_count: 2 }[agg.agg] ?? 0;
+    // The predominance and entropy summaries and colour sums hold planes of n words instead
+    // of the counts.
+    const planes = { predominance: 3, entropy_count: 2, color_sum: 4 }[agg.agg] ?? 0;
+    const sums = agg.agg === 'color_sum';
+    if (sums && shading !== 'mix') throw new Error(`a color_sum aggregate shades with 'mix', not '${shading}'`);
+    if (sums && baseline !== null && baseline > 0) {
+      throw new Error('a color_sum aggregate cannot be shaded with a positive colorBaseline; aggregate count_cat');
+    }
     const summaryShading = agg.agg === 'predominance' ? 'predominance' : 'entropy';
-    if (planes && shading !== summaryShading) {
+    if (planes && !sums && shading !== summaryShading) {
       throw new Error(`a ${agg.agg} aggregate shades with '${summaryShading}', not '${shading}'`);
     }
     if (colors.length < ncat) {
@@ -211,9 +217,12 @@ export class GpuShader {
     f32[16] = alpha;
     f32[17] = baseline ?? 0;
     u32[18] = baseline === null ? 0 : 1;
-    u32[19] = SHADING[shading] + (planes ? 2 : 0);
+    u32[19] = sums ? 5 : SHADING[shading] + (planes ? 2 : 0);
     f32[23] = lightness[0];
     f32[24] = lightness[1];
+    if (sums) {
+      for (const c of colors.slice(0, ncat)) for (let j = 0; j < 3; j++) f32[25 + j] += c[j];
+    }
     device.queue.writeBuffer(this.paramBuf, 0, u);
     device.queue.writeBuffer(this.statsBuf, 0, freshStats());
     if (how === 'eq_hist') device.queue.writeBuffer(this.histBuf, 0, new Uint32Array(HIST_BINS));

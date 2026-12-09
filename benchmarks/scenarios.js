@@ -73,18 +73,19 @@ async function uploadCols(backend, quantized = false) {
  * aggregate on the device and shades straight onto a WebGPU canvas (resolves once the GPU is
  * done); the CPU backends read back, shade on the CPU and draw with putImageData.
  */
-async function frame(ds, pts, backend, view, target, agg, selection = null, shading = 'mix') {
+async function frame(ds, pts, backend, view, target, agg, selection = null, shading = 'mix', colorKey = null) {
   const cv = new ds.Canvas(view);
   const t0 = performance.now();
-  const a = await cv.points(pts, null, { agg, keepOnGpu: backend === 'webgpu', ...selection });
+  const a = await cv.points(pts, null, { agg, keepOnGpu: backend === 'webgpu', ...selection, ...(colorKey && { colorKey }) });
   const t1 = performance.now();
   // A split draws the selection over a dimmed base.
   const split = selection?.selectionMode === 'split';
-  const opts = split ? { colorKey: ['#3a3a3a', '#ff7f0e'] } : { cmap: 'fire', how: 'eq_hist', shading };
+  const opts = split ? { colorKey: ['#3a3a3a', '#ff7f0e'] } : { cmap: 'fire', how: 'eq_hist', shading, ...(colorKey && { colorKey }) };
   if (backend === 'webgpu') {
     await ds.shadeToCanvas(a, target.gpu, opts);
   } else {
-    const img = ds.shade(a, agg === 'count_cat' && !split ? { shading } : opts);
+    const cat = (agg === 'count_cat' || agg === 'color_sum') && !split;
+    const img = ds.shade(a, cat ? { shading, ...(colorKey && { colorKey }) } : opts);
     target.ctx2d.canvas.width = view.width;
     target.ctx2d.canvas.height = view.height;
     target.ctx2d.putImageData(img, 0, 0);
@@ -166,6 +167,84 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
       fps_sustained: (1000 * frames) / wall,
       first_view_count: total,
     };
+  } finally {
+    pts.destroy();
+  }
+}
+
+/**
+ * count_cat drawn with the default colour mixing, from the per-category counts (agg
+ * 'count_cat', `ncat` words per pixel) and from colour sums ('color_sum', 4 words): for each, the
+ * full-extent frame (aggregate + shade + draw), the aggregate's size, a recolour (a new colour key:
+ * the counts re-shade, the sums aggregate again) and a hover (one cell's per-category counts:
+ * read from the counts, counted from the points for the sums). An aggregate over the memory
+ * limit is reported as an error, as an app would see it.
+ */
+export async function colourSums({ backend, width, height, extent, frames, warmup, hovers }) {
+  const ds = window.ds;
+  const pts = await uploadCols(backend);
+  const tgt = targets();
+  const { ncat } = window.cols;
+  const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+  const key = (shift) => Array.from({ length: ncat }, (_, i) => {
+    const h = ((i * 360) / ncat + shift) % 360;
+    return [Math.round(128 + 127 * Math.cos((h * Math.PI) / 180)), Math.round(128 + 127 * Math.sin((h * Math.PI) / 180)), (i * 37) % 256];
+  });
+  const out = { ncat, width, height };
+  try {
+    // Hover over the densest cells, where the counts are worth reading.
+    const counts = await (await new ds.Canvas(view).points(pts, null, { agg: 'count' })).read();
+    const cells = Array.from(counts.keys())
+      .sort((p, q) => counts[q] - counts[p])
+      .slice(0, hovers)
+      .map((i) => [i % width, Math.floor(i / width)]);
+    for (const agg of ['count_cat', 'color_sum']) {
+      const r = {};
+      out[agg] = r;
+      try {
+        for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(0))).agg.destroy?.();
+        const frameMs = [];
+        const aggMs = [];
+        for (let i = 0; i < frames; i++) {
+          const f = await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(0));
+          frameMs.push(f.frame_ms);
+          aggMs.push(f.agg_ms);
+          f.agg.destroy?.();
+        }
+        r.frame_ms_median = med(frameMs);
+        r.agg_ms_median = med(aggMs);
+        r.aggregate_mb = (width * height * (agg === 'color_sum' ? ds.COLOR_SUM_PLANES : ncat) * 4) / 2 ** 20;
+        // Recolour: what a colour key change costs on top of what is kept.
+        const kept = await new ds.Canvas(view).points(pts, null, { agg, keepOnGpu: backend === 'webgpu', colorKey: key(0) });
+        const recolour = [];
+        for (let i = 1; i <= frames; i++) {
+          const t0 = performance.now();
+          if (agg === 'color_sum') (await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(i * 7))).agg.destroy?.();
+          else if (backend === 'webgpu') await ds.shadeToCanvas(kept, tgt.gpu, { colorKey: key(i * 7) });
+          else tgt.ctx2d.putImageData(ds.shade(kept, { colorKey: key(i * 7) }), 0, 0);
+          recolour.push(performance.now() - t0);
+        }
+        r.recolour_ms_median = med(recolour);
+        // Hover, one cell at a time.
+        const hoverMs = [];
+        let checked = 0;
+        for (const [col, row] of cells) {
+          const t0 = performance.now();
+          const counts = await kept.readCell(col, row);
+          hoverMs.push(performance.now() - t0);
+          if (counts.length !== ncat) throw new Error(`readCell gave ${counts.length} counts`);
+          checked += counts.reduce((p, q) => p + q, 0);
+        }
+        r.hover_ms_median = med(hoverMs);
+        r.hover_ms_max = Math.max(...hoverMs);
+        r.hover_points = checked;
+        kept.destroy?.();
+      } catch (e) {
+        r.error = String(e.message ?? e).split('\n')[0];
+      }
+    }
+    out.sums_frame_ms = out.color_sum.frame_ms_median ?? null;
+    return out;
   } finally {
     pts.destroy();
   }

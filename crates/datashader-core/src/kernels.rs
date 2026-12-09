@@ -94,7 +94,7 @@ fn accumulate<L: Layout, T: Float>(
 /// holds at least `cells` points: below that, clearing and merging its grid costs more than
 /// accumulating the points (a zoomed-in view over a large canvas).
 #[cfg(feature = "parallel")]
-fn chunks(len: usize, cells: usize) -> Vec<Range<usize>> {
+pub(crate) fn chunks(len: usize, cells: usize) -> Vec<Range<usize>> {
     let size = len.div_ceil(threads()).max(MIN_CHUNK).max(cells);
     (0..len)
         .step_by(size)

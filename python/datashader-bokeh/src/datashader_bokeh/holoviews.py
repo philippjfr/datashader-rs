@@ -2,23 +2,25 @@
 
 ``DatashaderPointPlot`` is HoloViews' bokeh ``PointPlot`` with the scatter glyph replaced by a
 ``DatashaderRenderer`` above ``datashade_threshold`` rows; at or below it the plot is a plain
-``PointPlot``. ``register()`` makes it the plot class of ``hv.Points`` for the bokeh backend.
-Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
+``PointPlot``. Zoomed in to at most ``points_threshold`` rows in view, the DatashaderRenderer
+hands over to a scatter glyph that draws those rows as markers. ``register()`` makes it the plot
+class of ``hv.Points`` for the bokeh backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
 """
 
 import numpy as np
 import param
-from bokeh.models import BoxSelectTool, LassoSelectTool
+from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
 from holoviews.element import Points
 from holoviews.plotting.bokeh.chart import PointPlot
-from holoviews.plotting.bokeh.styles import validate
+from holoviews.plotting.bokeh.styles import mpl_to_bokeh, validate
 from holoviews.plotting.util import dim_range_key, process_cmap
 from holoviews.streams import Selection1D
 from holoviews.util.transform import dim
 
 from .hover import DatashaderHoverTool
+from .labels import DatashaderLabels
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
 
@@ -27,6 +29,9 @@ __all__ = ["DatashaderPointPlot", "register", "unregister"]
 #: Source columns holding the category codes and the values of a ``color`` dimension.
 CATEGORY_COLUMN = "_ds_category"
 VALUES_COLUMN = "_ds_values"
+#: Source columns holding the codes of the ``labels`` and ``fine_labels`` dimensions.
+LABEL_COLUMN = "_ds_label"
+FINE_LABEL_COLUMN = "_ds_fine_label"
 #: Tag of the glyphs that only draw the legend entries of a DatashaderRenderer.
 LEGEND_TAG = "datashader_legend"
 
@@ -41,6 +46,10 @@ _DATASHADER_STYLE = {
     "nonselection_color",
     "nonselection_alpha",
 }
+
+#: Style options of the scatter glyph that no longer apply to the markers drawn when zoomed in:
+#: the colour comes from the aggregate's colour mapping instead.
+_NOT_FOR_MARKERS = {"cmap", "palette", "color", "radius", "radius_dimension"}
 
 
 class DatashaderPointPlot(PointPlot):
@@ -90,12 +99,43 @@ class DatashaderPointPlot(PointPlot):
 
     threshold = param.Number(default=0.5, bounds=(0, 1), doc="dynspread threshold.")
 
+    points_threshold = param.Integer(
+        default=50_000,
+        bounds=(0, None),
+        doc="""
+        Most rows in view that are drawn as scatter markers instead of the aggregate, with the
+        element's style (size, marker, alpha, ...) and the aggregate's colours. Zooming out
+        to more than 1.25 times as many rows brings the aggregate back. 0 always aggregates.""",
+    )
+
+    labels = param.ClassSelector(
+        default=None,
+        class_=(bool, str),
+        doc="""
+        Name the clusters of a categorical dimension with a DatashaderLabels renderer: True
+        for the categorical color dimension, or the name of a dimension of the element.""",
+    )
+
+    fine_labels = param.String(
+        default=None,
+        doc="""
+        A finer categorical dimension (subtypes of ``labels``) whose names replace a cluster's
+        label once it fills enough of the view.""",
+    )
+
+    label_options = param.Dict(
+        default={},
+        doc="Further DatashaderLabels properties, such as font_size, max_labels or category_colors.",
+    )
+
     def __init__(self, element, plot=None, **params):
         self._datashaded = None
         self._warned = set()
         self._scatter_hover = None
         self._ds_hover = None
         self._categories = None
+        self._label_names = {}
+        self._label_by = False
         self._selection_watched = False
         self._legend_items = []
         self._swap_data = None
@@ -190,8 +230,14 @@ class DatashaderPointPlot(PointPlot):
             self._warn_once(
                 "alpha",
                 f"alpha only sets the opacity of the densest pixels of a count_cat aggregate; it has no "
-                f"effect with agg={props['agg']!r} and is ignored.",
+                f"effect on the agg={props['agg']!r} aggregate"
+                + (
+                    " and only applies to the markers drawn when zoomed in."
+                    if self.points_threshold
+                    else " and is ignored."
+                ),
             )
+        self._label_columns(element, style, data, props)
         return data, mapping, props
 
     def _apply_transforms(self, element, data, ranges, style, group=None):
@@ -222,7 +268,14 @@ class DatashaderPointPlot(PointPlot):
 
     def _shading_props(self, element, style):
         user = self._user_style(element)
-        ignored = sorted(k for k in user if k not in _DATASHADER_STYLE)
+        if self.points_threshold:
+            ignored = sorted(
+                k
+                for k, v in user.items()
+                if k not in _DATASHADER_STYLE and (k in _NOT_FOR_MARKERS or isinstance(v, dim | Dimension))
+            )
+        else:
+            ignored = sorted(k for k in user if k not in _DATASHADER_STYLE)
         if ignored:
             self._warn_once(
                 "style",
@@ -267,7 +320,8 @@ class DatashaderPointPlot(PointPlot):
         elif color is not None and "color" in self._user_style(element):
             self._warn_once(
                 "scalar_color",
-                "A single color has no effect on points drawn by a DatashaderRenderer; set cmap instead.",
+                "A single color has no effect on the aggregate drawn by a DatashaderRenderer; set cmap instead."
+                + (" It still colours the markers drawn when few points are in view." if self.points_threshold else ""),
             )
         return None
 
@@ -328,6 +382,73 @@ class DatashaderPointPlot(PointPlot):
             cmap = list(cmap.values())
         return list(process_cmap(cmap, 256))
 
+    # Labels
+
+    def _label_dimension(self, element, style, props):
+        """The dimension ``labels`` names, None when it is the renderer's category column, or
+        False without labels."""
+        if self.labels is True:
+            return None
+        if self.labels in (None, False):
+            return False
+        color = self._color_dim(element, style)
+        if props.get("category") == CATEGORY_COLUMN and color is not None and str(color) == str(dim(self.labels)):
+            return None
+        return self.labels
+
+    def _label_columns(self, element, style, data, props):
+        """Codes of the label dimensions in ``data``, and their names kept for the labels renderer."""
+        self._label_by = self._label_dimension(element, style, props)
+        for key, name, column in (
+            ("by", self._label_by, LABEL_COLUMN),
+            ("fine_by", self.fine_labels, FINE_LABEL_COLUMN),
+        ):
+            if name in (None, False) or self.static_source or name not in element:
+                continue
+            try:
+                codes, names = categorical_codes(element.dimension_values(name))
+            except ValueError:
+                self._warn_once(
+                    f"labels_{key}", f"{name!r} has more than {MAX_CATEGORIES} categories; it is not labelled."
+                )
+                self._label_names.pop(key, None)
+                continue
+            data[column] = np.asarray(codes, dtype=np.int16)
+            self._label_names[key] = None if names is None else list(names)
+
+    def _label_props(self, renderer):
+        by = self._label_by
+        if by is False:
+            return None
+        if by is None and renderer.category is None:
+            self._warn_once("labels", "labels=True needs a categorical color dimension; no labels are drawn.")
+            return None
+        if by is not None and "by" not in self._label_names:
+            return None
+        props = {"by": None, "categories": None, "fine_by": None, "fine_categories": None}
+        if by is not None:
+            props.update(by=LABEL_COLUMN, categories=self._label_names["by"])
+        if self.fine_labels is not None and "fine_by" in self._label_names:
+            props.update(fine_by=FINE_LABEL_COLUMN, fine_categories=self._label_names["fine_by"])
+        return props
+
+    def _sync_labels(self, plot, renderer):
+        """Adds, updates or removes the DatashaderLabels of ``renderer``."""
+        labels = self.handles.get("labels")
+        props = self._label_props(renderer)
+        if props is None:
+            if labels is not None:
+                self._remove_renderer(plot, self.handles.pop("labels"))
+            return
+        props.update(self.label_options)
+        if labels is None or labels.points is not renderer:
+            if labels is not None:
+                self._remove_renderer(plot, labels)
+            labels = self.handles["labels"] = DatashaderLabels(points=renderer, **props)
+            plot.renderers.append(labels)
+        else:
+            labels.update(**{k: v for k, v in props.items() if getattr(labels, k) != v})
+
     # Glyphs
 
     def _glyph_properties(self, plot, element, source, ranges, style, group=None):
@@ -349,9 +470,12 @@ class DatashaderPointPlot(PointPlot):
                 props[f"{axis}_range_name"] = rng.name
         renderer = DatashaderRenderer(**props)
         plot.renderers.append(renderer)
+        self._init_points(plot, renderer, props)
         if self._ds_hover is not None:
+            self._ds_hover.point_tooltips = self._point_tooltips(renderer)
             self._ds_hover.renderers = [*self._ds_hover.renderers, renderer]
         self._update_legend(plot, renderer)
+        self._sync_labels(plot, renderer)
         self._watch_selection(renderer)
         return renderer, renderer
 
@@ -375,7 +499,9 @@ class DatashaderPointPlot(PointPlot):
             if k in changed:
                 setattr(renderer, k, changed.pop(k))
         renderer.update(**changed)
+        self._update_points(renderer)
         self._update_legend(self.handles["plot"], renderer)
+        self._sync_labels(self.handles["plot"], renderer)
         if self.selected is not None:
             mask = np.zeros(len(source.data[renderer.x]), dtype=bool)
             mask[np.asarray(self.selected, dtype=int)] = True
@@ -425,6 +551,82 @@ class DatashaderPointPlot(PointPlot):
                 if item not in self._legend_items and any(r in item.renderers for r in own if r is not None):
                     self._legend_items.append(item)
 
+    # Markers when zoomed in
+
+    def _init_points(self, plot, renderer, props):
+        """Adds the scatter glyph that draws the rows in view when there are few of them."""
+        self.handles.pop("points_renderer", None)
+        if not self.points_threshold:
+            return
+        style = {
+            k: v
+            for k, v in self.style[self.cyclic_index].items()
+            if k not in _NOT_FOR_MARKERS and not isinstance(v, dim | Dimension | Cycle)
+        }
+        if isinstance(style.get("angle"), int | float):
+            style["angle"] = np.deg2rad(style["angle"])
+        glyph_props = mpl_to_bokeh(style)
+        for k in ("x_range_name", "y_range_name"):
+            if k in props:
+                glyph_props[k] = props[k]
+        glyph_props["color"] = self._points_color(renderer)
+        glyph = plot.scatter(
+            x=renderer.x,
+            y=renderer.y,
+            source=ColumnDataSource({name: [] for name in renderer._points_columns()}),
+            **glyph_props,
+        )
+        renderer.update(points_renderer=glyph, points_threshold=self.points_threshold)
+        self.handles["points_renderer"] = glyph
+
+    def _points_color(self, renderer):
+        """The markers' colour: the aggregate's colour per category, the colormap over the
+        values of a numeric colour dimension, otherwise the element's colour."""
+        if renderer.agg == "count_cat" or renderer.category is not None:
+            return renderer.points_color()
+        if renderer.values is not None:
+            values = renderer.source.data.get(renderer.values)
+            finite = np.asarray(values if values is not None else [], dtype=float)
+            finite = finite[np.isfinite(finite)]
+            low, high = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+            mapper = LinearColorMapper(palette=list(renderer.cmap), low=low, high=high)
+            return {"field": renderer.values, "transform": mapper}
+        color = self.style[self.cyclic_index].get("color")
+        if isinstance(color, str) and validate("color", color) is True:
+            return color
+        return renderer.points_color()
+
+    def _point_tooltips(self, renderer):
+        """Tooltip rows for a marker, as HoloViews' scatter hover lists them: the coordinates and
+        the colour dimension, under the element's dimension labels."""
+        element = self.current_frame
+        dims = element.dimensions()
+        xdim, ydim = (dims[1], dims[0]) if self.invert_axes else (dims[0], dims[1])
+        rows = [(xdim.pprint_label, f"@{{{renderer.x}}}"), (ydim.pprint_label, f"@{{{renderer.y}}}")]
+        color = self._color_dim(element, self.style[self.cyclic_index])
+        column = renderer.category or renderer.values
+        if color is not None and column is not None:
+            label = getattr(color.dimension, "pprint_label", None) or str(color)
+            rows.append((label, f"@{{{column}}}"))
+        return rows
+
+    def _update_points(self, renderer):
+        glyph = self.handles.get("points_renderer")
+        if glyph is None:
+            return
+        renderer.points_threshold = self.points_threshold
+        color = self._points_color(renderer)
+        old = _color_spec(glyph.glyph.fill_color)
+        if old == _color_spec(color):
+            return
+        for kind in ("glyph", "selection_glyph", "nonselection_glyph", "hover_glyph", "muted_glyph"):
+            g = getattr(glyph, kind, None)
+            if g is None or g == "auto":
+                continue
+            for prop in ("fill_color", "line_color"):
+                if _color_spec(getattr(g, prop)) == old:
+                    setattr(g, prop, color)
+
     def _remove_renderer(self, plot, renderer):
         plot.renderers = [r for r in plot.renderers if r is not renderer]
         self._track_legend_items(plot)
@@ -445,6 +647,12 @@ class DatashaderPointPlot(PointPlot):
         plot = self.handles["plot"]
         datashade = not self._datashaded
         self._remove_renderer(plot, self.handles.get("glyph_renderer"))
+        points = self.handles.pop("points_renderer", None)
+        if points is not None:
+            self._remove_renderer(plot, points)
+
+        if "labels" in self.handles:
+            self._remove_renderer(plot, self.handles.pop("labels"))
         for proxy in self.handles.pop("legend_proxies", []):
             self._remove_renderer(plot, proxy)
         self._swap_hover(datashade)
@@ -490,6 +698,18 @@ class DatashaderPointPlot(PointPlot):
                 stream.event(index=index)
 
         renderer.on_change("selection", on_selection)
+
+
+def _color_spec(color):
+    """A comparable form of a colour spec: a colour, or a field with its mapper's settings."""
+    if isinstance(color, dict):
+        mapper = color.get("transform")
+        return (color.get("field"), tuple(mapper.palette), mapper.low, mapper.high) if mapper else color.get("field")
+    field = getattr(color, "field", None)
+    if field is not None:
+        mapper = getattr(color, "transform", None)
+        return (field, tuple(mapper.palette), mapper.low, mapper.high) if mapper is not None else field
+    return getattr(color, "value", color)
 
 
 _previous = {}

@@ -226,7 +226,7 @@ export class WorkerPoints extends Points {
    * @param {string} agg
    * @param {import('./datashader.js').AggregateOptions} [opts]
    */
-  async aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected' } = {}) {
+  async aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null } = {}) {
     checkRange(xRange, width, 'x');
     checkRange(yRange, height, 'y');
     await this._settled();
@@ -235,9 +235,10 @@ export class WorkerPoints extends Points {
     // A split aggregate counts selected and unselected rows whatever the reduction, as on 'wasm'.
     if (mode === 'split') agg = 'count';
     const h = this.handle;
+    const key = agg === 'color_sum' ? Uint8Array.from(colors.flat()) : null;
     const request = (/** @type {{ch: Channel, start: number, capacity: number}} */ s) => {
       const words = selection ? shardWords(selection, s) : null;
-      return s.ch.call('aggregate', { h, agg, view, words, mode }, words ? [words.buffer] : []);
+      return s.ch.call('aggregate', { h, agg, view, words, mode, key }, words ? [words.buffer] : []);
     };
     if (this.shards.length === 1) return { data: keep(this.shards[0].ch, await request(this.shards[0])), backend: 'worker' };
     // The shards merge their partial grids among themselves, pairwise in a binary tree over
@@ -247,10 +248,22 @@ export class WorkerPoints extends Points {
     const results = await Promise.all(
       this.shards.map((s, rank) => {
         const words = selection ? shardWords(selection, s) : null;
-        return s.ch.call('reduce', { req, rank, size, kind: agg, h, agg, view, words, mode }, words ? [words.buffer] : []);
+        return s.ch.call('reduce', { req, rank, size, kind: agg, h, agg, view, words, mode, key }, words ? [words.buffer] : []);
       }),
     );
     return { data: keep(this.shards[0].ch, results[0]), backend: 'worker' };
+  }
+
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    this._checkCell(width, height, col, row);
+    checkRange(xRange, width, 'x');
+    checkRange(yRange, height, 'y');
+    await this._settled();
+    const view = [xRange[0], xRange[1], yRange[0], yRange[1], width, height];
+    const parts = await Promise.all(this.shards.map((s) => s.ch.call('cellCounts', { h: this.handle, view, col, row })));
+    const out = new Uint32Array(this.ncat);
+    for (const p of parts) for (let k = 0; k < out.length; k++) out[k] += p[k];
+    return out;
   }
 
   /**

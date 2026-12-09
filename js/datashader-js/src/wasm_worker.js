@@ -124,12 +124,13 @@ const ops = {
   },
 
   // The aggregate in a reused buffer; the caller sends it back with `recycle` once copied.
-  aggregate({ h, agg, view, words, mode, f64 }) {
+  aggregate({ h, agg, view, words, mode, f64, key }) {
     const { pts } = shard(h);
     const [, , , , width, height] = view;
     const split = mode === 'split';
-    const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : 1);
-    const Ctor = agg === 'count' || agg === 'count_cat' || split ? Uint32Array : f64 ? Float64Array : Float32Array;
+    if (key) pts.setColorKey(key);
+    const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : agg === 'color_sum' ? 4 : 1);
+    const Ctor = agg === 'count' || agg === 'count_cat' || agg === 'color_sum' || split ? Uint32Array : f64 ? Float64Array : Float32Array;
     const sel = words ? wasmSelection(pts.length, words) : null;
     try {
       if (mode === 'unselected') sel?.invert();
@@ -149,6 +150,10 @@ const ops = {
     } finally {
       sel?.free();
     }
+  },
+
+  cellCounts({ h, view, col, row }) {
+    return shard(h).pts.cellCounts(...view, col, row);
   },
 
   recycle({ arrays }) {

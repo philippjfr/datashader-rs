@@ -101,3 +101,45 @@ jobs:
       - name: Pyodide app (CPU and WASM backends, headless Chromium)
         working-directory: examples/panel
         run: pixi run -e panel pytest tests -v -m "slow and not gpu" -rs --durations=0
+
+  atlas:
+    name: Fetal atlas app in Pyodide
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: bokeh
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/fetal_atlas
+          key: fetal-atlas-umap-v1
+      - name: fetch the data (39 MB)
+        run: |
+          mkdir -p ~/fetal_atlas
+          test -f ~/fetal_atlas/fetal_atlas_umap.parq || curl -fsSL -o ~/fetal_atlas/fetal_atlas_umap.parq \
+            https://datasets.holoviz.org/fetal_atlas_umap/v1/fetal_atlas_umap.parq
+      - name: build the extension, the wheel and examples/pyodide/fetal_atlas/dist
+        run: pixi run -e bokeh build-pyodide-atlas --data ~/fetal_atlas/fetal_atlas_umap.parq
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
+      - run: pixi run -e bokeh playwright install --with-deps chromium
+      - name: 4,062,980 cells (WASM and CPU backends, headless Chromium)
+        run: pixi run -e bokeh test-pyodide-atlas -m "slow and not gpu" -rs -s --durations=0

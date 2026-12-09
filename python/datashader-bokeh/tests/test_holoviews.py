@@ -62,7 +62,13 @@ def ds_renderers(fig):
 
 
 def glyph_renderers(fig):
-    return [r for r in fig.renderers if isinstance(r, GlyphRenderer) and "datashader_legend" not in r.tags]
+    """The scatter glyphs, without legend proxies and the DatashaderRenderers' points renderers."""
+    points = {id(r.points_renderer) for r in ds_renderers(fig)}
+    return [
+        r
+        for r in fig.renderers
+        if isinstance(r, GlyphRenderer) and "datashader_legend" not in r.tags and id(r) not in points
+    ]
 
 
 def test_register_and_unregister(dsh):
@@ -189,12 +195,20 @@ def test_plot_options_map_to_renderer():
 
 
 def test_scatter_only_options_warn_once(caplog):
-    el = points(2000, datashade_threshold=0, size=10, marker="square", line_width=2)
+    el = points(2000, datashade_threshold=0, points_threshold=0, size=10, marker="square", line_width=2)
     with caplog.at_level(logging.WARNING):
         hv.render(el)
     msgs = [r.getMessage() for r in caplog.records if "no effect" in r.getMessage()]
     assert len(msgs) == 1
     assert "line_width, marker, size" in msgs[0]
+    caplog.clear()
+    # With markers when zoomed in, only what the markers cannot use is ignored.
+    el = points(2000, datashade_threshold=0, size=10, marker="square", radius=0.1)
+    with caplog.at_level(logging.WARNING):
+        hv.render(el)
+    msgs = [r.getMessage() for r in caplog.records if "no effect" in r.getMessage()]
+    assert len(msgs) == 1
+    assert msgs[0].startswith("radius has no effect")
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         hv.render(points(2000, datashade_threshold=0))
@@ -206,7 +220,12 @@ def test_alpha_warns_unless_count_cat(caplog):
         (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, alpha=0.5)))
     assert renderer.agg == "count"
     msgs = [r.getMessage() for r in caplog.records if "alpha only sets" in r.getMessage()]
-    assert len(msgs) == 1 and "agg='count'" in msgs[0]
+    assert len(msgs) == 1 and "agg='count'" in msgs[0] and "markers" in msgs[0]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        hv.render(points(2000, datashade_threshold=0, points_threshold=0, alpha=0.5))
+    msgs = [r.getMessage() for r in caplog.records if "alpha only sets" in r.getMessage()]
+    assert len(msgs) == 1 and msgs[0].endswith("is ignored.")
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, color="c", alpha=0.5)))
@@ -441,3 +460,166 @@ def test_overlay_legends():
     fig = hv.render(points(2000, datashade_threshold=0).relabel("A") * points(3000, datashade_threshold=0).relabel("B"))
     assert [item.label.value for leg in fig.legend for item in leg.items] == ["A", "B"]
     assert len(ds_renderers(fig)) == 2
+
+
+# Markers when zoomed in
+
+
+def points_renderer(fig):
+    (renderer,) = ds_renderers(fig)
+    glyph = renderer.points_renderer
+    assert glyph is not None and glyph in fig.renderers
+    return renderer, glyph
+
+
+def test_points_renderer_shares_the_source_and_style():
+    fig = hv.render(points(2000, datashade_threshold=0, size=7, marker="square", alpha=0.6, line_color="black"))
+    renderer, glyph = points_renderer(fig)
+    assert renderer.points_threshold == 50_000
+    assert glyph.data_source is not renderer.source
+    assert set(glyph.data_source.data) == set(renderer.source.data)
+    assert not any(len(v) for v in glyph.data_source.data.values())
+    assert (glyph.glyph.x, glyph.glyph.y) == (renderer.x, renderer.y)
+    assert (glyph.glyph.size, glyph.glyph.marker, glyph.glyph.fill_alpha) == (7, "square", 0.6)
+    assert glyph.glyph.line_color == "black"
+    # Drawn above the image, and not part of the legend.
+    assert fig.renderers.index(glyph) > fig.renderers.index(renderer)
+    assert not [item for legend in fig.legend for item in legend.items if glyph in item.renderers]
+
+
+def test_points_threshold_option():
+    fig = hv.render(points(2000, datashade_threshold=0, points_threshold=500))
+    renderer, _ = points_renderer(fig)
+    assert renderer.points_threshold == 500
+    (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, points_threshold=0)))
+    assert renderer.points_renderer is None and renderer.points_threshold == 0
+    fig = hv.render(points(2000))
+    assert not ds_renderers(fig)
+
+
+def test_marker_colours_follow_the_color_key():
+    fig = hv.render(points(2000, datashade_threshold=0, color="c", cmap={"a": "red", "b": "green", "c": "blue"}))
+    renderer, glyph = points_renderer(fig)
+    color = glyph.glyph.fill_color
+    assert color.field == CATEGORY_COLUMN
+    mapper = color.transform
+    assert list(mapper.palette) == list(renderer.color_key)
+    assert dict(zip(renderer.categories, mapper.palette, strict=True)) == {"a": "red", "b": "green", "c": "blue"}
+    assert (mapper.low, mapper.high) == (-0.5, 2.5)
+    assert glyph.nonselection_glyph.fill_color.field == CATEGORY_COLUMN
+    # One legend entry per category, whichever state the view is in.
+    labels = [item.label["value"] for legend in fig.legend for item in legend.items]
+    assert sorted(labels) == ["a", "b", "c"]
+
+
+def test_marker_colours_for_numeric_and_no_colour_dimension():
+    fig = hv.render(points(2000, datashade_threshold=0, color="v", cmap="fire"))
+    renderer, glyph = points_renderer(fig)
+    color = glyph.glyph.fill_color
+    assert color.field == VALUES_COLUMN
+    values = renderer.source.data[VALUES_COLUMN]
+    assert (color.transform.low, color.transform.high) == pytest.approx((values.min(), values.max()))
+    assert list(color.transform.palette) == list(renderer.cmap)
+    fig = hv.render(points(2000, datashade_threshold=0, color="orange"))
+    _, glyph = points_renderer(fig)
+    assert glyph.glyph.fill_color == "orange"
+
+
+def test_marker_colours_follow_category_updates():
+    def make(n):
+        df = frame(n, seed=n)
+        if n > 3000:
+            df["c"] = df["c"].replace("c", "d")
+        return hv.Points(df, ["x", "y"], ["v", "c"]).opts(datashade_threshold=0, color="c")
+
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 4000]))
+    renderer, glyph = points_renderer(plot.state)
+    plot.update((4000,))
+    assert renderer.points_renderer is glyph
+    assert list(glyph.glyph.fill_color.transform.palette) == list(renderer.color_key)
+
+
+def test_swaps_add_and_remove_the_points_renderer():
+    def make(n):
+        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=1000, color="c")
+
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000]))
+    fig = plot.state
+    for n in (5000, 500, 5000, 500):
+        plot.update((n,))
+        ds = ds_renderers(fig)
+        scatter = [r for r in fig.renderers if isinstance(r, GlyphRenderer) and "datashader_legend" not in r.tags]
+        if n > 1000:
+            (renderer,) = ds
+            assert scatter == [renderer.points_renderer]
+        else:
+            assert not ds and len(scatter) == 1
+            assert scatter[0].data_source is plot.handles["source"]
+
+
+def test_marker_tooltips_name_the_dimensions():
+    el = hv.Points(frame(2000), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0, color="c", tools=["hover"])
+    fig = hv.render(el.redim.label(x="Easting", c="Kind"))
+    (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
+    assert hover.point_tooltips == [("Easting", "@{x}"), ("y", "@{y}"), ("Kind", f"@{{{CATEGORY_COLUMN}}}")]
+    fig = hv.render(points(2000, datashade_threshold=0, color="v", tools=["hover"]))
+    (hover,) = [t for t in fig.toolbar.tools if isinstance(t, DatashaderHoverTool)]
+    assert hover.point_tooltips == [("x", "@{x}"), ("y", "@{y}"), ("v", f"@{{{VALUES_COLUMN}}}")]
+
+
+def labelled(fig):
+    from datashader_bokeh import DatashaderLabels
+
+    return [r for r in fig.renderers if isinstance(r, DatashaderLabels)]
+
+
+def test_labels_true_labels_the_color_categories():
+    fig = hv.render(points(200, color="c", labels=True, datashade_threshold=0))
+    (r,) = ds_renderers(fig)
+    (labels,) = labelled(fig)
+    assert labels.points is r and labels.by is None and labels.fine_by is None
+    assert fig.renderers.index(labels) > fig.renderers.index(r)
+    # Labelling the color dimension by name reuses the renderer's category column too.
+    fig = hv.render(points(200, color="c", labels="c", datashade_threshold=0))
+    assert labelled(fig)[0].by is None
+
+
+def test_labels_by_another_dimension_with_fine_labels_and_options():
+    df = frame(300)
+    df["coarse"] = np.where(df.x > 0, "right", "left")
+    df["fine"] = df.coarse + np.where(df.y > 0, " top", " bottom")
+    el = hv.Points(df, ["x", "y"], ["v", "c", "coarse", "fine"]).opts(
+        color="v", labels="coarse", fine_labels="fine", label_options={"font_size": 16}, datashade_threshold=0
+    )
+    fig = hv.render(el)
+    (r,) = ds_renderers(fig)
+    (labels,) = labelled(fig)
+    assert r.agg == "mean"
+    assert labels.by == "_ds_label" and labels.categories == ["left", "right"]
+    assert labels.fine_by == "_ds_fine_label" and len(labels.fine_categories) == 4
+    assert labels.font_size == 16
+    codes = r.source.data["_ds_label"]
+    assert codes.dtype == np.int16 and (codes == (df.x > 0)).all()
+
+
+def test_labels_true_without_categories_warns(caplog):
+    with caplog.at_level(logging.WARNING):
+        fig = hv.render(points(200, labels=True, datashade_threshold=0))
+    assert not labelled(fig)
+    assert "labels=True needs a categorical color dimension" in caplog.text
+
+
+def test_labels_follow_the_renderer_across_swaps():
+    def make(n):
+        return points(n, color="c")
+
+    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[50, 500]).opts(labels=True, datashade_threshold=100)
+    plot = hv.renderer("bokeh").get_plot(dmap)
+    fig = plot.state
+    assert not labelled(fig)
+    plot.update((500,))
+    (r,) = ds_renderers(fig)
+    (labels,) = labelled(fig)
+    assert labels.points is r
+    plot.update((50,))
+    assert not labelled(fig) and not ds_renderers(fig)

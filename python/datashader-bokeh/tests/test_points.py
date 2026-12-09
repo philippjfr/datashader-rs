@@ -1,0 +1,309 @@
+"""Zoom-to-points: points_renderer draws the rows in view as markers when there are few of them."""
+
+import math
+
+import numpy as np
+import pytest
+from bokeh.embed import file_html
+from bokeh.models import ColumnDataSource
+from bokeh.plotting import figure
+from bokeh.resources import INLINE
+
+from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+from helpers import (
+    BACKENDS,
+    POINTS_STATE_JS,
+    hex_rgb,
+    in_view,
+    isolated_rows,
+    open_page,
+    pixel,
+    points_rows,
+    zoom,
+)
+
+N = 1_000_000
+SPARSE = 20_000
+NAMES = ["a", "b", "c", "d"]
+COLORS = ["#d62728", "#1f77b4", "#2ca02c", "#9467bd"]
+FULL = ((-10, 10), (-10, 10))
+# Views of the sparse uniform background, away from the dense cluster at the origin.
+SMALL = ((5, 7), (5, 7))
+LARGE = ((4, 8), (4, 8))
+
+
+def make_points(n=N, sparse=SPARSE):
+    """A dense cluster at the origin and a sparse uniform background over FULL."""
+    rng = np.random.default_rng(3)
+    dense = rng.normal(0, 0.5, (n - sparse, 2))
+    background = rng.uniform(-10, 10, (sparse, 2))
+    xy = np.concatenate([dense, background])
+    cat = rng.integers(0, len(NAMES), n).astype(np.int16)
+    return xy[:, 0], xy[:, 1], cat
+
+
+@pytest.fixture(scope="module")
+def data():
+    x, y, cat = make_points()
+    small, large = len(in_view(x, y, SMALL)), len(in_view(x, y, LARGE))
+    # LARGE holds more rows than the threshold but no more than 1.25 times it: markers shown
+    # for SMALL stay when zooming out to LARGE, and LARGE reached from FULL stays aggregated.
+    threshold = math.ceil(large / 1.1)
+    assert small <= threshold < large <= 1.25 * threshold
+    return {"x": x, "y": y, "cat": cat, "threshold": threshold}
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
+def built(request, server, pages_dir, data):
+    backend = request.param
+    source = ColumnDataSource({"x": data["x"], "y": data["y"], "cat": data["cat"]})
+    fig = figure(width=800, height=600, x_range=FULL[0], y_range=FULL[1])
+    renderer = DatashaderRenderer(
+        source=source, x="x", y="y", category="cat", categories=NAMES, color_key=COLORS, agg="count_cat",
+        backend=backend,
+    )  # fmt: skip
+    fig.renderers.append(renderer)
+    glyph = renderer.add_points(fig, threshold=data["threshold"], size=9, line_color=None)
+    fig.add_tools(DatashaderHoverTool(renderers=[renderer]))
+    assert glyph.data_source is not source
+    assert glyph.data_source.data == {"x": [], "y": [], "cat": []}
+    name = f"points_{backend}.html"
+    (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
+    return {"url": f"{server}/{name}", "backend": backend}
+
+
+@pytest.fixture
+def page(browser, built):
+    pg = open_page(browser, built["url"])
+    yield pg
+    pg.close()
+
+
+HOVER_JS = """() => {
+  const {view} = window.__ds()
+  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
+  const [tooltip] = tv.ttmodels.values()
+  const rows = [...tooltip.content.querySelectorAll("div")].filter(d => d.style.display == "table-row")
+  return {
+    visible: tooltip.position != null && rows.length > 0,
+    rows: rows.map(r => [r.children[0].textContent.replace(/: $/, ""), r.children[1].textContent.trim()]),
+    stats: {...tv.stats},
+  }
+}"""
+WAIT_HOVER = """(n) => {
+  const {view} = window.__ds()
+  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
+  return tv.stats.shown + tv.stats.hidden > n && !tv.reading && tv.pending == null
+}"""
+
+
+def hover_at(page, x, y):
+    """Moves the mouse to data point (x, y) and returns the hover tooltip."""
+    before = page.evaluate(HOVER_JS)["stats"]
+    sx, sy = page.evaluate(
+        """([x, y]) => {
+      const {view} = window.__ds()
+      return [view.frame.x_scale.compute(x), view.frame.y_scale.compute(y)]
+    }""",
+        [float(x), float(y)],
+    )
+    box = page.locator(".bk-Figure").first.bounding_box()
+    page.mouse.move(box["x"] + sx, box["y"] + sy)
+    page.wait_for_function(WAIT_HOVER, arg=before["shown"] + before["hidden"], timeout=10000)
+    return page.evaluate(HOVER_JS)
+
+
+def test_switches_to_markers_and_back(page, data):
+    state = page.evaluate(POINTS_STATE_JS)
+    assert not state["points_mode"] and state["shown"] == [] and state["drawn_rows"] == 0
+    frames = state["stats"]["frames"]
+
+    state = zoom(page, SMALL, switches=1)
+    expected = points_rows(data["x"], data["y"], SMALL, data["threshold"])
+    # The rows of a box around the view, so that zooming in and small pans need no others.
+    assert len(expected) > len(in_view(data["x"], data["y"], SMALL))
+    assert state["points_mode"]
+    assert state["shown"] == expected.tolist()
+    assert state["drawn_rows"] == len(expected)
+    assert state["marker_x"] == data["x"][expected].tolist()
+    assert state["stats"]["points_rows"] == len(expected)
+    into = state["stats"]
+    # Nothing was aggregated or shaded for the zoomed view.
+    assert state["stats"]["frames"] == frames
+    assert state["stats"]["aggregations"] == state["before"]["aggregations"]
+    # Each marker has its category's colour from color_key, at full opacity.
+    rows = np.intersect1d(isolated_rows(data, expected, 0.12), in_view(data["x"], data["y"], SMALL))
+    assert len(rows) >= 10
+    for row in rows[:10]:
+        rgba = pixel(page, data["x"][row], data["y"][row])
+        want = hex_rgb(COLORS[data["cat"][row]])
+        assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 3, (row, rgba, want)
+
+    state = zoom(page, FULL, switches=2)
+    assert not state["points_mode"]
+    assert state["shown"] == [] and state["drawn_rows"] == 0
+    assert state["stats"]["frames"] > frames
+    out = state["stats"]
+    print(
+        f"points ({page.evaluate('() => window.__ds().r.model.active_backend')}): {len(expected)} of {N} rows, "
+        f"pass {into['points_pass_ms']:.1f} ms, to markers {into['points_switch_ms']:.1f} ms, "
+        f"to image {out['points_switch_ms']:.1f} ms"
+    )
+    assert not page.errors, page.errors
+
+
+def test_hysteresis(page, data):
+    large = points_rows(data["x"], data["y"], LARGE, data["threshold"], hysteresis=True)
+    state = zoom(page, SMALL, switches=1)
+    assert state["points_mode"]
+    # More than the threshold, but within 1.25 times it: the markers stay.
+    state = zoom(page, LARGE, switches=1)
+    assert state["points_mode"] and state["shown"] == large.tolist()
+    state = zoom(page, FULL, switches=2)
+    assert not state["points_mode"]
+    # Coming from the aggregate, the same view stays aggregated.
+    state = zoom(page, LARGE, switches=2)
+    assert not state["points_mode"] and state["shown"] == []
+    assert state["stats"]["frames"] > state["before"]["frames"]
+    assert not page.errors, page.errors
+
+
+def test_selection_and_hover_on_markers(page, data):
+    frames = zoom(page, SMALL, switches=1)["stats"]["frames"]
+    visible = points_rows(data["x"], data["y"], SMALL, data["threshold"])
+    box = ((5, 6), (5, 7))
+    page.evaluate(
+        """([x0, x1, y0, y1]) => window.__ds().r.select_geometry({type: "rect", x0, x1, y0, y1})""",
+        [box[0][0], box[0][1], box[1][0], box[1][1]],
+    )
+    page.wait_for_function(
+        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
+        timeout=30000,
+    )
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["stats"]["local_selections"] == 1
+    selected = in_view(data["x"], data["y"], box)
+    assert state["selected"] == np.flatnonzero(np.isin(visible, selected)).tolist()
+    # Python's copy of the source never sees the markers' selection.
+    assert page.evaluate("() => window.__ds().r.model.source.selected.indices.length") == 0
+    assert state["points_mode"] and state["shown"] == visible.tolist()
+
+    # The hover tool describes the marker under the cursor: its row's values, codes as names.
+    row = int(np.intersect1d(isolated_rows(data, visible, 0.1), in_view(data["x"], data["y"], SMALL))[0])
+    aggregations = page.evaluate(POINTS_STATE_JS)["stats"]["aggregations"]
+    tip = hover_at(page, data["x"][row], data["y"][row])
+    assert tip["visible"] and tip["stats"]["last_row"] == row
+    assert dict(tip["rows"]) == {
+        "x": f"{data['x'][row]:.3f}",
+        "y": f"{data['y'][row]:.3f}",
+        "cat": NAMES[data["cat"][row]],
+    }
+    # Away from every marker there is no tooltip, and no aggregate was made for it.
+    tip = hover_at(page, 6.995, 5.005)
+    assert not tip["visible"]
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["points_mode"] and state["stats"]["frames"] == frames
+    assert state["stats"]["aggregations"] == aggregations
+
+    # Back on the image the selection lives in `selection` only.
+    state = zoom(page, FULL, switches=2)
+    assert state["selected"] == []
+    assert not page.errors, page.errors
+
+
+def test_markers_follow_patched_rows(page, data):
+    zoom(page, SMALL, switches=1)
+    visible = points_rows(data["x"], data["y"], SMALL, data["threshold"])
+    row, pos = int(visible[3]), 3
+    code = (int(data["cat"][row]) + 1) % len(NAMES)
+    page.evaluate("([row, code]) => window.__ds().r.model.source.patch(new Map([['cat', [[row, code]]]]))", [row, code])
+    page.wait_for_function(
+        """([pos, code]) => {
+      const {r} = window.__ds()
+      return !r.busy && r.model.points_renderer.data_source.get_column("cat")[pos] == code
+    }""",
+        arg=[pos, code],
+        timeout=30000,
+    )
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["points_mode"] and state["shown"] == visible.tolist()
+    assert not page.errors, page.errors
+
+
+def test_zooming_in_and_panning_within_the_box_keep_the_rows(page, data):
+    state = zoom(page, SMALL, switches=1)
+    shown, fills = state["shown"], state["stats"]["points_fills"]
+    # SMALL's box reaches a quarter of its size past each side.
+    for view in [((5.5, 6.5), (5.5, 6.5)), ((5.8, 6.3), (5.6, 6.1)), ((4.8, 6.8), (5.2, 7.2))]:
+        state = zoom(page, view)
+        assert state["points_mode"] and state["shown"] == shown
+        assert state["stats"]["points_fills"] == fills
+    # Past the box, the rows are found again for the new view.
+    view = ((7.0, 9.0), (5, 7))
+    state = zoom(page, view)
+    assert state["points_mode"] and state["stats"]["points_fills"] == fills + 1
+    assert state["shown"] == points_rows(data["x"], data["y"], view, data["threshold"], hysteresis=True).tolist()
+    assert not page.errors, page.errors
+
+
+def test_selection_away_from_the_markers(page, data):
+    warnings = []
+    page.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
+    state = zoom(page, SMALL, switches=1)
+    shown = state["shown"]
+    row = int(np.intersect1d(isolated_rows(data, np.array(shown), 0.12), in_view(data["x"], data["y"], SMALL))[0])
+    before = pixel(page, data["x"][row], data["y"][row])
+    page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: -9, x1: -8, y0: -9, y1: -8})")
+    page.wait_for_function(
+        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
+        timeout=30000,
+    )
+    for dx in (0.01, 0.02):
+        state = zoom(page, ((5 + dx, 7 + dx), (5, 7)))
+    # Every marker is drawn as not selected: one more, never drawn, row is the selected one.
+    assert state["points_mode"] and state["shown"] == shown
+    assert state["selected"] == [len(shown)]
+    assert math.isnan(state["marker_x"][-1]) and state["marker_x"][:-1] == data["x"][shown].tolist()
+    assert pixel(page, data["x"][row], data["y"][row]) != before
+    assert not [w for w in warnings if "out of bounds" in w], warnings
+    assert not page.errors, page.errors
+
+
+def test_hiding_the_renderer_hides_the_markers(page, data):
+    shown = zoom(page, SMALL, switches=1)["shown"]
+    row = int(np.intersect1d(isolated_rows(data, np.array(shown), 0.12), in_view(data["x"], data["y"], SMALL))[0])
+    marker = pixel(page, data["x"][row], data["y"][row])
+    page.evaluate("() => { window.__ds().r.model.visible = false }")
+    page.wait_for_function("() => window.__ds().r.model.points_renderer.data_source.get_length() == 0", timeout=30000)
+    page.wait_for_timeout(150)
+    state = page.evaluate(POINTS_STATE_JS)
+    assert not state["points_mode"] and state["drawn_rows"] == 0
+    assert pixel(page, data["x"][row], data["y"][row]) != marker
+    page.evaluate("() => { window.__ds().r.model.visible = true }")
+    page.wait_for_function("() => { const {r} = window.__ds(); return !r.busy && r.points_mode }", timeout=30000)
+    page.wait_for_timeout(150)
+    state = page.evaluate(POINTS_STATE_JS)
+    assert state["shown"] == shown and state["drawn_rows"] == len(shown)
+    assert pixel(page, data["x"][row], data["y"][row]) == marker
+    assert not page.errors, page.errors
+
+
+def test_failed_frame_leaves_the_markers(page, data):
+    """Zooming out of points mode to a view whose aggregate fails clears the markers and draws
+    the last image again, instead of leaving the markers of the view that was left."""
+    frames = zoom(page, SMALL, switches=1)["stats"]["frames"]
+    page.evaluate(
+        """() => {
+      const {r} = window.__ds()
+      r.points.aggregate = () => Promise.reject(new Error("forced aggregation failure"))
+    }"""
+    )
+    state = zoom(page, FULL, switches=2)
+    assert not state["points_mode"]
+    assert state["shown"] == [] and state["drawn_rows"] == 0 and state["marker_x"] == []
+    assert state["stats"]["frames"] == frames
+    # The first frame, of FULL, is drawn again: the dense cluster at the origin, an even mix of
+    # the four colours, is dark where the background and grid lines are near white.
+    rgba = pixel(page, 0.3, 0.3)
+    assert max(rgba[:3]) < 200, rgba
+    assert len(page.errors) == 1 and "forced aggregation failure" in page.errors[0], page.errors

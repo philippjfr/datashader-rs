@@ -111,6 +111,11 @@ TARGETS = {
         "sizes": {},
         "default_metric": ("frame_ms_median", "ms"),
     },
+    "colour_sums": {
+        "title": "count_cat mix frame, colour sums (cube in the run detail)",
+        "sizes": {},
+        "default_metric": ("sums_frame_ms", "ms"),
+    },
     "selection_to_python": {
         "title": "Selection reaches Python",
         "sizes": {10_000_000: {"goal": {"webgpu": ("<", 1000), "wasm": ("<", 1000)}}},
@@ -470,6 +475,25 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     )
                     out["first_view_expected"] = ctx["finite"]
                     out["correct"] = out["first_view_count"] == ctx["finite"]
+                elif scenario == "colour_sums":
+                    out = page.evaluate(
+                        "(a) => bench.colourSums(a)",
+                        {
+                            "backend": backend,
+                            "width": args.width,
+                            "height": args.height,
+                            "extent": ctx["extent"],
+                            "frames": args.frames,
+                            "warmup": 2,
+                            "hovers": args.repeats,
+                        },
+                    )
+                    sums = out["color_sum"]
+                    # The hovered counts come from the points, the cube's from its cells.
+                    out["correct"] = "error" not in sums and (
+                        "error" in out["count_cat"]
+                        or sums["hover_points"] == out["count_cat"]["hover_points"]
+                    )
                 elif scenario == "selection_render":
                     out = page.evaluate(
                         "(a) => bench.selectionRender(a)",
@@ -703,7 +727,9 @@ def main(argv=None):
     p.add_argument("--width", type=int, default=1200)
     p.add_argument("--height", type=int, default=800)
     p.add_argument("--frames", type=int, default=30, help="views in the pan/zoom path")
-    p.add_argument("--agg", choices=["count", "count_cat"], default="count", help="pan/zoom agg")
+    p.add_argument(
+        "--agg", choices=["count", "count_cat", "color_sum"], default="count", help="pan/zoom agg"
+    )
     p.add_argument(
         "--shading",
         choices=["mix", "predominance", "entropy"],

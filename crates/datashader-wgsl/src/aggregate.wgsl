@@ -15,7 +15,8 @@ struct Params {
   // View bounds relative to the origin, split into an f32 and the f32 of the remainder, so
   // xlo + xlo_lo is the f64 bound to about 48 bits. The lo parts are read only with PRECISE.
   xlo: f32, xhi: f32, xscale: f32, ncat: u32,
-  ylo: f32, yhi: f32, yscale: f32, vexp: i32,  // vexp: fixed-point exponent of sum, see sum_fixed()
+  // vexp: fixed-point exponent of sum, see sum_fixed(); cell_cat: the cell it counts.
+  ylo: f32, yhi: f32, yscale: f32, vexp: i32,
   xlo_lo: f32, xhi_lo: f32, ylo_lo: f32, yhi_lo: f32,
   // QUANT only: word of `aux` where the refined-tile bitmask starts (the point count), and
   // the f32 bits of the quantization step on each axis.
@@ -42,11 +43,14 @@ const ROWS: u32 = 64u;
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
 @group(0) @binding(2) var<storage, read> ys: array<f32>;
-// A placeholder when the points have no values.
+// A placeholder when the points have no values. color_sum reads the colour key here instead:
+// r, g, b of category k (0 to 255) at 3k, 3k + 1 and 3k + 2.
 @group(0) @binding(3) var<storage, read> vs: array<f32>;
 // Category codes as u32; negative codes wrap to large values and are skipped by `k >= ncat`.
 @group(0) @binding(4) var<storage, read> codes: array<u32>;
 // count, count_cat: one counter per cell (count_cat cell-major, [cell][cat]).
+// color_sum: four planes of width * height counters, the totals then the r, g and b sums.
+// cell_cat: ncat counters, the categories of the one cell P.vexp.
 // min, max: one order-preserving key per cell, 0 = empty (see min_key()).
 // sum: SUM_STRIDE words per cell, see sum_fixed().
 @group(0) @binding(5) var<storage, read_write> out: array<atomic<u32>>;
@@ -192,6 +196,35 @@ fn count_cat(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
   let j = c * P.ncat + k;
   if (j >= arrayLength(&out)) { return; }
   atomicAdd(&out[j], 1u);
+}
+
+// Colour sums: what count_cat shaded with the default colour mixing needs, in four planes
+// whatever ncat (datashader_core::color_sum).
+@compute @workgroup_size(WORKGROUP)
+fn color_sum(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP || g >= arrayLength(&codes)) { return; }
+  let c = cell(g);
+  if (c == SKIP) { return; }
+  let k = codes[g];
+  if (k >= P.ncat || 3u * k + 2u >= arrayLength(&vs)) { return; }
+  let n = P.width * P.height;
+  if (c >= n || 3u * n + c >= arrayLength(&out)) { return; }
+  atomicAdd(&out[c], 1u);
+  atomicAdd(&out[n + c], u32(vs[3u * k]));
+  atomicAdd(&out[2u * n + c], u32(vs[3u * k + 1u]));
+  atomicAdd(&out[3u * n + c], u32(vs[3u * k + 2u]));
+}
+
+// The per-category counts of the one cell P.vexp, for a hover over a color_sum aggregate.
+@compute @workgroup_size(WORKGROUP)
+fn cell_cat(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let g = point(gid, nw);
+  if (g == SKIP || g >= arrayLength(&codes)) { return; }
+  if (cell(g) != bitcast<u32>(P.vexp)) { return; }
+  let k = codes[g];
+  if (k >= P.ncat || k >= arrayLength(&out)) { return; }
+  atomicAdd(&out[k], 1u);
 }
 
 // Empty cells stay 0: max stores the key, min the inverted key, so both use atomicMax on a

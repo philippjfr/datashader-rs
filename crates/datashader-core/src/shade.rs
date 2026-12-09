@@ -383,7 +383,7 @@ pub fn shade_categorical(
 }
 
 /// Datashader's `_interpolate_alpha` for per-pixel totals of counts.
-fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
+pub(crate) fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
     let Some((scaled, span)) = scaled_totals(totals, opts) else {
         return vec![0; totals.len()];
     };
@@ -993,7 +993,7 @@ pub(crate) fn pmap<U: Send>(
 
 /// `np.nan_to_num(v).astype(np.uint8)` for values in `[0, 255]`.
 #[inline]
-fn to_u8(v: f64) -> u8 {
+pub(crate) fn to_u8(v: f64) -> u8 {
     if v.is_nan() {
         0
     } else {

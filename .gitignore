@@ -14,4 +14,5 @@ screenshots/
 .claude/
 examples/bokeh/demo.html
 examples/holoviews/points.html
+examples/holoviews/labels.html
 python/datashader-bokeh/extension/.bokeh
