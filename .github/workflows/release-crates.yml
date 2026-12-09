@@ -1,13 +1,11 @@
-# Publishes one crate to crates.io for a tag <crate>-v<version>, with trusted publishing.
-# Order: datashader-core first; datashader-wasm depends on it.
-# A datashader-wasm tag also runs release-npm.yml for the npm package.
+# Publishes datashader-core to crates.io for a tag datashader-core-v<version>, with trusted
+# publishing. datashader-wasm is released on npm only (release-npm.yml).
 name: Release crates
 
 on:
   push:
     tags:
       - "datashader-core-v*"
-      - "datashader-wasm-v*"
 
 permissions:
   contents: read

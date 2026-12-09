@@ -31,14 +31,13 @@ def jsonf(path):
 
 
 # The crates released on crates.io. The other workspace members are publish = false:
-# datashader-py ships as the datashader-rs wheel, datashader-wgpu and datashader-wgsl are
+# datashader-wasm is released on npm only, datashader-py ships as the datashader-rs wheel, datashader-wgpu and datashader-wgsl are
 # compiled into that wheel (and wgsl.js into datashader-js), and datashader-cuda is a benchmark
 # reference.
-PUBLISHED_CRATES = ("datashader-core", "datashader-wasm")
+PUBLISHED_CRATES = ("datashader-core",)
 
 CHANGELOGS = {
     "crate datashader-core": "crates/datashader-core/CHANGELOG.md",
-    "crate datashader-wasm": "crates/datashader-wasm/CHANGELOG.md",
     "npm datashader-wasm": "crates/datashader-wasm/CHANGELOG.md",
     "npm datashader-js": "js/datashader-js/CHANGELOG.md",
     "pypi datashader-rs": "crates/datashader-py/CHANGELOG.md",
@@ -109,10 +108,10 @@ def statements():
     return out
 
 
-# Tag prefix -> the packages that tag releases (datashader-wasm goes to crates.io and npm).
+# Tag prefix -> the packages that tag releases.
 TAGS = {
     "datashader-core": ["crate datashader-core"],
-    "datashader-wasm": ["crate datashader-wasm", "npm datashader-wasm"],
+    "datashader-wasm": ["npm datashader-wasm"],
     "datashader-js": ["npm datashader-js"],
     "datashader-rs": ["pypi datashader-rs"],
     "datashader-bokeh": ["pypi datashader-bokeh"],

@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.1 (unreleased)
+
+- `auto_strategy` no longer picks a tiled parallel layout for small inputs (below about 2M points) or where one grid pass is enough, which made `parallel=True` slower than a serial pass at about one point per pixel. Sparse counts keep u32 grids.
+
+## 0.1.0 (2026-12-09)
 
 First release.
 
