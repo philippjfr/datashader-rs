@@ -192,6 +192,20 @@ Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns
 
 When a `DynamicMap`, `HoloMap` or stream update crosses the threshold, the plot swaps the renderer, the hover tool and the legend in place and keeps the data source. `datashade_threshold=0` always uses the `DatashaderRenderer` and `None` never does. Without `register()`, `DatashaderPointPlot(element, renderer=hv.renderer("bokeh"), datashade_threshold=0)` builds the plot directly; the new options are only accepted by `.opts` once it is registered.
 
+### Rows on the server
+
+Above `server_threshold` rows (10,000,000 by default) the rows stay in Python whenever Python answers the browser: in a Bokeh server or `panel serve` session, and in a Jupyter kernel showing the plot through Panel's comms (`pn.extension()` and `pn.panel(...)`, or HoloViews' own notebook display). A `ViewportHybrid` then serves the `DatashaderRenderer` (see [Server aggregation](#server-aggregation)): wide views are aggregated on the server with datashader-rs, and a small view gets a box of rows around it that the browser aggregates itself, so pans and zooms inside the box need no round trip. The plot picks one of three modes by row count:
+
+| Rows | Drawn by |
+| --- | --- |
+| up to `datashade_threshold` (100,000) | HoloViews' scatter glyph |
+| up to `server_threshold` (10,000,000) | `DatashaderRenderer`, every row in the browser |
+| above `server_threshold`, with a server session or kernel | `DatashaderRenderer` with a `ViewportHybrid` |
+
+Without a live session (`hv.save`, `file_html`, embedded output), or without datashader-rs installed, every row goes to the browser as in the middle tier, with one warning. `server_threshold=None` always sends every row. `hybrid_options` passes further `ViewportHybrid` arguments such as `budget`, `min_margin` or `preview_frames` (`background=True` by default). Updates swap between the three modes in place, new data replaces the `ViewportHybrid`, and the end of a session stops it.
+
+Box and lasso selections are answered by the server with the rows of the whole element, which `Selection1D` streams receive as for client mode; `link_selections` works too, and holds a second copy for its selected layer as it does in the browser. Markers drawn inside a box report the element's row in their hover and show the selection, through the box's column of row positions (`DatashaderRenderer.row_column`). Labels (`labels=`) are only drawn where the browser holds the rows, so in this mode only inside a box. In a Bokeh server session a box goes out in chunks; through Jupyter comms it is sent whole, one message per column.
+
 `labels=True` adds a `DatashaderLabels` for the categorical colour dimension, and `labels="dim"` for another dimension; `fine_labels="dim"` names the finer dimension shown when a cluster fills the view, and `label_options` passes further `DatashaderLabels` properties:
 
 ```python
@@ -202,7 +216,7 @@ hv.Points(df, ["x", "y"], ["cell_type", "subtype"]).opts(
 
 [examples/holoviews/labels.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/labels.py) labels a single-cell embedding.
 
-Batched overlays (many `Points` in one `NdOverlay`) keep the scatter glyph, and the points are aggregated in the browser only: server aggregation (`aggregation="server"`, `ViewportHybrid`) is not wired into HoloViews. [examples/holoviews/points.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/points.py) draws 3 million points with four categories.
+Batched overlays (many `Points` in one `NdOverlay`) keep the scatter glyph. [examples/holoviews/points.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/points.py) draws 3 million points with four categories.
 
 Importing `holoviews.plotting.bokeh` imports Panel, whose models add an `es-module-shims` script to every page Bokeh renders afterwards; pages saved with `INLINE` resources then request it from `static/extensions/panel/`, which fails harmlessly when nothing serves it.
 

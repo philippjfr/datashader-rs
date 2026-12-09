@@ -30,8 +30,8 @@ REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
 sys.path.insert(0, str(TESTS))
 
-from conftest import GPU_ARGS  # noqa: E402
-from helpers import HELPER_JS  # noqa: E402
+from conftest import GPU_ARGS
+from helpers import HELPER_JS
 
 APP = textwrap.dedent(
     """
