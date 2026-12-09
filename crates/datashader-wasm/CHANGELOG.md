@@ -7,6 +7,7 @@ The crate on crates.io and the package on npm are released together under the sa
 First release.
 
 - `labelAnchors`, `labelParents` and `placeLabels`: datashader-core's `cluster_labels` over flat typed arrays.
+- `aggregate('predominance', ...)` and `aggregate('entropy_count', ...)` build the summaries of count_cat that the predominance and entropy shadings need without the count_cat aggregate (datashader-core's `category_passes`); `Points.categoryCells` and `summaryOfCells` build them from row shards.
 - `aggregate('color_sum', ...)` with `Points.setColorKey`: colour sums of count_cat in four planes, shaded by `shadeColorSum`; `Points.cellCounts` counts the categories of one pixel from the points.
 - `Points` columns allocated in WASM memory (`float32` offsets from a `float64` origin, or `float64`), with optional values and category codes, written in chunks or through live views.
 - `aggregate` for `count`, `sum`, `mean`, `min`, `max` and `count_cat`, returning typed arrays, plus `aggregateF64`.

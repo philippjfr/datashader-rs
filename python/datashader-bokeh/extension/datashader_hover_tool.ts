@@ -37,11 +37,16 @@ export type HoverStats = {
 
 // Aggregates whose empty cells are 0 rather than NaN.
 function counts(agg: string): boolean {
-  return agg == "count" || agg == "count_cat" || agg == "color_sum"
+  return agg == "count" || agg == "count_cat" || agg == "color_sum" || summary(agg)
 }
 
-// Whether a cell's values hold data: 0 is empty for count, count_cat and color_sum (whose
-// windows hold the totals), NaN for the value reductions.
+// The predominance and entropy summaries of count_cat: planes with the totals first.
+function summary(agg: string): boolean {
+  return agg == "predominance" || agg == "entropy_count"
+}
+
+// Whether a cell's values hold data: 0 is empty for count, count_cat, color_sum and the
+// summaries (whose windows hold the totals), NaN for the value reductions.
 function filled(agg: string, data: Uint32Array | Float32Array, offset: number, k: number): boolean {
   if (counts(agg)) {
     for (let i = 0; i < k; i++) {
@@ -262,8 +267,9 @@ export class DatashaderHoverToolView extends InspectToolView {
     } else {
       this.stats.cached++
     }
-    // Colour sums read their totals; the categories of the chosen cell are counted on demand.
-    const sums = aggregate.agg == "color_sum"
+    // Colour sums and summaries read their totals; the categories of the chosen cell are
+    // counted on demand.
+    const sums = aggregate.agg == "color_sum" || summary(aggregate.agg)
     const k = sums ? 1 : Math.max(aggregate.ncat, 1)
     const at = (c: number, r: number) => ((r - win.row)*win.width + (c - win.col))*k
     const value_at = async (c: number, r: number): Promise<number | Uint32Array> => {

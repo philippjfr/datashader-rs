@@ -251,6 +251,74 @@ export async function colourSums({ backend, width, height, extent, frames, warmu
 }
 
 /**
+ * count_cat drawn with the predominance and entropy shadings, from the per-category counts
+ * (agg 'count_cat', `ncat` words per pixel) and from the summaries built one category at a time
+ * ('predominance' and 'entropy_count'): for each, the first frame (for the summaries it groups
+ * the rows by category once), the full-extent frame (aggregate + shade + draw), the bytes per
+ * pixel held while aggregating and a hover (one cell's per-category counts: read from the
+ * counts, counted from the points for the summaries). An aggregate over the memory limit is
+ * reported as an error, as an app would see it.
+ */
+export async function summaries({ backend, width, height, extent, frames, warmup, hovers }) {
+  const ds = window.ds;
+  const pts = await uploadCols(backend);
+  const tgt = targets();
+  const { ncat } = window.cols;
+  const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+  const out = { ncat, width, height };
+  try {
+    const counts = await (await new ds.Canvas(view).points(pts, null, { agg: 'count' })).read();
+    const cells = Array.from(counts.keys())
+      .sort((p, q) => counts[q] - counts[p])
+      .slice(0, hovers)
+      .map((i) => [i % width, Math.floor(i / width)]);
+    for (const [shading, summary] of [['predominance', 'predominance'], ['entropy', 'entropy_count']]) {
+      for (const agg of [summary, 'count_cat']) {
+        const r = {};
+        out[`${shading}:${agg}`] = r;
+        try {
+          let t0 = performance.now();
+          (await frame(ds, pts, backend, view, tgt, agg, null, shading)).agg.destroy?.();
+          r.first_frame_ms = performance.now() - t0;
+          for (let i = 1; i < warmup; i++) (await frame(ds, pts, backend, view, tgt, agg, null, shading)).agg.destroy?.();
+          const frameMs = [];
+          const aggMs = [];
+          for (let i = 0; i < frames; i++) {
+            const f = await frame(ds, pts, backend, view, tgt, agg, null, shading);
+            frameMs.push(f.frame_ms);
+            aggMs.push(f.agg_ms);
+            f.agg.destroy?.();
+          }
+          r.frame_ms_median = med(frameMs);
+          r.agg_ms_median = med(aggMs);
+          const words = agg === 'count_cat' ? ncat : ds.SUMMARY_WORKING_WORDS[agg];
+          r.aggregate_mb = (width * height * words * 4) / 2 ** 20;
+          const kept = await new ds.Canvas(view).points(pts, null, { agg, keepOnGpu: backend === 'webgpu' });
+          const hoverMs = [];
+          let checked = 0;
+          for (const [col, row] of cells) {
+            t0 = performance.now();
+            const c = await kept.readCell(col, row);
+            hoverMs.push(performance.now() - t0);
+            if (c.length !== ncat) throw new Error(`readCell gave ${c.length} counts`);
+            checked += c.reduce((p, q) => p + q, 0);
+          }
+          r.hover_ms_median = med(hoverMs);
+          r.hover_points = checked;
+          kept.destroy?.();
+        } catch (e) {
+          r.error = String(e.message ?? e).split('\n')[0];
+        }
+      }
+    }
+    out.summary_frame_ms = out['predominance:predominance'].frame_ms_median ?? null;
+    return out;
+  } finally {
+    pts.destroy();
+  }
+}
+
+/**
  * Lasso over resident points: the bitmask of the rows inside `polygon` (interleaved data
  * coordinates). On WASM the spatial index is built once per dataset, so its build is timed on its
  * own and every lasso after it reuses it. WebGPU tests every resident point in one compute pass

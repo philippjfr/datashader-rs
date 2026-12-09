@@ -92,7 +92,17 @@ RUN_JS = """async ({backend, x, y, c, ncat, w, h, cells, gpu}) => {
 def run(page, backend, ncat, cells):
     x, y, c = dataset(ncat)
     enc = lambda a: [None if np.isnan(t) else float(t) for t in a]  # noqa: E731
-    args = dict(backend=backend, x=enc(x), y=enc(y), c=c.tolist(), ncat=ncat, w=W, h=H, cells=cells, gpu=backend == "webgpu")
+    args = dict(
+        backend=backend,
+        x=enc(x),
+        y=enc(y),
+        c=c.tolist(),
+        ncat=ncat,
+        w=W,
+        h=H,
+        cells=cells,
+        gpu=backend == "webgpu",
+    )
     return page.evaluate(RUN_JS, args)
 
 
