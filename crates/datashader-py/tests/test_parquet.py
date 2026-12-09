@@ -404,3 +404,33 @@ def test_pyarrow_reads_the_files(path):
     f = pq.ParquetFile(path)
     stats = f.metadata.row_group(0).column(0).statistics
     assert stats.has_min_max
+
+
+def test_files_written_by_other_tools(tmp_path):
+    """Uncompressed files with nullable columns without nulls, as pyarrow writes them, open;
+    compressed ones are refused with the reason."""
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    rng = np.random.default_rng(0)
+    n = 5000
+    t = pa.table(
+        {
+            "lon": rng.random(n).astype(np.float32),
+            "lat": rng.random(n).astype(np.float32),
+            "c": pa.array(rng.choice(["a", "b"], n)).dictionary_encode(),
+        }
+    )
+    pq.write_table(
+        t, tmp_path / "plain.parquet", compression="none", use_dictionary=["c"], row_group_size=1000
+    )
+    p = read_parquet(tmp_path / "plain.parquet", x="lon", y="lat")
+    np.testing.assert_array_equal(p.read("lon"), t["lon"].to_numpy())
+    np.testing.assert_array_equal(np.asarray(p.categories("c"))[p.read("c")], t["c"].to_pylist())
+    svc = AggregationService.from_parquet(p)
+    agg = svc.aggregate({"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8})
+    assert agg.sum() == n
+    pq.write_table(t, tmp_path / "snappy.parquet")
+    with pytest.raises(ValueError, match="compressed"):
+        read_parquet(tmp_path / "snappy.parquet", x="lon", y="lat")
+    with pytest.raises(ValueError, match="x="):
+        read_parquet(tmp_path / "plain.parquet")

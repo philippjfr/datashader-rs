@@ -38,9 +38,9 @@ from ._native import (
     _parquet_codes,
     _parquet_floats,
     _parquet_layout,
-    partitions,
     color_sum,
     mixing,
+    partitions,
     server_cell_counts,
     summary,
 )
@@ -196,13 +196,25 @@ def write_parquet(
 class ParquetPoints:
     """A Parquet file of points written by `write_parquet`, memory-mapped (see the module).
 
+    Other Parquet files open too when their columns are uncompressed, with one version 1 data
+    page per column chunk, numbers PLAIN-encoded without nulls and strings
+    dictionary-encoded; ``x`` and ``y`` name their coordinate columns when the file does not.
+    Row groups prune views only as well as their bounds are compact, which needs rows sorted
+    by location. Columns that cannot be read report why in `ValueError`.
+
+    `ParquetAggregationService` reads a dataset through this class's interface only: ``len``,
+    ``x_name``, ``y_name``, ``row_ids``, ``names``, `dtype`, `categories`, `column_range`,
+    ``bounds``, ``group_rows``, ``group_start``, ``row_groups``, ``extent``, `groups_box`,
+    `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
+    groups (pyarrow's, for compressed files) can stand in for it by providing the same.
+
     ``bounds`` is an ``(n_groups, 4)`` array of each row group's ``x0, x1, y0, y1`` (NaN for
     groups without a finite point), ``group_rows`` and ``group_start`` the rows of each group
     and the file row it starts at. Rows are numbered in file order; `original_rows` maps them
     to rows of the input. ``bytes_read`` and ``groups_read`` count the column chunks read.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, x: str | None = None, y: str | None = None):
         self.path = os.fspath(path)
         with open(self.path, "rb") as fh:
             if os.fstat(fh.fileno()).st_size == 0:
@@ -213,13 +225,24 @@ class ParquetPoints:
         self.num_rows: int = layout["num_rows"]
         self._fields = {f["name"]: f for f in layout["fields"]}
         self.metadata: dict = json.loads(layout["key_value"].get(METADATA_KEY, "{}"))
-        self.x_name: str = self.metadata.get("x", "x")
-        self.y_name: str = self.metadata.get("y", "y")
+        self.x_name: str = x or self.metadata.get("x", "x")
+        self.y_name: str = y or self.metadata.get("y", "y")
         row_ids = self.metadata.get("row_ids")
         self.row_ids: str | None = row_ids if row_ids in self._fields else None
         for name in (self.x_name, self.y_name):
-            if self.dtype(name) not in ("float32", "float64"):
-                raise ValueError(f"coordinate column {name!r} is {self.dtype(name)}")
+            f = self._fields.get(name)
+            if f is None:
+                raise ValueError(
+                    f"no coordinate column {name!r} in {self.path}; name it with x= or y="
+                )
+            if f["reason"] is not None:
+                raise ValueError(
+                    f"coordinate column {name!r} of {self.path} is not readable: {f['reason']}. "
+                    "Write the points with datashader_rs.write_parquet, or rewrite the file "
+                    "uncompressed with one data page per column chunk."
+                )
+            if f["type"] not in ("float32", "float64"):
+                raise ValueError(f"coordinate column {name!r} is {f['type']}, not float")
         self.group_rows = layout["group_rows"].astype(np.int64)
         self.group_start = layout["group_first_row"].astype(np.int64)
         fx, fy = self._fields[self.x_name], self._fields[self.y_name]
@@ -382,9 +405,9 @@ class ParquetPoints:
             yield groups[start:]
 
 
-def read_parquet(path) -> ParquetPoints:
+def read_parquet(path, *, x: str | None = None, y: str | None = None) -> ParquetPoints:
     """Memory-maps a Parquet file written by `write_parquet` (see `ParquetPoints`)."""
-    return ParquetPoints(path)
+    return ParquetPoints(path, x=x, y=y)
 
 
 class ParquetColumn:
@@ -552,8 +575,8 @@ def _combine(reduction: str, acc, part):
 
 
 class ParquetAggregationService(AggregationService):
-    """An `AggregationService` over a Parquet file written by `write_parquet` (a path or a
-    `ParquetPoints`), for datasets larger than memory.
+    """An `AggregationService` over a Parquet file written by `write_parquet` (a path, a
+    `ParquetPoints` or another reader with its interface), for datasets larger than memory.
 
     Every request reads only the row groups whose bounds meet its view (widened by a pixel, as
     the in-memory service widens its index lookups); a view holding more than
@@ -586,7 +609,7 @@ class ParquetAggregationService(AggregationService):
         memory_budget: int = 1 << 30,
         aliases: Mapping[str, str] | None = None,
     ):
-        self.points = source if isinstance(source, ParquetPoints) else read_parquet(source)
+        self.points = read_parquet(source) if isinstance(source, (str, os.PathLike)) else source
         p = self.points
         self.aliases = dict(aliases or {})
         for name in self.aliases.values():

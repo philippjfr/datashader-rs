@@ -72,8 +72,16 @@ Dictionary-encoded string columns read as int32 codes with `table.categories(nam
 ```python
 datashader_rs.write_parquet("census.parquet", x, y, {"race": race})  # race: a pandas Categorical
 svc = datashader_rs.AggregationService.from_parquet("census.parquet", origin="min")
-payload = svc.handle({"x_range": [x0, x1], "y_range": [y0, y1], "width": 1200,
-                      "height": 800, "reduction": "count_cat", "column": "race"})
+payload = svc.handle(
+    {
+        "x_range": [x0, x1],
+        "y_range": [y0, y1],
+        "width": 1200,
+        "height": 800,
+        "reduction": "count_cat",
+        "column": "race",
+    }
+)
 ```
 
 The aggregates equal those of an `AggregationService` over the same points in memory; selections and hovers answer with input rows. The files are uncompressed Parquet that pyarrow, DuckDB or polars read too. `read_parquet` opens one as a `ParquetPoints` for reading columns or row groups directly. datashader-bokeh's `ViewportHybrid` and `DatashaderPointPlot(source=...)` take these files as well.

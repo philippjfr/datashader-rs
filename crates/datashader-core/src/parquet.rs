@@ -970,11 +970,9 @@ fn stat(bytes: Option<&[u8]>, kind: &FieldKind) -> Option<f64> {
 
 /// The schema type of a leaf, or why it is not readable.
 fn leaf_kind(e: &Fields<'_>) -> FieldKind {
-    let optional = e.int(3) == Some(OPTIONAL as i64);
     let unsigned = e.int(6) == Some(CONVERTED_UINT_32 as i64);
     match e.int(1).map(|t| t as i32) {
         Some(T_BYTE_ARRAY) => FieldKind::Dictionary(Vec::new()),
-        _ if optional => FieldKind::Other("optional numeric columns are not supported".into()),
         Some(T_FLOAT) => FieldKind::F32,
         Some(T_DOUBLE) => FieldKind::F64,
         Some(T_INT32) if unsigned => FieldKind::U32,
@@ -984,8 +982,14 @@ fn leaf_kind(e: &Fields<'_>) -> FieldKind {
     }
 }
 
-/// The chunk of a field in one row group, from its metadata and page headers.
-fn read_chunk(buf: &[u8], meta: &Fields<'_>, kind: &mut FieldKind) -> Result<Chunk, String> {
+/// The chunk of a field in one row group, from its metadata and page headers. An `optional`
+/// field's data pages start with definition levels; numbers are readable only without nulls.
+fn read_chunk(
+    buf: &[u8],
+    meta: &Fields<'_>,
+    kind: &mut FieldKind,
+    optional: bool,
+) -> Result<Chunk, String> {
     if meta.int(4).unwrap_or(0) != 0 {
         return Err("compressed columns are not supported".into());
     }
@@ -1055,11 +1059,8 @@ fn read_chunk(buf: &[u8], meta: &Fields<'_>, kind: &mut FieldKind) -> Result<Chu
         return Err("data page out of bounds".into());
     }
     let encoding = dh.int(2).map(|e| e as i32);
-    let (values, levels) = if dictionary {
-        if !matches!(encoding, Some(ENC_RLE_DICTIONARY | ENC_PLAIN_DICTIONARY)) {
-            return Err("strings that are not dictionary-encoded are not supported".into());
-        }
-        // Optional (the writer's) columns have definition levels first.
+    let null_count = stats.and_then(|s| s.int(3)).map(|v| v.max(0) as u64);
+    let (start, levels) = if optional {
         let dl = buf.get(body..body + 4).ok_or("data page ends early")?;
         let dl = u32::from_le_bytes(dl.try_into().unwrap()) as usize;
         if dl + 4 > len {
@@ -1067,16 +1068,26 @@ fn read_chunk(buf: &[u8], meta: &Fields<'_>, kind: &mut FieldKind) -> Result<Chu
         }
         (body + 4 + dl, Some(body))
     } else {
+        (body, None)
+    };
+    let values = if dictionary {
+        if !matches!(encoding, Some(ENC_RLE_DICTIONARY | ENC_PLAIN_DICTIONARY)) {
+            return Err("strings that are not dictionary-encoded are not supported".into());
+        }
+        start
+    } else {
         if encoding != Some(ENC_PLAIN) {
             return Err("only PLAIN numbers are supported".into());
         }
+        if optional && null_count != Some(0) {
+            return Err("numeric columns with nulls are not supported".into());
+        }
         let width = kind.width().unwrap_or(0);
-        if len < num_values * width {
+        if body + len < start + num_values * width {
             return Err("data page is shorter than its values".into());
         }
-        (body, None)
+        start
     };
-    let null_count = stats.and_then(|s| s.int(3)).map(|v| v.max(0) as u64);
     let (min, max) = match stats {
         Some(s) => (
             stat(s.binary(6).or_else(|| s.binary(2)), kind),
@@ -1087,7 +1098,8 @@ fn read_chunk(buf: &[u8], meta: &Fields<'_>, kind: &mut FieldKind) -> Result<Chu
     Ok(Chunk {
         values,
         values_len: body + len - values,
-        levels,
+        // Numbers without nulls are read without their levels.
+        levels: levels.filter(|_| dictionary),
         num_values,
         null_count,
         min,
@@ -1122,11 +1134,13 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
         return Err(err("Parquet schema is empty"));
     }
     let mut fields = Vec::with_capacity(schema.len() - 1);
+    let mut optional = Vec::with_capacity(schema.len() - 1);
     for e in &schema[1..] {
         if e.int(5).unwrap_or(0) > 0 {
             return Err(err("nested Parquet columns are not supported"));
         }
         fields.push((e.string(4).unwrap_or_default(), leaf_kind(e)));
+        optional.push(e.int(3) == Some(OPTIONAL as i64));
     }
     let mut row_groups = Vec::new();
     let mut first_row = 0usize;
@@ -1140,7 +1154,7 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
             return Err(err("row group has the wrong number of columns"));
         }
         let mut chunks = Vec::with_capacity(cols.len());
-        for (c, (name, kind)) in cols.iter().zip(fields.iter_mut()) {
+        for ((c, (name, kind)), &optional) in cols.iter().zip(fields.iter_mut()).zip(&optional) {
             let meta = match c {
                 Value::Struct(f) => f.strukt(3),
                 _ => None,
@@ -1151,7 +1165,7 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
                     *kind = FieldKind::Other("column chunk without metadata".into());
                     Chunk::default()
                 }
-                (_, Some(m)) => match read_chunk(buf, m, kind) {
+                (_, Some(m)) => match read_chunk(buf, m, kind, optional) {
                     Ok(ch) if ch.num_values == rows => ch,
                     Ok(_) => {
                         *kind = FieldKind::Other(format!("{name}: repeated values"));

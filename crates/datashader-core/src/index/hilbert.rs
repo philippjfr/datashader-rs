@@ -272,7 +272,14 @@ pub fn aligned_partitions<T: Float>(
     }
     let finite = keys.partition_point(|&k| k != u64::MAX);
     let mut spans = Vec::new();
-    split_cell(&keys[..finite], 0, 2 * HILBERT_BITS, 0, max_rows, &mut spans);
+    split_cell(
+        &keys[..finite],
+        0,
+        2 * HILBERT_BITS,
+        0,
+        max_rows,
+        &mut spans,
+    );
     let mut start = finite;
     while start < keys.len() {
         let end = (start + max_rows).min(keys.len());
@@ -1011,10 +1018,15 @@ mod tests {
         for w in parts.windows(2) {
             assert_eq!(w[0].end, w[1].start);
         }
-        assert!(parts.iter().all(|p| p.end > p.start && p.end - p.start <= 500));
+        assert!(parts
+            .iter()
+            .all(|p| p.end > p.start && p.end - p.start <= 500));
         // The rows with a NaN coordinate (last in Hilbert order) are chunks of their own.
         let first_nan = (0..x.len()).find(|&i| !(x[i].is_finite() && y[i].is_finite()));
-        let tail = parts.iter().position(|p| Some(p.start) == first_nan).unwrap();
+        let tail = parts
+            .iter()
+            .position(|p| Some(p.start) == first_nan)
+            .unwrap();
         assert!(parts[tail..].iter().all(|p| p.bounds.x0 > p.bounds.x1));
         // Chunks are unions of cells: their boxes overlap far less than fixed-size chunks'.
         let area = |ps: &[RowPartition]| -> f64 {

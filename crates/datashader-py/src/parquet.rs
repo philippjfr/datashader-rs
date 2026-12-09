@@ -320,15 +320,12 @@ pub(crate) fn _parquet_floats<'py>(
         chunks.push(src);
     }
     let total: usize = counts.iter().map(|&n| n as usize).sum();
-    fn fill<T: Copy + Send>(
+    fn fill<T: Copy + Send + Default>(
         chunks: &[&[u8]],
         width: usize,
         total: usize,
         f: impl Fn(&[u8]) -> T + Sync,
-    ) -> Vec<T>
-    where
-        T: Default,
-    {
+    ) -> Vec<T> {
         let mut out = vec![T::default(); total];
         let mut parts = Vec::with_capacity(chunks.len());
         let mut rest = out.as_mut_slice();
@@ -351,14 +348,15 @@ pub(crate) fn _parquet_floats<'py>(
             f32::from_le_bytes(s.try_into().unwrap()) as f64
         }
     };
-    Ok(py.detach(|| match (origin, f64) {
-        (Some(o), _) => Out::F32(fill(&chunks, width, total, |s| (value(s) - o) as f32)),
-        (None, true) => Out::F64(fill(&chunks, width, total, value)),
-        (None, false) => Out::F32(fill(&chunks, width, total, |s| {
-            f32::from_le_bytes(s.try_into().unwrap())
-        })),
-    })
-    .into_py(py))
+    Ok(py
+        .detach(|| match (origin, f64) {
+            (Some(o), _) => Out::F32(fill(&chunks, width, total, |s| (value(s) - o) as f32)),
+            (None, true) => Out::F64(fill(&chunks, width, total, value)),
+            (None, false) => Out::F32(fill(&chunks, width, total, |s| {
+                f32::from_le_bytes(s.try_into().unwrap())
+            })),
+        })
+        .into_py(py))
 }
 
 enum Out {
