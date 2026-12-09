@@ -174,8 +174,9 @@ class ViewportHybrid:
 
     ``extra_columns`` names further columns of ``data`` sent unchanged with every box, such as the
     codes a :class:`~datashader_bokeh.DatashaderLabels` reads. ``row_column`` names a column added
-    to every box with each row's position in ``data`` (int32), set as the renderer's
-    ``row_column``, so markers drawn from a box report and show the dataset's rows.
+    to every box with each row's position in ``data`` (int32, made for each box rather than kept
+    for every row), set as the renderer's ``row_column``, so markers drawn from a box report and
+    show the dataset's rows.
 
     :meth:`serve_labels` answers a :class:`~datashader_bokeh.DatashaderLabels`' requests for the
     anchors of views the browser does not hold, from the service.
@@ -236,7 +237,9 @@ class ViewportHybrid:
         if row_column is not None:
             if self.rows >= 2**31:
                 raise ValueError(f"row_column needs fewer than 2**31 rows, got {self.rows}")
-            self.columns[row_column] = np.arange(self.rows, dtype=np.int32)
+            if row_column in self.columns:
+                raise ValueError(f"row_column {row_column!r} is already a column of the data")
+        self.row_column = row_column
         renderer.row_column = row_column
         self.closed = False
         self.background = background
@@ -278,7 +281,7 @@ class ViewportHybrid:
             service = _service(renderer, self.columns, names, self.origin)
         self._aggregate = aggregate or (lambda cols, request: service.handle(request))
         self.index = index if index is not None else service.index
-        renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
+        renderer.source.data = self._subset(np.arange(0))
         renderer.resident_region = None
         renderer.aggregation = "server"
         self.service = service
@@ -385,7 +388,7 @@ class ViewportHybrid:
 
     def _client_budget(self):
         r = self.renderer
-        extra = extra_bytes_per_row(r, self.columns, self.limits)
+        extra = extra_bytes_per_row(r, self._subset(np.arange(0)), self.limits)
         return client_budget(
             r.client_capabilities,
             r.agg,
@@ -471,12 +474,19 @@ class ViewportHybrid:
                 rows = _box_rows(self.index, box, self.rows)
                 if len(rows) != n:
                     raise RuntimeError(f"the index counted {n} rows in {box} but selected {len(rows)}")
-                self._pending = (box, {k: v[rows] for k, v in self.columns.items()}, prefetch)
+                self._pending = (box, self._subset(rows), prefetch)
                 log.debug("ViewportHybrid: sending %d rows in %s%s", n, box, " ahead" if prefetch else "")
             elif self._stream is not None and (widening or not self._on_its_way(xr, yr)):
                 # Zooming out of the box on its way, or panning off it: it is not needed.
                 self._pending = "cancel"
         return self._aggregate(self.columns, {**request, "origin": self.origin})
+
+    def _subset(self, rows):
+        """The columns of ``rows`` (sorted row numbers) as the browser gets them."""
+        subset = {k: v[rows] for k, v in self.columns.items()}
+        if self.row_column is not None:
+            subset[self.row_column] = np.asarray(rows, dtype=np.int32)
+        return subset
 
     def _on_its_way(self, x_range, y_range):
         """Whether a box still being sent holds the view's centre.

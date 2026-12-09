@@ -106,7 +106,8 @@ def _service(renderer, columns, names, origin):
 
         codes = columns[renderer.category]
         cats = names if names is not None else [str(i) for i in range(int(codes.max(initial=-1)) + 1)]
-        extra[renderer.category] = pd.Categorical.from_codes(codes.astype(np.int32), categories=cats)
+        # The int8 or int16 codes as they are: the service makes its own int32 copy.
+        extra[renderer.category] = pd.Categorical.from_codes(codes, categories=cats)
     return AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32", origin=origin)
 
 
