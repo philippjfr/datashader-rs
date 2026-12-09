@@ -254,6 +254,20 @@ def test_register_and_unregister_restore_the_pipeline():
     assert lookup[pd.DataFrame] is original
 
 
+def test_unregister_under_another_wrapper_keeps_falling_through():
+    df = _frame(n=1_000, seed=8, nans=False)
+    canvas = ds.Canvas(10, 10)
+    want = _reference(lambda: canvas.points(df, "x", "y", ds.first("v")))
+    lookup = bypixel.pipeline._lookup
+    outer = lookup[pd.DataFrame]
+    lookup[pd.DataFrame] = lambda *args, **kwargs: outer(*args, **kwargs)
+    try:
+        dsr.unregister()
+        xr.testing.assert_identical(canvas.points(df, "x", "y", ds.first("v")), want)
+    finally:
+        lookup[pd.DataFrame] = outer
+
+
 def test_accelerated_context_manager_nests():
     dsr.unregister()
     original = bypixel.pipeline._lookup[pd.DataFrame]

@@ -58,11 +58,11 @@ def register():
 
 def unregister():
     """Restore datashader's own pandas pipeline."""
-    global _original
     lookup = _lookup()
+    # `_original` stays set: a call already inside `_pipeline`, or a wrapper registered on
+    # top of it, still falls through to it.
     if lookup.get(pd.DataFrame) is _pipeline and _original is not None:
         lookup[pd.DataFrame] = _original
-    _original = None
 
 
 def is_registered():
