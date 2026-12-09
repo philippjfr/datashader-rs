@@ -210,6 +210,30 @@ fn summary<'py>(
         .into_any())
 }
 
+/// The colour sums of a `(height, width, ncat)` uint32 count grid: a `(4, height, width)`
+/// uint32 array with the totals and the sums of the red, green and blue components (0-255) of
+/// `colors[k]` over the counts, what count_cat's default colour mixing needs of each pixel
+/// (datashader-core's `CategoricalGrid::color_sum`). `colors` holds one colour per category,
+/// names, '#rrggbb' or `(r, g, b)`. The aggregate wire format sends it as `color_sum`.
+#[pyfunction]
+fn color_sum<'py>(
+    py: Python<'py>,
+    counts: PyReadonlyArray3<'py, u32>,
+    colors: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let colors = shade::colors(colors)?;
+    let [height, width, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
+    let grid = datashader_core::CategoricalGrid {
+        data: counts.as_array().iter().copied().collect(),
+        height,
+        width,
+        ncat,
+    };
+    let sums = py.detach(|| grid.color_sum(&colors)).map_err(value_error)?;
+    let shape = sums.shape();
+    Ok(PyArray1::from_vec(py, sums.data).reshape(shape)?.into_any())
+}
+
 /// `mixing(points_count_cat(...), measure)` in one call, without returning the counts.
 #[pyfunction]
 #[pyo3(signature = (
@@ -333,6 +357,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
     m.add_function(wrap_pyfunction!(mixing, m)?)?;
     m.add_function(wrap_pyfunction!(summary, m)?)?;
+    m.add_function(wrap_pyfunction!(color_sum, m)?)?;
     m.add_function(wrap_pyfunction!(points_mixing, m)?)?;
     m.add_function(wrap_pyfunction!(assign_label, m)?)?;
     m.add_function(wrap_pyfunction!(auto_strategy, m)?)?;

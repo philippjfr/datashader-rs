@@ -33,6 +33,7 @@ from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
     MAX_LEN,
     _bools,
+    check_cell_request,
     check_hover_request,
     check_selection_request,
     combine_selections,
@@ -40,7 +41,7 @@ from .selection import (
     encode_selection,
     hover_response,
 )
-from .wire import encode_aggregate, with_id
+from .wire import color_sums, encode_aggregate, sums_need_counts, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
@@ -108,12 +109,24 @@ def _check(names):
 
 def frame_bytes_per_pixel(agg, ncat, summary=None):
     """Bytes per pixel of a decoded server frame: 4 per plane, one plane per category of a
-    full count_cat aggregate, three for a predominance summary, two for entropy, one otherwise."""
+    full count_cat aggregate, four for colour sums, three for a predominance summary, two for
+    entropy, one otherwise."""
+    if summary == "color_sum":
+        return 4 * 4
     if summary == "predominance":
         return 3 * 4
     if summary == "entropy":
         return 2 * 4
     return max(1, ncat) * 4 if agg == "count_cat" else 4
+
+
+def uses_color_sums(ncat, width, height, max_pixels, max_bytes, min_categories):
+    """Whether a count_cat frame of ``ncat`` categories is sent as colour sums (4 planes) rather
+    than counts (``ncat`` planes): with at least ``min_categories`` categories (None: never).
+    Below that, counts are smaller on the wire, which matters more than the larger frame sums
+    would allow under ``max_bytes``. The size and caps are taken so the rule can grow; the
+    browser applies the same rule to size its request."""
+    return min_categories is not None and ncat >= 1 and ncat >= min_categories
 
 
 def capped_frame_size(width, height, max_pixels, max_bytes, bytes_per_pixel):
@@ -252,7 +265,10 @@ class DatashaderRenderer(Renderer):
         "width and height in device pixels, agg, values, category and categories. When a count_cat "
         "aggregate is shaded with predominance or entropy and no DatashaderHoverTool shows its per-category "
         "counts, also summary: the shading. The server may then answer with what that shading needs (wire "
-        "reductions 'predominance' and 'entropy_count', see datashader_rs.summary) or with the full aggregate.",
+        "reductions 'predominance' and 'entropy_count', see datashader_rs.summary) or with the full aggregate. "
+        "When count_cat is shaded with 'mix' and no positive color_baseline, summary 'color_sum' with "
+        "color_key (one [r, g, b] per category) and hover (whether a DatashaderHoverTool shows the "
+        "per-category counts): the server answers with colour sums where server_color_sum_categories says so.",
     )
     aggregate_response = Nullable(
         Bytes,
@@ -294,6 +310,18 @@ class DatashaderRenderer(Renderer):
         "(one plane per category of a count_cat aggregate, three for a predominance summary, two for "
         "entropy, one otherwise). The default is half the smallest storage binding WebGPU guarantees, "
         "so frames shade on the GPU. None for no limit.",
+    )
+    server_color_sum_categories = Nullable(
+        Int,
+        default=8,
+        help="Server mode, count_cat shaded with shading='mix' and no positive color_baseline: frames of at "
+        "least this many categories are sent as colour sums, 4 planes per pixel (the totals and the red, "
+        "green and blue sums of the color_key colours) instead of one per category, and shade to the same "
+        "pixels. They decode faster, fit max_server_bytes at a higher resolution and with many categories "
+        "take fewer bytes on the wire; with few categories the counts compress better. A DatashaderHoverTool "
+        "asks the server for a pixel's per-category counts (on_hover_request with cells); without that "
+        "callback such frames are sent as counts. A pixel holding at least ncat points everywhere (where "
+        "datashader's default color_baseline may not be 0) also gets the counts. None always sends counts.",
     )
     max_client_bytes = Nullable(
         Int,
@@ -546,7 +574,7 @@ class DatashaderRenderer(Renderer):
             self._selection_watching = True
             self.on_change("selection_request", lambda attr, old, new: self._answer_selection(new))
 
-    def on_hover_request(self, callback):
+    def on_hover_request(self, callback, *, cells=None):
         """Answers the browser's nearest-row hover requests (server mode) with ``callback(request)``.
 
         ``request`` is ``{"id", "x", "y", "max_dist", "k", "columns"}``, with ``columns`` this
@@ -554,8 +582,17 @@ class DatashaderRenderer(Renderer):
         [...]}}`` for the nearest rows, nearest first, or None; columns outside
         ``hover_columns`` are dropped. ``datashader_rs.AggregationService.nearest_rows``
         answers it.
+
+        ``cells(request)``, if given, answers a DatashaderHoverTool's question for the
+        per-category counts of one pixel of a colour-sum frame (see
+        ``server_color_sum_categories``): ``request`` is ``{"id", "x_range", "y_range", "width",
+        "height", "col", "row", "column"}``, the frame's ranges and size, the pixel (row 0 at
+        ``y_range[0]``) and the categorical column, and ``cells`` returns the counts, one per
+        category, or None. ``datashader_rs.AggregationService.cell_counts`` answers it. Without
+        it, count_cat frames shown by a hover tool are sent as counts.
         """
         self._hover_callback = callback
+        self._cells_callback = cells
         if not getattr(self, "_hover_watching", False):
             self._hover_watching = True
             self.on_change("hover_request", lambda attr, old, new: self._answer_hover(new))
@@ -609,6 +646,9 @@ class DatashaderRenderer(Renderer):
         self.selection_id = request["id"]
 
     def _answer_hover(self, request):
+        if isinstance(request, dict) and "cell" in request:
+            self._answer_cell(request)
+            return
         callback = getattr(self, "_hover_callback", None)
         if request is None or callback is None:
             return
@@ -620,6 +660,19 @@ class DatashaderRenderer(Renderer):
         result = callback(request)
         rows = {"rows": []} if result is None else result
         self.hover_response = hover_response(request["id"], rows, self.hover_columns)
+
+    def _answer_cell(self, request):
+        callback = getattr(self, "_cells_callback", None)
+        try:
+            request = check_cell_request(request, MAX_REQUEST_PX)
+        except ValueError as e:
+            log.warning("DatashaderRenderer: ignoring %s", e)
+            return
+        counts = None
+        if callback is not None and self.category is not None:
+            counts = callback({**request, "column": self.category})
+        counts = None if counts is None else [int(c) for c in np.asarray(counts).ravel()]
+        self.hover_response = {"id": request["id"], "counts": counts}
 
     def refresh(self):
         """Answers the last aggregate request again, after the server's data changed."""
@@ -655,9 +708,12 @@ class DatashaderRenderer(Renderer):
             **mine,
             "column": column,
         }
+        ncat = len(mine["categories"] or ())
         if mine["agg"] == "count_cat" and self.shading != "mix" and request.get("summary") == self.shading:
             checked["summary"] = self.shading
-        ncat = len(mine["categories"] or ())
+        elif request.get("summary") == "color_sum" and self._color_sums_allowed(request, ncat, width, height):
+            checked["summary"] = "color_sum"
+            checked["color_key"] = [[int(v) for v in c] for c in request["color_key"]]
         size = capped_frame_size(
             width,
             height,
@@ -669,6 +725,33 @@ class DatashaderRenderer(Renderer):
             log.debug("DatashaderRenderer: capping a %dx%d aggregate request to %dx%d", width, height, *size)
             checked["width"], checked["height"] = size
         return checked
+
+    def _color_sums_allowed(self, request, ncat, width, height):
+        """Whether a checked count_cat request offering colour sums gets them: shaded with
+        'mix' and no positive color_baseline, a colour per category, hovers answered, and
+        ``uses_color_sums``."""
+        key = request.get("color_key")
+        baseline = self.color_baseline
+        ok = (
+            self.agg == "count_cat"
+            and self.shading == "mix"
+            and (baseline is None or baseline <= 0)
+            and isinstance(key, list)
+            and len(key) == ncat
+            and all(
+                isinstance(c, list)
+                and len(c) == 3
+                and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255 for v in c)
+                for c in key
+            )
+        )
+        if not ok:
+            return False
+        if request.get("hover") and getattr(self, "_cells_callback", None) is None:
+            return False
+        return uses_color_sums(
+            ncat, width, height, self.max_server_pixels, self.max_server_bytes, self.server_color_sum_categories
+        )
 
     def _answer(self, request):
         callback = getattr(self, "_aggregate_callback", None)
@@ -706,7 +789,12 @@ class DatashaderRenderer(Renderer):
             if isinstance(result, bytes | bytearray | memoryview):
                 buf = with_id(result, rid)
             else:
-                buf = encode_aggregate(result, request["agg"], request["x_range"], request["y_range"], id=rid)
+                agg, ncat = request["agg"], None
+                if request.get("summary") == "color_sum" and np.ndim(getattr(result, "values", result)) == 3:
+                    sums = color_sums(result, request["color_key"])
+                    if not sums_need_counts(sums[0], sums_ncat := np.shape(result)[2]):
+                        result, agg, ncat = sums, "color_sum", sums_ncat
+                buf = encode_aggregate(result, agg, request["x_range"], request["y_range"], id=rid, ncat=ncat)
             self.aggregate_response = buf
             self.stage_counts["answers"] += 1
         for callback in getattr(self, "_answered_callbacks", ()):

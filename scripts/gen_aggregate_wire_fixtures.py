@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from datashader_rs import encode_aggregate, summary
+from datashader_rs import color_sum, encode_aggregate, summary
 
 OUT = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "aggregate-wire"
 NAN = float("nan")
@@ -36,6 +36,8 @@ def cases():
     yield "min_f64_no_filters", mn, "min", {"filters": 0, "level": 6}
     yield "predominance", summary(cat, "predominance"), "predominance", {"ncat": 3}
     yield "entropy_count", summary(cat, "entropy"), "entropy_count", {"ncat": 3}
+    key = [(228, 26, 28), (55, 126, 184), (77, 175, 74)]
+    yield "color_sum", color_sum(cat, key), "color_sum", {"ncat": 3}
 
 
 def jsonable(v):
@@ -50,7 +52,7 @@ def main():
         data = encode_aggregate(agg, reduction, x_range, y_range, id=1000 + i, **opts)
         (OUT / f"{name}.dsag").write_bytes(data)
         flat = agg.ravel()
-        if reduction in ("predominance", "entropy_count"):
+        if reduction in ("predominance", "entropy_count", "color_sum"):
             totals = agg[0]
             nonempty = totals[totals > 0].astype(np.float64)
         elif agg.dtype == np.uint32:

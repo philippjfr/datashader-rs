@@ -18,7 +18,7 @@ import type {DocumentEvent} from "@bokehjs/document/events"
 import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
 import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
-import type {Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
+import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 // x0, x1, y0, y1 in data coordinates.
@@ -49,8 +49,12 @@ export type AggregateRequest = {
   category: string | null
   categories: string[] | null
   // Set on count_cat requests shaded with predominance or entropy: what that shading needs
-  // of each pixel is enough. A server may still answer with the full aggregate.
-  summary?: "predominance" | "entropy"
+  // of each pixel is enough. A server may still answer with the full aggregate. "color_sum"
+  // on count_cat shaded with mix when uses_color_sums expects colour sums: the colours to sum
+  // in color_key, and in hover whether a DatashaderHoverTool will ask for a pixel's counts.
+  summary?: "predominance" | "entropy" | "color_sum"
+  color_key?: ds.RGB[]
+  hover?: boolean
 }
 
 export type RenderStats = {
@@ -155,7 +159,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private overview: (Frame & {key: string}) | null = null
   private overview_gen = 0
   // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
-  private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace}>()
+  private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace,
+    colors: ds.RGB[] | null}>()
   private last_key: string | null = null
   private _bounds: Rect | null = null
   // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
@@ -195,6 +200,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly local_index = new LocalIndex(() => [this.column(this.model.x), this.column(this.model.y)])
   private readonly selections = new ServerQueries<ArrayBuffer>()
   private readonly hovers = new ServerQueries<HoverRows>()
+  // Per-category counts of one pixel of a colour-sum frame, asked of the server.
+  private readonly cell_hovers = new ServerQueries<Uint32Array>()
   // The selection this view made or accepted last, written back if an older answer lands.
   private current_selection: {id: number, buf: ArrayBuffer | null} | null = null
   // Timing of the answers to the latest aggregate requests: each aggregate and any rows sent with
@@ -470,6 +477,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.local_index.invalidate()
     this.selections.cancel()
     this.hovers.cancel()
+    this.cell_hovers.cancel()
     this.cancel_request()
     this.request_key = null
     this.drop_handoff()
@@ -744,6 +752,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       rows: Array.from((fields.rows ?? []) as ArrayLike<number>),
       data: plain(fields.data) as Dict<unknown[]>,
     }
+    if ("counts" in fields) {
+      const counts = fields.counts as ArrayLike<number> | null
+      if (counts != null && this.cell_hovers.answer(fields.id as number, Uint32Array.from(counts))) {
+        this.stats.server_hovers++
+      }
+      return
+    }
     if (this.hovers.answer(fields.id as number, rows)) {
       this.stats.server_hovers++
     }
@@ -979,12 +994,21 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }, REFINE_MS)
       }
     }
-    const summary = this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
-    const {max_server_pixels, max_server_bytes} = this.model
-    ;[w, h] = capped_frame_size(w, h, max_server_pixels, max_server_bytes, frame_bytes_per_pixel(agg, categories?.length ?? 0, summary))
+    const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
+    const ncat = categories?.length ?? 0
+    const color_key = this.offers_color_sums() &&
+      uses_color_sums(ncat, w, h, max_server_pixels, max_server_bytes, server_color_sum_categories)
+      ? this.color_key_rgb(ncat) : null
+    const sums = color_key != null
+    const summary = sums ? "color_sum" : this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
+    ;[w, h] = capped_frame_size(w, h, max_server_pixels, max_server_bytes, frame_bytes_per_pixel(agg, ncat, summary))
     const request: Omit<AggregateRequest, "id"> = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
     if (summary != null) {
       request.summary = summary
+    }
+    if (color_key != null) {
+      request.color_key = color_key
+      request.hover = this.hover_shows_counts()
     }
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
@@ -1007,9 +1031,47 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (agg != "count_cat" || shading == "mix") {
       return false
     }
+    return !this.hover_shows_counts()
+  }
+
+  private hover_shows_counts(): boolean {
     const tools = this.plot_view.model.toolbar.tools as {type: string, renderers?: unknown}[]
-    return !tools.some((t) => t.type.endsWith("DatashaderHoverTool") &&
+    return tools.some((t) => t.type.endsWith("DatashaderHoverTool") &&
       (t.renderers == "auto" || (Array.isArray(t.renderers) && t.renderers.includes(this.model))))
+  }
+
+  // Colour sums shade count_cat exactly where the default colour mixing weighs the counts
+  // linearly: shading mix and no positive color_baseline (see datashader-js color_sum).
+  private offers_color_sums(): boolean {
+    const {agg, shading, color_baseline, server_color_sum_categories} = this.model
+    return agg == "count_cat" && shading == "mix" && (color_baseline == null || color_baseline <= 0) &&
+      server_color_sum_categories != null
+  }
+
+  // The categories' colours as [r, g, b], what a colour-sum frame is summed with; null for a
+  // color_key that does not name every category, which shading reports.
+  private color_key_rgb(ncat: number): ds.RGB[] | null {
+    const {colorKey, categoryNames} = this.shade_options()
+    try {
+      return ds.resolveColorKey(colorKey ?? null, ncat, categoryNames ?? this.model.categories)
+    } catch {
+      return null
+    }
+  }
+
+  // The per-category counts of one pixel of a colour-sum frame from the server; its total when
+  // the server does not answer. Empty pixels need no question.
+  private async server_cell_counts(aggregate: ds.Aggregate, col: number, row: number): Promise<Uint32Array | number> {
+    const total = aggregate.data![row*aggregate.width + col]
+    if (total == 0) {
+      return new Uint32Array(aggregate.ncat)
+    }
+    const cell = {x_range: aggregate.xRange, y_range: aggregate.yRange, width: aggregate.width, height: aggregate.height, col, row}
+    this.stats.hover_requests++
+    const counts = await this.cell_hovers.request((id) => {
+      this.model.hover_request = {id, cell} satisfies CellRequest
+    }, HOVER_TIMEOUT_MS)
+    return counts ?? total
   }
 
   // RendererView.paint() marks the view finished after every paint; in server mode it is
@@ -1050,7 +1112,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           this.sent.delete(old)
         }
       }
-      this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace})
+      this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null})
       this.model.aggregate_request = {id, ...request}
     }, REQUEST_DEBOUNCE_MS)
   }
@@ -1088,8 +1150,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const arrived = performance.now()
     this.decoding++
     try {
+      // Colour sums are summed with the colours of their request; a push has none and takes the
+      // current ones.
+      const sent = header_id == NO_ID ? null : this.sent.get(Number(header_id))
+      const colors = sent?.colors ?? this.color_key_rgb(this.model.categories?.length ?? 0)
       // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
-      const aggregate = await ds.aggregateFromWire(buf, {worker: true})
+      const aggregate = await ds.aggregateFromWire(buf, {worker: true, colors})
+      if (aggregate.agg == "color_sum") {
+        aggregate.cellCounts = async (col, row) => await this.server_cell_counts(aggregate, col, row) as Uint32Array
+      }
       this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
       const wire_id = aggregate.wire.id
@@ -1752,10 +1821,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.aggregations++
       }
       let aggregate = this.aggregate
-      // A summary only shades with the shading it was asked for: the aggregate asked for after
-      // the shading changed replaces it.
+      // A summary only shades with the shading it was asked for, and colour sums only with mix
+      // and no positive color_baseline: the aggregate asked for after the change replaces them.
       const summary_shading = aggregate?.agg == "predominance" ? "predominance" : aggregate?.agg == "entropy_count" ? "entropy" : null
-      if (aggregate == null || (summary_shading != null && model.shading != summary_shading)) {
+      const sums_unshadable = aggregate?.agg == "color_sum" &&
+        (model.shading != "mix" || (model.color_baseline != null && model.color_baseline > 0))
+      if (aggregate == null || sums_unshadable || (summary_shading != null && model.shading != summary_shading)) {
         return
       }
       if (this.server) {
@@ -1776,7 +1847,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.aggregations += 2
       }
       const t1 = performance.now()
-      const opts = this.shade_options()
+      // A server's colour sums shade with the colours they were summed with, until the frame
+      // asked for with a new color_key replaces them.
+      const opts = this.server && aggregate.agg == "color_sum" ? {...this.shade_options(), colorKey: null} : this.shade_options()
       let bitmap: ImageBitmap
       if (this.sel_aggs != null) {
         const {selected, unselected} = this.sel_aggs
@@ -1841,6 +1914,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.local_index.invalidate()
     this.selections.cancel()
     this.hovers.cancel()
+    this.cell_hovers.cancel()
     this.cancel_request()
     if (this.received_timer != null) {
       clearTimeout(this.received_timer)
@@ -1868,8 +1942,12 @@ const REFINE_MS = 300
 const STAGE_TRACE = 200
 
 // Bytes per pixel of a server frame once decoded: a 4-byte plane per category of a full
-// count_cat, per plane of a summary, and one otherwise (datashader-js shades floats as f32).
-function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominance" | "entropy"): number {
+// count_cat, per plane of colour sums or a summary, and one otherwise (datashader-js shades
+// floats as f32).
+function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominance" | "entropy" | "color_sum"): number {
+  if (summary == "color_sum") {
+    return 4*4
+  }
   if (summary == "predominance") {
     return 3*4
   }
@@ -1908,6 +1986,15 @@ function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
     return (Math.max(1, ncat) + 1)*4
   }
   return agg == "sum" || agg == "mean" ? 5*4 : 4
+}
+
+// Whether a count_cat frame of ncat categories comes as colour sums: with at least
+// min_categories categories. Below that, counts are smaller on the wire, which matters more than
+// the larger frame sums would allow under max_bytes. DatashaderRenderer.uses_color_sums in Python
+// is the same rule.
+function uses_color_sums(ncat: number, _w: number, _h: number, _max_pixels: number | null, _max_bytes: number | null,
+    min_categories: number | null): boolean {
+  return min_categories != null && ncat >= 1 && ncat >= min_categories
 }
 
 // The largest size with the aspect of w x h whose pixels and bytes stay within the caps;
@@ -2098,6 +2185,7 @@ export namespace DatashaderRenderer {
     server_pixel_ratio: p.Property<number | null>
     max_server_pixels: p.Property<number | null>
     max_server_bytes: p.Property<number | null>
+    server_color_sum_categories: p.Property<number | null>
     max_client_bytes: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
@@ -2112,7 +2200,7 @@ export namespace DatashaderRenderer {
     selection_color: p.Property<Color | null>
     nonselection_color: p.Property<Color | null>
     nonselection_alpha: p.Property<number>
-    hover_request: p.Property<HoverRequest | null>
+    hover_request: p.Property<HoverRequest | CellRequest | null>
     hover_response: p.Property<unknown>
     hover_columns: p.Property<string[] | null>
     points_renderer: p.Property<GlyphRenderer | null>
@@ -2167,6 +2255,7 @@ export class DatashaderRenderer extends Renderer {
       server_pixel_ratio: [ Nullable(Float), null ],
       max_server_pixels: [ Nullable(Int), 4_000_000 ],
       max_server_bytes: [ Nullable(Int), 64*2**20 ],
+      server_color_sum_categories: [ Nullable(Int), 8 ],
       max_client_bytes: [ Nullable(Int), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],

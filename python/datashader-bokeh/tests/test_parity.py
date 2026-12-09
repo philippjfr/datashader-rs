@@ -38,7 +38,8 @@ except ImportError:
         raise
     pytest.skip("datashader_rs is not built (pixi run -e rust build)", allow_module_level=True)
 
-AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
+# count_cat_sums: count_cat with the server sending colour sums (server_color_sum_categories=1).
+AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "count_cat_sums"]
 # WebGPU bins with the same float32 rule, but WGSL leaves the rounding of its arithmetic to the
 # GPU, so a point within rounding of a pixel edge may land in the neighbouring cell: counts
 # keep their totals and at most this many cells differ. In deep zooms where it reads the
@@ -97,6 +98,8 @@ APP = textwrap.dedent(
 
     args = {{k: v[0].decode() for k, v in curdoc().session_context.request.arguments.items()}}
     name, agg, mode = args["dataset"], args["agg"], args["mode"]
+    sums = agg.endswith("_sums")
+    agg = agg.removesuffix("_sums")
     data = parity.dataset(name)
     x0, x1, y0, y1 = parity.bounds(name)
     w, h = parity.FRAME
@@ -104,7 +107,8 @@ APP = textwrap.dedent(
     kw = dict(x="x", y="y", values="v", category="cat", categories=parity.CATEGORIES, agg=agg, how="linear",
               origin=data_origin(data["x"], data["y"]))
     if mode == "server":
-        r = DatashaderRenderer(aggregation="server", data_bounds=(x0, x1, y0, y1), backend=args["backend"], **kw)
+        r = DatashaderRenderer(aggregation="server", data_bounds=(x0, x1, y0, y1), backend=args["backend"],
+                               server_color_sum_categories=1 if sums else 8, **kw)
         ncat = len(parity.CATEGORIES)
         codes = np.where(data["cat"] < ncat, data["cat"], -1)
         cat = pd.Categorical.from_codes(codes, categories=parity.CATEGORIES)
@@ -165,7 +169,7 @@ def near(a, b, agg, cells=WEBGPU_EDGE_CELLS):
         return False
     if cells is None:
         return True
-    if agg in ("count", "count_cat") and a.sum(dtype=np.int64) != b.sum(dtype=np.int64):
+    if agg in ("count", "count_cat", "count_cat_sums") and a.sum(dtype=np.int64) != b.sum(dtype=np.int64):
         return False
     if a.dtype.kind == "f":
         diff = ~(np.isclose(a, b, rtol=1e-6, atol=0) | (np.isnan(a) & np.isnan(b)))
@@ -201,11 +205,15 @@ def test_server_and_client_draw_the_same(browser, parity_server, name, agg, back
         assert origin[:2] == list(origin[2]), origin
         assert srv.evaluate(STATE_JS)["active_backend"] == "server"
         failures = []
+        sums_seen = 0
         for i, (xr, yr) in enumerate(parity.views(name)):
             if i:
                 set_view(client, xr, yr)
                 set_view(srv, xr, yr)
             (a, ma), (b, mb) = drawn(client), drawn(srv)
+            if agg == "count_cat_sums":
+                assert srv.evaluate("() => window.__ds().r.aggregate.agg") in ("color_sum", "count_cat")
+                sums_seen += srv.evaluate("() => window.__ds().r.aggregate.agg") == "color_sum"
             assert ma["xRange"] == mb["xRange"] and ma["yRange"] == mb["yRange"], (i, ma, mb)
             if not same(a, b):
                 precise = gpu_precise(xr, yr, a.shape[1], a.shape[0], origin[2])
@@ -226,6 +234,8 @@ def test_server_and_client_draw_the_same(browser, parity_server, name, agg, back
                         f"by up to {int(levels.max())} levels"
                     )
         assert not failures, failures
+        # Dense views of every category get the counts (see server_color_sum_categories).
+        assert agg != "count_cat_sums" or sums_seen > 0
         assert not client.errors, client.errors
         assert not srv.errors, srv.errors
     finally:

@@ -17,8 +17,8 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
-from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel
-from datashader_bokeh.wire import decode_aggregate, encode_aggregate
+from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel, uses_color_sums
+from datashader_bokeh.wire import color_sums, decode_aggregate, encode_aggregate
 from helpers import AS_SUMS_JS, FRAME_JS, HELPER_JS, bokeh_serve, grab_frame
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -157,6 +157,121 @@ def test_requests_over_the_caps_are_scaled_down():
     r = DatashaderRenderer(agg="count_cat", max_server_pixels=None, max_server_bytes=None, **kw)
     [seen] = answered(r, request(width=4000, height=3000))
     assert (seen["width"], seen["height"]) == (4000, 3000)
+
+
+CATS = [f"c{i}" for i in range(10)]
+KEY = [[i * 20, 255 - i * 20, (i * 77) % 256] for i in range(10)]
+
+
+def sums_renderer(**kw):
+    return DatashaderRenderer(
+        aggregation="server", x="x", y="y", agg="count_cat", category="cat", categories=CATS, **kw
+    )
+
+
+def sums_request(**kw):
+    return request(
+        **{"categories": CATS, "values": None, "summary": "color_sum", "color_key": KEY, "hover": False, **kw}
+    )
+
+
+def answered_sums(r, req):
+    seen = []
+    r.on_aggregate_request(lambda q: seen.append(q) or np.zeros((q["height"], q["width"], 10), np.uint32))
+    r.aggregate_response = None
+    r._answer(req)
+    return seen
+
+
+def test_color_sum_rule():
+    assert frame_bytes_per_pixel("count_cat", 77, "color_sum") == 16
+    # From min_categories on; fewer categories stay counts even where the byte cap bites.
+    assert uses_color_sums(8, 10, 10, None, None, 8) and not uses_color_sums(7, 10, 10, None, None, 8)
+    assert not uses_color_sums(5, 2930, 1780, 4_000_000, 64 * 2**20, 8)
+    assert uses_color_sums(5, 2930, 1780, 4_000_000, 64 * 2**20, 5)
+    assert not uses_color_sums(4, 2930, 1780, None, 2**20, 8)
+    assert not uses_color_sums(77, 10, 10, None, None, None) and uses_color_sums(1, 10, 10, None, None, 1)
+    # Sized for sums by the browser, the request still gets them from the server.
+    w, h = capped_frame_size(2930, 1780, 4_000_000, 64 * 2**20, 16)
+    assert uses_color_sums(8, w, h, 4_000_000, 64 * 2**20, 8)
+
+
+def test_color_sums_are_sent_for_many_categories():
+    r = sums_renderer()
+    [seen] = answered_sums(r, sums_request(width=8, height=6))
+    assert seen["summary"] == "color_sum" and seen["color_key"] == KEY
+    header, sums = decode_aggregate(r.aggregate_response)
+    # The callback's count_cat cube is turned into colour sums.
+    assert header["agg"] == "color_sum" and header["ncat"] == 10 and sums.shape == (4, 6, 8)
+    # Capped at 16 bytes per pixel, not 4 per category.
+    r = sums_renderer(max_server_pixels=None, max_server_bytes=16 * 500)
+    [seen] = answered_sums(r, sums_request(width=400, height=300))
+    assert seen["summary"] == "color_sum" and 450 < seen["width"] * seen["height"] <= 500
+
+
+@pytest.mark.parametrize(
+    "renderer,req",
+    [
+        ({"server_color_sum_categories": None}, {}),
+        ({"server_color_sum_categories": 11}, {}),
+        ({"color_baseline": 1.0}, {}),
+        ({"shading": "predominance"}, {}),
+        ({}, {"color_key": KEY[:9]}),
+        ({}, {"color_key": [[256, 0, 0]] + KEY[1:]}),
+        ({}, {"color_key": [["#fff", 0, 0]] + KEY[1:]}),
+        ({}, {"color_key": "#ff0000"}),
+        # A hover tool will ask for counts and nobody answers it.
+        ({}, {"hover": True}),
+    ],
+)
+def test_counts_are_sent_where_sums_are_not_allowed(renderer, req):
+    r = sums_renderer(**renderer)
+    [seen] = answered_sums(r, sums_request(width=8, height=6, **req))
+    assert seen.get("summary") != "color_sum" and "color_key" not in seen
+    assert decode_aggregate(r.aggregate_response)[0]["agg"] == "count_cat"
+
+
+def test_dense_frames_keep_the_counts():
+    # Every pixel holds every category: datashader's default color_baseline may not be 0.
+    r = sums_renderer()
+    r.on_aggregate_request(lambda q: np.ones((q["height"], q["width"], 10), np.uint32))
+    r._answer(sums_request(width=8, height=6))
+    assert decode_aggregate(r.aggregate_response)[0]["agg"] == "count_cat"
+
+
+def test_cell_requests_are_answered_with_counts():
+    r = sums_renderer()
+    asked = []
+    r.on_hover_request(lambda q: None, cells=lambda q: asked.append(q) or np.arange(10))
+    cell = {"x_range": [0, 4], "y_range": [0, 3], "width": 8, "height": 6, "col": 7, "row": 0}
+    r._answer_hover({"id": 5, "cell": cell})
+    assert asked == [{"id": 5, **cell, "column": "cat"}]
+    assert r.hover_response == {"id": 5, "counts": list(range(10))}
+    # A hover tool's sums frames are allowed once someone answers its cells.
+    [seen] = answered_sums(r, sums_request(width=8, height=6, hover=True))
+    assert seen["summary"] == "color_sum"
+    for bad in ({**cell, "col": 8}, {**cell, "width": 0}, {**cell, "x_range": [1, 1]}, {**cell, "row": 1.5}):
+        r.hover_response = None
+        r._answer_hover({"id": 6, "cell": bad})
+        assert r.hover_response is None
+    # Without a cells callback the answer says so.
+    r = sums_renderer()
+    r.on_hover_request(lambda q: None)
+    r._answer_hover({"id": 7, "cell": cell})
+    assert r.hover_response == {"id": 7, "counts": None}
+
+
+def test_color_sums_of_a_cube():
+    rng = np.random.default_rng(1)
+    counts = rng.integers(0, 50, (5, 7, 10)).astype(np.uint32)
+    sums = color_sums(counts, KEY)
+    key = np.array(KEY)
+    assert sums.shape == (4, 5, 7) and sums.dtype == np.uint32
+    np.testing.assert_array_equal(sums[0], counts.sum(-1))
+    for c in range(3):
+        np.testing.assert_array_equal(sums[c + 1], (counts * key[:, c]).sum(-1))
+    header, back = decode_aggregate(encode_aggregate(sums, "color_sum", (0, 1), (0, 1), ncat=10))
+    assert header["agg"] == "color_sum" and np.array_equal(back, sums)
 
 
 class TickDoc:
@@ -550,14 +665,16 @@ APP = textwrap.dedent(
     agg = args["agg"][0].decode()
     shading = args["shading"][0].decode() if "shading" in args else "mix"
     hover = args.get("hover", [b"1"])[0] == b"1"
+    sums = args.get("sums", [b"0"])[0] == b"1"
     backend = args.get("backend", [b"auto" if mode == "server" else b"cpu"])[0].decode()
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
     kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear",
-              shading=shading)
+              shading=shading, server_color_sum_categories=1 if sums else 8)
     def answer(request):
         counts = server_stub.aggregate(data, request)
         kind = request.get("summary")
-        if kind is None:
+        # The renderer turns the counts into the colour sums the request asks for.
+        if kind is None or kind == "color_sum":
             return counts
         reduction = "predominance" if kind == "predominance" else "entropy_count"
         return encode_aggregate(server_stub.summary(counts, kind), reduction, request["x_range"], request["y_range"],
@@ -566,6 +683,11 @@ APP = textwrap.dedent(
     if mode == "server":
         r = DatashaderRenderer(aggregation="server", data_bounds=(-4, 4, -3, 4), backend=backend, **kw)
         r.on_aggregate_request(lambda request: answer(request))
+        cell_request = dict(agg="count_cat", category="cat", categories=["a", "b", "c"])
+        r.on_hover_request(
+            lambda request: None,
+            cells=lambda q: server_stub.aggregate(data, {{**q, **cell_request}})[q["row"], q["col"]],
+        )
     else:
         r = DatashaderRenderer(source=ColumnDataSource(data), backend=backend, **kw)
     fig.renderers.append(r)
@@ -611,6 +733,8 @@ def hover_text(pg, sx, sy):
         ("count", "mix", True),
         ("mean", "mix", True),
         ("count_cat", "mix", True),
+        # Colour sums from the server; the hover tool asks it for each pixel's counts.
+        ("count_cat_sums", "mix", True),
         # With the hover tool showing per-category counts, the full aggregate is asked for.
         ("count_cat", "predominance", True),
         # Without it, the per-pixel summary.
@@ -624,7 +748,9 @@ def hover_text(pg, sx, sy):
 )
 def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hover):
     url, _ = agg_server
-    query = f"agg={agg}&shading={shading}&hover={int(hover)}"
+    sums = agg == "count_cat_sums"
+    agg = agg.removesuffix("_sums")
+    query = f"agg={agg}&shading={shading}&hover={int(hover)}&sums={int(sums)}"
     client = open_raw(browser, f"{url}?mode=client&{query}")
     srv = open_raw(browser, f"{url}?mode=server&backend=cpu&{query}")
     # The client aggregates the summary its shading needs; the server sends it unless the
@@ -652,6 +778,8 @@ def test_server_mode_matches_client_mode(browser, agg_server, agg, shading, hove
                 if not summary or shading == "entropy":
                     a.pop("hash"), b.pop("hash")
             assert a == b, (i, a, b)
+            if agg == "count_cat" and shading == "mix":
+                assert srv.evaluate("() => window.__ds().r.aggregate.agg") == ("color_sum" if sums else "count_cat")
             pc, gc = grab_frame(client)
             ps, gs = grab_frame(srv)
             assert gc["xr"] == gs["xr"] and gc["yr"] == gs["yr"]
@@ -753,3 +881,21 @@ def test_server_frames_shade_on_the_gpu(browser, agg_server, agg, shading, toler
     finally:
         gpu.close()
         cpu.close()
+
+
+@pytest.mark.parametrize("change", [{"shading": "predominance"}, {"color_baseline": 1.0}])
+def test_style_changes_wait_for_the_counts_of_a_color_sum_frame(browser, agg_server, change):
+    """A colour-sum frame is not shaded with a style it cannot reproduce; the counts asked for
+    after the change replace it."""
+    url, _ = agg_server
+    srv = open_raw(browser, f"{url}?mode=server&backend=cpu&agg=count_cat&shading=mix&hover=1&sums=1")
+    try:
+        srv.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        assert srv.evaluate("() => window.__ds().r.aggregate.agg") == "color_sum"
+        n = srv.evaluate("() => window.__ds().r.stats.frames")
+        srv.evaluate("(change) => Object.assign(window.__ds().r.model, change)", change)
+        srv.wait_for_function(WAIT_SETTLED, arg=n, timeout=30000)
+        assert srv.evaluate("() => window.__ds().r.aggregate.agg") == "count_cat"
+        assert not srv.errors, srv.errors
+    finally:
+        srv.close()

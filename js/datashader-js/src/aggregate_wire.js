@@ -8,9 +8,11 @@ export const AGGREGATE_WIRE_HEADER_BYTES = 96;
 export const AGGREGATE_WIRE_MAX_BYTES = 2 ** 31;
 
 const MAGIC = [0x44, 0x53, 0x41, 0x47]; // "DSAG"
-const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat', 'entropy', 'purity', 'predominance', 'entropy_count'];
+const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat', 'entropy', 'purity', 'predominance', 'entropy_count', 'color_sum'];
 /** u32 planes per pixel of the summaries of a count_cat aggregate. */
 export const SUMMARY_PLANES = Object.freeze({ predominance: 3, entropy_count: 2 });
+/** u32 planes per pixel of every planar aggregate: the summaries and the colour sums. */
+const PLANES = Object.freeze({ ...SUMMARY_PLANES, color_sum: 4 });
 const DTYPES = ['uint32', 'float32', 'float64'];
 const DTYPE_SIZE = [4, 4, 8];
 const CODECS = ['none', 'deflate'];
@@ -21,13 +23,13 @@ const FILTER_SHUFFLE = 2;
  * @typedef {object} AggregateWireHeader
  * @property {number} version
  * @property {number} headerBytes
- * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} reduction
+ * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat' | 'entropy' | 'purity' | 'predominance' | 'entropy_count' | 'color_sum'} reduction
  * @property {'uint32' | 'float32' | 'float64'} dtype
  * @property {'none' | 'deflate'} codec
  * @property {number} filters Bitmask: 1 delta, 2 byte shuffle.
  * @property {number} width
  * @property {number} height
- * @property {number} ncat 0 for a (height, width) grid, the number of categories for count_cat and the summaries.
+ * @property {number} ncat 0 for a (height, width) grid, the number of categories for count_cat, the summaries and color_sum.
  * @property {bigint} id Request id echoed by the server.
  * @property {[number, number]} xRange
  * @property {[number, number]} yRange
@@ -71,7 +73,7 @@ export function readAggregateHeader(buf) {
   if (!reduction) throw new Error(`unknown reduction code ${bytes[8]}`);
   if (!dtype) throw new Error(`unknown dtype code ${bytes[9]}`);
   if (!codec) throw new Error(`unknown codec ${bytes[10]}`);
-  const planes = SUMMARY_PLANES[/** @type {keyof typeof SUMMARY_PLANES} */ (reduction)] ?? 0;
+  const planes = PLANES[/** @type {keyof typeof PLANES} */ (reduction)] ?? 0;
   const counts = reduction === 'count' || reduction === 'count_cat' || planes > 0;
   if (counts !== (dtype === 'uint32')) throw new Error(`${reduction} aggregates cannot be ${dtype}`);
   if (filters & ~(FILTER_DELTA | FILTER_SHUFFLE)) throw new Error(`unknown filter bits ${filters}`);
@@ -81,11 +83,10 @@ export function readAggregateHeader(buf) {
   const ncat = dv.getUint32(20, true);
   const categorical = reduction === 'count_cat' || planes > 0;
   if (categorical !== ncat > 0) {
-    throw new Error('ncat must be positive for count_cat and the summaries and 0 otherwise');
+    throw new Error('ncat must be positive for count_cat, the summaries and color_sum and 0 otherwise');
   }
-  if (planes > 0 && (ncat > 256 || filters & FILTER_DELTA)) {
-    throw new Error('a summary has at most 256 categories and no delta filter');
-  }
+  if (planes > 0 && filters & FILTER_DELTA) throw new Error('a summary or colour sums take no delta filter');
+  if (reduction in SUMMARY_PLANES && ncat > 256) throw new Error('a summary has at most 256 categories');
   const rawBytes = Number(dv.getBigUint64(80, true));
   const payloadBytes = Number(dv.getBigUint64(88, true));
   // Exact as a double up to 2^53, far above the size limit checked next.
@@ -219,7 +220,8 @@ function typed(header, raw, narrowed) {
  * (height, width, ncat) for count_cat, with row 0 at yRange[0]; float aggregates keep NaN
  * for empty cells. The summaries are planes of height * width words: predominance the
  * totals, the totals minus the largest counts and the dominant categories, entropy_count the
- * totals and the entropies in 12 bits. The id is a BigInt.
+ * totals and the entropies in 12 bits; color_sum holds the totals and the red, green and blue
+ * sums of the category colours. The id is a BigInt.
  *
  * With `worker: true` the payload is inflated and unfiltered in a shared Web Worker, so the
  * calling thread never blocks on it; the compressed payload is copied there and the decoded

@@ -18,7 +18,8 @@ answers a view with a few contiguous row ranges. `partitions` gives each chunk's
 `points_count_split` counts selected and unselected rows as two categories per pixel.
 `mixing` and `points_mixing` reduce per-category counts to the entropy or purity of each
 pixel, for checking how well batches or samples mix in an embedding; `summary` reduces them
-to what the predominance and entropy shadings need.
+to what the predominance and entropy shadings need, and `color_sum` to the colour sums that
+datashader's default colour mixing needs.
 `assign_label` writes a label into the selected rows of an int32 code column in place, for
 live labeling followed by a `points_count_cat` re-render.
 `cluster_label_anchors` finds where to label the categories of a coarse count grid (one anchor
@@ -41,6 +42,7 @@ from ._native import (
     auto_strategy,
     category_counts,
     cluster_label_anchors,
+    color_sum,
     column_percentile_span,
     column_stats,
     decode_aggregate,
@@ -76,6 +78,7 @@ __all__ = [
     "auto_strategy",
     "category_counts",
     "cluster_label_anchors",
+    "color_sum",
     "column_percentile_span",
     "column_stats",
     "decode_aggregate",

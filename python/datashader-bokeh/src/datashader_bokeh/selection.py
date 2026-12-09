@@ -235,6 +235,28 @@ def check_hover_request(request, columns):
     return {"id": rid, "x": x, "y": y, "max_dist": max_dist, "k": k, "columns": list(columns or [])}
 
 
+def check_cell_request(request, max_px):
+    """A DatashaderHoverTool's request for the per-category counts of one pixel of a frame,
+    rebuilt from checked fields; raises ``ValueError``. Returns ``{"id", "x_range", "y_range",
+    "width", "height", "col", "row"}``."""
+    try:
+        rid = _request_id(request["id"])
+        cell = request["cell"]
+        x_range = [_finite(v) for v in cell["x_range"]]
+        y_range = [_finite(v) for v in cell["y_range"]]
+        width, height, col, row = (cell[k] for k in ("width", "height", "col", "row"))
+        sizes = (width, height, col, row)
+        if not all(isinstance(n, int) and not isinstance(n, bool) for n in sizes):
+            raise ValueError("width, height, col and row must be integers")
+        if len(x_range) != 2 or len(y_range) != 2 or x_range[0] == x_range[1] or y_range[0] == y_range[1]:
+            raise ValueError("the ranges must be non-empty pairs")
+        if not (0 < width <= max_px and 0 < height <= max_px and 0 <= col < width and 0 <= row < height):
+            raise ValueError("the cell must lie in a frame of at most max_px pixels a side")
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"invalid cell request: {e}") from None
+    return {"id": rid, "x_range": x_range, "y_range": y_range, "width": width, "height": height, "col": col, "row": row}
+
+
 def _plain(v):
     v = v.item() if isinstance(v, np.generic) else v
     if isinstance(v, float) and not math.isfinite(v):

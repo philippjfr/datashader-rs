@@ -16,18 +16,18 @@ A fixed header, then the payload. All integers and floats are little-endian.
 | 0      | 4 bytes  | magic           | `DSAG` |
 | 4      | u16      | version         | 1 |
 | 6      | u16      | header_bytes    | Offset of the payload; 96 in v1. Readers skip to it, so later versions can append header fields. |
-| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy, 7 purity, 8 predominance, 9 entropy_count |
+| 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy, 7 purity, 8 predominance, 9 entropy_count, 10 color_sum |
 | 9      | u8       | dtype           | 0 uint32, 1 float32, 2 float64 |
 | 10     | u8       | codec           | 0 none, 1 deflate (zlib stream, RFC 1950) |
 | 11     | u8       | filters         | Bitmask: 1 delta, 2 byte shuffle |
 | 12     | u32      | width           | |
 | 16     | u32      | height          | |
-| 20     | u32      | ncat            | 0 for a `(height, width)` grid; the number of categories for count_cat, predominance and entropy_count |
+| 20     | u32      | ncat            | 0 for a `(height, width)` grid; the number of categories for count_cat, predominance, entropy_count and color_sum |
 | 24     | u64      | id              | Request id, echoed so the client can drop stale responses |
 | 32     | f64 x 2  | x_range         | Range covered by the columns |
 | 48     | f64 x 2  | y_range         | Range covered by the rows; row 0 is `y_range[0]` (datashader orientation) |
 | 64     | f64 x 2  | span            | Min and max over non-empty cells, NaN if every cell is empty |
-| 80     | u64      | raw_bytes       | Size of the decoded payload: `height * width * max(ncat, 1) * dtype size`, or `height * width * planes * 4` for a summary |
+| 80     | u64      | raw_bytes       | Size of the decoded payload: `height * width * max(ncat, 1) * dtype size`, or `height * width * planes * 4` for a summary or color_sum |
 | 88     | u64      | payload_bytes   | Size of the payload as stored |
 | 96     | bytes    | payload         | |
 
@@ -50,6 +50,16 @@ shading equals that of the counts. entropy_count has two: the totals and the nor
 entropy as `floor(e * 4095 + 0.5)`. They take at most 256 categories, no delta filter, and
 `span` is that of the totals. On census frames of 5 categories, predominance is 64 to 75% of
 the count_cat bytes on the wire and entropy_count 70 to 88%.
+
+color_sum is what count_cat shaded with datashader's default colour mixing needs: four uint32
+planes laid out like a summary's, the totals and the sums over the categories of the count
+times the red, green and blue components (0-255) of the category's colour. The colours are not
+in the frame; the client sends them with its request and keeps them. Shading the sums gives the
+pixels of shading the counts as long as the `color_baseline` clips no count, which holds for
+any baseline at or below 0 and for datashader's default once some pixel holds fewer points
+than there are categories. Like the summaries it takes no delta filter and `span` is that of
+the totals; `ncat` may be any positive count. Its size does not grow with the categories: a
+900x546 frame of the 77-category fetal atlas is 7.9 MB decoded where count_cat is 151 MB.
 
 A cell is non-empty for `span` when its count is above 0, its float value is not NaN, or,
 for count_cat, the sum of its categories is above 0. The span lets the client set up a

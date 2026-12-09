@@ -7,6 +7,7 @@ datashader-rs on PyPI.
 First release.
 
 - `cluster_label_anchors` and `label_parents`: where to label the categories of a count grid (one anchor per dense region, at its density peak, optionally with a fine level), the same anchors as datashader-wasm's `labelAnchors`.
+- `color_sum(counts, colors)` and `AggregationService` count_cat requests with `"summary": "color_sum"` and a `color_key`, answered with the colour sums of those colours (counts where datashader's default `color_baseline` may not be 0); `server.aggregate(..., reduction="color_sum", colors=)` builds them from the points on the CPU backend. `AggregationService.cell_counts` counts one pixel's categories for a hover.
 - `summary(counts, kind)` and `gpu.Points.summary`, and `AggregationService` requests with `"summary": "predominance"` or `"entropy"`, answered with that summary (`CategorySummary`) instead of the count_cat counts; the GPU backend computes it on the device and reads back two or three words a pixel.
 - `Pyramid` over numpy columns, and `AggregationService.pyramid` / `AggregationService.preview`: an instant aggregate from the pyramid, exact on cells at most twice a pixel, sent ahead of the exact aggregate (`pyramid_budget`, 256 MB by default).
 - `read_ipc` reads Arrow IPC streams and files without pyarrow into numpy arrays that view the input; `points_aggregate`, `points_count_cat`, `points_count_split` and `auto_strategy` take float32 as well as float64 columns.

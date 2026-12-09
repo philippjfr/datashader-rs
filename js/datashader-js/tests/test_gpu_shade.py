@@ -213,6 +213,60 @@ def test_uploaded_aggregate_shades_like_one_made_on_the_gpu(ds_page):
         assert r["diff"] == 0, (key, r)
 
 
+def test_uploaded_color_sums_shade_like_ones_made_on_the_gpu(ds_page):
+    """Colour sums from a server (a CPU aggregate with the colours they were summed with) shade
+    on the device to the same pixels as colour sums WebGPU made."""
+    res = ds_page.evaluate(
+        """async () => {
+          const n = 200000, x = new Float64Array(n), y = new Float64Array(n);
+          const c = new Uint8Array(n);
+          let s = 5; const r = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+          for (let i = 0; i < n; i++) { x[i] = r() * r(); y[i] = r(); c[i] = (r() * 12) | 0; }
+          const pts = await ds.upload(x, y, null, {backend: 'webgpu', categories: c, ncat: 12});
+          const cv = new ds.Canvas({width: 160, height: 120, xRange: [0, 1], yRange: [0, 1], backend: 'webgpu'});
+          const out = {};
+          for (const how of ['eq_hist', 'log', 'linear']) {
+            const a = await cv.points(pts, null, {agg: 'color_sum', keepOnGpu: true});
+            const g = await ds.shadeGpuToImageData(a, {how});
+            const data = (await a.read()).slice();
+            const {width, height, xRange, yRange, ncat, colors} = a;
+            const cpu = new ds.Aggregate({data, width, height, xRange, yRange, ncat, colors, agg: 'color_sum', backend: 'server'});
+            const up = await ds.uploadAggregate(cpu);
+            const u = await ds.shadeGpuToImageData(up, {how});
+            let diff = 0, on = 0;
+            for (let i = 0; i < g.data.length; i++) { diff += g.data[i] !== u.data[i]; on += g.data[i] !== 0; }
+            out[how] = {diff, on};
+            a.destroy();
+            up.destroy();
+          }
+          pts.destroy();
+          return out;
+        }"""
+    )
+    for how, r in res.items():
+        assert r["on"] > 0 and r["diff"] == 0, (how, r)
+
+
+def test_upload_aggregate_rejects_frames_larger_than_a_texture(ds_page):
+    """The device has the adapter's largest texture size, and a frame wider than that is refused
+    with a RangeError, which the renderer takes as one frame to shade on the CPU."""
+    res = ds_page.evaluate(
+        """async () => {
+          const ctx = await ds.gpuContextForTests();
+          const max = ctx.device.limits.maxTextureDimension2D;
+          const make = (width) => new ds.Aggregate({data: new Uint32Array(width), width, height: 1, agg: 'count',
+                                                    xRange: [0, 1], yRange: [0, 1], backend: 'server'});
+          let error = null;
+          try { await ds.uploadAggregate(make(max + 1)); } catch (e) { error = [e.name, e.message]; }
+          const ok = await ds.uploadAggregate(make(max));
+          ok.destroy();
+          return {max, adapter: ctx.adapter.limits.maxTextureDimension2D, error};
+        }"""
+    )
+    assert res["max"] == res["adapter"], res
+    assert res["error"][0] == "RangeError" and "maxTextureDimension2D" in res["error"][1], res
+
+
 def test_upload_aggregate_rejects_categorical_floats(ds_page):
     msg = ds_page.evaluate(
         """async () => {

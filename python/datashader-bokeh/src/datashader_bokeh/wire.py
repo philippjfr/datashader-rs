@@ -12,14 +12,14 @@ offset type  field
 4      u16   version (1)
 6      u16   header size; readers skip to it, so later versions can append fields
 8      u8    reduction: 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy,
-             7 purity, 8 predominance, 9 entropy_count
+             7 purity, 8 predominance, 9 entropy_count, 10 color_sum
 9      u8    dtype: 0 u32, 1 f32, 2 f64
 10     u8    codec: 0 none, 1 deflate (a zlib stream)
 11     u8    filters: 1 wrapping u32 delta with stride ``max(ncat, 1)``, 2 byte shuffle
 12     u32   width
 16     u32   height
-20     u32   ncat, 0 for a ``(height, width)`` grid, the number of categories for count_cat
-             and the summaries
+20     u32   ncat, 0 for a ``(height, width)`` grid, the number of categories for count_cat,
+             the summaries and color_sum
 24     u64   request id, ``2**64 - 1`` for none
 32     f64   x0, x1, y0, y1: the ranges the grid covers, row 0 at y0
 64     f64   vmin, vmax over non-empty cells (count_cat: per-pixel totals), NaN if none
@@ -31,7 +31,9 @@ Encoding applies delta, then shuffle, then the codec; decoding reverses them. Em
 sum, mean, min, max, entropy and purity are NaN. The summaries of a count_cat aggregate
 (``datashader_rs.summary``) are ``(planes, height, width)`` u32 arrays: ``predominance`` holds
 the totals, the totals minus the largest counts and the dominant categories, ``entropy_count``
-the totals and the entropies scaled to 0-4095.
+the totals and the entropies scaled to 0-4095. ``color_sum`` (`color_sums`) is ``(4, height,
+width)`` u32: the totals and the sums of the red, green and blue components of the category
+colours, all datashader's default colour mixing needs.
 """
 
 import struct
@@ -54,9 +56,12 @@ REDUCTIONS = (
     "purity",
     "predominance",
     "entropy_count",
+    "color_sum",
 )
 #: Planes of the summaries.
 SUMMARY_PLANES = {"predominance": 3, "entropy_count": 2}
+#: Planes of every planar aggregate: the summaries and the colour sums.
+PLANES = {**SUMMARY_PLANES, "color_sum": 4}
 DTYPES = ("<u4", "<f4", "<f8")
 CODECS = ("none", "deflate")
 DELTA, SHUFFLE = 1, 2
@@ -70,11 +75,37 @@ def _unshuffle(raw, size):
     return np.frombuffer(raw, np.uint8).reshape(size, -1).T.tobytes()
 
 
+def color_sums(counts, colors):
+    """The colour sums of a ``(height, width, ncat)`` count_cat aggregate: a ``(4, height, width)``
+    uint32 array of the totals and the sums of ``count * r``, ``count * g`` and ``count * b`` over
+    the categories, with ``colors`` one ``(r, g, b)`` (0-255) per category."""
+    counts = np.asarray(getattr(counts, "values", counts))
+    if counts.ndim != 3:
+        raise ValueError("colour sums are made from a (height, width, ncat) count_cat aggregate")
+    height, width, ncat = counts.shape
+    key = np.asarray(colors, dtype=np.uint32).reshape(-1, 3)
+    if len(key) < ncat:
+        raise ValueError(f"{len(key)} colours for {ncat} categories")
+    flat = np.ascontiguousarray(counts, dtype=np.uint32).reshape(-1, ncat)
+    out = np.empty((4, height * width), np.uint32)
+    out[0] = flat.sum(axis=1, dtype=np.uint32)
+    out[1:] = (flat @ key[:ncat]).T
+    return out.reshape(4, height, width)
+
+
+def sums_need_counts(totals, ncat):
+    """Whether colour sums cannot stand in for the counts under datashader's default
+    ``color_baseline``, the smallest count of any pixel and category: it is 0, as the sums need,
+    only once some pixel holds fewer points than there are categories."""
+    totals = np.asarray(totals)
+    return ncat > 1 and totals.size > 0 and int(totals.min()) >= ncat
+
+
 def encode_aggregate(
     data, agg, x_range, y_range, id=None, dtype=None, codec="deflate", level=1, filters=SHUFFLE, ncat=None
 ):
     """Encodes a ``(height, width)`` or, for count_cat, ``(height, width, ncat)`` aggregate,
-    or a ``(planes, height, width)`` summary of ``ncat`` categories.
+    or a ``(planes, height, width)`` summary or colour sums of ``ncat`` categories.
 
     ``data`` may be a numpy array or an xarray ``DataArray`` from ``ds.Canvas``, row 0 at the
     bottom. Counts are sent as u32; other reductions as f64, or as ``dtype="float32"``.
@@ -87,10 +118,11 @@ def encode_aggregate(
     if filters & ~(DELTA | SHUFFLE) or (filters & DELTA and agg not in ("count", "count_cat")):
         raise ValueError(f"invalid filters {filters} for agg {agg!r}")
     arr = np.asarray(getattr(data, "values", data))
-    if agg in SUMMARY_PLANES:
-        if arr.ndim != 3 or arr.shape[0] != SUMMARY_PLANES[agg] or not ncat or ncat > 256:
+    if agg in PLANES:
+        most = 256 if agg in SUMMARY_PLANES else 2**32 - 1
+        if arr.ndim != 3 or arr.shape[0] != PLANES[agg] or not ncat or ncat > most:
             raise ValueError(
-                f"a {agg} summary must have shape ({SUMMARY_PLANES[agg]}, height, width) and 1 to 256 categories (ncat)"
+                f"a {agg} aggregate must have shape ({PLANES[agg]}, height, width) and 1 to {most} categories (ncat)"
             )
         height, width = arr.shape[1:]
     elif arr.ndim != (3 if agg == "count_cat" else 2):
@@ -98,10 +130,10 @@ def encode_aggregate(
     else:
         height, width = arr.shape[:2]
         ncat = arr.shape[2] if agg == "count_cat" else 0
-    counts = agg in ("count", "count_cat", *SUMMARY_PLANES)
+    counts = agg in ("count", "count_cat", *PLANES)
     code = 0 if counts else 1 if np.dtype(dtype or np.float64) == np.float32 else 2
     arr = np.ascontiguousarray(arr, dtype=DTYPES[code])
-    if agg in SUMMARY_PLANES:
+    if agg in PLANES:
         totals = arr[0]
         nonempty = totals[totals > 0]
     elif counts:
@@ -186,8 +218,8 @@ def decode_aggregate(buf):
     if header["filters"] & DELTA:
         stride = max(header["ncat"], 1)
         flat = np.cumsum(flat.reshape(-1, stride), axis=0, dtype=dtype).reshape(-1)
-    if header["agg"] in SUMMARY_PLANES:
-        shape = (SUMMARY_PLANES[header["agg"]], header["height"], header["width"])
+    if header["agg"] in PLANES:
+        shape = (PLANES[header["agg"]], header["height"], header["width"])
     else:
         shape = (header["height"], header["width"]) + ((header["ncat"],) if header["ncat"] else ())
     return header, flat.reshape(shape)

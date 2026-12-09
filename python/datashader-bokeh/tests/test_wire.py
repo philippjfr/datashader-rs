@@ -125,6 +125,6 @@ def test_shared_fixtures(case):
         dtype=arr.dtype,
         codec=header["codec"],
         filters=header["filters"],
-        ncat=header["ncat"] if header["agg"] in ("predominance", "entropy_count") else None,
+        ncat=header["ncat"] if header["agg"] in ("predominance", "entropy_count", "color_sum") else None,
     )
     assert again[:96] == buf[:80] + again[80:96] and np.array_equal(decode_aggregate(again)[1], arr, equal_nan=True)

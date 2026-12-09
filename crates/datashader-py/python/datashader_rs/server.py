@@ -24,10 +24,12 @@ from ._native import (
     Pyramid,
     Selection,
     SpatialIndex,
+    color_sum,
     decode_aggregate,
     encode_aggregate,
     mixing,
     server_aggregate,
+    server_cell_counts,
     summary,
 )
 
@@ -53,25 +55,32 @@ Backend = Callable[..., np.ndarray]
 _BACKENDS: dict[str, Backend] = {}
 #: The summaries of count_cat a request can ask for, by shading, and their wire reductions.
 SUMMARIES = {"predominance": "predominance", "entropy": "entropy_count"}
+#: What a count_cat request shaded with datashader's default colour mixing asks for: the colour
+#: sums of its ``color_key`` (`datashader_rs.color_sum`), 4 planes whatever the categories.
+COLOR_SUM = "color_sum"
 # Backends that compute summaries themselves (``reduction="predominance"`` or
 # ``"entropy_count"``); the others aggregate count_cat and the summary is computed from it on
 # the CPU.
 _SUMMARY_BACKENDS: set[str] = set()
+# Backends that aggregate colour sums themselves (``reduction="color_sum"`` with ``colors``).
+_COLOR_SUM_BACKENDS: set[str] = set()
 
 
 @dataclass(frozen=True)
 class CategorySummary:
-    """What one shading needs of a count_cat aggregate (see `datashader_rs.summary`): a
-    ``(planes, height, width)`` uint32 array, its wire reduction (``"predominance"`` or
-    ``"entropy_count"``) and the number of categories. `AggregationService` answers requests
-    with ``"summary"`` set with it."""
+    """What one shading needs of a count_cat aggregate (see `datashader_rs.summary` and
+    `datashader_rs.color_sum`): a ``(planes, height, width)`` uint32 array, its wire reduction
+    (``"predominance"``, ``"entropy_count"`` or ``"color_sum"``) and the number of categories.
+    `AggregationService` answers requests with ``"summary"`` set with it."""
 
     data: np.ndarray
     reduction: str
     ncat: int
 
 
-def register_backend(name: str, fn: Backend, *, summary: bool = False) -> None:
+def register_backend(
+    name: str, fn: Backend, *, summary: bool = False, color_sum: bool = False
+) -> None:
     """Make ``fn`` available as ``backend=name``.
 
     ``fn`` is called like `datashader_rs.server.aggregate` without ``backend`` and ``mask``
@@ -79,13 +88,16 @@ def register_backend(name: str, fn: Backend, *, summary: bool = False) -> None:
     with contiguous float32 or float64 columns and int32 codes) and returns the aggregate as
     a numpy array: uint32 for count and count_cat, float with NaN for empty cells otherwise.
     When ``origin`` is not None, ``x`` and ``y`` are float32 offsets from it and the backend
-    bins with datashader.js's float32 rule.
+    bins with datashader.js's float32 rule. With ``summary=True`` it also builds the
+    ``"predominance"`` and ``"entropy_count"`` summaries, and with ``color_sum=True`` the
+    ``"color_sum"`` planes of the ``colors`` keyword; otherwise those come from its count_cat.
     """
     _BACKENDS[name] = fn
-    if summary:
-        _SUMMARY_BACKENDS.add(name)
-    else:
-        _SUMMARY_BACKENDS.discard(name)
+    for flag, backends_with in ((summary, _SUMMARY_BACKENDS), (color_sum, _COLOR_SUM_BACKENDS)):
+        if flag:
+            backends_with.add(name)
+        else:
+            backends_with.discard(name)
 
 
 def backends() -> list[str]:
@@ -93,7 +105,21 @@ def backends() -> list[str]:
     return list(_BACKENDS)
 
 
-def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin=None):
+def _cpu(
+    x,
+    y,
+    *,
+    x_range,
+    y_range,
+    width,
+    height,
+    reduction,
+    values,
+    codes,
+    ncat,
+    origin=None,
+    colors=None,
+):
     return server_aggregate(
         x,
         y,
@@ -107,10 +133,11 @@ def _cpu(x, y, *, x_range, y_range, width, height, reduction, values, codes, nca
         ncat,
         parallel=True,
         origin=origin,
+        colors=colors,
     )
 
 
-register_backend("cpu", _cpu)
+register_backend("cpu", _cpu, color_sum=True)
 
 try:
     from . import gpu as _gpu
@@ -195,11 +222,14 @@ def aggregate(
     mask=None,
     backend: str = "cpu",
     origin=None,
+    colors=None,
 ) -> np.ndarray:
     """Aggregate points into a ``(height, width)`` grid, ``(height, width, ncat)`` for
     count_cat, matching ``ds.Canvas.points`` with the same ranges. ``entropy`` and
     ``purity`` (see `datashader_rs.mixing`) aggregate count_cat and reduce each pixel's
-    counts to one float64, NaN for empty pixels.
+    counts to one float64, NaN for empty pixels. ``color_sum`` returns the ``(4, height,
+    width)`` colour sums of count_cat with one of ``colors`` per category
+    (`datashader_rs.color_sum`).
 
     ``x``, ``y`` and ``values`` are numpy or Arrow columns (float32 is used as is, anything
     else becomes float64); ``codes`` are int32 category codes for count_cat. ``mask`` is
@@ -232,6 +262,7 @@ def aggregate(
         mask=mask,
         backend=backend,
         origin=origin,
+        colors=colors,
     )
 
 
@@ -244,16 +275,38 @@ def _takes_origin(fn) -> bool:
 
 
 def _dispatch(
-    x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, mask, backend, origin
+    x,
+    y,
+    *,
+    x_range,
+    y_range,
+    width,
+    height,
+    reduction,
+    values,
+    codes,
+    ncat,
+    mask,
+    backend,
+    origin,
+    colors=None,
 ):
     """Runs a backend on converted columns (float32 offsets when ``origin`` is set)."""
     wire_summaries = tuple(SUMMARIES.values())
-    if reduction not in REDUCTIONS and reduction not in wire_summaries:
+    if reduction not in REDUCTIONS and reduction not in (*wire_summaries, COLOR_SUM):
         raise ValueError(f"unknown reduction {reduction!r}, expected one of {REDUCTIONS}")
     measure = None
     on_device = backend in _SUMMARY_BACKENDS and mask is None
     if reduction in MIXING or (reduction in wire_summaries and not on_device):
         measure, reduction = reduction, "count_cat"
+    kw = {}
+    if reduction == COLOR_SUM:
+        if colors is None or ncat is None:
+            raise ValueError("color_sum needs colors and a categorical column")
+        if backend in _COLOR_SUM_BACKENDS:
+            kw["colors"] = colors
+        else:
+            measure, reduction = COLOR_SUM, "count_cat"
     try:
         fn = _BACKENDS[backend]
     except KeyError:
@@ -267,7 +320,6 @@ def _dispatch(
         x, y = x[mask], y[mask]
         values = None if values is None else values[mask]
         codes = None if codes is None else codes[mask]
-    kw = {}
     if origin is not None:
         if not _takes_origin(fn):
             raise ValueError(f"backend {backend!r} cannot bin with an origin (browser parity)")
@@ -290,7 +342,11 @@ def _dispatch(
         return CategorySummary(
             summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat)
         )
-    if reduction in wire_summaries:
+    if measure == COLOR_SUM:
+        return CategorySummary(
+            color_sum(np.ascontiguousarray(out, dtype=np.uint32), colors), COLOR_SUM, int(ncat)
+        )
+    if reduction in (*wire_summaries, COLOR_SUM):
         return CategorySummary(out, reduction, int(ncat))
     if measure is not None:
         out = mixing(np.ascontiguousarray(out, dtype=np.uint32), measure)
@@ -308,7 +364,11 @@ class AggregateRequest:
     ``reduction`` and ``column``; a missing or null ``id`` is 0. ``"summary":
     "predominance"`` or ``"entropy"`` on a count_cat request asks for what that shading needs
     (`CategorySummary`) instead of the counts: about a third fewer bytes on the wire than
-    count_cat of five categories, and half the decoded bytes.
+    count_cat of five categories, and half the decoded bytes. ``"summary": "color_sum"`` with
+    ``"color_key"``, one ``[r, g, b]`` per category, asks for the colour sums that datashader's
+    default colour mixing needs: 4 planes whatever the number of categories. Where they cannot
+    stand in for the counts (every pixel holds at least ``ncat`` points, so datashader's
+    default ``color_baseline`` may not be 0) the counts are sent instead.
     """
 
     x_range: tuple[float, float]
@@ -319,9 +379,12 @@ class AggregateRequest:
     column: str | None = None
     id: int = 0
     summary: str | None = None
+    color_key: tuple[tuple[int, int, int], ...] | None = None
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> AggregateRequest:
+        summary = d.get("summary")
+        key = d.get("color_key") if summary == COLOR_SUM else None
         return cls(
             x_range=(float(d["x_range"][0]), float(d["x_range"][1])),
             y_range=(float(d["y_range"][0]), float(d["y_range"][1])),
@@ -330,7 +393,8 @@ class AggregateRequest:
             reduction=str(d.get("reduction") or d.get("agg") or "count"),
             column=d.get("column") or d.get("values") or d.get("category"),
             id=int(d.get("id") or 0),
-            summary=d.get("summary") if d.get("summary") in SUMMARIES else None,
+            summary=summary if summary in SUMMARIES or (summary == COLOR_SUM and key) else None,
+            color_key=None if key is None else tuple((int(r), int(g), int(b)) for r, g, b in key),
         )
 
 
@@ -459,36 +523,66 @@ class AggregationService:
                 values = self._binned_values[req.column]
         elif req.reduction != "count":
             raise ValueError(f"{req.reduction} needs a values column")
-        cells = req.width * req.height * (ncat or 1)
-        if cells > self.max_cells:
-            raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
         x, y, backend = self._bx, self._by, self.backend
         take = None if mask is not None else self._view_rows(req)
         if take is not None:
             x, y, backend = take(x), take(y), "cpu"
             values = None if values is None else take(values)
             codes = None if codes is None else take(codes)
-        return _dispatch(
+        # Colour sums made from the points take 4 cells a pixel; other backends make them from
+        # the counts. The counts a dense view falls back to hold at least ncat points a pixel,
+        # so they are no larger than the columns.
+        sums = self._summary_reduction(req, ncat) == COLOR_SUM and backend in _COLOR_SUM_BACKENDS
+        cells = req.width * req.height * (4 if sums else ncat or 1)
+        if cells > self.max_cells:
+            raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
+        out = _dispatch(
             x,
             y,
             x_range=req.x_range,
             y_range=req.y_range,
             width=req.width,
             height=req.height,
-            reduction=self._summary_reduction(req) or req.reduction,
+            reduction=self._summary_reduction(req, ncat) or req.reduction,
             values=values,
             codes=codes,
             ncat=ncat,
             mask=mask,
             backend=backend,
             origin=self.origin,
+            colors=req.color_key,
         )
+        if (
+            isinstance(out, CategorySummary)
+            and out.reduction == COLOR_SUM
+            and _sums_need_counts(out.data[0], ncat)
+        ):
+            out = _dispatch(
+                x,
+                y,
+                x_range=req.x_range,
+                y_range=req.y_range,
+                width=req.width,
+                height=req.height,
+                reduction="count_cat",
+                values=None,
+                codes=codes,
+                ncat=ncat,
+                mask=mask,
+                backend=backend,
+                origin=self.origin,
+            )
+        return out
 
     @staticmethod
-    def _summary_reduction(req: AggregateRequest) -> str | None:
+    def _summary_reduction(req: AggregateRequest, ncat: int | None = None) -> str | None:
         """The wire reduction of the summary ``req`` asks for, or None."""
         if req.summary is None or req.reduction != "count_cat":
             return None
+        if req.summary == COLOR_SUM:
+            if req.color_key is None or (ncat is not None and len(req.color_key) < ncat):
+                return None
+            return COLOR_SUM
         return SUMMARIES[req.summary]
 
     def _view_rows(self, req: AggregateRequest):
@@ -546,8 +640,17 @@ class AggregationService:
         return self._encode(agg, req, req.x_range, req.y_range)
 
     def _encode(self, agg, req: AggregateRequest, x_range, y_range) -> bytes:
-        wanted = self._summary_reduction(req)
-        if wanted is not None and not isinstance(agg, CategorySummary):
+        wanted = (
+            None
+            if isinstance(agg, CategorySummary)
+            else self._summary_reduction(req, agg.shape[-1])
+        )
+        if wanted == COLOR_SUM:
+            counts = np.ascontiguousarray(agg, dtype=np.uint32)
+            sums = color_sum(counts, req.color_key[: counts.shape[2]])
+            if not _sums_need_counts(sums[0], counts.shape[2]):
+                agg = CategorySummary(sums, COLOR_SUM, counts.shape[2])
+        elif wanted is not None:
             counts = np.ascontiguousarray(agg, dtype=np.uint32)
             agg = CategorySummary(summary(counts, req.summary), wanted, counts.shape[2])
         if isinstance(agg, CategorySummary):
@@ -752,6 +855,42 @@ class AggregationService:
             raise ValueError(f"unknown selection type {kind!r}, expected 'polygon' or 'box'")
         return Selection.from_words(len(self), words)
 
+    def cell_counts(self, request: Mapping[str, Any]) -> list[int]:
+        """The per-category counts of one pixel of a count_cat aggregate, the breakdown its
+        colour sums do not keep, for a hover.
+
+        ``request`` has ``x_range``, ``y_range``, ``width`` and ``height`` of the aggregate, the
+        categorical ``column`` and the pixel's ``col`` and ``row`` (row 0 at ``y_range[0]``),
+        as ``DatashaderRenderer.on_hover_request`` passes it with ``cells``. The points are
+        binned exactly as `aggregate` bins them; once the spatial index is built only the rows
+        around the pixel are scanned.
+        """
+        column = request.get("column")
+        if column not in self._categories:
+            raise ValueError(f"cell counts need a categorical column, got {column!r}")
+        codes, ncat = self._categories[column]
+        x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
+        y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
+        width, height = int(request["width"]), int(request["height"])
+        col, row = int(request["col"]), int(request["row"])
+        x, y = self._bx, self._by
+        if self._index is not None:
+            px0 = x_range[0] + (x_range[1] - x_range[0]) * col / width
+            py0 = y_range[0] + (y_range[1] - y_range[0]) * row / height
+            pixel = AggregateRequest(
+                x_range=(px0, px0 + (x_range[1] - x_range[0]) / width),
+                y_range=(py0, py0 + (y_range[1] - y_range[0]) / height),
+                width=1,
+                height=1,
+            )
+            take = self._view_rows(pixel)
+            if take is not None:
+                x, y, codes = take(x), take(y), take(codes)
+        counts = server_cell_counts(
+            x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin
+        )
+        return counts.tolist()
+
     def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """The ``k`` rows nearest to ``(x, y)`` within ``max_dist``, with their column values.
 
@@ -775,6 +914,13 @@ class AggregationService:
         }
         data = {c: cols[c][rows].tolist() for c in request.get("columns") or () if c in cols}
         return {"rows": rows.tolist(), "data": data}
+
+
+def _sums_need_counts(totals: np.ndarray, ncat: int) -> bool:
+    """Whether colour sums cannot stand in for the counts with datashader's default
+    ``color_baseline`` (datashader-core's ``color_sum::needs_counts``): it is the smallest count
+    of any pixel and category, 0 only once a pixel holds fewer points than there are categories."""
+    return ncat > 1 and totals.size > 0 and int(totals.min()) >= ncat
 
 
 def _take_ranges(col: np.ndarray, ranges: np.ndarray) -> np.ndarray:

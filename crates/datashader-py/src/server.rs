@@ -52,16 +52,32 @@ fn columns<'py>(
     ))
 }
 
+fn canvas_for(
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    origin: Option<(f64, f64)>,
+) -> PyResult<Canvas> {
+    match origin {
+        Some(o) => Canvas::browser(x_range, y_range, width, height, o),
+        None => Canvas::new(x_range, y_range, width, height),
+    }
+    .map_err(value_error)
+}
+
 /// Aggregates float32 or float64 columns on the Rust core.
 ///
-/// `reduction` is count, sum, min, max, mean or count_cat. count_cat takes int32 `codes`
-/// and `ncat` and returns a `(height, width, ncat)` uint32 grid.
+/// `reduction` is count, sum, min, max, mean, count_cat or color_sum. count_cat takes int32
+/// `codes` and `ncat` and returns a `(height, width, ncat)` uint32 grid; color_sum also takes
+/// `colors` (one colour per category) and returns its `(4, height, width)` uint32 planes, the
+/// totals and the red, green and blue sums (`datashader_core::color_sum`).
 ///
 /// With `origin`, `x` and `y` are float32 offsets from that float64 origin and the points are
 /// binned with datashader.js's float32 rule (`Canvas::browser`), so the aggregate equals the
 /// browser's for points uploaded with the same origin.
 #[pyfunction]
-#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, codes=None, ncat=None, parallel=true, origin=None))]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, codes=None, ncat=None, parallel=true, origin=None, colors=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn server_aggregate<'py>(
     py: Python<'py>,
@@ -77,12 +93,9 @@ pub fn server_aggregate<'py>(
     ncat: Option<usize>,
     parallel: bool,
     origin: Option<(f64, f64)>,
+    colors: Option<Vec<Bound<'py, PyAny>>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let canvas = match origin {
-        Some(o) => Canvas::browser(x_range, y_range, width, height, o),
-        None => Canvas::new(x_range, y_range, width, height),
-    }
-    .map_err(value_error)?;
+    let canvas = canvas_for(x_range, y_range, width, height, origin)?;
     let options = Options {
         parallel,
         ..Options::default()
@@ -92,6 +105,36 @@ pub fn server_aggregate<'py>(
         return Err(PyValueError::new_err(
             "with an origin, x and y must be float32 offsets from it",
         ));
+    }
+    if reduction == "color_sum" {
+        let (Some(codes), Some(ncat), Some(colors)) = (codes, ncat, colors) else {
+            return Err(PyValueError::new_err(
+                "color_sum requires codes, ncat and colors",
+            ));
+        };
+        let colors = crate::shade::colors(colors)?;
+        let cs = codes.as_slice()?;
+        let grid = match &cols {
+            Columns::F32(x, y, _) => {
+                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+                py.detach(|| {
+                    datashader_core::color_sum::color_sum(
+                        xs, ys, cs, ncat, &colors, &canvas, &options,
+                    )
+                })
+            }
+            Columns::F64(x, y, _) => {
+                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+                py.detach(|| {
+                    datashader_core::color_sum::color_sum(
+                        xs, ys, cs, ncat, &colors, &canvas, &options,
+                    )
+                })
+            }
+        }
+        .map_err(value_error)?;
+        let shape = grid.shape();
+        return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
     }
     if reduction == "count_cat" {
         let (codes, ncat) = match (codes, ncat) {
@@ -131,14 +174,54 @@ pub fn server_aggregate<'py>(
     crate::grid_to_numpy(py, grid.data, shape)
 }
 
+/// The per-category counts of the one pixel `(col, row)` (row 0 at the bottom) of the canvas
+/// `server_aggregate` would bin into with the same arguments: the breakdown a color_sum
+/// aggregate does not keep, for a hover. A `(ncat,)` uint32 array; one scan over the points.
+#[pyfunction]
+#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn server_cell_counts<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
+    codes: PyReadonlyArray1<'py, i32>,
+    ncat: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    width: usize,
+    height: usize,
+    col: usize,
+    row: usize,
+    origin: Option<(f64, f64)>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let canvas = canvas_for(x_range, y_range, width, height, origin)?;
+    let cs = codes.as_slice()?;
+    let counts = match columns(x, y, None)? {
+        Columns::F32(x, y, _) => {
+            let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+            py.detach(|| {
+                datashader_core::color_sum::cell_counts(xs, ys, cs, ncat, &canvas, col, row)
+            })
+        }
+        Columns::F64(x, y, _) => {
+            let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+            py.detach(|| {
+                datashader_core::color_sum::cell_counts(xs, ys, cs, ncat, &canvas, col, row)
+            })
+        }
+    }
+    .map_err(value_error)?;
+    Ok(PyArray1::from_vec(py, counts).into_any())
+}
+
 fn parse_name<T>(kind: &str, name: &str, f: impl Fn(&str) -> Option<T>) -> PyResult<T> {
     f(name).ok_or_else(|| PyValueError::new_err(format!("unknown {kind} {name:?}")))
 }
 
 /// Encodes a C-contiguous uint32, float32 or float64 aggregate of shape `(height, width)`
 /// or, for count_cat, `(height, width, ncat)` into the aggregate wire format. The summaries
-/// `predominance` and `entropy_count` (see `summary`) are `(planes, height, width)` uint32
-/// arrays and need `ncat`.
+/// `predominance` and `entropy_count` (see `summary`) and the colour sums `color_sum` (see
+/// `color_sum`) are `(planes, height, width)` uint32 arrays and need `ncat`.
 #[pyfunction]
 #[pyo3(signature = (agg, reduction, x_range, y_range, id=0, codec="deflate", level=1, filters=None, ncat=None))]
 #[allow(clippy::too_many_arguments)]
@@ -172,16 +255,15 @@ pub fn encode_aggregate<'py>(
         let dim = |i: usize| {
             u32::try_from(shape[i]).map_err(|_| PyValueError::new_err("aggregate is too large"))
         };
-        if let Some(kind) = reduction.summary() {
+        if let Some(want) = reduction.planes() {
             let (Some(ncat), [planes, _, _]) = (ncat, shape) else {
                 return Err(PyValueError::new_err(
-                    "a summary is a (planes, height, width) array and needs ncat",
+                    "a summary or colour sums are a (planes, height, width) array and need ncat",
                 ));
             };
-            if *planes != kind.planes() {
+            if *planes != want {
                 return Err(PyValueError::new_err(format!(
-                    "a {reduction} summary has {} planes, got {planes}",
-                    kind.planes()
+                    "a {reduction} aggregate has {want} planes, got {planes}"
                 )));
             }
             return Ok(Meta {
@@ -272,6 +354,7 @@ pub fn decode_aggregate<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(server_aggregate, m)?)?;
+    m.add_function(wrap_pyfunction!(server_cell_counts, m)?)?;
     m.add_function(wrap_pyfunction!(encode_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(decode_aggregate, m)?)?;
     m.add("WIRE_VERSION", wire::VERSION)?;
