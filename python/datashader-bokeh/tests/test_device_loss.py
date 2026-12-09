@@ -1,4 +1,7 @@
-"""Recovery from a lost WebGPU device: re-upload and the same picture, then a CPU fallback."""
+"""Recovery from a lost WebGPU device: re-upload and the same picture, then a CPU fallback.
+
+Also the fallback for a device that stays alive but cannot draw on a canvas.
+"""
 
 import numpy as np
 import pytest
@@ -6,7 +9,7 @@ from bokeh.embed import file_html
 from bokeh.resources import INLINE
 
 from demo import make_figure
-from helpers import FRAME_JS, compare, grab_frame, open_page, reference
+from helpers import FRAME_JS, WAIT_FRAME, compare, grab_frame, open_page, reference
 
 pytestmark = pytest.mark.gpu
 
@@ -117,3 +120,39 @@ def test_repeated_losses_fall_back_off_the_gpu(page, built):
     _, geo = matches_datashader(page, built, "fallback after zoom")
     assert geo["stats"]["device_losses"] == 4
     assert not page.errors, page.errors
+
+
+# Every WebGPU canvas texture is invalid, as in headless Chromium on macOS without ANGLE on
+# Metal; console.warn calls are counted.
+BROKEN_CANVAS_JS = """
+GPUCanvasContext.prototype.getCurrentTexture = function () {
+  return this.getConfiguration().device.createTexture({size: [1, 1], format: 'rgba8unorm', usage: 0})
+}
+window.__warns = []
+const warn = console.warn.bind(console)
+console.warn = (...args) => { window.__warns.push(args.map(String).join(' ')); warn(...args) }
+"""
+
+
+def test_unusable_canvas_falls_back_off_the_gpu(browser, built, gpu_adapter):
+    if gpu_adapter is None:
+        pytest.skip("no WebGPU adapter")
+    page = open_page(browser, built["url"], init_script=BROKEN_CANVAS_JS)
+    try:
+        geo = page.evaluate(FRAME_JS)
+        assert geo["stats"]["gpu_errors"] == 1
+        assert geo["stats"]["device_losses"] == 0
+        fallback = page.evaluate("() => window.__ds().r.points.backend")
+        assert fallback in ("wasm", "cpu")
+        assert geo["active_backend"] == fallback
+        matches_datashader(page, built, f"unusable canvas ({fallback})")
+        f0 = geo["stats"]["frames"]
+        page.evaluate("() => { window.__ds().view.frame.x_range.setv({start: -3, end: 3}) }")
+        page.wait_for_function(WAIT_FRAME, arg=f0 + 1, timeout=30000)
+        _, geo = matches_datashader(page, built, "unusable canvas after zoom")
+        assert geo["xr"] == [-3, 3] and geo["stats"]["gpu_errors"] == 1
+        warns = page.evaluate("() => window.__warns.filter((w) => w.includes('WebGPU cannot draw'))")
+        assert len(warns) == 1, warns
+        assert not page.errors, page.errors
+    finally:
+        page.close()

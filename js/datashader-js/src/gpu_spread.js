@@ -18,6 +18,18 @@ const SPREAD_MAX_DISPATCH_X = 65535;
 const SPREAD_HOW = { over: 0, add: 1, saturate: 2, source: 3 };
 export const SPREAD_ARRAY_HOW = { add: 0, max: 1, min: 2, source: 3 };
 
+/**
+ * A WebGPU validation error in a pass that writes or binds the shadeToCanvas target (an
+ * unusable canvas texture, for example). The device stays alive but the frame was not drawn,
+ * and retrying draws nothing either: switch to a CPU backend ({@link fallbackBackend}).
+ */
+export class GpuValidationError extends Error {
+  constructor(message) {
+    super(`WebGPU validation error: ${message}`);
+    this.name = 'GpuValidationError';
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 function spreadHexRgb(h) {
@@ -198,8 +210,8 @@ export class GpuSpread {
     // slot avoids WebGPU's aliasing validation when current is bufs[1].
     write(0, height);
     // Acquire the swapchain texture and submit in the same task, with no await in between.
-    const target = typeof texture === 'function' ? texture() : texture;
     const enc = newPass(true);
+    const target = typeof texture === 'function' ? texture() : texture;
     enc.pass(
       pipelines.present,
       bindFor(current, current === bufs[0] ? bufs[1] : bufs[0], target),

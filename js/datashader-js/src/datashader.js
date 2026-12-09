@@ -19,6 +19,7 @@ import { CMAP_TABLES } from './cmaps.js';
 import { GpuShader } from './gpu_shade.js';
 import { DEFAULT_LIGHTNESS, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
 import { GpuSpread } from './gpu_spread.js';
+export { GpuValidationError } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';

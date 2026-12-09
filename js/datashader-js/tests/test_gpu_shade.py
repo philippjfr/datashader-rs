@@ -240,3 +240,60 @@ def test_no_buffer_leak_across_frames(ds_page):
         }"""
     )
     assert res["after"] == res["base"], res
+
+
+@pytest.mark.parametrize(
+    "spread", [None, {"mode": "spread", "px": 1}, {"mode": "dynspread", "maxPx": 3}]
+)
+def test_unusable_canvas_texture_rejects(ds_page, spread):
+    """A canvas texture WebGPU cannot use rejects shadeToCanvas with GpuValidationError.
+
+    Headless Chromium on macOS without ANGLE on Metal hands out invalid swapchain textures in
+    every format; an invalid texture from getCurrentTexture stands in for that. The error is
+    caught in the frame's error scopes, not left uncaptured, the scopes are all popped and the
+    next frame on a working canvas draws.
+    """
+    res = ds_page.evaluate(
+        """async (spread) => {
+          const ctx = await ds.gpuContextForTests();
+          const w = 32, h = 24, ncat = 3, data = new Uint32Array(w * h * ncat);
+          for (let i = 0; i < data.length; i += 7) data[i] = 1 + (i % 5);
+          const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+          const buf = ctx.buffer({size: data.byteLength, usage});
+          ctx.device.queue.writeBuffer(buf, 0, data);
+          const agg = new ds.Aggregate({width: w, height: h, ncat, data: null,
+            gpu: {buffer: buf, ctx, type: 'u32', ncat, destroy: () => buf.destroy()}});
+          const uncaught = ctx.uncaptured.length;
+          const proto = GPUCanvasContext.prototype, real = proto.getCurrentTexture;
+          proto.getCurrentTexture = function () {
+            return this.getConfiguration().device.createTexture({size: [1, 1], format: ctx.canvasFormat, usage: 0});
+          };
+          const out = {};
+          try {
+            await ds.shadeToCanvas(agg, document.createElement('canvas'), {spread});
+          } catch (e) {
+            out.name = e.name;
+            out.isClass = e instanceof ds.GpuValidationError;
+          } finally {
+            proto.getCurrentTexture = real;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+          out.uncaptured = ctx.uncaptured.length - uncaught;
+          const canvas = document.createElement('canvas');
+          await ds.shadeToCanvas(agg, canvas, {spread});
+          const c2 = new OffscreenCanvas(w, h).getContext('2d');
+          c2.drawImage(canvas, 0, 0);
+          const px = c2.getImageData(0, 0, w, h).data;
+          out.painted = 0;
+          for (let i = 3; i < px.length; i += 4) out.painted += px[i] > 0;
+          // Popping an empty error scope stack rejects.
+          out.leaked = await ctx.device.popErrorScope().then(() => true, () => false);
+          agg.destroy();
+          return out;
+        }""",
+        spread,
+    )
+    assert res["name"] == "GpuValidationError" and res["isClass"], res
+    assert res["uncaptured"] == 0, res
+    assert res["painted"] > 0, res
+    assert not res["leaked"], res

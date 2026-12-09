@@ -61,6 +61,8 @@ export type RenderStats = {
   aggregations: number
   // GPU device losses this view recovered from.
   device_losses: number
+  // Frames WebGPU failed to draw with a validation error, which moves the view off the GPU.
+  gpu_errors: number
   shades: number
   // Server mode: requests sent, responses drawn and responses dropped as older than the one
   // drawn last.
@@ -107,7 +109,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // Counters read by the tests.
   readonly stats: RenderStats = {
-    uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, shades: 0,
+    uploads: 0, appends: 0, appended_rows: 0, aggregations: 0, device_losses: 0, gpu_errors: 0, shades: 0,
     requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {},
     local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
     local_hovers: 0, hover_requests: 0, server_hovers: 0, previews: 0, stages: [],
@@ -1180,6 +1182,29 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.data_changed()
   }
 
+  // A frame WebGPU could not draw though the device is alive (an unusable canvas texture, for
+  // one). Drawing again fails the same way, so the view moves to the fallback backend at once
+  // and server frames shade on the CPU.
+  private gpu_failed(error: Error): void {
+    this.stats.gpu_errors++
+    if (!this.fallback_pending && this.fallback == null) {
+      console.warn("DatashaderRenderer: WebGPU cannot draw here, switching to a CPU backend:", error.message)
+    }
+    this.fallback_pending = true
+    this.gpu_summary_failed = true
+    this.points?.destroy()
+    this.points = null
+    this.resident = null
+    if (this.server) {
+      this.drop_gpu_summary()
+      this.drop_sel_aggs()
+    } else {
+      this.drop_aggregate()
+    }
+    this.gpu = false
+    this.data_changed()
+  }
+
   // Test hook: destroys the shared WebGPU device to simulate a loss.
   async _force_device_loss(): Promise<boolean> {
     return ds.forceDeviceLoss()
@@ -1783,6 +1808,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (error instanceof ds.DeviceLostError) {
         // The repaint below renders again on a new device or the fallback backend.
         this.device_lost(error.generation)
+      } else if (error instanceof ds.GpuValidationError) {
+        this.gpu_failed(error)
       } else {
         console.error("DatashaderRenderer failed:", error)
         this.last_key = key
