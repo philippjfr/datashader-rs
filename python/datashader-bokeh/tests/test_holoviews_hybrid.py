@@ -257,6 +257,23 @@ def test_new_data_closes_the_previous_hybrid(session_doc):
     assert plot._hybrid is None and plot.handles["glyph_renderer"] is not r
 
 
+def test_hybrid_labels_are_answered_by_the_server_and_follow_the_swaps(session_doc):
+    plot = served_plot(_dmap(labels=True, hybrid_options={"preview_frames": False, "background": False}), session_doc)
+    plot.update((20_000,))
+    labels = plot.handles["labels"]
+    assert plot._hybrid.labels is labels and labels.server_labels
+    request = {"id": 0, "x_range": [-4, 4], "y_range": [-4, 4], "width": 50, "height": 40, "previous": []}
+    labels.set_from_json("label_request", request)
+    assert sorted(labels.label_response["category"]) == [0, 1, 2]
+    first = plot._hybrid
+    plot.update((8000,))
+    assert plot._hybrid is not first and plot._hybrid.labels is plot.handles["labels"]
+    assert plot.handles["labels"].server_labels
+    # Client mode: the browser holds every row and labels them itself.
+    plot.update((3000,))
+    assert not labels.server_labels
+
+
 def test_session_end_closes_the_hybrid(session_doc):
     plot = served_plot(points(20_000), session_doc)
     hybrid = plot._hybrid

@@ -40,10 +40,24 @@ On WebGPU the grid step is dominated by the readback (`mapAsync`) of the 122 x 9
 not by the aggregation. The first 1M rows of the file cover only some tissues, so most of the
 1M zoom steps land on sparse areas with few labels.
 
+## Server mode (E4b)
+
+Where the browser holds no rows (server mode outside a `resident_region`), step 1 and 2 run on
+the server: the browser sends `label_request` (view, grid size, previous anchors in data
+coordinates) instead of aggregating, Python counts the grid with the AggregationService
+(`count_cat` at the label grid size, from the renderer's `origin`, so the same float32 binning as
+the browser) and runs `cluster_label_anchors`, and the browser measures and places the answer.
+It is a separate message rather than part of the aggregate frame: the label grid is coarser than
+the frame, it needs the label columns rather than the shaded one, and the frame's wire format
+stays as it is. One request is in flight at a time; a response for another id is ignored, and an
+answer to the last request repeated by `refresh()` with other anchors lays the labels out again.
+The rows of a box streaming into the source do not ask again.
+
+`test_server_labels.py` compares the browser's anchors with the server's for the same view and
+grid on WebGPU, WASM and JS CPU (200k points, 6 views incl. a fine level): equal in level,
+category, count, cells and position.
+
 ## Not done
 
-- Server aggregation: the browser does not hold the rows, so no labels are drawn. The
-  AggregationService could return anchors with each frame (`datashader_rs.cluster_label_anchors`
-  on a coarse `points_count_cat`), placed in the browser.
 - The WASM worker backend is not registered by the Bokeh extension, so the WASM numbers above
   are for the main-thread WASM backend.

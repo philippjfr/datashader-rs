@@ -167,7 +167,14 @@ On every pan and zoom the labels are laid out again for the view: the points are
 
 `by` labels another column than the renderer's `category` (the points are then uploaded once more with its codes), and `fine_by` names a finer column, such as subtypes of the types in `by`: a type whose regions cover `fine_coverage` of the view (20% by default) is labelled by its subtypes instead. String and categorical columns are encoded to codes as for `category`. The text is drawn in `text_color` with a halo in the background colour (`halo_color`, `halo_width`), or in each category's colour with `category_colors=True`. Sizes are in CSS pixels and do not change with zoom: the label with the most visible points is drawn at `font_size` (15) and the others scale with the square root of their share down to `min_font_size` (11; None for one size). `font_weight` and `font_family` set the font.
 
-Labels are computed where the browser holds the rows: in client mode, and in server mode only while a `resident_region` holds the view.
+Where the browser holds the rows (client mode, or a `resident_region` that holds the view) it finds the anchors itself. Elsewhere in server mode it asks the server for the anchors of the view (`label_request`) and places them as usual; the server counts the same coarse grid with the same rules, so both find the same anchors for the same view. `labels.serve(service)` answers from a `datashader_rs` `AggregationService` that holds `by` (or the renderer's `category`) and `fine_by` as categorical columns, `ViewportHybrid.serve_labels(labels)` from the hybrid's own service, and `on_label_request(counts, codes=)` from any function that returns a view's count grid. Without a server answering, no labels are drawn outside the browser's rows.
+
+```python
+service = AggregationService(df["x"], df["y"], {"cell_type": df["cell_type"], "subtype": df["subtype"]}, origin="min")
+renderer = DatashaderRenderer(aggregation="server", x="x", y="y", category="cell_type", origin=service.origin, ...)
+labels = DatashaderLabels(points=renderer, fine_by="subtype", fine_categories=list(df["subtype"].cat.categories))
+labels.serve(service, background=True)
+```
 
 ## HoloViews
 
@@ -204,7 +211,7 @@ Above `server_threshold` rows (10,000,000 by default) the rows stay in Python wh
 
 Without a live session (`hv.save`, `file_html`, embedded output), or without datashader-rs installed, every row goes to the browser as in the middle tier, with one warning. `server_threshold=None` always sends every row. `hybrid_options` passes further `ViewportHybrid` arguments such as `budget`, `min_margin` or `preview_frames` (`background=True` by default). Updates swap between the three modes in place, new data replaces the `ViewportHybrid`, and the end of a session or the plot's cleanup stops it.
 
-Box and lasso selections are answered by the server with the rows of the whole element, which `Selection1D` streams receive as for client mode; `link_selections` works too, and holds a second copy for its selected layer as it does in the browser. Markers drawn inside a box report the element's row in their hover and show the selection, through the box's column of row positions (`DatashaderRenderer.row_column`). Labels (`labels=`) are only drawn where the browser holds the rows, so in this mode only inside a box. In a Bokeh server session a box goes out in chunks; through Jupyter comms it is sent whole, one message per column.
+Box and lasso selections are answered by the server with the rows of the whole element, which `Selection1D` streams receive as for client mode; `link_selections` works too, and holds a second copy for its selected layer as it does in the browser. Markers drawn inside a box report the element's row in their hover and show the selection, through the box's column of row positions (`DatashaderRenderer.row_column`). Labels (`labels=`) of views the browser holds no rows of come from the server, which finds their anchors on the same grid the browser uses inside a box. In a Bokeh server session a box goes out in chunks; through Jupyter comms it is sent whole, one message per column.
 
 `labels=True` adds a `DatashaderLabels` for the categorical colour dimension, and `labels="dim"` for another dimension; `fine_labels="dim"` names the finer dimension shown when a cluster fills the view, and `label_options` passes further `DatashaderLabels` properties:
 
