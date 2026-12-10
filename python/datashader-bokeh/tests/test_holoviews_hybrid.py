@@ -559,26 +559,37 @@ def _selected(plot):
 )
 def test_selected_option_follows_the_swaps(session_doc, opts, shown):
     # Out-of-range indices are ignored in every mode, as Bokeh's scatter glyph ignores them.
-    plot = served_plot(_dmap(selected=[1, 450, 7999, 19_999, 25_000, -1], **opts), session_doc)
+    plot = served_plot(_dmap(selected=[1, 450, 2999, 7999, 19_999, 25_000, -1], **opts), session_doc)
     assert mode(plot) == "scatter"
     assert _selected(plot) == [1, 450]
     seen = []
-    for n in [20_000, 8000, 500, 8000, 20_000, 20_000]:
+    for n in [20_000, 3000, 500, 3000, 20_000, 20_000, 8000]:
         plot.update((n,))
         seen.append((mode(plot), _selected(plot)))
     assert seen == [
-        (shown, [1, 450, 7999, 19_999]),
-        ("client", [1, 450, 7999]),
+        (shown, [1, 450, 2999, 7999, 19_999]),
+        ("client", [1, 450, 2999]),
         ("scatter", [1, 450]),
-        ("client", [1, 450, 7999]),
-        (shown, [1, 450, 7999, 19_999]),
-        (shown, [1, 450, 7999, 19_999]),
+        ("client", [1, 450, 2999]),
+        (shown, [1, 450, 2999, 7999, 19_999]),
+        (shown, [1, 450, 2999, 7999, 19_999]),
+        (shown, [1, 450, 2999, 7999]),
     ]
 
 
 def test_selected_option_on_a_first_render_above_the_thresholds(session_doc):
     plot = served_plot(points(20_000, server_threshold=None, selected=[3, 19_999, 20_000]), session_doc)
     assert mode(plot) == "client"
+    assert _selected(plot) == [3, 19_999]
+
+
+@needs_rs
+def test_a_plain_document_after_a_session_build_gets_the_rows_and_the_selection(session_doc, monkeypatch, dsh):
+    # Built as a hybrid for the session's current document, then handed a plain document.
+    monkeypatch.setattr(dsh, "_current_document", lambda: session_doc)
+    plot = served_plot(points(20_000, selected=[3, 19_999, 20_000]), Document())
+    assert mode(plot) == "client"
+    assert {k: len(v) for k, v in ds_renderer(plot).source.data.items()} == {"x": 20_000, "y": 20_000}
     assert _selected(plot) == [3, 19_999]
 
 

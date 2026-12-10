@@ -310,6 +310,14 @@ class DatashaderPointPlot(PointPlot):
             self._decide(mode)
         elif mode != self._shown_mode():
             self._swap(frame, getattr(self, "current_ranges", None) or {})
+            # Outside _update_glyphs nothing else hands the swapped frame's columns to the
+            # source, which _swap cleared; a ViewportHybrid holds its own.
+            swapped, self._swap_data = self._swap_data, None
+            renderer = self.handles.get("glyph_renderer")
+            if swapped is not None and self._hybrid is None and not self._undecided:
+                self.handles["source"].data = swapped[1][0]
+            if isinstance(renderer, DatashaderRenderer):
+                self._apply_selected(renderer)
         self._warn_no_server(frame)
 
     def _decide(self, mode):
@@ -319,10 +327,12 @@ class DatashaderPointPlot(PointPlot):
         if mode == "hybrid":
             self._start_hybrid(renderer)
             self._sync_labels(self.handles["plot"], renderer)
-            return
-        columns, self._hybrid_columns = self._hybrid_columns, None
-        if columns is not None:
-            renderer.source.data = columns
+        else:
+            columns, self._hybrid_columns = self._hybrid_columns, None
+            if columns is not None:
+                renderer.source.data = columns
+        # The rows of a source file are only known once its ViewportHybrid has them.
+        self._apply_selected(renderer)
 
     def _shown_mode(self):
         if not self._datashaded:
