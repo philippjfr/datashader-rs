@@ -28,6 +28,8 @@ from helpers import POINTS_STATE_JS, bokeh_serve, in_view, isolated_rows, zoom  
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROW_COLUMN = "_ds_row"
+# Hybrid mode needs datashader_rs on the server; without it the plot falls back to client mode.
+needs_rs = pytest.mark.datashader_rs
 
 
 @pytest.fixture(scope="module")
@@ -94,6 +96,7 @@ def mode(plot):
     return "hybrid" if rs[0].aggregation == "server" else "client"
 
 
+@needs_rs
 def test_above_server_threshold_in_a_session_keeps_the_rows_on_the_server(session_doc):
     plot = served_plot(points(20_000, color="c"), session_doc)
     r = ds_renderer(plot)
@@ -108,6 +111,7 @@ def test_above_server_threshold_in_a_session_keeps_the_rows_on_the_server(sessio
     assert ROW_COLUMN not in hybrid.columns
 
 
+@needs_rs
 def test_numeric_colour_and_labels_go_with_the_boxes(session_doc):
     plot = served_plot(points(20_000, color="v", labels="c"), session_doc)
     r = ds_renderer(plot)
@@ -123,7 +127,7 @@ def test_numeric_colour_and_labels_go_with_the_boxes(session_doc):
 @pytest.mark.parametrize(
     "n, opts, expected",
     [
-        (20_000, {}, "hybrid"),
+        pytest.param(20_000, {}, "hybrid", marks=needs_rs),
         (5000, {}, "client"),
         (20_000, {"server_threshold": None}, "client"),
         (500, {}, "scatter"),
@@ -178,6 +182,7 @@ def _count_builds(monkeypatch, dsh):
     return counts
 
 
+@needs_rs
 def test_the_session_document_decides_after_the_plot_is_built(session_doc, caplog, monkeypatch, dsh):
     # HoloViews builds the plot before it sets the document: the rows wait for it, and go to the
     # ViewportHybrid once it shows a session, with no columns made for the browser first.
@@ -203,6 +208,7 @@ def test_without_a_session_the_held_rows_go_to_the_browser(monkeypatch, dsh):
     assert 0 <= color.transform.low < 0.01 and 0.99 < color.transform.high <= 1
 
 
+@needs_rs
 def test_a_jupyter_comm_gets_the_rows_to_the_kernel_without_a_swap(monkeypatch, dsh):
     pn = pytest.importorskip("panel")
     counts = _count_builds(monkeypatch, dsh)
@@ -213,6 +219,7 @@ def test_a_jupyter_comm_gets_the_rows_to_the_kernel_without_a_swap(monkeypatch, 
     assert plot._hybrid.labels is plot.handles["labels"]
 
 
+@needs_rs
 def test_the_current_session_document_decides_while_building(session_doc, monkeypatch, dsh):
     monkeypatch.setattr(dsh, "_current_document", lambda: session_doc)
     built = []
@@ -226,6 +233,7 @@ class FakeComm:
     id = "comm-1"
 
 
+@needs_rs
 def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monkeypatch):
     import panel.io.notebook
 
@@ -247,6 +255,7 @@ def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monk
     assert [(e["attr"], e["model"]["id"]) for e in events] == [("aggregate_response", r.id)]
 
 
+@needs_rs
 def test_a_jupyter_comm_pushes_the_label_answers(monkeypatch):
     import panel.io.notebook
 
@@ -265,7 +274,7 @@ def test_a_jupyter_comm_pushes_the_label_answers(monkeypatch):
     assert [(e["attr"], e["model"]["id"]) for e in events] == [("label_response", labels.id)]
 
 
-@pytest.mark.parametrize("streams", [False, True])
+@pytest.mark.parametrize("streams", [False, pytest.param(True, marks=needs_rs)])
 def test_a_notebook_display_is_hybrid_only_with_a_live_comm(monkeypatch, dsh, streams):
     # HoloViews embeds a notebook plot without streams: the output has no comm back to the
     # kernel, so the browser gets the rows.
@@ -303,6 +312,7 @@ def _aggregate_threads():
     return [t for t in threading.enumerate() if t.name.startswith("datashader-aggregate")]
 
 
+@needs_rs
 def test_element_updates_swap_between_the_three_modes(session_doc):
     plot = served_plot(_dmap(), session_doc)
     fig = plot.state
@@ -322,6 +332,7 @@ def test_element_updates_swap_between_the_three_modes(session_doc):
     assert seen == ["hybrid", "hybrid", "client", "hybrid", "scatter", "hybrid", "hybrid"]
 
 
+@needs_rs
 def test_new_data_closes_the_previous_hybrid(session_doc):
     plot = served_plot(_dmap(), session_doc)
     plot.update((20_000,))
@@ -337,6 +348,7 @@ def test_new_data_closes_the_previous_hybrid(session_doc):
     assert plot._hybrid is None and plot.handles["glyph_renderer"] is not r
 
 
+@needs_rs
 def test_hybrid_labels_are_answered_by_the_server_and_follow_the_swaps(session_doc):
     plot = served_plot(_dmap(labels=True, hybrid_options={"preview_frames": False, "background": False}), session_doc)
     plot.update((20_000,))
@@ -354,6 +366,7 @@ def test_hybrid_labels_are_answered_by_the_server_and_follow_the_swaps(session_d
     assert not labels.server_labels
 
 
+@needs_rs
 def test_an_update_with_the_same_rows_keeps_the_hybrid(session_doc):
     from panel.io.document import set_curdoc
 
@@ -388,12 +401,14 @@ def test_an_update_with_the_same_rows_keeps_the_hybrid(session_doc):
     assert second.closed and plot._hybrid.renderer.agg == "mean"
 
 
+@needs_rs
 @pytest.mark.parametrize("option", ["extra_columns", "row_column"])
 def test_hybrid_options_cannot_set_the_columns(session_doc, option):
     with pytest.raises(ValueError, match=f"hybrid_options cannot set {option}"):
         served_plot(points(20_000, hybrid_options={option: None}), session_doc)
 
 
+@needs_rs
 def test_session_end_closes_the_hybrid(session_doc):
     plot = served_plot(points(20_000), session_doc)
     hybrid = plot._hybrid
@@ -409,6 +424,7 @@ def _collected(ref):
     return ref() is None
 
 
+@needs_rs
 def test_cleanup_closes_the_hybrid_and_lets_the_plot_go(session_doc):
     # As when a Panel pane's object is replaced: the session goes on, the plot is cleaned up.
     plot = served_plot(points(20_000), session_doc)
@@ -419,6 +435,7 @@ def test_cleanup_closes_the_hybrid_and_lets_the_plot_go(session_doc):
     assert _collected(ref)
 
 
+@needs_rs
 def test_a_cleaned_up_overlay_lets_its_hybrid_layer_go(session_doc, dsh):
     plot = served_plot(points(20_000) * hv.Curve([(0, 0), (1, 1)]), session_doc)
     (layer,) = [p for p in plot.traverse(lambda p: p) if isinstance(p, dsh.DatashaderPointPlot)]
@@ -429,6 +446,7 @@ def test_a_cleaned_up_overlay_lets_its_hybrid_layer_go(session_doc, dsh):
     assert _collected(ref)
 
 
+@needs_rs
 def test_cleanup_stops_the_comm_pushes(monkeypatch):
     import panel.io.notebook
 
@@ -443,6 +461,7 @@ def test_cleanup_stops_the_comm_pushes(monkeypatch):
     assert _collected(ref)
 
 
+@needs_rs
 def test_selection1d_gets_dataset_rows(session_doc):
     el = points(20_000)
     sel = hv.streams.Selection1D(source=el)
@@ -520,13 +539,69 @@ def test_a_source_file_with_numeric_colour(session_doc, parquet_frame):
         )
 
 
-def test_selected_option_sets_a_dataset_wide_selection(session_doc):
-    plot = served_plot(_dmap(selected=[1, 19_999]), session_doc)
-    plot.update((20_000,))
+def _selected(plot):
+    """The rows the plot shows as selected, in whichever mode it is in."""
+    if mode(plot) == "scatter":
+        # HoloViews hands `selected` to the glyph as is; Bokeh draws the indices of rows it has.
+        source = plot.handles["source"]
+        return sorted(i for i in source.selected.indices if 0 <= i < len(source.data["x"]))
     r = ds_renderer(plot)
-    assert np.flatnonzero(r.selection_mask(20_000)).tolist() == [1, 19_999]
+    n = plot._hybrid.rows if plot._hybrid is not None else len(r.source.data["x"])
+    return np.flatnonzero(r.selection_mask(n)).tolist()
 
 
+@pytest.mark.parametrize(
+    "opts, shown",
+    [
+        pytest.param({}, "hybrid", marks=needs_rs, id="hybrid"),
+        pytest.param({"server_threshold": None}, "client", id="client"),
+    ],
+)
+def test_selected_option_follows_the_swaps(session_doc, opts, shown):
+    # Out-of-range indices are ignored in every mode, as Bokeh's scatter glyph ignores them.
+    plot = served_plot(_dmap(selected=[1, 450, 2999, 7999, 19_999, 25_000, -1], **opts), session_doc)
+    assert mode(plot) == "scatter"
+    assert _selected(plot) == [1, 450]
+    seen = []
+    for n in [20_000, 3000, 500, 3000, 20_000, 20_000, 8000]:
+        plot.update((n,))
+        seen.append((mode(plot), _selected(plot)))
+    assert seen == [
+        (shown, [1, 450, 2999, 7999, 19_999]),
+        ("client", [1, 450, 2999]),
+        ("scatter", [1, 450]),
+        ("client", [1, 450, 2999]),
+        (shown, [1, 450, 2999, 7999, 19_999]),
+        (shown, [1, 450, 2999, 7999, 19_999]),
+        (shown, [1, 450, 2999, 7999]),
+    ]
+
+
+def test_selected_option_on_a_first_render_above_the_thresholds(session_doc):
+    plot = served_plot(points(20_000, server_threshold=None, selected=[3, 19_999, 20_000]), session_doc)
+    assert mode(plot) == "client"
+    assert _selected(plot) == [3, 19_999]
+
+
+@needs_rs
+def test_a_plain_document_after_a_session_build_gets_the_rows_and_the_selection(session_doc, monkeypatch, dsh):
+    # Built as a hybrid for the session's current document, then handed a plain document.
+    monkeypatch.setattr(dsh, "_current_document", lambda: session_doc)
+    plot = served_plot(points(20_000, selected=[3, 19_999, 20_000]), Document())
+    assert mode(plot) == "client"
+    assert {k: len(v) for k, v in ds_renderer(plot).source.data.items()} == {"x": 20_000, "y": 20_000}
+    assert _selected(plot) == [3, 19_999]
+
+
+def test_selected_option_with_a_source_file(session_doc, parquet_frame):
+    df, path = parquet_frame
+    el = hv.Points(df.iloc[:0], ["x", "y"], ["v", "c"]).opts(**OPTS, source=str(path), selected=[2, 19_999, 20_000])
+    plot = served_plot(el, session_doc)
+    assert mode(plot) == "hybrid"
+    assert _selected(plot) == [2, 19_999]
+
+
+@needs_rs
 def test_link_selections_selects_over_the_whole_element(session_doc, dsh):
     def selection_xy():
         streams = hv.streams.Stream.registry.values()
@@ -639,6 +714,7 @@ def expected_rect(data, x0, x1, y0, y1):
     return np.flatnonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
 
 
+@needs_rs
 def test_served_hybrid_plot(browser, app_url):
     data = served_data()
     pg = open_raw(browser, app_url)

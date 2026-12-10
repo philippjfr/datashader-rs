@@ -25,6 +25,7 @@ RS_PYTHON = REPO / "crates" / "datashader-py" / "python"
 if importlib.util.find_spec("datashader_rs") is None and any((RS_PYTHON / "datashader_rs").glob("_native*")):
     sys.path.insert(0, str(RS_PYTHON))
     os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (str(RS_PYTHON), os.environ.get("PYTHONPATH")) if p)
+HAS_RS = importlib.util.find_spec("datashader_rs") is not None
 
 # The Chromium GPU flags and the software-adapter check are shared with the datashader-js suite.
 _spec = importlib.util.spec_from_file_location(
@@ -38,12 +39,20 @@ GPU_ARGS = _js.GPU_ARGS
 def pytest_configure(config):
     config.addinivalue_line("markers", "gpu: needs a WebGPU adapter in headless Chromium")
     config.addinivalue_line("markers", "slow: boots Pyodide from its CDN; deselected unless -m names it")
+    config.addinivalue_line("markers", "datashader_rs: needs datashader_rs; skipped without it")
+    if not HAS_RS and os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+        raise pytest.UsageError("DATASHADER_RS_REQUIRED=1 but datashader_rs is not importable (pixi run -e rust build)")
 
 
 def pytest_collection_modifyitems(config, items):
     # The HoloViews tests import Panel, whose models add a script to every page Bokeh
     # renders afterwards in this process, so they run after the other tests.
     items.sort(key=lambda item: item.path.name.startswith("test_holoviews"))
+    if not HAS_RS:
+        skip = pytest.mark.skip(reason="datashader_rs is not built (pixi run -e rust build)")
+        for item in items:
+            if item.get_closest_marker("datashader_rs"):
+                item.add_marker(skip)
     # Not addopts = "-m 'not slow'": a -m on the command line (CI's "not gpu") would replace it.
     if "slow" in config.getoption("markexpr"):
         return
