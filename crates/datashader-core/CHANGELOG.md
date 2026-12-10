@@ -2,6 +2,8 @@
 
 ## 0.1.1 (unreleased)
 
+- `parquet` feature (no dependencies): a minimal Parquet writer and reader for points read a row group at a time from a memory-mapped file. `Writer` writes uncompressed files any Parquet reader opens, with fixed-width columns aligned to 64 bytes, categories as dictionary-encoded strings and min/max statistics per chunk; `read_layout` returns where each chunk's values live without touching column data, and `read_codes` decodes dictionary codes. Chunks it can't read (compressed, several data pages, other encodings) are reported per field with the reason.
+- `index::hilbert::aligned_partitions` splits Hilbert-ordered points into row groups that follow the curve's quadtree, and `PyramidBuilder` builds a `Pyramid` from points that arrive in chunks, such as the row groups of a file larger than memory, with the same counts, min and max as `Pyramid::build`.
 - `auto_strategy` no longer picks a tiled parallel layout for small inputs (below about 2M points) or where one grid pass is enough, which made `parallel=True` slower than a serial pass at about one point per pixel. Sparse counts keep u32 grids.
 
 ## 0.1.0 (2026-12-09)
