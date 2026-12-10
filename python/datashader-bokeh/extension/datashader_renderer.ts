@@ -2292,6 +2292,6 @@ export class DatashaderRenderer extends Renderer {
       row_column:     [ Nullable(Str), null ],
     }))
 
-    this.override<DatashaderRenderer.Props>({level: "image"})
+    this.override<DatashaderRenderer.Props>({level: "glyph"})
   }
 }

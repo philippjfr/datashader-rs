@@ -434,7 +434,9 @@ class DatashaderRenderer(Renderer):
         "only some of its rows (a ViewportHybrid box): hovered markers report it as their index, and a "
         "selection over the whole dataset is drawn on the markers through it.",
     )
-    level = Override(default="image")
+    # Like Bokeh's image glyphs: above tiles and grid lines, and among other glyphs in the order
+    # the renderers were added. HoloViews puts its tiles at "glyph", above any "image" renderer.
+    level = Override(default="glyph")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
