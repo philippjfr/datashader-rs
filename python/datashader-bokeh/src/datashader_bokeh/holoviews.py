@@ -873,7 +873,9 @@ class DatashaderPointPlot(PointPlot):
         plot = self.handles["plot"]
         datashade = self._datashade(element)
         self._stop_hybrid()
-        self._remove_renderer(plot, self.handles.get("glyph_renderer"))
+        old = self.handles.get("glyph_renderer")
+        before = plot.renderers[: plot.renderers.index(old)] if old in plot.renderers else None
+        self._remove_renderer(plot, old)
         points = self.handles.pop("points_renderer", None)
         if points is not None:
             self._remove_renderer(plot, points)
@@ -894,10 +896,17 @@ class DatashaderPointPlot(PointPlot):
         # reused by _update_glyphs, so it must not leave out the columns of the cleared source.
         self.static_source = False
         self._swapping = True
+        kept = list(plot.renderers)
         try:
             self._init_glyphs(plot, element, ranges, source)
         finally:
             self._swapping = False
+        if before is not None:
+            # The new glyphs are appended; they take the old one's place, so the elements
+            # overlaid after this one stay on top (renderers of one level paint in list order).
+            added = [r for r in plot.renderers if r not in kept]
+            head = [r for r in kept if r in before]
+            plot.renderers = [*head, *added, *(r for r in kept if r not in before)]
         self.handles["previous_id"] = None
 
     def _init_glyphs(self, plot, element, ranges, source):

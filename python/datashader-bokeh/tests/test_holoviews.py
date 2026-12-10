@@ -449,6 +449,26 @@ def test_draws_over_tiles_and_under_the_elements_after_it():
     assert order.index(tiles) < order.index(renderer.points_renderer) < order.index(markers)
 
 
+def test_swaps_keep_the_place_in_the_overlay():
+    from bokeh.models import TileRenderer
+
+    def make(n):
+        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(color="c", datashade_threshold=1000)
+
+    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000])
+    plot = hv.renderer("bokeh").get_plot(hv.Tiles("http://x/{Z}/{X}/{Y}.png") * dmap * hv.Points([(0, 0)]))
+    fig = plot.state
+    (tiles,) = [r for r in fig.renderers if isinstance(r, TileRenderer)]
+    markers = plot.subplots[("Points", "II")].handles["glyph_renderer"]
+    for n in (5000, 500, 5000):
+        plot.update((n,))
+        order = draw_order(fig)
+        own = [plot.subplots[("Points", "I")].handles["glyph_renderer"]]
+        if n > 1000:
+            own.append(own[0].points_renderer)
+        assert all(order.index(tiles) < order.index(r) < order.index(markers) for r in own)
+
+
 def test_direct_use_without_register(dsh):
     dsh.unregister()
     plot = dsh.DatashaderPointPlot(points(10), renderer=hv.renderer("bokeh"), datashade_threshold=0)
