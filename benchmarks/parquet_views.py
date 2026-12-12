@@ -136,9 +136,7 @@ def run_parquet(tmp, repeat, group_rows, memory_budget):
     from datashader_rs.server import AggregationService
 
     t = time.perf_counter()
-    svc = AggregationService.from_parquet(
-        tmp / f"g{group_rows}.parquet", origin="min", memory_budget=memory_budget
-    )
+    svc = AggregationService.from_parquet(tmp / f"g{group_rows}.parquet", origin="min", memory_budget=memory_budget)
     out = {"open_s": time.perf_counter() - t, "row_groups": svc.points.row_groups}
     expected = np.load(tmp / "frames.npz")
     p = svc.points

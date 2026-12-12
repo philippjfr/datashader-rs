@@ -1,6 +1,6 @@
 """A HoloViews Points plot in hybrid mode under ``panel serve``, timed in headless Chromium.
 
-    scripts/check-mem.sh 4 && scripts/browser-lock.sh --exclusive ./to.sh 900 \
+    scripts/check-mem.sh 4 && scripts/browser-lock.sh --exclusive scripts/to.sh 900 \
         pixi run -e bokeh python manual_tests/holoviews_hybrid/served_run.py --rows 10000000 [--budget 2000000]
 
 Three Gaussian clusters with a categorical colour, ``server_threshold`` at half the rows and the
@@ -118,9 +118,7 @@ def sample(page, samples, phase):
         f"() => {{ const t = Bokeh.documents[0].get_model_by_name('info').tags; return t.length > 0 && JSON.parse(t[0]).rss_gb.length > {n} }}",
         timeout=30_000,
     )
-    stats = json.loads(
-        page.evaluate("() => Bokeh.documents[0].get_model_by_name('info').tags[0]")
-    )
+    stats = json.loads(page.evaluate("() => Bokeh.documents[0].get_model_by_name('info').tags[0]"))
     current, peak = stats["rss_gb"][-1]
     samples.append({"phase": phase, "rss_gb": current, "peak_rss_gb": peak})
     return stats
@@ -151,11 +149,7 @@ def main():
         port = s.getsockname()[1]
     work = Path(tempfile.mkdtemp(prefix="hv_hybrid_run"))
     app = work / "app.py"
-    app.write_text(
-        APP.format(
-            rows=args.rows, hybrid=repr({"budget": args.budget} if args.budget else {})
-        )
-    )
+    app.write_text(APP.format(rows=args.rows, hybrid=repr({"budget": args.budget} if args.budget else {})))
     log = (work / "serve.log").open("w")
     proc = subprocess.Popen(
         [
@@ -178,9 +172,7 @@ def main():
             try:
                 # A request for the app would start a session of its own, with its own copy of
                 # the plot: any answer for another path shows the server is up.
-                urllib.request.urlopen(
-                    f"http://localhost:{port}/ready", timeout=2
-                ).close()
+                urllib.request.urlopen(f"http://localhost:{port}/ready", timeout=2).close()
                 break
             except urllib.error.HTTPError:
                 break
@@ -203,12 +195,8 @@ def main():
             results["first"] = page.evaluate(STATE)
             samples = results["memory"] = []
             sample(page, samples, "first frame")
-            results["pan_ms"] = timed(
-                page, lambda: set_view(page, (-3.8, 4.2), (-3, 4)), SETTLED
-            )
-            results["box_ms"] = timed(
-                page, lambda: set_view(page, (1.6, 2.4), (1.2, 1.8)), LOCAL
-            )
+            results["pan_ms"] = timed(page, lambda: set_view(page, (-3.8, 4.2), (-3, 4)), SETTLED)
+            results["box_ms"] = timed(page, lambda: set_view(page, (1.6, 2.4), (1.2, 1.8)), LOCAL)
             results["box"] = page.evaluate(STATE)
             sample(page, samples, "pan and box")
             results["markers_ms"] = timed(
@@ -226,9 +214,7 @@ def main():
                 ),
                 "() => JSON.parse(Bokeh.documents[0].get_model_by_name('info').text).n > 0",
             )
-            results["selected"] = page.evaluate(
-                "() => JSON.parse(Bokeh.documents[0].get_model_by_name('info').text).n"
-            )
+            results["selected"] = page.evaluate("() => JSON.parse(Bokeh.documents[0].get_model_by_name('info').text).n")
             results["server"] = sample(page, samples, "selection")
             results["page_errors"] = errors
             browser.close()

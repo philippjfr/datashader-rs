@@ -34,9 +34,7 @@ VIEWS = [
 def _blobs(rng, n):
     centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
     idx = rng.integers(0, 3, n)
-    pts = (
-        centers[idx] + rng.normal(0, 1, (n, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
-    )
+    pts = centers[idx] + rng.normal(0, 1, (n, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
     v = (np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0)).astype(np.float32)
     return pts[:, 0], pts[:, 1], v, idx.astype(np.int16)
 
@@ -62,9 +60,7 @@ def _gen_edges():
             (y0, y1, h, x0, x1, ys),
         ):
             edges = lo + np.arange(n + 1) * ((hi - lo) / n)
-            ulp32 = np.spacing(np.float32(max(abs(lo), abs(hi)) + 8.0)).astype(
-                np.float64
-            )
+            ulp32 = np.spacing(np.float32(max(abs(lo), abs(hi)) + 8.0)).astype(np.float64)
             near = np.concatenate(
                 [
                     edges,
@@ -136,9 +132,7 @@ def dataset(name):
     data = _GENERATORS[name]()
     got = checksum(data)
     if got != SHA256[name]:
-        raise RuntimeError(
-            f"parity dataset {name!r} has checksum {got}, expected {SHA256[name]}"
-        )
+        raise RuntimeError(f"parity dataset {name!r} has checksum {got}, expected {SHA256[name]}")
     return data
 
 

@@ -82,11 +82,7 @@ def test_renders_nonblank_canvas(served):
     assert (box["cw"], box["ch"]) == (300, 300)
     shot = np.asarray(
         Image.open(
-            io.BytesIO(
-                page.screenshot(
-                    clip={"x": box["x"], "y": box["y"], "width": box["w"], "height": box["h"]}
-                )
-            )
+            io.BytesIO(page.screenshot(clip={"x": box["x"], "y": box["y"], "width": box["w"], "height": box["h"]}))
         ).convert("RGB")
     )
     info = {"lit": int((shot.astype(int).sum(axis=2) > 30).sum())}
@@ -198,9 +194,7 @@ def served_cat(browser_gpu):
     y = rng.normal(0, 1, n)
     comp = DatashaderPoints(canvas_width=300, canvas_height=300, agg="count_cat")
     comp.color_key = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3"]
-    comp.set_data(
-        x, y, categories=codes, category_names=list("abcd"), home_x=(-4, 4), home_y=(-4, 4)
-    )
+    comp.set_data(x, y, categories=codes, category_names=list("abcd"), home_x=(-4, 4), home_y=(-4, 4))
     server = pn.serve(comp, port=PORT, show=False, threaded=True)
     page = browser_gpu.new_page(viewport={"width": 900, "height": 700})
     errors = []
@@ -262,9 +256,7 @@ def test_inlined_module_has_no_duplicate_top_level_names():
 
     from datashader_panel import _module_source
 
-    names = re.findall(
-        r"^(?:async function|function|class|const|let)\s+([A-Za-z_]\w*)", _module_source(), re.M
-    )
+    names = re.findall(r"^(?:async function|function|class|const|let)\s+([A-Za-z_]\w*)", _module_source(), re.M)
     assert [n for n, c in Counter(names).items() if c > 1] == []
 
 

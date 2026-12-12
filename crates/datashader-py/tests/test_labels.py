@@ -62,8 +62,7 @@ def test_hierarchy_and_parents():
 
 # CI builds the package and sets DATASHADER_RS_TEST_WASM=1, so the comparison can't skip there.
 @pytest.mark.skipif(
-    os.environ.get("DATASHADER_RS_TEST_WASM") != "1"
-    and (shutil.which("node") is None or not WASM_PKG.exists()),
+    os.environ.get("DATASHADER_RS_TEST_WASM") != "1" and (shutil.which("node") is None or not WASM_PKG.exists()),
     reason="needs node and the built wasm package",
 )
 def test_matches_wasm(tmp_path):
@@ -72,9 +71,7 @@ def test_matches_wasm(tmp_path):
     fine = np.where(y > 2, codes * 2 + 1, codes * 2).astype(np.int32)
     fcounts = grid(x, y, fine, 6)
     parents = dsr.label_parents(codes, fine, 3, 6)
-    opts = dict(
-        smooth=2, threshold=0.1, min_share=0.05, min_count=5, min_purity=0.1, fine_coverage=0.05
-    )
+    opts = dict(smooth=2, threshold=0.1, min_share=0.05, min_count=5, min_purity=0.1, fine_coverage=0.05)
     want = dsr.cluster_label_anchors(counts, fcounts, parents, **opts)
     (tmp_path / "c.bin").write_bytes(counts.tobytes())
     (tmp_path / "f.bin").write_bytes(fcounts.tobytes())
@@ -92,9 +89,7 @@ def test_matches_wasm(tmp_path):
         2, 0.1, 0.05, 5, 0.1, 0.05, new Float64Array());
       console.log(JSON.stringify(Array.from(out)));
     """
-    out = subprocess.run(
-        ["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True
-    )
+    out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
     got = np.array(json.loads(out.stdout)).reshape(-1, 7)
     assert len(got) == len(want["x"]) > 3
     for i, key in enumerate(["level", "category", "x", "y", "count", "cells"]):

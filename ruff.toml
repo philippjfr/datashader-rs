@@ -1,0 +1,21 @@
+line-length = 120
+extend-exclude = [".pixi", "target", "node_modules", "dist"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[lint.isort]
+known-first-party = [
+    "datashader_bokeh",
+    "datashader_panel",
+    "conftest",
+    "helpers",
+    "demo",
+    "app",
+    "test_*",
+]
+
+[lint.per-file-ignores]
+# Embedded JavaScript strings and one-off scripts.
+"**/tests/**" = ["E501"]
+"**/manual_tests/**" = ["E402", "E501"]

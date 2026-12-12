@@ -122,9 +122,7 @@ def test_webgpu_lasso_matches_numpy(doc):
 
 @pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_selection_render_counts_every_row(doc, backend):
-    (r,) = [
-        r for r in doc["results"] if r["target"] == "selection_render" and r["backend"] == backend
-    ]
+    (r,) = [r for r in doc["results"] if r["target"] == "selection_render" and r["backend"] == backend]
     if r["status"] == "skipped":
         pytest.skip(r["error"])
     assert r["status"] == "ok", r

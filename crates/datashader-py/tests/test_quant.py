@@ -96,6 +96,4 @@ def test_refined_tiles_cover_the_view():
     ry[rows] = (y[rows] - oy).astype(np.float32)
     fx = (x - ox).astype(np.float32)
     fy = (y - oy).astype(np.float32)
-    np.testing.assert_array_equal(
-        browser_count(rx, ry, ox, oy, *view), browser_count(fx, fy, ox, oy, *view)
-    )
+    np.testing.assert_array_equal(browser_count(rx, ry, ox, oy, *view), browser_count(fx, fy, ox, oy, *view))

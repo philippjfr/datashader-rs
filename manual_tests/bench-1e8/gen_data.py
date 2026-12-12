@@ -24,9 +24,7 @@ BLOBS = [
 
 
 def main():
-    out = os.path.expanduser(
-        sys.argv[1] if len(sys.argv) > 1 else "~/scratch/bench-1e8"
-    )
+    out = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/scratch/bench-1e8")
     n = int(float(sys.argv[2])) if len(sys.argv) > 2 else 100_000_000
     os.makedirs(out, exist_ok=True)
     t = time.perf_counter()
@@ -44,9 +42,7 @@ def main():
     x[m] = rng.uniform(-8, 8, c)
     y[m] = rng.uniform(-8, 8, c)
     v = rng.normal(0.0, 10.0, n) + blob
-    codes = np.minimum(blob, 4).astype(np.int32) * 2 + rng.integers(
-        0, 2, n, dtype=np.int32
-    )
+    codes = np.minimum(blob, 4).astype(np.int32) * 2 + rng.integers(0, 2, n, dtype=np.int32)
     codes[m] = rng.integers(0, 10, c, dtype=np.int32)
     columns = [
         ("x_f64", x),
@@ -65,16 +61,12 @@ def main():
     # back, check the invariants that tie the columns together and record checksums.
     back = {name: np.load(os.path.join(out, f"{name}.npy")) for name, _ in columns}
     bad = {
-        "codes outside 0..9": int(
-            ((back["cat_i32"] < 0) | (back["cat_i32"] > 9)).sum()
-        ),
+        "codes outside 0..9": int(((back["cat_i32"] < 0) | (back["cat_i32"] > 9)).sum()),
         "cat_u8 != cat_i32": int((back["cat_u8"] != back["cat_i32"]).sum()),
     }
     for c in "xyv":
         f32 = back[f"{c}_f32"]
-        bad[f"{c}_f32 != {c}_f64"] = int(
-            (back[f"{c}_f64"].astype(np.float32) != f32).sum()
-        )
+        bad[f"{c}_f32 != {c}_f64"] = int((back[f"{c}_f64"].astype(np.float32) != f32).sum())
     if any(bad.values()):
         sys.exit(f"data failed validation, regenerate it: {bad}")
     with open(os.path.join(out, "SHA256SUMS"), "w") as f:

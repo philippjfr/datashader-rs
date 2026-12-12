@@ -5,7 +5,7 @@ Reads the IPC stream written by crates/datashader-py/manual_tests/bench_arrow.py
 (float32 x, y, v and a dictionary column) and checks its sha256 first. Median of 5. Run
 through the browser lock, exclusively for runs above 1e6 points:
 
-    scripts/browser-lock.sh --exclusive ./to.sh 600 pixi run -e js python \\
+    scripts/browser-lock.sh --exclusive scripts/to.sh 600 pixi run -e js python \\
         js/datashader-js/manual_tests/bench_arrow.py ~/scratch/arrow-5e6.arrows
 """
 

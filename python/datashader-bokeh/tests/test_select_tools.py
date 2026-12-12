@@ -16,11 +16,11 @@ from bokeh.embed import file_html
 from bokeh.models import ColumnDataSource
 from bokeh.plotting import figure
 from bokeh.resources import INLINE
-from test_selection import B64, app_data
 
 from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer
 from datashader_bokeh.selection import check_selection_request, decode_selection
 from helpers import HELPER_JS, WAIT_FRAMES_GT, bokeh_serve, grab_frame, open_page
+from test_selection import B64, app_data
 
 TESTS = Path(__file__).resolve().parent
 N = 200_000

@@ -20,9 +20,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from test_server_aggregation import STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 from helpers import AS_SUMS_JS, BACKENDS, bokeh_serve, grab_frame
+from test_server_aggregation import STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parents[2]

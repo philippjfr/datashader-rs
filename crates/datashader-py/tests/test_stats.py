@@ -74,9 +74,7 @@ def test_category_counts_match_bincount(data, name, mask):
         got = category_counts(codes, 6, Selection.from_bools(mask), parallel=parallel)
         assert got.dtype == np.uint64
         np.testing.assert_array_equal(got, want)
-    np.testing.assert_array_equal(
-        category_counts(codes.astype(np.int8), 3, Selection.from_bools(mask)), want[:3]
-    )
+    np.testing.assert_array_equal(category_counts(codes.astype(np.int8), 3, Selection.from_bools(mask)), want[:3])
 
 
 @pytest.mark.parametrize("name,mask", masks().items())
@@ -106,9 +104,7 @@ def test_selected_aggregate_matches_masked_columns(data, reduction, parallel):
     x, y, v, _ = data
     args = ((0.0, 1.0), (0.0, 1.0), 40, 30, reduction)
     for mask in masks().values():
-        got = points_aggregate(
-            x, y, *args, values=v, parallel=parallel, selection=Selection.from_bools(mask)
-        )
+        got = points_aggregate(x, y, *args, values=v, parallel=parallel, selection=Selection.from_bools(mask))
         want = points_aggregate(x[mask], y[mask], *args, values=v[mask])
         np.testing.assert_allclose(got, want, rtol=1e-12, equal_nan=True)
         assert got.dtype == want.dtype
@@ -130,9 +126,7 @@ def test_predicate_selection_feeds_stats(data):
     s = select(v, "gt", 1.0) & select(codes, "in", 2, 3)
     mask = (v > 1.0) & np.isin(codes, [2, 3])
     assert column_stats(v, s)["count"] == mask.sum()
-    np.testing.assert_array_equal(
-        category_counts(codes, 6, s), np.bincount(codes[mask], minlength=6)
-    )
+    np.testing.assert_array_equal(category_counts(codes, 6, s), np.bincount(codes[mask], minlength=6))
 
 
 def test_errors():

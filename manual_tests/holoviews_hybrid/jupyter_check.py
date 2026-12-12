@@ -1,6 +1,6 @@
 """Hybrid mode of DatashaderPointPlot in JupyterLab, through Panel's comms.
 
-    scripts/browser-lock.sh ./to.sh 600 pixi run -e bokeh python manual_tests/holoviews_hybrid/jupyter_check.py \
+    scripts/browser-lock.sh scripts/to.sh 600 pixi run -e bokeh python manual_tests/holoviews_hybrid/jupyter_check.py \
         --jupyter /path/to/venv/bin/jupyter [--rows 200000] [--budget 30000]
 
 Needs a Jupyter whose kernel imports the bokeh environment's packages (a venv made with
@@ -106,9 +106,7 @@ STATE = """() => { const d = window.__ds && window.__ds(); if (d == null) return
 
 
 def notebook(rows, budget, src=None):
-    hybrid = repr(
-        {"budget": budget, "min_margin": 0.5, "max_margin": 0.5} if budget else {}
-    )
+    hybrid = repr({"budget": budget, "min_margin": 0.5, "max_margin": 0.5} if budget else {})
     cells = [
         SETUP.format(
             src=f"{str(src)!r}, " if src else "",
@@ -167,9 +165,7 @@ def main():
         default=30_000,
         help="ViewportHybrid budget; 0 for the resolver's",
     )
-    ap.add_argument(
-        "--src", help="a datashader_bokeh source directory the kernel imports first"
-    )
+    ap.add_argument("--src", help="a datashader_bokeh source directory the kernel imports first")
     ap.add_argument(
         "--first-frame",
         action="store_true",
@@ -182,9 +178,7 @@ def main():
         s.bind(("localhost", 0))
         port = s.getsockname()[1]
     work = Path(tempfile.mkdtemp(prefix="hv_hybrid_nb"))
-    (work / "check.ipynb").write_text(
-        json.dumps(notebook(args.rows, args.budget, args.src))
-    )
+    (work / "check.ipynb").write_text(json.dumps(notebook(args.rows, args.budget, args.src)))
     env = dict(os.environ, JUPYTER_PATH=str(Path(sys.prefix) / "share" / "jupyter"))
     log = (work / "jupyter.log").open("w")
     proc = subprocess.Popen(
@@ -205,9 +199,7 @@ def main():
     try:
         for _ in range(60):
             try:
-                urllib.request.urlopen(
-                    f"http://localhost:{port}/lab", timeout=2
-                ).close()
+                urllib.request.urlopen(f"http://localhost:{port}/lab", timeout=2).close()
                 break
             except OSError:
                 time.sleep(1)
@@ -224,9 +216,7 @@ def main():
             )
             page.wait_for_timeout(3000)
             run_cell(page, 0)
-            page.wait_for_function(
-                "() => document.body.innerText.includes('READY')", timeout=300000
-            )
+            page.wait_for_function("() => document.body.innerText.includes('READY')", timeout=300000)
             t0 = time.perf_counter()
             run_cell(page, 1)
             page.wait_for_function(
@@ -255,17 +245,13 @@ def main():
                 )
                 print("page errors:", errors)
                 run_cell(page, 2)
-                page.wait_for_function(
-                    "() => document.body.innerText.includes('REPORT{')", timeout=60000
-                )
+                page.wait_for_function("() => document.body.innerText.includes('REPORT{')", timeout=60000)
                 text = page.evaluate("() => document.body.innerText")
                 print(text[text.index("REPORT{") :][:2000])
                 raise
             if args.first_frame:
                 run_cell(page, 2)
-                page.wait_for_function(
-                    "() => document.body.innerText.includes('REPORT{')", timeout=60000
-                )
+                page.wait_for_function("() => document.body.innerText.includes('REPORT{')", timeout=60000)
                 text = page.evaluate("() => document.body.innerText")
                 print("kernel:", text[text.index("REPORT{") + 6 :].split("\n")[0])
                 print("page errors:", errors)
@@ -290,9 +276,7 @@ def main():
             )
             page.wait_for_timeout(2000)
             run_cell(page, 2)
-            page.wait_for_function(
-                "() => document.body.innerText.includes('REPORT{')", timeout=60000
-            )
+            page.wait_for_function("() => document.body.innerText.includes('REPORT{')", timeout=60000)
             text = page.evaluate("() => document.body.innerText")
             report = json.loads(text[text.index("REPORT{") + 6 :].split("\n")[0])
             print("kernel:", report)

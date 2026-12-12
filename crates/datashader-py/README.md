@@ -15,9 +15,7 @@ import datashader_rs
 x, y, v = np.random.default_rng(0).random((3, 10_000_000))
 
 counts = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "count")
-means = datashader_rs.points_aggregate(
-    x, y, (0, 1), (0, 1), 800, 600, "mean", values=v, parallel=True
-)
+means = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", values=v, parallel=True)
 ```
 
 - `points_aggregate(x, y, x_range, y_range, width, height, reduction, values=None, parallel=False, strategy="auto")` returns a `(height, width)` array. `reduction` is `count`, `sum`, `min`, `max` or `mean`. `count` returns uint32 with 0 for empty pixels; the others float64 with NaN. `count` with `values` counts only non-NaN values, like `ds.count('v')`.

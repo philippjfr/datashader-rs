@@ -20,9 +20,7 @@ def rendered(page):
 
 
 def wait_render(page, after, timeout=300_000):
-    page.wait_for_function(
-        f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {after}", timeout=timeout
-    )
+    page.wait_for_function(f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {after}", timeout=timeout)
     time.sleep(0.5)
 
 
@@ -47,9 +45,7 @@ def main(url, gpu=True, prefix="pyodide"):
         )
         page.on(
             "response",
-            lambda r: bytes_in.__setitem__(
-                0, bytes_in[0] + int(r.headers.get("content-length", 0) or 0)
-            ),
+            lambda r: bytes_in.__setitem__(0, bytes_in[0] + int(r.headers.get("content-length", 0) or 0)),
         )
         if not gpu:
             page.add_init_script("delete Navigator.prototype.gpu;")

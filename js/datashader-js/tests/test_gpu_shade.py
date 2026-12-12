@@ -346,9 +346,7 @@ def test_no_buffer_leak_across_frames(ds_page):
     assert res["after"] == res["base"], res
 
 
-@pytest.mark.parametrize(
-    "spread", [None, {"mode": "spread", "px": 1}, {"mode": "dynspread", "maxPx": 3}]
-)
+@pytest.mark.parametrize("spread", [None, {"mode": "spread", "px": 1}, {"mode": "dynspread", "maxPx": 3}])
 def test_unusable_canvas_texture_rejects(ds_page, spread):
     """A canvas texture WebGPU cannot use rejects shadeToCanvas with GpuValidationError.
 

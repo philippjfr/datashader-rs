@@ -66,6 +66,8 @@ jobs:
         run: pixi run -e rust check-wasm
       - name: ruff
         run: pixi run -e rust lint-python
+      - name: CDN staging tests
+        run: pixi run -e rust pytest tests/test_cdn.py -v
       # The datashader-wasm package, for the datashader-rs tests that compare with it.
       - uses: taiki-e/install-action@v2
         if: runner.os == 'Linux'
@@ -133,7 +135,6 @@ jobs:
         run: pixi run -e js build-npm
       - run: pixi run -e js typecheck-js
       - run: pixi run -e js test-js-node
-      - run: pixi run -e js lint-js
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -141,7 +142,6 @@ jobs:
       - run: pixi run -e js playwright install --with-deps chromium
       - name: browser suite (CPU and WASM backends, headless Chromium)
         run: pixi run -e js test-js -m "not gpu" -rs
-      - run: pixi run -e js lint-bench
       - name: benchmark harness (small size, CPU and WASM backends)
         run: pixi run -e js test-bench -rs
 
@@ -167,7 +167,6 @@ jobs:
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: pixi run -e bokeh lint-bokeh
       - name: bokeh build
         run: pixi run -e bokeh build-js
       # The server/client parity tests aggregate on the server with datashader_rs.

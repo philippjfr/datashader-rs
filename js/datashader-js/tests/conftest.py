@@ -87,9 +87,7 @@ SOFTWARE_ADAPTERS = ("swiftshader", "llvmpipe", "lavapipe")
 
 
 def describe_adapter(info):
-    return " ".join(
-        v for k in ("vendor", "architecture", "device", "description") if (v := info.get(k))
-    )
+    return " ".join(v for k in ("vendor", "architecture", "device", "description") if (v := info.get(k)))
 
 
 def is_software_adapter(info):
@@ -121,9 +119,7 @@ PAGE = (
 def pytest_collection_modifyitems(items):
     for item in items:
         params = getattr(item, "callspec", None)
-        if "require_webgpu" in item.fixturenames or (
-            params is not None and params.params.get("backend") == "webgpu"
-        ):
+        if "require_webgpu" in item.fixturenames or (params is not None and params.params.get("backend") == "webgpu"):
             item.add_marker(pytest.mark.gpu)
 
 

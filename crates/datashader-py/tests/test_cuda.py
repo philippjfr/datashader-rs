@@ -35,9 +35,7 @@ def test_matches_datashader(data, reduction, dtype):
     cvs = ds.Canvas(plot_width=300, plot_height=200, x_range=RANGE[0], y_range=RANGE[1])
     agg = ds.count() if reduction == "count" else getattr(ds, reduction)("v")
     want = cvs.points(df, "x", "y", agg).values
-    got = dc.points_aggregate(
-        x, y, *RANGE, 300, 200, reduction, values=None if reduction == "count" else v
-    )
+    got = dc.points_aggregate(x, y, *RANGE, 300, 200, reduction, values=None if reduction == "count" else v)
     assert got.shape == want.shape
     if reduction == "count":
         np.testing.assert_array_equal(got, want)

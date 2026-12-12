@@ -32,9 +32,7 @@ def run(n):
     rows = []
     for name, agg, values in [("count", ds.count(), None), ("mean", ds.mean("v"), v)]:
         run_ds = partial(cvs.points, df, "x", "y", agg=agg)
-        run_rs = partial(
-            datashader_rs.points_aggregate, x, y, RANGE, RANGE, WIDTH, HEIGHT, name, values
-        )
+        run_rs = partial(datashader_rs.points_aggregate, x, y, RANGE, RANGE, WIDTH, HEIGHT, name, values)
 
         run_ds()  # warm up numba compilation
         t_ds = best_of(run_ds)

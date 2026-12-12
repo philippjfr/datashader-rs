@@ -17,10 +17,10 @@ import pandas as pd
 import pytest
 from bokeh.document import Document
 from bokeh.models import ColumnDataSource
-from test_labels import LABELS_JS, NAMES, WAIT_LABELS, check_layout, make_data, placed
 
 from datashader_bokeh import DatashaderLabels, DatashaderRenderer, ViewportHybrid
 from helpers import BACKENDS, bokeh_serve
+from test_labels import LABELS_JS, NAMES, WAIT_LABELS, check_layout, make_data, placed
 
 pytest.importorskip("datashader_rs")
 

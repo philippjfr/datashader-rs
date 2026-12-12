@@ -56,9 +56,7 @@ def run(url, gpu=True, prefix=None):
         b = p.chromium.launch(args=GPU_ARGS if gpu else [])
         page = b.new_page(viewport={"width": 1400, "height": 900})
         errors = []
-        page.on(
-            "console", lambda m: m.type == "error" and errors.append(("console", m.text[:1500]))
-        )
+        page.on("console", lambda m: m.type == "error" and errors.append(("console", m.text[:1500])))
         page.on("pageerror", lambda e: errors.append(("pageerror", str(e)[-1500:])))
         if not gpu:
             page.add_init_script("delete Navigator.prototype.gpu;")
@@ -73,9 +71,7 @@ def run(url, gpu=True, prefix=None):
             action()
             ok = settle(page, before, expect_render=expect_render)
             h1 = canvas_hash(page)
-            results.append(
-                dict(step=name, rendered=ok, changed=h0 != h1, new_errors=errors[n_err:])
-            )
+            results.append(dict(step=name, rendered=ok, changed=h0 != h1, new_errors=errors[n_err:]))
 
         for how in ("mean", "sum", "min", "max"):  # count is the starting aggregation
             step(f"agg {how}", lambda how=how: pick(page, "Aggregation", how))
@@ -112,9 +108,7 @@ if __name__ == "__main__":
     for r in res:
         flag = "ok " if r["rendered"] and not r["new_errors"] else "BAD"
         bad += flag == "BAD"
-        print(
-            f"{flag} {r['step']:24s} rendered={r['rendered']} changed={r['changed']} errors={len(r['new_errors'])}"
-        )
+        print(f"{flag} {r['step']:24s} rendered={r['rendered']} changed={r['changed']} errors={len(r['new_errors'])}")
         for kind, msg in r["new_errors"][:2]:
             print("     ", kind, msg.replace("\n", " ")[:260])
     print("total errors:", len(errs), "| bad steps:", bad)

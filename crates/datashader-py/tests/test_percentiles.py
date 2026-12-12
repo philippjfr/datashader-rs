@@ -95,9 +95,7 @@ def test_percentile_span_of_cells(name):
         filled[agg == 0] = np.nan
     expected = tuple(np.nanpercentile(filled, [1, 99]))
     assert tf.percentile_span(agg) == expected
-    assert tf.percentile_span(agg, (5, 95), parallel=True) == tuple(
-        np.nanpercentile(filled, [5, 95])
-    )
+    assert tf.percentile_span(agg, (5, 95), parallel=True) == tuple(np.nanpercentile(filled, [5, 95]))
     empty = np.zeros_like(agg) if agg.dtype == np.uint32 else np.full_like(agg, np.nan)
     assert tf.percentile_span(empty) is None
 

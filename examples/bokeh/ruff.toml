@@ -1,4 +1,0 @@
-extend = "../../python/datashader-bokeh/ruff.toml"
-
-[lint.per-file-ignores]
-"manual_tests/*" = ["E402", "E501"]

@@ -167,9 +167,7 @@ def test_loss_during_spread_render(served):
     page, errors = served(comp)
     wait_for(lambda: "spread px" in comp.status)
     n0 = rendered(page)
-    page.evaluate(
-        "() => { window.__ds.draw(); setTimeout(() => window.__ds.module.forceDeviceLoss(), 1); }"
-    )
+    page.evaluate("() => { window.__ds.draw(); setTimeout(() => window.__ds.module.forceDeviceLoss(), 1); }")
     wait_for(lambda: rendered(page) > n0 and "recovered" in comp.status)
     time.sleep(0.5)
     assert "spread px" in comp.status
@@ -229,9 +227,7 @@ def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
         pytest.skip("dist/ not built")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
     handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler
-    )
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
     errors = []

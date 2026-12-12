@@ -243,9 +243,7 @@ def test_refinement_keeps_rows_across_calls(ds_page, require_webgpu):
     cols = {k: np.ascontiguousarray(a).tobytes() for k, a in cols.items()}
     ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
     try:
-        res = ds_page.evaluate(
-            REFINE_STATE, dict(deep=[[ox + 9.0, ox + 9.2], [oy + 4.0, oy + 4.1], 120, 80])
-        )
+        res = ds_page.evaluate(REFINE_STATE, dict(deep=[[ox + 9.0, ox + 9.2], [oy + 4.0, oy + 4.1], 120, 80]))
     finally:
         ds_page.unroute("**/_cols/*")
     assert ds_page.errors == []

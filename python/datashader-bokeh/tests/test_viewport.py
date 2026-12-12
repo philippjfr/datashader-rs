@@ -15,12 +15,12 @@ import pandas as pd
 import pytest
 from bokeh.document import Document
 from server_stub import ScanIndex
-from test_capabilities import REPORT
-from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 from datashader_bokeh import DatashaderRenderer, ViewportHybrid
 from datashader_bokeh.resolver import Limits
 from helpers import BACKENDS, POINTS_STATE_JS, bokeh_serve, grab_frame, zoom
+from test_capabilities import REPORT
+from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 N = 2000

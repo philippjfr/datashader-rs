@@ -138,9 +138,7 @@ def cases_of(spec):
     """(x_range, y_range, width, height, label, reductions) of each canvas of a dataset."""
     if "cells" in spec:
         return spec["cases"]
-    aggs = (REDUCTIONS if spec["values"] else ["count"]) + (
-        ["count_cat", *MIXING] if spec["ncat"] else []
-    )
+    aggs = (REDUCTIONS if spec["values"] else ["count"]) + (["count_cat", *MIXING] if spec["ncat"] else [])
     return [(*c, aggs) for c in canvases(spec)]
 
 
@@ -247,9 +245,7 @@ def make_dataset(name, spec):
                 if not ambiguous(np.array([cx]), np.array([cy]), spec)[0]:
                     break
             else:
-                raise RuntimeError(
-                    f"{name}: no safe position for boundary point {(px, py)}"
-                )
+                raise RuntimeError(f"{name}: no safe position for boundary point {(px, py)}")
             bx.append(cx)
             by.append(cy)
         x = np.concatenate([x, bx])
@@ -309,9 +305,7 @@ def expected(data, spec, view, xr, yr, w, h, agg):
         # it instead, so the expectation leaves those rows out.
         keep = data["c"] >= 0
         df = df[keep].copy()
-        df["c"] = pd.Categorical.from_codes(
-            data["c"][keep], categories=list(range(spec["ncat"]))
-        )
+        df["c"] = pd.Categorical.from_codes(data["c"][keep], categories=list(range(spec["ncat"])))
         red = ds.by("c", ds.count())
     elif agg == "count":
         red = ds.count("v") if v is not None else ds.count()
@@ -336,10 +330,7 @@ def load_committed(name):
     since numpy's normal sampler goes through the platform's libm."""
     cols = json.loads((HERE / "manifest.json").read_text())["datasets"][name]["columns"]
     dtypes = {"float64": "<f8", "int32": "<i4"}
-    return {
-        k: np.fromfile(HERE / c["file"], dtype=dtypes[c["dtype"]])
-        for k, c in cols.items()
-    }
+    return {k: np.fromfile(HERE / c["file"], dtype=dtypes[c["dtype"]]) for k, c in cols.items()}
 
 
 def build(committed=False):
@@ -421,11 +412,7 @@ def main():
     if bad:
         sys.exit(f"two builds differ in {bad[:5]}; rerun")
     if args.check:
-        diff = [
-            k
-            for k, b in files.items()
-            if not (HERE / k).exists() or (HERE / k).read_bytes() != b
-        ]
+        diff = [k for k, b in files.items() if not (HERE / k).exists() or (HERE / k).read_bytes() != b]
         if diff:
             sys.exit(f"{len(diff)} files differ from a fresh build, e.g. {diff[:5]}")
         print(f"{len(files)} files match")
@@ -438,9 +425,7 @@ def main():
     for k, b in files.items():
         (HERE / k).write_bytes(b)
     m = json.loads(files["manifest.json"])
-    print(
-        f"{len(m['datasets'])} datasets, {len(m['cases'])} cases, {sum(map(len, files.values())) / 1e3:.0f} kB"
-    )
+    print(f"{len(m['datasets'])} datasets, {len(m['cases'])} cases, {sum(map(len, files.values())) / 1e3:.0f} kB")
 
 
 if __name__ == "__main__":

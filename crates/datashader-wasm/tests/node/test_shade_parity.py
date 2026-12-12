@@ -22,6 +22,7 @@ HERE = Path(__file__).parent
 PKG = HERE.parent.parent / "pkg"
 sys.path.insert(0, str(HERE.parents[3] / "tests" / "fixtures" / "oklab"))
 import oklab_reference  # noqa: E402
+
 NODE = shutil.which("node")
 
 pytestmark = [

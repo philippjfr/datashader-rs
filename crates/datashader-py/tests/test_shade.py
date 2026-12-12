@@ -26,9 +26,7 @@ def points(n=40_000, seed=0):
     y = np.concatenate([rng.normal(0, 0.7, n), rng.uniform(-4, 4, n // 10)])
     v = rng.gamma(2.0, 3.0, x.size) - 1.0
     cat = rng.integers(0, 5, x.size)
-    df = pd.DataFrame(
-        {"x": x, "y": y, "v": v, "cat": pd.Categorical.from_codes(cat, list("abcde"))}
-    )
+    df = pd.DataFrame({"x": x, "y": y, "v": v, "cat": pd.Categorical.from_codes(cat, list("abcde"))})
     return df
 
 
@@ -83,9 +81,7 @@ def test_shade_float32(how):
     ref = dtf.shade(a, cmap=inferno, how=how)
     ours = tf.shade(a, cmap=inferno, how=how)
     # log1p and pow come from libm in both, numpy's float32 loops may use their own.
-    channels = np.abs(
-        ours.view(np.uint8).astype(int) - np.asarray(ref.data).view(np.uint8).astype(int)
-    )
+    channels = np.abs(ours.view(np.uint8).astype(int) - np.asarray(ref.data).view(np.uint8).astype(int))
     assert channels.max() <= 1
     assert (channels > 0).mean() < 0.01
 
@@ -136,9 +132,7 @@ def test_shade_edge_cases():
     flat = np.full((H, W), 2.5)
     flat[::2] = np.nan
     for how in HOWS:
-        assert_same(
-            tf.shade(flat, cmap=viridis, how=how), dtf.shade(da(flat), cmap=viridis, how=how)
-        )
+        assert_same(tf.shade(flat, cmap=viridis, how=how), dtf.shade(da(flat), cmap=viridis, how=how))
 
 
 @pytest.mark.parametrize("how", HOWS)
@@ -185,9 +179,7 @@ def test_spread_image(px, shape, how):
     ref = dtf.spread(img, px=px, shape=shape, how=how)
     ours = tf.spread(np.asarray(img.data), px=px, shape=shape, how=how, image=True)
     assert_same(ours, ref)
-    assert_same(
-        tf.spread(np.asarray(img.data), px=px, shape=shape, how=how, image=True, parallel=True), ref
-    )
+    assert_same(tf.spread(np.asarray(img.data), px=px, shape=shape, how=how, image=True, parallel=True), ref)
 
 
 def test_spread_categorical_image():
@@ -236,9 +228,7 @@ def test_dynspread(density, threshold):
 def test_dynspread_categorical():
     a = canvas_aggs()["count_cat"][::3, ::3]
     for t in (0.2, 0.8):
-        np.testing.assert_array_equal(
-            tf.dynspread(a, threshold=t), dtf.dynspread(a, threshold=t).data
-        )
+        np.testing.assert_array_equal(tf.dynspread(a, threshold=t), dtf.dynspread(a, threshold=t).data)
 
 
 def test_dynspread_px():

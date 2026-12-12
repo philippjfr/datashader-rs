@@ -64,13 +64,9 @@ def main():
         f"python {sys.version.split()[0]}, {os.cpu_count()} CPUs"
     )
     v = load("v_f64", n)
-    cat = pd.Categorical.from_codes(
-        load("cat_i32", n), categories=[f"c{i}" for i in range(10)]
-    )
+    cat = pd.Categorical.from_codes(load("cat_i32", n), categories=[f"c{i}" for i in range(10)])
     for dtype in ["f64", "f32"]:
-        df = pd.DataFrame(
-            {"x": load(f"x_{dtype}", n), "y": load(f"y_{dtype}", n), "v": v, "cat": cat}
-        )
+        df = pd.DataFrame({"x": load(f"x_{dtype}", n), "y": load(f"y_{dtype}", n), "v": v, "cat": cat})
         label = f"{dtype}, {len(df)} points"
         if args.dask:
             import dask

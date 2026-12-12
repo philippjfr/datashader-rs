@@ -4,7 +4,7 @@ Runs each target scenario in headless Chromium for every backend and point count
 one JSON file (schema in docs/benchmarks.md). From the repository root, with
 crates/datashader-wasm/pkg built, under the browser lock:
 
-    scripts/browser-lock.sh --exclusive ./to.sh 3600 pixi run --frozen -e js \\
+    scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen -e js \\
         python benchmarks/targets.py [--sizes 1e6 1e7] [--backends webgpu wasm worker cpu]
 
     pixi run --frozen -e js python benchmarks/targets.py --markdown RESULTS.json
@@ -144,9 +144,7 @@ PAGE = (
 
 def conftest():
     """js/datashader-js/tests/conftest.py, for GPU_ARGS and the adapter query and check."""
-    spec = importlib.util.spec_from_file_location(
-        "datashader_js_conftest", JS_ROOT / "tests" / "conftest.py"
-    )
+    spec = importlib.util.spec_from_file_location("datashader_js_conftest", JS_ROOT / "tests" / "conftest.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -189,9 +187,7 @@ def generate(out, n):
     for name in COLUMNS:
         if not np.array_equal(np.load(out / f"{name}.npy"), again[name]):
             sys.exit(f"{out / name}.npy differs from a second generation; rerun")
-    (out / "SHA256SUMS").write_text(
-        "".join(f"{sha256(out / f'{c}.npy')}  {c}.npy\n" for c in COLUMNS)
-    )
+    (out / "SHA256SUMS").write_text("".join(f"{sha256(out / f'{c}.npy')}  {c}.npy\n" for c in COLUMNS))
 
 
 def open_data(data, n_max, generate_into):
@@ -367,9 +363,7 @@ def machine():
     elif sys.platform == "darwin":
 
         def sysctl(k):
-            return subprocess.run(
-                ["sysctl", "-n", k], capture_output=True, text=True, check=False
-            ).stdout.strip()
+            return subprocess.run(["sysctl", "-n", k], capture_output=True, text=True, check=False).stdout.strip()
 
         info["cpu"] = sysctl("machdep.cpu.brand_string")
         info["ram_gb"] = round(int(sysctl("hw.memsize") or 0) / 2**30, 1)
@@ -387,9 +381,7 @@ def machine():
 
 def git_info():
     def run(*a):
-        return subprocess.run(
-            ["git", "-C", str(REPO), *a], capture_output=True, text=True, check=False
-        ).stdout.strip()
+        return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True, check=False).stdout.strip()
 
     return {"commit": run("rev-parse", "HEAD"), "dirty": bool(run("status", "--porcelain"))}
 
@@ -499,8 +491,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     sums = out["color_sum"]
                     # The hovered counts come from the points, the cube's from its cells.
                     out["correct"] = "error" not in sums and (
-                        "error" in out["count_cat"]
-                        or sums["hover_points"] == out["count_cat"]["hover_points"]
+                        "error" in out["count_cat"] or sums["hover_points"] == out["count_cat"]["hover_points"]
                     )
                 elif scenario == "summaries":
                     out = page.evaluate(
@@ -518,8 +509,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     # The summaries' hovers count the same points as the cube's cells hold.
                     pairs = [(out[f"{s}:{a}"], out[f"{s}:count_cat"]) for s, a in SUMMARIES]
                     out["correct"] = all(
-                        "error" not in got
-                        and ("error" in cube or got["hover_points"] == cube["hover_points"])
+                        "error" not in got and ("error" in cube or got["hover_points"] == cube["hover_points"])
                         for got, cube in pairs
                     )
                 elif scenario == "selection_render":
@@ -557,9 +547,9 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     out["query_expected"] = exp_q
                     # The predicate is exact; the lasso part can differ within float32
                     # rounding of an edge.
-                    out["correct"] = out["predicate_selected"] == exp and abs(
-                        out["query_selected"] - exp_q
-                    ) <= max(2, n // 1_000_000)
+                    out["correct"] = out["predicate_selected"] == exp and abs(out["query_selected"] - exp_q) <= max(
+                        2, n // 1_000_000
+                    )
                 else:
                     out = page.evaluate(
                         "(a) => bench.lasso(a)",
@@ -728,9 +718,7 @@ def markdown(doc):
             lines.append(f"| {TARGETS[scenario]['title']} | {n:.0e} | " + " | ".join(cells) + " |")
     m = doc["machine"]
     a = doc.get("adapter")
-    adapter = " ".join(
-        v for k in ("vendor", "architecture", "description") if (v := (a or {}).get(k))
-    )
+    adapter = " ".join(v for k in ("vendor", "architecture", "description") if (v := (a or {}).get(k)))
     lines.append("")
     lines.append(
         f"{m.get('cpu')}, {m.get('ram_gb')} GB RAM, {m.get('gpu') or 'GPU unknown'}, "
@@ -747,17 +735,13 @@ def main(argv=None):
     p.add_argument("--backends", nargs="+", choices=BACKENDS, default=BACKENDS)
     p.add_argument("--targets", nargs="+", choices=list(TARGETS), default=list(TARGETS))
     p.add_argument("--data", type=Path, help="directory with x_f32/y_f32/cat_u8 .npy files")
-    p.add_argument(
-        "--generate-into", type=Path, default=Path("~/scratch/bench-targets").expanduser()
-    )
+    p.add_argument("--generate-into", type=Path, default=Path("~/scratch/bench-targets").expanduser())
     p.add_argument("--out", type=Path, help="JSON output (default: <data>/results/...)")
     p.add_argument("--workers", type=int, help="worker pool size (default: cores, at most 8)")
     p.add_argument("--width", type=int, default=1200)
     p.add_argument("--height", type=int, default=800)
     p.add_argument("--frames", type=int, default=30, help="views in the pan/zoom path")
-    p.add_argument(
-        "--agg", choices=["count", "count_cat", "color_sum"], default="count", help="pan/zoom agg"
-    )
+    p.add_argument("--agg", choices=["count", "count_cat", "color_sum"], default="count", help="pan/zoom agg")
     p.add_argument(
         "--shading",
         choices=["mix", "predominance", "entropy"],

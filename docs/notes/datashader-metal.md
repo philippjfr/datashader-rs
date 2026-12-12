@@ -17,11 +17,23 @@ Measured on an Apple M5 Pro (20 GPU cores, Metal 4, 48 GB unified memory, 18 CPU
 ```python
 import datashader_metal as dm
 
-grid = dm.points_aggregate(x, y, x_range, y_range, width, height, "mean", values,
-                           strategy="auto", mapping="offset", zero_copy=True, timings=False)
+grid = dm.points_aggregate(
+    x,
+    y,
+    x_range,
+    y_range,
+    width,
+    height,
+    "mean",
+    values,
+    strategy="auto",
+    mapping="offset",
+    zero_copy=True,
+    timings=False,
+)
 
-pts = dm.GpuPoints(x, y, values)                     # upload once
-grid = pts.aggregate(x_range, y_range, w, h, "mean") # repeat for any view or canvas size
+pts = dm.GpuPoints(x, y, values)  # upload once
+grid = pts.aggregate(x_range, y_range, w, h, "mean")  # repeat for any view or canvas size
 ```
 
 - Reductions `count` (uint32, 0 when empty), `sum`, `mean`, `min`, `max` (float64, NaN when empty). `count` with `values` skips NaN values like `ds.count('col')`.

@@ -40,9 +40,7 @@ def pick(page, label, option):
 
 
 def wait_render(page, before, timeout=60_000):
-    page.wait_for_function(
-        f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {before}", timeout=timeout
-    )
+    page.wait_for_function(f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {before}", timeout=timeout)
     time.sleep(0.3)
 
 
@@ -176,9 +174,7 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
         pytest.skip("dist/ not built")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
     handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler
-    )
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
     errors = []

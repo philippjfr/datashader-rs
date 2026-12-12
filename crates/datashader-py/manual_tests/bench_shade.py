@@ -29,9 +29,7 @@ def median_ms(f, reps=7):
 
 def da(a):
     dims = ["y", "x", "c"][: a.ndim]
-    return xr.DataArray(
-        a, dims=dims, coords={d: np.arange(n) for d, n in zip(dims, a.shape, strict=True)}
-    )
+    return xr.DataArray(a, dims=dims, coords={d: np.arange(n) for d, n in zip(dims, a.shape, strict=True)})
 
 
 def aggregates(h, w, seed=0):
@@ -110,9 +108,7 @@ def operations(counts, mean, cat, sparse):
 
 def main():
     print(f"threads: {os.cpu_count()}")
-    print(
-        f"{'size':>10} {'operation':<34} {'datashader':>11} {'rs':>9} {'rs par':>9} {'speedup':>8}"
-    )
+    print(f"{'size':>10} {'operation':<34} {'datashader':>11} {'rs':>9} {'rs par':>9} {'speedup':>8}")
     for h, w in SIZES:
         counts, mean, cat, sparse = aggregates(h, w)
         rows = operations(counts, mean, cat, sparse)

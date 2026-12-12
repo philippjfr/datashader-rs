@@ -1,6 +1,6 @@
 """Import datashader_rs from an unpacked wheel and aggregate a few points with it.
 
-    python scripts/smoke_wheel.py DIR
+python scripts/smoke_wheel.py DIR
 """
 
 import importlib

@@ -97,9 +97,7 @@ class ArrowTable(Mapping):
         if f["index"] is not None:
             return self[name]
         if f["type"] not in _DTYPES or f["type"].startswith("float"):
-            raise TypeError(
-                f"column {name!r} has type {f['type']}; categories need integers or a dictionary"
-            )
+            raise TypeError(f"column {name!r} has type {f['type']}; categories need integers or a dictionary")
         return self._read(f, codes=True)
 
     def _read(self, f: dict, codes: bool = False) -> np.ndarray:

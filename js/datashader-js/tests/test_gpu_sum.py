@@ -23,19 +23,14 @@ RUN = """async ({agg, w, h, xr, yr}) => {
 
 def run_gpu(page, x, y, v, agg, w, h, xr, yr):
     # Columns go over a routed fetch: large evaluate() arguments break the Playwright driver.
-    cols = {
-        k: np.ascontiguousarray(a, dtype=np.float64).tobytes()
-        for k, a in zip("xyv", (x, y, v), strict=True)
-    }
+    cols = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in zip("xyv", (x, y, v), strict=True)}
     page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
     try:
         res = page.evaluate(RUN, dict(agg=agg, w=w, h=h, xr=list(xr), yr=list(yr)))
     finally:
         page.unroute("**/_cols/*")
     assert res["backend"] == "webgpu" and res["dropped"] == 0
-    return np.array([np.nan if t is None else t for t in res["data"]], dtype=np.float64).reshape(
-        h, w
-    )
+    return np.array([np.nan if t is None else t for t in res["data"]], dtype=np.float64).reshape(h, w)
 
 
 def reference(x, y, v, agg, w, h, xr, yr):
@@ -47,11 +42,7 @@ def reference(x, y, v, agg, w, h, xr, yr):
         "min": ds.min("v"),
         "max": ds.max("v"),
     }[agg]
-    return (
-        ds.Canvas(w, h, x_range=xr, y_range=yr)
-        .points(df, "x", "y", agg=red)
-        .values.astype(np.float64)
-    )
+    return ds.Canvas(w, h, x_range=xr, y_range=yr).points(df, "x", "y", agg=red).values.astype(np.float64)
 
 
 def one_cell(n, rng):

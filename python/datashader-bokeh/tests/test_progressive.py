@@ -12,12 +12,12 @@ import textwrap
 import numpy as np
 import pandas as pd
 import pytest
-from test_capabilities import REPORT
-from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 from datashader_bokeh import DatashaderRenderer, ProgressiveStart
 from datashader_bokeh.resolver import Limits
 from helpers import BACKENDS, bokeh_serve, grab_frame
+from test_capabilities import REPORT
+from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 N = 1000

@@ -20,11 +20,11 @@ import pytest
 hv = pytest.importorskip("holoviews")
 
 from bokeh.document import Document  # noqa: E402
-from test_points import hover_at  # noqa: E402
-from test_server_aggregation import WAIT_SETTLED, open_raw, set_view  # noqa: E402
 
 from datashader_bokeh import DatashaderRenderer  # noqa: E402
 from helpers import POINTS_STATE_JS, bokeh_serve, in_view, isolated_rows, zoom  # noqa: E402
+from test_points import hover_at  # noqa: E402
+from test_server_aggregation import WAIT_SETTLED, open_raw, set_view  # noqa: E402
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROW_COLUMN = "_ds_row"

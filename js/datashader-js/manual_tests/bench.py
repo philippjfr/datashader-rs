@@ -70,11 +70,7 @@ def main():
                     r = pg.evaluate(JS, dict(n=n, backend=backend, agg=agg, repeats=REPEATS))
                     r.update(n=n, agg=agg, backend=backend)
                     rows.append(r)
-                    print(
-                        json.dumps(
-                            {k: round(v, 2) if isinstance(v, float) else v for k, v in r.items()}
-                        )
-                    )
+                    print(json.dumps({k: round(v, 2) if isinstance(v, float) else v for k, v in r.items()}))
         b.close()
     srv.shutdown()
     Path(__file__).with_name("bench_results.json").write_text(json.dumps(rows, indent=1))

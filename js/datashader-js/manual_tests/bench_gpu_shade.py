@@ -115,9 +115,7 @@ def main():
             )
             for r in out:
                 print(
-                    json.dumps(
-                        {k: round(v, 1) if isinstance(v, float) else v for k, v in r.items()}
-                    ),
+                    json.dumps({k: round(v, 1) if isinstance(v, float) else v for k, v in r.items()}),
                     flush=True,
                 )
             rows += out

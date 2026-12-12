@@ -46,9 +46,7 @@ def rendered(page):
 
 
 def wait_after(page, n, timeout=240):
-    page.wait_for_function(
-        f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=timeout * 1000
-    )
+    page.wait_for_function(f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=timeout * 1000)
     time.sleep(0.5)
 
 
@@ -57,9 +55,7 @@ def main():
     demo = Demo()
     plot = demo._plot
     # Same limit as the pixi app task; pn.serve forwards it to Tornado.
-    server = pn.serve(
-        demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30
-    )
+    server = pn.serve(demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30)
     results = []
     peak = {"free_gb_min": free_gb(), "server_rss_gb": 0.0, "browser_rss_gb": 0.0}
 
@@ -74,9 +70,7 @@ def main():
             browser = p.chromium.launch(args=GPU_ARGS)
             page = browser.new_page(viewport={"width": 1400, "height": 900})
             page.on("pageerror", lambda e: print("pageerror:", e))
-            page.on(
-                "console", lambda m: m.type == "error" and print("console error:", m.text[:300])
-            )
+            page.on("console", lambda m: m.type == "error" and print("console error:", m.text[:300]))
             page.goto(f"http://localhost:{PORT}/")
             wait_after(page, 0)
 
@@ -146,9 +140,7 @@ def main():
     finally:
         server.stop()
     print("peak:", json.dumps(peak))
-    (ROOT / "manual_tests" / "bench_2e7_results.json").write_text(
-        json.dumps({"rows": results, "peak": peak}, indent=1)
-    )
+    (ROOT / "manual_tests" / "bench_2e7_results.json").write_text(json.dumps({"rows": results, "peak": peak}, indent=1))
 
 
 if __name__ == "__main__":

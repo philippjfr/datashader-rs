@@ -153,9 +153,7 @@ def test_64bit_integer_predicates(dtype):
             got = select(v, op, *args, parallel=parallel)
             np.testing.assert_array_equal(got.to_bools(), want.astype(bool), err_msg=f"{op} {args}")
     assert select(v, "isnan").none() and select(v, "notnan").all()
-    np.testing.assert_array_equal(
-        select(v, "in", big + 1, 3).to_bools(), np.isin(exact, [big + 1, 3])
-    )
+    np.testing.assert_array_equal(select(v, "in", big + 1, 3).to_bools(), np.isin(exact, [big + 1, 3]))
 
 
 def test_int64_threshold_past_float_precision():

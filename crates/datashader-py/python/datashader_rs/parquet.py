@@ -234,9 +234,7 @@ class ParquetPoints:
         for name in (self.x_name, self.y_name):
             f = self._fields.get(name)
             if f is None:
-                raise ValueError(
-                    f"no coordinate column {name!r} in {self.path}; name it with x= or y="
-                )
+                raise ValueError(f"no coordinate column {name!r} in {self.path}; name it with x= or y=")
             if f["reason"] is not None:
                 raise ValueError(
                     f"coordinate column {name!r} of {self.path} is not readable: {f['reason']}. "
@@ -284,10 +282,7 @@ class ParquetPoints:
 
     def __repr__(self) -> str:
         cols = ", ".join(f"{n}: {self.dtype(n)}" for n in self._fields)
-        return (
-            f"ParquetPoints({self.path!r}, num_rows={self.num_rows}, "
-            f"row_groups={self.row_groups}, {cols})"
-        )
+        return f"ParquetPoints({self.path!r}, num_rows={self.num_rows}, row_groups={self.row_groups}, {cols})"
 
     @property
     def row_groups(self) -> int:
@@ -360,9 +355,9 @@ class ParquetPoints:
         self.bytes_read += int(f["size"][groups].sum())
         if f["type"] == "dictionary":
             out = np.empty(int(rows.sum()), np.int32)
-            chunks = np.column_stack(
-                [f["values"][groups], f["values_len"][groups], f["levels"][groups], rows]
-            ).astype(np.int64)
+            chunks = np.column_stack([f["values"][groups], f["values_len"][groups], f["levels"][groups], rows]).astype(
+                np.int64
+            )
             _parquet_codes(self._buf, np.ascontiguousarray(chunks), out)
             return out
         dtype = np.dtype(_DTYPES[f["type"]])
@@ -522,9 +517,7 @@ class RowGroupIndex:
         """Sorted file rows of the points inside the box."""
         groups, inside, box = self._split(x_range, y_range)
         p = self.points
-        parts = [
-            np.arange(p.group_start[g], p.group_start[g] + p.group_rows[g]) for g in groups[inside]
-        ]
+        parts = [np.arange(p.group_start[g], p.group_start[g] + p.group_rows[g]) for g in groups[inside]]
         parts.extend(self._edge_rows(groups[~inside], box))
         return np.sort(np.concatenate(parts)) if parts else np.empty(0, np.int64)
 
@@ -541,9 +534,7 @@ class RowGroupIndex:
     def rows_polygon(self, polygon) -> np.ndarray:
         """Sorted file rows inside a polygon (``SpatialIndex.select_polygon``'s argument)."""
         flat = _vertices(polygon)
-        groups = self.points.groups_box(
-            (flat[:, 0].min(), flat[:, 0].max()), (flat[:, 1].min(), flat[:, 1].max())
-        )
+        groups = self.points.groups_box((flat[:, 0].min(), flat[:, 0].max()), (flat[:, 1].min(), flat[:, 1].max()))
         p, out = self.points, []
         for batch in p.batches(groups, self.batch_rows):
             xs, ys = p.read(p.x_name, batch), p.read(p.y_name, batch)
@@ -650,10 +641,7 @@ class ParquetAggregationService(AggregationService):
             # `data_origin`'s rule: each column's minimum, from its statistics when it has them.
             ext = p.extent
             lo = [p.column_range(p.x_name), p.column_range(p.y_name)]
-            lo = [
-                r[0] if r is not None else (ext[2 * i] if ext is not None else 0.0)
-                for i, r in enumerate(lo)
-            ]
+            lo = [r[0] if r is not None else (ext[2 * i] if ext is not None else 0.0) for i, r in enumerate(lo)]
             origin = tuple(v if np.isfinite(v) else 0.0 for v in lo)
         empty = np.empty(0, dtype)
         super().__init__(
@@ -671,12 +659,8 @@ class ParquetAggregationService(AggregationService):
         self._dtype = dtype
         self.memory_budget = int(memory_budget)
         skip = {p.x_name, p.y_name, p.row_ids}
-        self._value_names = [
-            n for n in p.names if n not in skip and p.dtype(n) not in ("dictionary", "other")
-        ]
-        self._category_names = {
-            n: len(p.categories(n)) for n in p.names if p.dtype(n) == "dictionary"
-        }
+        self._value_names = [n for n in p.names if n not in skip and p.dtype(n) not in ("dictionary", "other")]
+        self._category_names = {n: len(p.categories(n)) for n in p.names if p.dtype(n) == "dictionary"}
         self._index = RowGroupIndex(p)
 
     def __len__(self) -> int:
@@ -746,15 +730,9 @@ class ParquetAggregationService(AggregationService):
         px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
         return self.points.groups_box((x0 - px, x1 + px), (y0 - py, y1 + py))
 
-    def aggregate(
-        self, request: AggregateRequest | Mapping[str, Any], mask=None
-    ) -> np.ndarray | CategorySummary:
+    def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         """As `AggregationService.aggregate`; ``mask`` is over file rows."""
-        req = (
-            request
-            if isinstance(request, AggregateRequest)
-            else AggregateRequest.from_dict(request)
-        )
+        req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         values, codes, ncat = self._resolve(req.reduction, req.column)
         groups = self._view_groups(req)
         p = self.points
@@ -801,9 +779,7 @@ class ParquetAggregationService(AggregationService):
         wanted = self._summary_reduction(req, ncat)
         if wanted == COLOR_SUM:
             sums = color_sum(counts, req.color_key[:ncat])
-            return (
-                counts if _sums_need_counts(sums[0], ncat) else CategorySummary(sums, wanted, ncat)
-            )
+            return counts if _sums_need_counts(sums[0], ncat) else CategorySummary(sums, wanted, ncat)
         if wanted is not None:
             return CategorySummary(summary(counts, req.summary), wanted, ncat)
         return counts
@@ -825,9 +801,7 @@ class ParquetAggregationService(AggregationService):
             x0, x1 = f(x0, self.origin[0]), f(x1, self.origin[0])
             y0, y1 = f(y0, self.origin[1]), f(y1, self.origin[1])
         side = max(x1 - x0, y1 - y0)
-        builder = PyramidBuilder(
-            reduction, (x0, y0, side if side > 0 else 1.0), ncat=ncat, budget=budget
-        )
+        builder = PyramidBuilder(reduction, (x0, y0, side if side > 0 else 1.0), ncat=ncat, budget=budget)
         max_rows = max(1, self.memory_budget // self._bytes_per_row(values, codes))
         for batch in p.batches(np.arange(p.row_groups), max_rows):
             x, y, v, c = self._read(batch, values, codes)
@@ -871,9 +845,7 @@ class ParquetAggregationService(AggregationService):
             height=1,
         )
         x, y, _, codes = self._read(self._view_groups(pixel), None, column)
-        counts = server_cell_counts(
-            x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin
-        )
+        counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
 
     def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:

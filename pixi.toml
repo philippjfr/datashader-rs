@@ -28,7 +28,7 @@ test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["b
 cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire,arrow,parquet --release"
 check-wasm = "cargo build -p datashader-core --no-default-features --features arrow --target wasm32-unknown-unknown --release && cargo build -p datashader-wgpu --target wasm32-unknown-unknown --release"
 lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
-lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/datashader-py" }
+lint-python = "ruff check . && ruff format --check ."
 lint = { depends-on = ["lint-rust", "lint-python"] }
 wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 

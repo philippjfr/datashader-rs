@@ -71,9 +71,7 @@ def over(rgba, bg):
 
 def ds_images(x, y, c):
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
-    agg = ds.Canvas(W, H, x_range=RANGE, y_range=RANGE).points(
-        df, "x", "y", agg=ds.by("cat", ds.count())
-    )
+    agg = ds.Canvas(W, H, x_range=RANGE, y_range=RANGE).points(df, "x", "y", agg=ds.by("cat", ds.count()))
     out = {}
     for how in HOWS:
         img = tf.shade(agg, color_key=KEY, how=how)  # datashader defaults (min_alpha=40)
