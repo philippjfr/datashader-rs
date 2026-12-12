@@ -31,7 +31,7 @@ def jsonf(path):
 
 
 # The crates released on crates.io. The other workspace members are publish = false:
-# datashader-wasm is released on npm only, datashader-py ships as the datashader-rs wheel,
+# datashader-wasm is released on npm only, datashader-rs ships as the datashader-rs wheel,
 # datashader-wgpu and datashader-wgsl are compiled into that wheel (and wgsl.js into
 # datashader-js), and datashader-cuda is a benchmark reference.
 PUBLISHED_CRATES = ("datashader-core",)
@@ -40,13 +40,14 @@ CHANGELOGS = {
     "crate datashader-core": "crates/datashader-core/CHANGELOG.md",
     "npm datashader-wasm": "crates/datashader-wasm/CHANGELOG.md",
     "npm datashader-js": "js/datashader-js/CHANGELOG.md",
-    "pypi datashader-rs": "crates/datashader-py/CHANGELOG.md",
+    "pypi datashader-rs": "python/datashader-rs/CHANGELOG.md",
     "pypi datashader-bokeh": "python/datashader-bokeh/CHANGELOG.md",
 }
 
 
-def crate_version(crate):
-    pkg = toml(f"crates/{crate}/Cargo.toml")["package"]
+def crate_version(member):
+    path = member if "/" in member else f"crates/{member}"
+    pkg = toml(f"{path}/Cargo.toml")["package"]
     version = pkg["version"]
     if isinstance(version, dict) and version.get("workspace"):
         return toml("Cargo.toml")["workspace"]["package"]["version"]
@@ -70,8 +71,9 @@ def statements():
     npm_lock = jsonf("package-lock.json")["packages"]
     out = {}
     for crate in PUBLISHED_CRATES:
-        rows = [(f"crates/{crate}/Cargo.toml", crate_version(crate))]
-        rows += [("Cargo.lock", v) for v in cargo_lock(crate)]
+        member = f"crates/{crate}"
+        rows = [(f"{member}/Cargo.toml", crate_version(member))]
+        rows += [("Cargo.lock", v) for v in (cargo_lock(crate) or ["missing"])]
         if crate in ws_deps:
             rows.append(("Cargo.toml [workspace.dependencies]", ws_deps[crate]["version"]))
         out[f"crate {crate}"] = rows
@@ -80,6 +82,8 @@ def statements():
     js = jsonf("js/datashader-js/package.json")
     out["npm datashader-wasm"] = [
         ("crates/datashader-wasm/package.json", wasm["version"]),
+        ("crates/datashader-wasm/Cargo.toml", crate_version("crates/datashader-wasm")),
+        *[("Cargo.lock", v) for v in (cargo_lock("datashader-wasm") or ["missing"])],
         ("package-lock.json", npm_lock["crates/datashader-wasm"]["version"]),
         ("js/datashader-js/package.json dependency", pin(js["dependencies"]["datashader-wasm"])),
     ]
@@ -90,12 +94,12 @@ def statements():
         ("datashader-bokeh extension dependency", pin(ext["dependencies"]["datashader-js"])),
     ]
 
-    # datashader-rs takes its version from the datashader-py crate (maturin, dynamic version).
-    pyproject = toml("crates/datashader-py/pyproject.toml")["project"]
-    rs = [("crates/datashader-py/Cargo.toml", crate_version("datashader-py"))]
-    rs += [("Cargo.lock", v) for v in cargo_lock("datashader-py")]
+    # datashader-rs takes its version from the python/datashader-rs crate (maturin, dynamic version).
+    pyproject = toml("python/datashader-rs/pyproject.toml")["project"]
+    rs = [("python/datashader-rs/Cargo.toml", crate_version("python/datashader-rs"))]
+    rs += [("Cargo.lock", v) for v in (cargo_lock("datashader-rs") or ["missing"])]
     if "version" in pyproject:
-        rs.append(("crates/datashader-py/pyproject.toml", pyproject["version"]))
+        rs.append(("python/datashader-rs/pyproject.toml", pyproject["version"]))
     out["pypi datashader-rs"] = rs
 
     init = (ROOT / "python/datashader-bokeh/src/datashader_bokeh/__init__.py").read_text()

@@ -23,7 +23,7 @@ x16), driver 580.178, CUDA 12.3 NVRTC, AMD Ryzen 9 5900X (12 cores, 24 threads),
   count_cat: `u32` atomicAdd on `cell * ncat + code`, codes outside `0..ncat` skipped.
 - Every allocation is checked against `memory_limit()` (2 GiB default) and the device's free
   memory first, and returns `Error::Memory` instead.
-- Python: `datashader_rs.cuda` behind the `cuda` cargo feature of datashader-py (off by default,
+- Python: `datashader_rs.cuda` behind the `cuda` cargo feature of `python/datashader-rs` (off by default,
   so wheels are unchanged): `points_aggregate`, `points_count_cat`, `device_info`,
   `memory_limit`.
 

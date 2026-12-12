@@ -2,7 +2,7 @@
 name = "datashader-wgsl"
 description = "The WGSL kernels shared by datashader-js (WebGPU) and datashader-wgpu (native)"
 readme = "README.md"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

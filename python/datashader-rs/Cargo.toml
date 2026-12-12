@@ -1,9 +1,9 @@
 [package]
-name = "datashader-py"
+name = "datashader-rs"
 description = "Python bindings for datashader-core and datashader-wgpu (PyPI: datashader-rs)"
 readme = "README.md"
 publish = false
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -28,6 +28,6 @@ extension-module = ["pyo3/extension-module"]
 datashader-core = { workspace = true, features = ["parallel", "wire", "arrow", "parquet"] }
 rayon = { workspace = true }
 numpy = { workspace = true }
-datashader-cuda = { path = "../datashader-cuda", optional = true }
-datashader-wgpu = { path = "../datashader-wgpu", optional = true }
+datashader-cuda = { workspace = true, optional = true }
+datashader-wgpu = { workspace = true, optional = true }
 pyo3 = { workspace = true, features = ["abi3-py310"] }

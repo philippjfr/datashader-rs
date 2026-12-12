@@ -43,14 +43,14 @@ pip = "*"
 twine = "*"
 
 [feature.rust.tasks]
-build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
-test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["build"] }
-cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire,arrow,parquet --release"
+build = { cmd = "maturin develop --release", cwd = "python/datashader-rs" }
+test = { cmd = "pytest tests -v", cwd = "python/datashader-rs", depends-on = ["build"] }
+cargo-test = "cargo test --workspace --exclude datashader-rs --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire,arrow,parquet --release"
 check-wasm = "cargo build -p datashader-core --no-default-features --features arrow --target wasm32-unknown-unknown --release && cargo build -p datashader-wgpu --target wasm32-unknown-unknown --release"
 lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
 lint = { depends-on = ["lint-rust", "lint-python"] }
 gen-wgsl = "cargo run -p datashader-wgsl --bin gen_wgsl"
-wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
+wheel = { cmd = "maturin build --release --out ../../dist", cwd = "python/datashader-rs" }
 build-wasm = { cmd = "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
 test-wasm-rust = "cargo test -p datashader-wasm --release && wasm-pack test --node crates/datashader-wasm"
 test-wasm-node = { cmd = "node --test tests/node/*.test.mjs && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
