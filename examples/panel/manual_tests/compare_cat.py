@@ -22,9 +22,9 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT.parents[1] / "tests"))
 from app import CLASSES, make_classes  # noqa: E402
-from conftest import GPU_ARGS, _Handler  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
 from datashader_panel import SETS1TO3  # noqa: E402
 
 OUT = ROOT / "manual_tests" / "compare_cat"
@@ -130,7 +130,7 @@ def main(n):
     x, y, c, _ = make_classes(n)
     agg, ref = ds_images(x, y, c)
     print(f"n={n}: datashader aggregate", agg.shape, "max total", int(agg.values.sum(-1).max()))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     stats = {}

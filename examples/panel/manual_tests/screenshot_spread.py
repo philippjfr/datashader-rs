@@ -20,8 +20,8 @@ from app import CLASSES, Demo, make_classes, make_points  # noqa: E402
 from datashader_panel import SETS1TO3  # noqa: E402
 
 OUT = ROOT / "screenshots"
-sys.path.insert(0, str(ROOT / "tests"))
-from conftest import GPU_ARGS, free_port  # noqa: E402
+sys.path.insert(0, str(ROOT.parents[1] / "tests"))
+from browser_utils import GPU_ARGS, free_port  # noqa: E402
 
 PORT = free_port()
 

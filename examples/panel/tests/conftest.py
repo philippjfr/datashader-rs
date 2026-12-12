@@ -1,34 +1,73 @@
-"""Fixtures for the Panel example, shared with the datashader-js suite.
+"""Fixtures for the Panel example."""
 
-The browser and static-server fixtures live in js/datashader-js/tests/conftest.py; loading that
-file under another module name keeps one definition of the WebGPU launch flags.
-"""
-
-import importlib.util
-import socket
 from pathlib import Path
 
+import pytest
+from playwright.sync_api import sync_playwright
+
+from browser_utils import (
+    ADAPTER_JS,
+    GPU_ARGS,
+    JS_ROOT,
+    check_real_gpu,
+    free_port,
+    js_static_server,
+    open_ds_page,
+)
+
 EXAMPLE = Path(__file__).resolve().parent.parent
-_PKG_CONFTEST = EXAMPLE.parent.parent / "js" / "datashader-js" / "tests" / "conftest.py"
+JS_PACKAGE = JS_ROOT
 
-_spec = importlib.util.spec_from_file_location("datashader_js_conftest", _PKG_CONFTEST)
-_pkg = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_pkg)
-
-JS_PACKAGE = _pkg.ROOT
-GPU_ARGS = _pkg.GPU_ARGS
-_Handler = _pkg._Handler
-browser_gpu = _pkg.browser_gpu
-static_server = _pkg.static_server
-ds_page = _pkg.ds_page
-gpu_adapter = _pkg.gpu_adapter
-real_gpu = _pkg.real_gpu
-webgpu_available = _pkg.webgpu_available
-require_webgpu = _pkg.require_webgpu
+__all__ = ["EXAMPLE", "JS_PACKAGE", "free_port"]
 
 
-def free_port():
-    """An unused localhost port, so concurrent runs of this suite don't collide."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+@pytest.fixture(scope="session")
+def static_server():
+    url, srv = js_static_server()
+    yield url
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.fixture(scope="session")
+def browser_gpu():
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=GPU_ARGS)
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def ds_page(browser_gpu, static_server):
+    """A page with datashader-js imported as window.ds."""
+    page = open_ds_page(browser_gpu, static_server)
+    yield page
+    page.close()
+
+
+@pytest.fixture(scope="session")
+def gpu_adapter(browser_gpu, static_server):
+    """The adapter Chromium hands out (vendor, architecture, ...), or None without WebGPU."""
+    page = browser_gpu.new_page()
+    page.goto(f"{static_server}/blank.html")
+    info = page.evaluate(ADAPTER_JS)
+    page.close()
+    return info
+
+
+@pytest.fixture(scope="session")
+def webgpu_available(gpu_adapter):
+    return gpu_adapter is not None
+
+
+@pytest.fixture(autouse=True)
+def real_gpu(request):
+    if request.node.get_closest_marker("gpu") is not None:
+        check_real_gpu(request.getfixturevalue("gpu_adapter"))
+
+
+@pytest.fixture
+def require_webgpu(gpu_adapter):
+    if gpu_adapter is None:
+        pytest.skip("no WebGPU adapter in this browser")
+    check_real_gpu(gpu_adapter)

@@ -6,6 +6,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [lint.isort]
 known-first-party = [
+    "browser_utils",
     "datashader_bokeh",
     "datashader_panel",
     "conftest",

@@ -13,21 +13,11 @@ import sys
 import threading
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from conftest import _Handler  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
 
-if sys.platform == "darwin":
-    ARGS = ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
-else:
-    # Without --ignore-gpu-blocklist and ANGLE on Vulkan, Linux headless Chromium uses SwiftShader.
-    ARGS = [
-        "--enable-unsafe-webgpu",
-        "--ignore-gpu-blocklist",
-        "--use-angle=vulkan",
-        "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan",
-    ]
 sizes = [int(float(s)) for s in sys.argv[1:]] or [1_000_000, 5_000_000]
 out = Path(__file__).with_name("bench_backends_results.json")
 
@@ -85,12 +75,12 @@ JS = """async ({n, reps}) => {
 
 
 def main():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     rows = []
     with sync_playwright() as p:
-        b = p.chromium.launch(args=ARGS)
+        b = p.chromium.launch(args=GPU_ARGS)
         for n in sizes:
             assert n <= 5_000_000
             pg = b.new_page()

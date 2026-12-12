@@ -7,13 +7,13 @@ import datashader as ds
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 import http.server  # noqa: E402
 import threading  # noqa: E402
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from conftest import GPU_ARGS, _Handler  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
 
 N, W = 1_000_000, 600
 rng = np.random.default_rng(0)
@@ -22,7 +22,7 @@ ref = (
     ds.Canvas(W, W, x_range=(0, 1), y_range=(0, 1)).points(pd.DataFrame({"x": x, "y": y}), "x", "y", ds.count()).values
 )
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_address[1]}"
 with sync_playwright() as p:

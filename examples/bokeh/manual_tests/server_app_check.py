@@ -9,8 +9,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5080/server_app"
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python" / "datashader-bokeh" / "tests"))
-from conftest import GPU_ARGS  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+from browser_utils import GPU_ARGS  # noqa: E402
 
 HELPER = """() => {
   window.__r = () => {

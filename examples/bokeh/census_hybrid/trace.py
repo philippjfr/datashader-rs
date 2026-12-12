@@ -32,8 +32,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "js" / "datashader-js" / "tests"))
-from conftest import gpu_args, secure_origin_args  # noqa: E402  (Chromium flags for WebGPU)
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+from browser_utils import gpu_args, secure_origin_args  # noqa: E402  (Chromium flags for WebGPU)
 
 MANHATTAN = (-8_236_000.0, 4_975_000.0)
 TARGET = MANHATTAN

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const fixture = JSON.parse(
-  readFileSync(new URL('../../../../crates/datashader-core/tests/fixtures/selections.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../../../tests/fixtures/selections.json', import.meta.url), 'utf8'),
 );
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 const unhex = (s) => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));

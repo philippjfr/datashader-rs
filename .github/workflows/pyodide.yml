@@ -16,6 +16,7 @@ on:
       - js/datashader-js/scripts/**
       - js/datashader-js/package.json
       - python/datashader-bokeh/**
+      - tests/browser_utils.py
       - examples/pyodide/**
       - examples/panel/**
   pull_request:

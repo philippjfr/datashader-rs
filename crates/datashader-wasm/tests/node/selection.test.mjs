@@ -5,7 +5,7 @@ import test from 'node:test';
 import { ds, wasm } from './load.mjs';
 
 const fixture = JSON.parse(
-  readFileSync(new URL('../../../datashader-core/tests/fixtures/selections.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../../../tests/fixtures/selections.json', import.meta.url), 'utf8'),
 );
 
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');

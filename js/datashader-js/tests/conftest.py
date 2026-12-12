@@ -16,104 +16,45 @@ Pages carry an import map for the bare `datashader-wasm` specifier of src/wasm.j
 from the built crates/datashader-wasm/pkg under /_wasm/.
 """
 
-import http.server
 import os
-import sys
-import threading
-from pathlib import Path
-from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent.parent
-WASM_PKG = ROOT.parent.parent / "crates" / "datashader-wasm" / "pkg"
-FIXTURES = ROOT.parent.parent / "tests" / "fixtures"
+from browser_utils import (
+    ADAPTER_JS,
+    FIXTURES,
+    GPU_ARGS,
+    JS_PAGE,
+    JS_ROOT,
+    WASM_PKG,
+    JsHandler,
+    check_real_gpu,
+    js_static_server,
+)
+from browser_utils import (
+    open_ds_page as _open_ds_page,
+)
+
+ROOT = JS_ROOT
+PAGE = JS_PAGE
+_Handler = JsHandler
 MODULE = os.environ.get("DATASHADER_JS_MODULE", "src/datashader.js")
 BUNDLES = ("dist/datashader.mjs", "dist/datashader.min.mjs")
 
-
-def gpu_args(platform=sys.platform):
-    """Chromium flags that give headless WebGPU the real GPU on `platform`.
-
-    Without them headless Chromium falls back to a SwiftShader software adapter: macOS needs
-    ANGLE on Metal, Linux needs ANGLE on Vulkan and the GPU blocklist ignored.
-    """
-    if os.environ.get("DATASHADER_TEST_WEBGPU") == "0":
-        return ["--disable-blink-features=WebGPU"]
-    if platform == "darwin":
-        return ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
-    if platform.startswith("linux"):
-        return [
-            "--enable-unsafe-webgpu",
-            "--ignore-gpu-blocklist",
-            "--use-angle=vulkan",
-            "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan",
-        ]
-    return ["--enable-unsafe-webgpu"]
-
-
-GPU_ARGS = gpu_args()
-
-
-def secure_origin_args(url):
-    """Flags that let a page from `url` use WebGPU when it is not a secure context.
-
-    navigator.gpu only exists in secure contexts: https, localhost and 127.0.0.1. A plain http
-    page from another machine (a server on the LAN) needs its origin marked as secure, which
-    Playwright's headless shell ignores: launch with ``channel="chromium"`` (new headless).
-    """
-    parts = urlsplit(url)
-    if (
-        parts.scheme != "http"
-        or parts.hostname in ("localhost", "127.0.0.1", "::1")
-        or (parts.hostname or "").endswith(".localhost")
-    ):
-        return []
-    return [f"--unsafely-treat-insecure-origin-as-secure={parts.scheme}://{parts.netloc}"]
-
-
-# Resolves to null without an adapter, else what the adapter says about itself.
-ADAPTER_JS = """async () => {
-  if (!navigator.gpu) return null;
-  const a = await navigator.gpu.requestAdapter();
-  if (!a) return null;
-  const i = a.info ?? (a.requestAdapterInfo ? await a.requestAdapterInfo() : {});
-  return {vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '',
-          description: i.description ?? '', fallback: !!(a.isFallbackAdapter || i.isFallbackAdapter)};
-}"""
-
-SOFTWARE_ADAPTERS = ("swiftshader", "llvmpipe", "lavapipe")
-
-
-def describe_adapter(info):
-    return " ".join(v for k in ("vendor", "architecture", "device", "description") if (v := info.get(k)))
-
-
-def is_software_adapter(info):
-    text = describe_adapter(info).lower()
-    return info.get("fallback", False) or any(name in text for name in SOFTWARE_ADAPTERS)
-
-
-def check_real_gpu(info):
-    """Fail when `info` is a software adapter, unless DATASHADER_TEST_SOFTWARE_GPU=1."""
-    if info is None or os.environ.get("DATASHADER_TEST_SOFTWARE_GPU") == "1":
-        return
-    if is_software_adapter(info):
-        pytest.fail(
-            f"WebGPU adapter is a software renderer ({describe_adapter(info) or 'fallback'}); "
-            f"Chromium was launched with {GPU_ARGS}. Set DATASHADER_TEST_SOFTWARE_GPU=1 to "
-            "accept it, or DATASHADER_TEST_WEBGPU=0 to run without WebGPU.",
-            pytrace=False,
-        )
-
-
-PAGE = (
-    b"<!doctype html><html><head><script type='importmap'>"
-    b'{"imports": {"datashader-wasm": "/_wasm/datashader_wasm.js",'
-    b' "datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
-    b"</script></head><body><canvas id='c'></canvas></body></html>"
-)
+__all__ = [
+    "BUNDLES",
+    "FIXTURES",
+    "GPU_ARGS",
+    "MODULE",
+    "PAGE",
+    "ROOT",
+    "WASM_PKG",
+    "_Handler",
+    "enable_wasm",
+    "enable_worker",
+    "open_ds_page",
+]
 
 
 def pytest_collection_modifyitems(items):
@@ -123,35 +64,10 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.gpu)
 
 
-class _Handler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(ROOT), **kwargs)
-
-    def translate_path(self, path):
-        if path.startswith("/_wasm/"):
-            return str(WASM_PKG / path.split("?")[0].removeprefix("/_wasm/"))
-        if path.startswith("/_fixtures/"):
-            return str(FIXTURES / path.split("?")[0].removeprefix("/_fixtures/"))
-        return super().translate_path(path)
-
-    def do_GET(self):
-        if self.path.split("?")[0] == "/blank.html":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-            self.wfile.write(PAGE)
-        else:
-            super().do_GET()
-
-    def log_message(self, *args):
-        pass
-
-
 @pytest.fixture(scope="session")
 def static_server():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    url, srv = js_static_server()
+    yield url
     srv.shutdown()
     srv.server_close()
 
@@ -166,15 +82,7 @@ def browser_gpu():
 
 def open_ds_page(browser, base, module=MODULE):
     """A localhost page (secure context) with `module` imported as window.ds."""
-    if not (ROOT / module).exists():
-        pytest.skip(f"{module} is not built (npm run build)")
-    page = browser.new_page()
-    errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(f"{base}/blank.html")
-    page.evaluate(f"async () => {{ window.ds = await import('{base}/{module}'); }}")
-    page.errors = errors
-    return page
+    return _open_ds_page(browser, base, module=module)
 
 
 def enable_wasm(page):

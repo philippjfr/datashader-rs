@@ -62,13 +62,14 @@ def frames(out):
 
 
 def shoot(out):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python" / "datashader-bokeh" / "tests"))
+    repo = Path(__file__).resolve().parents[3]
+    sys.path[:0] = [str(repo / "tests"), str(repo / "python" / "datashader-bokeh" / "tests")]
     from bokeh.embed import file_html
     from bokeh.plotting import figure
     from bokeh.resources import INLINE
     from playwright.sync_api import sync_playwright
 
-    from conftest import GPU_ARGS
+    from browser_utils import GPU_ARGS
     from datashader_bokeh import DatashaderRenderer
     from helpers import HELPER_JS
 

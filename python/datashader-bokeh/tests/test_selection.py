@@ -33,7 +33,7 @@ from helpers import HELPER_JS, bokeh_serve
 from test_hover import HOVER_JS
 
 TESTS = Path(__file__).resolve().parent
-FIXTURES = TESTS.parents[2] / "crates" / "datashader-core" / "tests" / "fixtures" / "selections.json"
+FIXTURES = TESTS.parents[2] / "tests" / "fixtures" / "selections.json"
 
 # ---------------------------------------------------------------- wire format (no browser)
 

@@ -12,14 +12,18 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent), str(HERE.parents[2] / "python" / "datashader-bokeh" / "tests")]
+sys.path[:0] = [
+    str(HERE.parent),
+    str(HERE.parents[2] / "tests"),
+    str(HERE.parents[2] / "python" / "datashader-bokeh" / "tests"),
+]
 
 import numpy as np
 from bokeh.embed import file_html
 from bokeh.resources import INLINE
 from playwright.sync_api import sync_playwright
 
-from conftest import GPU_ARGS, static_server
+from browser_utils import GPU_ARGS, static_server
 from demo import make_figure
 from helpers import WAIT_FRAMES_GT, open_page
 

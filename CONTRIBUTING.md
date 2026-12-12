@@ -37,7 +37,7 @@ An earlier GPU experiment crashed a development machine without a known cause, s
 | datashader-bokeh build and browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e bokeh test-bokeh` |
 | GitHub workflows | `pixi exec -s actionlint -s shellcheck actionlint` |
 
-The browser suites launch headless Chromium with the WebGPU flags for the platform (ANGLE on Metal on macOS, ANGLE on Vulkan with the GPU blocklist ignored on Linux; see `gpu_args` in `js/datashader-js/tests/conftest.py`). Tests that need a WebGPU adapter are marked `gpu` and skip when there is none, and fail when Chromium hands out a software adapter (SwiftShader, llvmpipe) instead of the GPU; `DATASHADER_TEST_SOFTWARE_GPU=1` accepts one. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
+The browser suites launch headless Chromium with the WebGPU flags for the platform (ANGLE on Metal on macOS, ANGLE on Vulkan with the GPU blocklist ignored on Linux; see `gpu_args` in `tests/browser_utils.py`). Tests that need a WebGPU adapter are marked `gpu` and skip when there is none, and fail when Chromium hands out a software adapter (SwiftShader, llvmpipe) instead of the GPU; `DATASHADER_TEST_SOFTWARE_GPU=1` accepts one. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
 
 ```
 DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh scripts/to.sh 900 pixi run -e js test-js -m "not gpu"

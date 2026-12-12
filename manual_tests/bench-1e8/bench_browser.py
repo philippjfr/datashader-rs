@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -27,20 +28,15 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests"))
+from browser_utils import GPU_ARGS  # noqa: E402
+
 JS_ROOT = REPO / "js" / "datashader-js"
 WASM_PKG = REPO / "crates" / "datashader-wasm" / "pkg"
 DATA = Path(os.path.expanduser(os.environ.get("BENCH_DATA", "~/scratch/bench-1e8")))
 CANVASES = [(800, 600), (1600, 1200)]
 AGGS = ["count", "mean", "count_cat"]
 CHUNK = 10_000_000
-
-# The Linux flags from the WebGPU test fixtures (PR #11): ANGLE on Vulkan, blocklist ignored.
-GPU_ARGS = [
-    "--enable-unsafe-webgpu",
-    "--ignore-gpu-blocklist",
-    "--use-angle=vulkan",
-    "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan",
-]
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
