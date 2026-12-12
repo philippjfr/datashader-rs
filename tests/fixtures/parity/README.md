@@ -38,7 +38,7 @@ no mixing reductions.
 | Backend | Test | Held to |
 | --- | --- | --- |
 | datashader-core, every strategy, serial and parallel | `crates/datashader-core/tests/parity_suite.rs` | float64 for f64 input, float32 for f32 offsets |
-| PyO3 module (`datashader_rs`) | `crates/datashader-py/tests/test_parity_suite.py` | both views |
+| PyO3 module (`datashader_rs`) | `python/datashader-rs/tests/test_parity_suite.py` | both views |
 | CUDA prototype (`datashader_rs.cuda`, needs an NVIDIA GPU) | `test_parity_suite.py::test_cuda` | both views |
 | Native wgpu host (Rust and `datashader_rs.gpu`) | `crates/datashader-wgpu/tests/parity_suite.rs`, `test_parity_suite.py` | float32, for float64 and float32 input |
 | datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` | float32 for dtype float32, float64 for dtype float64 |

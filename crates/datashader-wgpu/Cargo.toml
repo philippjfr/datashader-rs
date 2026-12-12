@@ -2,7 +2,7 @@
 name = "datashader-wgpu"
 description = "Datashader's 2D point aggregation on any GPU through wgpu (Vulkan, Metal, DX12, WebGPU)"
 readme = "README.md"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

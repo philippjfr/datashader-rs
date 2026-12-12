@@ -26,8 +26,8 @@ pixi run npm pack --dry-run --workspace datashader-js
 
 step "PyPI: datashader-rs wheel and sdist"
 rm -rf dist/datashader-rs
-pixi run maturin build --release -m crates/datashader-py/Cargo.toml --out dist/datashader-rs
-pixi run maturin sdist -m crates/datashader-py/Cargo.toml --out dist/datashader-rs
+pixi run maturin build --release -m python/datashader-rs/Cargo.toml --out dist/datashader-rs
+pixi run maturin sdist -m python/datashader-rs/Cargo.toml --out dist/datashader-rs
 # The sdist is what pip builds on platforms without a wheel, so it has to build on its own.
 pixi run pip wheel --no-deps --no-build-isolation -w dist/datashader-rs/from-sdist dist/datashader-rs/*.tar.gz
 pixi run twine check --strict dist/datashader-rs/*.whl dist/datashader-rs/*.tar.gz

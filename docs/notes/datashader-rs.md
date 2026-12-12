@@ -23,7 +23,7 @@ From the repository root (pixi environment `rust`, datashader from conda-forge, 
 
 ```
 pixi run build        # maturin develop --release
-pixi run test         # pytest crates/datashader-py/tests (builds first)
+pixi run test         # pytest python/datashader-rs/tests (builds first)
 pixi run cargo-test   # Rust tests of the workspace crates
 pixi run lint         # cargo fmt, clippy, ruff
 pixi run -e rust python benchmarks/cpu/bench_cpu.py [--sizes 1e6 1e7]

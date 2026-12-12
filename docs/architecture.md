@@ -11,7 +11,7 @@ Five packages are versioned and released independently:
 | `datashader-core` | `crates/datashader-core` | crates.io | Pure Rust CPU kernels, optional `parallel` (rayon), `wire`, `arrow`, and `parquet` features |
 | `datashader-wasm` | `crates/datashader-wasm` | npm | `wasm-bindgen` wrapper over `datashader-core` (`publish = false` on crates.io) |
 | `datashader-js` | `js/datashader-js` | npm | Browser/Node aggregation, shading, spreading, selection, and labeling (WebGPU, Worker/WASM, JS CPU) |
-| `datashader-rs` | `crates/datashader-py` | PyPI | PyO3 bindings to `datashader-core` and `datashader-wgpu`, plus server/wire helpers |
+| `datashader-rs` | `python/datashader-rs` | PyPI | PyO3 bindings to `datashader-core` and `datashader-wgpu`, plus server/wire helpers |
 | `datashader-bokeh` | `python/datashader-bokeh` | PyPI | Bokeh extension (`DatashaderRenderer`, `DatashaderLabels`, hybrid server/client viewport, HoloViews bridge) |
 
 Internal workspace crates (`publish = false`):

@@ -1,9 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/datashader-core", "crates/datashader-cuda", "crates/datashader-py", "crates/datashader-wasm", "crates/datashader-wgpu", "crates/datashader-wgsl"]
+members = ["crates/datashader-core", "crates/datashader-cuda", "crates/datashader-wasm", "crates/datashader-wgpu", "crates/datashader-wgsl", "python/datashader-rs"]
 
 [workspace.package]
-version = "0.1.0"
 edition = "2021"
 rust-version = "1.87"
 license = "BSD-3-Clause"
@@ -11,6 +10,8 @@ repository = "https://github.com/philippjfr/datashader-rs"
 
 [workspace.dependencies]
 datashader-core = { path = "crates/datashader-core", version = "0.1.1", default-features = false }
+datashader-cuda = { path = "crates/datashader-cuda" }
+datashader-wgpu = { path = "crates/datashader-wgpu" }
 datashader-wgsl = { path = "crates/datashader-wgsl", version = "0.1.0" }
 rayon = "1.10"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

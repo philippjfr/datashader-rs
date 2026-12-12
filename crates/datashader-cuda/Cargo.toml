@@ -2,7 +2,7 @@
 name = "datashader-cuda"
 description = "Prototype: datashader's 2D point aggregation on NVIDIA GPUs through CUDA (NVRTC)"
 publish = false
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
