@@ -3,7 +3,7 @@
 How a `Selection` (a bitmask over the rows `0..len` of a dataset) is written by
 `Selection::encode` in datashader-core, `Selection.encode()` in datashader-wasm and
 datashader-js, and `Selection.encode()` in datashader-rs. All of them write the same bytes for
-the same selection; `crates/datashader-core/tests/fixtures/selections.json` holds reference
+the same selection; `tests/fixtures/selections.json` holds reference
 encodings that every implementation's tests check.
 
 All integers are little-endian.

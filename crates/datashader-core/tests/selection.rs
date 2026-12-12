@@ -239,7 +239,7 @@ fn fixture_json() -> String {
 fn cross_language_fixture() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/selections.json"
+        "/../../tests/fixtures/selections.json"
     );
     let want = fixture_json();
     if std::env::var_os("DATASHADER_REGEN_FIXTURES").is_some() {
