@@ -63,7 +63,7 @@ scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen -e js \
     python benchmarks/targets.py --sizes 1e6 1e7
 ```
 
-Without `--data`, the harness generates the synthetic dataset of `manual_tests/bench-1e8`
+Without `--data`, the harness generates the synthetic dataset of `benchmarks/scale_1e8`
 (five Gaussian blobs and uniform noise, 10 categories) into `~/scratch/bench-targets`. With
 `--data DIR` it reads `x_f32.npy`, `y_f32.npy` and `cat_u8.npy` from DIR and uses the first N
 rows, so a real dataset (a CELLxGENE Census subset, say) only needs converting to those three

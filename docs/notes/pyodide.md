@@ -16,7 +16,7 @@ Timings in headless Chromium on an M-series Mac, with every page load fetching P
 
 ## Panel example
 
-`examples/panel/manual_tests/build_pyodide.py` used to stage the five datashader-js source modules and the datashader-wasm inline glue next to the component, which inlined them into one module scope. It now stages the packaged bundle (`js/datashader-js/dist/datashader-wasm.min.mjs`, 197 kB with the `.wasm` embedded) and the component imports it from a blob URL with a top-level `await` (Panel imports component modules with `import()`, so that is allowed). The Pyodide build thereby exercises the artifact npm users get, ships one file instead of six, and the list of modules no longer has to be kept in two places. `panel serve` keeps inlining `src/`, so the Panel tests still run against the sources without a build step. Once datashader-js is on npm, `_importmap` pointing at the CDN copy of the bundle could replace both paths.
+`examples/panel/build_pyodide.py` used to stage the five datashader-js source modules and the datashader-wasm inline glue next to the component, which inlined them into one module scope. It now stages the packaged bundle (`js/datashader-js/dist/datashader-wasm.min.mjs`, 197 kB with the `.wasm` embedded) and the component imports it from a blob URL with a top-level `await` (Panel imports component modules with `import()`, so that is allowed). The Pyodide build thereby exercises the artifact npm users get, ships one file instead of six, and the list of modules no longer has to be kept in two places. `panel serve` now loads the same built bundle from `js/datashader-js/dist/`. Once datashader-js is on npm, `_importmap` pointing at the CDN copy of the bundle could replace both paths.
 
 ## datashader-rs as a Pyodide wheel
 

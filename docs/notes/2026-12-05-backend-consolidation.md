@@ -81,7 +81,7 @@ The algorithm the five paths share is small: the pixel rule (`floor((v - lo) * s
 
 AMD Ryzen 9 5900X (12 cores, 24 threads), NVIDIA TITAN RTX (driver 580.178.04), Linux 5.15, 600x600, 2026-12-05.
 
-Rust CPU against datashader (`crates/datashader-py/manual_tests/bench_cpu.py`, uniform points, float64, best of 3):
+Rust CPU against datashader (`benchmarks/cpu/bench_cpu.py`, uniform points, float64, best of 3):
 
 | points | reduction | datashader | core serial | core parallel |
 |---:|---|---:|---:|---:|
@@ -107,7 +107,7 @@ WASM against the JS CPU loop in Node (`crates/datashader-wasm/tests/node/bench.m
 | 5e6 | mean | 36.3 | 93.9 | 2.59 |
 | 5e6 | count_cat | 31.5 | 70.5 | 2.24 |
 
-All three browser backends in one headless Chromium (Playwright's build) on the TITAN RTX through ANGLE/Vulkan, 600x600, eight gaussian clusters, resident points, median of 7 re-aggregations over slightly zooming views. "aggregate" is `Canvas.points` including the readback; "frame" is aggregate, eq_hist shade and present (`shadeToCanvas` on WebGPU, `shade` plus `putImageData` on the CPU backends). Upload is all columns (x, y, values, categories). Script: `js/datashader-js/manual_tests/bench_backends.py`, results in `bench_backends_results.json` next to it. ms:
+All three browser backends in one headless Chromium (Playwright's build) on the TITAN RTX through ANGLE/Vulkan, 600x600, eight gaussian clusters, resident points, median of 7 re-aggregations over slightly zooming views. "aggregate" is `Canvas.points` including the readback; "frame" is aggregate, eq_hist shade and present (`shadeToCanvas` on WebGPU, `shade` plus `putImageData` on the CPU backends). Upload is all columns (x, y, values, categories). Script: `benchmarks/browser/bench_backends.py`, results in `docs/notes/data/bench_backends_results.json`. ms:
 
 | points | agg | JS CPU aggregate | WASM aggregate | WebGPU aggregate | JS CPU frame | WASM frame | WebGPU frame |
 |---:|---|---:|---:|---:|---:|---:|---:|

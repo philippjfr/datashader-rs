@@ -19,4 +19,5 @@ known-first-party = [
 [lint.per-file-ignores]
 # Embedded JavaScript strings and one-off scripts.
 "**/tests/**" = ["E501"]
-"**/manual_tests/**" = ["E402", "E501"]
+"manual_tests/**" = ["E402", "E501"]
+"benchmarks/**" = ["E402", "E501"]

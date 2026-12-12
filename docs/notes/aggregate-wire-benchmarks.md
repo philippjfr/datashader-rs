@@ -3,9 +3,9 @@
 Machine: desktop, AMD Ryzen 9 5900X (12 cores / 24 threads), Linux, shared with other
 benchmark runs (load average 5-7 during the runs). Data: a mixture of five Gaussians with
 float32 coordinates and values and 10 categories, viewed at its full extent
-(`crates/datashader-py/manual_tests/bench_server.py`). Times are the best of 5. Aggregation
+(`benchmarks/cpu/bench_server.py`). Times are the best of 5. Aggregation
 is the Rust core with rayon; encode and decode are `encode_aggregate`/`decode_aggregate`
-from Python; JS decode is Node 24 (`js/datashader-js/manual_tests/bench_aggregate_wire.mjs`).
+from Python; JS decode is Node 24 (`benchmarks/browser/bench_aggregate_wire.mjs`).
 
 ## Default encoding (shuffle + deflate level 1)
 

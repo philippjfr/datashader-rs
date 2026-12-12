@@ -73,7 +73,7 @@ datashader-wasm is a regular dependency of datashader-js rather than an optional
 
 ### Browser benchmark
 
-`js/datashader-js/manual_tests/bench_wasm.py`, headless Chromium 159 on an M-series Mac, five Gaussian clusters, resident points, median of 7 `Canvas.points` calls (results in `bench_wasm_results.json`):
+`benchmarks/browser/bench_wasm.py`, headless Chromium 159 on an M-series Mac, five Gaussian clusters, resident points, median of 7 `Canvas.points` calls (results in `docs/notes/data/bench_wasm_results.json`):
 
 | points | canvas | agg | js cpu ms | wasm ms | cpu / wasm |
 |---|---|---|---|---|---|

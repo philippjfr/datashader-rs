@@ -8,7 +8,7 @@ Bokeh's `HoverTool` only inspects `GlyphRenderer`s (and graphs): it calls `sm.in
 
 `fig.scatter("x", "y", source=source, alpha=0)` plus a normal `HoverTool(renderers=[glyph])`. It needs no extension code and gives the original row under the cursor with every HoverTool feature. But an invisible glyph is not free: `visible=False` also disables hit testing, so it has to be drawn at `alpha=0`, and Bokeh then maps all points to screen space and runs its canvas scatter loop on the main thread on every pan and zoom, plus a flatbush index over every point.
 
-Measured with `examples/bokeh/manual_tests/hover_companion.py` (WebGPU, 800x600, range change to painted, median of 5):
+Measured with `manual_tests/bokeh/hover_companion.py` (WebGPU, 800x600, range change to painted, median of 5):
 
 | points | DatashaderRenderer alone | with alpha-0 scatter + HoverTool | hover to tooltip |
 |---|---|---|---|
@@ -23,7 +23,7 @@ Subclassing `HoverTool` itself does not work cleanly: its `renderers` property i
 
 ### 3. Aggregate-cell hover (HoloViews style)
 
-HoloViews' `rasterize`/`datashade` hover reports the aggregate value of the cell under the cursor (with `selector` it can add a sample row, which is a separate, server-side feature). Here the view already keeps the last aggregate, so the value is one array lookup on the CPU and WASM backends. On WebGPU the aggregate lives in a device buffer (`keepOnGpu`), so a value needs a readback. Measured with `examples/bokeh/manual_tests/hover_readback.py` (5e6 points, median of 30 one-cell reads and 5 full reads of the renderer's aggregate):
+HoloViews' `rasterize`/`datashade` hover reports the aggregate value of the cell under the cursor (with `selector` it can add a sample row, which is a separate, server-side feature). Here the view already keeps the last aggregate, so the value is one array lookup on the CPU and WASM backends. On WebGPU the aggregate lives in a device buffer (`keepOnGpu`), so a value needs a readback. Measured with `manual_tests/bokeh/hover_readback.py` (5e6 points, median of 30 one-cell reads and 5 full reads of the renderer's aggregate):
 
 | frame | agg | one cell (`readCell`) | whole aggregate (`read`) | aggregate size |
 |---|---|---|---|---|
@@ -63,7 +63,7 @@ Nearest-point lookup (option 4) stays out of this change. It fits as an opt-in l
 
 ### Frame time
 
-`examples/bokeh/manual_tests/frametime.py` now runs each case with and without the tool, the cursor resting over the plot (so each range change triggers a cell read). Range change to new frame landed (pipeline) and to painted, median of 11, WebGPU:
+`manual_tests/bokeh/frametime.py` now runs each case with and without the tool, the cursor resting over the plot (so each range change triggers a cell read). Range change to new frame landed (pipeline) and to painted, median of 11, WebGPU:
 
 | case | pipeline, no hover | pipeline, hover | painted, no hover | painted, hover |
 |---|---|---|---|---|

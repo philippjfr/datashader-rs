@@ -7,7 +7,7 @@ These are the notes from the datashader-js experiment: datashader's 2D point agg
 - `js/datashader-js/src/`: `datashader.js` (aggregation, CPU shading, spread, backend registry), `gpu_shade.js`, `gpu_spread.js` and `cmaps.js`, ES modules with no build step. `Canvas({width, height, xRange, yRange, backend}).points(x, y, {agg, values})` returns an `Aggregate` (`data` is a `Uint32Array` for count, otherwise a `Float32Array` with NaN in empty cells; also `backend`, `timings`, `dropped`). `upload(x, y, values, {backend})` creates resident point buffers once; passing the result to `Canvas.points` only re-dispatches, which is the zoom and pan path. `shade(agg, {cmap, how, span, background})` returns an `ImageData` (CPU), `normalize(agg, how, span)` exposes the pre-colormap values, `gpuInfo()` reports the adapter. GPU shading is described below. `npm run build` adds the esbuild bundles in `dist/` and the generated `.d.ts` files in `types/`.
 - `examples/panel/datashader_panel.py`, `datashader_panel.js`: `DatashaderPoints`, a `JSComponent`. The module source is inlined into `_esm` (the `export` keywords are stripped), so no static route or import map entry is needed. Points travel as typed arrays (float64 coordinates, float32 values) through Bokeh's binary serialization, not JSON.
 - `examples/panel/app.py`: demo with `panel-material-ui` selects and sliders. The Points slider is a discrete, roughly logarithmic slider from 1e4 to 2e7 (default 1e6). Mouse wheel zooms about the cursor, drag pans, double click resets. Ranges sync back to `x_range` and `y_range` after a 200 ms debounce. `status`, `used_backend` and `timings` are params filled from the browser.
-- `js/datashader-js/tests/` (library against datashader, plus the bundle tests), `examples/panel/tests/` (component, app and device-loss recovery), and the `manual_tests/` directories next to each.
+- `js/datashader-js/tests/` (library against datashader, plus the bundle tests), `examples/panel/tests/` (component, app and device-loss recovery), `benchmarks/browser/`, and `manual_tests/{js,panel}/`.
 
 ## Run
 
@@ -25,15 +25,15 @@ pixi run -e panel test-panel    # examples/panel suite (slow Pyodide tests desel
 pixi run -e panel app           # panel serve examples/panel/app.py --port 5077
 pixi run -e js lint-js
 pixi run -e panel lint-panel
-pixi run -e panel python js/datashader-js/manual_tests/bench.py            # browser timings
-pixi run -e panel python js/datashader-js/manual_tests/bench_gpu_shade.py  # per-frame GPU vs CPU shade, up to 2e7 points
-pixi run -e panel python js/datashader-js/manual_tests/gen_cmaps.py        # regenerate src/cmaps.js
-pixi run -e panel python js/datashader-js/manual_tests/bench_cat.py        # categorical frame times, up to 2e7 points
-pixi run -e panel python js/datashader-js/manual_tests/bench_spread.py     # spread and dynspread cost, up to 5e6 points
-pixi run -e panel python js/datashader-js/manual_tests/edge_rate.py        # pixel-edge mismatch rate vs datashader
+pixi run -e panel python benchmarks/browser/bench.py            # browser timings
+pixi run -e panel python benchmarks/browser/bench_gpu_shade.py  # per-frame GPU vs CPU shade, up to 2e7 points
+pixi run -e panel gen-cmaps                                     # regenerate src/cmaps.js
+pixi run -e panel python benchmarks/browser/bench_cat.py        # categorical frame times, up to 2e7 points
+pixi run -e panel python benchmarks/browser/bench_spread.py     # spread and dynspread cost, up to 5e6 points
+pixi run -e panel python manual_tests/js/edge_rate.py           # pixel-edge mismatch rate vs datashader
 ```
 
-The screenshot, comparison and stress scripts that drive the Panel app (`screenshot*.py`, `compare_cat*.py`, `stress_app.py`, `slider_check.py`, `cycle_controls.py`, `bench_2e7.py`, `build_pyodide.py`, `pyodide_check.py`) live in `examples/panel/manual_tests/`.
+The screenshot, comparison and stress scripts that drive the Panel app (`screenshot*.py`, `compare_cat*.py`, `stress_app.py`, `slider_check.py`, `cycle_controls.py`, `pyodide_check.py`) live in `manual_tests/panel/`, `bench_2e7.py` in `benchmarks/browser/`, and `build_pyodide.py` in `examples/panel/`.
 
 WebGPU in headless Chromium on macOS needs `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan`; without `--use-angle=metal` Chromium exposes a SwiftShader software adapter instead of the GPU. `navigator.gpu` also requires a secure context, so use `localhost`. In a normal Chrome window none of this is needed.
 
@@ -53,7 +53,7 @@ NaN tests in WGSL are bit tests (`(bits & 0x7fffffff) > 0x7f800000`), for values
 
 Safety: every WGSL index is bounds-checked against `arrayLength`, the aggregation kernels have no loops, points are dispatched in chunks of 4M per submission with an await between chunks, and `upload` and the canvas size throw a clear error when a buffer would exceed `maxStorageBufferBindingSize` or `maxBufferSize`.
 
-`shade` mirrors datashader's `_interpolate`: subtract the minimum of non-empty cells, then linear, `log1p`, cbrt, or `eq_hist`. `eq_hist` uses an exact bincount for integer aggregates spanning fewer than 65536 values and otherwise a 65536-bin histogram CDF with empty bins removed. Empty cells (0 for count, NaN for floats) are transparent unless `background` is set. Colormaps are piecewise-linear stops; the named ones are datashader's and colorcet's lists at their native lengths (see `manual_tests/gen_cmaps.py`), so they interpolate the same stops as `tf.shade`, which truncates where datashader-js rounds.
+`shade` mirrors datashader's `_interpolate`: subtract the minimum of non-empty cells, then linear, `log1p`, cbrt, or `eq_hist`. `eq_hist` uses an exact bincount for integer aggregates spanning fewer than 65536 values and otherwise a 65536-bin histogram CDF with empty bins removed. Empty cells (0 for count, NaN for floats) are transparent unless `background` is set. Colormaps are piecewise-linear stops; the named ones are datashader's and colorcet's lists at their native lengths (see `js/datashader-js/scripts/gen_cmaps.py`), so they interpolate the same stops as `tf.shade`, which truncates where datashader-js rounds.
 
 ## Tests
 
@@ -88,7 +88,7 @@ The WebGPU resident aggregate is 2 to 4 times faster than the CPU loop, and at t
 
 Pipeline, one command buffer per frame: a workgroup min/max reduction over unmasked cells (order-preserving u32 keys, one atomic per workgroup), an optional 65536-bin histogram (eq_hist), a single-workgroup scan that compacts non-empty bins into a CDF table and bin centers, and a per-pixel shade pass that transforms (linear, log1p, cbrt, or CDF lookup by binary search and interpolation like `np.interp`), normalizes by the span and looks up a 256-entry colormap LUT with interpolation. It writes the swapchain texture as a storage texture (`bgra8unorm` when the device has `bgra8unorm-storage`, else `rgba8unorm`), so no render pass is needed. Masking follows datashader: 0 for count and NaN for float aggregates are transparent (or `background`); the offset is the minimum of unmasked cells or `span[0]`; a single level maps to the last colormap entry, as `np.interp` does on a flat span; `span` with `eq_hist` raises, as in datashader. Integer aggregates spanning fewer than 65536 values use exact one-value bins like `_eq_hist_integer`; float aggregates use numpy.histogram style bins over `[min, max]`. Loops are bounded and every index is checked.
 
-Colormaps are now exact: `fire` from colorcet and `viridis`, `blues`, `inferno`, `magma` from matplotlib, 256 entries each, generated by `manual_tests/gen_cmaps.py` into `cmaps.js` and shared by the CPU and GPU paths.
+Colormaps are now exact: `fire` from colorcet and `viridis`, `blues`, `inferno`, `magma` from matplotlib, 256 entries each, generated by `js/datashader-js/scripts/gen_cmaps.py` into `cmaps.js` and shared by the CPU and GPU paths.
 
 In the component, the WebGPU backend uses the GPU path in a second `<canvas>` (a canvas keeps the first context type it is given, so the CPU path keeps its own 2d canvas and only the active one is shown). Rapid view changes are coalesced: a render in flight remembers only the latest view and draws it when done. The status line shows aggregate and shade wall time, plus GPU time in parentheses when timestamp queries exist.
 
@@ -145,7 +145,7 @@ In the component, `agg='count_cat'` uses the `categories` (uint8, or int32 when 
 
 Agreement with datashader (on 30 x 40 aggregates, RGBA levels of 255, GPU and CPU paths both measured): aggregation equals `ds.by` exactly on both backends apart from float32 pixel-edge moves (at most 12 count units on 3e4 points with points deliberately placed on bounds); colour channels within 1 level; alpha within 1 level for linear, log and cbrt and within 2 for eq_hist; empty cells transparent; `span`, `alpha`/`minAlpha`, `colorBaseline` (where counts are at least the baseline) and `background` match within 1 level. On the hand-built random aggregates the GPU path matched `tf.shade` with a maximum error of 0 for all four `how` options. On 2e7 points through the app, the GPU canvas matched the CPU-shaded canvas with a maximum pixel difference of 1 and a mean of 0.0000 (eq_hist and log), with 0 of 360000 pixels differing by more than 2.
 
-Frame time (aggregate + shade + present with `await queue.onSubmittedWorkDone()`), headless Chromium on Apple M5 Pro, median of 12 frames over slightly zooming views, ms. `clustered` is one gaussian blob per category around a ring, `uniform` draws positions and categories independently. CPU is the typed-array backend with CPU shade (CPU rows are omitted at 2e7 points). Rows with ncat 32 at 1600x1000 and 2e7 points were not run (memory). Full results, including the linear and eq_hist variants and every other combination, are in `manual_tests/bench_cat_results.json`.
+Frame time (aggregate + shade + present with `await queue.onSubmittedWorkDone()`), headless Chromium on Apple M5 Pro, median of 12 frames over slightly zooming views, ms. `clustered` is one gaussian blob per category around a ring, `uniform` draws positions and categories independently. CPU is the typed-array backend with CPU shade (CPU rows are omitted at 2e7 points). Rows with ncat 32 at 1600x1000 and 2e7 points were not run (memory). Full results, including the linear and eq_hist variants and every other combination, are in `docs/notes/data/bench_cat_results.json`.
 
 | points | canvas | ncat | layout | GPU aggregate | GPU frame (eq_hist) | GPU frame (linear) | CPU aggregate | CPU frame (eq_hist) |
 |---:|---|---:|---|---:|---:|---:|---:|---:|
@@ -280,7 +280,7 @@ Measured through the app (headless Chromium, Apple M5 Pro, 600x600, eq_hist; res
 | count | cpu | 70 | 108 | 105 | 7.6 |
 | mean | cpu | resident | n/a | 142 | 21.6 |
 
-The first WebGPU aggregate includes pipeline compilation. CPU resident aggregation is about 10 times slower than WebGPU at 2e7 points but still interactive. `manual_tests/bench_2e7.py` reproduces the numbers and `manual_tests/slider_check.py` drives the slider through the UI.
+The first WebGPU aggregate includes pipeline compilation. CPU resident aggregation is about 10 times slower than WebGPU at 2e7 points but still interactive. `benchmarks/browser/bench_2e7.py` reproduces the numbers and `manual_tests/panel/slider_check.py` drives the slider through the UI.
 
 ## Screenshots
 

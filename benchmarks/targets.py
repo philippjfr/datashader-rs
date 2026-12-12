@@ -11,7 +11,7 @@ crates/datashader-wasm/pkg built, under the browser lock:
 
 Runs above 1e6 points need 8 GB available and, on a shared machine, the GPU lock (LOCK-gpu).
 Data comes from `--data DIR` (x_f32.npy, y_f32.npy and cat_u8.npy, the layout of
-manual_tests/bench-1e8/gen_data.py; a real dataset converted to those files works too) or is
+benchmarks/scale_1e8/gen_data.py; a real dataset converted to those files works too) or is
 generated once into ~/scratch/bench-targets. Files listed in a SHA256SUMS next to them are
 verified before every run, because the benchmark desktop flips bits in RAM.
 """

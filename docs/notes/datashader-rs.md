@@ -2,7 +2,7 @@
 
 Log of the experiment that became the `datashader-core` crate and the `datashader_rs` Python
 package. The kernels now live in `crates/datashader-core` and the scripts mentioned here in
-`crates/datashader-py/manual_tests` (`bench.py` is now `bench_cpu.py`). Numbers were measured
+`benchmarks/cpu` (`bench.py` is now `bench_cpu.py`). Numbers were measured
 before the move and have not been re-run.
 
 An experiment: a Rust (PyO3) implementation of datashader's 2D point aggregation kernel, checked against datashader and benchmarked against its numba path.
@@ -26,8 +26,8 @@ pixi run build        # maturin develop --release
 pixi run test         # pytest crates/datashader-py/tests (builds first)
 pixi run cargo-test   # Rust tests of the workspace crates
 pixi run lint         # cargo fmt, clippy, ruff
-pixi run -e rust python crates/datashader-py/manual_tests/bench_cpu.py [--sizes 1e6 1e7]
-pixi run -e rust python crates/datashader-py/manual_tests/bench_layout.py   # see below
+pixi run -e rust python benchmarks/cpu/bench_cpu.py [--sizes 1e6 1e7]
+pixi run -e rust python benchmarks/cpu/bench_layout.py   # see below
 ```
 
 Run `scripts/check-mem.sh 8` first; the larger sizes used for the tables below are beyond what

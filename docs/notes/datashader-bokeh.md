@@ -34,9 +34,9 @@ Apple Metal, headless Chromium, count aggregate, eq_hist, viridis, median of 8 r
 
 Drawing synchronously right after `queue.submit`, before the await, was not tested: `shadeToCanvas` awaits `workDone` internally and the paths that await cost the same as shading alone. Path 2 is the default: the snapshot costs about 0.1 ms over path 1, is stable once the next frame overwrites the WebGPU canvas, and can be redrawn stretched while a new frame is in flight, which path 1 cannot. Path 3 is the slowest GPU option at large sizes, and is the one to use if `createImageBitmap` on a WebGPU canvas misbehaves in another browser.
 
-Measured inside Bokeh (`examples/bokeh/manual_tests/frametime.py`, range change to new frame landed): pipeline median 3.6, 5.2, 5.4 and 7.1 ms for the four cases above. Range change to painted pixels is 17 to 33 ms, one or two animation frames.
+Measured inside Bokeh (`manual_tests/bokeh/frametime.py`, range change to new frame landed): pipeline median 3.6, 5.2, 5.4 and 7.1 ms for the four cases above. Range change to painted pixels is 17 to 33 ms, one or two animation frames.
 
-The scripts that produced the compositing table (`bench.py`, `bench.html`, `aggcmp.py`, `shadecmp.py`) loaded datashader.js from the server root of the experiment layout and measured datashader-js alone; they were dropped in the move and are in the import commit's `python/datashader-bokeh/manual_tests/`. datashader-js has its own benchmarks in `js/datashader-js/manual_tests/`.
+The scripts that produced the compositing table (`bench.py`, `bench.html`, `aggcmp.py`, `shadecmp.py`) loaded datashader.js from the server root of the experiment layout and measured datashader-js alone; they were dropped in the move and are in the import commit's `python/datashader-bokeh/manual_tests/`. datashader-js has its own benchmarks in `benchmarks/browser/`.
 
 ## Match with datashader
 
