@@ -10,7 +10,7 @@ on:
     tags:
       - "datashader-wasm-v*"
       - "datashader-js-v*"
-  # Builds, tests, packs and dry-runs both npm packages without publishing.
+  # Builds, tests, packs and dry-runs CDN staging for both npm packages without publishing.
   workflow_dispatch:
 
 permissions:
@@ -63,7 +63,7 @@ jobs:
             npm test --workspace "$pkg"
           done
       # The CDN gets the tested build as npm packs it; --ignore-scripts skips the prepack rebuild.
-      - name: Pack, publish dry run and stage CDN files
+      - name: Pack and stage CDN files
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             packages=("${GITHUB_REF_NAME%-v*}")
@@ -73,7 +73,6 @@ jobs:
           mkdir -p dist/npm
           for pkg in "${packages[@]}"; do
             npm pack --ignore-scripts --workspace "$pkg" --pack-destination dist/npm
-            npm publish dist/npm/"$pkg"-*.tgz --dry-run --access public
             python3 scripts/cdn.py stage "$pkg" dist/npm/"$pkg"-*.tgz --out dist/cdn
           done
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
