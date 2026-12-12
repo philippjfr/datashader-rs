@@ -3,7 +3,7 @@
 Run from the repository root, under the browser lock, after scripts/check-mem.sh 24 and with
 LOCK-gpu held, with crates/datashader-wasm/pkg built:
 
-    scripts/browser-lock.sh ./to.sh 3600 pixi run --frozen -e js python \\
+    scripts/browser-lock.sh scripts/to.sh 3600 pixi run --frozen -e js python \\
         manual_tests/bench-1e8/bench_browser.py [--sizes 1e7 5e7 1e8] [--backends webgpu wasm cpu]
 
 For each backend and point count a fresh page fetches the f32 columns from ~/scratch/bench-1e8

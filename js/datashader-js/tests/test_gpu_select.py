@@ -42,10 +42,7 @@ RUN = """async ({shapes, wasm}) => {
 
 
 def run(page, x, y, shapes, wasm=False):
-    cols = {
-        k: np.ascontiguousarray(a, dtype=np.float64).tobytes()
-        for k, a in zip("xy", (x, y), strict=True)
-    }
+    cols = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in zip("xy", (x, y), strict=True)}
     page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
     try:
         res = page.evaluate(RUN, dict(shapes=shapes, wasm=wasm))

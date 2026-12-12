@@ -46,9 +46,7 @@ def data():
 def path(data, tmp_path_factory):
     x, y, v, cat = data
     p = tmp_path_factory.mktemp("parquet") / "points.parquet"
-    write_parquet(
-        p, x, y, {"v": v, "cat": cat, "k": np.arange(N, dtype=np.int16)}, row_group_rows=GROUP
-    )
+    write_parquet(p, x, y, {"v": v, "cat": cat, "k": np.arange(N, dtype=np.int16)}, row_group_rows=GROUP)
     return p
 
 
@@ -135,9 +133,7 @@ def test_hilbert_groups_are_compact(path):
         ("entropy", "cat"),
     ],
 )
-def test_aggregates_equal_the_in_memory_service(
-    data, path, origin, memory_budget, reduction, column
-):
+def test_aggregates_equal_the_in_memory_service(data, path, origin, memory_budget, reduction, column):
     x, y, v, cat = data
     mem = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin)
     pq = AggregationService.from_parquet(path, origin=origin, memory_budget=memory_budget)
@@ -190,9 +186,7 @@ def test_mask_is_over_file_rows(data, path):
     mem = AggregationService(x, y)
     pq = AggregationService.from_parquet(p, memory_budget=1 << 20)
     req = {"x_range": (-1.2e6, 1.2e6), "y_range": (-1.2e6, 1.2e6), "width": 64, "height": 64}
-    np.testing.assert_array_equal(
-        mem.aggregate(req, mask=np.arange(N) % 3 == 0), pq.aggregate(req, mask=keep)
-    )
+    np.testing.assert_array_equal(mem.aggregate(req, mask=np.arange(N) % 3 == 0), pq.aggregate(req, mask=keep))
     with pytest.raises(ValueError, match="mask"):
         pq.aggregate(req, mask=keep[:-1])
 
@@ -202,9 +196,7 @@ def test_mask_is_over_file_rows(data, path):
 def test_pyramid_and_preview_equal_the_in_memory_ones(data, path, origin, reduction, column):
     x, y, v, cat = data
     mem = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, pyramid_budget=4 << 20)
-    pq = AggregationService.from_parquet(
-        path, origin=origin, pyramid_budget=4 << 20, memory_budget=1 << 20
-    )
+    pq = AggregationService.from_parquet(path, origin=origin, pyramid_budget=4 << 20, memory_budget=1 << 20)
     a, b = mem.pyramid(reduction, column), pq.pyramid(reduction, column)
     assert (a.square, a.bits, a.nbytes) == (b.square, b.bits, b.nbytes)
     for x_range, y_range in zooms(data, 4):
@@ -424,9 +416,7 @@ def test_arrow_ipc_columns(tmp_path):
     with pa.ipc.new_file(tmp_path / "t.arrow", t.schema) as w:
         w.write_table(t)
     ipc = read_ipc(tmp_path / "t.arrow")
-    write_parquet(
-        tmp_path / "t.parquet", ipc["x"], ipc["y"], {"c": (ipc.codes("c"), ipc.categories("c"))}
-    )
+    write_parquet(tmp_path / "t.parquet", ipc["x"], ipc["y"], {"c": (ipc.codes("c"), ipc.categories("c"))})
     assert read_parquet(tmp_path / "t.parquet").categories("c") == ["a", "b"]
 
 
@@ -469,9 +459,7 @@ def test_files_written_by_other_tools(tmp_path):
             "c": pa.array(rng.choice(["a", "b"], n)).dictionary_encode(),
         }
     )
-    pq.write_table(
-        t, tmp_path / "plain.parquet", compression="none", use_dictionary=["c"], row_group_size=1000
-    )
+    pq.write_table(t, tmp_path / "plain.parquet", compression="none", use_dictionary=["c"], row_group_size=1000)
     p = read_parquet(tmp_path / "plain.parquet", x="lon", y="lat")
     np.testing.assert_array_equal(p.read("lon"), t["lon"].to_numpy())
     np.testing.assert_array_equal(np.asarray(p.categories("c"))[p.read("c")], t["c"].to_pylist())
@@ -493,7 +481,5 @@ def test_files_written_by_other_tools(tmp_path):
         row_group_size=1000,
     )
     p = read_parquet(tmp_path / "nostats.parquet", x="lon", y="lat")
-    agg = AggregationService.from_parquet(p).aggregate(
-        {"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8}
-    )
+    agg = AggregationService.from_parquet(p).aggregate({"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8})
     assert agg.sum() == n

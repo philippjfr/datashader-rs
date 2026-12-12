@@ -125,6 +125,4 @@ def test_errors():
     with pytest.raises(ValueError, match="index or at least one column"):
         query({"and": []})
     with pytest.raises(ValueError, match="rows"):
-        query(
-            {"where": "gene", "op": "gt", "args": [0]}, {"gene": np.zeros(5, np.float32)}, index=idx
-        )
+        query({"where": "gene", "op": "gt", "args": [0]}, {"gene": np.zeros(5, np.float32)}, index=idx)

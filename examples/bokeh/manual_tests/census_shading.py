@@ -4,7 +4,7 @@ count_cat shading, at a few cities.
 Two steps, as datashader_rs and playwright live in different pixi environments:
 
     pixi run -e rust python examples/bokeh/manual_tests/census_shading.py frames OUT
-    scripts/browser-lock.sh ./to.sh 600 pixi run -e bokeh \\
+    scripts/browser-lock.sh scripts/to.sh 600 pixi run -e bokeh \\
         python examples/bokeh/manual_tests/census_shading.py shoot OUT
 
 ``frames`` aggregates every city by race from ``CENSUS_DATA`` (default ~/data/census/npy, the

@@ -117,9 +117,7 @@ def test_image_spread_categorical_translucent(ds_page, require_webgpu, how):
     a = np.where(rng.random((30, 40, 1)) < 0.06, rng.poisson(2, (30, 40, 3)), 0).astype(np.uint32)
     opts = {"how": "eq_hist", "colorKey": ["#e41a1c", "#377eb8", "#4daf4a"]}
     ref = to_screen(tf.spread(ds_image(ds_page, a, opts, ncat=3), px=2, how=how))
-    gpu, cpu, _, _ = run_shade(
-        ds_page, a, {**opts, "spread": {"mode": "spread", "px": 2, "how": how}}, 3
-    )
+    gpu, cpu, _, _ = run_shade(ds_page, a, {**opts, "spread": {"mode": "spread", "px": 2, "how": how}}, 3)
     assert_levels(gpu, ref, 1, f"gpu cat {how}")
     assert_levels(cpu, ref, 0, f"cpu cat {how}")
 
@@ -145,9 +143,7 @@ def test_aggregate_spread_matches_datashader(ds_page, how, kind):
         ),
     )
     got = np.array([np.nan if t is None else t for t in res], dtype=float).reshape(h, w)
-    np.testing.assert_array_equal(
-        np.nan_to_num(got, nan=-1e9), np.nan_to_num(ref.astype(float), nan=-1e9)
-    )
+    np.testing.assert_array_equal(np.nan_to_num(got, nan=-1e9), np.nan_to_num(ref.astype(float), nan=-1e9))
 
 
 def test_aggregate_spread_categorical_layers(ds_page):
@@ -185,9 +181,7 @@ def test_dynspread_matches_datashader(ds_page, require_webgpu, name, threshold, 
     base = ds_image(ds_page, a, opts)
     ref_img = tf.dynspread(base, threshold=threshold, max_px=max_px)
     ref_px = next(
-        p
-        for p in range(0, max_px + 1)
-        if np.array_equal(ref_img.data, tf.spread(base, px=p).data if p else base.data)
+        p for p in range(0, max_px + 1) if np.array_equal(ref_img.data, tf.spread(base, px=p).data if p else base.data)
     )
     spread = {"mode": "dynspread", "threshold": threshold, "maxPx": max_px}
     gpu, cpu, gpu_px, cpu_px = run_shade(ds_page, a, {**opts, "spread": spread})

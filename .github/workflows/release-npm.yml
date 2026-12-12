@@ -10,6 +10,8 @@ on:
     tags:
       - "datashader-wasm-v*"
       - "datashader-js-v*"
+  # Builds, tests, packs and dry-runs CDN staging for both npm packages without publishing.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +19,7 @@ permissions:
 jobs:
   check:
     name: Tag matches the package version
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:
       package: ${{ steps.package.outputs.package }}
@@ -26,16 +29,9 @@ jobs:
       - id: package
         run: echo "package=${GITHUB_REF_NAME%-v*}" >> "$GITHUB_OUTPUT"
 
-  publish:
-    name: Publish ${{ needs.check.outputs.package }} to npm
-    needs: check
+  build:
+    name: Build, test and pack
     runs-on: ubuntu-latest
-    environment:
-      name: ${{ needs.check.outputs.package }}
-      url: https://www.npmjs.com/package/${{ needs.check.outputs.package }}
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
       # Both packages build the WASM module: datashader-js inlines it in its bundles.
@@ -45,37 +41,87 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@^11.5.1
+      - name: Check versions
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 scripts/check_versions.py
+      - run: npm ci
+      - run: npm run build
+      - name: Node tests
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            packages=("${GITHUB_REF_NAME%-v*}")
+          else
+            packages=(datashader-wasm datashader-js)
+          fi
+          for pkg in "${packages[@]}"; do
+            npm test --workspace "$pkg"
+          done
+      # The CDN gets the tested build as npm packs it; --ignore-scripts skips the prepack rebuild.
+      - name: Pack and stage CDN files
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            packages=("${GITHUB_REF_NAME%-v*}")
+          else
+            packages=(datashader-wasm datashader-js)
+          fi
+          mkdir -p dist/npm
+          for pkg in "${packages[@]}"; do
+            npm pack --ignore-scripts --workspace "$pkg" --pack-destination dist/npm
+            python3 scripts/cdn.py stage "$pkg" dist/npm/"$pkg"-*.tgz --out dist/cdn
+          done
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            python3 scripts/cdn.py upload dist/cdn --tag "$GITHUB_REF_NAME" --dry-run
+          else
+            python3 scripts/cdn.py upload dist/cdn --dry-run
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm
+          path: dist/npm/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdn
+          path: dist/cdn/
+          if-no-files-found: error
+
+  publish:
+    name: Publish ${{ needs.check.outputs.package }} to npm
+    needs: [check, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ needs.check.outputs.package }}
+      url: https://www.npmjs.com/package/${{ needs.check.outputs.package }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
       # Trusted publishing needs npm 11.5.1 or later.
       - run: npm install -g npm@^11.5.1
-      - run: npm ci
-      - run: npm run build
-      - name: Node tests
-        run: npm test --workspace "${{ needs.check.outputs.package }}"
-      # The CDN gets the tested build as npm packs it; --ignore-scripts skips the prepack rebuild.
-      - name: Stage the CDN files
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: dist/npm
+      - name: Publish
         env:
           PACKAGE: ${{ needs.check.outputs.package }}
-        run: |
-          mkdir -p dist/npm
-          npm pack --ignore-scripts --workspace "$PACKAGE" --pack-destination dist/npm
-          python3 scripts/cdn.py stage "$PACKAGE" dist/npm/"$PACKAGE"-*.tgz --out dist/cdn
-          python3 scripts/cdn.py upload dist/cdn --tag "$GITHUB_REF_NAME" --dry-run
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cdn
-          path: dist/cdn/
-          if-no-files-found: error
-      - name: Publish
-        run: npm publish --workspace "${{ needs.check.outputs.package }}" --provenance --access public
-        env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish dist/npm/"$PACKAGE"-*.tgz --provenance --access public
 
   cdn:
     name: Upload ${{ needs.check.outputs.package }} to cdn.holoviz.org
     needs: [check, publish]
+    if: github.event_name == 'push'
     uses: ./.github/workflows/release-cdn.yml
     secrets: inherit

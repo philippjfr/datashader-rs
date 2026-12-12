@@ -28,7 +28,7 @@ test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["b
 cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire,arrow,parquet --release"
 check-wasm = "cargo build -p datashader-core --no-default-features --features arrow --target wasm32-unknown-unknown --release && cargo build -p datashader-wgpu --target wasm32-unknown-unknown --release"
 lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
-lint-python = { cmd = "ruff check . && ruff format --check .", cwd = "crates/datashader-py" }
+lint-python = "ruff check . && ruff format --check ."
 lint = { depends-on = ["lint-rust", "lint-python"] }
 wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 
@@ -55,7 +55,7 @@ pytest = "*"
 [feature.wasm.tasks]
 build-wasm = { cmd = "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
 test-wasm-rust = "cargo test -p datashader-wasm --release && wasm-pack test --node crates/datashader-wasm"
-test-wasm-node = { cmd = "node --test tests/node/ && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
+test-wasm-node = { cmd = "node --test tests/node/*.test.mjs && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 test-wasm = { depends-on = ["test-wasm-rust", "test-wasm-node"] }
 bench-wasm = { cmd = "node tests/node/bench.mjs", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }

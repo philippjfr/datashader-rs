@@ -91,10 +91,7 @@ def main():
             )
         )
         assert np.array_equal(a, b, equal_nan=True)
-        print(
-            f"points_aggregate {red}: float32 columns {f32:.1f} ms, "
-            f"astype(float64) first {f64:.1f} ms"
-        )
+        print(f"points_aggregate {red}: float32 columns {f32:.1f} ms, astype(float64) first {f64:.1f} ms")
     ncat = len(table.categories("cat"))
     ms, _ = best(lambda: points_count_cat(x, y, codes, ncat, *rng, parallel=True))
     print(f"points_count_cat ({ncat} categories): {ms:.1f} ms")

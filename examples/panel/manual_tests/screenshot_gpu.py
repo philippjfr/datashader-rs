@@ -32,9 +32,7 @@ def rendered(page):
 
 
 def wait_after(page, n, timeout=240):
-    page.wait_for_function(
-        f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=timeout * 1000
-    )
+    page.wait_for_function(f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=timeout * 1000)
     time.sleep(0.6)
 
 
@@ -50,9 +48,7 @@ def canvas_pixels(page):
 def main():
     demo = Demo()
     plot = demo._plot
-    server = pn.serve(
-        demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30
-    )
+    server = pn.serve(demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30)
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(args=GPU_ARGS)

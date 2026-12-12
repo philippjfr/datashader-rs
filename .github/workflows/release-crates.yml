@@ -6,6 +6,8 @@ on:
   push:
     tags:
       - "datashader-core-v*"
+  # Tests and runs cargo publish --dry-run without publishing.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +18,7 @@ env:
 jobs:
   check:
     name: Tag matches the crate version
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:
       crate: ${{ steps.crate.outputs.crate }}
@@ -25,9 +28,25 @@ jobs:
       - id: crate
         run: echo "crate=${GITHUB_REF_NAME%-v*}" >> "$GITHUB_OUTPUT"
 
+  verify:
+    name: Test and publish dry run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check versions
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 scripts/check_versions.py
+      - name: Test
+        run: cargo test -p datashader-core --release
+      - name: Publish dry run
+        run: cargo publish -p datashader-core --dry-run
+
   publish:
     name: Publish ${{ needs.check.outputs.crate }} to crates.io
-    needs: check
+    needs: [check, verify]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment:
       name: ${{ needs.check.outputs.crate }}
@@ -38,8 +57,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test
-        run: cargo test -p "${{ needs.check.outputs.crate }}" --release
       # A crate's first version is published by hand (crates.io only accepts trusted
       # publishers for existing crates), so its tag finds the version there already.
       - name: Already on crates.io?

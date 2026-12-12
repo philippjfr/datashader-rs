@@ -19,9 +19,7 @@ N, W = 1_000_000, 600
 rng = np.random.default_rng(0)
 x, y = rng.uniform(0, 1, N), rng.uniform(0, 1, N)
 ref = (
-    ds.Canvas(W, W, x_range=(0, 1), y_range=(0, 1))
-    .points(pd.DataFrame({"x": x, "y": y}), "x", "y", ds.count())
-    .values
+    ds.Canvas(W, W, x_range=(0, 1), y_range=(0, 1)).points(pd.DataFrame({"x": x, "y": y}), "x", "y", ds.count()).values
 )
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)

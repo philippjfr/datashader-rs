@@ -4,11 +4,11 @@ import textwrap
 
 import numpy as np
 import pytest
-from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 from datashader_bokeh import DatashaderRenderer
 from datashader_bokeh.wire import decode_aggregate, encode_aggregate
 from helpers import bokeh_serve
+from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
 
 def renderer():

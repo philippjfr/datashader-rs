@@ -120,8 +120,7 @@ def _resident(x, y, values=None, codes=None, origin=None):
 
     def same(refs):
         return refs[1] == origin and all(
-            (r is None and a is None) or (r is not None and r() is a)
-            for r, a in zip(refs[0], arrays, strict=True)
+            (r is None and a is None) or (r is not None and r() is a) for r, a in zip(refs[0], arrays, strict=True)
         )
 
     with _resident_lock:
@@ -131,9 +130,7 @@ def _resident(x, y, values=None, codes=None, origin=None):
                 return pts
         # Evict before uploading, so the evicted buffers are freed before the new upload is
         # checked against the memory limit.
-        _resident_cache[:] = [
-            e for e in _resident_cache if all(r is None or r() is not None for r in e[0][0])
-        ]
+        _resident_cache[:] = [e for e in _resident_cache if all(r is None or r() is not None for r in e[0][0])]
         del _resident_cache[: max(0, len(_resident_cache) - _RESIDENT_SLOTS + 1)]
     try:
         pts = Points(x, y, values=values, codes=codes, origin=origin)
@@ -149,9 +146,7 @@ def _resident(x, y, values=None, codes=None, origin=None):
     return pts
 
 
-def _server_backend(
-    x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin=None
-):
+def _server_backend(x, y, *, x_range, y_range, width, height, reduction, values, codes, ncat, origin=None):
     """The ``"gpu"`` backend of `datashader_rs.server`.
 
     With ``origin``, ``x`` and ``y`` are float32 offsets from it: they are uploaded as they

@@ -3,7 +3,7 @@
 Each case runs without a hover tool and with a DatashaderHoverTool whose cursor rests over the
 plot, so every landed frame also reads the hovered cell back.
 
-scripts/browser-lock.sh ./to.sh 600 pixi run -e bokeh python examples/bokeh/manual_tests/frametime.py
+scripts/browser-lock.sh scripts/to.sh 600 pixi run -e bokeh python examples/bokeh/manual_tests/frametime.py
 """
 
 import json

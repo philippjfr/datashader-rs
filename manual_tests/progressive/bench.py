@@ -1,6 +1,6 @@
 """Time to first frame of a Bokeh server plot: client mode against a progressive start.
 
-    scripts/browser-lock.sh --exclusive ./to.sh 1800 pixi run -e bokeh python manual_tests/progressive/bench.py \
+    scripts/browser-lock.sh --exclusive scripts/to.sh 1800 pixi run -e bokeh python manual_tests/progressive/bench.py \
         --rows 1000000 5000000 --backends webgpu wasm cpu --mbits 100
 
 Times are from navigation start. The network is throttled through the DevTools protocol as in the
@@ -126,9 +126,7 @@ def main():
     try:
         for _ in range(60):
             try:
-                urllib.request.urlopen(
-                    f"{url}?rows=10&mode=client&backend=cpu", timeout=5
-                ).close()
+                urllib.request.urlopen(f"{url}?rows=10&mode=client&backend=cpu", timeout=5).close()
                 break
             except OSError:
                 time.sleep(1)
@@ -138,9 +136,7 @@ def main():
                 for backend in opts.backends:
                     for mode in ("client", "progressive"):
                         for rep in range(opts.repeat):
-                            pg = browser.new_page(
-                                viewport={"width": 1000, "height": 800}
-                            )
+                            pg = browser.new_page(viewport={"width": 1000, "height": 800})
                             if opts.mbits:
                                 cdp = pg.context.new_cdp_session(pg)
                                 cdp.send("Network.enable")
@@ -155,25 +151,17 @@ def main():
                                     },
                                 )
                             pg.goto(f"{url}?rows={rows}&mode={mode}&backend={backend}")
-                            pg.wait_for_function(
-                                "window.Bokeh && Bokeh.index", timeout=300_000
-                            )
+                            pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=300_000)
                             pg.evaluate(HELPER_JS)
-                            first = pg.wait_for_function(
-                                FIRST, timeout=300_000, polling=5
-                            ).json_value()
+                            first = pg.wait_for_function(FIRST, timeout=300_000, polling=5).json_value()
                             try:
                                 done = round(
-                                    pg.wait_for_function(
-                                        CLIENT, timeout=opts.wait_s * 1000, polling=5
-                                    ).json_value()
+                                    pg.wait_for_function(CLIENT, timeout=opts.wait_s * 1000, polling=5).json_value()
                                 )
                             except PlaywrightTimeout:
                                 # The resolver kept the plot on the server (see "decision:").
                                 done = None
-                            active = pg.evaluate(
-                                "() => window.__ds().r.model.active_backend"
-                            )
+                            active = pg.evaluate("() => window.__ds().r.model.active_backend")
                             row = {
                                 "rows": rows,
                                 "backend": backend,

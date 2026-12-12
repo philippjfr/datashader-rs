@@ -47,11 +47,7 @@ def available_bytes():
     """Free + inactive + speculative memory, as macOS reports it."""
     out = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
     page = int(out.split("page size of ")[1].split()[0])
-    pages = {
-        line.split(":")[0]: int(line.split(":")[1].strip(" .\n"))
-        for line in out.splitlines()[1:]
-        if ":" in line
-    }
+    pages = {line.split(":")[0]: int(line.split(":")[1].strip(" .\n")) for line in out.splitlines()[1:] if ":" in line}
     return page * sum(pages[k] for k in ("Pages free", "Pages inactive", "Pages speculative"))
 
 
@@ -151,9 +147,7 @@ def load(path):
 
 
 def fmt(r):
-    cols = " ".join(
-        f"{k}[{r['auto']}]={t:.1f}" if k == "auto" else f"{k}={t:.1f}" for k, t in r["ms"].items()
-    )
+    cols = " ".join(f"{k}[{r['auto']}]={t:.1f}" if k == "auto" else f"{k}={t:.1f}" for k, t in r["ms"].items())
     base = r["ms"].get("grid") or next(iter(r["ms"].values()))
     best = min(r["ms"], key=r["ms"].get)
     return (
@@ -202,8 +196,7 @@ def main():
                 raise SystemExit(f"only {free / 1e9:.1f} GB available, need 8 GB for {n:.0e}")
             if peak > HEADROOM * free:
                 print(
-                    f"skip {n:.0e} {dist}: peak {peak / 1e9:.1f} GB exceeds "
-                    f"{HEADROOM:.0%} of {free / 1e9:.1f} GB free"
+                    f"skip {n:.0e} {dist}: peak {peak / 1e9:.1f} GB exceeds {HEADROOM:.0%} of {free / 1e9:.1f} GB free"
                 )
                 continue
             data = make(dist, n, with_values)

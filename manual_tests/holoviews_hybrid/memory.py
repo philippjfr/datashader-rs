@@ -1,6 +1,6 @@
 """Time and memory of building a DatashaderPointPlot above server_threshold, without a browser.
 
-    scripts/check-mem.sh 4 && ./to.sh 600 pixi run -e bokeh python manual_tests/holoviews_hybrid/memory.py \
+    scripts/check-mem.sh 4 && scripts/to.sh 600 pixi run -e bokeh python manual_tests/holoviews_hybrid/memory.py \
         --rows 10000000 [--context session|jupyter] [--trace]
 
 Builds the plot of ``served_run.py``'s element (three Gaussian clusters, a categorical colour,
@@ -36,17 +36,12 @@ MB = 1 << 20
 
 
 def rss():
-    return (
-        int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())]))
-        * 1024
-    )
+    return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())])) * 1024
 
 
 def peak():
     # Bytes on macOS, KiB on Linux.
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
-        1 if sys.platform == "darwin" else 1024
-    )
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
 class Stages:
@@ -81,9 +76,7 @@ class Stages:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows", type=int, default=10_000_000)
-    ap.add_argument(
-        "--context", choices=["session", "panel", "jupyter"], default="session"
-    )
+    ap.add_argument("--context", choices=["session", "panel", "jupyter"], default="session")
     ap.add_argument("--trace", action="store_true")
     ap.add_argument(
         "--update",
@@ -94,12 +87,13 @@ def main():
     if args.rows > 10_000_000:
         sys.exit("at most 1e7 rows on this machine")
 
-    import datashader_bokeh.holoviews as dsh
     import holoviews as hv
     import numpy as np
     import pandas as pd
     import panel as pn
     from bokeh.document import Document
+
+    import datashader_bokeh.holoviews as dsh
     from datashader_bokeh import viewport
 
     pn.extension()
@@ -225,9 +219,7 @@ def main():
             "width": 800,
             "height": 600,
         }
-        request.update(
-            agg=r.agg, values=r.values, category=r.category, categories=r.categories
-        )
+        request.update(agg=r.agg, values=r.values, category=r.category, categories=r.categories)
         r._aggregate_background = False
         r.set_from_json("aggregate_request", request)
         stages.mark(f"first aggregate ({len(r.aggregate_response or b'') // 1024} KB)")
@@ -250,9 +242,7 @@ def main():
         "context": args.context,
         "mode": plot._shown_mode(),
         "output_ms": round(t_output * 1000),
-        "output_bytes": None
-        if output is None
-        else len(json.dumps(output[0], default=str)),
+        "output_bytes": None if output is None else len(json.dumps(output[0], default=str)),
         "data_rss_mb": base // MB,
         "peak_rss_mb": peak() // MB,
         "settled_rss_mb": rss() // MB,
@@ -264,17 +254,10 @@ def main():
         s = h.service
         if s is not None:
             out["service_mb"] = {
-                "binned offsets": (s._bx.nbytes + s._by.nbytes) // MB
-                if s._bx is not s.x
-                else 0,
+                "binned offsets": (s._bx.nbytes + s._by.nbytes) // MB if s._bx is not s.x else 0,
                 "values": sum(v.nbytes for v in s._values.values()) // MB,
                 "categories": sum(c.nbytes for c, _ in s._categories.values()) // MB,
-                "pyramids": sum(
-                    getattr(p, "nbytes", 0)
-                    for p in s._pyramids.values()
-                    if p is not None
-                )
-                // MB,
+                "pyramids": sum(getattr(p, "nbytes", 0) for p in s._pyramids.values() if p is not None) // MB,
             }
     if args.trace:
         snap = tracemalloc.take_snapshot()

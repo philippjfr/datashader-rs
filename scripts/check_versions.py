@@ -31,9 +31,9 @@ def jsonf(path):
 
 
 # The crates released on crates.io. The other workspace members are publish = false:
-# datashader-wasm is released on npm only, datashader-py ships as the datashader-rs wheel, datashader-wgpu and datashader-wgsl are
-# compiled into that wheel (and wgsl.js into datashader-js), and datashader-cuda is a benchmark
-# reference.
+# datashader-wasm is released on npm only, datashader-py ships as the datashader-rs wheel,
+# datashader-wgpu and datashader-wgsl are compiled into that wheel (and wgsl.js into
+# datashader-js), and datashader-cuda is a benchmark reference.
 PUBLISHED_CRATES = ("datashader-core",)
 
 CHANGELOGS = {
@@ -101,7 +101,10 @@ def statements():
     init = (ROOT / "python/datashader-bokeh/src/datashader_bokeh/__init__.py").read_text()
     m = re.search(r'^__version__ = "([^"]+)"', init, re.M)
     out["pypi datashader-bokeh"] = [
-        ("python/datashader-bokeh/pyproject.toml", toml("python/datashader-bokeh/pyproject.toml")["project"]["version"]),
+        (
+            "python/datashader-bokeh/pyproject.toml",
+            toml("python/datashader-bokeh/pyproject.toml")["project"]["version"],
+        ),
         ("datashader_bokeh.__version__", m.group(1) if m else "missing"),
         ("python/datashader-bokeh/extension/package.json", ext["version"]),
     ]

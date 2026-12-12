@@ -21,9 +21,7 @@ x = np.load(DATA / "dropoff_x.npy", mmap_mode="r")[:rows].astype(np.float32)
 y = np.load(DATA / "dropoff_y.npy", mmap_mode="r")[:rows].astype(np.float32)
 ok = np.isfinite(x) & np.isfinite(y) & (np.abs(x + 8.235e6) < 1e5) & (np.abs(y - 4.975e6) < 1e5)
 x, y = np.ascontiguousarray(x[ok]), np.ascontiguousarray(y[ok])
-cat = pd.Categorical.from_codes(
-    (np.arange(len(x)) * 2654435761 % 5).astype(np.int32), list("wbaho")
-)
+cat = pd.Categorical.from_codes((np.arange(len(x)) * 2654435761 % 5).astype(np.int32), list("wbaho"))
 W, H = 1600, 1000
 cx, cy = -8_235_000, 4_975_000
 VIEWS = {
@@ -48,10 +46,7 @@ print(f"{len(x):,} points, view {W}x{H}")
 for red, col in (("count", None), ("count_cat", "cat")):
     t = time.perf_counter()
     p = svc.pyramid(red, col)
-    print(
-        f"\n{red}: pyramid build {time.perf_counter() - t:.2f} s, "
-        f"2^{p.bits} cells a side, {p.nbytes / 2**20:.0f} MB"
-    )
+    print(f"\n{red}: pyramid build {time.perf_counter() - t:.2f} s, 2^{p.bits} cells a side, {p.nbytes / 2**20:.0f} MB")
     print("| view | preview ms | preview KB | exact ms | exact KB |")
     print("|---|---:|---:|---:|---:|")
     for name, half in VIEWS.items():

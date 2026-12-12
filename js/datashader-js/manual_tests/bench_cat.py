@@ -117,17 +117,13 @@ def main():
             )
             for r in out:
                 print(
-                    json.dumps(
-                        {k: round(v, 1) if isinstance(v, float) else v for k, v in r.items()}
-                    ),
+                    json.dumps({k: round(v, 1) if isinstance(v, float) else v for k, v in r.items()}),
                     flush=True,
                 )
             rows += out
             pg.close()
             vm = psutil.virtual_memory()
-            print(
-                f"after {n:.0e}: free+inactive {(vm.free + vm.inactive) / 2**30:.1f} GB", flush=True
-            )
+            print(f"after {n:.0e}: free+inactive {(vm.free + vm.inactive) / 2**30:.1f} GB", flush=True)
         b.close()
     srv.shutdown()
     Path(__file__).with_name("bench_cat_results.json").write_text(json.dumps(rows, indent=1))

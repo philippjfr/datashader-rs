@@ -18,6 +18,7 @@ from bokeh.plotting import figure
 
 sys.path.insert(0, str(Path(__file__).parent))
 from bench_data import service  # noqa: E402
+
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer  # noqa: E402
 
 svc, names, (x0, x1, y0, y1), origin = service()

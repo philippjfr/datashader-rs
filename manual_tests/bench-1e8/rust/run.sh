@@ -10,8 +10,8 @@ mkdir -p "$out"
 bin=$1; shift
 for t in a b; do
   "$root/scripts/check-mem.sh" 24
-  "$root/to.sh" 3600 target-$t/release/$bin "$@" 2>&1 | tee "$out/$bin-$t.md"
+  "$root/scripts/to.sh" 3600 target-$t/release/$bin "$@" 2>&1 | tee "$out/$bin-$t.md"
 done
 "$root/scripts/check-mem.sh" 24
-MALLOC_MMAP_THRESHOLD_=65536 "$root/to.sh" 3600 target-a/release/$bin "$@" > "$out/$bin-mem.md" 2>&1
+MALLOC_MMAP_THRESHOLD_=65536 "$root/scripts/to.sh" 3600 target-a/release/$bin "$@" > "$out/$bin-mem.md" 2>&1
 echo "memory pass: $out/$bin-mem.md"

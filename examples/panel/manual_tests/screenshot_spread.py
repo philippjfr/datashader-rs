@@ -35,9 +35,7 @@ def rendered(page):
 
 
 def wait_after(page, n):
-    page.wait_for_function(
-        f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=120_000
-    )
+    page.wait_for_function(f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=120_000)
     time.sleep(0.6)
 
 
@@ -64,9 +62,7 @@ def reference_count(x, y, how, spread, bg):
 
 def reference_cat(x, y, c, how, spread, bg):
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
-    agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(
-        df, "x", "y", ds.by("cat", ds.count())
-    )
+    agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", ds.by("cat", ds.count()))
     img = tf.set_background(spread(tf.shade(agg, color_key=KEY, how=how)), bg)
     return img.values.view(np.uint8).reshape(600, 600, 4)[::-1][..., :3].astype(int)
 
@@ -89,9 +85,7 @@ def main():
     global DEMO
     DEMO = demo = Demo()
     plot = demo._plot
-    server = pn.serve(
-        demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30
-    )
+    server = pn.serve(demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30)
     try:
         with sync_playwright() as p:
             b = p.chromium.launch(args=GPU_ARGS)
@@ -131,9 +125,7 @@ def main():
             compare(
                 "spread_sparse_px2_square",
                 page,
-                reference_count(
-                    x, y, "eq_hist", lambda i: tf.spread(i, px=2, shape="square"), "#000000"
-                ),
+                reference_count(x, y, "eq_hist", lambda i: tf.spread(i, px=2, shape="square"), "#000000"),
             )
 
             # 1b. Very sparse points set straight on the component (the app minimum is 1e4 points,

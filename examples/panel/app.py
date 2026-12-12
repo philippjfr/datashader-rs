@@ -20,9 +20,7 @@ BLOBS = [(-1.2, -0.8, 0.5), (1.0, 0.9, 0.35), (0.2, -0.3, 0.9), (-0.6, 1.2, 0.25
 
 # The static Pyodide build keeps data in the wasm heap and sends it through Panel's comm shim,
 # so its cap is lower than the server's (see README); override with DATASHADER_JS_MAX_POINTS.
-MAX_POINTS = int(
-    os.environ.get("DATASHADER_JS_MAX_POINTS", 5_000_000 if IN_PYODIDE else 20_000_000)
-)
+MAX_POINTS = int(os.environ.get("DATASHADER_JS_MAX_POINTS", 5_000_000 if IN_PYODIDE else 20_000_000))
 # Roughly logarithmic so the slider is usable from 1e4 to the cap.
 _ALL_STEPS = [
     10_000,
@@ -162,9 +160,7 @@ class Demo(pn.viewable.Viewer):
         # The slider holds discrete options; keep it and n_points in sync both ways.
         self._points_slider = self._widgets[5]
         self._points_slider.link(self, value="n_points", bidirectional=True)
-        self._gpu_note = pn.pane.HTML(
-            self._gpu_note_html, margin=(0, 10), sizing_mode="stretch_width"
-        )
+        self._gpu_note = pn.pane.HTML(self._gpu_note_html, margin=(0, 10), sizing_mode="stretch_width")
         self._legend = pn.pane.HTML(self._legend_html, margin=(5, 10), sizing_mode="stretch_width")
         self._page = pn.ui.Page(
             title="datashader.js",
@@ -184,9 +180,7 @@ class Demo(pn.viewable.Viewer):
             "threshold": pn.ui.FloatSlider.from_param(
                 w.param.dynspread_threshold, label="Threshold", step=0.05, **slider
             ),
-            "max_px": pn.ui.IntSlider.from_param(
-                w.param.dynspread_max_px, label="Max px", start=0, end=10, **slider
-            ),
+            "max_px": pn.ui.IntSlider.from_param(w.param.dynspread_max_px, label="Max px", start=0, end=10, **slider),
             "shape": pn.ui.Select.from_param(w.param.spread_shape, label="Shape"),
             "how": pn.ui.Select.from_param(w.param.spread_how, label="Compositing"),
         }
@@ -199,9 +193,7 @@ class Demo(pn.viewable.Viewer):
         }
         for key, row in rows.items():
             row.visible = show[key](w.spread)
-            w.param.watch(
-                lambda e, row=row, key=key: setattr(row, "visible", show[key](e.new)), "spread"
-            )
+            w.param.watch(lambda e, row=row, key=key: setattr(row, "visible", show[key](e.new)), "spread")
         return pn.ui.Column(*rows.values(), margin=0, sizing_mode="stretch_width")
 
     @param.depends("n_points", "data_kind", watch=True)

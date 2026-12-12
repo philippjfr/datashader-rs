@@ -51,9 +51,7 @@ def test_purity_and_lightness_read_independently():
     c[0, 0] = [5, 0]
     c[0, 1] = [500, 0]
     c[0, 2] = [250, 250]
-    kw = dict(
-        how="linear", shading="predominance", color_key=["red", "blue"], lightness=(0.3, 0.65)
-    )
+    kw = dict(how="linear", shading="predominance", color_key=["red", "blue"], lightness=(0.3, 0.65))
     img = unpack(tf.shade(c, **kw))[0]
     lab = ref.rgb_to_oklab(img[:3, :3])
     assert lab[0, 0] < lab[1, 0]  # more points, lighter

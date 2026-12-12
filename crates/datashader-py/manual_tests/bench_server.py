@@ -77,9 +77,7 @@ def main():
                         continue
                     a = agg.astype(np.float32) if name == "float32" else agg
                     enc_ms, data = best(
-                        lambda a=a, o=opts, r=red, xr=x_range, yr=y_range: encode_aggregate(
-                            a, r, xr, yr, **o
-                        ),
+                        lambda a=a, o=opts, r=red, xr=x_range, yr=y_range: encode_aggregate(a, r, xr, yr, **o),
                         args.repeat,
                     )
                     dec_ms, (back, _) = best(lambda d=data: decode_aggregate(d), args.repeat)

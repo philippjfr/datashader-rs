@@ -46,7 +46,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs",
-    "test": "node --test tests/node/",
+    "test": "node --test tests/node/*.test.mjs",
     "prepack": "npm run build"
   }
 }

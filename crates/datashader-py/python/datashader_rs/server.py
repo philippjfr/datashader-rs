@@ -78,9 +78,7 @@ class CategorySummary:
     ncat: int
 
 
-def register_backend(
-    name: str, fn: Backend, *, summary: bool = False, color_sum: bool = False
-) -> None:
+def register_backend(name: str, fn: Backend, *, summary: bool = False, color_sum: bool = False) -> None:
     """Make ``fn`` available as ``backend=name``.
 
     ``fn`` is called like `datashader_rs.server.aggregate` without ``backend`` and ``mask``
@@ -339,13 +337,9 @@ def _dispatch(
     )
     if measure in wire_summaries:
         kind = "entropy" if measure == "entropy_count" else measure
-        return CategorySummary(
-            summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat)
-        )
+        return CategorySummary(summary(np.ascontiguousarray(out, dtype=np.uint32), kind), measure, int(ncat))
     if measure == COLOR_SUM:
-        return CategorySummary(
-            color_sum(np.ascontiguousarray(out, dtype=np.uint32), colors), COLOR_SUM, int(ncat)
-        )
+        return CategorySummary(color_sum(np.ascontiguousarray(out, dtype=np.uint32), colors), COLOR_SUM, int(ncat))
     if reduction in (*wire_summaries, COLOR_SUM):
         return CategorySummary(out, reduction, int(ncat))
     if measure is not None:
@@ -520,14 +514,8 @@ class AggregationService:
             raise KeyError(f"no categorical column {name!r}")
         return self._categories[name]
 
-    def aggregate(
-        self, request: AggregateRequest | Mapping[str, Any], mask=None
-    ) -> np.ndarray | CategorySummary:
-        req = (
-            request
-            if isinstance(request, AggregateRequest)
-            else AggregateRequest.from_dict(request)
-        )
+    def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
+        req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         values = codes = ncat = None
         if req.reduction == "count_cat" or req.reduction in MIXING:
             if req.column not in self._categories:
@@ -577,11 +565,7 @@ class AggregationService:
             origin=self.origin,
             colors=req.color_key,
         )
-        if (
-            isinstance(out, CategorySummary)
-            and out.reduction == COLOR_SUM
-            and _sums_need_counts(out.data[0], ncat)
-        ):
+        if isinstance(out, CategorySummary) and out.reduction == COLOR_SUM and _sums_need_counts(out.data[0], ncat):
             out = _dispatch(
                 x,
                 y,
@@ -645,31 +629,17 @@ class AggregationService:
 
     def handle(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> bytes:
         """Aggregate and encode one request; the bytes carry the request id back."""
-        req = (
-            request
-            if isinstance(request, AggregateRequest)
-            else AggregateRequest.from_dict(request)
-        )
+        req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         return self.encode(self.aggregate(req, mask=mask), req)
 
-    def encode(
-        self, agg: np.ndarray | CategorySummary, request: AggregateRequest | Mapping[str, Any]
-    ) -> bytes:
+    def encode(self, agg: np.ndarray | CategorySummary, request: AggregateRequest | Mapping[str, Any]) -> bytes:
         """Encodes an aggregate of ``request`` as `handle` sends it. A count_cat aggregate
         for a request that asks for the summary is summarized first."""
-        req = (
-            request
-            if isinstance(request, AggregateRequest)
-            else AggregateRequest.from_dict(request)
-        )
+        req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         return self._encode(agg, req, req.x_range, req.y_range)
 
     def _encode(self, agg, req: AggregateRequest, x_range, y_range) -> bytes:
-        wanted = (
-            None
-            if isinstance(agg, CategorySummary)
-            else self._summary_reduction(req, agg.shape[-1])
-        )
+        wanted = None if isinstance(agg, CategorySummary) else self._summary_reduction(req, agg.shape[-1])
         if wanted == COLOR_SUM:
             counts = np.ascontiguousarray(agg, dtype=np.uint32)
             sums = color_sum(counts, req.color_key[: counts.shape[2]])
@@ -719,9 +689,7 @@ class AggregationService:
             values = values.astype(np.float32)
         return values, None, None
 
-    def pyramid(
-        self, reduction: str, column: str | None = None, *, build: bool = True
-    ) -> Pyramid | None:
+    def pyramid(self, reduction: str, column: str | None = None, *, build: bool = True) -> Pyramid | None:
         """The aggregate pyramid (`Pyramid`) of a reduction, built on first use and kept.
 
         It aggregates what `aggregate` bins (the offsets from ``origin`` when it is set). All
@@ -790,9 +758,7 @@ class AggregationService:
         """Builds the pyramid of ``reduction`` over the binned columns in ``budget`` bytes."""
         if self.origin is not None and values is not None and values.dtype != self._bx.dtype:
             values = values.astype(self._bx.dtype)
-        return Pyramid(
-            self._bx, self._by, reduction, values=values, codes=codes, ncat=ncat, budget=budget
-        )
+        return Pyramid(self._bx, self._by, reduction, values=values, codes=codes, ncat=ncat, budget=budget)
 
     def preview(
         self,
@@ -812,20 +778,13 @@ class AggregationService:
         ``max_coarsening`` pixels across, or the spatial index (once built) finds fewer than
         ``min_rows`` rows in the view, where the exact aggregate is cheap.
         """
-        req = (
-            request
-            if isinstance(request, AggregateRequest)
-            else AggregateRequest.from_dict(request)
-        )
+        req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         p = self.pyramid(req.reduction, req.column, build=False)
         if p is None:
             self._build_in_background(req.reduction, req.column)
             return None
         if self._index is not None and min_rows > 0:
-            if (
-                self._index.count_box(tuple(req.x_range), tuple(req.y_range), limit=min_rows)
-                < min_rows
-            ):
+            if self._index.count_box(tuple(req.x_range), tuple(req.y_range), limit=min_rows) < min_rows:
                 return None
         ox, oy = self.origin if self.origin is not None else (0.0, 0.0)
         f = p.query(
@@ -846,9 +805,7 @@ class AggregationService:
         with self._pyramid_lock:
             if self.pyramid_budget <= 0 or key in self._pyramids or key in self._pyramid_builds:
                 return
-        threading.Thread(
-            target=self.pyramid, args=key, daemon=True, name="datashader-pyramid"
-        ).start()
+        threading.Thread(target=self.pyramid, args=key, daemon=True, name="datashader-pyramid").start()
 
     @property
     def index(self) -> SpatialIndex | HilbertIndex:
@@ -909,9 +866,7 @@ class AggregationService:
             take = self._view_rows(pixel)
             if take is not None:
                 x, y, codes = take(x), take(y), take(codes)
-        counts = server_cell_counts(
-            x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin
-        )
+        counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
 
     def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:

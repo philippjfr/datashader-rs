@@ -93,9 +93,7 @@ def test_service_count_cat_matches_datashader(df):
     assert header["span"] == (totals[totals > 0].min(), totals.max())
 
 
-@pytest.mark.parametrize(
-    ("kind", "wire"), [("predominance", "predominance"), ("entropy", "entropy_count")]
-)
+@pytest.mark.parametrize(("kind", "wire"), [("predominance", "predominance"), ("entropy", "entropy_count")])
 def test_service_summary(df, kind, wire):
     svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]})
     counts = svc.aggregate(request("count_cat", "cat"))
@@ -108,9 +106,7 @@ def test_service_summary(df, kind, wire):
     assert header["span"] == (agg[0][agg[0] > 0].min(), agg[0].max())
     mask = np.arange(len(df)) % 3 == 0
     masked = svc.aggregate({**request("count_cat", "cat"), "summary": kind}, mask=mask)
-    np.testing.assert_array_equal(
-        masked.data, summary(svc.aggregate(request("count_cat", "cat"), mask=mask), kind)
-    )
+    np.testing.assert_array_equal(masked.data, summary(svc.aggregate(request("count_cat", "cat"), mask=mask), kind))
     # Only count_cat requests are summarized, and unknown summaries are ignored.
     agg, header = decode_aggregate(svc.handle({**request("count", None), "summary": kind}))
     assert header["reduction"] == "count" and agg.shape == (HEIGHT, WIDTH)
@@ -156,18 +152,14 @@ def test_service_color_sums(df, origin, backend):
     assert header["span"] == (agg[0][agg[0] > 0].min(), agg[0].max())
     mask = np.arange(len(df)) % 3 == 0
     masked = svc.aggregate(req, mask=mask)
-    np.testing.assert_array_equal(
-        masked.data, color_sum(svc.aggregate({**req, "summary": None}, mask=mask), KEY)
-    )
+    np.testing.assert_array_equal(masked.data, color_sum(svc.aggregate({**req, "summary": None}, mask=mask), KEY))
     # Where every pixel holds every category the default color_baseline may not be 0: counts.
     dense, header = decode_aggregate(svc.handle(sums_request(4, 3)))
     assert header["reduction"] == "count_cat" and dense.shape == (3, 4, 5)
     # Without a colour per category, or on other reductions, the request gets the counts.
     _, header = decode_aggregate(svc.handle(sums_request(color_key=KEY[:3])))
     assert header["reduction"] == "count_cat"
-    _, header = decode_aggregate(
-        svc.handle({**sums_request(), "reduction": "count", "column": None})
-    )
+    _, header = decode_aggregate(svc.handle({**sums_request(), "reduction": "count", "column": None}))
     assert header["reduction"] == "count"
     # Pyramid previews are turned into sums on the way out.
     svc.pyramid("count_cat", "cat")
@@ -195,9 +187,7 @@ def test_cell_counts_match_the_aggregate(df, origin):
     svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, origin=origin)
     req = sums_request(width=97, height=61)
     counts = svc.aggregate({**req, "summary": None})
-    cells = [(0, 0), (96, 60), (48, 30)] + [
-        tuple(c) for c in np.argwhere(counts.sum(-1) > 0)[:20][:, ::-1]
-    ]
+    cells = [(0, 0), (96, 60), (48, 30)] + [tuple(c) for c in np.argwhere(counts.sum(-1) > 0)[:20][:, ::-1]]
     for scanned in (True, False):
         if not scanned:
             svc.index  # noqa: B018  (now only the rows around the pixel are read)
@@ -345,9 +335,9 @@ def fixture_cases():
 def test_shared_fixtures(case):
     data = (FIXTURES / case["file"]).read_bytes()
     agg, header = decode_aggregate(data)
-    expected = np.array(
-        [np.nan if v is None else v for v in case["values"]], dtype=case["dtype"]
-    ).reshape(case["shape"])
+    expected = np.array([np.nan if v is None else v for v in case["values"]], dtype=case["dtype"]).reshape(
+        case["shape"]
+    )
     assert agg.dtype == expected.dtype and header["id"] == case["id"]
     np.testing.assert_array_equal(agg.view(np.uint8), expected.view(np.uint8))
     span = tuple(np.nan if v is None else v for v in case["span"])
@@ -453,16 +443,12 @@ def test_service_with_origin(edges):
         agg, meta = decode_aggregate(svc.handle(r))
         want = js_aggregate(x, y, v, codes, 3, svc.origin, xr, yr, WIDTH, HEIGHT, reduction)
         # Float aggregates go out as float32, as the browser holds them.
-        np.testing.assert_array_equal(
-            agg, want.astype(np.float32) if want.dtype.kind == "f" else want
-        )
+        np.testing.assert_array_equal(agg, want.astype(np.float32) if want.dtype.kind == "f" else want)
         assert meta["id"] == 4
     mask = np.arange(x.size) % 3 == 0
     np.testing.assert_array_equal(
         svc.aggregate({**req, "reduction": "count"}, mask=mask),
-        js_aggregate(
-            x[mask], y[mask], v[mask], None, 0, svc.origin, xr, yr, WIDTH, HEIGHT, "count"
-        ),
+        js_aggregate(x[mask], y[mask], v[mask], None, 0, svc.origin, xr, yr, WIDTH, HEIGHT, "count"),
     )
     explicit = AggregationService(x, y, origin=(1e6 - 7, -9))
     assert explicit.origin == (1e6 - 7, -9)
@@ -548,9 +534,7 @@ def test_service_nearest_rows():
             "cat": pd.Categorical.from_codes([0, 1, 1, 0], ["a", "b"]),
         },
     )
-    out = svc.nearest_rows(
-        {"x": 0.9, "y": 0.1, "k": 2, "max_dist": 1.5, "columns": ["v", "cat", "x", "secret"]}
-    )
+    out = svc.nearest_rows({"x": 0.9, "y": 0.1, "k": 2, "max_dist": 1.5, "columns": ["v", "cat", "x", "secret"]})
     assert out == {"rows": [1, 3], "data": {"v": [2.0, 4.0], "cat": [1, 0], "x": [1.0, 1.0]}}
     assert svc.nearest_rows({"x": 10, "y": 10, "max_dist": 1.0}) == {"rows": [], "data": {}}
 
@@ -570,16 +554,12 @@ def test_narrow_views_aggregate_the_index_rows(origin, dtype, spatial_index):
         order = RowOrder.hilbert(x, y)
         x, y, v = order.apply(x), order.apply(y), order.apply(v)
         cat = pd.Categorical.from_codes(order.apply(cat.codes), cat.categories)
-    svc = AggregationService(
-        x, y, {"v": v, "cat": cat}, origin=origin, index_share=0.2, spatial_index=spatial_index
-    )
+    svc = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0.2, spatial_index=spatial_index)
     kinds = {"grid": "SpatialIndex", "hilbert": "HilbertIndex"}
     assert type(svc.index).__name__ == kinds[spatial_index]
     full = AggregationService(x, y, {"v": v, "cat": cat}, origin=origin, index_share=0)
     calls = []
-    server.register_backend(
-        "spy", lambda *a, **kw: calls.append(kw) or server._BACKENDS["cpu"](*a, **kw)
-    )
+    server.register_backend("spy", lambda *a, **kw: calls.append(kw) or server._BACKENDS["cpu"](*a, **kw))
     try:
         svc.backend = "spy"
         svc.index  # noqa: B018
@@ -612,9 +592,7 @@ def test_narrow_views_aggregate_the_index_rows(origin, dtype, spatial_index):
 
 
 @pytest.mark.parametrize("origin", [None, "min"])
-@pytest.mark.parametrize(
-    ("reduction", "column"), [("count", None), ("mean", "v"), ("count_cat", "cat")]
-)
+@pytest.mark.parametrize(("reduction", "column"), [("count", None), ("mean", "v"), ("count_cat", "cat")])
 def test_preview_is_the_pyramid_aggregate_on_its_own_grid(df, origin, reduction, column):
     svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin)
     req = request(reduction, column, id=11)
@@ -631,9 +609,9 @@ def test_preview_is_the_pyramid_aggregate_on_its_own_grid(df, origin, reduction,
     pixel = max((X_RANGE[1] - X_RANGE[0]) / WIDTH, (Y_RANGE[1] - Y_RANGE[0]) / HEIGHT)
     assert pixel <= (x1 - x0) / w < 2 * pixel
     # The cells hold every point of the view, binned on their own grid.
-    exact = AggregationService(
-        df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin
-    ).aggregate({**req, "x_range": [x0, x1], "y_range": [y0, y1], "width": w, "height": h})
+    exact = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin).aggregate(
+        {**req, "x_range": [x0, x1], "y_range": [y0, y1], "width": w, "height": h}
+    )
     if reduction == "mean":
         both = np.isfinite(agg) & np.isfinite(exact)
         assert both.mean() > 0.9

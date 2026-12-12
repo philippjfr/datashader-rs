@@ -196,9 +196,7 @@ INELIGIBLE = {
     "summary": lambda cv, df: cv.points(df, "x", "y", ds.summary(n=ds.count(), m=ds.mean("v"))),
     "by-sum": lambda cv, df: cv.points(df, "x", "y", ds.by("c", ds.sum("v"))),
     "by-count-col": lambda cv, df: cv.points(df, "x", "y", ds.by("c", ds.count("v"))),
-    "by-binning": lambda cv, df: cv.points(
-        df, "x", "y", ds.by(ds.category_binning("v", -2, 2, 4), ds.count())
-    ),
+    "by-binning": lambda cv, df: cv.points(df, "x", "y", ds.by(ds.category_binning("v", -2, 2, 4), ds.count())),
 }
 
 

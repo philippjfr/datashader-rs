@@ -1,7 +1,7 @@
 """WASM vs JS CPU backend in headless Chromium: upload and resident re-aggregate.
 
 Run under the browser lock after `scripts/check-mem.sh 8`:
-`scripts/browser-lock.sh ./to.sh 900 pixi run -e panel python
+`scripts/browser-lock.sh scripts/to.sh 900 pixi run -e panel python
 js/datashader-js/manual_tests/bench_wasm.py`. A fresh page per point count releases
 memory; results go to bench_wasm_results.json. WebGPU numbers are left to bench.py.
 """
@@ -68,9 +68,7 @@ def main():
         for n in SIZES:
             page = browser.new_page()
             page.goto(f"{base}/blank.html")
-            page.evaluate(
-                f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}"
-            )
+            page.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
             rows += page.evaluate(JS, dict(n=n, canvases=CANVASES, aggs=AGGS, reps=REPS))
             page.close()
         browser.close()
@@ -84,9 +82,7 @@ def main():
         for canvas in [None] + [f"{w}x{h}" for w, h in CANVASES]:
             for agg in ["upload"] if canvas is None else AGGS:
                 cpu, wasm = key[(n, agg, canvas, "cpu")], key[(n, agg, canvas, "wasm")]
-                print(
-                    f"{n:>9} {canvas or '-':>9} {agg:>10} {cpu:8.1f} {wasm:8.1f} {cpu / wasm:9.2f}"
-                )
+                print(f"{n:>9} {canvas or '-':>9} {agg:>10} {cpu:8.1f} {wasm:8.1f} {cpu / wasm:9.2f}")
 
 
 if __name__ == "__main__":

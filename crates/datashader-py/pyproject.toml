@@ -37,10 +37,3 @@ exclude = ["**/__pycache__/**", "**/*.pyc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.ruff]
-line-length = 100
-extend-exclude = [".pixi", "target"]
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]

@@ -7,7 +7,7 @@ reading each layout's timings: the coarse count_cat grid on the backend, anchors
 in WASM. Prints medians and p90 per backend and saves a screenshot of the first and last view.
 
     scripts/check-mem.sh 4
-    scripts/browser-lock.sh --exclusive ./to.sh 900 pixi run -e bokeh python manual_tests/labels/bench_labels.py DIR --n 1000000 4000000
+    scripts/browser-lock.sh --exclusive scripts/to.sh 900 pixi run -e bokeh python manual_tests/labels/bench_labels.py DIR --n 1000000 4000000
 """
 
 import argparse
@@ -58,9 +58,7 @@ def page_html(directory, n, column):
         y_range=(y0, y1),
         toolbar_location=None,
     )
-    r = DatashaderRenderer(
-        source=source, x="x", y="y", category="c", categories=names, agg="count_cat"
-    )
+    r = DatashaderRenderer(source=source, x="x", y="y", category="c", categories=names, agg="count_cat")
     fig.renderers += [r, DatashaderLabels(points=r, max_labels=40)]
     return fig, ((x0, x1), (y0, y1))
 
@@ -131,14 +129,10 @@ def main():
         browser = p.chromium.launch(args=_conf.GPU_ARGS)
         for n in args.n:
             fig, full = page_html(args.directory, n, args.column)
-            (Path(tmp) / f"labels_{n}.html").write_text(
-                file_html(fig, INLINE, "labels")
-            )
+            (Path(tmp) / f"labels_{n}.html").write_text(file_html(fig, INLINE, "labels"))
             del fig
             for backend in args.backends:
-                samples, errors = run(
-                    browser, f"{url}/labels_{n}.html", backend, full, args.shots, n
-                )
+                samples, errors = run(browser, f"{url}/labels_{n}.html", backend, full, args.shots, n)
                 parts = "  ".join(
                     f"{k} {m:.1f}/{q:.1f}"
                     for k in ("grid", "anchors", "place", "total")

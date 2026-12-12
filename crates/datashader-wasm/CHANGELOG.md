@@ -1,6 +1,6 @@
 # Changelog
 
-The crate on crates.io and the package on npm are released together under the same version.
+Released on npm only (the Rust crate has `publish = false`; Rust users depend on `datashader-core`).
 
 ## 0.1.0 (2026-12-09)
 

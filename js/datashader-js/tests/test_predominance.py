@@ -64,20 +64,14 @@ def run(page, backend, ncat, opts):
     counts = np.array(res["counts"], np.uint32).reshape(H, W, ncat)
     t = np.array(res["t"]).reshape(H, W)
     # ImageData rows are top first; the reference has row 0 at the bottom.
-    imgs = {
-        k: np.flipud(np.array(res[k], np.uint8).reshape(H, W, 4))
-        for k in ("cpu", "gpu")
-        if k in res
-    }
+    imgs = {k: np.flipud(np.array(res[k], np.uint8).reshape(H, W, 4)) for k in ("cpu", "gpu") if k in res}
     return counts, t, imgs
 
 
 def check(got, want, tol):
     assert (got[..., 3] == want[..., 3]).all(), "alpha or empty pixels differ"
     diff = np.abs(got.astype(int) - want.astype(int))
-    assert diff.max() <= tol, (
-        f"max channel difference {diff.max()} at {np.argwhere(diff == diff.max())[:3]}"
-    )
+    assert diff.max() <= tol, f"max channel difference {diff.max()} at {np.argwhere(diff == diff.max())[:3]}"
 
 
 @pytest.mark.parametrize("how", ["linear", "log", "eq_hist"])
@@ -89,9 +83,7 @@ def test_shading_matches_reference(ds_page, webgpu_available, backend, ncat, sha
         pytest.skip("no WebGPU adapter")
     if backend == "wasm":
         enable_wasm(ds_page)
-    opts = dict(
-        shading=shading, how=how, lightness=LIGHTNESS, alpha=230, colorKey=KEY[:ncat], cmap=RAMP
-    )
+    opts = dict(shading=shading, how=how, lightness=LIGHTNESS, alpha=230, colorKey=KEY[:ncat], cmap=RAMP)
     counts, t, imgs = run(ds_page, backend, ncat, opts)
     assert counts.sum() > 0
     want = ref.shade(counts, t, shading, KEY if shading == "predominance" else RAMP, LIGHTNESS, 230)
@@ -139,9 +131,7 @@ def test_entropy_and_purity_on_every_backend(ds_page, webgpu_available, backend)
     if backend == "wasm":
         enable_wasm(ds_page)
     x, y, c = dataset(5)
-    res = ds_page.evaluate(
-        MIX_JS, dict(backend=backend, x=x.tolist(), y=y.tolist(), c=c.tolist(), ncat=5, w=W, h=H)
-    )
+    res = ds_page.evaluate(MIX_JS, dict(backend=backend, x=x.tolist(), y=y.tolist(), c=c.tolist(), ncat=5, w=W, h=H))
     counts = np.array(res["count_cat"], float).reshape(H * W, 5)
     total = counts.sum(1)
     full = total > 0
@@ -187,9 +177,7 @@ def test_summary_shades_on_the_gpu(ds_page, webgpu_available, ncat, shading, how
     """A server summary uploaded to the device shades like the counts it summarises."""
     if not webgpu_available:
         pytest.skip("no WebGPU adapter")
-    opts = dict(
-        shading=shading, how=how, lightness=LIGHTNESS, alpha=230, colorKey=KEY[:ncat], cmap=RAMP
-    )
+    opts = dict(shading=shading, how=how, lightness=LIGHTNESS, alpha=230, colorKey=KEY[:ncat], cmap=RAMP)
     counts, t, imgs = run(ds_page, "cpu", ncat, opts)
     agg = "predominance" if shading == "predominance" else "entropy_count"
     # The reference flips rows; the aggregate holds row 0 at the bottom, as counts does here.

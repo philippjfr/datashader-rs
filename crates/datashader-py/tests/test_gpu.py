@@ -132,9 +132,7 @@ def test_selection_mixing_matches_core(data, points, measure, unselected):
     sel = datashader_rs.select(v, "lt", -40.0)
     rows = ~sel if unselected else sel
     args = (X_RANGE, Y_RANGE, W, H)
-    want = datashader_rs.mixing(
-        datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows), measure
-    )
+    want = datashader_rs.mixing(datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows), measure)
     core = datashader_rs.points_mixing(x, y, codes, 9, *args, measure, selection=rows)
     np.testing.assert_array_equal(core, want)
     got = points.mixing(9, *args, measure, selection=sel, unselected=unselected)
@@ -149,9 +147,7 @@ def test_selection_count_cat_and_split_match_core(data, points):
     args = (X_RANGE, Y_RANGE, W, H)
     for unselected, rows in [(False, sel), (True, ~sel)]:
         got = points.count_cat(9, *args, selection=sel, unselected=unselected)
-        np.testing.assert_array_equal(
-            got, datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows)
-        )
+        np.testing.assert_array_equal(got, datashader_rs.points_count_cat(x, y, codes, 9, *args, selection=rows))
     split = points.count_split(sel, *args)
     np.testing.assert_array_equal(split, datashader_rs.points_count_split(x, y, sel, *args))
     assert split.shape == (H, W, 2)
@@ -182,9 +178,7 @@ def test_assign_label_matches_core(data):
         assert pts.assign_label(sel, label) >= 0
         datashader_rs.assign_label(labels, sel, label)
         np.testing.assert_array_equal(pts.read_codes(), labels)
-        np.testing.assert_array_equal(
-            pts.count_cat(10, *args), datashader_rs.points_count_cat(x, y, labels, 10, *args)
-        )
+        np.testing.assert_array_equal(pts.count_cat(10, *args), datashader_rs.points_count_cat(x, y, labels, 10, *args))
     assert set(np.unique(labels)) == {0, 3}
     with pytest.raises(ValueError):
         pts.assign_label(datashader_rs.Selection(len(x) + 1), 1)
@@ -347,9 +341,7 @@ def test_server_backend_summaries_on_the_device(data, kind):
         assert diff.max() <= 1
     # A mask goes through the count_cat kernel and is summarized on the CPU.
     mask = np.arange(len(x)) % 3 == 0
-    np.testing.assert_array_equal(
-        gpu.aggregate(req, mask=mask).data, cpu.aggregate(req, mask=mask).data
-    )
+    np.testing.assert_array_equal(gpu.aggregate(req, mask=mask).data, cpu.aggregate(req, mask=mask).data)
 
 
 def test_server_backend_evicts_before_hitting_the_memory_limit():

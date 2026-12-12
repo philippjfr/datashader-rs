@@ -76,11 +76,7 @@ def main():
                     r = pg.evaluate(JS, dict(n=n, layout=layout, agg=agg, repeats=REPEATS))
                     r.update(n=n, layout=layout, agg=agg)
                     rows.append(r)
-                    print(
-                        json.dumps(
-                            {k: round(v, 3) if isinstance(v, float) else v for k, v in r.items()}
-                        )
-                    )
+                    print(json.dumps({k: round(v, 3) if isinstance(v, float) else v for k, v in r.items()}))
         b.close()
     srv.shutdown()
     out = sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name("bench_sum_results.json")

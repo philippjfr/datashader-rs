@@ -74,18 +74,13 @@ def main():
                 vals = None if red == "count" else v
                 gpu = partial(pts.aggregate, *view, red)
                 once = partial(dg.points_aggregate, x, y, *view, red, values=vals)
-                cpu = partial(
-                    datashader_rs.points_aggregate, x, y, *view, red, values=vals, parallel=True
-                )
+                cpu = partial(datashader_rs.points_aggregate, x, y, *view, red, values=vals, parallel=True)
             ok = agree(gpu(), cpu(), n)
             t_gpu = median_ms(gpu, args.runs)
             t_once = median_ms(once, max(3, args.runs // 3))
             t_cpu = median_ms(cpu, args.runs)
             flag = "" if ok else " (MISMATCH)"
-            print(
-                f"| {n:.0e} | {red}{flag} | {t_gpu:.2f} | {t_once:.1f} | {t_cpu:.2f} "
-                f"| {t_cpu / t_gpu:.1f}x |"
-            )
+            print(f"| {n:.0e} | {red}{flag} | {t_gpu:.2f} | {t_once:.1f} | {t_cpu:.2f} | {t_cpu / t_gpu:.1f}x |")
 
 
 if __name__ == "__main__":

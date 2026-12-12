@@ -55,9 +55,7 @@ def over_white(rgba):
 def demo_data():
     x, y, c, _ = make_classes(N)
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
-    agg = ds.Canvas(W, W, x_range=(-3, 3), y_range=(-3, 3)).points(
-        df, "x", "y", agg=ds.by("cat", ds.count())
-    )
+    agg = ds.Canvas(W, W, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", agg=ds.by("cat", ds.count()))
     ref = {}
     for how in HOWS:
         img = tf.shade(agg, color_key=KEY, how=how)

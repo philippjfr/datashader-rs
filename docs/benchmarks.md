@@ -59,7 +59,7 @@ Build the WASM package first (`pixi run -e wasm build-wasm`). Benchmarks above 1
 8 GB of free memory, which the harness checks, and on a shared machine the GPU lock.
 
 ```
-scripts/browser-lock.sh --exclusive ./to.sh 3600 pixi run --frozen -e js \
+scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen -e js \
     python benchmarks/targets.py --sizes 1e6 1e7
 ```
 

@@ -18,7 +18,7 @@ The pixi environments are `rust` (the crates and datashader-rs), `wasm` (datasha
 
 An earlier GPU experiment crashed a development machine without a known cause, so the browser and GPU suites follow a few rules (also in [AGENTS.md](https://github.com/philippjfr/datashader-rs/blob/main/AGENTS.md)):
 
-- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds one of a few machine-wide slots (3 on Linux, 1 on macOS; `--exclusive` takes all of them, for benchmarks), and wrap anything that could hang in `./to.sh SECONDS cmd...`.
+- Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, which holds one of a few machine-wide slots (3 on Linux, 1 on macOS; `--exclusive` takes all of them, for benchmarks), and wrap anything that could hang in `scripts/to.sh SECONDS cmd...`.
 - Run `scripts/check-mem.sh 8` before anything above 1e6 points. Tests stay at or below 5e6 points.
 - WGSL kernels use bounded loops only and bounds-check every index.
 
@@ -32,15 +32,15 @@ An earlier GPU experiment crashed a development machine without a known cause, s
 | datashader-rs pytest (builds the extension first) | `pixi run -e rust test` |
 | datashader-wasm: Rust, wasm-bindgen in Node, Node API and parity tests | `pixi run -e wasm test-wasm` |
 | datashader-js build, types, Node tests | `pixi run -e js build-npm`, `typecheck-js`, `test-js-node` |
-| datashader-js browser suite | `scripts/browser-lock.sh ./to.sh 900 pixi run -e js test-js` |
-| Panel example | `scripts/browser-lock.sh ./to.sh 900 pixi run -e panel test-panel` |
-| datashader-bokeh build and browser suite | `scripts/browser-lock.sh ./to.sh 900 pixi run -e bokeh test-bokeh` |
+| datashader-js browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e js test-js` |
+| Panel example | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e panel test-panel` |
+| datashader-bokeh build and browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e bokeh test-bokeh` |
 | GitHub workflows | `pixi exec -s actionlint -s shellcheck actionlint` |
 
 The browser suites launch headless Chromium with the WebGPU flags for the platform (ANGLE on Metal on macOS, ANGLE on Vulkan with the GPU blocklist ignored on Linux; see `gpu_args` in `js/datashader-js/tests/conftest.py`). Tests that need a WebGPU adapter are marked `gpu` and skip when there is none, and fail when Chromium hands out a software adapter (SwiftShader, llvmpipe) instead of the GPU; `DATASHADER_TEST_SOFTWARE_GPU=1` accepts one. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
 
 ```
-DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh ./to.sh 900 pixi run -e js test-js -m "not gpu"
+DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh scripts/to.sh 900 pixi run -e js test-js -m "not gpu"
 ```
 
 ## Releasing
@@ -69,7 +69,7 @@ Dependents resolve their siblings from the registry, so release in this order:
 
 ### Steps
 
-1. Bump the version. The crates and datashader-rs share `version` in the root `Cargo.toml` (`[workspace.package]`), and the sibling pins in `[workspace.dependencies]` go with it. npm versions are in `crates/datashader-wasm/package.json` and `js/datashader-js/package.json` (and the dependency pins on each other and in `python/datashader-bokeh/extension/package.json`); run `npm install` afterwards to update `package-lock.json`. datashader-bokeh's version is in its `pyproject.toml` and `__init__.py`.
+1. Bump the version. `datashader-core` has its own `version` in `crates/datashader-core/Cargo.toml` (keep its pin in root `Cargo.toml` `[workspace.dependencies]` in sync). The remaining workspace crates (including `datashader-py`, which versions `datashader-rs`) inherit `[workspace.package].version` in root `Cargo.toml`. npm versions are in `crates/datashader-wasm/package.json` and `js/datashader-js/package.json` (and the dependency pins on each other and in `python/datashader-bokeh/extension/package.json`); run `npm install` afterwards to update `package-lock.json`. datashader-bokeh's version is in its `pyproject.toml`, `__init__.py` and `extension/package.json`.
 2. Add the release to the package's CHANGELOG.md and replace `(unreleased)` in its heading with the date, e.g. `## 0.1.0 (2026-12-08)`. The tag check refuses a tag whose CHANGELOG section is missing or still unreleased.
 3. Run `scripts/release-check.sh`: version consistency, publish flags and CHANGELOG sections, `cargo publish --workspace --dry-run`, `npm pack --dry-run` for both npm packages, the datashader-rs wheel and sdist (including a wheel built from the sdist and an import of the wheel), the datashader-bokeh sdist and wheel with `twine check`, and the list of files, Content-Types and keys the CDN upload would write (`dist/cdn`). CI runs the same script.
 4. Commit, then tag and push each tag in the order above, waiting for each release workflow to finish before the next tag:
@@ -79,7 +79,7 @@ Dependents resolve their siblings from the registry, so release in this order:
    git push origin datashader-core-v0.1.0
    ```
 
-`release-datashader-rs.yml` and `release-datashader-bokeh.yml` can also be started by hand (workflow_dispatch) to build and test the distributions without publishing.
+All four release workflows (`release-crates.yml`, `release-npm.yml`, `release-datashader-rs.yml` and `release-datashader-bokeh.yml`) can also be started by hand (`workflow_dispatch`) to build, test and run publish dry runs without publishing.
 
 ### One-time setup
 

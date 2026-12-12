@@ -176,13 +176,9 @@ def _run(plan, df, schema, canvas, glyph, agg):
 
     try:
         if reduction == "count_cat":
-            data = points_count_cat(
-                xs, ys, codes, ncat, x_range, y_range, width, height, parallel=True
-            )
+            data = points_count_cat(xs, ys, codes, ncat, x_range, y_range, width, height, parallel=True)
         else:
-            data = points_aggregate(
-                xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True
-            )
+            data = points_aggregate(xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
         return _original(df, schema, canvas, glyph, agg)

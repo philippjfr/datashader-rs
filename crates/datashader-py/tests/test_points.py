@@ -204,9 +204,7 @@ def test_count_of_values_skips_nan_values(parallel):
     df = pd.DataFrame({"x": x, "y": y, "v": v})
     cvs = ds.Canvas(WIDTH, HEIGHT, x_range=X_RANGE, y_range=Y_RANGE)
     expected = cvs.points(df, "x", "y", agg=ds.count("v")).values
-    got = datashader_rs.points_aggregate(
-        x, y, X_RANGE, Y_RANGE, WIDTH, HEIGHT, "count", v, parallel=parallel
-    )
+    got = datashader_rs.points_aggregate(x, y, X_RANGE, Y_RANGE, WIDTH, HEIGHT, "count", v, parallel=parallel)
     np.testing.assert_array_equal(got, expected)
 
 
@@ -224,9 +222,7 @@ def test_count_cat_matches_datashader(parallel, n):
     expected = cvs.points(df[cat.notna()], "x", "y", agg=ds.by("cat", ds.count())).values
 
     codes = np.asarray(cat.codes, dtype="int32")
-    got = datashader_rs.points_count_cat(
-        x, y, codes, 3, X_RANGE, Y_RANGE, WIDTH, HEIGHT, parallel=parallel
-    )
+    got = datashader_rs.points_count_cat(x, y, codes, 3, X_RANGE, Y_RANGE, WIDTH, HEIGHT, parallel=parallel)
     assert got.shape == (HEIGHT, WIDTH, 3)
     np.testing.assert_array_equal(got, expected)
 

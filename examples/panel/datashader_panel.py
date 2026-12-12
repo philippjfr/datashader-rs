@@ -10,7 +10,17 @@ from panel.custom import JSComponent
 HERE = Path(__file__).parent
 
 # Inlined in dependency order into the component's single module scope.
-MODULES = ("cmaps.js", "wgsl.js", "oklab.js", "gpu_shade.js", "gpu_spread.js", "gpu_select.js", "gpu_label.js", "datashader.js", "wasm_backend.js")
+MODULES = (
+    "cmaps.js",
+    "wgsl.js",
+    "oklab.js",
+    "gpu_shade.js",
+    "gpu_spread.js",
+    "gpu_select.js",
+    "gpu_label.js",
+    "datashader.js",
+    "wasm_backend.js",
+)
 # The inline build of datashader-wasm (the .wasm embedded as base64), built by wasm-pack.
 WASM_GLUE = "datashader_wasm_inline.js"
 # The packaged datashader-js bundle with the WASM backend registered and the .wasm embedded
@@ -96,18 +106,12 @@ class DatashaderPoints(JSComponent):
     color_key = param.List(default=[], doc="'#rrggbb' per category; empty uses the default palette")
     data_version = param.Integer(default=0, doc="Bumped when point data changes")
 
-    agg = param.Selector(
-        default="count", objects=["count", "sum", "mean", "min", "max", "count_cat"]
-    )
+    agg = param.Selector(default="count", objects=["count", "sum", "mean", "min", "max", "count_cat"])
     how = param.Selector(default="eq_hist", objects=["eq_hist", "linear", "log", "cbrt"])
-    cmap = param.Selector(
-        default="viridis", objects=["viridis", "fire", "blues", "inferno", "magma"]
-    )
+    cmap = param.Selector(default="viridis", objects=["viridis", "fire", "blues", "inferno", "magma"])
     backend = param.Selector(default="auto", objects=["auto", "webgpu", "wasm", "cpu"])
     background = param.String(default="#000000", doc="Empty-cell color, '' for transparent")
-    spread = param.Selector(
-        default="none", objects=["none", "spread", "dynspread"], doc="Image-space spreading"
-    )
+    spread = param.Selector(default="none", objects=["none", "spread", "dynspread"], doc="Image-space spreading")
     spread_px = param.Integer(default=1, bounds=(0, 10), doc="Radius for spread")
     spread_shape = param.Selector(default="circle", objects=["circle", "square"])
     spread_how = param.Selector(default="over", objects=["over", "add", "saturate", "source"])
@@ -121,9 +125,7 @@ class DatashaderPoints(JSComponent):
     home_x_range = param.Range(default=(0.0, 1.0), doc="Range restored by double click")
     home_y_range = param.Range(default=(0.0, 1.0), doc="Range restored by double click")
 
-    status = param.String(
-        default="", constant=False, doc="Timing and backend line from the browser"
-    )
+    status = param.String(default="", constant=False, doc="Timing and backend line from the browser")
     used_backend = param.String(default="", doc="Backend that actually ran")
     webgpu_available = param.Boolean(
         default=True, doc="False when the browser has no usable WebGPU (needs a secure context)"
@@ -132,9 +134,7 @@ class DatashaderPoints(JSComponent):
 
     _esm = _module_source()
 
-    def set_data(
-        self, x, y, values=None, *, categories=None, category_names=None, home_x=None, home_y=None
-    ):
+    def set_data(self, x, y, values=None, *, categories=None, category_names=None, home_x=None, home_y=None):
         """Replace the points and reset the view to their extent (or home_x/home_y).
 
         `categories` are integer codes per point (uint8 below 256 categories, else int32);
@@ -142,11 +142,7 @@ class DatashaderPoints(JSComponent):
         """
         x = np.ascontiguousarray(x)
         y = np.ascontiguousarray(y)
-        vals = (
-            np.ascontiguousarray(values, dtype=np.float32)
-            if values is not None
-            else np.empty(0, np.float32)
-        )
+        vals = np.ascontiguousarray(values, dtype=np.float32) if values is not None else np.empty(0, np.float32)
         if categories is None:
             cats = np.empty(0, np.uint8)
             names = []

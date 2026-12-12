@@ -3,7 +3,7 @@
 600x600, eight gaussian clusters generated in the page, median of 7 views. Inputs capped at
 5e6 points; run through scripts/browser-lock.sh, with LOCK-gpu for runs above 1e6 points:
 
-    scripts/browser-lock.sh ./to.sh 600 pixi run -e js python \
+    scripts/browser-lock.sh scripts/to.sh 600 pixi run -e js python \
         js/datashader-js/manual_tests/bench_backends.py 1e6 5e6
 """
 
@@ -101,9 +101,7 @@ def main():
             for r in pg.evaluate(JS, dict(n=n, reps=7)):
                 rows.append(r)
                 print(
-                    json.dumps(
-                        {k: round(v, 2) if isinstance(v, float) else v for k, v in r.items()}
-                    ),
+                    json.dumps({k: round(v, 2) if isinstance(v, float) else v for k, v in r.items()}),
                     flush=True,
                 )
             pg.close()

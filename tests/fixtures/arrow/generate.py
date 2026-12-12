@@ -75,11 +75,7 @@ def expected(path):
             dictionary = col.chunks[-1].dictionary.to_pylist() if col.num_chunks else []
             cols[name] = {
                 "type": "dictionary",
-                "codes": [
-                    -1 if c is None else c
-                    for chunk in col.chunks
-                    for c in chunk.indices.to_pylist()
-                ],
+                "codes": [-1 if c is None else c for chunk in col.chunks for c in chunk.indices.to_pylist()],
                 "categories": dictionary,
             }
         elif pa.types.is_floating(col.type) or pa.types.is_integer(col.type):
@@ -126,6 +122,7 @@ def nested_schema(path, depth, fanout):
     meta += bytes(-len(meta) % 8)
     path.write_bytes(u32(0xFFFFFFFF) + u32(len(meta)) + meta + u32(0xFFFFFFFF) + u32(0))
 
+
 def main():
     cases = {}
     cases["single.arrows"] = expected(write_stream(HERE / "single.arrows", [frame(0, 40)]))
@@ -136,9 +133,7 @@ def main():
         frame(17, 23, nulls=True, ndict=4),
         frame(40, 9, nulls=True, ndict=5),
     ]
-    cases["chunked.arrows"] = expected(
-        write_stream(HERE / "chunked.arrows", chunked, emit_dictionary_deltas=True)
-    )
+    cases["chunked.arrows"] = expected(write_stream(HERE / "chunked.arrows", chunked, emit_dictionary_deltas=True))
     cases["chunked.arrow"] = expected(write_file(HERE / "chunked.arrow", chunked))
     cases["empty.arrows"] = expected(write_stream(HERE / "empty.arrows", [frame(0, 0)]))
     small = frame(0, 30, ndict=5)

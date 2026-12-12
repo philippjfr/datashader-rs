@@ -91,9 +91,7 @@ def shade(
             color_key = SETS1TO3
         if isinstance(color_key, dict):
             if not hasattr(agg, "coords"):
-                raise TypeError(
-                    "a dict color_key needs an xarray aggregate with category coordinates"
-                )
+                raise TypeError("a dict color_key needs an xarray aggregate with category coordinates")
             names = list(agg.coords[agg.dims[-1]].values)
             color_key = [color_key[c] for c in names]
         if data.dtype != np.uint32:
@@ -133,9 +131,7 @@ def shade(
         cmap = list(cmap)
     elif not isinstance(cmap, (str, tuple, list)):
         cmap = list(cmap)
-    return _tf.shade(
-        data, cmap, how, float(alpha), float(min_alpha), span, rescale_discrete_levels, parallel
-    )
+    return _tf.shade(data, cmap, how, float(alpha), float(min_alpha), span, rescale_discrete_levels, parallel)
 
 
 def set_background(img, color=None):
@@ -172,9 +168,7 @@ def dynspread(
 ):
     """Spread by the largest radius up to ``max_px`` that keeps the density at or below
     ``threshold``, like ``tf.dynspread``. With ``return_px`` returns ``(array, px)``."""
-    out, px = _tf.dynspread(
-        _array(img), float(threshold), max_px, shape, how, bool(image), parallel
-    )
+    out, px = _tf.dynspread(_array(img), float(threshold), max_px, shape, how, bool(image), parallel)
     return (out, px) if return_px else out
 
 

@@ -1,20 +1,5 @@
 # Tooling for the Panel example; it runs in the root pixi environment `panel`:
 #   pixi run -e panel test-panel
-[tool.ruff]
-line-length = 100
-extend-exclude = ["dist"]
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
-
-[tool.ruff.lint.per-file-ignores]
-# Embedded JavaScript strings and one-off scripts.
-"tests/*" = ["E501"]
-"manual_tests/*" = ["E501"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["conftest", "datashader_panel", "app"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]

@@ -4,8 +4,7 @@
 def test_builtin_backends(ds_page):
     assert ds_page.evaluate("() => ds.backends()") == ["webgpu", "cpu"]
     err = ds_page.evaluate(
-        "async () => { try { await ds.upload([0], [0], null, {backend: 'nope'}); }"
-        " catch (e) { return e.message; } }"
+        "async () => { try { await ds.upload([0], [0], null, {backend: 'nope'}); } catch (e) { return e.message; } }"
     )
     assert err == "unknown backend 'nope'"
 
@@ -44,9 +43,7 @@ def test_custom_backend_is_selectable(ds_page):
     assert res["origin"] == [10, 5]
     assert res["x"] == [0, 1, 2]
     assert res["data"] == [3] * 8 and res["aggBackend"] == "echo"
-    assert res["seen"] == [
-        {"width": 4, "height": 2, "xRange": [10, 12], "yRange": [5, 7], "agg": "count"}
-    ]
+    assert res["seen"] == [{"width": 4, "height": 2, "xRange": [10, 12], "yRange": [5, 7], "agg": "count"}]
     assert res["loads"] == 1
     assert "echo" in res["names"]
 

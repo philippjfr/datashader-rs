@@ -3,7 +3,7 @@
 From the repository root, with the Bokeh extension built and datashader_rs importable
 (``pixi run -e rust build``), under the exclusive browser lock:
 
-    scripts/browser-lock.sh --exclusive ./to.sh 3600 pixi run --frozen -e bokeh \\
+    scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen -e bokeh \\
         python benchmarks/server_frames/run.py --data atlas --atlas DIR --out OUTDIR \\
         "counts:sums=none" "sums:sums=8" "counts-cpu:sums=none&backend=cpu"
 
@@ -38,16 +38,12 @@ def main():
     ap.add_argument("configs", nargs="+", help="label:query")
     ap.add_argument("--data", choices=["census", "atlas"], default="census")
     ap.add_argument("--n", default="1e7", help="census points")
-    ap.add_argument(
-        "--atlas", help="directory with the atlas's x_f32.npy, y_f32.npy and cat_u8.npy"
-    )
+    ap.add_argument("--atlas", help="directory with the atlas's x_f32.npy, y_f32.npy and cat_u8.npy")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     port = free_port()
-    env = dict(
-        os.environ, BENCH_DATA=a.data, BENCH_N=a.n, **({"BENCH_ATLAS": a.atlas} if a.atlas else {})
-    )
+    env = dict(os.environ, BENCH_DATA=a.data, BENCH_N=a.n, **({"BENCH_ATLAS": a.atlas} if a.atlas else {}))
     rs = REPO / "crates" / "datashader-py" / "python"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(rs), env.get("PYTHONPATH")]))
     server = subprocess.Popen(
@@ -66,11 +62,7 @@ def main():
                 break
             except OSError:
                 time.sleep(1)
-        extra = (
-            ["--target", "5.2,0.5", "--zoom-gestures", "6", "--pans", "2"]
-            if a.data == "atlas"
-            else []
-        )
+        extra = ["--target", "5.2,0.5", "--zoom-gestures", "6", "--pans", "2"] if a.data == "atlas" else []
         for config in a.configs:
             label, _, query = config.partition(":")
             out = a.out / f"{a.data}_{label}.json"

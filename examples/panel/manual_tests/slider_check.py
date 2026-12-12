@@ -19,9 +19,7 @@ PORT = free_port()
 
 def main():
     demo = Demo()
-    server = pn.serve(
-        demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30
-    )
+    server = pn.serve(demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30)
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(args=GPU_ARGS)
@@ -37,9 +35,7 @@ def main():
             while time.time() < deadline and demo.n_points != MAX_POINTS:
                 time.sleep(0.2)
             print("n_points after End:", demo.n_points)
-            page.wait_for_function(
-                f"() => Number(window.__ds.canvas.dataset.rendered) > {n0}", timeout=120000
-            )
+            page.wait_for_function(f"() => Number(window.__ds.canvas.dataset.rendered) > {n0}", timeout=120000)
             time.sleep(1)
             print(demo._plot.status)
             page.screenshot(path=str(ROOT / "screenshots" / "demo_slider_max.png"))

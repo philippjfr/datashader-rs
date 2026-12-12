@@ -45,9 +45,7 @@ JS = """async ({x64, y64, c64, how, colors}) => {
 def main():
     x, y, c, _ = make_classes(1_000_000)
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
-    agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(
-        df, "x", "y", agg=ds.by("cat", ds.count())
-    )
+    agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", agg=ds.by("cat", ds.count()))
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -67,9 +65,7 @@ def main():
                     colors=[KEY[n] for n in NAMES],
                 ),
             )
-            shot = np.asarray(
-                Image.open(io.BytesIO(page.locator("#c").screenshot())).convert("RGB")
-            ).astype(int)
+            shot = np.asarray(Image.open(io.BytesIO(page.locator("#c").screenshot())).convert("RGB")).astype(int)
             img = tf.shade(agg, color_key=KEY, how=how)
             rgba = img.values.view(np.uint8).reshape(600, 600, 4)[::-1].astype(float)
             a = rgba[..., 3:4] / 255

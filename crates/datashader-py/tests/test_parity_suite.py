@@ -63,17 +63,13 @@ def _check(case, got, want, tol=1e-12):
         np.testing.assert_array_equal(got, want, err_msg=case["id"])
         if case["agg"] in ("min", "max"):
             zero = want == 0
-            np.testing.assert_array_equal(
-                np.signbit(got[zero]), np.signbit(want[zero]), err_msg=case["id"]
-            )
+            np.testing.assert_array_equal(np.signbit(got[zero]), np.signbit(want[zero]), err_msg=case["id"])
 
 
 def test_fixtures_match_datashader():
     """The committed fixtures are what the generator gives with the installed datashader."""
     pytest.importorskip("datashader")
-    r = subprocess.run(
-        [sys.executable, str(ROOT / "generate.py"), "--check"], capture_output=True, text=True
-    )
+    r = subprocess.run([sys.executable, str(ROOT / "generate.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
@@ -89,13 +85,9 @@ def test_core(case, view, parallel):
     if case["agg"] == "count_cat":
         got = datashader_rs.points_count_cat(x, y, c, ncat, xr, yr, w, h, parallel=parallel)
     elif case["agg"] in MIXING:
-        got = datashader_rs.points_mixing(
-            x, y, c, ncat, xr, yr, w, h, case["agg"], parallel=parallel
-        )
+        got = datashader_rs.points_mixing(x, y, c, ncat, xr, yr, w, h, case["agg"], parallel=parallel)
     else:
-        got = datashader_rs.points_aggregate(
-            x, y, xr, yr, w, h, case["agg"], values=v, parallel=parallel
-        )
+        got = datashader_rs.points_aggregate(x, y, xr, yr, w, h, case["agg"], values=v, parallel=parallel)
     _check(case, got, want)
 
 
