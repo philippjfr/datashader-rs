@@ -4,8 +4,7 @@ Everything the app imports at runtime is pure Python or a Pyodide package: numpy
 panel and panel-material-ui. The component source and the packaged datashader-js bundle
 (js/datashader-js/dist/datashader-wasm.min.mjs, built by `npm run build`, with the .wasm
 embedded) are shipped in app.resources.zip, which the generated worker unpacks into the
-virtual filesystem before app.py runs. Staged next to the component, the bundle replaces the
-modules it otherwise inlines from js/datashader-js/src. datashader is never imported at runtime.
+virtual filesystem before app.py runs. datashader is never imported at runtime.
 """
 
 import shutil
@@ -14,7 +13,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUNDLE = ROOT.parent.parent / "js" / "datashader-js" / "dist" / "datashader-wasm.min.mjs"
 EXAMPLE_FILES = ["app.py", "datashader_panel.py", "datashader_panel.js"]

@@ -139,6 +139,6 @@ fn js_module_is_current() {
     let on_disk = std::fs::read_to_string(path).unwrap_or_default();
     assert!(
         on_disk == datashader_wgsl::js_module(),
-        "{path} is stale: run `cargo run -p datashader-wgsl --example generate`"
+        "{path} is stale: run `cargo run -p datashader-wgsl --bin gen_wgsl`"
     );
 }

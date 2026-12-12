@@ -1,6 +1,7 @@
 //! Writes js/datashader-js/src/wgsl.js from the shaders in this crate.
 //!
-//! cargo run -p datashader-wgsl --example generate
+//! cargo run -p datashader-wgsl --bin gen_wgsl
+//! (or `pixi run -e rust gen-wgsl`)
 
 fn main() {
     let path = concat!(
