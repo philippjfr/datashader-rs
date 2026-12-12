@@ -10,6 +10,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+exclude = [
+    "tests/arrow_fixtures.rs",
+    "tests/parity_suite.rs",
+    "tests/selection.rs",
+    "tests/wire_fixtures.rs",
+]
 
 [features]
 default = ["parallel"]
