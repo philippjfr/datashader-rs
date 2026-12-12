@@ -55,6 +55,7 @@ def test_sdist_contains_the_built_extension(dists):
     assert {f"src/{f}" for f in WHEEL_FILES} <= names
     assert {"extension/index.ts", "extension/datashader_renderer.ts", "hatch_build.py", "LICENSE"} <= names
     assert not any("node_modules" in n for n in names)
+    assert not any("test_pyodide" in n for n in names)
 
 
 def test_installed_wheel_renders(dists, tmp_path, browser):

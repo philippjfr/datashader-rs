@@ -150,13 +150,13 @@ lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh examples/holovie
 build-pyodide = { cmd = "python examples/pyodide/build.py", depends-on = ["build-js"] }
 serve-pyodide = "python -m http.server 5086 --bind 127.0.0.1 --directory examples/pyodide/dist"
 # Boots Pyodide in headless Chromium; needs network access to the Pyodide CDN, PyPI and cdn.bokeh.org.
-test-pyodide = { cmd = "pytest python/datashader-bokeh/tests/test_pyodide.py -v -m slow", depends-on = ["build-pyodide"] }
+test-pyodide = { cmd = "pytest examples/pyodide/tests/test_pyodide.py -v -m slow", depends-on = ["build-pyodide"] }
 # examples/pyodide/fetal_atlas: the 4M-cell fetal atlas as a Panel app in a Pyodide worker, in
 # examples/pyodide/fetal_atlas/dist. `build-pyodide-atlas --data <fetal_atlas_umap.parq>` links a
 # local copy of the data into dist/ (open the page with ?data=fetal_atlas_umap.parq); the tests use it.
 build-pyodide-atlas = { cmd = "python examples/pyodide/fetal_atlas/build.py", depends-on = ["build-js"] }
 serve-pyodide-atlas = "python -m http.server 5087 --bind 127.0.0.1 --directory examples/pyodide/fetal_atlas/dist"
-test-pyodide-atlas = "pytest python/datashader-bokeh/tests/test_pyodide_atlas.py -v -m slow"
+test-pyodide-atlas = "pytest examples/pyodide/tests/test_pyodide_atlas.py -v -m slow"
 
 [environments]
 rust = ["rust"]

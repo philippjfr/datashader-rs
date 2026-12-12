@@ -12,7 +12,8 @@ import time
 
 import pytest
 
-from conftest import REPO, static_server
+from browser_utils import static_server
+from conftest import REPO
 from helpers import BACKENDS, FRAME_JS, HELPER_JS, WAIT_FRAME, compare, grab_frame, reference
 from test_hover import hover, pick_cells, ref_agg
 

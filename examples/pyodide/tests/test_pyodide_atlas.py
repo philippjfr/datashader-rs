@@ -13,7 +13,8 @@ import time
 import numpy as np
 import pytest
 
-from conftest import REPO, static_server
+from browser_utils import static_server
+from conftest import REPO
 from helpers import BACKENDS, FRAME_JS, HELPER_JS, WAIT_FRAME, WAIT_UPLOADS_GT, grab_frame
 
 DIST = REPO / "examples" / "pyodide" / "fetal_atlas" / "dist"
