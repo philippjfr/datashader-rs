@@ -41,11 +41,11 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: v0.69.0
-          environments: bokeh rust
+          environments: default
           locked: true
           cache: true
       - name: sdist and wheel, twine check
-        run: pixi run -e bokeh dist-bokeh
+        run: pixi run dist-bokeh
       # On a tag, --tag checks the wheel's version names the same CDN prefix before PyPI.
       - name: Stage the CDN files from the wheel
         env:
@@ -55,10 +55,10 @@ jobs:
           python3 scripts/cdn.py upload dist/cdn --dry-run ${TAG:+--tag "$TAG"}
       # The HoloViews hybrid and server/client parity tests aggregate on the server with datashader_rs.
       - name: datashader-rs build
-        run: pixi run -e rust build
-      - run: pixi run -e bokeh playwright install --with-deps chromium
+        run: pixi run build
+      - run: pixi run playwright install --with-deps chromium
       - name: tests (CPU backend, including the install from the wheel)
-        run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
+        run: pixi run test-bokeh -rs -m "not gpu"
         env:
           DATASHADER_RS_REQUIRED: "1"
       - uses: actions/upload-artifact@v4

@@ -3,37 +3,28 @@ name = "datashader-rs"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64", "win-64"]
 
-# Each component adds a feature with its dependencies and tasks, and an environment
-# built from it. The Rust toolchain comes from rustup (~/.cargo/bin), not conda.
+# Shared Python base in the default feature, composed with per-area features into three
+# environments: `default` (full stack for local work and Bokeh/Panel/packaging CI), `rust`
+# (Rust crates, datashader-rs and datashader-wasm), and `js` (datashader-js and benchmarks).
+# The Rust toolchain comes from rustup (~/.cargo/bin), not conda.
 
 [activation.env]
 PATH = "$HOME/.cargo/bin:$PATH"
 
-# ---------------------------------------------------------------- Rust crates and datashader-rs
+# ---------------------------------------------------------------- Shared Python base
 
-[feature.rust.dependencies]
+[dependencies]
 python = "3.13.*"
 numpy = "*"
 pandas = "*"
 datashader = "*"
 pytest = "*"
-maturin = ">=1.9,<2"
-pip = "*"
 ruff = "*"
-twine = "*"
 
-[feature.rust.tasks]
-build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
-test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["build"] }
-cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire,arrow,parquet --release"
-check-wasm = "cargo build -p datashader-core --no-default-features --features arrow --target wasm32-unknown-unknown --release && cargo build -p datashader-wgpu --target wasm32-unknown-unknown --release"
-lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
+[tasks]
 lint-python = "ruff check . && ruff format --check ."
-lint = { depends-on = ["lint-rust", "lint-python"] }
-gen-wgsl = "cargo run -p datashader-wgsl --bin gen_wgsl"
-wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 
-# ---------------------------------------------------------------- Node and the npm workspaces
+# ---------------------------------------------------------------- Node and npm workspaces
 
 # Node for every environment that builds or tests an npm package. `npm ci` installs all
 # workspaces at the repository root (datashader-wasm, datashader-js, the Bokeh extension).
@@ -44,16 +35,22 @@ nodejs = ">=24"
 [feature.node.tasks]
 npm-install = "npm ci"
 
-# ---------------------------------------------------------------- datashader-wasm (crate and npm package)
+# ---------------------------------------------------------------- Rust crates, datashader-rs and datashader-wasm
 
-[feature.wasm.dependencies]
-python = "3.13.*"
-numpy = "*"
-pandas = "*"
-datashader = "*"
-pytest = "*"
+[feature.rust.dependencies]
+maturin = ">=1.9,<2"
+pip = "*"
+twine = "*"
 
-[feature.wasm.tasks]
+[feature.rust.tasks]
+build = { cmd = "maturin develop --release", cwd = "crates/datashader-py" }
+test = { cmd = "pytest tests -v", cwd = "crates/datashader-py", depends-on = ["build"] }
+cargo-test = "cargo test --workspace --exclude datashader-py --release && cargo test -p datashader-core --no-default-features --release && cargo test -p datashader-core --features wire,arrow,parquet --release"
+check-wasm = "cargo build -p datashader-core --no-default-features --features arrow --target wasm32-unknown-unknown --release && cargo build -p datashader-wgpu --target wasm32-unknown-unknown --release"
+lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
+lint = { depends-on = ["lint-rust", "lint-python"] }
+gen-wgsl = "cargo run -p datashader-wgsl --bin gen_wgsl"
+wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 build-wasm = { cmd = "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
 test-wasm-rust = "cargo test -p datashader-wasm --release && wasm-pack test --node crates/datashader-wasm"
 test-wasm-node = { cmd = "node --test tests/node/*.test.mjs && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
@@ -61,19 +58,15 @@ test-wasm = { depends-on = ["test-wasm-rust", "test-wasm-node"] }
 bench-wasm = { cmd = "node tests/node/bench.mjs", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 
-# ---------------------------------------------------------------- datashader-js (npm package)
+# ---------------------------------------------------------------- Browser tests (Playwright)
 
-[feature.js.dependencies]
-python = "3.13.*"
-numpy = "*"
-pandas = "*"
+[feature.browser.dependencies]
 pillow = "*"
-datashader = "*"
-pytest = "*"
 pytest-playwright = "*"
 # The driver must match playwright-python, or browser launches fail.
 playwright = "1.65.*"
-ruff = "*"
+
+# ---------------------------------------------------------------- datashader-js (npm package) and benchmarks
 
 [feature.js.tasks]
 # Every workspace with a build script, in workspace order: datashader-wasm (wasm-pack), then
@@ -105,31 +98,23 @@ test-panel = { cmd = "pytest tests -v", cwd = "examples/panel", depends-on = ["b
 lint-panel = { cmd = "ruff check . && ruff format --check .", cwd = "examples/panel" }
 # 20M points are sent as ~240 MB of binary buffers; Tornado defaults to 20 MB per message.
 app = { cmd = "panel serve app.py --port 5077 --websocket-max-message-size 1073741824", cwd = "examples/panel", depends-on = ["build-npm"] }
-build-pyodide = { cmd = "python build_pyodide.py", cwd = "examples/panel", depends-on = ["build-npm"] }
-serve-pyodide = { cmd = "python -m http.server 8777 --bind 127.0.0.1 --directory dist", cwd = "examples/panel" }
+build-pyodide-panel = { cmd = "python build_pyodide.py", cwd = "examples/panel", depends-on = ["build-npm"] }
+serve-pyodide-panel = { cmd = "python -m http.server 8777 --bind 127.0.0.1 --directory dist", cwd = "examples/panel" }
 gen-cmaps = "python js/datashader-js/scripts/gen_cmaps.py"
 
-# ---------------------------------------------------------------- datashader-bokeh (Bokeh extension)
+# ---------------------------------------------------------------- datashader-bokeh (Bokeh extension) and examples/pyodide
 
 [feature.bokeh.dependencies]
-python = "3.13.*"
 # The extension is built against one Bokeh minor; keep in sync with pyproject.toml and package.json.
 bokeh = "3.10.*"
-numpy = "*"
-pandas = "*"
-datashader = "*"
 holoviews = "*"
+# Declared explicitly for examples/pyodide/fetal_atlas (`panel convert`) and HoloViews Panel tests.
+panel = ">=1.10"
 matplotlib-base = "*"
-pillow = "*"
-pytest = "*"
-pytest-playwright = "*"
-# The driver must match playwright-python, or browser launches fail.
-playwright = "1.65.*"
 hatchling = ">=1.26"
 python-build = "*"
 twine = "*"
 pip = "*"
-ruff = "*"
 
 [feature.bokeh.pypi-dependencies]
 datashader-bokeh = { path = "python/datashader-bokeh", editable = true }
@@ -149,10 +134,10 @@ serve = { cmd = "bokeh serve examples/bokeh/server_app --port 5080 --websocket-m
 dist-bokeh = { cmd = "rm -rf dist/datashader-bokeh && python -m build python/datashader-bokeh --outdir dist/datashader-bokeh && twine check --strict dist/datashader-bokeh/*", depends-on = ["npm-install"] }
 lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh examples/holoviews examples/pyodide && ruff format --check python/datashader-bokeh examples/bokeh examples/holoviews examples/pyodide"
 # examples/pyodide: the page, app.py and the datashader-bokeh wheel in examples/pyodide/dist.
-build-pyodide = { cmd = "python examples/pyodide/build.py", depends-on = ["build-js"] }
-serve-pyodide = "python -m http.server 5086 --bind 127.0.0.1 --directory examples/pyodide/dist"
+build-pyodide-bokeh = { cmd = "python examples/pyodide/build.py", depends-on = ["build-js"] }
+serve-pyodide-bokeh = "python -m http.server 5086 --bind 127.0.0.1 --directory examples/pyodide/dist"
 # Boots Pyodide in headless Chromium; needs network access to the Pyodide CDN, PyPI and cdn.bokeh.org.
-test-pyodide = { cmd = "pytest examples/pyodide/tests/test_pyodide.py -v -m slow", depends-on = ["build-pyodide"] }
+test-pyodide = { cmd = "pytest examples/pyodide/tests/test_pyodide.py -v -m slow", depends-on = ["build-pyodide-bokeh"] }
 # examples/pyodide/fetal_atlas: the 4M-cell fetal atlas as a Panel app in a Pyodide worker, in
 # examples/pyodide/fetal_atlas/dist. `build-pyodide-atlas --data <fetal_atlas_umap.parq>` links a
 # local copy of the data into dist/ (open the page with ?data=fetal_atlas_umap.parq); the tests use it.
@@ -161,8 +146,6 @@ serve-pyodide-atlas = "python -m http.server 5087 --bind 127.0.0.1 --directory e
 test-pyodide-atlas = "pytest examples/pyodide/tests/test_pyodide_atlas.py -v -m slow"
 
 [environments]
-rust = ["rust"]
-wasm = ["node", "wasm"]
-js = ["node", "js"]
-panel = ["node", "js", "panel"]
-bokeh = ["node", "bokeh"]
+default = ["node", "rust", "browser", "js", "panel", "bokeh"]
+rust = ["node", "rust"]
+js = ["node", "browser", "js"]

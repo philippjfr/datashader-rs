@@ -51,7 +51,7 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: bokeh
+          environments: default
           locked: true
           cache: true
       - uses: actions/cache@v4
@@ -59,14 +59,14 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: build the extension, the wheel and examples/pyodide/dist
-        run: pixi run -e bokeh build-pyodide
+        run: pixi run build-pyodide-bokeh
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
-      - run: pixi run -e bokeh playwright install --with-deps chromium
+      - run: pixi run playwright install --with-deps chromium
       - name: Pyodide page (WASM and CPU backends, headless Chromium)
-        run: pixi run -e bokeh test-pyodide -m "slow and not gpu" -rs --durations=0
+        run: pixi run test-pyodide -m "slow and not gpu" -rs --durations=0
 
   panel:
     name: Panel example in Pyodide
@@ -84,24 +84,24 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: panel
+          environments: default
           locked: true
           cache: true
       - uses: actions/cache@v4
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: pixi run -e panel npm-install
+      - run: pixi run npm-install
       - name: build the datashader-js bundle and the Pyodide app
-        run: pixi run -e panel build-pyodide
+        run: pixi run build-pyodide-panel
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
-      - run: pixi run -e panel playwright install --with-deps chromium
+      - run: pixi run playwright install --with-deps chromium
       - name: Pyodide app (CPU and WASM backends, headless Chromium)
         working-directory: examples/panel
-        run: pixi run -e panel pytest tests -v -m "slow and not gpu" -rs --durations=0
+        run: pixi run pytest tests -v -m "slow and not gpu" -rs --durations=0
 
   atlas:
     name: Fetal atlas app in Pyodide
@@ -119,7 +119,7 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: bokeh
+          environments: default
           locked: true
           cache: true
       - uses: actions/cache@v4
@@ -136,11 +136,11 @@ jobs:
           test -f ~/fetal_atlas/fetal_atlas_umap.parq || curl -fsSL -o ~/fetal_atlas/fetal_atlas_umap.parq \
             https://datasets.holoviz.org/fetal_atlas_umap/v1/fetal_atlas_umap.parq
       - name: build the extension, the wheel and examples/pyodide/fetal_atlas/dist
-        run: pixi run -e bokeh build-pyodide-atlas --data ~/fetal_atlas/fetal_atlas_umap.parq
+        run: pixi run build-pyodide-atlas --data ~/fetal_atlas/fetal_atlas_umap.parq
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
-      - run: pixi run -e bokeh playwright install --with-deps chromium
+      - run: pixi run playwright install --with-deps chromium
       - name: 4,062,980 cells (WASM and CPU backends, headless Chromium)
-        run: pixi run -e bokeh test-pyodide-atlas -m "slow and not gpu" -rs -s --durations=0
+        run: pixi run test-pyodide-atlas -m "slow and not gpu" -rs -s --durations=0
