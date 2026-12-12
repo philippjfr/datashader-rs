@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from conftest import free_port
-from datashader_panel import DatashaderPoints, _wasm_glue
+from datashader_panel import BUNDLE, BUNDLE_IMPORTS, DatashaderPoints, _bundle_path, _module_source
 
 PORT = free_port()
 
@@ -72,6 +72,7 @@ def test_renders_nonblank_canvas(served):
     assert "aggregate" in comp.status and "shade" in comp.status
     assert comp.used_backend in ("webgpu", "wasm", "cpu")
     assert comp.timings["n"] == 20_000
+    assert page.evaluate("() => Object.values(window.__ds.module).every((v) => v !== undefined)")
     # A presented WebGPU canvas cannot be read back with drawImage after the frame (the
     # swapchain texture is cleared), so check the pixels in the page screenshot instead.
     box = page.evaluate(
@@ -144,9 +145,7 @@ def test_cpu_backend_selectable(served):
 
 
 def test_wasm_backend_selectable(served):
-    """The component bundles datashader-wasm when it is built, and the wasm backend runs."""
-    if _wasm_glue() is None:
-        pytest.skip("datashader-wasm is not built")
+    """The built datashader-wasm bundle embeds WASM, and the wasm backend runs."""
     comp, page = served
     comp.backend = "wasm"
     wait_for(page, lambda: comp.used_backend == "wasm")
@@ -154,6 +153,7 @@ def test_wasm_backend_selectable(served):
     assert not page.errors
 
 
+@pytest.mark.gpu
 def test_pan_zoom_loop_has_no_readback_and_no_leak(served):
     """Wheel zooming on the WebGPU path maps no buffers (count) and leaves no extra buffers."""
     comp, page = served
@@ -249,15 +249,14 @@ def test_categorical_cpu_backend(served_cat):
     assert "error" not in comp.status, comp.status
 
 
-def test_inlined_module_has_no_duplicate_top_level_names():
-    """The component inlines several ES modules into one scope; a repeated name is a SyntaxError."""
-    import re
-    from collections import Counter
-
-    from datashader_panel import _module_source
-
-    names = re.findall(r"^(?:async function|function|class|const|let)\s+([A-Za-z_]\w*)", _module_source(), re.M)
-    assert [n for n, c in Counter(names).items() if c > 1] == []
+def test_module_source_loads_built_bundle():
+    """The component loads datashader-wasm.min.mjs through a blob-URL dynamic import."""
+    assert _bundle_path().name == BUNDLE
+    src = _module_source()
+    header = src.splitlines()[0]
+    assert "await import(URL.createObjectURL(new Blob(" in header
+    for name in BUNDLE_IMPORTS:
+        assert name in header
 
 
 def test_spread_params_rerender_and_report_px(served):
@@ -280,6 +279,7 @@ def test_spread_params_rerender_and_report_px(served):
     assert "spread px" not in comp.status
 
 
+@pytest.mark.gpu
 def test_dynspread_loop_maps_only_small_buffers(served):
     """dynspread frames map the timestamp buffer plus the 4-byte px choice, never the image."""
     comp, page = served

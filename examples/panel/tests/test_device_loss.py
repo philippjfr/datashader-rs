@@ -15,7 +15,9 @@ import pytest
 from PIL import Image
 
 from conftest import EXAMPLE, free_port
-from datashader_panel import DatashaderPoints, _wasm_glue
+from datashader_panel import DatashaderPoints
+
+pytestmark = pytest.mark.gpu
 
 PORT = free_port()
 
@@ -189,9 +191,8 @@ def test_loss_with_count_cat_resident(served):
 
 
 def test_repeated_losses_fall_back_off_the_gpu(served):
-    """More than three losses within ten seconds switch the component to WASM (or the JS CPU
-    loop when datashader-wasm is not built)."""
-    fallback = "wasm" if _wasm_glue() is not None else "cpu"
+    """More than three losses within ten seconds switch the component to WASM."""
+    fallback = "wasm"
     comp = make_component()
     page, errors = served(comp)
     for _ in range(5):

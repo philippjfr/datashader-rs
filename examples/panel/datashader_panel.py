@@ -9,38 +9,16 @@ from panel.custom import JSComponent
 
 HERE = Path(__file__).parent
 
-# Inlined in dependency order into the component's single module scope.
-MODULES = (
-    "cmaps.js",
-    "wgsl.js",
-    "oklab.js",
-    "gpu_shade.js",
-    "gpu_spread.js",
-    "gpu_select.js",
-    "gpu_label.js",
-    "datashader.js",
-    "wasm_backend.js",
-)
-# The inline build of datashader-wasm (the .wasm embedded as base64), built by wasm-pack.
-WASM_GLUE = "datashader_wasm_inline.js"
 # The packaged datashader-js bundle with the WASM backend registered and the .wasm embedded
 # (js/datashader-js/dist after `npm run build`). The Pyodide build ships it next to this file.
 BUNDLE = "datashader-wasm.min.mjs"
+BUNDLE_DIST = HERE.parent.parent / "js" / "datashader-js" / "dist" / BUNDLE
 # What datashader_panel.js uses from datashader-js.
 BUNDLE_IMPORTS = (
     "Canvas", "DeviceLostError", "fallbackBackend", "forceDeviceLoss", "gpuInfo", "gpuStats",
     "normalize", "onDeviceLost", "readSpreadPx", "shade", "shadeGpuToImageData", "shadeToCanvas",
     "shadeWithInfo", "upload",
 )  # fmt: skip
-
-
-JS_SRC = HERE.parent.parent / "js" / "datashader-js" / "src"
-
-
-def _wasm_glue() -> Path | None:
-    path = HERE.parent.parent / "crates" / "datashader-wasm" / "pkg" / WASM_GLUE
-    return path if path.exists() else None
-
 
 # Datashader's Sets1to3, the default category colours (same list as SETS1TO3 in datashader.js).
 SETS1TO3 = [
@@ -50,43 +28,24 @@ SETS1TO3 = [
 ]  # fmt: skip
 
 
-def _strip_exports(src: str) -> str:
-    for kw in ("export async function", "export function", "export class", "export const"):
-        src = src.replace(kw, kw.removeprefix("export "))
-    return src
+def _bundle_path() -> Path:
+    """Path to the built datashader-wasm bundle (next to this file in Pyodide, or in dist/)."""
+    for path in (HERE / BUNDLE, BUNDLE_DIST):
+        if path.exists():
+            return path
+    raise FileNotFoundError(
+        f"{BUNDLE} not found at {HERE / BUNDLE} or {BUNDLE_DIST}; run `pixi run -e panel build-npm` first"
+    )
 
 
 def _module_source() -> str:
-    """The datashader modules and the frontend as one ES module string.
-
-    Inlining keeps the component working under any `panel serve` invocation without
-    --static-dirs or a build step, while the .js files stay standalone ES modules. Imports
-    between them are dropped because everything shares one scope here. Next to the packaged
-    bundle (the Pyodide build), the component imports that from a blob URL instead.
-    """
+    """The frontend ES module, importing the built datashader-wasm bundle from a blob URL."""
     frontend = (HERE / "datashader_panel.js").read_text()
-    bundle = HERE / BUNDLE
-    if bundle.exists():
-        code = bundle.read_text().split("\n//# sourceMappingURL=")[0]
-        return (
-            f"const {{ {', '.join(BUNDLE_IMPORTS)} }} = await import(URL.createObjectURL("
-            f"new Blob([{json.dumps(code)}], {{ type: 'text/javascript' }})));\n{frontend}"
-        )
-    parts = []
-    for name in MODULES:
-        text = (JS_SRC / name).read_text()
-        text = "\n".join(line for line in text.splitlines() if not line.startswith("import "))
-        parts.append(_strip_exports(text))
-    glue = _wasm_glue()
-    if glue is not None:
-        # The glue is a module of its own (its names would clash with datashader.js), so it is
-        # imported from a blob URL on first use of the wasm backend.
-        parts.append(
-            f"const DATASHADER_WASM_GLUE = {json.dumps(glue.read_text())};\n"
-            "registerWasm({ module: () => import(URL.createObjectURL("
-            "new Blob([DATASHADER_WASM_GLUE], { type: 'text/javascript' }))) });"
-        )
-    return "\n".join(parts) + "\n" + frontend
+    code = _bundle_path().read_text().split("\n//# sourceMappingURL=")[0]
+    return (
+        f"const {{ {', '.join(BUNDLE_IMPORTS)} }} = await import(URL.createObjectURL("
+        f"new Blob([{json.dumps(code)}], {{ type: 'text/javascript' }})));\n{frontend}"
+    )
 
 
 class DatashaderPoints(JSComponent):
