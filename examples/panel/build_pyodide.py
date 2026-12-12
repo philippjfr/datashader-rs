@@ -1,4 +1,4 @@
-"""Convert app.py to a static Pyodide app in dist/ (pixi run -e panel build-pyodide).
+"""Convert app.py to a static Pyodide app in dist/ (pixi run build-pyodide-panel).
 
 Everything the app imports at runtime is pure Python or a Pyodide package: numpy, param,
 panel and panel-material-ui. The component source and the packaged datashader-js bundle
@@ -24,7 +24,7 @@ REQUIREMENTS = ["panel==1.11.1", "panel-material-ui==0.17.0", "numpy", "param"]
 def main():
     panel = Path(sys.executable).parent / "panel"
     if not BUNDLE.exists():
-        sys.exit(f"{BUNDLE} is missing: run `pixi run -e panel build-npm` first")
+        sys.exit(f"{BUNDLE} is missing: run `pixi run build-npm` first")
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir()

@@ -19,12 +19,7 @@ for path in (REPO / "tests", EXAMPLES):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-# Server-side tests use datashader_rs. Without an install, take the in-tree build of
-# `pixi run -e rust build`, for this process and the Bokeh servers the tests start.
-RS_PYTHON = REPO / "crates" / "datashader-py" / "python"
-if importlib.util.find_spec("datashader_rs") is None and any((RS_PYTHON / "datashader_rs").glob("_native*")):
-    sys.path.insert(0, str(RS_PYTHON))
-    os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (str(RS_PYTHON), os.environ.get("PYTHONPATH")) if p)
+# Server-side tests use datashader_rs (installed into this env by `pixi run build`).
 HAS_RS = importlib.util.find_spec("datashader_rs") is not None
 
 from browser_utils import ADAPTER_JS, GPU_ARGS, check_real_gpu, static_server  # noqa: E402
@@ -36,7 +31,7 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "gpu: needs a WebGPU adapter in headless Chromium")
     config.addinivalue_line("markers", "datashader_rs: needs datashader_rs; skipped without it")
     if not HAS_RS and os.environ.get("DATASHADER_RS_REQUIRED") == "1":
-        raise pytest.UsageError("DATASHADER_RS_REQUIRED=1 but datashader_rs is not importable (pixi run -e rust build)")
+        raise pytest.UsageError("DATASHADER_RS_REQUIRED=1 but datashader_rs is not importable (pixi run build)")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -44,7 +39,7 @@ def pytest_collection_modifyitems(config, items):
     # renders afterwards in this process, so they run after the other tests.
     items.sort(key=lambda item: item.path.name.startswith("test_holoviews"))
     if not HAS_RS:
-        skip = pytest.mark.skip(reason="datashader_rs is not built (pixi run -e rust build)")
+        skip = pytest.mark.skip(reason="datashader_rs is not built (pixi run build)")
         for item in items:
             if item.get_closest_marker("datashader_rs"):
                 item.add_marker(skip)

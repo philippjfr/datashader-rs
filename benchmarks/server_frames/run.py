@@ -1,9 +1,9 @@
 """Traces the server-frame benchmark app (main.py) for a set of configurations.
 
-From the repository root, with the Bokeh extension built and datashader_rs importable
-(``pixi run -e rust build``), under the exclusive browser lock:
+From the repository root, with the Bokeh extension built and datashader_rs installed into the
+environment (``pixi run build``), under the exclusive browser lock:
 
-    scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen -e bokeh \\
+    scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen \\
         python benchmarks/server_frames/run.py --data atlas --atlas DIR --out OUTDIR \\
         "counts:sums=none" "sums:sums=8" "counts-cpu:sums=none&backend=cpu"
 
@@ -44,8 +44,6 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     port = free_port()
     env = dict(os.environ, BENCH_DATA=a.data, BENCH_N=a.n, **({"BENCH_ATLAS": a.atlas} if a.atlas else {}))
-    rs = REPO / "crates" / "datashader-py" / "python"
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(rs), env.get("PYTHONPATH")]))
     server = subprocess.Popen(
         [sys.executable, "-m", "bokeh", "serve", str(Path(__file__).parent), "--port", str(port),
          "--address", "127.0.0.1", "--allow-websocket-origin", f"127.0.0.1:{port}",

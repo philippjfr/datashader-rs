@@ -6,7 +6,7 @@ WebGPU, finds lone points (non-empty cells with no other non-empty cell within 2
 kept aggregate and hovers 1 to 4 CSS pixels away from each, with radius=0 and radius=5. Then
 times Aggregate.readCell against Aggregate.readRect of the window the tool reads at radius 5.
 
-scripts/browser-lock.sh --exclusive scripts/to.sh 600 pixi run -e bokeh python manual_tests/bokeh/hover_snap.py
+scripts/browser-lock.sh --exclusive scripts/to.sh 600 pixi run python manual_tests/bokeh/hover_snap.py
 """
 
 import json

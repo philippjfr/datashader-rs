@@ -7,7 +7,7 @@ reading each layout's timings: the coarse count_cat grid on the backend, anchors
 in WASM. Prints medians and p90 per backend and saves a screenshot of the first and last view.
 
     scripts/check-mem.sh 4
-    scripts/browser-lock.sh --exclusive scripts/to.sh 900 pixi run -e bokeh python benchmarks/bokeh/bench_labels.py DIR --n 1000000 4000000
+    scripts/browser-lock.sh --exclusive scripts/to.sh 900 pixi run python benchmarks/bokeh/bench_labels.py DIR --n 1000000 4000000
 """
 
 import argparse

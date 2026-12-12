@@ -361,17 +361,17 @@ No selection, no hover over original rows and no legend; no colorbar for the agg
 From the repository root:
 
 ```
-pixi install -e bokeh
-pixi run -e bokeh playwright install chromium
-pixi run -e bokeh build-js       # npm ci, the WASM module if stale, then bokeh build into src/datashader_bokeh/dist/
-pixi run -e bokeh test-bokeh     # Playwright suite on WebGPU, WASM and CPU (-m 'not gpu' without WebGPU)
-pixi run -e bokeh demo           # writes examples/bokeh/demo.html
-pixi run -e bokeh demo-holoviews # writes examples/holoviews/points.html
-pixi run -e bokeh serve          # examples/bokeh/server_app on port 5080
-pixi run -e bokeh dist-bokeh     # sdist and wheel in dist/datashader-bokeh/, twine check
-pixi run -e bokeh build-pyodide   # examples/pyodide/dist: the page and a locally built wheel
-pixi run -e bokeh serve-pyodide   # serves it on port 5086
-pixi run -e bokeh test-pyodide    # boots it in headless Chromium (slow, needs network access)
+pixi install
+pixi run playwright install chromium
+pixi run build-js            # npm ci, the WASM module if stale, then bokeh build into src/datashader_bokeh/dist/
+pixi run test-bokeh          # Playwright suite on WebGPU, WASM and CPU (-m 'not gpu' without WebGPU)
+pixi run demo                # writes examples/bokeh/demo.html
+pixi run demo-holoviews      # writes examples/holoviews/points.html
+pixi run serve               # examples/bokeh/server_app on port 5080
+pixi run dist-bokeh          # sdist and wheel in dist/datashader-bokeh/, twine check
+pixi run build-pyodide-bokeh # examples/pyodide/dist: the page and a locally built wheel
+pixi run serve-pyodide-bokeh # serves it on port 5086
+pixi run test-pyodide        # boots it in headless Chromium (slow, needs network access)
 ```
 
 The TypeScript view is in `extension/`. Building it needs Node.js, and the Rust toolchain with the `wasm32-unknown-unknown` target and wasm-pack when `crates/datashader-wasm/pkg` is missing or older than the Rust sources. `python -m build` runs `bokeh build` through the hatch hook in `hatch_build.py` when the built files are missing or out of date, and the sdist carries them, so building a wheel from the sdist needs neither Node.js nor Rust. Notes from the experiment this package grew out of are in [docs/notes/datashader-bokeh.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/datashader-bokeh.md).

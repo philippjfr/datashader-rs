@@ -1,7 +1,7 @@
 """WASM vs JS CPU backend in headless Chromium: upload and resident re-aggregate.
 
 Run under the browser lock after `scripts/check-mem.sh 8`:
-`scripts/browser-lock.sh scripts/to.sh 900 pixi run -e panel python
+`scripts/browser-lock.sh scripts/to.sh 900 pixi run python
 benchmarks/browser/bench_wasm.py`. A fresh page per point count releases
 memory; results go to bench_wasm_results.json. WebGPU numbers are left to bench.py.
 """

@@ -7,12 +7,12 @@ Python, Node and the test dependencies come from [pixi](https://pixi.sh); every 
 ```
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack        # or a release binary
-pixi install --all
-pixi run -e js playwright install chromium
-pixi run -e js npm-install     # npm ci for every npm workspace
+pixi install
+pixi run playwright install chromium
+pixi run npm-install           # npm ci for every npm workspace
 ```
 
-The pixi environments are `rust` (the crates and datashader-rs), `wasm` (datashader-wasm), `js` (datashader-js), `panel` (js plus the Panel example in `examples/panel`) and `bokeh` (datashader-bokeh). Tasks that exist in more than one environment need `-e`; using it everywhere is simplest. `pixi task list` shows them all. The lockfile covers linux-64, osx-arm64 and win-64.
+The `default` pixi environment carries the full stack (editable `datashader-bokeh`, `datashader-rs` built into the same environment with `pixi run build`, Panel, Node and Playwright), so local tasks run without `-e`. Two smaller environments (`rust` for Rust crates, `datashader-rs` and `datashader-wasm`; `js` for Node, Playwright, `datashader-js` and benchmarks) exist mainly for lighter CI jobs. `pixi task list` shows all tasks. The lockfile covers linux-64, osx-arm64 and win-64.
 
 ## Safety rules
 
@@ -26,21 +26,21 @@ An earlier GPU experiment crashed a development machine without a known cause, s
 
 | What | Command |
 |---|---|
-| Rust fmt, clippy and ruff | `pixi run -e rust lint` |
-| Rust tests (workspace, core without default features) | `pixi run -e rust cargo-test` |
-| datashader-core for wasm32 | `pixi run -e rust check-wasm` |
-| datashader-rs pytest (builds the extension first) | `pixi run -e rust test` |
-| datashader-wasm: Rust, wasm-bindgen in Node, Node API and parity tests | `pixi run -e wasm test-wasm` |
-| datashader-js build, types, Node tests | `pixi run -e js build-npm`, `typecheck-js`, `test-js-node` |
-| datashader-js browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e js test-js` |
-| Panel example | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e panel test-panel` |
-| datashader-bokeh build and browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run -e bokeh test-bokeh` |
+| Rust fmt, clippy and ruff | `pixi run lint` |
+| Rust tests (workspace, core without default features) | `pixi run cargo-test` |
+| datashader-core for wasm32 | `pixi run check-wasm` |
+| datashader-rs pytest (builds the extension first) | `pixi run test` |
+| datashader-wasm: Rust, wasm-bindgen in Node, Node API and parity tests | `pixi run test-wasm` |
+| datashader-js build, types, Node tests | `pixi run build-npm`, `typecheck-js`, `test-js-node` |
+| datashader-js browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run test-js` |
+| Panel example | `scripts/browser-lock.sh scripts/to.sh 900 pixi run test-panel` |
+| datashader-bokeh build and browser suite | `scripts/browser-lock.sh scripts/to.sh 900 pixi run test-bokeh` |
 | GitHub workflows | `pixi exec -s actionlint -s shellcheck actionlint` |
 
 The browser suites launch headless Chromium with the WebGPU flags for the platform (ANGLE on Metal on macOS, ANGLE on Vulkan with the GPU blocklist ignored on Linux; see `gpu_args` in `tests/browser_utils.py`). Tests that need a WebGPU adapter are marked `gpu` and skip when there is none, and fail when Chromium hands out a software adapter (SwiftShader, llvmpipe) instead of the GPU; `DATASHADER_TEST_SOFTWARE_GPU=1` accepts one. CI runs without a GPU: it sets `DATASHADER_TEST_WEBGPU=0`, which launches Chromium with WebGPU disabled, and deselects `-m "not gpu"`. To reproduce that locally:
 
 ```
-DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh scripts/to.sh 900 pixi run -e js test-js -m "not gpu"
+DATASHADER_TEST_WEBGPU=0 scripts/browser-lock.sh scripts/to.sh 900 pixi run test-js -m "not gpu"
 ```
 
 ## Releasing

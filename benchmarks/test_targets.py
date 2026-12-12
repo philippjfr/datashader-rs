@@ -61,7 +61,7 @@ def test_server_stays_inside_its_roots():
 @pytest.fixture(scope="module")
 def doc(tmp_path_factory):
     if not (targets.WASM_PKG / "datashader_wasm_bg.wasm").exists():
-        pytest.skip("datashader-wasm is not built (pixi run -e wasm build-wasm)")
+        pytest.skip("datashader-wasm is not built (pixi run build-wasm)")
     tmp = tmp_path_factory.mktemp("bench")
     out = tmp / "out.json"
     targets.main(

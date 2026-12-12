@@ -30,7 +30,7 @@ Shipped: **85,245 bytes raw, 30,172 bytes gzipped** (`datashader_wasm_bg.wasm`),
 
 ## Speed: resident aggregation vs datashader.js's CPU loop
 
-`pixi run -e wasm bench-wasm` (`tests/node/bench.mjs`): float32 points as offsets from the data minimum (the same storage as datashader.js), five Gaussian clusters, 800x600 canvas, median of 5 calls after a warm-up. "js cpu" is `Canvas.points` on a datashader.js `upload(..., {backend: 'cpu'})`, imported from `js/datashader-js/src/datashader.js` (it loads in Node without WebGPU). "upload" is creating the resident points from float64 arrays.
+`pixi run bench-wasm` (`tests/node/bench.mjs`): float32 points as offsets from the data minimum (the same storage as datashader.js), five Gaussian clusters, 800x600 canvas, median of 5 calls after a warm-up. "js cpu" is `Canvas.points` on a datashader.js `upload(..., {backend: 'cpu'})`, imported from `js/datashader-js/src/datashader.js` (it loads in Node without WebGPU). "upload" is creating the resident points from float64 arrays.
 
 | points | agg | wasm ms | js cpu ms | js / wasm |
 |---|---|---|---|---|

@@ -1,6 +1,6 @@
 """Parity of datashader-wasm's shading and spreading (run in Node) with datashader's tf.
 
-Needs a build in pkg/ (`pixi run -e wasm build-wasm`). Aggregates come from datashader, one
+Needs a build in pkg/ (`pixi run build-wasm`). Aggregates come from datashader, one
 Node process shades and spreads them all, and the results are compared bit for bit with
 ``tf.shade``, ``tf.spread``, ``tf.dynspread`` and ``tf.set_background``.
 """

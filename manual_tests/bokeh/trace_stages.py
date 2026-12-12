@@ -1,6 +1,6 @@
 """Scripted pan/zoom trace against a ViewportHybrid app: time to first pixel and to the exact frame.
 
-    scripts/browser-lock.sh --exclusive scripts/to.sh 600 pixi run -e bokeh python \
+    scripts/browser-lock.sh --exclusive scripts/to.sh 600 pixi run python \
         manual_tests/bokeh/trace_stages.py [rows] [--no-preview]
 
 Serves the NYC taxi drop-offs (first ``rows``, default 1e7, count_cat over a synthetic

@@ -1,4 +1,4 @@
-// Selection tests for the built package: `node --test tests/node/` after `pixi run -e wasm build-wasm`.
+// Selection tests for the built package: `node --test tests/node/` after `pixi run build-wasm`.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';

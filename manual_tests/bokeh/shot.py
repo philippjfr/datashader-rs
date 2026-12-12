@@ -1,6 +1,6 @@
 """Serve one HTML file from localhost in headless Chromium (WebGPU flags) and screenshot it.
 
-scripts/browser-lock.sh scripts/to.sh 120 pixi run -e bokeh python manual_tests/bokeh/shot.py PAGE.html OUT.png
+scripts/browser-lock.sh scripts/to.sh 120 pixi run python manual_tests/bokeh/shot.py PAGE.html OUT.png
 """
 
 import http.server

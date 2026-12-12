@@ -8,8 +8,8 @@ backends, so switching between modes (progressive start, viewport hybrid, device
 fallback) never changes what the user sees. WebGPU keeps the count totals and may move a few
 edge cells (WEBGPU_EDGE_CELLS).
 
-Needs `datashader_rs`: an install, or the in-tree build of `pixi run -e rust build` (see
-conftest.py). DATASHADER_RS_REQUIRED=1 (set in CI) turns the skip into an error.
+Needs `datashader_rs`: installed into the environment (`pixi run build`). DATASHADER_RS_REQUIRED=1
+(set in CI) turns the skip into an error.
 """
 
 import base64
@@ -36,7 +36,7 @@ try:
 except ImportError:
     if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
         raise
-    pytest.skip("datashader_rs is not built (pixi run -e rust build)", allow_module_level=True)
+    pytest.skip("datashader_rs is not built (pixi run build)", allow_module_level=True)
 
 # count_cat_sums: count_cat with the server sending colour sums (server_color_sum_categories=1).
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "count_cat_sums"]

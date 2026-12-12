@@ -75,8 +75,7 @@ jobs:
           tool: wasm-pack
       - name: datashader-wasm package
         if: runner.os == 'Linux'
-        run: wasm-pack build --target web --release --no-pack
-        working-directory: crates/datashader-wasm
+        run: pixi run -e rust build-wasm
       # The wgpu tests skip when there is no device, and on the paravirtual device of
       # GitHub's macOS VMs. On Linux the wgpu tests must run, on lavapipe, and so must the
       # comparisons with datashader-wasm.
@@ -101,12 +100,12 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: wasm
+          environments: rust
           locked: true
           cache: true
       # Rust and wasm-bindgen tests in Node, the built package's Node tests and the parity
       # tests against datashader.
-      - run: pixi run -e wasm test-wasm
+      - run: pixi run -e rust test-wasm
 
   js:
     name: datashader-js
@@ -160,21 +159,21 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: panel
+          environments: default
           locked: true
           cache: true
       - uses: actions/cache@v4
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: pixi run -e panel npm-install
+      - run: pixi run npm-install
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
-      - run: pixi run -e panel playwright install --with-deps chromium
+      - run: pixi run playwright install --with-deps chromium
       - name: Panel example tests (CPU and WASM backends, headless Chromium)
-        run: pixi run -e panel test-panel -m "not gpu and not slow" -rs
+        run: pixi run test-panel -m "not gpu and not slow" -rs
 
   bokeh:
     name: datashader-bokeh
@@ -191,7 +190,7 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: bokeh rust
+          environments: default
           locked: true
           cache: true
       - uses: actions/cache@v4
@@ -199,17 +198,17 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: bokeh build
-        run: pixi run -e bokeh build-js
+        run: pixi run build-js
       # The server/client parity tests aggregate on the server with datashader_rs.
       - name: datashader-rs build
-        run: pixi run -e rust build
+        run: pixi run build
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
-      - run: pixi run -e bokeh playwright install --with-deps chromium
+      - run: pixi run playwright install --with-deps chromium
       - name: tests (CPU and WASM backends, headless Chromium)
-        run: pixi run -e bokeh test-bokeh -rs -m "not gpu"
+        run: pixi run test-bokeh -rs -m "not gpu"
         env:
           DATASHADER_RS_REQUIRED: "1"
 
@@ -228,7 +227,7 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.9.3
         with:
           pixi-version: ${{ env.PIXI_VERSION }}
-          environments: rust js bokeh
+          environments: default
           locked: true
           cache: true
       - uses: actions/cache@v4

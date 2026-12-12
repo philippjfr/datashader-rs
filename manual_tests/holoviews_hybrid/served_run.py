@@ -1,7 +1,7 @@
 """A HoloViews Points plot in hybrid mode under ``panel serve``, timed in headless Chromium.
 
     scripts/check-mem.sh 4 && scripts/browser-lock.sh --exclusive scripts/to.sh 900 \
-        pixi run -e bokeh python manual_tests/holoviews_hybrid/served_run.py --rows 10000000 [--budget 2000000]
+        pixi run python manual_tests/holoviews_hybrid/served_run.py --rows 10000000 [--budget 2000000]
 
 Three Gaussian clusters with a categorical colour, ``server_threshold`` at half the rows and the
 default ViewportHybrid options otherwise (the resolver's budget, previews, background answers).

@@ -1,6 +1,6 @@
-"""Headless check of a running server example (start it with `pixi run -e bokeh serve`).
+"""Headless check of a running server example (start it with `pixi run serve`).
 
-scripts/browser-lock.sh scripts/to.sh 300 pixi run -e bokeh python manual_tests/bokeh/server_app_check.py [url]
+scripts/browser-lock.sh scripts/to.sh 300 pixi run python manual_tests/bokeh/server_app_check.py [url]
 """
 
 import sys

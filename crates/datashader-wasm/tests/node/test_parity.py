@@ -1,6 +1,6 @@
 """Parity of the datashader-wasm package (run in Node) with datashader and datashader.js.
 
-Needs a build in pkg/ (`pixi run -e wasm build-wasm`). Every case writes its inputs to a
+Needs a build in pkg/ (`pixi run build-wasm`). Every case writes its inputs to a
 temporary directory, one Node process aggregates them all, and the results are compared
 here with datashader on the same data: float64 points as given, and float32 points as
 float32 offsets from the data minimum with the ranges shifted by the same origin and

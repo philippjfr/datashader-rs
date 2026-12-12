@@ -10,7 +10,7 @@ umap.npy (float32, N x 2), one <column>.npy of int16 codes per category column a
 categories.json with the names. Pass their directory as the first argument or in
 DSB_EMBEDDING; without one a synthetic embedding with subtypes is used.
 
-    pixi run -e bokeh python examples/holoviews/labels.py [DIR]   # writes examples/holoviews/labels.html
+    pixi run python examples/holoviews/labels.py [DIR]   # writes examples/holoviews/labels.html
     python -m http.server 8765 --directory examples/holoviews       # open http://localhost:8765/labels.html
 """
 
