@@ -11,7 +11,7 @@ test cap and must never become part of a test suite. Each run needs 24 GB availa
    into `target-a` and `target-b`, `run.sh BIN [POINTS]` runs both builds and a memory pass:
 
    ```
-   cd manual_tests/bench-1e8/rust && ../../.scripts/to.sh 3000 ./build.sh
+   cd manual_tests/bench-1e8/rust && ../../../scripts/to.sh 3000 ./build.sh
    ./run.sh cpu        # also: cuda, wgpu, index, selection
    LD_LIBRARY_PATH=/usr/local/cuda/lib64 ./run.sh cuda   # NVRTC from the CUDA toolkit
    ```
