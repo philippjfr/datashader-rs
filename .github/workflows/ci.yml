@@ -145,6 +145,37 @@ jobs:
       - name: benchmark harness (small size, CPU and WASM backends)
         run: pixi run -e js test-bench -rs
 
+  panel:
+    name: examples/panel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: Swatinem/rust-cache@v2
+      - uses: prefix-dev/setup-pixi@v0.9.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: panel
+          locked: true
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: pixi run -e panel npm-install
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pixi.lock') }}
+      - run: pixi run -e panel playwright install --with-deps chromium
+      - name: Panel example tests (CPU and WASM backends, headless Chromium)
+        run: pixi run -e panel test-panel -m "not gpu and not slow" -rs
+
   bokeh:
     name: datashader-bokeh
     runs-on: ubuntu-latest

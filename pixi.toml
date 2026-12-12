@@ -30,6 +30,7 @@ check-wasm = "cargo build -p datashader-core --no-default-features --features ar
 lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
 lint-python = "ruff check . && ruff format --check ."
 lint = { depends-on = ["lint-rust", "lint-python"] }
+gen-wgsl = "cargo run -p datashader-wgsl --bin gen_wgsl"
 wheel = { cmd = "maturin build --release --out ../../dist", cwd = "crates/datashader-py" }
 
 # ---------------------------------------------------------------- Node and the npm workspaces
@@ -100,12 +101,13 @@ matplotlib-base = "*"
 colorcet = "*"
 
 [feature.panel.tasks]
-test-panel = { cmd = "pytest tests -v", cwd = "examples/panel" }
+test-panel = { cmd = "pytest tests -v", cwd = "examples/panel", depends-on = ["build-npm"] }
 lint-panel = { cmd = "ruff check . && ruff format --check .", cwd = "examples/panel" }
 # 20M points are sent as ~240 MB of binary buffers; Tornado defaults to 20 MB per message.
-app = { cmd = "panel serve app.py --port 5077 --websocket-max-message-size 1073741824", cwd = "examples/panel" }
-build-pyodide = { cmd = "python manual_tests/build_pyodide.py", cwd = "examples/panel", depends-on = ["build-npm"] }
+app = { cmd = "panel serve app.py --port 5077 --websocket-max-message-size 1073741824", cwd = "examples/panel", depends-on = ["build-npm"] }
+build-pyodide = { cmd = "python build_pyodide.py", cwd = "examples/panel", depends-on = ["build-npm"] }
 serve-pyodide = { cmd = "python -m http.server 8777 --bind 127.0.0.1 --directory dist", cwd = "examples/panel" }
+gen-cmaps = "python js/datashader-js/scripts/gen_cmaps.py"
 
 # ---------------------------------------------------------------- datashader-bokeh (Bokeh extension)
 

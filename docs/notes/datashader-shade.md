@@ -9,7 +9,7 @@ desktop, so single rows vary by up to 2x between runs (the parallel ones most).
 
 ## Python: datashader 0.19.1 (numba) vs datashader_rs.tf
 
-`crates/datashader-py/manual_tests/bench_shade.py`, Python 3.13, numpy 2. "rs" is serial,
+`benchmarks/cpu/bench_shade.py`, Python 3.13, numpy 2. "rs" is serial,
 "rs par" is `parallel=True`; the speedup is against the faster of the two.
 
 ```

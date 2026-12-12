@@ -15,7 +15,7 @@ Sizes are WGSL `const`s and the workgroup size of the aggregation kernels is an 
 `cargo test -p datashader-wgsl` validates every file with naga and checks that `js/datashader-js/src/wgsl.js`, the module datashader-js imports, is up to date. After editing a shader, regenerate it:
 
 ```sh
-cargo run -p datashader-wgsl --example generate
+cargo run -p datashader-wgsl --bin gen_wgsl
 ```
 
 ## License

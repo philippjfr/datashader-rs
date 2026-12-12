@@ -3,7 +3,7 @@
 //!
 //! The `.wgsl` files in `src/` are the source. datashader-js imports them from the generated
 //! module `js/datashader-js/src/wgsl.js` ([`js_module`]); regenerate it with
-//! `cargo run -p datashader-wgsl --example generate` after editing a shader. `cargo test`
+//! `cargo run -p datashader-wgsl --bin gen_wgsl` after editing a shader. `cargo test`
 //! validates every module with naga and fails when the generated module is stale.
 
 /// Point aggregation: entry points `count`, `count_cat`, `min_key`, `max_key` and `sum_fixed`,
@@ -330,7 +330,7 @@ pub fn pack_polygon(edges: &[[f64; 4]], origin: (f64, f64)) -> PackedPolygon {
 pub fn js_module() -> String {
     let mut s = String::from(
         "// Generated from crates/datashader-wgsl/src/*.wgsl by\n\
-         // `cargo run -p datashader-wgsl --example generate`. Do not edit.\n",
+         // `cargo run -p datashader-wgsl --bin gen_wgsl`. Do not edit.\n",
     );
     for (name, src) in [
         ("AGGREGATE_WGSL", AGGREGATE),

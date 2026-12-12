@@ -11,7 +11,7 @@ reference laptop (M-series, Chromium), which has not been measured yet.
   Vulkan flags of `js/datashader-js/tests/conftest.py`; WebGPU adapter "nvidia turing".
 - main at `1e190fd` plus the harness. WASM built with `cargo build --release` for
   wasm32-unknown-unknown and wasm-bindgen (no wasm-opt).
-- Data: the first 1e6 and 1e7 rows of the `manual_tests/bench-1e8` dataset (five Gaussian
+- Data: the first 1e6 and 1e7 rows of the `benchmarks/scale_1e8` dataset (five Gaussian
   blobs and uniform noise in random row order, 10 categories), verified against its
   SHA256SUMS before each run. Canvas 1200x800.
 - Two invocations of the harness, each with two fresh pages per scenario (`--runs 2`): four

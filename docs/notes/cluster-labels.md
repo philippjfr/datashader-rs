@@ -23,7 +23,7 @@ when its components cover 20% of the grid.
 
 ## Timings
 
-`manual_tests/labels/bench_labels.py`, Cao et al. 2020 UMAP (CELLxGENE), 77
+`benchmarks/bokeh/bench_labels.py`, Cao et al. 2020 UMAP (CELLxGENE), 77
 `Main_cluster_name` categories, plot 1000 x 750, label grid 122 x 90, 12 steps of zoom and pan,
 Apple Silicon laptop (Metal), headless Chromium, 2026-12-08. Median / p90 ms per layout:
 

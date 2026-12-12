@@ -1,4 +1,4 @@
-// Panel JSComponent frontend. datashader.js is prepended by datashader_panel.py, so
+// Panel JSComponent frontend. datashader-wasm.min.mjs is imported by datashader_panel.py, so
 // Canvas, upload, shade, shadeToCanvas and gpuInfo are in scope.
 
 export function render({ model, el }) {

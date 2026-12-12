@@ -1,5 +1,5 @@
 // Generated from crates/datashader-wgsl/src/*.wgsl by
-// `cargo run -p datashader-wgsl --example generate`. Do not edit.
+// `cargo run -p datashader-wgsl --bin gen_wgsl`. Do not edit.
 
 export const AGGREGATE_WGSL = `// Point aggregation kernels, shared by the browser host (datashader-js) and the native wgpu host
 // (datashader-wgpu). One thread per point of a chunk; every entry point uses the same bind group.

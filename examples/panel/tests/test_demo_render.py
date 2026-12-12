@@ -65,7 +65,7 @@ def demo_data():
     return x, y, c, ref
 
 
-@pytest.mark.parametrize("backend", ["cpu", "webgpu"])
+@pytest.mark.parametrize("backend", ["cpu", pytest.param("webgpu", marks=pytest.mark.gpu)])
 def test_demo_classes_match_datashader(ds_page, webgpu_available, demo_data, backend):
     """Composited full-size renders match datashader for every how and background.
 

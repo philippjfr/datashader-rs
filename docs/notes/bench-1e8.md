@@ -2,7 +2,7 @@
 
 How each aggregation and selection path does at 1e8 points, and where the ones that do not
 make it stop. This is a manual benchmark, outside the test suites (which stay at or below 5e6
-points); the scripts are in `manual_tests/bench-1e8`.
+points); the scripts are in `benchmarks/scale_1e8`.
 
 ## Setup
 
