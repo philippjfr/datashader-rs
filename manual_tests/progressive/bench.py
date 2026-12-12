@@ -13,9 +13,7 @@ importable, otherwise with the numpy stand-in from the datashader-bokeh tests.
 """
 
 import argparse
-import importlib.util
 import json
-import socket
 import subprocess
 import sys
 import tempfile
@@ -29,6 +27,8 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
+sys.path.insert(0, str(REPO / "tests"))
+from browser_utils import GPU_ARGS, free_port
 
 APP = textwrap.dedent(
     """
@@ -81,12 +81,6 @@ CLIENT = """() => { const d = window.__ds()
     && d.r.stats.drawn == d.r.stats.frames ? performance.now() : null }"""
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        return s.getsockname()[1]
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows", type=int, nargs="+", default=[1_000_000])
@@ -103,11 +97,6 @@ def main():
     )
     opts = ap.parse_args()
 
-    spec = importlib.util.spec_from_file_location(
-        "js_conftest", REPO / "js" / "datashader-js" / "tests" / "conftest.py"
-    )
-    js = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(js)
     sys.path.insert(0, str(TESTS))
     from helpers import HELPER_JS
 
@@ -131,7 +120,7 @@ def main():
             except OSError:
                 time.sleep(1)
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=js.GPU_ARGS)
+            browser = p.chromium.launch(args=GPU_ARGS)
             for rows in opts.rows:
                 for backend in opts.backends:
                     for mode in ("client", "progressive"):

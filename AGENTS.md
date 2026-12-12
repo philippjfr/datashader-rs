@@ -11,7 +11,7 @@ See [docs/architecture.md](docs/architecture.md) for the layout and backends, an
 ## Environment
 - Rust from `~/.cargo/bin` (with `wasm32-unknown-unknown` target and `wasm-pack`). Python and Node from pixi (conda-forge).
 - Tests compare with datashader from conda-forge, not a local checkout.
-- WebGPU in headless Chromium needs pages served from localhost and platform flags: `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan` on macOS, `--enable-unsafe-webgpu --ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan` on Linux. Use `GPU_ARGS` from `js/datashader-js/tests/conftest.py` rather than copying them.
+- WebGPU in headless Chromium needs pages served from localhost and platform flags: `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan` on macOS, `--enable-unsafe-webgpu --ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan` on Linux. Use `GPU_ARGS` from `tests/browser_utils.py` rather than copying them.
 - The Bokeh extension API is not stable across minor versions; target Bokeh 3.10 explicitly.
 
 ## Working

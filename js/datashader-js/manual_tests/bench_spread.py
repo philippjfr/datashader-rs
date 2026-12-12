@@ -19,10 +19,10 @@ import psutil
 import xarray as xr
 from datashader.transfer_functions import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from conftest import GPU_ARGS, _Handler  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
 
 SIZES = [1_000_000, 5_000_000]
 CANVASES = [(600, 600), (1600, 1000)]
@@ -116,7 +116,7 @@ def datashader_times():
 def main():
     vm = psutil.virtual_memory()
     assert (vm.free + vm.inactive) / 2**30 > 8
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     rows = []

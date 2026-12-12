@@ -11,7 +11,6 @@ in WASM. Prints medians and p90 per backend and saves a screenshot of the first 
 """
 
 import argparse
-import importlib.util
 import json
 import statistics
 import sys
@@ -27,11 +26,9 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
-sys.path.insert(0, str(TESTS))
-_spec = importlib.util.spec_from_file_location("bokeh_conftest", TESTS / "conftest.py")
-_conf = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_conf)
+sys.path[:0] = [str(REPO / "tests"), str(TESTS)]
 
+from browser_utils import GPU_ARGS, static_server
 from datashader_bokeh import DatashaderLabels, DatashaderRenderer
 from test_labels import LABELS_JS, WAIT_LABELS
 
@@ -125,8 +122,8 @@ def main():
     if args.shots:
         args.shots.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
-        url, _, srv = _conf.static_server(tmp)
-        browser = p.chromium.launch(args=_conf.GPU_ARGS)
+        url, _, srv = static_server(tmp)
+        browser = p.chromium.launch(args=GPU_ARGS)
         for n in args.n:
             fig, full = page_html(args.directory, n, args.column)
             (Path(tmp) / f"labels_{n}.html").write_text(file_html(fig, INLINE, "labels"))

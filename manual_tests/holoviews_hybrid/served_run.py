@@ -29,9 +29,9 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
-sys.path.insert(0, str(TESTS))
+sys.path[:0] = [str(REPO / "tests"), str(TESTS)]
 
-from conftest import GPU_ARGS
+from browser_utils import GPU_ARGS
 from helpers import HELPER_JS
 
 APP = textwrap.dedent(

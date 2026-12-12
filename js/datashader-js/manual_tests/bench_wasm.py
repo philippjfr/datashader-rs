@@ -12,10 +12,10 @@ import sys
 import threading
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from conftest import GPU_ARGS, _Handler  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
 
 SIZES = [100_000, 1_000_000, 5_000_000]
 CANVASES = [(600, 600), (1600, 1000)]
@@ -58,7 +58,7 @@ JS = """async ({n, canvases, aggs, reps}) => {
 
 
 def main():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     rows = []

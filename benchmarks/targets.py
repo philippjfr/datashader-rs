@@ -21,7 +21,6 @@ import contextlib
 import datetime
 import hashlib
 import http.server
-import importlib.util
 import json
 import os
 import platform
@@ -38,6 +37,11 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / "tests") not in sys.path:
+    sys.path.insert(0, str(REPO / "tests"))
+
+import browser_utils  # noqa: E402
+
 JS_ROOT = REPO / "js" / "datashader-js"
 WASM_PKG = REPO / "crates" / "datashader-wasm" / "pkg"
 HERE = Path(__file__).resolve().parent
@@ -140,14 +144,6 @@ PAGE = (
     b' "datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
     b"</script></head><body></body></html>"
 )
-
-
-def conftest():
-    """js/datashader-js/tests/conftest.py, for GPU_ARGS and the adapter query and check."""
-    spec = importlib.util.spec_from_file_location("datashader_js_conftest", JS_ROOT / "tests" / "conftest.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 # ------------------------------------------------------------------------------------- data
@@ -591,23 +587,22 @@ def suite(args):
         if avail < MEM_GB:
             sys.exit(f"{avail:.1f} GB available, runs above 1e6 points need {MEM_GB} GB")
     data, cols, rows, sums = open_data(args.data, max(sizes), args.generate_into)
-    ct = conftest()
     derived = {}
     srv, base = server(cols, derived)
     from playwright.sync_api import sync_playwright
 
     results = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(args=ct.GPU_ARGS)
+        browser = pw.chromium.launch(args=browser_utils.GPU_ARGS)
         page = browser.new_page()
         page.goto(f"{base}/blank.html")
-        adapter = page.evaluate(ct.ADAPTER_JS)
+        adapter = page.evaluate(browser_utils.ADAPTER_JS)
         page.close()
-        software = adapter is not None and ct.is_software_adapter(adapter)
+        software = adapter is not None and browser_utils.is_software_adapter(adapter)
         if adapter is None:
             gpu_skip = "no WebGPU adapter"
         elif software and os.environ.get("DATASHADER_TEST_SOFTWARE_GPU") != "1":
-            gpu_skip = f"software adapter ({ct.describe_adapter(adapter)})"
+            gpu_skip = f"software adapter ({browser_utils.describe_adapter(adapter)})"
         else:
             gpu_skip = None
         for n in sizes:
@@ -658,7 +653,7 @@ def suite(args):
         "created": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "git": git_info(),
         "machine": machine(),
-        "browser": {"name": "chromium", "version": version, "args": ct.GPU_ARGS},
+        "browser": {"name": "chromium", "version": version, "args": browser_utils.GPU_ARGS},
         "adapter": adapter,
         "data": {
             "path": str(data),

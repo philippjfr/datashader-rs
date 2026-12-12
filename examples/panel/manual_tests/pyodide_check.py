@@ -11,8 +11,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tests"))
-from conftest import GPU_ARGS  # noqa: E402
+sys.path.insert(0, str(ROOT.parents[1] / "tests"))
+from browser_utils import GPU_ARGS  # noqa: E402
 
 
 def rendered(page):

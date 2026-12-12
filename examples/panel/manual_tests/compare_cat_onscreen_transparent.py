@@ -20,9 +20,9 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT.parents[1] / "tests"))
 from app import CLASSES, make_classes  # noqa: E402
-from conftest import GPU_ARGS, _Handler  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
 from datashader_panel import SETS1TO3  # noqa: E402
 
 NAMES = [n for n, _ in CLASSES]
@@ -46,7 +46,7 @@ def main():
     x, y, c, _ = make_classes(1_000_000)
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
     agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", agg=ds.by("cat", ds.count()))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     with sync_playwright() as p:

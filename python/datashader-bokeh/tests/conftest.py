@@ -5,11 +5,9 @@ the server serves nothing else, so every rendering test also checks that the out
 self-contained.
 """
 
-import http.server
 import importlib.util
 import os
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -17,7 +15,9 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[3]
 EXAMPLES = REPO / "examples" / "bokeh"
-sys.path.insert(0, str(EXAMPLES))
+for path in (REPO / "tests", EXAMPLES):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 # Server-side tests use datashader_rs. Without an install, take the in-tree build of
 # `pixi run -e rust build`, for this process and the Bokeh servers the tests start.
@@ -27,18 +27,13 @@ if importlib.util.find_spec("datashader_rs") is None and any((RS_PYTHON / "datas
     os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (str(RS_PYTHON), os.environ.get("PYTHONPATH")) if p)
 HAS_RS = importlib.util.find_spec("datashader_rs") is not None
 
-# The Chromium GPU flags and the software-adapter check are shared with the datashader-js suite.
-_spec = importlib.util.spec_from_file_location(
-    "datashader_js_conftest", REPO / "js" / "datashader-js" / "tests" / "conftest.py"
-)
-_js = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_js)
-GPU_ARGS = _js.GPU_ARGS
+from browser_utils import ADAPTER_JS, GPU_ARGS, check_real_gpu, static_server  # noqa: E402
+
+__all__ = ["EXAMPLES", "GPU_ARGS", "HAS_RS", "REPO", "static_server"]
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "gpu: needs a WebGPU adapter in headless Chromium")
-    config.addinivalue_line("markers", "slow: boots Pyodide from its CDN; deselected unless -m names it")
     config.addinivalue_line("markers", "datashader_rs: needs datashader_rs; skipped without it")
     if not HAS_RS and os.environ.get("DATASHADER_RS_REQUIRED") == "1":
         raise pytest.UsageError("DATASHADER_RS_REQUIRED=1 but datashader_rs is not importable (pixi run -e rust build)")
@@ -53,33 +48,6 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if item.get_closest_marker("datashader_rs"):
                 item.add_marker(skip)
-    # Not addopts = "-m 'not slow'": a -m on the command line (CI's "not gpu") would replace it.
-    if "slow" in config.getoption("markexpr"):
-        return
-    slow = [item for item in items if item.get_closest_marker("slow")]
-    if slow:
-        config.hook.pytest_deselected(items=slow)
-        items[:] = [item for item in items if not item.get_closest_marker("slow")]
-
-
-def static_server(directory, port=0):
-    """A localhost server over `directory`; returns (base url, list of requested paths, server)."""
-    requests = []
-
-    class Handler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(directory), **kwargs)
-
-        def do_GET(self):
-            requests.append(self.path)
-            super().do_GET()
-
-        def log_message(self, *args):
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{srv.server_address[1]}", requests, srv
 
 
 @pytest.fixture(scope="session")
@@ -109,7 +77,7 @@ def gpu_adapter(browser, server, pages_dir):
     (pages_dir / "blank.html").write_text("<!doctype html><html><body></body></html>")
     page = browser.new_page()
     page.goto(f"{server}/blank.html")
-    info = page.evaluate(_js.ADAPTER_JS)
+    info = page.evaluate(ADAPTER_JS)
     page.close()
     return info
 
@@ -117,4 +85,4 @@ def gpu_adapter(browser, server, pages_dir):
 @pytest.fixture(autouse=True)
 def real_gpu(request):
     if request.node.get_closest_marker("gpu") is not None:
-        _js.check_real_gpu(request.getfixturevalue("gpu_adapter"))
+        check_real_gpu(request.getfixturevalue("gpu_adapter"))

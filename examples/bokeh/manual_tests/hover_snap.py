@@ -19,8 +19,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "python" / "datashader-bokeh" / "tests"))
-from conftest import GPU_ARGS  # noqa: E402
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "python" / "datashader-bokeh" / "tests")]
+from browser_utils import GPU_ARGS  # noqa: E402
 from helpers import HELPER_JS, WAIT_FRAME  # noqa: E402
 
 DPR = 2

@@ -24,8 +24,8 @@ import numpy as np
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "python/datashader-bokeh/tests"))
-from conftest import GPU_ARGS  # noqa: E402
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "python/datashader-bokeh/tests")]
+from browser_utils import GPU_ARGS  # noqa: E402
 from helpers import HELPER_JS  # noqa: E402
 
 rows = next((a for a in sys.argv[1:] if not a.startswith("--")), "1e7")
