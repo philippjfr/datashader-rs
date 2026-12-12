@@ -33,9 +33,7 @@ def _bundle_path() -> Path:
     for path in (HERE / BUNDLE, BUNDLE_DIST):
         if path.exists():
             return path
-    raise FileNotFoundError(
-        f"{BUNDLE} not found at {HERE / BUNDLE} or {BUNDLE_DIST}; run `pixi run -e panel build-npm` first"
-    )
+    raise FileNotFoundError(f"{BUNDLE} not found at {HERE / BUNDLE} or {BUNDLE_DIST}; run `pixi run build-npm` first")
 
 
 def _module_source() -> str:

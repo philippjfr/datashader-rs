@@ -1,8 +1,8 @@
 """The Pyodide example: Pyodide installs Bokeh and the datashader-bokeh wheel with micropip and
 renders the figure through BokehJS from the CDN and the extension from the wheel.
 
-Needs a built examples/pyodide/dist (`pixi run -e bokeh build-pyodide`) and network access to
-the Pyodide CDN, PyPI and cdn.bokeh.org; deselected unless `-m slow` (`pixi run -e bokeh
+Needs a built examples/pyodide/dist (`pixi run build-pyodide-bokeh`) and network access to
+the Pyodide CDN, PyPI and cdn.bokeh.org; deselected unless `-m slow` (`pixi run
 test-pyodide`). DATASHADER_TEST_PORT picks the server's port (default: any free one).
 """
 
@@ -32,7 +32,7 @@ from app import make_data  # noqa: E402
 @pytest.fixture(scope="module")
 def site():
     if not (DIST / "index.html").exists() or not list(DIST.glob("*.whl")):
-        pytest.skip("examples/pyodide/dist not built (pixi run -e bokeh build-pyodide)")
+        pytest.skip("examples/pyodide/dist not built (pixi run build-pyodide-bokeh)")
     url, _, srv = static_server(DIST, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     yield url
     srv.shutdown()

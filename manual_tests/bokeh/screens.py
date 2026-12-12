@@ -1,6 +1,6 @@
 """Initial and zoomed screenshots of the demo at dpr 2 (one server, one browser).
 
-scripts/browser-lock.sh scripts/to.sh 300 pixi run -e bokeh python manual_tests/bokeh/screens.py OUTDIR
+scripts/browser-lock.sh scripts/to.sh 300 pixi run python manual_tests/bokeh/screens.py OUTDIR
 """
 
 import sys

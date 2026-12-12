@@ -5,7 +5,7 @@ builds, median of 21 runs (Rust) or 11 runs (Node 26). Reproduce with
 
 ```
 cargo run -p datashader-core --release --example selection_bench -- 1000000 5000000
-pixi run -e wasm build-wasm && cd crates/datashader-wasm && node tests/node/bench_selection.mjs
+pixi run build-wasm && cd crates/datashader-wasm && node tests/node/bench_selection.mjs
 ```
 
 ## Format choice

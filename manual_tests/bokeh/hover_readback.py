@@ -3,7 +3,7 @@
 Medians of 30 one-cell reads (Aggregate.readCell) and 5 full reads (Aggregate.read) of the
 renderer's kept aggregate, for count and count_cat (4 categories).
 
-scripts/browser-lock.sh scripts/to.sh 600 pixi run -e bokeh python manual_tests/bokeh/hover_readback.py
+scripts/browser-lock.sh scripts/to.sh 600 pixi run python manual_tests/bokeh/hover_readback.py
 """
 
 import json

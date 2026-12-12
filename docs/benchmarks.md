@@ -55,11 +55,11 @@ every run's numbers are kept.
 
 ## Running
 
-Build the WASM package first (`pixi run -e wasm build-wasm`). Benchmarks above 1e6 points need
+Build the WASM package first (`pixi run build-wasm`). Benchmarks above 1e6 points need
 8 GB of free memory, which the harness checks, and on a shared machine the GPU lock.
 
 ```
-scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen -e js \
+scripts/browser-lock.sh --exclusive scripts/to.sh 3600 pixi run --frozen \
     python benchmarks/targets.py --sizes 1e6 1e7
 ```
 
@@ -71,7 +71,7 @@ files. Columns listed in a `SHA256SUMS` file in that directory are verified befo
 `--backends`, `--targets`, `--width`/`--height`, `--frames`, `--mbits` and `--runs` change the
 setup, and `--workers N` sets the worker backend's pool size (default: the core count, at most 8); `--markdown FILE` prints the table for an earlier results file.
 
-`pixi run -e js test-bench` runs the harness at 2e4 points as a test (CI does this without
+`pixi run test-bench` runs the harness at 2e4 points as a test (CI does this without
 WebGPU).
 
 ## Results JSON

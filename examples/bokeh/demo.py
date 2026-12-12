@@ -4,7 +4,7 @@ Zoomed in to at most 50,000 points, they are drawn as markers instead of the agg
 (`add_points`). The file is self-contained (BokehJS, the extension and the data are inlined). WebGPU needs a
 secure context, so open it from a localhost server; from file:// it uses the CPU backend:
 
-    pixi run -e bokeh demo
+    pixi run demo
     python -m http.server 8765 --directory examples/bokeh   # then open http://localhost:8765/demo.html
 """
 

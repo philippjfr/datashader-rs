@@ -1,7 +1,7 @@
 """Convert app.py to a static Pyodide worker app in dist/ with a locally built datashader-bokeh wheel.
 
-    pixi run -e bokeh build-pyodide-atlas
-    pixi run -e bokeh serve-pyodide-atlas    # then open http://localhost:5087/
+    pixi run build-pyodide-atlas
+    pixi run serve-pyodide-atlas    # then open http://localhost:5087/
 
 dist/ holds the page (index.html), the worker (app.js) and app.resources.zip, which carries the
 datashader-bokeh wheel; it has to be served over http. Pyodide and its packages, Panel, Bokeh

@@ -1,6 +1,6 @@
 """Time to first frame of a Bokeh server plot: client mode against a progressive start.
 
-    scripts/browser-lock.sh --exclusive scripts/to.sh 1800 pixi run -e bokeh python benchmarks/bokeh/bench_progressive.py \
+    scripts/browser-lock.sh --exclusive scripts/to.sh 1800 pixi run python benchmarks/bokeh/bench_progressive.py \
         --rows 1000000 5000000 --backends webgpu wasm cpu --mbits 100
 
 Times are from navigation start. The network is throttled through the DevTools protocol as in the

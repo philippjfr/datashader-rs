@@ -7,9 +7,9 @@ sparse edge of a cluster: once at most `points_threshold` rows (50,000 by defaul
 they are drawn as markers of `size` 6 in their species' colour, and zooming out brings the
 aggregate back.
 
-    pixi run -e bokeh demo-holoviews   # writes examples/holoviews/points.html
+    pixi run demo-holoviews   # writes examples/holoviews/points.html
     python -m http.server 8765 --directory examples/holoviews   # open http://localhost:8765/points.html
-    pixi run -e bokeh panel serve examples/holoviews/points.py  # or as a Panel app
+    pixi run panel serve examples/holoviews/points.py  # or as a Panel app
 
 WebGPU needs a secure context, so open the HTML from localhost; from file:// it uses the CPU.
 """

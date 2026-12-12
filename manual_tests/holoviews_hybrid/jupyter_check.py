@@ -1,9 +1,9 @@
 """Hybrid mode of DatashaderPointPlot in JupyterLab, through Panel's comms.
 
-    scripts/browser-lock.sh scripts/to.sh 600 pixi run -e bokeh python manual_tests/holoviews_hybrid/jupyter_check.py \
+    scripts/browser-lock.sh scripts/to.sh 600 pixi run python manual_tests/holoviews_hybrid/jupyter_check.py \
         --jupyter /path/to/venv/bin/jupyter [--rows 200000] [--budget 30000]
 
-Needs a Jupyter whose kernel imports the bokeh environment's packages (a venv made with
+Needs a Jupyter whose kernel imports the default pixi environment's packages (a venv made with
 ``--system-site-packages`` from its Python, with jupyterlab and ipykernel installed), as the
 pixi environment has no Jupyter. Starts JupyterLab on a free port, runs a notebook that shows
 ``pn.pane.HoloViews`` of a Points element above a lowered server_threshold, then in the page:
@@ -33,7 +33,6 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
-RS_PYTHON = REPO / "crates" / "datashader-py" / "python"
 sys.path[:0] = [str(REPO / "tests"), str(TESTS)]
 
 from browser_utils import GPU_ARGS
@@ -41,7 +40,7 @@ from helpers import HELPER_JS
 
 SETUP = """
 import json, resource, sys
-sys.path[:0] = [{src}{rs!r}, {tests!r}]
+sys.path[:0] = [{src}{tests!r}]
 import pyviz_comms
 
 SIZES = []
@@ -110,7 +109,6 @@ def notebook(rows, budget, src=None):
     cells = [
         SETUP.format(
             src=f"{str(src)!r}, " if src else "",
-            rs=str(RS_PYTHON),
             tests=str(TESTS),
             rows=rows,
             hybrid=hybrid,

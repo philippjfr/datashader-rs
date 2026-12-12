@@ -18,5 +18,5 @@ test cap and must never become part of a test suite. Each run needs 24 GB availa
 3. Python datashader:
    `scripts/to.sh 3600 pixi run --frozen -e rust python -I benchmarks/scale_1e8/bench_datashader.py`
    (add `--mem` with `MALLOC_MMAP_THRESHOLD_=65536` for the memory column).
-4. Browser (needs `pixi run -e wasm build-wasm` first):
+4. Browser (needs `pixi run build-wasm` first):
    `scripts/browser-lock.sh scripts/to.sh 3600 pixi run --frozen -e js python benchmarks/scale_1e8/bench_browser.py`

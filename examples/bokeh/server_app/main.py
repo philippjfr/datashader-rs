@@ -1,6 +1,6 @@
 """Bokeh server app: DatashaderRenderer with widgets.
 
-    pixi run -e bokeh serve      # then open http://localhost:5080/server_app
+    pixi run serve      # then open http://localhost:5080/server_app
 
 Bokeh serves the extension bundle from /static/extensions/datashader_bokeh/.
 """

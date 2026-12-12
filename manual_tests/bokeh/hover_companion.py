@@ -2,7 +2,7 @@
 Bokeh's HoverTool, next to the DatashaderRenderer. Measures range change -> painted (median of
 5) and the first and a later mouse move -> tooltip shown.
 
-scripts/browser-lock.sh scripts/to.sh 900 pixi run -e bokeh python manual_tests/bokeh/hover_companion.py
+scripts/browser-lock.sh scripts/to.sh 900 pixi run python manual_tests/bokeh/hover_companion.py
 """
 
 import json

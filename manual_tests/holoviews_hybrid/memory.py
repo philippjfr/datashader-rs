@@ -1,6 +1,6 @@
 """Time and memory of building a DatashaderPointPlot above server_threshold, without a browser.
 
-    scripts/check-mem.sh 4 && scripts/to.sh 600 pixi run -e bokeh python manual_tests/holoviews_hybrid/memory.py \
+    scripts/check-mem.sh 4 && scripts/to.sh 600 pixi run python manual_tests/holoviews_hybrid/memory.py \
         --rows 10000000 [--context session|jupyter] [--trace]
 
 Builds the plot of ``served_run.py``'s element (three Gaussian clusters, a categorical colour,
@@ -25,12 +25,6 @@ import time
 import tracemalloc
 import types
 import weakref
-from pathlib import Path
-
-REPO = Path(__file__).resolve().parents[2]
-RS_PYTHON = REPO / "crates" / "datashader-py" / "python"
-if (RS_PYTHON / "datashader_rs").exists():
-    sys.path.insert(0, str(RS_PYTHON))
 
 MB = 1 << 20
 

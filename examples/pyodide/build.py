@@ -1,7 +1,7 @@
 """Stage the Pyodide example in dist/: the page, app.py and a locally built datashader-bokeh wheel.
 
-    pixi run -e bokeh build-pyodide
-    pixi run -e bokeh serve-pyodide     # then open http://localhost:5086/
+    pixi run build-pyodide-bokeh
+    pixi run serve-pyodide-bokeh     # then open http://localhost:5086/
 
 The page installs the wheel with micropip, so it has to be served over http; Pyodide, its
 packages, Bokeh and BokehJS come from their CDNs and PyPI.

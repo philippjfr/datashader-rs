@@ -2,7 +2,7 @@
 DatashaderPointPlot on the main thread.
 
 Needs examples/pyodide/fetal_atlas/dist built with a local copy of the data
-(`pixi run -e bokeh build-pyodide-atlas --data <fetal_atlas_umap.parq>`) and network access to
+(`pixi run build-pyodide-atlas --data <fetal_atlas_umap.parq>`) and network access to
 the Pyodide CDN, PyPI and the Panel and Bokeh CDNs; deselected unless `-m slow`. Prints the
 time to each step and the memory in use, for the PR's numbers.
 """
@@ -44,7 +44,7 @@ TITLE_JS = "() => window.__ds().view.model.title.text"
 @pytest.fixture(scope="module")
 def site():
     if not (DIST / "index.html").exists():
-        pytest.skip("examples/pyodide/fetal_atlas/dist not built (pixi run -e bokeh build-pyodide-atlas)")
+        pytest.skip("examples/pyodide/fetal_atlas/dist not built (pixi run build-pyodide-atlas)")
     if not (DIST / "fetal_atlas_umap.parq").exists():
         pytest.skip("no local data: build with --data <fetal_atlas_umap.parq>")
     url, _, srv = static_server(DIST)

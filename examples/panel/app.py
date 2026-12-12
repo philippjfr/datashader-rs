@@ -1,6 +1,6 @@
 """Demo: datashader.js through a Panel JSComponent. Serve with `panel serve app.py`.
 
-Also converts to a static Pyodide app (`pixi run -e panel build-pyodide`)."""
+Also converts to a static Pyodide app (`pixi run build-pyodide-panel`)."""
 
 import os
 import sys

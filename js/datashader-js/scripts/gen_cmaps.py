@@ -7,8 +7,8 @@ and Elevation), so that `cmap: 'viridis'` interpolates the same stops as
 from datashader's copies, stay available as `mpl_<name>`; magma has no datashader or colorcet
 counterpart and comes from matplotlib under its own name.
 
-Run from the repository root with the pixi `panel` environment (datashader, colorcet and
-matplotlib): `pixi run -e panel gen-cmaps`.
+Run from the repository root with the default pixi environment (datashader, colorcet and
+matplotlib): `pixi run gen-cmaps`.
 """
 
 import base64

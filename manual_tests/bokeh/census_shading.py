@@ -1,10 +1,10 @@
 """Screenshots of the 2010 census (306.7M people) in a server-mode DatashaderRenderer with each
 count_cat shading, at a few cities.
 
-Two steps, as datashader_rs and playwright live in different pixi environments:
+Two steps (aggregate once, then shade in Chromium):
 
-    pixi run -e rust python manual_tests/bokeh/census_shading.py frames OUT
-    scripts/browser-lock.sh scripts/to.sh 600 pixi run -e bokeh \\
+    pixi run python manual_tests/bokeh/census_shading.py frames OUT
+    scripts/browser-lock.sh scripts/to.sh 600 pixi run \\
         python manual_tests/bokeh/census_shading.py shoot OUT
 
 ``frames`` aggregates every city by race from ``CENSUS_DATA`` (default ~/data/census/npy, the
