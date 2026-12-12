@@ -11,12 +11,12 @@ test cap and must never become part of a test suite. Each run needs 24 GB availa
    into `target-a` and `target-b`, `run.sh BIN [POINTS]` runs both builds and a memory pass:
 
    ```
-   cd manual_tests/bench-1e8/rust && ../../../to.sh 3000 ./build.sh
+   cd manual_tests/bench-1e8/rust && ../../.scripts/to.sh 3000 ./build.sh
    ./run.sh cpu        # also: cuda, wgpu, index, selection
    LD_LIBRARY_PATH=/usr/local/cuda/lib64 ./run.sh cuda   # NVRTC from the CUDA toolkit
    ```
 3. Python datashader:
-   `./to.sh 3600 pixi run --frozen -e rust python -I manual_tests/bench-1e8/bench_datashader.py`
+   `scripts/to.sh 3600 pixi run --frozen -e rust python -I manual_tests/bench-1e8/bench_datashader.py`
    (add `--mem` with `MALLOC_MMAP_THRESHOLD_=65536` for the memory column).
 4. Browser (needs `pixi run -e wasm build-wasm` first):
-   `scripts/browser-lock.sh ./to.sh 3600 pixi run --frozen -e js python manual_tests/bench-1e8/bench_browser.py`
+   `scripts/browser-lock.sh scripts/to.sh 3600 pixi run --frozen -e js python manual_tests/bench-1e8/bench_browser.py`

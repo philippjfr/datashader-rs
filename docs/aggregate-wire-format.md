@@ -79,7 +79,7 @@ reverse order.
 The encoder default is shuffle and deflate at level 1 for every dtype. Delta is in the
 format but off by default: on the sparse grids typical of point data it turns runs of zeros
 into noise and makes the payload 1.5-3x larger (numbers in
-`docs/notes/aggregate-wire-format.md`). The decoded values are bit-identical to the encoded
+`docs/notes/aggregate-wire-benchmarks.md`). The decoded values are bit-identical to the encoded
 ones whichever filters are used, NaN payloads and -0.0 included.
 
 ## Validation
