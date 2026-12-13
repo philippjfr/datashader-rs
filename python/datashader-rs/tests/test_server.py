@@ -320,20 +320,50 @@ def test_encode_round_trip(dtype, codec, filters):
 
 
 def test_service_zstd_and_codec_negotiation(df):
+    both = ["zstd", "deflate"]
     svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="zstd")
-    agg, header = decode_aggregate(svc.handle(request("mean", "v")))
+    agg, header = decode_aggregate(svc.handle({**request("mean", "v"), "codecs": both}))
     assert header["codec"] == "zstd"
-    # Client advertising only deflate gets deflate even when the service defaults to zstd.
-    agg2, header2 = decode_aggregate(svc.handle({**request("mean", "v"), "codecs": ["deflate"]}))
-    assert header2["codec"] == "deflate"
-    np.testing.assert_array_equal(agg, agg2)
-    # Explicit negotiated codec on the request overrides the service default.
+    # A client that doesn't list zstd, or predates negotiation and sends no codecs, gets deflate.
+    for extra in ({"codecs": ["deflate"]}, {}, {"codec": "zstd"}):
+        agg2, header2 = decode_aggregate(svc.handle({**request("mean", "v"), **extra}))
+        assert header2["codec"] == "deflate"
+        np.testing.assert_array_equal(agg, agg2)
+    # A negotiated zstd request gets zstd from a deflate service; no other request codec is honoured.
     svc_def = AggregationService(df["x"], df["y"], {"v": df["v"]})
-    agg3, header3 = decode_aggregate(svc_def.handle({**request("mean", "v"), "codec": "zstd"}))
-    assert header3["codec"] == "zstd"
-    np.testing.assert_array_equal(agg, agg3)
+    cases = [
+        ({"codec": "zstd", "codecs": both}, "zstd"),
+        ({"codec": "zstd"}, "deflate"),
+        ({"codec": "zstd", "codecs": ["deflate"]}, "deflate"),
+        ({"codec": "none"}, "deflate"),
+        ({"codec": "none", "codecs": ["none"]}, "deflate"),
+    ]
+    for extra, expected in cases:
+        agg3, header3 = decode_aggregate(svc_def.handle({**request("mean", "v"), **extra}))
+        assert header3["codec"] == expected, extra
+        np.testing.assert_array_equal(agg, agg3)
+    svc_none = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="none")
+    _, header4 = decode_aggregate(svc_none.handle({**request("mean", "v"), "codecs": ["deflate"]}))
+    assert header4["codec"] == "none"
     with pytest.raises(ValueError, match="unknown codec"):
         AggregationService(df["x"], df["y"], codec="brotli")
+
+
+def test_service_level_applies_to_its_own_codec(df, monkeypatch):
+    import datashader_rs.server as server
+
+    levels = []
+    real = server.encode_aggregate
+
+    def spy(*args, codec, level, **kwargs):
+        levels.append((codec, level))
+        return real(*args, codec=codec, level=level, **kwargs)
+
+    monkeypatch.setattr(server, "encode_aggregate", spy)
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="zstd", level=19)
+    svc.handle({**request("mean", "v"), "codecs": ["zstd", "deflate"]})
+    svc.handle(request("mean", "v"))
+    assert levels == [("zstd", 19), ("deflate", None)]
 
 
 def test_encode_rejects_mismatches():

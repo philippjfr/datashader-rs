@@ -2,7 +2,7 @@
 
 ## (unreleased)
 
-- `DatashaderRenderer(server_codec="zstd")` sends server-mode aggregates as zstd, 1-27% smaller than deflate, when the browser has loaded datashader-wasm's decoder (requests list the codecs the browser decodes in `codecs`) and Python has an encoder (datashader-rs, or Python 3.14+); otherwise as deflate, the default. The negotiated codec reaches the aggregation callback as the request's `codec`. `datashader_bokeh.wire` encodes and decodes zstd frames.
+- `DatashaderRenderer(server_codec="zstd")` sends server-mode aggregates as zstd, 1-27% smaller than deflate, when the browser has loaded datashader-wasm's decoder (requests list the codecs the browser decodes in `codecs`) and Python has an encoder (datashader-rs, or Python 3.14+); otherwise as deflate, the default. When the renderer picks zstd, the request it passes to the aggregation callback has `codec: "zstd"`; otherwise the request has no `codec` and leaves zstd out of `codecs`, so an `AggregationService` behind it keeps its own codec. `datashader_bokeh.wire` encodes and decodes zstd frames.
 
 ## 0.1.0 (2026-12-10)
 

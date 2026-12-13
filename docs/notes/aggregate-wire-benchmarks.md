@@ -149,20 +149,22 @@ the 76.8 MB count_cat frame); running it in the decode Worker costs nothing extr
 Encode, transfer at the given bandwidth, and decode in Chromium's decode Worker, at
 1600x1200. Positive differences mean zstd is slower.
 
-| case (1600x1200) | 100 Mbit/s deflate | 100 Mbit/s zstd | 25 Mbit/s zstd - deflate | 100 Mbit/s zstd - deflate | 1 Gbit/s zstd - deflate |
-|---|---:|---:|---:|---:|---:|
-| 1e6 count | 28.2 ms | 30.3 ms | -5.9 ms | +2.0 ms | +4.4 ms |
-| 1e6 mean f64 | 191.3 ms | 195.5 ms | -36.8 ms | +4.2 ms | +16.5 ms |
-| 1e6 mean f32 | 141.6 ms | 144.0 ms | -22.8 ms | +2.4 ms | +9.9 ms |
-| 1e6 count_cat | 108.2 ms | 150.1 ms | -3.4 ms | +41.8 ms | +55.4 ms |
-| 1e6 color_sum | 157.2 ms | 161.6 ms | -35.3 ms | +4.3 ms | +16.2 ms |
-| 1e7 count | 48.3 ms | 50.4 ms | -3.7 ms | +2.1 ms | +3.9 ms |
-| 1e7 mean f64 | 349.4 ms | 350.4 ms | -45.5 ms | +0.9 ms | +14.9 ms |
-| 1e7 mean f32 | 213.1 ms | 214.1 ms | -18.7 ms | +1.0 ms | +6.9 ms |
-| 1e7 count_cat | 180.9 ms | 213.4 ms | -46.9 ms | +32.4 ms | +56.2 ms |
-| 1e7 color_sum | 308.1 ms | 311.6 ms | -32.4 ms | +3.5 ms | +14.3 ms |
+| case (1600x1200) | 100 Mbit/s deflate | 100 Mbit/s zstd | 25 Mbit/s zstd - deflate | 100 Mbit/s zstd - deflate | 1 Gbit/s zstd - deflate | break-even |
+|---|---:|---:|---:|---:|---:|---:|
+| 1e6 count | 28.2 ms | 30.3 ms | -5.9 ms | +2.0 ms | +4.4 ms | 57 Mbit/s |
+| 1e6 mean f64 | 191.3 ms | 195.5 ms | -36.8 ms | +4.2 ms | +16.5 ms | 77 Mbit/s |
+| 1e6 mean f32 | 141.6 ms | 144.0 ms | -22.8 ms | +2.4 ms | +9.9 ms | 78 Mbit/s |
+| 1e6 count_cat | 108.2 ms | 150.1 ms | -3.4 ms | +41.8 ms | +55.4 ms | 27 Mbit/s |
+| 1e6 color_sum | 157.2 ms | 161.6 ms | -35.3 ms | +4.3 ms | +16.2 ms | 75 Mbit/s |
+| 1e7 count | 48.3 ms | 50.4 ms | -3.7 ms | +2.1 ms | +3.9 ms | 48 Mbit/s |
+| 1e7 mean f64 | 349.4 ms | 350.4 ms | -45.5 ms | +0.9 ms | +14.9 ms | 95 Mbit/s |
+| 1e7 mean f32 | 213.1 ms | 214.1 ms | -18.7 ms | +1.0 ms | +6.9 ms | 87 Mbit/s |
+| 1e7 count_cat | 180.9 ms | 213.4 ms | -46.9 ms | +32.4 ms | +56.2 ms | 45 Mbit/s |
+| 1e7 color_sum | 308.1 ms | 311.6 ms | -32.4 ms | +3.5 ms | +14.3 ms | 77 Mbit/s |
 
-zstd wins only on slow links (25 Mbit/s and below); on a 100 Mbit/s link it is 1-4 ms behind
+zstd wins on slow links. The break-even column is the bandwidth at which the two take the
+same time (the difference is linear in 1/bandwidth): about 27-57 Mbit/s for count_cat and count,
+75-95 Mbit/s for mean and color_sum. On a 100 Mbit/s link it is 1-4 ms behind
 on most frames and 32-42 ms behind on count_cat, and further behind on faster links, because
 the browser decode time it adds outweighs the bytes it saves. So
 `DatashaderRenderer.server_codec` and `AggregationService(codec=)` default to deflate and

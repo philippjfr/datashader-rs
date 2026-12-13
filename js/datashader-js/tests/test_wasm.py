@@ -269,3 +269,43 @@ def test_zstd_wire_decode_main_and_worker(ds_page):
         assert got["main"] == got["worker"], case["name"]
         assert got["main"] == case["values"], case["name"]
     assert ds_page.errors == []
+
+
+def test_zstd_worker_init_failure_falls_back(ds_page):
+    """A decode Worker that can't instantiate the zstd module decodes zstd on the main thread."""
+    import json
+
+    from conftest import MODULE
+
+    if not MODULE.startswith("src/"):
+        pytest.skip("needs the src/ modules to swap the wire WASM loader")
+    enable_wasm(ds_page)
+    wire_dir = FIXTURES / "aggregate-wire"
+    manifest = json.loads((wire_dir / "manifest.json").read_text())
+    case = next(c for c in manifest if c["options"].get("codec") == "zstd")
+    res = ds_page.evaluate(
+        """async (bytes) => {
+          const wire = await import(new URL('/src/aggregate_wire.js', location.href).href);
+          const real = await ds.wasmModule();
+          // A valid module without the ds_zstd_* exports: the Worker can't use it.
+          const empty = await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+          wire.setWireWasmLoader(async () => ({
+            decompressZstd: (src, limit) => real.decompressZstd(src, limit),
+            compiledModule: () => empty,
+          }));
+          try {
+            const buf = new Uint8Array(bytes);
+            const out = [];
+            for (let i = 0; i < 2; i++) {
+              const got = await ds.decodeAggregate(buf, {worker: true});
+              out.push(Array.from(got.data, (v) => (Number.isNaN(v) ? null : v)));
+            }
+            return out;
+          } finally {
+            wire.setWireWasmLoader(ds.wasmModule);
+          }
+        }""",
+        list((wire_dir / case["file"]).read_bytes()),
+    )
+    assert res == [case["values"], case["values"]]
+    assert ds_page.errors == []

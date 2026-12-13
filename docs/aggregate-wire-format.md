@@ -76,8 +76,9 @@ reverse order.
 - **deflate** (codec 1): a zlib stream (RFC 1950), which the browser reads natively with
   `DecompressionStream('deflate')`.
 - **zstd** (codec 2): a Zstandard stream (RFC 8878) of one or more concatenated frames.
-  Readers must accept several frames: the native encoder (libzstd) compresses payloads of
-  4 MiB and above in 2 MiB pieces on the rayon pool, each its own frame. datashader-js decodes
+  Readers must accept several frames, and skip skippable frames (RFC 8878 3.1.2): the native
+  encoder (libzstd) compresses payloads of 4 MiB and above in 2 MiB pieces on the rayon pool,
+  each its own frame. datashader-js decodes
   it with datashader-wasm (ruzstd), on the main thread or in the decode Worker, and rejects
   codec 2 with a clear error when datashader-wasm is not loaded.
 
@@ -96,17 +97,24 @@ In datashader-bokeh's server mode the browser adds `codecs` to each `aggregate_r
 codecs it can decode in order of preference: `["zstd", "deflate"]` once the datashader-wasm
 decoder has loaded, `["deflate"]` otherwise. The renderer answers with zstd only when
 `DatashaderRenderer(server_codec="zstd")` opts in, the request lists `"zstd"` and Python has
-a zstd encoder (datashader-rs, `zstandard` or Python 3.14's `compression.zstd`); otherwise
-with deflate. It passes its choice to the aggregation callback as `codec` in the request.
+a zstd encoder (datashader-rs or Python 3.14's `compression.zstd`); otherwise with deflate.
+When it picks zstd it passes `codec: "zstd"` to the aggregation callback in the request;
+otherwise the request has no `codec` and its `codecs` leave out `"zstd"`.
 
-`AggregationService(codec="zstd")` (and `ParquetAggregationService`) follow the same rule: a
-request with `codec` set gets that codec, a request whose `codecs` leaves out `"zstd"` gets
-deflate, and a request with neither gets the service's codec.
+`AggregationService` (and `ParquetAggregationService`) treat requests as untrusted and follow
+the same rule. zstd goes only to a request whose `codecs` lists `"zstd"`: a service built with
+`codec="zstd"` answers any other request, including one without `codecs`, with deflate. A
+request with `codec: "zstd"` and `"zstd"` in `codecs` gets zstd from a service of any codec.
+Every other `codec` value on a request is ignored, so a client can never ask for `"none"`.
 
 zstd stays opt-in. It makes payloads 1-27% smaller and is faster to encode, but in Chromium
 the WASM decoder takes about twice as long as `DecompressionStream('deflate')`, which costs
-more than the saved bytes on links of 100 Mbit/s and faster; it wins on slow links and for
-Python clients.
+more than the saved bytes on links of 100 Mbit/s and faster. It breaks even between about
+27 Mbit/s (count_cat) and 95 Mbit/s (mean f64), depending on the frame, and it wins for
+Python clients. The WASM decoder also decodes into WebAssembly memory, which never shrinks: after a
+zstd frame the page keeps memory about the size of the largest decoded frame, once on the
+main thread and once in the decode Worker (about 80 MB each after a 1600x1200 count_cat frame
+of 10 categories). Deflate decodes into ordinary JS buffers.
 
 ## Validation
 

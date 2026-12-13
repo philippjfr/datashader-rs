@@ -439,10 +439,13 @@ class AggregationService:
     a few more points than the view.
 
     ``codec`` is the wire codec of the responses: ``"deflate"`` (the default), ``"zstd"`` or
-    ``"none"``, at ``level`` (``None`` picks the codec's default). With ``"zstd"``, a request
-    whose ``codecs`` list leaves out ``"zstd"`` gets deflate, so browsers without the
-    datashader-wasm decoder still read the response; a request with ``codec`` set (as
-    datashader-bokeh's renderer sends after negotiating) gets that codec.
+    ``"none"``, at ``level`` (``None`` picks the codec's default; ``level`` applies only to
+    that codec). zstd goes only to requests whose ``codecs`` list includes ``"zstd"``: with
+    ``codec="zstd"``, any other request (including one without ``codecs``) gets deflate, so
+    clients without the datashader-wasm decoder still read the response. A request may also
+    carry ``codec: "zstd"`` together with such a ``codecs`` list (as datashader-bokeh's
+    renderer sends after negotiating) to get zstd from a service of another codec. Any other
+    ``codec`` value on a request is ignored.
     """
 
     def __init__(
@@ -660,9 +663,13 @@ class AggregationService:
         return self._encode(agg, req, req.x_range, req.y_range)
 
     def _codec_for(self, req: AggregateRequest) -> str:
-        if req.codec is not None:
-            return req.codec
-        if self.codec == "zstd" and req.codecs is not None and "zstd" not in req.codecs:
+        # Requests are untrusted: a client may only opt in to zstd, and only by listing it in
+        # ``codecs``. It can never ask for "none", and a request without ``codecs`` comes from a
+        # client that may predate codec 2, so it gets deflate.
+        zstd_ok = req.codecs is not None and "zstd" in req.codecs
+        if req.codec == "zstd" and zstd_ok:
+            return "zstd"
+        if self.codec == "zstd" and not zstd_ok:
             return "deflate"
         return self.codec
 
@@ -685,7 +692,7 @@ class AggregationService:
                 y_range,
                 id=req.id,
                 codec=codec,
-                level=self.level,
+                level=self.level if codec == self.codec else None,
                 ncat=agg.ncat,
             )
         if agg.dtype.kind == "f" and agg.dtype != self.value_dtype:
@@ -697,7 +704,7 @@ class AggregationService:
             y_range,
             id=req.id,
             codec=codec,
-            level=self.level,
+            level=self.level if codec == self.codec else None,
         )
 
     def _columns_for(self, reduction: str, column: str | None):

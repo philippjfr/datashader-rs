@@ -732,11 +732,17 @@ class DatashaderRenderer(Renderer):
             checked["summary"] = "color_sum"
             checked["color_key"] = [[int(v) for v in c] for c in request["color_key"]]
         raw_codecs = request.get("codecs")
+        codecs = ["deflate"]
         if isinstance(raw_codecs, list) and all(isinstance(c, str) for c in raw_codecs):
-            checked["codecs"] = [c for c in raw_codecs if c in CODECS]
-        checked["codec"] = (
-            "zstd" if self.server_codec == "zstd" and "zstd" in checked.get("codecs", ()) and has_zstd() else "deflate"
-        )
+            codecs = [c for c in raw_codecs if c in CODECS]
+        # A compute callback that hands the request to an AggregationService gets zstd only when
+        # this renderer picked it; otherwise "zstd" is dropped so the service keeps its own codec
+        # (falling back to deflate if that is zstd).
+        if self.server_codec == "zstd" and "zstd" in codecs and has_zstd():
+            checked["codec"] = "zstd"
+        else:
+            codecs = [c for c in codecs if c != "zstd"]
+        checked["codecs"] = codecs
         size = capped_frame_size(
             width,
             height,

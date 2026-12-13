@@ -215,19 +215,39 @@ async function decodePayload(payload, plan, inflateFn, zstdFn, unshuffleFn) {
 
 // Raw WASM zstd decompression inside the Blob URL decode worker, which instantiates the
 // compiled WebAssembly.Module directly without wasm-bindgen JS glue. Self-contained so its
-// source can be stringified into the worker.
+// source can be stringified into the worker. If the module can't be instantiated, or an
+// instance traps (which may leave its allocator inconsistent), the decoder stays off and its
+// errors start with "aggregate decode worker failed", so the job decodes on the main thread.
 function makeWorkerZstd() {
   let exports = null;
+  let broken = null;
+  const fail = (why) => new Error(`aggregate decode worker failed: zstd WASM decoder ${why}`);
   const init = (mod) => {
-    if (exports) return;
-    const imports = {};
-    for (const { module, name, kind } of WebAssembly.Module.imports(mod)) {
-      if (kind === 'function') (imports[module] ??= {})[name] = () => {};
+    if (exports || broken) return;
+    try {
+      const imports = {};
+      for (const { module, name, kind } of WebAssembly.Module.imports(mod)) {
+        if (kind === 'function') (imports[module] ??= {})[name] = () => {};
+      }
+      const ex = new WebAssembly.Instance(mod, imports).exports;
+      if (typeof ex.ds_zstd_decompress !== 'function') throw new Error('it has no ds_zstd_decompress export');
+      exports = ex;
+    } catch (err) {
+      broken = `could not be instantiated: ${err instanceof Error ? err.message : err}`;
     }
-    exports = new WebAssembly.Instance(mod, imports).exports;
   };
   const decompress = (payload, limit) => {
-    if (!exports) throw new Error('zstd WASM decoder is not initialized in decode worker');
+    if (!exports) throw fail(broken ?? 'is not initialized');
+    try {
+      return decompressWith(payload, limit);
+    } catch (err) {
+      if (!(err instanceof WebAssembly.RuntimeError)) throw err;
+      exports = null;
+      broken = `trapped: ${err.message}`;
+      throw fail(broken);
+    }
+  };
+  const decompressWith = (payload, limit) => {
     const { memory, ds_zstd_alloc, ds_zstd_free, ds_zstd_decompress } = exports;
     const errCap = 256;
     const srcPtr = payload.length ? ds_zstd_alloc(payload.length) : 0;

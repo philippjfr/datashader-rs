@@ -404,7 +404,7 @@ pub struct EncodeOptions {
 
 impl Codec {
     /// The default compression level. Deflate uses 2: zlib-rs's level 1 is zlib-ng's quick
-    /// strategy, which writes 15-50% larger aggregates than level 2 for a small time saving.
+    /// strategy, which writes aggregates 12% to over 2x larger than level 2 for a small time saving.
     pub fn default_level(self) -> u32 {
         match self {
             Codec::None => 0,

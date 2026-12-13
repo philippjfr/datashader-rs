@@ -107,8 +107,14 @@ def test_renderer_codec_negotiation():
         pytest.skip("zstd encoder not available")
     base = {"id": 1, "x_range": [0, 1], "y_range": [0, 2], "width": 3, "height": 2, "agg": "count"}
     # Renderer opting in to zstd uses it only when the request lists "zstd".
+    seen = []
+
+    def answer(req):
+        seen.append((req.get("codec"), req["codecs"]))
+        return np.full((req["height"], req["width"]), 5, np.uint32)
+
     r = DatashaderRenderer(x="x", y="y", aggregation="server", server_codec="zstd")
-    r.on_aggregate_request(lambda req: np.full((req["height"], req["width"]), 5, np.uint32))
+    r.on_aggregate_request(answer)
     r.set_from_json("aggregate_request", {**base, "codecs": ["zstd", "deflate"]})
     assert read_header(r.aggregate_response)["codec"] == "zstd"
     # Client without zstd (or legacy client omitting codecs) gets deflate.
@@ -118,9 +124,31 @@ def test_renderer_codec_negotiation():
     assert read_header(r.aggregate_response)["codec"] == "deflate"
     # Renderer set to deflate always sends deflate even if the client advertises zstd.
     r_def = DatashaderRenderer(x="x", y="y", aggregation="server", server_codec="deflate")
-    r_def.on_aggregate_request(lambda req: np.full((req["height"], req["width"]), 5, np.uint32))
+    r_def.on_aggregate_request(answer)
     r_def.set_from_json("aggregate_request", {**base, "codecs": ["zstd", "deflate"]})
     assert read_header(r_def.aggregate_response)["codec"] == "deflate"
+    # The callback sees "codec" only when the renderer picked zstd, and "zstd" in "codecs" only
+    # then, so an AggregationService behind it keeps its own codec otherwise.
+    assert seen == [("zstd", ["zstd", "deflate"]), (None, ["deflate"]), (None, ["deflate"]), (None, ["deflate"])]
+
+
+def test_renderer_leaves_service_codec_alone():
+    pytest.importorskip("datashader_rs")
+    from datashader_rs import AggregationService
+
+    rng = np.random.default_rng(0)
+    x, y = rng.random(1000), rng.random(1000)
+    base = {"id": 1, "x_range": [0, 1], "y_range": [0, 1], "width": 3, "height": 2, "agg": "count"}
+    for svc_codec, renderer_codec, expected in [
+        ("none", "deflate", "none"),
+        ("zstd", "deflate", "deflate"),
+        ("deflate", "zstd", "zstd"),
+    ]:
+        svc = AggregationService(x, y, codec=svc_codec)
+        r = DatashaderRenderer(x="x", y="y", aggregation="server", server_codec=renderer_codec)
+        r.on_aggregate_request(svc.handle)
+        r.set_from_json("aggregate_request", {**base, "codecs": ["zstd", "deflate"]})
+        assert read_header(r.aggregate_response)["codec"] == expected, (svc_codec, renderer_codec)
 
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
@@ -154,3 +182,17 @@ def test_shared_fixtures(case):
         ncat=header["ncat"] if header["agg"] in ("predominance", "entropy_count", "color_sum") else None,
     )
     assert again[:96] == buf[:80] + again[80:96] and np.array_equal(decode_aggregate(again)[1], arr, equal_nan=True)
+
+
+ZSTD_CASES = [c for c in MANIFEST if c["options"].get("codec") == "zstd"]
+
+
+@pytest.mark.parametrize("case", ZSTD_CASES, ids=[c["name"] for c in ZSTD_CASES])
+def test_shared_zstd_fixtures_stdlib(case, monkeypatch):
+    """Python 3.14's compression.zstd, the fallback without datashader-rs, reads every zstd
+    fixture (multi-frame ones included) and its frames decode back to the same values."""
+    stdlib_zstd = pytest.importorskip("compression.zstd", reason="compression.zstd needs Python 3.14+")
+    import datashader_bokeh.wire as wire
+
+    monkeypatch.setattr(wire, "_zstd_backend", lambda: ("stdlib", stdlib_zstd))
+    test_shared_fixtures(case)
