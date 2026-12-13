@@ -17,7 +17,7 @@ exclude = ["pkg", "tests/node", "scripts", "package.json"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-datashader-core = { workspace = true }
+datashader-core = { workspace = true, features = ["zstd-decode"] }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 

@@ -2,6 +2,10 @@
 
 Released on npm only (the Rust crate has `publish = false`; Rust users depend on `datashader-core`).
 
+## (unreleased)
+
+- `decompressZstd(payload, expectedBytes)` decodes the zstd payload of an aggregate wire frame (codec 2, one or more frames) and rejects corrupt, truncated or oversized streams. `compiledModule()` returns the compiled `WebAssembly.Module`, which datashader-js's decode Worker instantiates to decode zstd off the main thread. The decoder adds 76 KB to the .wasm (28 KB gzipped).
+
 ## 0.1.0 (2026-12-09)
 
 First release.

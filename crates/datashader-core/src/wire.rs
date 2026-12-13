@@ -111,6 +111,8 @@ code_enum! {
         None = 0 => "none",
         /// zlib-wrapped deflate (RFC 1950), what `DecompressionStream('deflate')` reads.
         Deflate = 1 => "deflate",
+        /// Zstandard stream (RFC 8878), one or more frames.
+        Zstd = 2 => "zstd",
     }
 }
 
@@ -393,23 +395,41 @@ impl Data {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodeOptions {
     pub codec: Codec,
-    /// Deflate level, 0-9.
+    /// Compression level: 0-9 for deflate, 0-22 for zstd (0 uses zstd's default, 3).
+    /// [`Codec::default_level`] gives the level [`EncodeOptions::new`] picks.
     pub level: u32,
     /// Filter bitmask; `None` picks [`EncodeOptions::default_filters`].
     pub filters: Option<u8>,
 }
 
-impl Default for EncodeOptions {
-    fn default() -> Self {
-        Self {
-            codec: Codec::Deflate,
-            level: 1,
-            filters: None,
+impl Codec {
+    /// The default compression level. Deflate uses 2: zlib-rs's level 1 is zlib-ng's quick
+    /// strategy, which writes 15-50% larger aggregates than level 2 for a small time saving.
+    pub fn default_level(self) -> u32 {
+        match self {
+            Codec::None => 0,
+            Codec::Deflate => 2,
+            Codec::Zstd => 1,
         }
     }
 }
 
+impl Default for EncodeOptions {
+    fn default() -> Self {
+        Self::new(Codec::Deflate)
+    }
+}
+
 impl EncodeOptions {
+    /// `codec` at its [`Codec::default_level`] with the default filters.
+    pub fn new(codec: Codec) -> Self {
+        Self {
+            codec,
+            level: codec.default_level(),
+            filters: None,
+        }
+    }
+
     /// Byte shuffle for every dtype. On sparse count grids delta makes deflate output 1.5-3x
     /// larger (it turns runs of zeros into noise at every edge), so it is opt-in.
     pub fn default_filters(_dtype: Dtype) -> u8 {
@@ -627,7 +647,8 @@ fn deflate(raw: &[u8], level: u32) -> Vec<u8> {
 /// block when `last`), or None if the encoder didn't finish it in a single call.
 ///
 /// The output buffer is sized past the worst-case expansion so one call always completes:
-/// miniz_oxide loses output when a sync flush is resumed after the buffer filled up mid-flush.
+/// resuming a sync flush after the buffer filled up mid-flush is where backends have lost
+/// output (miniz_oxide did), so a piece that needs a second call falls back to serial.
 #[cfg(feature = "parallel")]
 fn deflate_piece(piece: &[u8], level: u32, last: bool) -> Option<Vec<u8>> {
     use flate2::{Compress, FlushCompress, Status};
@@ -714,6 +735,79 @@ fn adler32_combine(first: u32, second: u32, len2: u64) -> u32 {
     ((b << 16) | a) as u32
 }
 
+/// Input bytes per independently compressed piece of a parallel zstd stream.
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+const ZSTD_PIECE: usize = 2 << 20;
+
+/// A Zstandard stream (RFC 8878) of `raw`.
+///
+/// Large payloads are compressed as independent concatenated frames on the rayon pool, which
+/// any RFC 8878 decoder (including `zstd` and `ruzstd`) reads as one stream.
+#[cfg(not(target_arch = "wasm32"))]
+fn zstd_compress(raw: &[u8], level: u32) -> Vec<u8> {
+    let level = level.min(22) as i32;
+    #[cfg(feature = "parallel")]
+    if raw.len() >= PAR_BYTES && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        let parts: Vec<Vec<u8>> = raw
+            .par_chunks(ZSTD_PIECE)
+            .map(|piece| zstd::bulk::compress(piece, level).expect("zstd compression failed"))
+            .collect();
+        let total: usize = parts.iter().map(Vec::len).sum();
+        let mut out = Vec::with_capacity(total);
+        for part in parts {
+            out.extend_from_slice(&part);
+        }
+        return out;
+    }
+    zstd::bulk::compress(raw, level).expect("zstd compression failed")
+}
+
+/// On wasm32 the pure-Rust encoder has a single level, whatever `level` asks for.
+#[cfg(target_arch = "wasm32")]
+fn zstd_compress(raw: &[u8], _level: u32) -> Vec<u8> {
+    ruzstd::encoding::compress_to_vec(raw, ruzstd::encoding::CompressionLevel::Fastest)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn zstd_decompress(payload: &[u8], expected: usize) -> Result<Vec<u8>, WireError> {
+    if payload.is_empty() {
+        return Err(invalid("corrupt zstd payload: empty stream"));
+    }
+    let mut dec = zstd::stream::read::Decoder::new(payload)
+        .map_err(|e| invalid(format!("corrupt zstd payload: {e}")))?;
+    let mut out = vec![0u8; expected];
+    let mut written = 0;
+    while written < expected {
+        match dec.read(&mut out[written..]) {
+            Ok(0) => break,
+            Ok(n) => written += n,
+            Err(e) => return Err(invalid(format!("corrupt zstd payload: {e}"))),
+        }
+    }
+    let mut extra = [0u8; 1];
+    match dec.read(&mut extra) {
+        Ok(0) => {}
+        Ok(_) => {
+            return Err(invalid(format!(
+                "payload decodes to more than {expected} bytes"
+            )))
+        }
+        Err(e) => return Err(invalid(format!("corrupt zstd payload: {e}"))),
+    }
+    if written != expected {
+        return Err(invalid(format!(
+            "payload decodes to {written} bytes, expected {expected}"
+        )));
+    }
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn zstd_decompress(payload: &[u8], expected: usize) -> Result<Vec<u8>, WireError> {
+    crate::zstd_decode::decompress_zstd(payload, expected).map_err(invalid)
+}
+
 /// Encodes an aggregate. `data` is row-major `(height, width)` or `(height, width, ncat)`.
 pub fn encode(
     meta: &Meta,
@@ -750,6 +844,7 @@ pub fn encode(
     let payload = match options.codec {
         Codec::None => raw.into_owned(),
         Codec::Deflate => deflate(&raw, options.level.min(9)),
+        Codec::Zstd => zstd_compress(&raw, options.level),
     };
 
     let (lo, hi) = match data {
@@ -876,6 +971,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, WireError> {
                 .map_err(|e| invalid(format!("corrupt deflate payload: {e}")))?;
             out
         }
+        Codec::Zstd => zstd_decompress(payload, raw_len)?,
     };
     if raw.len() != raw_len {
         return Err(invalid(format!(
@@ -981,20 +1077,39 @@ mod tests {
         assert_eq!(span(DataRef::U32(&counts), ncat), serial);
         assert!(serial.1 > serial.0);
         for filters in [0, FILTER_SHUFFLE, FILTER_DELTA | FILTER_SHUFFLE] {
-            let opts = EncodeOptions {
-                codec: Codec::Deflate,
-                level: 1,
-                filters: Some(filters),
-            };
-            let bytes = encode(&m, DataRef::U32(&counts), &opts).unwrap();
-            // A plain zlib reader, which checks the combined Adler-32.
-            let mut raw = Vec::new();
-            ZlibDecoder::new(&bytes[HEADER_BYTES..])
-                .read_to_end(&mut raw)
-                .unwrap();
-            assert_eq!(raw.len(), counts.len() * 4);
-            let d = decode(&bytes).unwrap();
-            assert_eq!(d.data, Data::U32(counts.clone()), "filters {filters}");
+            for codec in [Codec::Deflate, Codec::Zstd] {
+                let opts = EncodeOptions {
+                    codec,
+                    level: 1,
+                    filters: Some(filters),
+                };
+                let bytes = encode(&m, DataRef::U32(&counts), &opts).unwrap();
+                if codec == Codec::Deflate {
+                    // A plain zlib reader, which checks the combined Adler-32.
+                    let mut raw = Vec::new();
+                    ZlibDecoder::new(&bytes[HEADER_BYTES..])
+                        .read_to_end(&mut raw)
+                        .unwrap();
+                    assert_eq!(raw.len(), counts.len() * 4);
+                } else {
+                    let payload = &bytes[HEADER_BYTES..];
+                    let first = zstd::zstd_safe::find_frame_compressed_size(payload).unwrap();
+                    assert!(first < payload.len(), "parallel zstd writes several frames");
+                    // The pure-Rust WASM decoder reads the multi-frame parallel zstd stream too.
+                    let raw = crate::zstd_decode::decompress_zstd(
+                        &bytes[HEADER_BYTES..],
+                        counts.len() * 4,
+                    )
+                    .unwrap();
+                    assert_eq!(raw.len(), counts.len() * 4);
+                }
+                let d = decode(&bytes).unwrap();
+                assert_eq!(
+                    d.data,
+                    Data::U32(counts.clone()),
+                    "{codec} filters {filters}"
+                );
+            }
         }
     }
 
@@ -1103,5 +1218,29 @@ mod tests {
         let n = corrupt.len();
         corrupt[n - 3] ^= 0xff;
         assert!(decode(&corrupt).is_err());
+
+        // zstd: corrupt payload, truncated payload, and oversized stream (decompression bomb).
+        let zopts = EncodeOptions {
+            codec: Codec::Zstd,
+            level: 1,
+            filters: Some(FILTER_SHUFFLE),
+        };
+        let zbytes = encode(&m, DataRef::U32(&[1, 2, 3, 4]), &zopts).unwrap();
+        assert_eq!(
+            decode(&zbytes).unwrap().data.as_u32().unwrap(),
+            &[1, 2, 3, 4]
+        );
+        let mut zcorrupt = zbytes.clone();
+        let zn = zcorrupt.len();
+        zcorrupt[zn - 2] ^= 0xff;
+        assert!(decode(&zcorrupt).is_err());
+        assert!(crate::zstd_decode::decompress_zstd(&zcorrupt[HEADER_BYTES..], 16).is_err());
+        // A valid zstd stream that decompresses to 64 KiB stuffed into a 16-byte frame header.
+        let big = zstd_compress(&vec![0u8; 65536], 1);
+        let mut zbomb = zbytes[..HEADER_BYTES].to_vec();
+        zbomb[88..96].copy_from_slice(&(big.len() as u64).to_le_bytes());
+        zbomb.extend_from_slice(&big);
+        assert!(decode(&zbomb).is_err());
+        assert!(crate::zstd_decode::decompress_zstd(&big, 16).is_err());
     }
 }

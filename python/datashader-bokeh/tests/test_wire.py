@@ -14,13 +14,14 @@ from datashader_bokeh.wire import (
     SHUFFLE,
     decode_aggregate,
     encode_aggregate,
+    has_zstd,
     read_header,
     with_id,
 )
 
 
 @pytest.mark.parametrize("filters", [0, SHUFFLE, DELTA | SHUFFLE])
-@pytest.mark.parametrize("codec", ["none", "deflate"])
+@pytest.mark.parametrize("codec", ["none", "deflate", "zstd"])
 @pytest.mark.parametrize(
     "agg,shape,dtype,size",
     [
@@ -31,6 +32,8 @@ from datashader_bokeh.wire import (
     ],
 )
 def test_round_trip(agg, shape, dtype, size, codec, filters):
+    if codec == "zstd" and not has_zstd():
+        pytest.skip("zstd encoder not available")
     if filters & DELTA and not agg.startswith("count"):
         filters = SHUFFLE
     rng = np.random.default_rng(0)
@@ -99,6 +102,27 @@ def test_renderer_answers_requests():
     assert len(seen) == 1
 
 
+def test_renderer_codec_negotiation():
+    if not has_zstd():
+        pytest.skip("zstd encoder not available")
+    base = {"id": 1, "x_range": [0, 1], "y_range": [0, 2], "width": 3, "height": 2, "agg": "count"}
+    # Renderer opting in to zstd uses it only when the request lists "zstd".
+    r = DatashaderRenderer(x="x", y="y", aggregation="server", server_codec="zstd")
+    r.on_aggregate_request(lambda req: np.full((req["height"], req["width"]), 5, np.uint32))
+    r.set_from_json("aggregate_request", {**base, "codecs": ["zstd", "deflate"]})
+    assert read_header(r.aggregate_response)["codec"] == "zstd"
+    # Client without zstd (or legacy client omitting codecs) gets deflate.
+    r.set_from_json("aggregate_request", {**base, "id": 2, "codecs": ["deflate"]})
+    assert read_header(r.aggregate_response)["codec"] == "deflate"
+    r.set_from_json("aggregate_request", {**base, "id": 3})
+    assert read_header(r.aggregate_response)["codec"] == "deflate"
+    # Renderer set to deflate always sends deflate even if the client advertises zstd.
+    r_def = DatashaderRenderer(x="x", y="y", aggregation="server", server_codec="deflate")
+    r_def.on_aggregate_request(lambda req: np.full((req["height"], req["width"]), 5, np.uint32))
+    r_def.set_from_json("aggregate_request", {**base, "codecs": ["zstd", "deflate"]})
+    assert read_header(r_def.aggregate_response)["codec"] == "deflate"
+
+
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text()) if FIXTURES.exists() else []
 
@@ -106,6 +130,8 @@ MANIFEST = json.loads((FIXTURES / "manifest.json").read_text()) if FIXTURES.exis
 @pytest.mark.parametrize("case", MANIFEST, ids=[c["name"] for c in MANIFEST])
 def test_shared_fixtures(case):
     """The numpy decoder reads datashader_rs's fixtures, and re-encoding them round-trips."""
+    if case["options"].get("codec") == "zstd" and not has_zstd():
+        pytest.skip("zstd decoder not available")
     buf = (FIXTURES / case["file"]).read_bytes()
     header, arr = decode_aggregate(buf)
     assert header["id"] == case["id"] and header["agg"] == case["reduction"]

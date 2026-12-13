@@ -94,11 +94,12 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
 
   const wire = await decodeAggregate(new ArrayBuffer(96));
   const id: bigint = wire.id;
+  const codec: 'none' | 'deflate' | 'zstd' = wire.codec;
   const values: Uint32Array | Float32Array | Float64Array = wire.data;
   const served = await aggregateFromWire(new Uint8Array(96));
   const span: [number, number] = served.wire.span;
   shade(served);
-  void id, values, span;
+  void id, codec, values, span;
 }
 
 export function selections(expr: Float32Array): Uint8Array {

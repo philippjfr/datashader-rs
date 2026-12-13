@@ -41,7 +41,7 @@ from .selection import (
     encode_selection,
     hover_response,
 )
-from .wire import color_sums, encode_aggregate, sums_need_counts, with_id
+from .wire import CODECS, color_sums, encode_aggregate, has_zstd, sums_need_counts, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
@@ -322,6 +322,15 @@ class DatashaderRenderer(Renderer):
         "asks the server for a pixel's per-category counts (on_hover_request with cells); without that "
         "callback such frames are sent as counts. A pixel holding at least ncat points everywhere (where "
         "datashader's default color_baseline may not be 0) also gets the counts. None always sends counts.",
+    )
+    server_codec = Enum(
+        "deflate",
+        "zstd",
+        default="deflate",
+        help="Server mode: wire codec of the aggregates. 'deflate' (the default) is decoded natively by "
+        "every browser. 'zstd' (codec 2) makes them 1-27% smaller but takes about twice as long to decode in "
+        "the browser (with datashader-wasm), so it pays off on slow links; it is used when the browser has "
+        "loaded the WASM decoder and Python has a zstd encoder (datashader-rs or Python 3.14+), else deflate.",
     )
     max_client_bytes = Nullable(
         Int,
@@ -722,6 +731,12 @@ class DatashaderRenderer(Renderer):
         elif request.get("summary") == "color_sum" and self._color_sums_allowed(request, ncat, width, height):
             checked["summary"] = "color_sum"
             checked["color_key"] = [[int(v) for v in c] for c in request["color_key"]]
+        raw_codecs = request.get("codecs")
+        if isinstance(raw_codecs, list) and all(isinstance(c, str) for c in raw_codecs):
+            checked["codecs"] = [c for c in raw_codecs if c in CODECS]
+        checked["codec"] = (
+            "zstd" if self.server_codec == "zstd" and "zstd" in checked.get("codecs", ()) and has_zstd() else "deflate"
+        )
         size = capped_frame_size(
             width,
             height,
@@ -802,7 +817,15 @@ class DatashaderRenderer(Renderer):
                     sums = color_sums(result, request["color_key"])
                     if not sums_need_counts(sums[0], sums_ncat := np.shape(result)[2]):
                         result, agg, ncat = sums, "color_sum", sums_ncat
-                buf = encode_aggregate(result, agg, request["x_range"], request["y_range"], id=rid, ncat=ncat)
+                buf = encode_aggregate(
+                    result,
+                    agg,
+                    request["x_range"],
+                    request["y_range"],
+                    id=rid,
+                    codec=request.get("codec", "deflate"),
+                    ncat=ncat,
+                )
             self.aggregate_response = buf
             self.stage_counts["answers"] += 1
         for callback in getattr(self, "_answered_callbacks", ()):

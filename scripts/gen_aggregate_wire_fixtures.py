@@ -3,10 +3,15 @@ manifest with their decoded values, read by the Rust, Python and JS round-trip t
 
 Run with `pixi run -e rust python scripts/gen_aggregate_wire_fixtures.py` after changing
 the format; the encoder is deterministic, so unchanged code rewrites identical files.
+
+Cases with `frames` in the manifest hold a zstd payload split into that many independently
+compressed frames, as the parallel encoder writes for large payloads; the re-encode tests
+skip their byte comparison, since a small payload re-encodes as one frame.
 """
 
 import json
 import math
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +43,31 @@ def cases():
     yield "entropy_count", summary(cat, "entropy"), "entropy_count", {"ncat": 3}
     key = [(228, 26, 28), (55, 126, 184), (77, 175, 74)]
     yield "color_sum", color_sum(cat, key), "color_sum", {"ncat": 3}
+    yield "count_zstd", counts, "count", {"codec": "zstd"}
+    yield "count_cat_zstd", cat, "count_cat", {"codec": "zstd"}
+    yield "count_wrapping_delta_zstd", wrap, "count", {"codec": "zstd", "level": 3, "filters": 3}
+    yield "mean_f64_zstd", mean, "mean", {"codec": "zstd"}
+    yield "min_f64_zstd_no_filters", mn, "min", {"codec": "zstd", "filters": 0}
+    yield "color_sum_zstd", color_sum(cat, key), "color_sum", {"codec": "zstd", "ncat": 3}
+    yield "count_cat_zstd_frames", cat, "count_cat", {"codec": "zstd"}
+
+
+#: Cases whose zstd payload is written as several frames.
+FRAMES = {"count_cat_zstd_frames": 3}
+
+
+def split_frames(data, agg, reduction, x_range, y_range, opts, frames):
+    """`data` with its zstd payload recompressed as `frames` concatenated frames."""
+    raw_opts = {**opts, "codec": "none"}
+    raw = encode_aggregate(agg, reduction, x_range, y_range, **raw_opts)[96:]
+    step = -(-len(raw) // frames // 4) * 4
+    payload = b"".join(
+        encode_aggregate(
+            np.frombuffer(raw[i : i + step], "<u4").reshape(1, -1), "count", (0, 1), (0, 1), codec="zstd", filters=0
+        )[96:]
+        for i in range(0, len(raw), step)
+    )
+    return data[:88] + struct.pack("<Q", len(payload)) + payload
 
 
 def jsonable(v):
@@ -50,6 +80,8 @@ def main():
     for i, (name, agg, reduction, opts) in enumerate(cases()):
         x_range, y_range = (-1.5 * (i + 1), 2.25), (10.0, 10.0 + i + 0.5)
         data = encode_aggregate(agg, reduction, x_range, y_range, id=1000 + i, **opts)
+        if name in FRAMES:
+            data = split_frames(data, agg, reduction, x_range, y_range, opts, FRAMES[name])
         (OUT / f"{name}.dsag").write_bytes(data)
         flat = agg.ravel()
         if reduction in ("predominance", "entropy_count", "color_sum"):
@@ -76,6 +108,7 @@ def main():
                 "signbit": [bool(b) for b in np.signbit(flat)] if agg.dtype != np.uint32 else None,
                 "span": [jsonable(v) for v in span],
                 "options": opts,
+                **({"frames": FRAMES[name]} if name in FRAMES else {}),
             }
         )
     lines = ",\n".join(" " + json.dumps(entry) for entry in manifest)

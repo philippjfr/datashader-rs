@@ -4,8 +4,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const pkg = fileURLToPath(new URL('../pkg/', import.meta.url));
-const glue = readFileSync(pkg + 'datashader_wasm.js', 'utf8');
+let glue = readFileSync(pkg + 'datashader_wasm.js', 'utf8');
 const wasm = readFileSync(pkg + 'datashader_wasm_bg.wasm');
+
+// Expose the compiled WebAssembly.Module so Web Workers (such as datashader-js's decode worker)
+// can instantiate it via structured clone without re-fetching or duplicating the JS glue.
+if (!glue.includes('let wasmModule,')) throw new Error('unexpected wasm-bindgen glue: missing wasmModule');
+glue += '\nexport function compiledModule() { return wasmModule; }\n';
+writeFileSync(pkg + 'datashader_wasm.js', glue);
 
 // The inline entry is the same glue with the .wasm embedded as base64, for bundlers and
 // single-file pages that cannot resolve `new URL(..., import.meta.url)` to an asset.
@@ -23,6 +29,10 @@ writeFileSync(pkg + 'datashader_wasm_inline.js', glue.replace(urlExpr, '__inline
 // `[Symbol.dispose]` needs lib esnext.disposable, which would break type checks of consumers
 // on ES2022 libs; the method still exists at runtime.
 const dts = pkg + 'datashader_wasm.d.ts';
-writeFileSync(dts, readFileSync(dts, 'utf8').replace(/^\s*\[Symbol\.dispose\]\(\): void;\n/gm, ''));
+writeFileSync(
+    dts,
+    readFileSync(dts, 'utf8').replace(/^\s*\[Symbol\.dispose\]\(\): void;\n/gm, '') +
+        '\nexport function compiledModule(): WebAssembly.Module | undefined;\n',
+);
 writeFileSync(pkg + 'datashader_wasm_inline.d.ts', "export * from './datashader_wasm.js';\nexport { default } from './datashader_wasm.js';\n");
 console.log(`pkg ready: ${wasm.length} bytes of wasm`);

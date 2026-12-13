@@ -70,12 +70,15 @@ fn shared_fixtures_round_trip() {
         }
 
         let opts = &case["options"];
+        let codec = opts["codec"]
+            .as_str()
+            .map(|c| Codec::from_name(c).unwrap())
+            .unwrap_or(Codec::Deflate);
         let options = EncodeOptions {
-            codec: opts["codec"]
-                .as_str()
-                .map(|c| Codec::from_name(c).unwrap())
-                .unwrap_or(Codec::Deflate),
-            level: opts["level"].as_u64().unwrap_or(1) as u32,
+            codec,
+            level: opts["level"]
+                .as_u64()
+                .map_or(codec.default_level(), |l| l as u32),
             filters: opts["filters"].as_u64().map(|f| f as u8),
         };
         let meta = Meta {
@@ -87,10 +90,20 @@ fn shared_fixtures_round_trip() {
             x_range: h.x_range,
             y_range: h.y_range,
         };
-        assert_eq!(
-            encode(&meta, d.data.as_ref(), &options).unwrap(),
-            bytes,
-            "{name}"
-        );
+        let again = encode(&meta, d.data.as_ref(), &options).unwrap();
+        if case.get("frames").is_some() {
+            // Several frames written by hand; a small payload re-encodes as one frame.
+            assert_eq!(again[..88], bytes[..88], "{name}");
+            assert_eq!(decode(&again).unwrap().data, d.data, "{name}");
+        } else {
+            assert_eq!(again, bytes, "{name}");
+        }
+        if h.codec == Codec::Zstd {
+            // Also verify the pure-Rust WASM zstd decoder on every zstd fixture.
+            let payload = &bytes[h.header_bytes as usize..];
+            let raw = datashader_core::zstd_decode::decompress_zstd(payload, h.raw_bytes as usize)
+                .unwrap_or_else(|e| panic!("{name} (ruzstd): {e}"));
+            assert_eq!(raw.len(), h.raw_bytes as usize, "{name}");
+        }
     }
 }

@@ -303,7 +303,10 @@ def test_service_rejects_bad_requests(df):
 
 
 @pytest.mark.parametrize("dtype", [np.uint32, np.float32, np.float64])
-@pytest.mark.parametrize("codec,filters", [("deflate", None), ("none", 0), ("deflate", 2)])
+@pytest.mark.parametrize(
+    "codec,filters",
+    [("deflate", None), ("zstd", None), ("none", 0), ("deflate", 2), ("zstd", 0)],
+)
 def test_encode_round_trip(dtype, codec, filters):
     rng = np.random.default_rng(0)
     reduction = "count" if dtype == np.uint32 else "mean"
@@ -314,6 +317,23 @@ def test_encode_round_trip(dtype, codec, filters):
     got, header = decode_aggregate(data)
     assert got.dtype == dtype and header["id"] == 2**40 and header["codec"] == codec
     np.testing.assert_array_equal(got.view(np.uint8), agg.view(np.uint8))
+
+
+def test_service_zstd_and_codec_negotiation(df):
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="zstd")
+    agg, header = decode_aggregate(svc.handle(request("mean", "v")))
+    assert header["codec"] == "zstd"
+    # Client advertising only deflate gets deflate even when the service defaults to zstd.
+    agg2, header2 = decode_aggregate(svc.handle({**request("mean", "v"), "codecs": ["deflate"]}))
+    assert header2["codec"] == "deflate"
+    np.testing.assert_array_equal(agg, agg2)
+    # Explicit negotiated codec on the request overrides the service default.
+    svc_def = AggregationService(df["x"], df["y"], {"v": df["v"]})
+    agg3, header3 = decode_aggregate(svc_def.handle({**request("mean", "v"), "codec": "zstd"}))
+    assert header3["codec"] == "zstd"
+    np.testing.assert_array_equal(agg, agg3)
+    with pytest.raises(ValueError, match="unknown codec"):
+        AggregationService(df["x"], df["y"], codec="brotli")
 
 
 def test_encode_rejects_mismatches():
@@ -350,7 +370,12 @@ def test_shared_fixtures(case):
         id=case["id"],
         **case["options"],
     )
-    assert again == data
+    if "frames" in case:
+        # Several frames written by hand; a small payload re-encodes as one frame.
+        assert again[:88] == data[:88]
+        np.testing.assert_array_equal(decode_aggregate(again)[0], agg)
+    else:
+        assert again == data
 
 
 def test_request_aliases_and_float32_payload(df):

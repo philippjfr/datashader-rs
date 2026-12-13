@@ -50,6 +50,8 @@ __all__ = [
 REDUCTIONS = ("count", "sum", "min", "max", "mean", "count_cat", "entropy", "purity")
 #: Reductions of the per-category counts: aggregated as count_cat, then reduced per pixel.
 MIXING = ("entropy", "purity")
+#: Supported wire-format codecs.
+CODECS = ("none", "deflate", "zstd")
 
 Backend = Callable[..., np.ndarray]
 _BACKENDS: dict[str, Backend] = {}
@@ -374,11 +376,20 @@ class AggregateRequest:
     id: int = 0
     summary: str | None = None
     color_key: tuple[tuple[int, int, int], ...] | None = None
+    codec: str | None = None
+    codecs: tuple[str, ...] | None = None
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> AggregateRequest:
         summary = d.get("summary")
         key = d.get("color_key") if summary == COLOR_SUM else None
+        codec = d.get("codec")
+        raw_codecs = d.get("codecs")
+        codecs = (
+            tuple(c for c in raw_codecs if isinstance(c, str) and c in CODECS)
+            if isinstance(raw_codecs, (list, tuple))
+            else None
+        )
         return cls(
             x_range=(float(d["x_range"][0]), float(d["x_range"][1])),
             y_range=(float(d["y_range"][0]), float(d["y_range"][1])),
@@ -389,6 +400,8 @@ class AggregateRequest:
             id=int(d.get("id") or 0),
             summary=summary if summary in SUMMARIES or (summary == COLOR_SUM and key) else None,
             color_key=None if key is None else tuple((int(r), int(g), int(b)) for r, g, b in key),
+            codec=codec if codec in CODECS else None,
+            codecs=codecs,
         )
 
 
@@ -424,6 +437,12 @@ class AggregationService:
     and a view's rows are a few contiguous slices rather than a gather over scattered rows.
     The view is checked against ``index_share`` by the rows of those slices, which can hold
     a few more points than the view.
+
+    ``codec`` is the wire codec of the responses: ``"deflate"`` (the default), ``"zstd"`` or
+    ``"none"``, at ``level`` (``None`` picks the codec's default). With ``"zstd"``, a request
+    whose ``codecs`` list leaves out ``"zstd"`` gets deflate, so browsers without the
+    datashader-wasm decoder still read the response; a request with ``codec`` set (as
+    datashader-bokeh's renderer sends after negotiating) gets that codec.
     """
 
     def __init__(
@@ -434,7 +453,7 @@ class AggregationService:
         *,
         backend: str = "cpu",
         codec: str = "deflate",
-        level: int = 1,
+        level: int | None = None,
         max_cells: int = 64_000_000,
         value_dtype: str | None = None,
         origin=None,
@@ -458,6 +477,8 @@ class AggregationService:
         self._categories: dict[str, tuple[np.ndarray, int]] = {}
         self.add_columns(columns or {})
         self.backend = backend
+        if codec not in CODECS:
+            raise ValueError(f"unknown codec {codec!r}, expected one of {CODECS}")
         self.codec = codec
         self.level = level
         self.max_cells = max_cells
@@ -638,7 +659,15 @@ class AggregationService:
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         return self._encode(agg, req, req.x_range, req.y_range)
 
+    def _codec_for(self, req: AggregateRequest) -> str:
+        if req.codec is not None:
+            return req.codec
+        if self.codec == "zstd" and req.codecs is not None and "zstd" not in req.codecs:
+            return "deflate"
+        return self.codec
+
     def _encode(self, agg, req: AggregateRequest, x_range, y_range) -> bytes:
+        codec = self._codec_for(req)
         wanted = None if isinstance(agg, CategorySummary) else self._summary_reduction(req, agg.shape[-1])
         if wanted == COLOR_SUM:
             counts = np.ascontiguousarray(agg, dtype=np.uint32)
@@ -655,7 +684,7 @@ class AggregationService:
                 x_range,
                 y_range,
                 id=req.id,
-                codec=self.codec,
+                codec=codec,
                 level=self.level,
                 ncat=agg.ncat,
             )
@@ -667,7 +696,7 @@ class AggregationService:
             x_range,
             y_range,
             id=req.id,
-            codec=self.codec,
+            codec=codec,
             level=self.level,
         )
 

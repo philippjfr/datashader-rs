@@ -1,5 +1,5 @@
 // Decoder for the aggregate wire format written by datashader_rs (Rust core `wire` module):
-// a 96-byte little-endian header, then a filtered and optionally deflate-compressed
+// a 96-byte little-endian header, then a filtered and optionally deflate- or zstd-compressed
 // payload. The layout is documented in docs/aggregate-wire-format.md.
 
 export const AGGREGATE_WIRE_VERSION = 1;
@@ -15,9 +15,23 @@ export const SUMMARY_PLANES = Object.freeze({ predominance: 3, entropy_count: 2 
 const PLANES = Object.freeze({ ...SUMMARY_PLANES, color_sum: 4 });
 const DTYPES = ['uint32', 'float32', 'float64'];
 const DTYPE_SIZE = [4, 4, 8];
-const CODECS = ['none', 'deflate'];
+const CODECS = ['none', 'deflate', 'zstd'];
 const FILTER_DELTA = 1;
 const FILTER_SHUFFLE = 2;
+
+const NO_WASM_ZSTD = 'zstd-compressed aggregates need the datashader-wasm module: import datashader-js/wasm or datashader-js/wasm-inline';
+
+/** @type {(() => Promise<any>) | null} */
+let wasmLoader = null;
+
+/**
+ * Registers the lazy loader for datashader-wasm used to decode zstd payloads.
+ * Called by datashader.js; not part of the public API.
+ * @param {() => Promise<any>} loader
+ */
+export function setWireWasmLoader(loader) {
+  wasmLoader = loader;
+}
 
 /**
  * @typedef {object} AggregateWireHeader
@@ -25,7 +39,7 @@ const FILTER_SHUFFLE = 2;
  * @property {number} headerBytes
  * @property {'count' | 'sum' | 'min' | 'max' | 'mean' | 'count_cat' | 'entropy' | 'purity' | 'predominance' | 'entropy_count' | 'color_sum'} reduction
  * @property {'uint32' | 'float32' | 'float64'} dtype
- * @property {'none' | 'deflate'} codec
+ * @property {'none' | 'deflate' | 'zstd'} codec
  * @property {number} filters Bitmask: 1 delta, 2 byte shuffle.
  * @property {number} width
  * @property {number} height
@@ -171,13 +185,15 @@ function unshuffle(src, size) {
 
 const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
-// Inflate, unshuffle and undo the delta filter: the payload bytes to the raw little-endian
+// Decompress, unshuffle and undo the delta filter: the payload bytes to the raw little-endian
 // elements. Self-contained (helpers come in as arguments), so that its source also runs in the
 // decode worker after bundling and minification.
-async function decodePayload(payload, plan, inflateFn, unshuffleFn) {
+async function decodePayload(payload, plan, inflateFn, zstdFn, unshuffleFn) {
   let raw;
-  if (plan.deflate) {
+  if (plan.codec === 'deflate') {
     raw = await inflateFn(payload, plan.rawBytes);
+  } else if (plan.codec === 'zstd') {
+    raw = await zstdFn(payload, plan.rawBytes);
   } else {
     if (payload.length !== plan.rawBytes) {
       throw new Error(`payload is ${payload.length} bytes, expected ${plan.rawBytes}`);
@@ -197,9 +213,54 @@ async function decodePayload(payload, plan, inflateFn, unshuffleFn) {
   return raw;
 }
 
+// Raw WASM zstd decompression inside the Blob URL decode worker, which instantiates the
+// compiled WebAssembly.Module directly without wasm-bindgen JS glue. Self-contained so its
+// source can be stringified into the worker.
+function makeWorkerZstd() {
+  let exports = null;
+  const init = (mod) => {
+    if (exports) return;
+    const imports = {};
+    for (const { module, name, kind } of WebAssembly.Module.imports(mod)) {
+      if (kind === 'function') (imports[module] ??= {})[name] = () => {};
+    }
+    exports = new WebAssembly.Instance(mod, imports).exports;
+  };
+  const decompress = (payload, limit) => {
+    if (!exports) throw new Error('zstd WASM decoder is not initialized in decode worker');
+    const { memory, ds_zstd_alloc, ds_zstd_free, ds_zstd_decompress } = exports;
+    const errCap = 256;
+    const srcPtr = payload.length ? ds_zstd_alloc(payload.length) : 0;
+    const dstPtr = limit ? ds_zstd_alloc(limit) : 0;
+    const errPtr = ds_zstd_alloc(errCap);
+    if ((payload.length && !srcPtr) || (limit && !dstPtr) || !errPtr) {
+      if (srcPtr) ds_zstd_free(srcPtr, payload.length);
+      if (dstPtr) ds_zstd_free(dstPtr, limit);
+      if (errPtr) ds_zstd_free(errPtr, errCap);
+      throw new Error(`could not allocate ${limit} bytes in WASM memory`);
+    }
+    try {
+      if (payload.length) new Uint8Array(memory.buffer, srcPtr, payload.length).set(payload);
+      const rc = ds_zstd_decompress(srcPtr, payload.length, dstPtr, limit, errPtr, errCap);
+      if (rc !== 0) {
+        const msg = rc > 0
+          ? new TextDecoder().decode(new Uint8Array(memory.buffer, errPtr, rc))
+          : 'corrupt zstd payload';
+        throw new Error(msg);
+      }
+      return limit ? new Uint8Array(memory.buffer, dstPtr, limit).slice() : new Uint8Array(0);
+    } finally {
+      if (srcPtr) ds_zstd_free(srcPtr, payload.length);
+      if (dstPtr) ds_zstd_free(dstPtr, limit);
+      ds_zstd_free(errPtr, errCap);
+    }
+  };
+  return { init, decompress };
+}
+
 function plan(header, float32) {
   return {
-    deflate: header.codec === 'deflate',
+    codec: header.codec,
     rawBytes: header.rawBytes,
     shuffle: (header.filters & FILTER_SHUFFLE) !== 0,
     size: DTYPE_SIZE[DTYPES.indexOf(header.dtype)],
@@ -215,6 +276,14 @@ function typed(header, raw, narrowed) {
   return new Float64Array(raw.buffer, raw.byteOffset, raw.length / 8);
 }
 
+async function loadWasmZstd() {
+  const mod = wasmLoader ? await wasmLoader() : null;
+  if (!mod || typeof mod.decompressZstd !== 'function') {
+    throw new Error(NO_WASM_ZSTD);
+  }
+  return mod;
+}
+
 /**
  * Decodes an aggregate from the server. `data` is row-major (height, width), or
  * (height, width, ncat) for count_cat, with row 0 at yRange[0]; float aggregates keep NaN
@@ -223,11 +292,15 @@ function typed(header, raw, narrowed) {
  * totals and the entropies in 12 bits; color_sum holds the totals and the red, green and blue
  * sums of the category colours. The id is a BigInt.
  *
- * With `worker: true` the payload is inflated and unfiltered in a shared Web Worker, so the
- * calling thread never blocks on it; the compressed payload is copied there and the decoded
- * buffer transferred back. Without Worker support it decodes here. `float32: true` narrows
- * float64 data to float32 as part of the decode (in the worker with `worker: true`); `dtype`
- * still names the wire's.
+ * Codec `'zstd'` (codec 2) decodes through the datashader-wasm module (import
+ * `datashader-js/wasm` or `datashader-js/wasm-inline`); if WASM is not available it rejects
+ * with a clear error.
+ *
+ * With `worker: true` the payload is decompressed and unfiltered in a shared Web Worker, so
+ * the calling thread never blocks on it; the compressed payload is copied there and the
+ * decoded buffer transferred back. Without Worker support it decodes here. `float32: true`
+ * narrows float64 data to float32 as part of the decode (in the worker with `worker: true`);
+ * `dtype` still names the wire's.
  * @param {ArrayBuffer | ArrayBufferView} buf
  * @param {{worker?: boolean, float32?: boolean}} [options]
  * @returns {Promise<DecodedAggregate>}
@@ -238,12 +311,23 @@ export async function decodeAggregate(buf, { worker = false, float32 = false } =
   const header = readAggregateHeader(bytes);
   const payload = bytes.subarray(header.headerBytes, header.headerBytes + header.payloadBytes);
   const p = plan(header, float32);
-  const off = worker ? decodeWorker() : null;
-  const raw = off ? await off.decode(payload, p) : await decodePayload(payload, p, inflate, unshuffle);
+  let mod = null;
+  /** @type {WebAssembly.Module | null} */
+  let compiled = null;
+  if (p.codec === 'zstd') {
+    mod = await loadWasmZstd();
+    const m = typeof mod.compiledModule === 'function' ? mod.compiledModule() : null;
+    if (typeof WebAssembly !== 'undefined' && m instanceof WebAssembly.Module) compiled = m;
+  }
+  const zstdMain = mod ? (/** @type {Uint8Array} */ src, /** @type {number} */ limit) => mod.decompressZstd(src, limit) : null;
+  const off = worker && (p.codec !== 'zstd' || compiled) ? decodeWorker() : null;
+  const raw = off
+    ? await off.decode(payload, p, compiled, zstdMain)
+    : await decodePayload(payload, p, inflate, zstdMain, unshuffle);
   return { ...header, data: typed(header, raw, p.narrow) };
 }
 
-/** @type {{decode: (payload: Uint8Array, plan: object) => Promise<Uint8Array>} | null | undefined} */
+/** @type {{decode: (payload: Uint8Array, plan: object, wasm: WebAssembly.Module | null, zstdFallback: any) => Promise<Uint8Array>} | null | undefined} */
 let sharedWorker;
 
 // The decode worker, started on first use from the source of decodePayload and its helpers;
@@ -257,10 +341,12 @@ function decodeWorker() {
   const src = `const decodePayload = (${decodePayload});
 const inflate = (${inflate});
 const unshuffle = (${unshuffle});
+const zstd = (${makeWorkerZstd})();
 self.onmessage = async (e) => {
-  const { id, payload, plan } = e.data;
+  const { id, payload, plan, wasm } = e.data;
   try {
-    const raw = await decodePayload(payload, plan, inflate, unshuffle);
+    if (wasm) zstd.init(wasm);
+    const raw = await decodePayload(payload, plan, inflate, zstd.decompress, unshuffle);
     const out = raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength ? raw : raw.slice();
     self.postMessage({ id, raw: out.buffer }, [out.buffer]);
   } catch (err) {
@@ -279,6 +365,7 @@ self.onmessage = async (e) => {
   /** @type {Map<number, {resolve: (v: Uint8Array) => void, reject: (e: Error) => void}>} */
   const pending = new Map();
   let next = 0;
+  let wasmSent = false;
   const failAll = (/** @type {string} */ msg) => {
     for (const { reject } of pending.values()) reject(new Error(msg));
     pending.clear();
@@ -300,17 +387,22 @@ self.onmessage = async (e) => {
     w.terminate();
   };
   sharedWorker = {
-    decode(payload, p) {
+    decode(payload, p, compiled, zstdFallback) {
       const id = next++;
       // A copy: the caller's buffer (a Bokeh property, say) must stay usable.
       const copy = payload.slice();
+      const msg = { id, payload: copy, plan: p };
+      if (compiled && !wasmSent) {
+        msg.wasm = compiled;
+        wasmSent = true;
+      }
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        w.postMessage({ id, payload: copy, plan: p }, [copy.buffer]);
+        w.postMessage(msg, [copy.buffer]);
       }).catch((err) => {
         // Decode here if the worker went away; a corrupt payload fails here too.
         if (String(err?.message).startsWith('aggregate decode worker failed')) {
-          return decodePayload(payload, p, inflate, unshuffle);
+          return decodePayload(payload, p, inflate, zstdFallback, unshuffle);
         }
         throw err;
       });

@@ -621,7 +621,7 @@ class ParquetAggregationService(AggregationService):
         *,
         backend: str = "cpu",
         codec: str = "deflate",
-        level: int = 1,
+        level: int | None = None,
         max_cells: int = 64_000_000,
         value_dtype: str | None = None,
         origin=None,

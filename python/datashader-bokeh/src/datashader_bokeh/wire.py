@@ -14,7 +14,7 @@ offset type  field
 8      u8    reduction: 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy,
              7 purity, 8 predominance, 9 entropy_count, 10 color_sum
 9      u8    dtype: 0 u32, 1 f32, 2 f64
-10     u8    codec: 0 none, 1 deflate (a zlib stream)
+10     u8    codec: 0 none, 1 deflate (a zlib stream), 2 zstd (RFC 8878 stream)
 11     u8    filters: 1 wrapping u32 delta with stride ``max(ncat, 1)``, 2 byte shuffle
 12     u32   width
 16     u32   height
@@ -36,6 +36,7 @@ width)`` u32: the totals and the sums of the red, green and blue components of t
 colours, all datashader's default colour mixing needs.
 """
 
+import functools
 import struct
 import zlib
 
@@ -63,8 +64,39 @@ SUMMARY_PLANES = {"predominance": 3, "entropy_count": 2}
 #: Planes of every planar aggregate: the summaries and the colour sums.
 PLANES = {**SUMMARY_PLANES, "color_sum": 4}
 DTYPES = ("<u4", "<f4", "<f8")
-CODECS = ("none", "deflate")
+CODECS = ("none", "deflate", "zstd")
 DELTA, SHUFFLE = 1, 2
+
+
+@functools.cache
+def _zstd_backend():
+    """The zstd implementation to use: ``("datashader_rs", module)`` if an installed datashader-rs
+    writes codec 2, else ``("stdlib", compression.zstd)`` on Python 3.14+, else None."""
+    try:
+        import datashader_rs
+
+        datashader_rs.encode_aggregate(np.zeros((1, 1), np.uint32), "count", (0, 1), (0, 1), codec="zstd")
+        return ("datashader_rs", datashader_rs)
+    except (ImportError, ValueError):
+        pass
+    try:
+        from compression import zstd
+
+        return ("stdlib", zstd)
+    except ImportError:
+        return None
+
+
+def has_zstd():
+    """Whether this Python environment can encode and decode codec 2 (zstd) frames."""
+    return _zstd_backend() is not None
+
+
+def _need_zstd():
+    backend = _zstd_backend()
+    if backend is None:
+        raise ValueError("the zstd codec needs datashader-rs or Python 3.14+")
+    return backend
 
 
 def _shuffle(raw, size):
@@ -133,6 +165,20 @@ def encode_aggregate(
     counts = agg in ("count", "count_cat", *PLANES)
     code = 0 if counts else 1 if np.dtype(dtype or np.float64) == np.float32 else 2
     arr = np.ascontiguousarray(arr, dtype=DTYPES[code])
+    if codec == "zstd":
+        kind, mod = _need_zstd()
+        if kind == "datashader_rs":
+            return mod.encode_aggregate(
+                arr,
+                agg,
+                (float(x_range[0]), float(x_range[1])),
+                (float(y_range[0]), float(y_range[1])),
+                id=NO_ID if id is None else int(id),
+                codec="zstd",
+                level=level,
+                filters=filters,
+                ncat=ncat if agg in PLANES else None,
+            )
     if agg in PLANES:
         totals = arr[0]
         nonempty = totals[totals > 0]
@@ -152,6 +198,8 @@ def encode_aggregate(
         body = _shuffle(body, arr.itemsize)
     if codec == "deflate":
         body = zlib.compress(body, level)
+    elif codec == "zstd":
+        body = mod.compress(body, level=level)
     header = HEADER.pack(
         MAGIC,
         VERSION,
@@ -211,6 +259,13 @@ def decode_aggregate(buf):
     body = bytes(memoryview(buf).cast("B")[start : start + header["payload_bytes"]])
     if header["codec"] == "deflate":
         body = zlib.decompress(body)
+    elif header["codec"] == "zstd":
+        kind, mod = _need_zstd()
+        if kind == "datashader_rs":
+            return header, mod.decode_aggregate(bytes(buf))[0]
+        body = mod.decompress(body)
+    if len(body) != header["raw_bytes"]:
+        raise ValueError(f"payload decodes to {len(body)} bytes, expected {header['raw_bytes']}")
     dtype = np.dtype(header["dtype"])
     if header["filters"] & SHUFFLE:
         body = _unshuffle(body, dtype.itemsize)

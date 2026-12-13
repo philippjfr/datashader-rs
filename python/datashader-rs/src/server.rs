@@ -223,7 +223,7 @@ fn parse_name<T>(kind: &str, name: &str, f: impl Fn(&str) -> Option<T>) -> PyRes
 /// `predominance` and `entropy_count` (see `summary`) and the colour sums `color_sum` (see
 /// `color_sum`) are `(planes, height, width)` uint32 arrays and need `ncat`.
 #[pyfunction]
-#[pyo3(signature = (agg, reduction, x_range, y_range, id=0, codec="deflate", level=1, filters=None, ncat=None))]
+#[pyo3(signature = (agg, reduction, x_range, y_range, id=0, codec="deflate", level=None, filters=None, ncat=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_aggregate<'py>(
     py: Python<'py>,
@@ -233,7 +233,7 @@ pub fn encode_aggregate<'py>(
     y_range: (f64, f64),
     id: u64,
     codec: &str,
-    level: u32,
+    level: Option<u32>,
     filters: Option<u8>,
     ncat: Option<u32>,
 ) -> PyResult<Bound<'py, PyBytes>> {
@@ -241,7 +241,7 @@ pub fn encode_aggregate<'py>(
     let codec = parse_name("codec", codec, Codec::from_name)?;
     let options = EncodeOptions {
         codec,
-        level,
+        level: level.unwrap_or(codec.default_level()),
         filters,
     };
     fn meta_for(

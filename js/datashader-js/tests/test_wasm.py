@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from conftest import ROOT, enable_wasm, open_ds_page
+from conftest import FIXTURES, ROOT, enable_wasm, open_ds_page
 
 BUNDLE = "dist/datashader-wasm.mjs"
 
@@ -215,3 +215,57 @@ def test_bundle_page_has_wasm(browser_gpu, static_server):
         page.close()
     assert names[0] == names[1]
     assert "wasm" in names[2]
+
+
+def test_zstd_wire_decode_main_and_worker(ds_page):
+    """zstd wire fixtures fail clearly without WASM, then decode identically on main thread and Worker."""
+    import json
+
+    wire_dir = FIXTURES / "aggregate-wire"
+    manifest = json.loads((wire_dir / "manifest.json").read_text())
+    zstd_cases = [c for c in manifest if c["options"].get("codec") == "zstd"]
+    assert zstd_cases
+    sample = list((wire_dir / zstd_cases[0]["file"]).read_bytes())
+    no_wasm = ds_page.evaluate(
+        """async (bytes) => {
+          try {
+            await ds.decodeAggregate(new Uint8Array(bytes));
+            return null;
+          } catch (e) {
+            return String(e?.message ?? e);
+          }
+        }""",
+        sample,
+    )
+    assert no_wasm is not None and "datashader-wasm" in no_wasm
+    enable_wasm(ds_page)
+    payloads = [
+        {"name": c["name"], "bytes": list((wire_dir / c["file"]).read_bytes()), "values": c["values"]}
+        for c in zstd_cases
+    ]
+    res = ds_page.evaluate(
+        """async (cases) => {
+          const out = [];
+          for (const c of cases) {
+            const buf = new Uint8Array(c.bytes);
+            const main = await ds.decodeAggregate(buf, {worker: false});
+            const worker = await ds.decodeAggregate(buf, {worker: true});
+            const fromWire = await ds.aggregateFromWire(buf, {worker: true});
+            const asNums = (a) => Array.from(a, (v) => (Number.isNaN(v) ? null : v));
+            out.push({
+              name: c.name,
+              codec: main.codec,
+              main: asNums(main.data),
+              worker: asNums(worker.data),
+              wireCodec: fromWire.wire.codec,
+            });
+          }
+          return out;
+        }""",
+        payloads,
+    )
+    for got, case in zip(res, zstd_cases, strict=True):
+        assert got["codec"] == "zstd" and got["wireCodec"] == "zstd", case["name"]
+        assert got["main"] == got["worker"], case["name"]
+        assert got["main"] == case["values"], case["name"]
+    assert ds_page.errors == []

@@ -666,10 +666,11 @@ APP = textwrap.dedent(
     shading = args["shading"][0].decode() if "shading" in args else "mix"
     hover = args.get("hover", [b"1"])[0] == b"1"
     sums = args.get("sums", [b"0"])[0] == b"1"
+    codec = args.get("codec", [b"deflate"])[0].decode()
     backend = args.get("backend", [b"auto" if mode == "server" else b"cpu"])[0].decode()
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="pan,wheel_zoom")
     kw = dict(x="x", y="y", values="v", category="cat", categories=["a", "b", "c"], agg=agg, how="linear",
-              shading=shading, server_color_sum_categories=1 if sums else 8)
+              shading=shading, server_color_sum_categories=1 if sums else 8, server_codec=codec)
     def answer(request):
         counts = server_stub.aggregate(data, request)
         kind = request.get("summary")
@@ -899,3 +900,30 @@ def test_style_changes_wait_for_the_counts_of_a_color_sum_frame(browser, agg_ser
         assert not srv.errors, srv.errors
     finally:
         srv.close()
+
+
+def test_server_codec_zstd_negotiation(browser, agg_server):
+    """With server_codec='zstd' the browser advertises zstd once WASM loads and gets codec 2
+    frames, which decode in the Worker to the exact pixels of deflate."""
+    from datashader_bokeh.wire import has_zstd
+
+    if not has_zstd():
+        pytest.skip("zstd encoder not available")
+    url, _ = agg_server
+    p_def = open_raw(browser, f"{url}?mode=server&backend=cpu&agg=count_cat&hover=0&codec=deflate")
+    p_zst = open_raw(browser, f"{url}?mode=server&backend=cpu&agg=count_cat&hover=0&codec=zstd")
+    info_js = "() => { const r = window.__ds().r; return {codecs: r.model.aggregate_request?.codecs, codec: r.aggregate?.wire?.codec}; }"
+    try:
+        p_def.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        p_zst.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
+        i_def, i_zst = p_def.evaluate(info_js), p_zst.evaluate(info_js)
+        assert i_def["codecs"] == ["deflate"] and i_def["codec"] == "deflate"
+        assert i_zst["codecs"] == ["zstd", "deflate"] and i_zst["codec"] == "zstd"
+        assert p_def.evaluate(AGG_JS) == p_zst.evaluate(AGG_JS)
+        px_def, _ = grab_frame(p_def)
+        px_zst, _ = grab_frame(p_zst)
+        np.testing.assert_array_equal(px_def, px_zst)
+        assert not p_def.errors and not p_zst.errors
+    finally:
+        p_def.close()
+        p_zst.close()

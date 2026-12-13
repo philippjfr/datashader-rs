@@ -1,5 +1,9 @@
 # Changelog
 
+## (unreleased)
+
+- `decodeAggregate` and `aggregateFromWire` read zstd frames (codec 2) with datashader-wasm's decoder, on the main thread or with `{worker: true}` in the decode Worker, and reject them with a clear error when `datashader-js/wasm` or `wasm-inline` is not imported. The header's `codec` can be `'zstd'`.
+
 ## 0.1.0 (2026-12-09)
 
 First release.

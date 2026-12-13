@@ -55,6 +55,9 @@ export type AggregateRequest = {
   summary?: "predominance" | "entropy" | "color_sum"
   color_key?: ds.RGB[]
   hover?: boolean
+  // Wire codecs this browser can decode, in preference order. "zstd" is listed only when
+  // the renderer opts in (server_codec) and the datashader-wasm decoder has loaded.
+  codecs?: ("zstd" | "deflate")[]
 }
 
 export type RenderStats = {
@@ -188,6 +191,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private requested_id = -1
   private received_id = -1
   private decoding = 0
+  // Whether datashader-wasm's zstd decoder loaded (null until probed in server mode).
+  private zstd_ready: boolean | null = null
+  private zstd_probe: Promise<boolean> | null = null
+  private request_sending = false
   // Counts accepted server aggregates, so that each one is shaded once.
   private server_seq = 0
   private shade_pending = false
@@ -261,6 +268,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     })
     this.connect(pr.resident_region.change, () => this.request_paint())
     this.connect(pr.max_client_bytes.change, () => this.request_paint())
+    this.connect(pr.server_codec.change, () => {
+      this.request_key = null
+      this.request_paint()
+    })
     this.report_received()
     this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.selection.change, () => {
@@ -977,6 +988,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.model.active_backend != "server") {
       this.model.active_backend = "server"
     }
+    if (this.model.server_codec == "zstd") {
+      void this.probe_zstd()
+    }
     const {agg, values, category, categories, server_pixel_ratio} = this.model
     const view_key = JSON.stringify([view.xr, view.yr, view.w, view.h])
     let {w, h} = view
@@ -1082,16 +1096,44 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return false
     }
     return !this.server || !(this.busy || this.shade_pending || this.local_due || this.request_timer != null ||
-      this.refine_timer != null || this.decoding > 0 ||
+      this.request_sending || this.refine_timer != null || this.decoding > 0 ||
       this.received_id < this.requested_id || this.awaiting_exact())
+  }
+
+  private probe_zstd(): Promise<boolean> {
+    if (this.zstd_probe == null) {
+      this.zstd_probe = ds.wasmModule().then(
+        (mod) => {
+          this.zstd_ready = mod != null && typeof mod.decompressZstd == "function"
+          return this.zstd_ready
+        },
+        () => {
+          this.zstd_ready = false
+          return false
+        },
+      )
+    }
+    return this.zstd_probe
   }
 
   private schedule_request(request: Omit<AggregateRequest, "id">): void {
     if (this.request_timer != null) {
       clearTimeout(this.request_timer)
     }
+    const key = this.request_key
     this.request_timer = setTimeout(() => {
       this.request_timer = null
+      void this.send_request(request, key)
+    }, REQUEST_DEBOUNCE_MS)
+  }
+
+  private async send_request(request: Omit<AggregateRequest, "id">, key: string | null): Promise<void> {
+    this.request_sending = true
+    try {
+      const has_zstd = this.model.server_codec == "zstd" && (this.zstd_ready ?? await this.probe_zstd())
+      if (this.torn_down || !this.server || this.request_key != key) {
+        return
+      }
       const id = this.next_request_id++
       this.requested_id = id
       this.stats.requests++
@@ -1113,8 +1155,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }
       }
       this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null})
-      this.model.aggregate_request = {id, ...request}
-    }, REQUEST_DEBOUNCE_MS)
+      const codecs: ("zstd" | "deflate")[] = has_zstd ? ["zstd", "deflate"] : ["deflate"]
+      this.model.aggregate_request = {id, ...request, codecs}
+    } finally {
+      this.request_sending = false
+    }
   }
 
   private cancel_request(): void {
@@ -2199,6 +2244,7 @@ export namespace DatashaderRenderer {
     max_server_pixels: p.Property<number | null>
     max_server_bytes: p.Property<number | null>
     server_color_sum_categories: p.Property<number | null>
+    server_codec: p.Property<"deflate" | "zstd">
     max_client_bytes: p.Property<number | null>
     data_bounds: p.Property<[number, number, number, number] | null>
     origin: p.Property<[number, number] | null>
@@ -2270,6 +2316,7 @@ export class DatashaderRenderer extends Renderer {
       max_server_pixels: [ Nullable(Int), 4_000_000 ],
       max_server_bytes: [ Nullable(Int), 64*2**20 ],
       server_color_sum_categories: [ Nullable(Int), 8 ],
+      server_codec: [ Enum("deflate", "zstd"), "deflate" ],
       max_client_bytes: [ Nullable(Int), null ],
       data_bounds:    [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       origin:         [ Nullable(Tuple(Float, Float)), null ],

@@ -26,7 +26,7 @@ import { Selection, evaluateQuery } from './selection.js';
 import { ArrowTable, readArrow } from './arrow.js';
 /** @typedef {import('./selection.js').Query} Query */
 /** @typedef {import('./selection.js').PredicateOp} PredicateOp */
-import { SUMMARY_PLANES, decodeAggregate } from './aggregate_wire.js';
+import { SUMMARY_PLANES, decodeAggregate, setWireWasmLoader } from './aggregate_wire.js';
 import {
   AGGREGATE_WGSL,
   FIXED_BITS,
@@ -1694,6 +1694,8 @@ export async function wasmModule() {
   const b = loader ? await loader({ explicit: false }) : null;
   return b?.module ?? null;
 }
+
+setWireWasmLoader(wasmModule);
 
 /** @param {BackendName} name */
 async function resolveBackend(name) {

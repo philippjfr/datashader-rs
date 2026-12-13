@@ -483,3 +483,18 @@ def test_files_written_by_other_tools(tmp_path):
     p = read_parquet(tmp_path / "nostats.parquet", x="lon", y="lat")
     agg = AggregationService.from_parquet(p).aggregate({"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8})
     assert agg.sum() == n
+
+
+def test_parquet_service_zstd_codec(path):
+    from datashader_rs import decode_aggregate
+
+    svc = ParquetAggregationService(path, codec="zstd")
+    x0, x1, y0, y1 = svc.points.extent
+    req = {"id": 5, "x_range": (x0, x1), "y_range": (y0, y1), "width": 32, "height": 24, "reduction": "count"}
+    agg, header = decode_aggregate(svc.handle(req))
+    assert header["codec"] == "zstd" and header["id"] == 5
+    assert agg.sum() > 0
+    # Negotiated fallback when the client does not advertise zstd.
+    agg2, header2 = decode_aggregate(svc.handle({**req, "codecs": ["deflate"]}))
+    assert header2["codec"] == "deflate"
+    np.testing.assert_array_equal(agg, agg2)
