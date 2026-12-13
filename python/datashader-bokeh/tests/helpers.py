@@ -391,11 +391,22 @@ class ThrottledProxy:
         loop = asyncio.get_running_loop()
         upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         upstream.setblocking(False)
+        relays = []
         try:
             await loop.sock_connect(upstream, ("127.0.0.1", self.target_port))
+            relays = [
+                loop.create_task(self._relay(client, upstream, False)),
+                loop.create_task(self._relay(upstream, client, True)),
+            ]
             with contextlib.suppress(OSError):
-                await asyncio.gather(self._relay(client, upstream, False), self._relay(upstream, client, True))
+                await asyncio.gather(*relays)
         finally:
+            # Both directions stop before the sockets close: a relay still waiting on a closed
+            # socket's fd leaves it registered with the loop, and a new socket given the same fd
+            # then fails to register (ENOENT from epoll).
+            for task in relays:
+                task.cancel()
+            await asyncio.gather(*relays, return_exceptions=True)
             client.close()
             upstream.close()
 
@@ -428,6 +439,7 @@ class ThrottledProxy:
             await sender
         finally:
             sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
 
 
 def open_websockets(log_text):
