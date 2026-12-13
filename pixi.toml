@@ -127,6 +127,7 @@ no-build-isolation = ["datashader-bokeh"]
 [feature.bokeh.tasks]
 build-js = { cmd = "python python/datashader-bokeh/hatch_build.py", depends-on = ["npm-install"] }
 test-bokeh = { cmd = "pytest python/datashader-bokeh/tests -v", depends-on = ["build-js"] }
+bench-transport = { cmd = "python benchmarks/bokeh/bench_transport.py", depends-on = ["build-js"] }
 demo = { cmd = "python examples/bokeh/demo.py", depends-on = ["build-js"] }
 demo-holoviews = { cmd = "python examples/holoviews/points.py", depends-on = ["build-js"] }
 # 5e6 points times three float32 columns exceeds Tornado's default message size.
