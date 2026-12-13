@@ -38,7 +38,7 @@ scripts/check-mem.sh 8 && pixi run --frozen bench-transport --shaper proxy \
   (payload - 1.2 MB) / link rate. For a 4.7 MB `1600x1200 mean` frame that is 274 to 299 ms
   per frame at 100 Mbit/s and 1,350 to 1,553 ms at 20 Mbit/s, and concurrent callbacks on the
   session wait just as long.
-- **GIL and memory are not problems.** GIL jitter during sends matches idle, and each
+- **GIL and memory are not problems.** GIL jitter during sends is within 0.05 ms of idle, and each
   session keeps exactly one DSAG buffer alive.
 - **Recommendation:** keep the Bokeh path. Fix the paint hop first (about 32 ms per frame, no
   protocol change), shrink slow-link payloads, and treat the document lock on slow links as
