@@ -4,6 +4,7 @@ import logging
 import math
 import time
 from collections import OrderedDict
+from contextlib import nullcontext
 
 import bokeh.palettes
 import numpy as np
@@ -27,6 +28,7 @@ from bokeh.core.properties import (
     String,
     Tuple,
 )
+from bokeh.document import without_document_lock
 from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Renderer
 
 from .capabilities import Bandwidth, ClientCapabilities
@@ -527,7 +529,7 @@ class DatashaderRenderer(Renderer):
         palette = getattr(bokeh.palettes, f"{cmap[:1].upper()}{cmap[1:]}256", None)
         return palette[-1] if palette else "black"
 
-    def on_aggregate_request(self, callback, *, background: bool = False, preview=None):
+    def on_aggregate_request(self, callback, *, background: bool = False, preview=None, unlocked=None):
         """Answers the browser's aggregate requests in server mode with ``callback(request)``.
 
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
@@ -557,10 +559,27 @@ class DatashaderRenderer(Renderer):
         ``datashader_rs.AggregationService.preview``) or None. They are sent at once and the
         browser draws them until ``callback``'s aggregate replaces them. ``stage_counts``
         counts previews and answers sent, and answers dropped for a newer request.
+
+        Bokeh holds the session's document lock until a frame set in a callback is written to
+        the socket, which for a frame larger than the socket buffers takes as long as the link
+        needs to carry it; the session's other server-side callbacks wait meanwhile.
+        ``unlocked``, a context manager factory such as Panel's ``panel.io.document.unlocked``,
+        is entered around setting previews and background answers in a server session, unless
+        Python callbacks watch ``aggregate_response``, which only Bokeh's own dispatch notifies.
+        Under ``panel serve`` (Panel 1.11 and later) it serialises the frame and writes it from
+        the event loop, so the lock is released at once. Messages from the browser, such as the
+        next request or a widget change, still wait behind the frame on the socket: Bokeh
+        replies to each one it reads, and the reply queues behind the frame. A background
+        answer written this way runs the ``on_aggregate_answered`` callbacks, and the next
+        answer starts, once the socket has written it, so answers do not queue up behind a
+        slow link. If ``unlocked`` has a ``queued(doc)`` method, it is called after the context
+        exits and returns None if the changes were handed to the socket or to Bokeh, or an
+        async function that returns once changes queued behind earlier writes are written.
         """
         self._aggregate_callback = callback
         self._aggregate_background = background
         self._preview_callback = preview
+        self._unlocked = unlocked
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
@@ -571,7 +590,9 @@ class DatashaderRenderer(Renderer):
 
         Runs once the response is set (or nothing was sent because the aggregate callback
         returned None), on the session's thread, also for requests answered in the
-        background; not for requests that were dropped or ignored as invalid.
+        background; not for requests that were dropped or ignored as invalid. A background
+        answer written with ``unlocked`` (see :meth:`on_aggregate_request`) runs it once the
+        socket has written the response, in a locked callback of its own.
         """
         if not hasattr(self, "_answered_callbacks"):
             self._answered_callbacks = []
@@ -802,7 +823,9 @@ class DatashaderRenderer(Renderer):
                     log.warning("DatashaderRenderer: not sending a preview", exc_info=True)
                     buf = None
             if buf is not None:
-                self.aggregate_response = buf
+                unlocked = self._unlocked_factory(self.document)
+                with unlocked() if unlocked is not None else nullcontext():
+                    self.aggregate_response = buf
                 self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
@@ -819,30 +842,37 @@ class DatashaderRenderer(Renderer):
         return self.__dict__.setdefault("_stage_counts", {"previews": 0, "answers": 0, "dropped": 0})
 
     def _send_answer(self, request, result, seconds):
-        if result is not None:
-            rid = request.get("id")
-            self._answer_seconds[rid] = seconds
-            while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
-                self._answer_seconds.popitem(last=False)
-            if isinstance(result, bytes | bytearray | memoryview):
-                buf = self._encoded_answer(result, request)
-            else:
-                agg, ncat = request["agg"], None
-                if request.get("summary") == "color_sum" and np.ndim(getattr(result, "values", result)) == 3:
-                    sums = color_sums(result, request["color_key"])
-                    if not sums_need_counts(sums[0], sums_ncat := np.shape(result)[2]):
-                        result, agg, ncat = sums, "color_sum", sums_ncat
-                buf = encode_aggregate(
-                    result,
-                    agg,
-                    request["x_range"],
-                    request["y_range"],
-                    id=rid,
-                    codec=request.get("codec", "deflate"),
-                    ncat=ncat,
-                )
-            self.aggregate_response = buf
-            self.stage_counts["answers"] += 1
+        self._set_response(request, result, seconds)
+        self._answered(request)
+
+    def _set_response(self, request, result, seconds):
+        if result is None:
+            return
+        rid = request.get("id")
+        self._answer_seconds[rid] = seconds
+        while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
+            self._answer_seconds.popitem(last=False)
+        if isinstance(result, bytes | bytearray | memoryview):
+            buf = self._encoded_answer(result, request)
+        else:
+            agg, ncat = request["agg"], None
+            if request.get("summary") == "color_sum" and np.ndim(getattr(result, "values", result)) == 3:
+                sums = color_sums(result, request["color_key"])
+                if not sums_need_counts(sums[0], sums_ncat := np.shape(result)[2]):
+                    result, agg, ncat = sums, "color_sum", sums_ncat
+            buf = encode_aggregate(
+                result,
+                agg,
+                request["x_range"],
+                request["y_range"],
+                id=rid,
+                codec=request.get("codec", "deflate"),
+                ncat=ncat,
+            )
+        self.aggregate_response = buf
+        self.stage_counts["answers"] += 1
+
+    def _answered(self, request):
         for callback in getattr(self, "_answered_callbacks", ()):
             callback(request)
 
@@ -881,14 +911,34 @@ class DatashaderRenderer(Renderer):
         def done(result, seconds):
             if state.get("closed"):
                 return
+            gated = False
             try:
-                # A newer request is waiting: this view is already left, so its bytes are not sent.
-                if state["waiting"] is None:
+                unlocked = self._unlocked_factory(doc) if result is not None else None
+                if state["waiting"] is not None:
+                    # A newer request is waiting: this view is already left, so its bytes are not sent.
+                    self.stage_counts["dropped"] += 1
+                elif unlocked is None:
                     self._send_answer(request, result, seconds)
                 else:
-                    self.stage_counts["dropped"] += 1
+                    # Only the frame goes outside the lock: the answered callbacks' changes then
+                    # reach Python listeners and follow the frame in order, in a locked callback
+                    # of their own once it is written.
+                    with unlocked():
+                        self._set_response(request, result, seconds)
+                    queued = getattr(unlocked, "queued", None)
+                    _after_write(doc, queued(doc) if queued is not None else None, lambda: finish(request))
+                    gated = True
             finally:
                 # Also when sending fails, or every later request would wait forever.
+                if not gated:
+                    self._next_answer(doc, state)
+
+        def finish(request):
+            if state.get("closed"):
+                return
+            try:
+                self._answered(request)
+            finally:
                 self._next_answer(doc, state)
 
         def work():
@@ -902,6 +952,15 @@ class DatashaderRenderer(Renderer):
             doc.add_next_tick_callback(lambda: done(result, seconds))
 
         state["pool"].submit(work)
+
+    def _unlocked_factory(self, doc):
+        """``unlocked`` (see :meth:`on_aggregate_request`) if it applies to ``doc``, else None."""
+        unlocked = getattr(self, "_unlocked", None)
+        if unlocked is None or doc is None or doc.session_context is None:
+            return None
+        if self._callbacks.get("aggregate_response"):
+            return None
+        return unlocked
 
     def _record_transfer(self, report):
         """Keeps the browser's timing of one answer, net of the time the server spent on it."""
@@ -973,3 +1032,40 @@ class DatashaderRenderer(Renderer):
         codes, names = categorical_codes(col, self.categories)
         source.data[name] = codes
         self.categories = names
+
+
+def _after_write(doc, queued, callback):
+    """Runs ``callback()`` in a locked callback of ``doc``'s session once the session's websockets
+    have written every message handed to them so far, and ``queued()``, if given, has returned.
+
+    Bokeh's ``WSHandler`` and its ASGI transport write each message holding the socket's
+    ``write_lock``, a FIFO lock that Panel's writes from the event loop take as well, so
+    acquiring it after them waits for their last byte to be accepted by the socket. Messages
+    Bokeh writes itself at the end of a locked callback are written before the document lock is
+    released, so a locked ``callback`` follows them too. Changes still queued behind earlier
+    writes have not reached the lock yet; ``queued`` waits for those.
+    """
+    session = getattr(doc.session_context, "session", None)
+    if session is None:
+        doc.add_next_tick_callback(callback)
+        return
+
+    @without_document_lock
+    async def drained():
+        try:
+            if queued is not None:
+                await queued()
+            for connection in list(session._subscribed_connections):
+                lock = getattr(getattr(connection, "_socket", None), "write_lock", None)
+                if lock is not None:
+                    # Tornado's lock and Bokeh's ASGI _WriteLock both support this form, the
+                    # latter not ``async with``.
+                    with await lock.acquire():
+                        pass
+        except Exception:
+            log.exception("DatashaderRenderer: waiting for an answer to be written failed")
+        finally:
+            if not session.destroyed:
+                doc.add_next_tick_callback(callback)
+
+    doc.add_next_tick_callback(drained)

@@ -10,6 +10,7 @@ those rows as markers. ``register()`` makes it the plot class of ``hv.Points`` f
 backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
 """
 
+import asyncio
 import importlib.util
 import os
 import weakref
@@ -133,7 +134,9 @@ class DatashaderPointPlot(PointPlot):
         doc="""
         Further ViewportHybrid arguments for plots above server_threshold, such as budget,
         min_margin, preview_frames or background (True by default). The plot sets
-        extra_columns and row_column itself.""",
+        extra_columns and row_column itself, and unlocked to Panel's unlocked (1.11 and
+        later), so frames are written without Bokeh's document lock; unlocked=None turns
+        that off.""",
     )
 
     source = param.Parameter(
@@ -973,7 +976,7 @@ class DatashaderPointPlot(PointPlot):
         # A new dataset has its own bounds, and the browser stores its rows from its own origin.
         renderer.update(origin=None, data_bounds=None)
         extra = [c for c in (LABEL_COLUMN, FINE_LABEL_COLUMN) if c in columns]
-        options = {"background": True, **self.hybrid_options}
+        options = {"background": True, "unlocked": _panel_unlocked(), **self.hybrid_options}
         points = self._points()
         if points is not None:
             if extra:
@@ -1171,6 +1174,61 @@ def _in_pyodide():
     except ImportError:
         return False
     return bool(getattr(state, "_is_pyodide", False))
+
+
+def _panel_unlocked():
+    """A :class:`_PanelUnlocked` if Panel writes the changes made in a locked Bokeh callback
+    without the document lock, else None.
+
+    From Panel 1.11 on, changes made inside ``unlocked()`` in a callback Bokeh runs on a worker
+    thread with the lock held are serialised there and written from the event loop, so Bokeh
+    releases the lock when the callback returns. Panel 1.10 hands them back to Bokeh, which
+    writes them before it releases the lock, as without ``unlocked``.
+    """
+    try:
+        import panel
+        from packaging.version import Version
+        from panel.io import document
+    except ImportError:
+        return None
+    if Version(panel.__version__).release < (1, 11):
+        return None
+    if not all(hasattr(document, name) for name in ("unlocked", "_WRITE_EVENTS", "_WRITE_LOCK")):
+        return None
+    return _PanelUnlocked(document)
+
+
+class _PanelUnlocked:
+    """Panel's ``unlocked`` for ``DatashaderRenderer.on_aggregate_request``.
+
+    Its events are collected rather than combined, so they are written in the order they were
+    made. ``queued`` tells the renderer when Panel put the frame behind batches it is still
+    writing, where the socket's write lock does not show when the frame has been written.
+    """
+
+    def __init__(self, document):
+        self._document = document
+
+    def __call__(self):
+        return self._document.unlocked(policy="collect")
+
+    def queued(self, doc):
+        d = self._document
+        with d._WRITE_LOCK:
+            batches = d._WRITE_EVENTS.get(doc)
+            if not batches:
+                return None
+            batch = batches[-1]
+
+        async def written():
+            # Panel's dispatcher removes a batch once it has written it.
+            while not getattr(doc.session_context, "destroyed", True):
+                with d._WRITE_LOCK:
+                    if d._WRITE_EVENTS.get(doc) is not batches or not any(b is batch for b in batches):
+                        return
+                await asyncio.sleep(0.005)
+
+        return written
 
 
 def _has_datashader_rs():

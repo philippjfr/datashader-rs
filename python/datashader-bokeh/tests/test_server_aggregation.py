@@ -342,6 +342,113 @@ def test_background_answers_go_on_after_a_failed_send():
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
 
 
+def test_unlocked_answers_go_on_after_a_failed_encode():
+    from contextlib import nullcontext
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    calls = []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        shape = (2, 2) if q["id"] == 1 else (q["height"], q["width"], 2)
+        return np.zeros(shape, np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=nullcontext)
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    with pytest.raises(ValueError, match="shape"):
+        doc.run_next()
+    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
+    assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
+
+
+def test_unlocked_answers_wait_for_the_last_write():
+    import threading
+    from contextlib import contextmanager
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    release, calls, sent, answered = threading.Event(), [], [], []
+
+    @contextmanager
+    def unlocked():
+        yield
+        sent.append(decode_aggregate(r.aggregate_response)[0]["id"])
+
+    def aggregate(q):
+        calls.append(q["id"])
+        release.wait(10)
+        return np.full((q["height"], q["width"], 2), q["id"], np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=unlocked)
+    r.on_aggregate_answered(lambda q: answered.append(q["id"]))
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    release.set()
+    doc.run_next()
+    # Answer 1 is set inside unlocked; its answered callbacks wait for it to be written.
+    assert sent == [1] and answered == []
+    # 2 and then 3 arrive meanwhile and wait, without an aggregate.
+    for rid in (2, 3):
+        r._queue_answer(doc, r._checked_request(request(id=rid)), aggregate)
+    assert calls == [1] and r._background["busy"]
+    # Written: only the latest request is aggregated, and sent unlocked in turn.
+    doc.run_next()
+    assert answered == [1]
+    doc.run_next()
+    assert calls == [1, 3] and sent == [1, 3]
+    doc.run_next()
+    assert answered == [1, 3] and not r._background["busy"]
+
+
+def test_python_response_listeners_turn_unlocked_off():
+    from contextlib import contextmanager
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    entered, seen = [], []
+
+    @contextmanager
+    def unlocked():
+        entered.append(True)
+        yield
+
+    def aggregate(q):
+        return np.full((q["height"], q["width"], 2), q["id"], np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=unlocked)
+    # Only Bokeh's own dispatch runs Python property callbacks.
+    r.on_change("aggregate_response", lambda attr, old, new: seen.append(decode_aggregate(new)[0]["id"]))
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    doc.run_next()
+    assert entered == [] and seen == [1] and not r._background["busy"]
+
+
+def test_unlocked_dropped_and_empty_answers_do_not_wait():
+    from contextlib import nullcontext
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    calls = []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        return None
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=nullcontext)
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    doc.run_next()
+    # Nothing was written, so the next request is aggregated at once.
+    assert not r._background["busy"]
+    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
+    assert calls == [1, 2] and doc.ticks.empty()
+
+
 def test_answers_without_a_session_stay_synchronous():
     kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
     r = DatashaderRenderer(agg="count_cat", **kw)
