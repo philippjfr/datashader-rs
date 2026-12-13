@@ -43,7 +43,8 @@ scripts/check-mem.sh 8 && pixi run --frozen bench-transport --devtools-control \
 - **The server-side cost is `ServerSession._lock` held while large frames drain.** Bokeh
   holds the document lock until the WebSocket write returns, which on the shaped links
   happens once about 1.06 MB (median) is left in socket buffers. Frames under about 0.85 MB
-  never waited; larger ones hold the lock for roughly (payload - 1.06 MB) / rate. For a
+  never waited and frames from 1.5 MB up always did, holding the lock for roughly
+  (payload - 1.06 MB) / rate. For a
   4.8 MB `1600x1200 mean` frame that is 288 to 308 ms at 100 Mbit/s and 1.45 to 1.55 s at
   20 Mbit/s, and concurrent callbacks on the session wait just as long.
 - **Memory: two extra payload copies per send, and older copies wait for the cyclic GC.**
@@ -76,6 +77,9 @@ scripts/check-mem.sh 8 && pixi run --frozen bench-transport --devtools-control \
   `max_server_bytes` off, so requests are never downscaled. Reductions `count`, `mean`,
   `count_cat` (`server_color_sum_categories=None`) and `color_sum`
   (`server_color_sum_categories=1`, which forces colour sums on 5 categories).
+- **Order:** within a page, the Bokeh pass runs first, then the direct-render pass, then all
+  HTTP requests, then all raw WebSocket requests, so an order effect on the sub-2 ms
+  localhost gaps is not ruled out.
 - **Repeats:** 1 warmup plus 8 measured views per configuration, each a distinct
   near-full-extent pan and zoom; tables show medians. The HTTP and raw WebSocket controls
   replay the exact requests the renderer sent, on the same page and link, and the run checks
@@ -149,7 +153,8 @@ median of the sums).
 
 ### Link shaping
 
-Slower links are emulated by a rate-limited TCP proxy inside the server process. The page
+Slower links are emulated by a rate-limited TCP proxy inside the server process, on the server's event loop (so shaped
+runs add proxy scheduling work to the loop and GIL that the lock and callback-wait figures include). The page
 loads through the proxy, so the Bokeh WebSocket, the HTTP `fetch()` and the raw WebSocket all
 travel over it. The proxy forwards client-to-server traffic untouched and paces
 server-to-client bytes with a token bucket at 100 or 20 Mbit/s (32 KiB chunks, no burst credit
@@ -161,8 +166,8 @@ already open connections. No latency is added, so the numbers isolate bandwidth;
 WAN every frame also pays one round trip on any of these transports.
 
 Chromium's own network emulation (`Network.emulateNetworkConditions`) is not used: it needs a
-DevTools client attached, and it did not pace WebSocket frames like a link (a 267 KiB frame
-arrived in 68 ms at 20 Mbit/s against a 110 ms floor).
+DevTools client attached, and in a one-off check that is not part of the script it did not
+pace WebSocket frames like a link.
 
 ## 1. Per-frame stage breakdown
 
@@ -376,7 +381,7 @@ The same localhost jobs with Playwright attached:
 
 With the DevTools client attached, the transports slow down by different amounts, so their
 gaps change: on the 7 configurations with frames of 1.4 MB and up, Bokeh minus HTTP goes from
-0.8 to 1.7 ms to 1.8 to 4.8 ms, and bare WebSocket minus HTTP from -0.8 to -0.2 ms to -0.1 to
+0.8 to 1.7 ms to 1.8 to 4.8 ms, and bare WebSocket minus HTTP from -0.8 to -0.2 ms to +0.1 to
 +2.4 ms. A Playwright-driven timing of these transports would wrongly attribute part of
 Bokeh's gap to the WebSocket.
 
@@ -412,7 +417,7 @@ HTTP would cost:
 
 ### Document lock
 
-Bokeh 3.10.2's `ServerSession._needs_document_lock` (`bokeh/server/session.py:122-148`) takes
+Bokeh 3.10.2's `ServerSession._needs_document_lock` (`bokeh/server/session.py:112-157`) takes
 `self._lock`, runs the callback, and then awaits `_send_pending_patches` before releasing it,
 with the comment "Finish response generation and writes before releasing the document lock,
 even if the callback was cancelled". `_send_pending_patches` awaits
@@ -647,7 +652,8 @@ on how much of the throttle window the baseline frame happened to wait out; the 
 ## Recommendation
 
 **Keep the Bokeh WebSocket path as the transport for server frames.** Its overhead over HTTP
-is about 1 ms on localhost and within run-to-run noise on 100 and 20 Mbit/s links, the wire
+is about 1 ms on localhost and shows no consistent sign against HTTP on 100 and 20 Mbit/s
+links (-16.9 to +3.2 ms), the wire
 format is already binary with 229 bytes of framing, and an HTTP channel would add auth,
 session routing and deployment work for no speed gain.
 
