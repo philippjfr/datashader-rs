@@ -31,10 +31,12 @@ mod order;
 mod select;
 mod selection;
 mod stats;
+mod wire;
 
 pub use labels::{label_anchors, label_parents, place_labels};
 pub use order::RowOrder;
 pub use selection::Selection;
+pub use wire::decompress_zstd;
 
 /// Default cap on the bytes of one aggregate, the same as datashader.js.
 pub const DEFAULT_MEMORY_LIMIT: f64 = (512u64 << 20) as f64;

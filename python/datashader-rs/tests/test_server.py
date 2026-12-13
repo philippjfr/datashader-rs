@@ -303,7 +303,10 @@ def test_service_rejects_bad_requests(df):
 
 
 @pytest.mark.parametrize("dtype", [np.uint32, np.float32, np.float64])
-@pytest.mark.parametrize("codec,filters", [("deflate", None), ("none", 0), ("deflate", 2)])
+@pytest.mark.parametrize(
+    "codec,filters",
+    [("deflate", None), ("zstd", None), ("none", 0), ("deflate", 2), ("zstd", 0)],
+)
 def test_encode_round_trip(dtype, codec, filters):
     rng = np.random.default_rng(0)
     reduction = "count" if dtype == np.uint32 else "mean"
@@ -314,6 +317,53 @@ def test_encode_round_trip(dtype, codec, filters):
     got, header = decode_aggregate(data)
     assert got.dtype == dtype and header["id"] == 2**40 and header["codec"] == codec
     np.testing.assert_array_equal(got.view(np.uint8), agg.view(np.uint8))
+
+
+def test_service_zstd_and_codec_negotiation(df):
+    both = ["zstd", "deflate"]
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="zstd")
+    agg, header = decode_aggregate(svc.handle({**request("mean", "v"), "codecs": both}))
+    assert header["codec"] == "zstd"
+    # A client that doesn't list zstd, or predates negotiation and sends no codecs, gets deflate.
+    for extra in ({"codecs": ["deflate"]}, {}, {"codec": "zstd"}):
+        agg2, header2 = decode_aggregate(svc.handle({**request("mean", "v"), **extra}))
+        assert header2["codec"] == "deflate"
+        np.testing.assert_array_equal(agg, agg2)
+    # A negotiated zstd request gets zstd from a deflate service; no other request codec is honoured.
+    svc_def = AggregationService(df["x"], df["y"], {"v": df["v"]})
+    cases = [
+        ({"codec": "zstd", "codecs": both}, "zstd"),
+        ({"codec": "zstd"}, "deflate"),
+        ({"codec": "zstd", "codecs": ["deflate"]}, "deflate"),
+        ({"codec": "none"}, "deflate"),
+        ({"codec": "none", "codecs": ["none"]}, "deflate"),
+    ]
+    for extra, expected in cases:
+        agg3, header3 = decode_aggregate(svc_def.handle({**request("mean", "v"), **extra}))
+        assert header3["codec"] == expected, extra
+        np.testing.assert_array_equal(agg, agg3)
+    svc_none = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="none")
+    _, header4 = decode_aggregate(svc_none.handle({**request("mean", "v"), "codecs": ["deflate"]}))
+    assert header4["codec"] == "none"
+    with pytest.raises(ValueError, match="unknown codec"):
+        AggregationService(df["x"], df["y"], codec="brotli")
+
+
+def test_service_level_applies_to_its_own_codec(df, monkeypatch):
+    import datashader_rs.server as server
+
+    levels = []
+    real = server.encode_aggregate
+
+    def spy(*args, codec, level, **kwargs):
+        levels.append((codec, level))
+        return real(*args, codec=codec, level=level, **kwargs)
+
+    monkeypatch.setattr(server, "encode_aggregate", spy)
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, codec="zstd", level=19)
+    svc.handle({**request("mean", "v"), "codecs": ["zstd", "deflate"]})
+    svc.handle(request("mean", "v"))
+    assert levels == [("zstd", 19), ("deflate", None)]
 
 
 def test_encode_rejects_mismatches():
@@ -350,7 +400,27 @@ def test_shared_fixtures(case):
         id=case["id"],
         **case["options"],
     )
-    assert again == data
+    if "frames" in case:
+        # Several frames written by hand; a small payload re-encodes as one frame.
+        assert again[:88] == data[:88]
+        np.testing.assert_array_equal(decode_aggregate(again)[0], agg)
+    else:
+        assert again == data
+
+
+ZSTD_FRAMES = json.loads((FIXTURES / "zstd-frames.json").read_text())
+
+
+@pytest.mark.parametrize("case", ZSTD_FRAMES, ids=lambda c: c["name"])
+def test_shared_zstd_frames(case):
+    """Hand-built zstd frames with wrong content sizes or checksums are rejected, as by the
+    WASM decoder and datashader-bokeh's numpy decoder."""
+    data = bytes.fromhex(case["frame"])
+    if case["valid"]:
+        assert decode_aggregate(data)[0].reshape(-1).tolist() == case["values"]
+    else:
+        with pytest.raises(ValueError, match="zstd"):
+            decode_aggregate(data)
 
 
 def test_request_aliases_and_float32_payload(df):

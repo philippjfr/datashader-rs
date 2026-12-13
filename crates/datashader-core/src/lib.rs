@@ -42,7 +42,7 @@
 //!   [`Strategy`]). Without it every call runs on the calling thread and the crate has no
 //!   dependencies, which is what `wasm32-unknown-unknown` builds use.
 //! - `wire`: the [`wire`] module, which encodes and decodes aggregates for sending to a
-//!   client that shades them (pulls in `flate2` with its pure-Rust backend).
+//!   client that shades them (pulls in `flate2`, `ruzstd`, and on native targets `zstd`).
 //! - `arrow`: the [`arrow`] module, a dependency-free reader for Arrow IPC streams and files
 //!   that locates columns in the input without copying them.
 
@@ -75,6 +75,8 @@ mod strategy;
 mod tiled;
 #[cfg(feature = "wire")]
 pub mod wire;
+#[cfg(feature = "zstd-decode")]
+pub mod zstd_decode;
 
 pub use crate::axis::{Axis, Canvas};
 pub use crate::error::Error;

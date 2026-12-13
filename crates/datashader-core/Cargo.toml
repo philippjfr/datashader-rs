@@ -23,8 +23,10 @@ default = ["parallel"]
 # Multi-threaded aggregation with rayon. Without it every call runs on the calling thread,
 # which is what wasm32-unknown-unknown builds need.
 parallel = ["dep:rayon"]
-# The aggregate wire format (`wire` module): header, filters and deflate compression.
-wire = ["dep:flate2"]
+# The aggregate wire format (`wire` module): header, filters, deflate and zstd compression.
+wire = ["dep:flate2", "zstd-decode", "dep:zstd"]
+# Pure-Rust zstd decompression (used by `wire` on wasm32 and by datashader-wasm without flate2).
+zstd-decode = ["dep:ruzstd"]
 # The `arrow` module: an Arrow IPC reader with no dependencies.
 arrow = []
 # The `parquet` module: a writer and reader of uncompressed Parquet files laid out for
@@ -34,6 +36,10 @@ parquet = []
 [dependencies]
 rayon = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
+ruzstd = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

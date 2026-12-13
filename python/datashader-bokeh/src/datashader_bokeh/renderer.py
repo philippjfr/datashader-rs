@@ -41,7 +41,7 @@ from .selection import (
     encode_selection,
     hover_response,
 )
-from .wire import color_sums, encode_aggregate, sums_need_counts, with_id
+from .wire import CODECS, color_sums, encode_aggregate, has_zstd, read_header, sums_need_counts, to_deflate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
@@ -323,6 +323,15 @@ class DatashaderRenderer(Renderer):
         "callback such frames are sent as counts. A pixel holding at least ncat points everywhere (where "
         "datashader's default color_baseline may not be 0) also gets the counts. None always sends counts.",
     )
+    server_codec = Enum(
+        "deflate",
+        "zstd",
+        default="deflate",
+        help="Server mode: wire codec of the aggregates. 'deflate' (the default) is decoded natively by "
+        "every browser. 'zstd' (codec 2) makes them 1-27% smaller but takes about twice as long to decode in "
+        "the browser (with datashader-wasm), so it pays off on slow links; it is used when the browser has "
+        "loaded the WASM decoder and Python has a zstd encoder (datashader-rs or Python 3.14+), else deflate.",
+    )
     max_client_bytes = Nullable(
         Int,
         help="Client mode: most bytes the aggregates of a frame may take in the browser, three times one "
@@ -524,7 +533,10 @@ class DatashaderRenderer(Renderer):
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
         a ``(height, width)`` array (``(height, width, ncat)`` for count_cat) with row 0 at
         the bottom, such as a ``ds.Canvas`` aggregate, or bytes already encoded with
-        ``datashader_bokeh.wire``. Returning None sends nothing.
+        ``datashader_bokeh.wire``. Returning None sends nothing. Encoded bytes keep their codec,
+        except that zstd ones are recompressed with deflate unless the request has
+        ``codec: "zstd"`` (see ``server_codec``); a zstd preview that cannot be recompressed is
+        not sent.
 
         The request comes from the browser, so it is checked first: ``agg``, ``values``,
         ``category`` and ``categories`` must equal this renderer's, the ranges must be finite
@@ -722,6 +734,18 @@ class DatashaderRenderer(Renderer):
         elif request.get("summary") == "color_sum" and self._color_sums_allowed(request, ncat, width, height):
             checked["summary"] = "color_sum"
             checked["color_key"] = [[int(v) for v in c] for c in request["color_key"]]
+        raw_codecs = request.get("codecs")
+        codecs = ["deflate"]
+        if isinstance(raw_codecs, list) and all(isinstance(c, str) for c in raw_codecs):
+            codecs = [c for c in raw_codecs if c in CODECS]
+        # A compute callback that hands the request to an AggregationService gets zstd only when
+        # this renderer picked it; otherwise "zstd" is dropped so the service keeps its own codec
+        # (falling back to deflate if that is zstd).
+        if self.server_codec == "zstd" and "zstd" in codecs and has_zstd():
+            checked["codec"] = "zstd"
+        else:
+            codecs = [c for c in codecs if c != "zstd"]
+        checked["codecs"] = codecs
         size = capped_frame_size(
             width,
             height,
@@ -772,7 +796,13 @@ class DatashaderRenderer(Renderer):
         if preview is not None:
             buf = preview(request)
             if buf is not None:
-                self.aggregate_response = with_id(buf, request["id"])
+                try:
+                    buf = self._encoded_answer(buf, request)
+                except ValueError:
+                    log.warning("DatashaderRenderer: not sending a preview", exc_info=True)
+                    buf = None
+            if buf is not None:
+                self.aggregate_response = buf
                 self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
@@ -795,18 +825,41 @@ class DatashaderRenderer(Renderer):
             while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
                 self._answer_seconds.popitem(last=False)
             if isinstance(result, bytes | bytearray | memoryview):
-                buf = with_id(result, rid)
+                buf = self._encoded_answer(result, request)
             else:
                 agg, ncat = request["agg"], None
                 if request.get("summary") == "color_sum" and np.ndim(getattr(result, "values", result)) == 3:
                     sums = color_sums(result, request["color_key"])
                     if not sums_need_counts(sums[0], sums_ncat := np.shape(result)[2]):
                         result, agg, ncat = sums, "color_sum", sums_ncat
-                buf = encode_aggregate(result, agg, request["x_range"], request["y_range"], id=rid, ncat=ncat)
+                buf = encode_aggregate(
+                    result,
+                    agg,
+                    request["x_range"],
+                    request["y_range"],
+                    id=rid,
+                    codec=request.get("codec", "deflate"),
+                    ncat=ncat,
+                )
             self.aggregate_response = buf
             self.stage_counts["answers"] += 1
         for callback in getattr(self, "_answered_callbacks", ()):
             callback(request)
+
+    @staticmethod
+    def _encoded_answer(buf, request):
+        """Bytes a callback already encoded, with the request's id. The browser listed the
+        codecs it reads, and ``_checked_request`` set ``codec`` only if it picked zstd, so a zstd
+        frame for any other request (from a cache, say) is recompressed with deflate."""
+        if read_header(buf)["codec"] == "zstd" and request.get("codec") != "zstd":
+            try:
+                buf = to_deflate(buf)
+            except ValueError as e:
+                raise ValueError(
+                    f"the aggregate for request {request['id']} is zstd, which the browser did not "
+                    f"negotiate, and could not be recompressed with deflate: {e}"
+                ) from e
+        return with_id(buf, request["id"])
 
     def _queue_answer(self, doc, request, callback):
         state = self.__dict__.setdefault("_background", {"busy": False, "waiting": None, "pool": None})

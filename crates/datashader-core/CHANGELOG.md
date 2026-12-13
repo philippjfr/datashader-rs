@@ -3,6 +3,8 @@
 ## (unreleased)
 
 - `raster` module: `resample` regrids a regular `f32` or `f64` 2D grid onto a `Canvas` like datashader's `Canvas.raster`, with the `mean`, `min`, `max`, `first`, `last`, `mode`, `std` and `var` downsampling methods, `nearest` and `linear` upsampling, partial overlap, descending axes and an optional `nodata` value, serial or with rayon. `resample_f64_as_f32` computes on the float32-cast window, as datashader does for `var` and `std` of float64 grids.
+- `wire`: codec 2, `Codec::Zstd`, a Zstandard stream. The native encoder uses libzstd (the `zstd` crate) and compresses payloads of 4 MiB and above in 2 MiB pieces on the rayon pool, written as concatenated frames; decoding reads any number of frames, skippable frames included, with ruzstd on wasm32, which like libzstd rejects a frame whose output differs from its declared content size or whose checksum does not match. The new `zstd-decode` feature (ruzstd only) exposes `zstd_decode::decompress_zstd_into` without the rest of `wire`. Adding the variant is a breaking change for code that matches on `Codec` exhaustively.
+- `wire`: flate2 now uses the zlib-rs backend instead of miniz_oxide, and the default deflate level is 2 (`Codec::default_level`, `EncodeOptions::new`): zlib-rs's level 1 writes 8-50% larger aggregates, its level 2 is smaller than the old default, and level 6 is 1.5-2.9x faster. Large payloads still deflate in parallel pieces; each piece's output buffer now covers zlib-rs's level 1 on incompressible data, so such a piece no longer sends the whole payload back to a serial encode.
 
 ## 0.1.1 (2026-12-10)
 

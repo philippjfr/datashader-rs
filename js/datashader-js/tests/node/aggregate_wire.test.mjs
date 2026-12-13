@@ -11,12 +11,23 @@ const fixtures = new URL('../../../../tests/fixtures/aggregate-wire/', import.me
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', fixtures), 'utf8'));
 const asNumbers = (a) => Array.from(a, (v) => (Number.isNaN(v) ? null : v));
 
+test('codec 2 (zstd) gives a clear error when datashader-wasm is not registered', async () => {
+  const bytes = readFileSync(new URL('count_zstd.dsag', fixtures));
+  const header = readAggregateHeader(bytes);
+  assert.equal(header.codec, 'zstd');
+  await assert.rejects(decodeAggregate(bytes), /datashader-wasm/);
+  await assert.rejects(aggregateFromWire(bytes), /datashader-wasm/);
+  // Register the inline WASM build for the fixture tests that follow.
+  await import('../../src/wasm_inline.js');
+});
+
 for (const c of manifest) {
   test(`fixture ${c.name}`, async () => {
     const bytes = readFileSync(new URL(c.file, fixtures));
     const d = await decodeAggregate(bytes);
     assert.equal(d.reduction, c.reduction);
     assert.equal(d.dtype, c.dtype);
+    assert.equal(d.codec, c.options?.codec ?? 'deflate');
     const planes = d.reduction === 'color_sum' ? 4 : SUMMARY_PLANES[d.reduction];
     const shape = planes ? [planes, d.height, d.width] : d.ncat ? [d.height, d.width, d.ncat] : [d.height, d.width];
     assert.deepEqual(c.shape, shape);
@@ -33,6 +44,28 @@ for (const c of manifest) {
     }
   });
 }
+
+const zstdFrames = JSON.parse(readFileSync(new URL('zstd-frames.json', fixtures), 'utf8'));
+for (const c of zstdFrames) {
+  test(`zstd frame ${c.name} is ${c.valid ? 'accepted' : 'rejected'}`, async () => {
+    const bytes = Buffer.from(c.frame, 'hex');
+    if (c.valid) {
+      assert.deepEqual(Array.from((await decodeAggregate(bytes)).data), c.values);
+    } else {
+      await assert.rejects(decodeAggregate(bytes), /corrupt zstd/);
+    }
+  });
+}
+
+test('aggregateFromWire decodes zstd frames', async () => {
+  const c = manifest.find((m) => m.name === 'mean_f64_zstd');
+  const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));
+  assert.equal(agg.backend, 'server');
+  assert.equal(agg.agg, 'mean');
+  assert.equal(agg.wire.codec, 'zstd');
+  assert.ok(agg.data instanceof Float32Array);
+  assert.deepEqual(asNumbers(agg.data), asNumbers(Float32Array.from(c.values, (v) => (v === null ? NaN : v))));
+});
 
 test('aggregateFromWire gives colour sums the colours they were summed with', async () => {
   const c = manifest.find((m) => m.name === 'color_sum');
@@ -88,4 +121,16 @@ test('rejects malformed buffers', async () => {
   withBomb.set(big, 96);
   new DataView(withBomb.buffer).setBigUint64(88, BigInt(big.length), true);
   await assert.rejects(decodeAggregate(withBomb), /more than/);
+  // Corrupt and oversized zstd streams are rejected too.
+  const zgood = readFileSync(new URL('count_zstd.dsag', fixtures));
+  const zcorrupt = Uint8Array.from(zgood);
+  zcorrupt[zcorrupt.length - 2] ^= 0xff;
+  await assert.rejects(decodeAggregate(zcorrupt), /zstd|expected/);
+  const zsmall = Uint8Array.from(readFileSync(new URL('mean_f64_zstd.dsag', fixtures)));
+  // Claim a 1x1 float64 grid (8 raw bytes) while keeping the larger zstd payload.
+  const zview = new DataView(zsmall.buffer);
+  zview.setUint32(12, 1, true);
+  zview.setUint32(16, 1, true);
+  zview.setBigUint64(80, 8n, true);
+  await assert.rejects(decodeAggregate(zsmall), /more than/);
 });
