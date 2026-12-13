@@ -59,6 +59,7 @@ import base64
 import fcntl
 import gc
 import json
+import math
 import os
 import platform
 import shutil
@@ -231,6 +232,7 @@ INSTRUMENT_JS = """() => {
       const m = ensure(id)
       m.t_resp_arrived = performance.now()
       m.resp_bytes = buf.byteLength
+      ;(m.responses ??= []).push({t: m.t_resp_arrived, bytes: buf.byteLength})
       pending_decode_id = id
     }
     const seq = r.server_seq
@@ -482,12 +484,39 @@ async function pass(views, reset) {
   return frames
 }
 
+// Drags: each sets cfg.steps views cfg.step_ms apart without waiting for frames, as a hand
+// dragging the plot does, then waits until the last view's frames are drawn and rests.
+async function runDrags(cfg) {
+  const drags = []
+  for (const views of cfg.drags) {
+    const steps = []
+    for (const [xr, yr] of views) {
+      const {view} = window.__ds()
+      steps.push(performance.now())
+      view.frame.x_range.setv({start: xr[0], end: xr[1]})
+      view.frame.y_range.setv({start: yr[0], end: yr[1]})
+      await sleep(cfg.step_ms)
+    }
+    const t_end = performance.now()
+    await waitFor(() => settled(0), 120000, 'drag to settle')
+    await sleep(cfg.rest_ms)
+    drags.push({steps, t_end})
+  }
+  const {r} = window.__ds()
+  return {drags, marks: [...window.__tx_marks.values()], stats: {link_mbps: r.stats.link_mbps, frame_caps: r.stats.frame_caps}}
+}
+
 async function runJob(cfg) {
   await waitFor(() => window.Bokeh && Bokeh.index && Bokeh.index.roots.length > 0, 60000, 'Bokeh')
   await waitFor(() => { instrument(); return true }, 60000, 'renderer view')
   await waitFor(() => settled(0), 60000, 'first frame')
   const sync_before = await clockSync(20)
   await setRate(cfg.mbits)
+  if (cfg.drags) {
+    const out = await runDrags(cfg)
+    await setRate(0)
+    return {sync_before, ...out}
+  }
   const bokeh = await pass(cfg.views, cfg.reset)
   let direct = null
   if (cfg.direct) {
@@ -890,6 +919,8 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         agg_mode = args.get("agg", "count")
         bg = args.get("bg", "1") != "0"
         backend = args.get("backend", "auto")
+        # The adaptive frame cap is off unless asked for, so the per-frame passes get full frames.
+        cap = args.get("cap", "0") == "1"
         if "job" in args:
             doc.template = '{% block postamble %}<script type="module" src="/bench/driver.js"></script>{% endblock %}'
         x0, x1, y0, y1 = bounds
@@ -929,9 +960,19 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             server_pixel_ratio=None,
             max_server_pixels=None,
             max_server_bytes=None,
+            server_move_transfer_ms=150 if cap else None,
+            server_rest_transfer_ms=1000 if cap else None,
             server_color_sum_categories=sums_min,
             backend=backend,
         )
+        orig_answer = r._answer
+
+        def timed_answer(request):
+            if isinstance(request, dict) and isinstance(request.get("id"), int):
+                record_bokeh(request["id"], s_answer_in=time.perf_counter() * 1000.0)
+            return orig_answer(request)
+
+        r._answer = timed_answer
 
         def callback(req):
             rid = int(req["id"])
@@ -1547,6 +1588,135 @@ def measure_config(
         **({"bokeh_direct": summarize(bokeh_rows(result["direct"]))} if result["direct"] else {}),
         **{kind: summarize(rows) for kind, rows in controls.items()},
     }
+
+
+def drag_views(bounds, drag: int, steps: int) -> list[tuple[list[float], list[float]]]:
+    """A drag of `steps` views, each 1.5% of the width on from the last, at 90% of the extent.
+    Drags alternate direction and sit 1% of the height apart, so no view repeats."""
+    x0, x1, y0, y1 = bounds
+    dx, dy = x1 - x0, y1 - y0
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2 + (drag % 5 - 2) * 0.01 * dy
+    sign = 1 if drag % 2 == 0 else -1
+    views = []
+    for i in range(1, steps + 1):
+        ox = sign * (i - steps / 2) * 0.015 * dx
+        views.append(([cx + ox - 0.45 * dx, cx + ox + 0.45 * dx], [cy - 0.45 * dy, cy + 0.45 * dy]))
+    return views
+
+
+def measure_drag(
+    launcher,
+    link: Link,
+    bounds: tuple[float, float, float, float],
+    *,
+    n_points: int,
+    width: int,
+    height: int,
+    reduction: str,
+    mbits: float,
+    cap: bool,
+    drags: int,
+    steps: int,
+    step_ms: float,
+) -> dict[str, Any]:
+    """Drags the view `drags` times (the first warms up) and reports, over the others: the bytes
+    of the frames, the time from a step's view change until a frame of that view or a later one
+    is painted, how long each request waited between the browser setting it and the server's
+    callback getting it, and the time from the last step until the drag's last frame is painted."""
+    config = {
+        "mbits": mbits,
+        "drags": [drag_views(bounds, d, steps) for d in range(drags)],
+        "step_ms": step_ms,
+        "rest_ms": 300,
+    }
+    query = f"w={width}&h={height}&agg={reduction}&bg=1&cap={int(cap)}"
+    result = run_job(launcher, link, query, mbits, config)
+    metrics = http_get_json(f"{link.base_url}/bench/metrics")["bokeh"]
+    offset_ms = result["sync_before"]["offset_ms"]
+    marks = sorted(result["marks"], key=lambda m: m.get("t_req_set", math.inf))
+    frame_bytes, pan_to_frame, waits, settle, rest_bytes, pixels = [], [], [], [], [], []
+    for drag in result["drags"][1:]:
+        steps_t = drag["steps"]
+        t_end = drag["t_end"]
+        mine = [m for m in marks if "t_req_set" in m and steps_t[0] <= m["t_req_set"]]
+        nxt = [m for m in mine if m["t_req_set"] > t_end + 1000]
+        if nxt:
+            mine = [m for m in mine if m["t_req_set"] < nxt[0]["t_req_set"]]
+        for m in mine:
+            server = metrics.get(str(m["id"]), {})
+            if "s_answer_in" in server:
+                waits.append(server["s_answer_in"] - offset_ms - m["t_req_set"])
+            for resp in m.get("responses", []):
+                frame_bytes.append(resp["bytes"])
+            pixels.append(m["req_width"] * m["req_height"])
+        for t_step in steps_t:
+            painted = [m["t_painted"] for m in mine if m["t_req_set"] >= t_step and "t_painted" in m]
+            if painted:
+                pan_to_frame.append(min(painted) - t_step)
+        last = mine[-1]
+        if "t_painted" in last:
+            settle.append(last["t_painted"] - steps_t[-1])
+        rest_bytes.append(last.get("resp_bytes"))
+
+    def spread(values):
+        values = [v for v in values if v is not None]
+        if not values:
+            return None
+        return {
+            "median": round(statistics.median(values), 1),
+            "p90": round(float(np.percentile(values, 90)), 1),
+            "max": round(max(values), 1),
+            "n": len(values),
+        }
+
+    return {
+        "n_points": n_points,
+        "frame": f"{width}x{height}",
+        "reduction": reduction,
+        "mbits": mbits,
+        "cap": cap,
+        "drags": drags - 1,
+        "steps": steps,
+        "step_ms": step_ms,
+        "frame_kib": spread([b / 1024 for b in frame_bytes]),
+        "request_kpx": spread([p / 1000 for p in pixels]),
+        "rest_frame_kib": spread([b / 1024 for b in rest_bytes if b is not None]),
+        "pan_to_frame_ms": spread(pan_to_frame),
+        "request_wait_ms": spread(waits),
+        "settle_ms": spread(settle),
+        "frames": len(frame_bytes),
+        "link_mbps": result["stats"]["link_mbps"],
+        "frame_caps": result["stats"]["frame_caps"],
+    }
+
+
+def format_drag_markdown(data: dict[str, Any]) -> str:
+    lines = [
+        f"{data['config']['drags'] - 1} measured drags of {data['config']['steps']} steps "
+        f"{data['config']['step_ms']:g} ms apart per row (after one warm-up drag); medians with p90 in brackets.",
+        "",
+        "| points | frame | reduction | link | cap | frames | frame KiB | request kpx | last frame KiB "
+        "| pan to frame ms | request wait ms (max) | last step to last frame ms | measured Mbit/s |",
+        "|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+
+    def cell(s, digits=0):
+        if s is None:
+            return "-"
+        return f"{s['median']:.{digits}f} ({s['p90']:.{digits}f})"
+
+    for row in data["runs"]:
+        link = "localhost" if not row["mbits"] else f"{row['mbits']:g} Mbit"
+        wait = row["request_wait_ms"]
+        wait_cell = "-" if wait is None else f"{wait['median']:.0f} ({wait['max']:.0f})"
+        mbps = "-" if row["link_mbps"] is None else f"{row['link_mbps']:.0f}"
+        lines.append(
+            f"| {row['n_points']:.0e} | {row['frame']} | {row['reduction']} | {link} | {'on' if row['cap'] else 'off'} "
+            f"| {row['frames']} | {cell(row['frame_kib'])} | {cell(row['request_kpx'])} "
+            f"| {cell(row['rest_frame_kib'])} | {cell(row['pan_to_frame_ms'])} | {wait_cell} "
+            f"| {cell(row['settle_ms'])} | {mbps} |"
+        )
+    return "\n".join(lines)
 
 
 def inspect_wire(
@@ -2244,6 +2414,15 @@ def main() -> None:
     ap.add_argument("--out", type=Path, help="Save medians, send summaries and probes (no per-frame data)")
     ap.add_argument("--frames-out", type=Path, help="Save full results including all per-frame traces")
     ap.add_argument("--markdown", type=Path, help="Format a saved JSON results file as Markdown and exit")
+    ap.add_argument(
+        "--drag",
+        action="store_true",
+        help="instead of the per-frame passes, drag the view with the adaptive frame cap off and on (--caps)",
+    )
+    ap.add_argument("--caps", nargs="+", choices=("off", "on"), default=["off", "on"])
+    ap.add_argument("--drags", type=int, default=4, help="drags per configuration, the first a warm-up")
+    ap.add_argument("--steps", type=int, default=8, help="views per drag")
+    ap.add_argument("--step-ms", type=float, default=250, help="ms between the views of a drag")
     args = ap.parse_args()
 
     if args.serve:
@@ -2251,7 +2430,8 @@ def main() -> None:
         return
 
     if args.markdown:
-        print(format_markdown(json.loads(args.markdown.read_text())))
+        data = json.loads(args.markdown.read_text())
+        print(format_drag_markdown(data) if data["schema"].endswith("-drag") else format_markdown(data))
         return
 
     if args.repeats < 1 or min(args.mbits) < 0:
@@ -2266,6 +2446,10 @@ def main() -> None:
             raise SystemExit(f"Need >= 8 GB available RAM for >1e6 points, only {avail_gb:.1f} GB available")
 
     from playwright.sync_api import sync_playwright
+
+    if args.drag:
+        run_drags(args)
+        return
 
     parsed_frames = [parse_frame(f) for f in args.frames]
     results: dict[str, Any] = {
@@ -2400,6 +2584,69 @@ def main() -> None:
         args.out.write_text(json.dumps(results, indent=2) + "\n")
         print(f"\nWrote {args.out}", flush=True)
     print("\n" + format_markdown(results))
+
+
+def run_drags(args) -> None:
+    from playwright.sync_api import sync_playwright
+
+    results: dict[str, Any] = {
+        "schema": "datashader-rs/bench-transport-drag",
+        "version": 1,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "machine": {"os": platform.platform(), "arch": platform.machine(), "cpus": os.cpu_count()},
+        "config": {
+            "sizes": args.sizes,
+            "frames": args.frames,
+            "reductions": args.reductions,
+            "mbits": args.mbits,
+            "caps": args.caps,
+            "drags": args.drags,
+            "steps": args.steps,
+            "step_ms": args.step_ms,
+        },
+        "runs": [],
+    }
+    with sync_playwright() as pw:
+        launcher = DetachedChromium(headless_shell_path(pw))
+        for n_points in args.sizes:
+            port = free_port()
+            proc = start_server_proc(n_points, port, args.value_dtype)
+            try:
+                meta = http_get_json(f"http://127.0.0.1:{port}/bench/metrics")
+                link = Link(f"http://127.0.0.1:{port}", meta["proxy_port"])
+                bounds = tuple(meta["bounds"])
+                for width, height in map(parse_frame, args.frames):
+                    for reduction in args.reductions:
+                        for mbits in args.mbits:
+                            for cap in args.caps:
+                                row = measure_drag(
+                                    launcher,
+                                    link,
+                                    bounds,
+                                    n_points=n_points,
+                                    width=width,
+                                    height=height,
+                                    reduction=reduction,
+                                    mbits=mbits,
+                                    cap=cap == "on",
+                                    drags=args.drags,
+                                    steps=args.steps,
+                                    step_ms=args.step_ms,
+                                )
+                                results["runs"].append(row)
+                                print(json.dumps({k: row[k] for k in row if k not in ("frame_caps",)}), flush=True)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(results, indent=2) + "\n")
+        print(f"\nWrote {args.out}", flush=True)
+    print("\n" + format_drag_markdown(results))
 
 
 DRIVER_KEYS = ("driver", "page", "clock_sync", "bokeh", "bokeh_direct", "http", "raw_ws")

@@ -277,6 +277,12 @@ class DatashaderRenderer(Renderer):
         help="The server's encoded aggregate (datashader_bokeh.wire) for an aggregate_request. A response "
         "older than the one drawn last is dropped.",
     )
+    aggregate_timing = Nullable(
+        Dict(String, Any),
+        help="Set by the server just before each aggregate_response it answers a request with: id, the "
+        "request's, and ms, the time from receiving the request to setting the response. The browser "
+        "takes it off the time the frame took to arrive to measure the link (see server_move_transfer_ms).",
+    )
     resident_region = Nullable(
         Tuple(Float, Float, Float, Float),
         help="Server mode only: the box (x0, x1, y0, y1) whose points the source holds, all of them. Views "
@@ -312,6 +318,23 @@ class DatashaderRenderer(Renderer):
         "(one plane per category of a count_cat aggregate, three for a predominance summary, two for "
         "entropy, one otherwise). The default is half the smallest storage binding WebGPU guarantees, "
         "so frames shade on the GPU. None for no limit.",
+    )
+    server_move_transfer_ms = Nullable(
+        Float,
+        default=150,
+        help="Server mode: about how long a frame asked for while the view moves may take to arrive. The "
+        "browser measures the link's throughput from the frames it receives and the wire bytes per pixel "
+        "of the current aggregation, and asks for a lower resolution (drawn scaled to the canvas) where a "
+        "frame would take longer, so that on a slow link the next request does not wait behind a large "
+        "frame. Applies with server_pixel_ratio, under max_server_pixels and max_server_bytes; on fast "
+        "links the cap is above them and changes nothing. None for no limit.",
+    )
+    server_rest_transfer_ms = Nullable(
+        Float,
+        default=1000,
+        help="Server mode: about how long the full-resolution frame asked for once the view has rested for "
+        "300 ms may take to arrive (see server_move_transfer_ms), and a limit on moving frames too. A "
+        "view whose moving frame is smaller than this allows is asked for again at rest. None for no limit.",
     )
     server_color_sum_categories = Nullable(
         Int,
@@ -454,6 +477,7 @@ class DatashaderRenderer(Renderer):
         self._attach_points()
         self._encode_categories()
         self._answer_seconds = OrderedDict()
+        self._request_times = OrderedDict()
         self._transfers = OrderedDict()
         self._initialized = True
 
@@ -810,9 +834,13 @@ class DatashaderRenderer(Renderer):
         callback = getattr(self, "_aggregate_callback", None)
         if request is None or callback is None:
             return
+        received = time.perf_counter()
         request = self._checked_request(request)
         if request is None:
             return
+        self._request_times[request["id"]] = received
+        while len(self._request_times) > 4 * TRANSFER_SAMPLES:
+            self._request_times.popitem(last=False)
         preview = getattr(self, "_preview_callback", None)
         if preview is not None:
             buf = preview(request)
@@ -825,7 +853,7 @@ class DatashaderRenderer(Renderer):
             if buf is not None:
                 unlocked = self._unlocked_factory(self.document)
                 with unlocked() if unlocked is not None else nullcontext():
-                    self.aggregate_response = buf
+                    self._set_frame(request["id"], buf)
                 self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
@@ -869,8 +897,16 @@ class DatashaderRenderer(Renderer):
                 codec=request.get("codec", "deflate"),
                 ncat=ncat,
             )
-        self.aggregate_response = buf
+        self._set_frame(rid, buf)
         self.stage_counts["answers"] += 1
+
+    def _set_frame(self, rid, buf):
+        """Sets ``aggregate_response``, after ``aggregate_timing`` with the time since the request
+        arrived. Bokeh sends both in order, so the browser reads the timing as the frame arrives."""
+        received = self._request_times.get(rid)
+        if received is not None:
+            self.aggregate_timing = {"id": rid, "ms": round((time.perf_counter() - received) * 1000, 2)}
+        self.aggregate_response = buf
 
     def _answered(self, request):
         for callback in getattr(self, "_answered_callbacks", ()):

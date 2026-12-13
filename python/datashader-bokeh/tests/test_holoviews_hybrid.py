@@ -250,9 +250,10 @@ def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monk
     # As Panel applies the browser's message: the browser's own change is not sent back.
     r.set_from_json("aggregate_request", request, setter=comm.id)
     assert r.aggregate_response is not None
-    assert len(pushed) == 1 and pushed[0][0] is comm
-    events = pushed[0][1].content["events"]
-    assert [(e["attr"], e["model"]["id"]) for e in events] == [("aggregate_response", r.id)]
+    # The answer time goes first, then the frame it times.
+    assert len(pushed) == 2 and all(c is comm for c, _ in pushed)
+    events = [e for _, msg in pushed for e in msg.content["events"]]
+    assert [(e["attr"], e["model"]["id"]) for e in events] == [("aggregate_timing", r.id), ("aggregate_response", r.id)]
 
 
 @needs_rs
