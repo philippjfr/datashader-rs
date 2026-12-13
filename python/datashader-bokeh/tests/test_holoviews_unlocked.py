@@ -120,6 +120,10 @@ def held_frame(browser, app, name, unlocked):
 
 @pytest.mark.datashader_rs
 def test_a_pending_frame_write_does_not_hold_the_document_lock(browser, app):
+    from datashader_bokeh.holoviews import _panel_unlocked
+
+    if _panel_unlocked() is None:
+        pytest.skip("Panel 1.10 writes the changes of a locked callback inside the lock")
     result = held_frame(browser, app, "unlocked", True)
     assert result["tick_ran"] and result["ms"] < HOLD_SECONDS * 1000 / 2, result
 
@@ -129,3 +133,15 @@ def test_without_unlocked_the_pending_write_holds_the_document_lock(browser, app
     # The control: Bokeh writes the frame inside its lock, so the callback waits for the write.
     result = held_frame(browser, app, "locked", False)
     assert not result["tick_ran"], result
+
+
+@pytest.mark.parametrize(
+    "version, supported", [("1.10.0", False), ("1.10.3", False), ("1.11.0", True), ("1.11.2", True), ("1.12.0a1", True)]
+)
+def test_the_plot_unlocks_only_from_panel_1_11(monkeypatch, version, supported):
+    pn = pytest.importorskip("panel")
+    from datashader_bokeh.holoviews import _panel_unlocked, _PanelUnlocked
+
+    monkeypatch.setattr(pn, "__version__", version)
+    unlocked = _panel_unlocked()
+    assert isinstance(unlocked, _PanelUnlocked) if supported else unlocked is None
