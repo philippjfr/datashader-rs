@@ -6,6 +6,7 @@ The estimator itself is unit-tested in tests/js/frame_budget.test.mjs, run here 
 """
 
 import base64
+import importlib.util
 import shutil
 import subprocess
 import textwrap
@@ -403,8 +404,10 @@ LINK_APP = textwrap.dedent(
 @pytest.fixture(scope="module", params=["bokeh", "panel", "panel-unlocked"])
 def link_app(request, tmp_path_factory):
     mode = request.param
-    if mode != "bokeh":
-        pytest.importorskip("panel")
+    # Not imported here: Panel in the test process adds its resources to every page file_html
+    # writes, which the static server does not serve.
+    if mode != "bokeh" and importlib.util.find_spec("panel") is None:
+        pytest.skip("needs Panel")
     d = tmp_path_factory.mktemp(f"link_app_{mode}")
     (d / "main.py").write_text(f"MODE = {mode!r}\n" + LINK_APP)
     port = free_port()
