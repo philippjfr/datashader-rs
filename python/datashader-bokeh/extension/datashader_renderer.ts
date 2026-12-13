@@ -17,7 +17,7 @@ import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
 import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
-import {FrameBudget, min_cap} from "./frame_budget"
+import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
 import type {Stage} from "./frame_budget"
 import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
@@ -1079,11 +1079,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const rate = this.budget.link.rate
     this.stats.link_mbps = rate == null ? null : rate*8/1000
     this.stats.frame_caps = {move: move_cap, rest: rest_cap}
-    this.frame_plan = {
-      key,
-      move: capped_frame_size(mw, mh, min_cap(max_server_pixels, move_cap), max_server_bytes, decoded_bpp),
-      rest: capped_frame_size(view.w, view.h, min_cap(max_server_pixels, rest_cap), max_server_bytes, decoded_bpp),
+    const rest = capped_frame_size(view.w, view.h, min_cap(max_server_pixels, rest_cap), max_server_bytes, decoded_bpp)
+    const uncapped = capped_frame_size(mw, mh, min_cap(max_server_pixels, rest_cap), max_server_bytes, decoded_bpp)
+    let move = capped_frame_size(mw, mh, min_cap(max_server_pixels, move_cap), max_server_bytes, decoded_bpp)
+    // A cut that small would cost a second request at rest for a frame barely larger.
+    if (move[0]*move[1]*MIN_CAP_GAIN > uncapped[0]*uncapped[1]) {
+      move = uncapped
     }
+    this.frame_plan = {key, move, rest}
     return this.frame_plan
   }
 

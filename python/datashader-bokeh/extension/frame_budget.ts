@@ -16,6 +16,9 @@ export const RATIO_SAMPLES = 5
 export const MIN_TRANSFER_MS = 1
 // No cap goes below this many pixels (128 x 128), however slow the link.
 export const MIN_CAP_PIXELS = 128*128
+// A moving frame is only cut down for the link when that takes away a third of its pixels or
+// more; a frame up to this many times over the moving target is asked for as it is.
+export const MIN_CAP_GAIN = 1.5
 // A cap in use is replaced once the newly computed one is this many times smaller or larger, so
 // the resolution does not change with every small change of the estimates.
 export const SHRINK_BAND = 1.25

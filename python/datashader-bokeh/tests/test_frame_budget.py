@@ -201,6 +201,25 @@ def test_a_slow_frame_caps_the_next_moving_request(browser, pages_dir, server, r
         pg.close()
 
 
+def test_a_cap_that_barely_binds_is_not_applied(browser, pages_dir, server):
+    # About 4 MB/s: the 150 ms cap is about three quarters of the frame. Cutting it that little
+    # would cost a second request at rest, so the moving frame is asked for at full size.
+    pg = open_raw(browser, page(pages_dir, server, "budget_barely"))
+    try:
+        full = css_size(pg)
+        answer(pg, wait_requests(pg, 1)["request"], 4 * SLOW)
+        pg.evaluate(PAN_JS, 1)
+        moving = wait_requests(pg, 2)["request"]
+        caps = pg.evaluate("() => window.__ds().r.stats.frame_caps")
+        assert full[0] * full[1] / 1.5 < caps["move"] < full[0] * full[1]
+        assert (moving["width"], moving["height"]) == full
+        pg.wait_for_timeout(500)
+        assert pg.evaluate(STATE_JS)["stats"]["requests"] == 2
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
 def test_no_targets_no_cap(browser, pages_dir, server):
     url = page(pages_dir, server, "budget_off", server_move_transfer_ms=None, server_rest_transfer_ms=None)
     pg = open_raw(browser, url)

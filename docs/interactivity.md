@@ -103,7 +103,8 @@ compresses less well (3.0 against 2.3 bytes per pixel for 1e7-point mean frames)
 is rate x target / wire bytes per pixel, at least 128 x 128 pixels, kept until a new value is
 1.25 times smaller or 1.5 times larger, and planned once per view so a frame that changes the
 estimates does not make the view ask again. On localhost and fast links it is far above
-`max_server_pixels` and `max_server_bytes` and changes nothing.
+`max_server_pixels` and `max_server_bytes` and changes nothing. A moving frame the cap would cut
+by less than a third is asked for as it is, since the cut would cost a second request at rest.
 
 ## Later stages, in order of expected payoff
 
