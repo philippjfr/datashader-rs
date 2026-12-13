@@ -62,3 +62,119 @@ fzstd. Deflate keeps datashader-js free of dependencies for v1.
   core writes a 77 MB grid. That is a core kernel matter, not the encoder's.
 - JS decode time is mostly DecompressionStream; unshuffle reassembles 32-bit words from the
   planes (one store per word), which took 20% off against a byte-wise loop.
+
+## zlib-rs and codec 2 (zstd)
+
+Machine: laptop, Apple M5 Pro (18 cores, 48 GB), macOS. Node 26.14, headless Chromium 159
+(Playwright). Same five-Gaussian dataset with 10 categories (`benchmarks/cpu/bench_server.py
+--points 1e6 1e7 --grids 800x600 1600x1200 --out DIR`, then
+`benchmarks/browser/bench_aggregate_wire.mjs DIR` for Node and
+`benchmarks/browser/bench_aggregate_wire_browser.py DIR` for Chromium). Everything uses byte
+shuffle. Both codecs compress payloads of 4 MiB and above in pieces on the rayon pool
+(1 MiB pieces for deflate, joined into one zlib stream; 2 MiB pieces for zstd, written as
+separate frames), so the encode times compare like with like. Python decodes with zlib and
+libzstd; Node and Chromium decode deflate with `DecompressionStream` and zstd with
+datashader-wasm (ruzstd). Times are the best of 5 after a warmup decode.
+
+### flate2 backend: miniz_oxide to zlib-rs
+
+Encode time and size of the deflate payload from the Rust core, before (miniz_oxide) and
+after (zlib-rs). zlib-rs's level 1 is zlib-ng's quick strategy, which is no faster than
+miniz_oxide's level 1 here but writes 8-50% more bytes, so the default deflate level is now 2:
+smaller than the old default everywhere (count_cat at 1600x1200 by 22-37%) for up to 3.5 ms
+more encode time on the parallel path and up to 7 ms more on the 800x600 frames under the
+4 MiB parallel threshold (mean f64 at 1e7: 14.5 ms against 7.6 ms). Level 6 is 2-3x faster
+than it was.
+
+| points | grid | reduction | miniz_oxide L1 | zlib-rs L1 | zlib-rs L2 (new default) | miniz_oxide L6 | zlib-rs L6 |
+|---|---|---|---:|---:|---:|---:|---:|
+| 1e6 | 800x600 | count | 1.74 ms, 109 KB | 1.61 ms, 148 KB | 2.03 ms, 97 KB | 8.86 ms, 95 KB | 3.66 ms, 92 KB |
+| 1e6 | 800x600 | mean f64 | 6.12 ms, 874 KB | 5.79 ms, 1.01 MB | 9.76 ms, 821 KB | 52.56 ms, 812 KB | 18.25 ms, 793 KB |
+| 1e6 | 800x600 | mean f32 | 3.62 ms, 566 KB | 3.77 ms, 621 KB | 6.24 ms, 538 KB | |  |
+| 1e6 | 800x600 | count_cat | 2.99 ms, 412 KB | 2.44 ms, 581 KB | 3.08 ms, 302 KB | 18.06 ms, 256 KB | 9.99 ms, 255 KB |
+| 1e6 | 800x600 | color_sum | 3.42 ms, 745 KB | 3.28 ms, 925 KB | 4.26 ms, 676 KB | 16.02 ms, 661 KB | 7.07 ms, 644 KB |
+| 1e6 | 1600x1200 | count | 3.22 ms, 287 KB | 2.48 ms, 421 KB | 3.05 ms, 250 KB | 17.15 ms, 228 KB | 7.12 ms, 225 KB |
+| 1e6 | 1600x1200 | mean f64 | 4.80 ms, 2.27 MB | 4.99 ms, 2.75 MB | 6.92 ms, 2.10 MB | 30.98 ms, 2.04 MB | 11.58 ms, 2.00 MB |
+| 1e6 | 1600x1200 | mean f32 | 4.03 ms, 1.67 MB | 3.97 ms, 1.94 MB | 5.50 ms, 1.58 MB | |  |
+| 1e6 | 1600x1200 | count_cat | 9.45 ms, 1.12 MB | 8.75 ms, 1.68 MB | 9.47 ms, 711 KB | 21.75 ms, 582 KB | 14.10 ms, 579 KB |
+| 1e6 | 1600x1200 | color_sum | 6.30 ms, 1.84 MB | 5.29 ms, 2.43 MB | 7.29 ms, 1.59 MB | 25.26 ms, 1.49 MB | 12.11 ms, 1.47 MB |
+| 1e7 | 800x600 | count | 1.83 ms, 192 KB | 1.99 ms, 222 KB | 3.07 ms, 176 KB | 9.10 ms, 172 KB | 4.58 ms, 169 KB |
+| 1e7 | 800x600 | mean f64 | 7.59 ms, 1.34 MB | 8.36 ms, 1.49 MB | 14.48 ms, 1.29 MB | 60.21 ms, 1.28 MB | 21.82 ms, 1.26 MB |
+| 1e7 | 800x600 | mean f32 | 3.97 ms, 741 KB | 4.77 ms, 803 KB | 8.04 ms, 716 KB | |  |
+| 1e7 | 800x600 | count_cat | 4.93 ms, 704 KB | 3.80 ms, 911 KB | 5.36 ms, 580 KB | 25.42 ms, 518 KB | 11.28 ms, 519 KB |
+| 1e7 | 800x600 | color_sum | 3.74 ms, 1.28 MB | 3.97 ms, 1.43 MB | 5.55 ms, 1.18 MB | 18.42 ms, 1.17 MB | 8.53 ms, 1.15 MB |
+| 1e7 | 1600x1200 | count | 3.77 ms, 533 KB | 3.41 ms, 702 KB | 4.25 ms, 483 KB | 17.62 ms, 471 KB | 8.22 ms, 459 KB |
+| 1e7 | 1600x1200 | mean f64 | 5.21 ms, 4.18 MB | 5.97 ms, 4.85 MB | 8.63 ms, 4.00 MB | 25.44 ms, 3.95 MB | 12.98 ms, 3.90 MB |
+| 1e7 | 1600x1200 | mean f32 | 4.34 ms, 2.51 MB | 5.11 ms, 2.77 MB | 7.67 ms, 2.43 MB | |  |
+| 1e7 | 1600x1200 | count_cat | 10.10 ms, 2.01 MB | 11.23 ms, 2.78 MB | 12.25 ms, 1.56 MB | 35.50 ms, 1.35 MB | 17.51 ms, 1.36 MB |
+| 1e7 | 1600x1200 | color_sum | 8.99 ms, 3.65 MB | 7.39 ms, 4.46 MB | 10.41 ms, 3.38 MB | 24.32 ms, 3.30 MB | 13.42 ms, 3.25 MB |
+
+### zstd against deflate
+
+Defaults on both sides: deflate level 2 (zlib-rs), zstd level 1.
+
+| points | grid | reduction | raw | deflate | zstd | zstd/deflate | enc deflate ms | enc zstd ms | Python dec deflate / zstd ms | Node dec deflate / zstd ms | Chromium dec deflate / zstd ms (worker) |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1e6 | 800x600 | count | 1.92 MB | 97 KB | 89 KB | 0.91 | 2.03 | 1.23 | 0.95 / 0.69 | 3.18 / 2.25 | 1.40 / 2.30 (1.40 / 2.40) |
+| 1e6 | 800x600 | mean f64 | 3.84 MB | 821 KB | 766 KB | 0.93 | 9.76 | 3.43 | 3.77 / 2.45 | 10.56 / 9.21 | 4.80 / 9.40 (5.00 / 9.50) |
+| 1e6 | 800x600 | mean f32 | 1.92 MB | 538 KB | 518 KB | 0.96 | 6.24 | 2.17 | 2.11 / 1.13 | 5.41 / 5.81 | 2.70 / 5.70 (2.80 / 5.80) |
+| 1e6 | 800x600 | count_cat | 19.20 MB | 302 KB | 227 KB | 0.75 | 3.08 | 3.07 | 4.96 / 4.52 | 30.17 / 26.57 | 11.30 / 28.30 (12.10 / 28.30) |
+| 1e6 | 800x600 | color_sum | 7.68 MB | 676 KB | 631 KB | 0.93 | 4.26 | 2.89 | 4.43 / 3.34 | 15.04 / 12.70 | 6.40 / 12.70 (6.50 / 12.80) |
+| 1e6 | 1600x1200 | count | 7.68 MB | 250 KB | 217 KB | 0.87 | 3.05 | 2.62 | 2.98 / 2.53 | 13.80 / 10.26 | 5.10 / 10.40 (5.20 / 10.30) |
+| 1e6 | 1600x1200 | mean f64 | 15.36 MB | 2.10 MB | 1.93 MB | 0.92 | 6.92 | 4.00 | 11.70 / 8.95 | 36.36 / 37.71 | 16.40 / 37.10 (16.20 / 37.00) |
+| 1e6 | 1600x1200 | mean f32 | 7.68 MB | 1.58 MB | 1.47 MB | 0.93 | 5.50 | 3.08 | 7.25 / 4.62 | 20.03 / 23.28 | 9.60 / 23.10 (10.00 / 23.20) |
+| 1e6 | 1600x1200 | count_cat | 76.80 MB | 711 KB | 522 KB | 0.73 | 9.47 | 8.56 | 29.46 / 28.23 | 113.47 / 98.68 | 41.70 / 99.50 (41.90 / 99.70) |
+| 1e6 | 1600x1200 | color_sum | 30.72 MB | 1.59 MB | 1.43 MB | 0.90 | 7.29 | 5.25 | 14.83 / 12.57 | 55.64 / 40.60 | 21.30 / 41.90 (22.40 / 42.00) |
+| 1e7 | 800x600 | count | 1.92 MB | 176 KB | 173 KB | 0.98 | 3.07 | 1.39 | 1.30 / 0.84 | 3.49 / 2.70 | 1.60 / 2.50 (1.60 / 2.70) |
+| 1e7 | 800x600 | mean f64 | 3.84 MB | 1.29 MB | 1.25 MB | 0.97 | 14.48 | 4.02 | 4.88 / 2.87 | 11.50 / 10.86 | 6.30 / 10.80 (6.30 / 10.80) |
+| 1e7 | 800x600 | mean f32 | 1.92 MB | 716 KB | 699 KB | 0.98 | 8.04 | 2.44 | 2.54 / 1.38 | 5.81 / 6.15 | 3.20 / 6.10 (3.30 / 6.10) |
+| 1e7 | 800x600 | count_cat | 19.20 MB | 580 KB | 469 KB | 0.81 | 5.36 | 4.75 | 8.51 / 5.59 | 30.80 / 27.69 | 11.80 / 27.60 (11.80 / 28.00) |
+| 1e7 | 800x600 | color_sum | 7.68 MB | 1.18 MB | 1.17 MB | 0.99 | 5.55 | 3.18 | 5.91 / 3.85 | 16.54 / 14.49 | 7.50 / 13.90 (7.40 / 14.00) |
+| 1e7 | 1600x1200 | count | 7.68 MB | 483 KB | 458 KB | 0.95 | 4.25 | 3.21 | 4.02 / 2.74 | 13.63 / 10.38 | 5.40 / 10.40 (5.40 / 10.50) |
+| 1e7 | 1600x1200 | mean f64 | 15.36 MB | 4.00 MB | 3.81 MB | 0.95 | 8.63 | 5.15 | 16.59 / 10.40 | 42.24 / 40.19 | 20.40 / 40.20 (20.40 / 40.30) |
+| 1e7 | 1600x1200 | mean f32 | 7.68 MB | 2.43 MB | 2.35 MB | 0.97 | 7.67 | 3.83 | 9.05 / 5.86 | 22.18 / 22.46 | 11.20 / 22.40 (11.10 / 22.50) |
+| 1e7 | 1600x1200 | count_cat | 76.80 MB | 1.56 MB | 1.23 MB | 0.79 | 12.25 | 11.33 | 30.62 / 26.80 | 115.07 / 103.65 | 44.50 / 103.00 (43.50 / 103.30) |
+| 1e7 | 1600x1200 | color_sum | 30.72 MB | 3.38 MB | 3.23 MB | 0.96 | 10.41 | 6.20 | 20.06 / 14.18 | 61.34 / 45.43 | 26.00 / 46.30 (27.30 / 47.00) |
+
+zstd is 0.73-0.99 of deflate's size: 0.73-0.81 for count_cat, 0.87-0.98 for count, 0.92-0.98
+for mean and 0.90-0.99 for color_sum. Against the old default (miniz_oxide level 1) it was
+0.47-0.94, close to what NYC taxi frames gave (63-89% for count, 43-73% for count_cat); most
+of zstd's lead over level 1 is what deflate level 2 now recovers. It encodes up to 3.6x faster
+(about even on count_cat) and decodes 1.0-1.9x faster in Python. In Node the two are close. In Chromium the WASM
+decoder takes 1.6-2.4x as long as the browser's native inflate (103 ms against 44 ms on
+the 76.8 MB count_cat frame); running it in the decode Worker costs nothing extra.
+
+### End to end
+
+Encode, transfer at the given bandwidth, and decode in Chromium's decode Worker, at
+1600x1200. Positive differences mean zstd is slower.
+
+| case (1600x1200) | 100 Mbit/s deflate | 100 Mbit/s zstd | 25 Mbit/s zstd - deflate | 100 Mbit/s zstd - deflate | 1 Gbit/s zstd - deflate |
+|---|---:|---:|---:|---:|---:|
+| 1e6 count | 28.2 ms | 30.3 ms | -5.9 ms | +2.0 ms | +4.4 ms |
+| 1e6 mean f64 | 191.3 ms | 195.5 ms | -36.8 ms | +4.2 ms | +16.5 ms |
+| 1e6 mean f32 | 141.6 ms | 144.0 ms | -22.8 ms | +2.4 ms | +9.9 ms |
+| 1e6 count_cat | 108.2 ms | 150.1 ms | -3.4 ms | +41.8 ms | +55.4 ms |
+| 1e6 color_sum | 157.2 ms | 161.6 ms | -35.3 ms | +4.3 ms | +16.2 ms |
+| 1e7 count | 48.3 ms | 50.4 ms | -3.7 ms | +2.1 ms | +3.9 ms |
+| 1e7 mean f64 | 349.4 ms | 350.4 ms | -45.5 ms | +0.9 ms | +14.9 ms |
+| 1e7 mean f32 | 213.1 ms | 214.1 ms | -18.7 ms | +1.0 ms | +6.9 ms |
+| 1e7 count_cat | 180.9 ms | 213.4 ms | -46.9 ms | +32.4 ms | +56.2 ms |
+| 1e7 color_sum | 308.1 ms | 311.6 ms | -32.4 ms | +3.5 ms | +14.3 ms |
+
+zstd wins only on slow links (25 Mbit/s and below); on a 100 Mbit/s link it is 1-4 ms behind
+on most frames and 32-42 ms behind on count_cat, and further behind on faster links, because
+the browser decode time it adds outweighs the bytes it saves. So
+`DatashaderRenderer.server_codec` and `AggregationService(codec=)` default to deflate and
+zstd is opt-in, for slow links or Python clients (where it is faster to both encode and
+decode).
+
+### Artifact sizes
+
+ruzstd's decoder adds 76 KB to datashader-wasm (28 KB gzipped). datashader-bokeh's bundle
+inlines the .wasm as base64, so its min.js grows by 104 KB (41 KB gzipped).
+
+| artifact | before (raw / gzip) | after (raw / gzip) |
+|---|---:|---:|
+| `datashader-wasm` `datashader_wasm_bg.wasm` | 410,237 / 144,495 B | 486,373 / 172,668 B |
+| `datashader-bokeh` `datashader_bokeh.min.js` | 855,165 / 315,917 B | 959,193 / 356,988 B |

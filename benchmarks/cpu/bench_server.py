@@ -1,11 +1,12 @@
 """Aggregate and wire-format numbers for server-side aggregation.
 
 For each point count, grid and reduction: aggregation time on the Rust core (rayon), encode
-time, encoded size and decode time, for the default encoding and a few alternatives. Data is
+time, encoded size and decode time, for deflate, zstd and a few filter alternatives. Data is
 a mixture of five Gaussians (like the datashader census-style examples) with 10 categories,
-viewed at its full extent. Writes encoded samples to --out for the JS decode benchmark.
+viewed at its full extent. Writes encoded samples to --out for the JS and browser decode
+benchmarks.
 
-    pixi run -e rust python benchmarks/cpu/bench_server.py --points 1e6 1e7
+    pixi run -e rust python benchmarks/cpu/bench_server.py --points 1e6 1e7 --grids 800x600 1600x1200
 """
 
 import argparse
@@ -14,18 +15,33 @@ from pathlib import Path
 
 import numpy as np
 from datashader_rs import decode_aggregate, encode_aggregate
-from datashader_rs.server import aggregate
+from datashader_rs.server import CategorySummary, aggregate
 
 GRIDS = [(800, 600), (1600, 1200), (3200, 2400)]
 NCAT = 10
+COLORS = [
+    (228, 26, 28),
+    (55, 126, 184),
+    (77, 175, 74),
+    (152, 78, 163),
+    (255, 127, 0),
+    (255, 255, 51),
+    (166, 86, 40),
+    (247, 129, 191),
+    (153, 153, 153),
+    (102, 194, 165),
+]
 VARIANTS = {
     "default": {},
     "float32": {},
+    "zstd": {"codec": "zstd"},
+    "zstd-float32": {"codec": "zstd"},
     "deflate-6": {"level": 6},
     "delta+shuffle": {"filters": 3},
     "no-filters": {"filters": 0},
     "raw": {"codec": "none", "filters": 0},
 }
+OUT_VARIANTS = ("default", "float32", "zstd", "zstd-float32")
 
 
 def make_data(n, seed=0):
@@ -49,9 +65,15 @@ def best(fn, repeat):
     return min(times) * 1e3, out
 
 
+def parse_grid(spec):
+    w, h = spec.lower().split("x")
+    return int(w), int(h)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--points", nargs="+", type=float, default=[1e6, 1e7])
+    p.add_argument("--grids", nargs="+", type=parse_grid, default=GRIDS)
     p.add_argument("--repeat", type=int, default=5)
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
@@ -63,21 +85,31 @@ def main():
         x, y, v, cat = make_data(n)
         x_range = (float(x.min()), float(x.max()))
         y_range = (float(y.min()), float(y.max()))
-        for w, h in GRIDS:
-            for red in ("count", "mean", "count_cat"):
+        for w, h in args.grids:
+            for red in ("count", "mean", "count_cat", "color_sum"):
                 kw = dict(x_range=x_range, y_range=y_range, width=w, height=h, reduction=red)
                 if red == "mean":
                     kw["values"] = v
-                if red == "count_cat":
+                if red in ("count_cat", "color_sum"):
                     kw.update(codes=cat, ncat=NCAT)
+                if red == "color_sum":
+                    kw["colors"] = COLORS
                 agg_ms, agg = best(lambda x=x, y=y, kw=kw: aggregate(x, y, **kw), args.repeat)
+                if isinstance(agg, CategorySummary):
+                    agg = agg.data
                 for name, opts in VARIANTS.items():
                     counts = agg.dtype == np.uint32
-                    if (name == "float32" and counts) or (name == "delta+shuffle" and not counts):
+                    is_f32_variant = name in ("float32", "zstd-float32")
+                    if is_f32_variant and counts:
                         continue
-                    a = agg.astype(np.float32) if name == "float32" else agg
+                    if name == "delta+shuffle" and (not counts or red == "color_sum"):
+                        continue
+                    a = agg.astype(np.float32) if is_f32_variant else agg
+                    enc_opts = dict(opts)
+                    if red == "color_sum":
+                        enc_opts["ncat"] = NCAT
                     enc_ms, data = best(
-                        lambda a=a, o=opts, r=red, xr=x_range, yr=y_range: encode_aggregate(a, r, xr, yr, **o),
+                        lambda a=a, o=enc_opts, r=red, xr=x_range, yr=y_range: encode_aggregate(a, r, xr, yr, **o),
                         args.repeat,
                     )
                     dec_ms, (back, _) = best(lambda d=data: decode_aggregate(d), args.repeat)
@@ -87,7 +119,7 @@ def main():
                         f"{a.nbytes},{len(data)},{a.nbytes / len(data):.1f}",
                         flush=True,
                     )
-                    if args.out and name in ("default", "float32"):
+                    if args.out and name in OUT_VARIANTS:
                         (args.out / f"{n}_{w}x{h}_{red}_{name}.dsag").write_bytes(data)
 
 

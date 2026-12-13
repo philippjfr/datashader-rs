@@ -18,7 +18,7 @@ A fixed header, then the payload. All integers and floats are little-endian.
 | 6      | u16      | header_bytes    | Offset of the payload; 96 in v1. Readers skip to it, so later versions can append header fields. |
 | 8      | u8       | reduction       | 0 count, 1 sum, 2 min, 3 max, 4 mean, 5 count_cat, 6 entropy, 7 purity, 8 predominance, 9 entropy_count, 10 color_sum |
 | 9      | u8       | dtype           | 0 uint32, 1 float32, 2 float64 |
-| 10     | u8       | codec           | 0 none, 1 deflate (zlib stream, RFC 1950) |
+| 10     | u8       | codec           | 0 none, 1 deflate (zlib stream, RFC 1950), 2 zstd (Zstandard stream, RFC 8878) |
 | 11     | u8       | filters         | Bitmask: 1 delta, 2 byte shuffle |
 | 12     | u32      | width           | |
 | 16     | u32      | height          | |
@@ -73,14 +73,40 @@ reverse order.
 - **delta** (uint32 only): each element minus the one `max(ncat, 1)` elements before it,
   wrapping modulo 2^32, so count_cat compares the same category in neighbouring pixels.
 - **shuffle**: byte `b` of element `i` moves to `b * n + i` (n elements, 4 or 8 planes).
-- **deflate**: a zlib stream, which the browser reads natively with
+- **deflate** (codec 1): a zlib stream (RFC 1950), which the browser reads natively with
   `DecompressionStream('deflate')`.
+- **zstd** (codec 2): a Zstandard stream (RFC 8878) of one or more concatenated frames.
+  Readers must accept several frames: the native encoder (libzstd) compresses payloads of
+  4 MiB and above in 2 MiB pieces on the rayon pool, each its own frame. datashader-js decodes
+  it with datashader-wasm (ruzstd), on the main thread or in the decode Worker, and rejects
+  codec 2 with a clear error when datashader-wasm is not loaded.
 
-The encoder default is shuffle and deflate at level 1 for every dtype. Delta is in the
-format but off by default: on the sparse grids typical of point data it turns runs of zeros
-into noise and makes the payload 1.5-3x larger (numbers in
-`docs/notes/aggregate-wire-benchmarks.md`). The decoded values are bit-identical to the encoded
-ones whichever filters are used, NaN payloads and -0.0 included.
+The encoder default is shuffle and deflate at level 2 for every dtype (zstd's default level
+is 1). Delta is in the format but off by default: on the sparse grids typical of point data
+it turns runs of zeros into noise and makes the payload 1.5-3x larger (numbers in
+`docs/notes/aggregate-wire-benchmarks.md`). The decoded values are bit-identical to the
+encoded ones whichever filters or codec are used, NaN payloads and -0.0 included.
+
+## Codec negotiation
+
+Deflate is the default codec, since every browser decodes it natively. Browsers decode zstd
+only through datashader-wasm, so a server uses it only when the client says it can read it.
+
+In datashader-bokeh's server mode the browser adds `codecs` to each `aggregate_request`, the
+codecs it can decode in order of preference: `["zstd", "deflate"]` once the datashader-wasm
+decoder has loaded, `["deflate"]` otherwise. The renderer answers with zstd only when
+`DatashaderRenderer(server_codec="zstd")` opts in, the request lists `"zstd"` and Python has
+a zstd encoder (datashader-rs, `zstandard` or Python 3.14's `compression.zstd`); otherwise
+with deflate. It passes its choice to the aggregation callback as `codec` in the request.
+
+`AggregationService(codec="zstd")` (and `ParquetAggregationService`) follow the same rule: a
+request with `codec` set gets that codec, a request whose `codecs` leaves out `"zstd"` gets
+deflate, and a request with neither gets the service's codec.
+
+zstd stays opt-in. It makes payloads 1-27% smaller and is faster to encode, but in Chromium
+the WASM decoder takes about twice as long as `DecompressionStream('deflate')`, which costs
+more than the saved bytes on links of 100 Mbit/s and faster; it wins on slow links and for
+Python clients.
 
 ## Validation
 
@@ -94,6 +120,6 @@ stops as soon as the output passes `raw_bytes`.
 ## Versioning
 
 Readers check `version` and refuse versions they do not know. Fields appended to the header
-keep version 1 and raise `header_bytes`, which v1 readers skip; a new codec (zstd is the
-candidate: 3-10x faster to encode at a similar size, but it needs a JS decoder) gets a new
-codec code, which older readers reject with a clear error.
+keep version 1 and raise `header_bytes`, which v1 readers skip; a new codec gets a new codec
+code, which older readers reject with a clear error. Codec 2 (zstd) keeps format version 1
+and the 96-byte header unchanged.
