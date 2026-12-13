@@ -16,6 +16,7 @@ mod parquet;
 mod pyramid;
 mod quant;
 mod query;
+mod raster;
 mod selection;
 mod server;
 mod stats;
@@ -378,6 +379,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pyramid::Pyramid>()?;
     m.add_class::<quant::Quantized>()?;
     m.add_function(wrap_pyfunction!(quant::quantize, m)?)?;
+    m.add_function(wrap_pyfunction!(raster::_raster, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;
     stats::register(m)?;

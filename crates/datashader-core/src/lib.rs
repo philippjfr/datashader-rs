@@ -65,6 +65,7 @@ pub mod predominance;
 pub mod pyramid;
 pub mod quant;
 mod quantile;
+pub mod raster;
 mod reduction;
 pub mod selection;
 pub mod shade;
@@ -80,6 +81,7 @@ pub use crate::error::Error;
 pub use crate::index::GridIndex;
 pub use crate::layout::Output;
 pub use crate::mixing::Mixing;
+pub use crate::raster::{Downsample, RasterGrid, RasterOptions, Upsample};
 pub use crate::reduction::Reduction;
 pub use crate::strategy::{Kind, LayoutKind, Strategy, Tuning};
 
@@ -90,21 +92,48 @@ mod sealed {
 }
 
 /// Element type of the input slices: `f32` or `f64`.
-pub trait Float: Copy + Send + Sync + sealed::Sealed + 'static {
+pub trait Float: Copy + PartialEq + Send + Sync + sealed::Sealed + 'static {
+    const NAN: Self;
     fn to_f64(self) -> f64;
+    fn from_f64(v: f64) -> Self;
+    fn is_finite(self) -> bool;
 }
 
 impl Float for f32 {
+    const NAN: Self = f32::NAN;
+
     #[inline(always)]
     fn to_f64(self) -> f64 {
         self as f64
     }
+
+    #[inline(always)]
+    fn from_f64(v: f64) -> Self {
+        v as f32
+    }
+
+    #[inline(always)]
+    fn is_finite(self) -> bool {
+        f32::is_finite(self)
+    }
 }
 
 impl Float for f64 {
+    const NAN: Self = f64::NAN;
+
     #[inline(always)]
     fn to_f64(self) -> f64 {
         self
+    }
+
+    #[inline(always)]
+    fn from_f64(v: f64) -> Self {
+        v
+    }
+
+    #[inline(always)]
+    fn is_finite(self) -> bool {
+        f64::is_finite(self)
     }
 }
 

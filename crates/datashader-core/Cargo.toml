@@ -13,6 +13,7 @@ repository.workspace = true
 exclude = [
     "tests/arrow_fixtures.rs",
     "tests/parity_suite.rs",
+    "tests/raster_parity.rs",
     "tests/selection.rs",
     "tests/wire_fixtures.rs",
 ]

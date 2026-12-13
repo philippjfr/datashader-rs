@@ -1,5 +1,9 @@
 # Changelog
 
+## (unreleased)
+
+- `raster` module: `resample` regrids a regular `f32` or `f64` 2D grid onto a `Canvas` like datashader's `Canvas.raster`, with the `mean`, `min`, `max`, `first`, `last`, `mode`, `std` and `var` downsampling methods, `nearest` and `linear` upsampling, partial overlap, descending axes and an optional `nodata` value, serial or with rayon. `resample_f64_as_f32` computes on the float32-cast window, as datashader does for `var` and `std` of float64 grids.
+
 ## 0.1.1 (2026-12-10)
 
 - `parquet` feature (no dependencies): a minimal Parquet writer and reader for points read a row group at a time from a memory-mapped file. `Writer` writes uncompressed files any Parquet reader opens, with fixed-width columns aligned to 64 bytes, categories as dictionary-encoded strings and min/max statistics per chunk; `read_layout` returns where each chunk's values live without touching column data, and `read_codes` decodes dictionary codes. Chunks it can't read (compressed, several data pages, other encodings) are reported per field with the reason.
