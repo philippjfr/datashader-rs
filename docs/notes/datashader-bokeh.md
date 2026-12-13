@@ -162,14 +162,17 @@ than in the DSAG header or by timing Bokeh's text frames against the binary one.
 would extend the wire format every reader shares for one consumer, and frames that callbacks
 or caches return already encoded would have to be patched. Timing Bokeh's frames would need a
 hook into BokehJS's websocket, which is internal. The property is set in the same callback as
-the frame, so Bokeh sends it first (its own message, or the same `PATCH-DOC` under Panel's
-`unlocked`) on every path that sets a frame: previews, background answers, Panel's unlocked
-writes and Jupyter comms.
+the frame, so Bokeh sends it first on every path that sets a frame: previews, background
+answers, Panel's unlocked writes and Jupyter comms. Bokeh sends each event as its own
+`PATCH-DOC`, so the browser can time the frame from the timing message's arrival, which
+leaves the round trip out; Panel's `unlocked` writes send both in one patch, and there the
+browser subtracts a round trip it measured from separate timing messages or small frames.
 
 Measured with `bench_transport.py --drag` (results in
 [data/frame_cap_results.json](data/frame_cap_results.json)): each drag sets 8 views 250 ms
 apart without waiting for frames, 1.5% of the width each, then waits for the last frame and
-rests 300 ms. Rows with the cap off set both targets to None, which is the previous behaviour.
+rests 300 ms. Rows with the cap off set both targets to None, which asks for the same frame sizes as before
+(the server still sends `aggregate_timing` ahead of each frame).
 "Pan to frame" is the time from a view change until a frame of that view or a later one is
 painted, "request wait" from the browser setting a request until the server's callback gets
 it, and the last column from the last step until the drag's last frame is painted. Bokeh
@@ -177,31 +180,46 @@ server with `background=True`, the same machine and proxy as transport-latency.m
 
 ```
 scripts/check-mem.sh 8 && pixi run --frozen bench-transport --drag --sizes 1e7 --frames 1600x1200 \
-    --reductions mean count_cat --mbits 0 100 20 --out docs/notes/data/frame_cap_results.json
+    --reductions mean count_cat --mbits 0 100 20 --out main.json
+pixi run --frozen bench-transport --drag --sizes 1e7 --frames 1600x1200 \
+    --reductions mean count_cat --mbits 0 100 --rtt-ms 100 --out rtt.json
 ```
 
-Medians over 3 drags per row after a warm-up drag, p90 in brackets (the maximum for the request
-wait):
+The second run adds 50 ms each way in the proxy (`--rtt-ms`), so its request waits include
+the 50 ms upstream trip. Both runs are merged in the JSON file. Medians over 3 drags per row
+after a warm-up drag, p90 in brackets (the maximum for the request wait):
 
 | points | frame | reduction | link | cap | frames | frame KiB | request kpx | last frame KiB | pan to frame ms | request wait ms (max) | last step to last frame ms | measured Mbit/s |
 |---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1e7 | 1600x1200 | mean | localhost | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 139 (149) | 1 (2) | 142 (144) | 8684 |
-| 1e7 | 1600x1200 | mean | localhost | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 136 (150) | 1 (3) | 134 (137) | 7281 |
-| 1e7 | 1600x1200 | mean | 100 Mbit | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 682 (873) | 120 (319) | 616 (624) | 98 |
-| 1e7 | 1600x1200 | mean | 100 Mbit | on | 27 | 1821 (3061) | 620 (1237) | 4316 (4367) | 291 (321) | 1 (3) | 853 (857) | 95 |
-| 1e7 | 1600x1200 | mean | 20 Mbit | off | 9 | 4380 (4419) | 1920 (1920) | 4316 (4367) | 3084 (3872) | 676 (1766) | 3860 (3874) | 20 |
-| 1e7 | 1600x1200 | mean | 20 Mbit | on | 27 | 360 (1411) | 121 (520) | 2814 (2831) | 253 (290) | 1 (6) | 1613 (1619) | 19 |
-| 1e7 | 1600x1200 | count_cat | localhost | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 150 (163) | 1 (2) | 139 (144) | 5319 |
-| 1e7 | 1600x1200 | count_cat | localhost | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 154 (159) | 1 (2) | 140 (142) | 5920 |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 316 (324) | 1 (2) | 314 (317) | 97 |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 316 (334) | 1 (1) | 330 (334) | 96 |
-| 1e7 | 1600x1200 | count_cat | 20 Mbit | off | 12 | 1951 (1975) | 1920 (1920) | 1884 (1940) | 1619 (1900) | 224 (758) | 1645 (1648) | 20 |
-| 1e7 | 1600x1200 | count_cat | 20 Mbit | on | 27 | 436 (1168) | 190 (984) | 1884 (1940) | 289 (339) | 1 (2) | 1288 (1319) | 19 |
+| 1e7 | 1600x1200 | mean | localhost | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 131 (140) | 1 (2) | 131 (134) | - |
+| 1e7 | 1600x1200 | mean | localhost | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 130 (145) | 1 (2) | 122 (130) | - |
+| 1e7 | 1600x1200 | mean | 100 Mbit | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 661 (842) | 121 (323) | 583 (585) | 99 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | on | 27 | 2173 (3028) | 760 (1224) | 4316 (4367) | 318 (325) | 1 (2) | 822 (832) | 97 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | off | 9 | 4380 (4419) | 1920 (1920) | 4316 (4367) | 3146 (3952) | 761 (1738) | 3788 (3794) | 20 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | on | 27 | 362 (1417) | 122 (522) | 2826 (2842) | 246 (261) | 1 (1) | 1609 (1620) | 20 |
+| 1e7 | 1600x1200 | count_cat | localhost | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 140 (148) | 0 (1) | 141 (145) | - |
+| 1e7 | 1600x1200 | count_cat | localhost | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 140 (148) | 1 (1) | 139 (143) | - |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 300 (317) | 1 (1) | 300 (302) | 98 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 298 (315) | 1 (1) | 308 (315) | 99 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | off | 12 | 1944 (1974) | 1920 (1920) | 1884 (1940) | 1595 (2077) | 239 (751) | 1584 (1600) | 20 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | on | 27 | 438 (1014) | 190 (882) | 1884 (1940) | 291 (294) | 1 (1) | 1255 (1272) | 20 |
+| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 233 (249) | 53 (54) | 223 (237) | - |
+| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 231 (241) | 52 (53) | 227 (238) | - |
+| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 755 (923) | 160 (342) | 657 (667) | 100 |
+| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | on | 27 | 2198 (3043) | 771 (1230) | 4316 (4367) | 406 (420) | 51 (53) | 900 (902) | 99 |
+| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 250 (271) | 53 (54) | 253 (269) | - |
+| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 261 (281) | 52 (80) | 265 (329) | - |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 407 (417) | 51 (53) | 407 (411) | 98 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 400 (411) | 51 (52) | 396 (401) | 99 |
 
-On localhost both settings ask for the full 1600x1200 frame. At 20 Mbit/s every step of a
-drag gets a frame of about 150 ms instead of a third of them getting 1.8 s frames, and the next
-request no longer waits behind a frame. At rest the mean frame is 2,814 KiB rather than
-4,316 KiB, so it arrives in about 1.2 s instead of 1.8 s, at about 80% of the linear resolution. At 100 Mbit/s the
-1e7 mean frames are capped while moving and refined once the view rests, which brings the
-final frame about 240 ms later than without the cap; the count_cat frames are 5% over the
-150 ms budget, which the cap leaves alone rather than cutting them and asking again at rest.
+On localhost both settings ask for the full 1600x1200 frame, and the frames cross too fast to
+time, so there is no estimate at all ("-"). At 20 Mbit/s every step of a drag gets a frame of
+about 150 ms instead of a third of them getting 1.8 s frames, and the next request no longer
+waits behind a frame. At rest the mean frame is 2,826 KiB rather than 4,316 KiB, so it arrives
+in about 1.2 s instead of 1.8 s, at about 80% of the linear resolution. At 100 Mbit/s the 1e7
+mean frames are capped while moving and refined once the view rests, which brings the final
+frame about 240 ms later than without the cap; the count_cat frames are 5% over the 150 ms
+budget, which the cap leaves alone rather than cutting them and asking again at rest. For
+1600x1200 mean frames the moving cap stops binding at roughly 150 to 200 Mbit/s. A 100 ms round trip
+changes none of this: the rate is still measured at 99 Mbit/s, the 100 Mbit/s caps are the
+same as without the delay, and an unpaced link with that delay is left uncapped.

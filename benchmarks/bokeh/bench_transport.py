@@ -58,6 +58,7 @@ import asyncio
 import base64
 import fcntl
 import gc
+import itertools
 import json
 import math
 import os
@@ -443,7 +444,7 @@ const settled = (n) => {
   return r.stats.frames > n && !r.busy && r.stats.drawn == r.stats.frames && r.has_finished()
 }
 
-const setRate = (mbits) => fetch(`/bench/probe?action=rate&mbits=${mbits}`, {cache: 'no-store'})
+const setRate = (mbits, rtt_ms = 0) => fetch(`/bench/probe?action=rate&mbits=${mbits}&rtt_ms=${rtt_ms}`, {cache: 'no-store'})
 
 async function panTo([xr, yr]) {
   const {r, view} = window.__ds()
@@ -511,7 +512,7 @@ async function runJob(cfg) {
   await waitFor(() => { instrument(); return true }, 60000, 'renderer view')
   await waitFor(() => settled(0), 60000, 'first frame')
   const sync_before = await clockSync(20)
-  await setRate(cfg.mbits)
+  await setRate(cfg.mbits, cfg.rtt_ms ?? 0)
   if (cfg.drags) {
     const out = await runDrags(cfg)
     await setRate(0)
@@ -1142,6 +1143,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
 
             if action == "rate":
                 proxy.bytes_per_second = float(self.get_argument("mbits")) * 1e6 / 8
+                proxy.delay = float(self.get_argument("rtt_ms", "0")) / 2000
                 self.write({"ok": True})
                 return
 
@@ -1400,7 +1402,7 @@ def run_job(launcher, link: Link, app_query: str, mbits: float, config: dict[str
     base_url = link.base_url
     http_get_json(f"{base_url}/bench/metrics?clear=1")
     jid = http_post_json(f"{base_url}/bench/job", config)["id"]
-    alive, close = launcher.open(f"{link.url(mbits)}/app?{app_query}&job={jid}")
+    alive, close = launcher.open(f"{link.url(mbits or config.get('rtt_ms'))}/app?{app_query}&job={jid}")
     try:
         deadline = time.monotonic() + 900
         while True:
@@ -1618,6 +1620,7 @@ def measure_drag(
     drags: int,
     steps: int,
     step_ms: float,
+    rtt_ms: float = 0,
 ) -> dict[str, Any]:
     """Drags the view `drags` times (the first warms up) and reports, over the others: the bytes
     of the frames, the time from a step's view change until a frame of that view or a later one
@@ -1625,6 +1628,7 @@ def measure_drag(
     callback getting it, and the time from the last step until the drag's last frame is painted."""
     config = {
         "mbits": mbits,
+        "rtt_ms": rtt_ms,
         "drags": [drag_views(bounds, d, steps) for d in range(drags)],
         "step_ms": step_ms,
         "rest_ms": 300,
@@ -1673,6 +1677,7 @@ def measure_drag(
         "frame": f"{width}x{height}",
         "reduction": reduction,
         "mbits": mbits,
+        "rtt_ms": rtt_ms,
         "cap": cap,
         "drags": drags - 1,
         "steps": steps,
@@ -1706,6 +1711,8 @@ def format_drag_markdown(data: dict[str, Any]) -> str:
 
     for row in data["runs"]:
         link = "localhost" if not row["mbits"] else f"{row['mbits']:g} Mbit"
+        if row.get("rtt_ms"):
+            link += f", {row['rtt_ms']:g} ms RTT"
         wait = row["request_wait_ms"]
         wait_cell = "-" if wait is None else f"{wait['median']:.0f} ({wait['max']:.0f})"
         mbps = "-" if row["link_mbps"] is None else f"{row['link_mbps']:.0f}"
@@ -2419,6 +2426,13 @@ def main() -> None:
         help="instead of the per-frame passes, drag the view with the adaptive frame cap off and on (--caps)",
     )
     ap.add_argument("--caps", nargs="+", choices=("off", "on"), default=["off", "on"])
+    ap.add_argument(
+        "--rtt-ms",
+        type=float,
+        nargs="+",
+        default=[0],
+        help="with --drag: round trips the proxy adds (half each way) to every --mbits link, 0 for none",
+    )
     ap.add_argument("--drags", type=int, default=4, help="drags per configuration, the first a warm-up")
     ap.add_argument("--steps", type=int, default=8, help="views per drag")
     ap.add_argument("--step-ms", type=float, default=250, help="ms between the views of a drag")
@@ -2598,6 +2612,7 @@ def run_drags(args) -> None:
             "frames": args.frames,
             "reductions": args.reductions,
             "mbits": args.mbits,
+            "rtt_ms": args.rtt_ms,
             "caps": args.caps,
             "drags": args.drags,
             "steps": args.steps,
@@ -2616,7 +2631,7 @@ def run_drags(args) -> None:
                 bounds = tuple(meta["bounds"])
                 for width, height in map(parse_frame, args.frames):
                     for reduction in args.reductions:
-                        for mbits in args.mbits:
+                        for mbits, rtt_ms in itertools.product(args.mbits, args.rtt_ms):
                             for cap in args.caps:
                                 row = measure_drag(
                                     launcher,
@@ -2631,6 +2646,7 @@ def run_drags(args) -> None:
                                     drags=args.drags,
                                     steps=args.steps,
                                     step_ms=args.step_ms,
+                                    rtt_ms=rtt_ms,
                                 )
                                 results["runs"].append(row)
                                 print(json.dumps({k: row[k] for k in row if k not in ("frame_caps",)}), flush=True)
@@ -2768,7 +2784,8 @@ def strip_frames(results: dict[str, Any]) -> None:
 
 
 class DownloadProxy:
-    """Pace each downstream TCP stream, including existing WebSocket connections.
+    """Pace each downstream TCP stream, including existing WebSocket connections, and delay
+    both directions by ``delay`` seconds (half the round trip) without limiting the throughput.
 
     Reads use ``sock_recv`` with a fixed chunk size, so nothing is read ahead of the pacing
     beyond the upstream socket's receive buffer."""
@@ -2778,19 +2795,48 @@ class DownloadProxy:
     def __init__(self, port: int):
         self.port = port
         self.bytes_per_second = 0.0
+        self.delay = 0.0
         self.rcvbuf = None
         # Upstream local port (the server's peer port) -> socket and byte counters.
         self.conns: dict[int, dict[str, Any]] = {}
 
     async def relay(self, src, dst, hop=None):
         loop = asyncio.get_running_loop()
+        # Chunks in flight on a delayed link, with the time each is due at the other end, and
+        # how many have not landed yet.
+        flight: asyncio.Queue = asyncio.Queue()
+        flight.landing = 0
+
+        async def land():
+            while True:
+                due, chunk = await flight.get()
+                if due > loop.time():
+                    await asyncio.sleep(due - loop.time())
+                if not chunk:
+                    with suppress(OSError):
+                        dst.shutdown(socket.SHUT_WR)
+                    return
+                await loop.sock_sendall(dst, chunk)
+                flight.landing -= 1
+                if hop is not None:
+                    hop["forwarded"] += len(chunk)
+
+        lander = loop.create_task(land())
+        try:
+            await self._relay(src, dst, hop, flight)
+            await lander
+        finally:
+            lander.cancel()
+
+    async def _relay(self, src, dst, hop, flight):
+        loop = asyncio.get_running_loop()
         credit = 0.0
         while True:
             start = loop.time()
             chunk = await loop.sock_recv(src, self.CHUNK)
             if not chunk:
-                with suppress(OSError):
-                    dst.shutdown(socket.SHUT_WR)
+                flight.landing += 1
+                flight.put_nowait((loop.time() + self.delay, b""))
                 return
             if hop is not None:
                 hop["in_hand"] = len(chunk)
@@ -2802,6 +2848,13 @@ class DownloadProxy:
                     deadline = now + duration - max(0, credit - (now - start))
                     await asyncio.sleep(deadline - now)
                     credit = min(duration, max(0, loop.time() - deadline))
+            # Chunks still in flight land first, also once the delay is off.
+            if self.delay or flight.landing:
+                flight.landing += 1
+                flight.put_nowait((loop.time() + self.delay, chunk))
+                if hop is not None:
+                    hop["in_hand"] = 0
+                continue
             await loop.sock_sendall(dst, chunk)
             if hop is not None:
                 hop["in_hand"] = 0
