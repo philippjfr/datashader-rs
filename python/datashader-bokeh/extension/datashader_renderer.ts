@@ -18,6 +18,7 @@ import type {DocumentEvent} from "@bokehjs/document/events"
 import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
 import {FrameBudget, min_cap} from "./frame_budget"
+import type {Stage} from "./frame_budget"
 import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
 
@@ -169,7 +170,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private overview_gen = 0
   // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
   private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace,
-    colors: ds.RGB[] | null, wire_key: string, decoded_bpp: number}>()
+    colors: ds.RGB[] | null, wire_key: string, decoded_bpp: number, stage: Stage}>()
   private last_key: string | null = null
   private _bounds: Rect | null = null
   // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
@@ -1047,7 +1048,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
       this.request_key = request_key
-      this.schedule_request(request, wire_key, decoded_bpp)
+      this.schedule_request(request, wire_key, decoded_bpp, coarse ? "move" : "rest")
     }
     const key = JSON.stringify([this.server_seq, this.shade_options()])
     this.shade_pending = this.aggregate != null && key != this.last_key
@@ -1166,19 +1167,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return this.zstd_probe
   }
 
-  private schedule_request(request: Omit<AggregateRequest, "id">, wire_key: string, decoded_bpp: number): void {
+  private schedule_request(request: Omit<AggregateRequest, "id">, wire_key: string, decoded_bpp: number, stage: Stage): void {
     if (this.request_timer != null) {
       clearTimeout(this.request_timer)
     }
     const key = this.request_key
     this.request_timer = setTimeout(() => {
       this.request_timer = null
-      void this.send_request(request, key, wire_key, decoded_bpp)
+      void this.send_request(request, key, wire_key, decoded_bpp, stage)
     }, REQUEST_DEBOUNCE_MS)
   }
 
   private async send_request(request: Omit<AggregateRequest, "id">, key: string | null, wire_key: string,
-      decoded_bpp: number): Promise<void> {
+      decoded_bpp: number, stage: Stage): Promise<void> {
     this.request_sending = true
     try {
       const has_zstd = this.model.server_codec == "zstd" && (this.zstd_ready ?? await this.probe_zstd())
@@ -1206,7 +1207,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }
       }
       this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null,
-        wire_key, decoded_bpp})
+        wire_key, decoded_bpp, stage})
       const codecs: ("zstd" | "deflate")[] = has_zstd ? ["zstd", "deflate"] : ["deflate"]
       this.model.aggregate_request = {id, ...request, codecs}
     } finally {
@@ -1288,7 +1289,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // for an exact frame (not a preview) its wire bytes per pixel. A frame without its answer time
   // (a push, an answer sent again after the request's exact frame was drawn) is only noted.
   private time_frame(buf: ArrayBuffer, header_id: bigint, sent: {t: number, xr: [number, number],
-      yr: [number, number], wire_key: string, decoded_bpp: number} | null, arrived: number): void {
+      yr: [number, number], wire_key: string, decoded_bpp: number, stage: Stage} | null, arrived: number): void {
     const timing = this.model.aggregate_timing
     const field = (name: string): unknown => timing instanceof Map ? timing.get(name) : timing?.[name]
     const ms = field("ms")
@@ -1309,7 +1310,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const exact = dv.getFloat64(32, true) == sent.xr[0] && dv.getFloat64(40, true) == sent.xr[1] &&
       dv.getFloat64(48, true) == sent.yr[0] && dv.getFloat64(56, true) == sent.yr[1]
     if (exact) {
-      this.budget.wire.add(sent.wire_key, buf.byteLength, dv.getUint32(12, true)*dv.getUint32(16, true), sent.decoded_bpp)
+      this.budget.wire.add(sent.wire_key, sent.stage, buf.byteLength, dv.getUint32(12, true)*dv.getUint32(16, true), sent.decoded_bpp)
     }
   }
 

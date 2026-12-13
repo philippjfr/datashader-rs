@@ -1635,13 +1635,12 @@ def measure_drag(
     offset_ms = result["sync_before"]["offset_ms"]
     marks = sorted(result["marks"], key=lambda m: m.get("t_req_set", math.inf))
     frame_bytes, pan_to_frame, waits, settle, rest_bytes, pixels = [], [], [], [], [], []
-    for drag in result["drags"][1:]:
+    for k, drag in enumerate(result["drags"]):
+        if k == 0:
+            continue
         steps_t = drag["steps"]
-        t_end = drag["t_end"]
-        mine = [m for m in marks if "t_req_set" in m and steps_t[0] <= m["t_req_set"]]
-        nxt = [m for m in mine if m["t_req_set"] > t_end + 1000]
-        if nxt:
-            mine = [m for m in mine if m["t_req_set"] < nxt[0]["t_req_set"]]
+        until = result["drags"][k + 1]["steps"][0] if k + 1 < len(result["drags"]) else math.inf
+        mine = [m for m in marks if "t_req_set" in m and steps_t[0] <= m["t_req_set"] < until]
         for m in mine:
             server = metrics.get(str(m["id"]), {})
             if "s_answer_in" in server:

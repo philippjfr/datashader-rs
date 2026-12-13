@@ -58,27 +58,33 @@ test("a message arriving with the one before it is not an unbounded rate", () =>
   assert.ok(Number.isFinite(link.rate))
 })
 
-test("the wire ratio is the median of an aggregation's frames and starts from the last one's", () => {
+test("the wire ratio is the median of an aggregation's frames per stage and starts from the last one's", () => {
   const wire = new WireRatio()
-  assert.equal(wire.ratio, 1)
+  assert.equal(wire.ratio("rest"), 1)
   wire.use("mean")
   for (const bytes of [10, 50, 20, 30, 40]) {
-    wire.add("mean", bytes, 10, 1)
+    wire.add("mean", "rest", bytes, 10, 1)
   }
-  assert.equal(wire.ratio, 3)
+  assert.equal(wire.ratio("rest"), 3)
+  // A stage without frames of its own takes the other's.
+  assert.equal(wire.ratio("move"), 3)
+  wire.add("mean", "move", 60, 10, 1)
+  assert.equal(wire.ratio("move"), 6)
+  assert.equal(wire.ratio("rest"), 3)
   // Frames of an aggregation that is no longer current are ignored.
-  wire.add("count", 1000, 10, 1)
-  assert.equal(wire.ratio, 3)
+  wire.add("count", "rest", 1000, 10, 1)
+  assert.equal(wire.ratio("rest"), 3)
   // Only the latest RATIO_SAMPLES count.
   for (let i = 0; i < RATIO_SAMPLES; i++) {
-    wire.add("mean", 1, 10, 1)
+    wire.add("mean", "rest", 1, 10, 1)
   }
-  assert.equal(wire.ratio, 0.1)
-  // A new aggregation drops the samples and starts from the last share.
+  assert.equal(wire.ratio("rest"), 0.1)
+  // A new aggregation drops the samples and starts from the last resting share.
   wire.use("count_cat")
-  assert.equal(wire.ratio, 0.1)
-  wire.add("count_cat", 5, 10, 2)
-  assert.equal(wire.ratio, 0.25)
+  assert.equal(wire.ratio("move"), 0.1)
+  wire.add("count_cat", "move", 5, 10, 2)
+  assert.equal(wire.ratio("move"), 0.25)
+  assert.equal(wire.ratio("rest"), 0.25)
 })
 
 test("the cap is rate times target over wire bytes per pixel, with a floor", () => {
@@ -112,7 +118,7 @@ test("the budget caps frames on a slow link and not on a fast one", () => {
   const pixels = 1600*1200
   const slow = new FrameBudget()
   assert.equal(slow.cap("move", "mean", 4, 150), null)
-  slow.wire.add("mean", 0.6*4*pixels, pixels, 4)
+  slow.wire.add("mean", "rest", 0.6*4*pixels, pixels, 4)
   slow.link.sample(0.6*4*pixels, 0, 50, 50 + 0.6*4*pixels/SLOW)
   const move = slow.cap("move", "mean", 4, 150)
   const rest = slow.cap("rest", "mean", 4, 1000)
@@ -122,7 +128,7 @@ test("the budget caps frames on a slow link and not on a fast one", () => {
   // Localhost: 4.6 MB in 3 ms.
   const fast = new FrameBudget()
   fast.cap("move", "mean", 4, 150)
-  fast.wire.add("mean", 0.6*4*pixels, pixels, 4)
+  fast.wire.add("mean", "rest", 0.6*4*pixels, pixels, 4)
   fast.link.sample(0.6*4*pixels, 0, 50, 53)
   assert.ok(fast.cap("move", "mean", 4, 150) > 10*pixels)
 })
@@ -130,7 +136,7 @@ test("the budget caps frames on a slow link and not on a fast one", () => {
 test("the budget starts again when the aggregation changes", () => {
   const budget = new FrameBudget()
   budget.cap("move", "mean", 4, 150)
-  budget.wire.add("mean", MB, MB, 4)
+  budget.wire.add("mean", "rest", MB, MB, 4)
   budget.link.sample(MB, 0, 0, 400)
   const mean = budget.cap("move", "mean", 4, 150)
   // Within the band, so the cap stays although the estimate moved.
@@ -139,6 +145,6 @@ test("the budget starts again when the aggregation changes", () => {
   // count_cat of 5 categories (20 bytes per pixel decoded): the mean frames' share stands in.
   const cat = budget.cap("move", "count_cat", 20, 150)
   assert.equal(cat, Math.floor(budget.link.rate*150/(0.25*20)))
-  budget.wire.add("count_cat", 0.05*20*MB, MB, 20)
+  budget.wire.add("count_cat", "move", 0.05*20*MB, MB, 20)
   assert.equal(budget.cap("move", "count_cat", 20, 150), Math.floor(budget.link.rate*150/(0.05*20)))
 })

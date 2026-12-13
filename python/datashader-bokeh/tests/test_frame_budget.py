@@ -179,7 +179,7 @@ def test_a_slow_frame_caps_the_next_moving_request(browser, pages_dir, server, r
         if rate is None:
             # A fast link: the caps are far above the frame, which is asked for at full size, once.
             assert (moving["width"], moving["height"]) == full
-            assert caps["move"] > 10 * full[0] * full[1]
+            assert caps["move"] > 2 * full[0] * full[1]
             answer(pg, moving)
             pg.wait_for_timeout(500)
             assert pg.evaluate(STATE_JS)["stats"]["requests"] == 2

@@ -8,7 +8,7 @@
 // Messages smaller than this arrive too fast for their time to measure the link.
 export const MIN_RATE_BYTES = 64*1024
 // The throughput is the fastest of the latest samples.
-export const RATE_SAMPLES = 4
+export const RATE_SAMPLES = 3
 // The wire bytes per pixel are the median of the latest exact frames of one aggregation.
 export const RATIO_SAMPLES = 5
 // A transfer is taken to last at least this long, so a message that arrives together with the
@@ -63,46 +63,51 @@ export class LinkRate {
   }
 }
 
+export type Stage = "move" | "rest"
+
 // The wire bytes of an aggregation's frames, as a share of their decoded bytes (what
 // frame_bytes_per_pixel gives), which depends on the reduction, the categories, colour sums or
-// counts, the codec and the data. The samples are dropped when the aggregation changes; until a
-// new one arrives the last aggregation's share stands in, or 1 (no compression) before any.
+// counts, the codec and the data. Kept per stage: a coarser frame holds more points per pixel and
+// compresses less well, so the moving frames' share would undersize the resting ones. A stage
+// without samples takes the other's. The samples are dropped when the aggregation changes; until
+// a new one arrives the last aggregation's share stands in, or 1 (no compression) before any.
 export class WireRatio {
   private key: string | null = null
-  private samples: number[] = []
+  private samples: Record<Stage, number[]> = {move: [], rest: []}
   private prior: number | null = null
 
   // Switches to the aggregation `key`, dropping the samples of another.
   use(key: string): void {
     if (key != this.key) {
-      this.prior = this.median() ?? this.prior
-      this.samples = []
+      this.prior = this.median("rest") ?? this.median("move") ?? this.prior
+      this.samples = {move: [], rest: []}
       this.key = key
     }
   }
 
-  // An exact frame of aggregation `key`: `wire_bytes` on the wire for `pixels` pixels of
-  // `decoded_bpp` bytes each. Frames of an aggregation other than the current one are ignored.
-  add(key: string, wire_bytes: number, pixels: number, decoded_bpp: number): void {
+  // An exact frame of aggregation `key` asked for at `stage`: `wire_bytes` on the wire for
+  // `pixels` pixels of `decoded_bpp` bytes each. Frames of another aggregation are ignored.
+  add(key: string, stage: Stage, wire_bytes: number, pixels: number, decoded_bpp: number): void {
     if (key != this.key || !(pixels > 0) || !(decoded_bpp > 0) || !(wire_bytes > 0)) {
       return
     }
-    this.samples.push(wire_bytes/(pixels*decoded_bpp))
-    if (this.samples.length > RATIO_SAMPLES) {
-      this.samples.shift()
+    const samples = this.samples[stage]
+    samples.push(wire_bytes/(pixels*decoded_bpp))
+    if (samples.length > RATIO_SAMPLES) {
+      samples.shift()
     }
   }
 
-  get ratio(): number {
-    return this.median() ?? this.prior ?? 1
+  ratio(stage: Stage): number {
+    return this.median(stage) ?? this.median(stage == "move" ? "rest" : "move") ?? this.prior ?? 1
   }
 
-  private median(): number | null {
-    const n = this.samples.length
+  private median(stage: Stage): number | null {
+    const n = this.samples[stage].length
     if (n == 0) {
       return null
     }
-    const s = [...this.samples].sort((a, b) => a - b)
+    const s = [...this.samples[stage]].sort((a, b) => a - b)
     return n % 2 == 1 ? s[(n - 1)/2] : (s[n/2 - 1] + s[n/2])/2
   }
 }
@@ -132,8 +137,6 @@ export class Hysteresis {
   }
 }
 
-export type Stage = "move" | "rest"
-
 // The link's throughput and the current aggregation's wire bytes, turned into a pixel cap per
 // stage: frames asked for while the view moves, and the full-resolution frame once it rests.
 export class FrameBudget {
@@ -143,8 +146,7 @@ export class FrameBudget {
   private key: string | null = null
 
   // The most pixels a frame of aggregation `key`, `decoded_bpp` bytes per pixel once decoded,
-  // may have to arrive in `target_ms` (null: no cap). The rest stage's cap also bounds the move
-  // stage's, so a moving frame is never larger than the resting one.
+  // may have to arrive in `target_ms` at `stage` (null: no cap).
   cap(stage: Stage, key: string, decoded_bpp: number, target_ms: number | null): number | null {
     if (key != this.key) {
       this.key = key
@@ -152,7 +154,7 @@ export class FrameBudget {
       this.caps.move.reset()
       this.caps.rest.reset()
     }
-    return this.caps[stage].next(transfer_cap(this.link.rate, target_ms, this.wire.ratio*decoded_bpp))
+    return this.caps[stage].next(transfer_cap(this.link.rate, target_ms, this.wire.ratio(stage)*decoded_bpp))
   }
 }
 

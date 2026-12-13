@@ -81,6 +81,30 @@ it, which the browser already does for a response with the id it drew last. The 
 every frame at the ranges in its header, so a preview lands in the right place. Renderer stats
 gain `previews` and per-request timings (request to first pixel, request to exact).
 
+## Frame size and the link
+
+A frame holds the session's websocket until it has arrived, and whatever the browser sends
+meanwhile (the next request, a widget change) waits behind it, because Bokeh replies to each
+message it reads and the reply queues behind the frame. So on slow links the browser asks for
+smaller frames, sized to arrive in about `server_move_transfer_ms` (150 ms) while the view
+moves and `server_rest_transfer_ms` (1 s) for the frame it asks for once the view has rested.
+
+The server sets `aggregate_timing` (the request's id and how long it took from receiving the
+request to setting the frame) just before each frame. The browser takes a frame's time on the
+link to start at the request plus that answer time, or when the previous server message
+arrived if that was later, and to end when the frame arrives. Every error in that interval
+(the request's own trip, a request that waited behind an earlier frame, a busy main thread)
+makes it longer, so the rate is the fastest of the latest three frames of 64 KiB or more, a
+windowed maximum. The wire bytes per pixel are the median of the latest exact frames of the
+current aggregation (reduction, categories, colour sums or counts, codec), relative to the
+decoded bytes per pixel, so a new aggregation starts from the last one's compression. They are
+kept apart for moving and resting frames, since a coarser frame holds more points per pixel and
+compresses less well (3.0 against 2.3 bytes per pixel for 1e7-point mean frames). The cap
+is rate x target / wire bytes per pixel, at least 128 x 128 pixels, kept until a new value is
+1.25 times smaller or 1.5 times larger, and planned once per view so a frame that changes the
+estimates does not make the view ask again. On localhost and fast links it is far above
+`max_server_pixels` and `max_server_bytes` and changes nothing.
+
 ## Later stages, in order of expected payoff
 
 1. Overview underlay (browser): keep the first whole-extent frame and draw it under the
