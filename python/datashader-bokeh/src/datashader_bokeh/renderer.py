@@ -974,10 +974,9 @@ class DatashaderRenderer(Renderer):
                 # The answer time goes out in a callback of its own and the frame in the next
                 # one, so that the browser gets it in a message of its own even where the
                 # session combines the changes of one callback into one message, as Panel's
-                # does: its arrival then times the frame's start without the round trip.
-                unlocked = self._unlocked_factory(doc)
-                with unlocked() if unlocked is not None else nullcontext():
-                    self._set_timing(request.get("id"))
+                # does: its arrival then times the frame's start without the round trip. It is
+                # small, so it is written under the lock, before the next callback runs.
+                self._set_timing(request.get("id"))
                 doc.add_next_tick_callback(lambda: send(buf))
                 gated = True
             finally:

@@ -313,10 +313,14 @@ def test_background_answers_drop_overtaken_requests():
     doc.run_next()
     assert r.aggregate_response is None and answered == []
     doc.run_next()
+    # 3's frame is set in the tick after its answer time.
+    assert r.aggregate_response is None and answered == []
+    doc.run_next()
     assert calls == [1, 3] and answered == [3]
     assert decode_aggregate(r.aggregate_response)[0]["id"] == 3
     # Idle again: the next request runs at once and is sent.
     r._queue_answer(doc, r._checked_request(request(id=4)), aggregate)
+    doc.run_next()
     doc.run_next()
     assert calls == [1, 3, 4] and answered == [3, 4]
 
@@ -339,6 +343,7 @@ def test_background_answers_go_on_after_a_failed_send():
         doc.run_next()
     r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
     doc.run_next()
+    doc.run_next()
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
 
 
@@ -360,6 +365,7 @@ def test_unlocked_answers_go_on_after_a_failed_encode():
     with pytest.raises(ValueError, match="shape"):
         doc.run_next()
     r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
     doc.run_next()
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
 
@@ -387,6 +393,9 @@ def test_unlocked_answers_wait_for_the_last_write():
     doc = TickDoc()
     r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
     release.set()
+    # The answer time is set under the lock, the frame in the next tick inside unlocked.
+    doc.run_next()
+    assert sent == []
     doc.run_next()
     # Answer 1 is set inside unlocked; its answered callbacks wait for it to be written.
     assert sent == [1] and answered == []
@@ -397,6 +406,7 @@ def test_unlocked_answers_wait_for_the_last_write():
     # Written: only the latest request is aggregated, and sent unlocked in turn.
     doc.run_next()
     assert answered == [1]
+    doc.run_next()
     doc.run_next()
     assert calls == [1, 3] and sent == [1, 3]
     doc.run_next()
@@ -423,6 +433,7 @@ def test_python_response_listeners_turn_unlocked_off():
     r.on_change("aggregate_response", lambda attr, old, new: seen.append(decode_aggregate(new)[0]["id"]))
     doc = TickDoc()
     r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    doc.run_next()
     doc.run_next()
     assert entered == [] and seen == [1] and not r._background["busy"]
 

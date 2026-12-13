@@ -258,7 +258,8 @@ def test_a_frame_queued_behind_panel_writes_holds_back_the_next_answer(serve, as
     time.sleep(SETTLE)
     release.set()
     wait_until(lambda: s.socket.held is not None)
-    assert s.socket.messages == [[("text", "first")]]
+    # The frame's answer time, set under the lock, follows Panel's batch; the frame waits.
+    assert [[a for a, _ in m] for m in s.socket.messages] == [["text"], ["aggregate_timing"]]
     s.ask(2)
     s.ask(3)
     time.sleep(SETTLE)
@@ -289,10 +290,12 @@ def test_python_listeners_of_the_response_and_of_answered_changes_are_notified(s
     s.locked(setup, s)
     s.ask(1)
     wait_until(lambda: texts == ["answered 1"])
-    # The frame goes first, then the change made once it is written.
-    wait_until(lambda: len(s.socket.messages) == 2)
-    assert s.frames() == [s.socket.messages[0]]
-    assert s.socket.messages[1] == [("text", "answered 1")]
+    # The answer time goes first in a message of its own, then the frame, then the change made
+    # once it is written.
+    wait_until(lambda: len(s.socket.messages) == 3)
+    assert [a for a, _ in s.socket.messages[0]] == ["aggregate_timing"]
+    assert s.frames() == [s.socket.messages[1]]
+    assert s.socket.messages[2] == [("text", "answered 1")]
 
     s.locked(lambda: s.r.on_change("aggregate_response", lambda attr, old, new: responses.append(len(new))))
     s.socket.hold_frame = 2
