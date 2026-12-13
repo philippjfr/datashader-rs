@@ -89,9 +89,13 @@ def test_background_answer_time_includes_the_wait():
     r._request_times[3] = time.perf_counter() - 0.1
     r._queue_answer(doc, r._checked_request(request(id=3)), aggregate)
     doc.run_next()
+    # The frame follows in the next tick, so that a session combining one callback's changes
+    # into one message (Panel's) still sends the answer time in a message of its own.
+    assert [attr for attr, _ in events] == ["aggregate_timing"]
     timing = events[0][1]
-    assert events[1][0] == "aggregate_response"
     assert timing["id"] == 3 and timing["ms"] >= 130
+    doc.run_next()
+    assert [attr for attr, _ in events] == ["aggregate_timing", "aggregate_response"]
 
 
 def test_an_unchecked_request_gets_no_answer_time():
@@ -189,6 +193,12 @@ def test_a_slow_frame_caps_the_next_moving_request(browser, pages_dir, server, r
         full = css_size(pg)
         req = wait_requests(pg, 1)["request"]
         assert (req["width"], req["height"]) == full
+        if together:
+            # Without a round trip a frame that comes with its answer time is no sample; a small
+            # frame (a preview) measures it.
+            small = encode_aggregate(np.zeros((8, 8)), "mean", (-1, 5), (-1, 4), id=req["id"])
+            answer(pg, req, None, small)
+            assert pg.evaluate("() => window.__ds().r.stats.link_mbps") is None
         nbytes = answer(pg, req, rate, together=together)
         pg.evaluate(PAN_JS, 1)
         moving = wait_requests(pg, 2)["request"]
@@ -374,17 +384,29 @@ LINK_APP = textwrap.dedent(
         # Random float64s hardly compress: about 1.6 MB for the 500x400 frame.
         return np.random.default_rng(request["id"]).random((request["height"], request["width"]))
 
-    r.on_aggregate_request(answer, background=True)
     fig.renderers.append(r)
-    curdoc().add_root(fig)
+    if MODE == "bokeh":
+        r.on_aggregate_request(answer, background=True)
+        curdoc().add_root(fig)
+    else:
+        # Panel sends the changes of one callback as one message, with or without unlocked.
+        import panel as pn
+
+        from datashader_bokeh.holoviews import _panel_unlocked
+
+        r.on_aggregate_request(answer, background=True, unlocked=_panel_unlocked() if MODE == "panel-unlocked" else None)
+        pn.pane.Bokeh(fig).servable()
     """
 )
 
 
-@pytest.fixture(scope="module")
-def link_app(tmp_path_factory):
-    d = tmp_path_factory.mktemp("link_app")
-    (d / "main.py").write_text(LINK_APP)
+@pytest.fixture(scope="module", params=["bokeh", "panel", "panel-unlocked"])
+def link_app(request, tmp_path_factory):
+    mode = request.param
+    if mode != "bokeh":
+        pytest.importorskip("panel")
+    d = tmp_path_factory.mktemp(f"link_app_{mode}")
+    (d / "main.py").write_text(f"MODE = {mode!r}\n" + LINK_APP)
     port = free_port()
     with ThrottledProxy(port) as proxy:
         origins = [
@@ -393,7 +415,7 @@ def link_app(tmp_path_factory):
             "--allow-websocket-origin",
             f"127.0.0.1:{proxy.port}",
         ]
-        with bokeh_serve(d, port=port, args=origins) as (url, _):
+        with bokeh_serve(d, port=port, args=origins, command="bokeh" if mode == "bokeh" else "panel") as (url, _):
             yield url, f"http://127.0.0.1:{proxy.port}/{d.name}", proxy
 
 

@@ -23,12 +23,14 @@ test("a frame is timed from the arrival of its answer time, so the round trip ca
 
 test("a frame that came with its answer time in one message is timed from the server's answer plus the round trip", () => {
   const link = new LinkRate()
-  // No round trip measured yet: the transfer runs from the server's answer.
+  // No round trip measured yet: the transfer would include it, so the frame is no sample.
   assert.equal(link.sample(MB, 0, 400, 1000), 600)
+  assert.equal(link.rate, null)
   // A small frame measures the round trip (100 ms), which later frames' times leave out.
   link.sample(1000, 2000, 10, 2110)
   assert.equal(link.rtt, 100)
   assert.equal(link.sample(MB, 3000, 400, 3900), 400)
+  assert.equal(link.rate, MB/400)
   // As does a separate answer time.
   link.sample(MB, 5000, 0, 5500, 5050)
   assert.equal(link.rtt, 50)
@@ -43,6 +45,18 @@ test("a fast link with a long round trip is measured at its speed", () => {
     link.sample(4*MB, sent, 50, sent + 50 + 250 + 4*MB/rate, sent + 50 + 250)
   }
   assert.ok(Math.abs(link.rate/rate - 1) < 1e-9)
+})
+
+test("an answer time stamped late is bounded by the round trip", () => {
+  const link = new LinkRate()
+  // 20 Mbit/s, 100 ms round trip, 150 ms frames.
+  const bytes = 150*SLOW
+  link.sample(bytes, 0, 50, 300, 150)
+  assert.equal(link.rtt, 100)
+  // The next answer time arrives at 1150, but the main thread is busy until 1250 and stamps it
+  // then: the frame is still timed from 1150.
+  assert.equal(link.sample(bytes, 1000, 50, 1300, 1250), 150)
+  assert.equal(link.rate, SLOW)
 })
 
 test("a frame queued behind another starts when that one arrived", () => {
@@ -82,7 +96,7 @@ test("messages handled back to back after a busy main thread are no sample", () 
   link.sample(MB, 0, 10, 1000, 10)
   // The main thread was busy: the next answer time and its 4 MB frame had both arrived by the
   // time they were handled, 3 ms apart.
-  assert.equal(link.sample(4*MB, 100, 10, 1003, 1001), 2)
+  assert.equal(link.sample(4*MB, 100, 10, 1003, 1001), 3)
   assert.equal(link.rate, MB/990)
   // Or, timed from the server's answer, before the previous frame arrived.
   link.sample(4*MB, 900, 10, 1004)

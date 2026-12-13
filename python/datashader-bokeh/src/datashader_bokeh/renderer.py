@@ -279,10 +279,12 @@ class DatashaderRenderer(Renderer):
     )
     aggregate_timing = Nullable(
         Dict(String, Any),
-        help="Set by the server just before each aggregate_response it answers a request with: id, the "
-        "request's, and ms, the time from receiving the request to setting the response. The browser "
-        "times the frame from the arrival of this message, or of the request plus ms and the round trip "
-        "where both come in one message, to measure the link (see server_move_transfer_ms).",
+        help="Set by the server just before each aggregate_response it answers a request with (for "
+        "background answers in the session callback before, so that it is sent as a message of its own "
+        "also where a session combines one callback's changes): id, the request's, and ms, the time from "
+        "receiving the request to setting it. The browser times the frame from the arrival of this "
+        "message, or of the request plus ms and the round trip where both come in one message, to "
+        "measure the link (see server_move_transfer_ms).",
     )
     resident_region = Nullable(
         Tuple(Float, Float, Float, Float),
@@ -327,8 +329,10 @@ class DatashaderRenderer(Renderer):
         "browser measures the link's throughput from the frames it receives and the wire bytes per pixel "
         "of the current aggregation, and asks for a lower resolution (drawn scaled to the canvas) where a "
         "frame would take longer, so that on a slow link the next request does not wait behind a large "
-        "frame. Applies with server_pixel_ratio, under max_server_pixels and max_server_bytes; on fast "
-        "links, near or distant, the cap is above the frame and changes nothing. None for no limit.",
+        "frame. Applies with server_pixel_ratio, under max_server_pixels and max_server_bytes. The round "
+        "trip is not counted as time on the link, so the cap depends on the throughput only: for "
+        "1600x1200 frames of 1e7-point means it stops binding from roughly 150 to 200 Mbit/s, and on "
+        "localhost it changes nothing. None for no limit.",
     )
     server_rest_transfer_ms = Nullable(
         Float,
@@ -875,8 +879,15 @@ class DatashaderRenderer(Renderer):
         self._answered(request)
 
     def _set_response(self, request, result, seconds):
+        buf = self._response_bytes(request, result, seconds)
+        if buf is not None:
+            self._set_frame(request.get("id"), buf)
+            self.stage_counts["answers"] += 1
+
+    def _response_bytes(self, request, result, seconds):
+        """The encoded frame answering ``request`` with ``result``, or None to send nothing."""
         if result is None:
-            return
+            return None
         rid = request.get("id")
         self._answer_seconds[rid] = seconds
         while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
@@ -898,16 +909,18 @@ class DatashaderRenderer(Renderer):
                 codec=request.get("codec", "deflate"),
                 ncat=ncat,
             )
-        self._set_frame(rid, buf)
-        self.stage_counts["answers"] += 1
+        return buf
 
     def _set_frame(self, rid, buf):
         """Sets ``aggregate_response``, after ``aggregate_timing`` with the time since the request
         arrived. Bokeh sends both in order, so the browser reads the timing as the frame arrives."""
+        self._set_timing(rid)
+        self.aggregate_response = buf
+
+    def _set_timing(self, rid):
         received = self._request_times.get(rid)
         if received is not None:
             self.aggregate_timing = {"id": rid, "ms": round((time.perf_counter() - received) * 1000, 2)}
-        self.aggregate_response = buf
 
     def _answered(self, request):
         for callback in getattr(self, "_answered_callbacks", ()):
@@ -950,23 +963,49 @@ class DatashaderRenderer(Renderer):
                 return
             gated = False
             try:
-                unlocked = self._unlocked_factory(doc) if result is not None else None
                 if state["waiting"] is not None:
                     # A newer request is waiting: this view is already left, so its bytes are not sent.
                     self.stage_counts["dropped"] += 1
-                elif unlocked is None:
-                    self._send_answer(request, result, seconds)
+                    return
+                buf = self._response_bytes(request, result, seconds)
+                if buf is None:
+                    self._answered(request)
+                    return
+                # The answer time goes out in a callback of its own and the frame in the next
+                # one, so that the browser gets it in a message of its own even where the
+                # session combines the changes of one callback into one message, as Panel's
+                # does: its arrival then times the frame's start without the round trip.
+                unlocked = self._unlocked_factory(doc)
+                with unlocked() if unlocked is not None else nullcontext():
+                    self._set_timing(request.get("id"))
+                doc.add_next_tick_callback(lambda: send(buf))
+                gated = True
+            finally:
+                # Also when sending fails, or every later request would wait forever.
+                if not gated:
+                    self._next_answer(doc, state)
+
+        def send(buf):
+            if state.get("closed"):
+                return
+            gated = False
+            try:
+                unlocked = self._unlocked_factory(doc)
+                if unlocked is None:
+                    self.aggregate_response = buf
+                    self.stage_counts["answers"] += 1
+                    self._answered(request)
                 else:
                     # Only the frame goes outside the lock: the answered callbacks' changes then
                     # reach Python listeners and follow the frame in order, in a locked callback
                     # of their own once it is written.
                     with unlocked():
-                        self._set_response(request, result, seconds)
+                        self.aggregate_response = buf
+                    self.stage_counts["answers"] += 1
                     queued = getattr(unlocked, "queued", None)
                     _after_write(doc, queued(doc) if queued is not None else None, lambda: finish(request))
                     gated = True
             finally:
-                # Also when sending fails, or every later request would wait forever.
                 if not gated:
                     self._next_answer(doc, state)
 

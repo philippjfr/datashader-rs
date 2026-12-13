@@ -43,11 +43,13 @@ function keep(samples: Sample[], max: number, now: number): void {
 // The server sets aggregate_timing, a small message, just before each frame. Where that arrives
 // as a message of its own, its arrival is when the frame started to arrive, and the frame's time
 // on the link runs from there to the frame's arrival: both carry the same propagation delay, so
-// the round trip cancels out. Where it comes in the same message as the frame (Panel's unlocked
-// writes, which send their events as one patch), the frame started to arrive one round trip
+// the round trip cancels out; a stamp later than the request's answer plus the round trip is
+// taken late and bounded by that. Where it comes in the same message as the frame (a server that
+// combines a callback's changes into one message), the frame started to arrive one round trip
 // after the server answered, `sent + server_ms + rtt`, with the round trip measured from
-// separate timing messages or from small frames. Either way a frame queued behind another only
-// starts arriving once that one has arrived, since the link carries one message at a time.
+// separate timing messages or from small frames, and without one there is no sample. Either way
+// a frame queued behind another only starts arriving once that one has arrived, since the link
+// carries one message at a time.
 //
 // The fastest of the latest samples is the estimate, a windowed maximum, the way BBR estimates
 // bottleneck bandwidth: what lengthens a measured transfer (the browser reading the socket
@@ -77,7 +79,9 @@ export class LinkRate {
     let start: number
     if (timing_arrived != null) {
       this.add_rtt(timing_arrived - answered, timing_arrived)
-      start = timing_arrived
+      // A stamp taken late (the main thread busy when the message came) would shorten the
+      // transfer, so it is bounded by when the message can have arrived at the latest.
+      start = Math.min(timing_arrived, answered + this.rtt!)
     } else {
       if (bytes < MIN_RATE_BYTES) {
         this.add_rtt(arrived - answered, arrived)
@@ -85,7 +89,10 @@ export class LinkRate {
       start = answered + (this.rtt ?? 0)
     }
     const ms = arrived - Math.max(start, this.last_arrival)
-    if (bytes >= MIN_RATE_BYTES && ms >= MIN_SAMPLE_MS) {
+    // Without a round trip a frame that came with its answer time cannot be told from a slow
+    // one, so it is no sample: no cap rather than a cap from the round trip.
+    const timed = timing_arrived != null || this.rtt != null
+    if (timed && bytes >= MIN_RATE_BYTES && ms >= MIN_SAMPLE_MS) {
       this.samples.push({t: arrived, value: bytes/ms})
     }
     this.note(arrived)
