@@ -4,58 +4,104 @@ import assert from "node:assert/strict"
 import {test} from "node:test"
 
 import {
-  FrameBudget, GROW_BAND, Hysteresis, LinkRate, MIN_CAP_PIXELS, MIN_RATE_BYTES, RATE_SAMPLES, RATIO_SAMPLES,
-  SHRINK_BAND, WireRatio, min_cap, transfer_cap,
+  FrameBudget, GROW_BAND, Hysteresis, LinkRate, MIN_CAP_PIXELS, MIN_RATE_BYTES, MIN_SAMPLE_MS, RATE_SAMPLES,
+  RATIO_SAMPLES, SAMPLE_AGE_MS, SHRINK_BAND, WireRatio, min_cap, transfer_cap,
 } from "../../extension/frame_budget.ts"
 
 const MB = 2**20
 // 20 Mbit/s in bytes per ms.
 const SLOW = 20e6/8/1000
 
-test("a frame is timed from the server's answer, not from the request", () => {
+test("a frame is timed from the arrival of its answer time, so the round trip cancels out", () => {
   const link = new LinkRate()
-  // Sent at 0, answered after 400 ms of aggregation, 1 MB arrived 400 ms later.
-  assert.equal(link.sample(MB, 0, 400, 800), 400)
+  // Sent at 0 over a link with a 200 ms round trip, answered after 400 ms of aggregation: the
+  // answer time arrives at 600, 1 MB at 1000.
+  assert.equal(link.sample(MB, 0, 400, 1000, 600), 400)
   assert.equal(link.rate, MB/400)
+  assert.equal(link.rtt, 200)
+})
+
+test("a frame that came with its answer time in one message is timed from the server's answer plus the round trip", () => {
+  const link = new LinkRate()
+  // No round trip measured yet: the transfer runs from the server's answer.
+  assert.equal(link.sample(MB, 0, 400, 1000), 600)
+  // A small frame measures the round trip (100 ms), which later frames' times leave out.
+  link.sample(1000, 2000, 10, 2110)
+  assert.equal(link.rtt, 100)
+  assert.equal(link.sample(MB, 3000, 400, 3900), 400)
+  // As does a separate answer time.
+  link.sample(MB, 5000, 0, 5500, 5050)
+  assert.equal(link.rtt, 50)
+})
+
+test("a fast link with a long round trip is measured at its speed", () => {
+  // 1 Gbit/s (125,000 bytes per ms), 250 ms round trip, 4 MB frames: 34 ms on the link each.
+  const rate = 1e9/8/1000
+  const link = new LinkRate()
+  for (let i = 0; i < 3; i++) {
+    const sent = 1000*i
+    link.sample(4*MB, sent, 50, sent + 50 + 250 + 4*MB/rate, sent + 50 + 250)
+  }
+  assert.ok(Math.abs(link.rate/rate - 1) < 1e-9)
 })
 
 test("a frame queued behind another starts when that one arrived", () => {
   const link = new LinkRate()
-  link.sample(2*MB, 0, 10, 1000)
+  link.sample(2*MB, 0, 10, 1000, 10)
   // Sent at 100 and answered 10 ms later, but the link was busy with the first until 1000.
-  assert.equal(link.sample(MB, 100, 10, 1500), 500)
+  assert.equal(link.sample(MB, 100, 10, 1500, 1000), 500)
   // Rows (a ViewportHybrid box) are only noted, and the next frame queues behind them too.
   link.note(1800)
-  assert.equal(link.sample(MB, 1600, 10, 2000), 200)
+  assert.equal(link.sample(MB, 1600, 10, 2000, 1610), 200)
 })
 
 test("small messages do not measure the link", () => {
   const link = new LinkRate()
-  link.sample(MIN_RATE_BYTES - 1, 0, 0, 1)
+  link.sample(MIN_RATE_BYTES - 1, 0, 0, 100, 0)
   assert.equal(link.rate, null)
-  link.sample(MIN_RATE_BYTES, 20, 0, 30)
-  assert.equal(link.rate, MIN_RATE_BYTES/10)
+  link.sample(MIN_RATE_BYTES, 200, 0, 300, 200)
+  assert.equal(link.rate, MIN_RATE_BYTES/100)
 })
 
 test("the rate is the fastest of the latest samples", () => {
   const link = new LinkRate()
-  // Every error makes a transfer longer, so one slow sample (a busy main thread) is ignored...
-  link.sample(MB, 0, 0, 100)
-  link.sample(MB, 1000, 0, 1500)
+  // A slow sample (the browser reading the socket late) is ignored...
+  link.sample(MB, 0, 0, 100, 0)
+  link.sample(MB, 1000, 0, 1500, 1000)
   assert.equal(link.rate, MB/100)
   // ...until RATE_SAMPLES slower ones have replaced it: the link did get slower.
   for (let i = 0; i < RATE_SAMPLES; i++) {
     const t = 2000 + 1000*i
-    link.sample(MB, t, 0, t + 400)
+    link.sample(MB, t, 0, t + 400, t)
   }
   assert.equal(link.rate, MB/400)
 })
 
-test("a message arriving with the one before it is not an unbounded rate", () => {
+test("messages handled back to back after a busy main thread are no sample", () => {
   const link = new LinkRate()
-  link.sample(MB, 0, 0, 100)
-  assert.ok(link.sample(MB, 0, 0, 100) >= 1)
-  assert.ok(Number.isFinite(link.rate))
+  link.sample(MB, 0, 10, 1000, 10)
+  // The main thread was busy: the next answer time and its 4 MB frame had both arrived by the
+  // time they were handled, 3 ms apart.
+  assert.equal(link.sample(4*MB, 100, 10, 1003, 1001), 2)
+  assert.equal(link.rate, MB/990)
+  // Or, timed from the server's answer, before the previous frame arrived.
+  link.sample(4*MB, 900, 10, 1004)
+  assert.equal(link.rate, MB/990)
+  // A frame that does take MIN_SAMPLE_MS is one.
+  link.sample(MB, 2000, 0, 2000 + MIN_SAMPLE_MS, 2000)
+  assert.equal(link.rate, MB/MIN_SAMPLE_MS)
+})
+
+test("old samples are dropped once newer messages arrive, apart from the newest", () => {
+  const link = new LinkRate()
+  link.sample(MB, 0, 0, 100, 0)
+  link.sample(MB, 1000, 0, 2000, 1000)
+  // Only small frames since: the fast sample ages out, the newest stays.
+  link.sample(1000, 1000 + SAMPLE_AGE_MS, 0, 1010 + SAMPLE_AGE_MS)
+  assert.equal(link.rate, MB/1000)
+  link.note(100*SAMPLE_AGE_MS)
+  assert.equal(link.rate, MB/1000)
+  assert.equal(link.rtt, 10)
 })
 
 test("the wire ratio is the median of an aggregation's frames per stage and starts from the last one's", () => {
@@ -119,28 +165,31 @@ test("the budget caps frames on a slow link and not on a fast one", () => {
   const slow = new FrameBudget()
   assert.equal(slow.cap("move", "mean", 4, 150), null)
   slow.wire.add("mean", "rest", 0.6*4*pixels, pixels, 4)
-  slow.link.sample(0.6*4*pixels, 0, 50, 50 + 0.6*4*pixels/SLOW)
+  slow.link.sample(0.6*4*pixels, 0, 50, 50 + 0.6*4*pixels/SLOW, 50)
   const move = slow.cap("move", "mean", 4, 150)
   const rest = slow.cap("rest", "mean", 4, 1000)
   assert.equal(move, Math.floor(SLOW*150/2.4))
   assert.equal(rest, Math.floor(SLOW*1000/2.4))
   assert.ok(move < pixels && rest < pixels)
-  // Localhost: 4.6 MB in 3 ms.
+  // Localhost: 4.6 MB in 3 ms is too fast to time, so there is no cap.
   const fast = new FrameBudget()
   fast.cap("move", "mean", 4, 150)
   fast.wire.add("mean", "rest", 0.6*4*pixels, pixels, 4)
-  fast.link.sample(0.6*4*pixels, 0, 50, 53)
-  assert.ok(fast.cap("move", "mean", 4, 150) > 10*pixels)
+  fast.link.sample(0.6*4*pixels, 0, 50, 53, 50)
+  assert.equal(fast.cap("move", "mean", 4, 150), null)
+  // 1 Gbit/s, 34 ms on the link: far above the frame.
+  fast.link.sample(0.6*4*pixels, 100, 50, 184, 150)
+  assert.ok(fast.cap("move", "mean", 4, 150) > 4*pixels)
 })
 
 test("the budget starts again when the aggregation changes", () => {
   const budget = new FrameBudget()
   budget.cap("move", "mean", 4, 150)
   budget.wire.add("mean", "rest", MB, MB, 4)
-  budget.link.sample(MB, 0, 0, 400)
+  budget.link.sample(MB, 0, 0, 400, 0)
   const mean = budget.cap("move", "mean", 4, 150)
   // Within the band, so the cap stays although the estimate moved.
-  budget.link.sample(1.1*MB, 1000, 0, 1400)
+  budget.link.sample(1.1*MB, 1000, 0, 1400, 1000)
   assert.equal(budget.cap("move", "mean", 4, 150), mean)
   // count_cat of 5 categories (20 bytes per pixel decoded): the mean frames' share stands in.
   const cat = budget.cap("move", "count_cat", 20, 150)

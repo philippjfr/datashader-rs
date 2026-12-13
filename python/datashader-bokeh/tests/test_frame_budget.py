@@ -104,13 +104,23 @@ def test_an_unchecked_request_gets_no_answer_time():
 
 # ---------------------------------------------------------------- static page, injected frames
 
-INJECT_TIMED_JS = """([b64, id, ms]) => {
+STAGE_JS = """(b64) => {
   const bin = atob(b64)
   const buf = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+  window.__frame = buf.buffer
+}"""
+# The answer time and the frame as separate messages, as Bokeh sends them...
+TIMING_JS = """([id, ms]) => {
+  window.__ds().r.model.aggregate_timing = {id, ms}
+  return performance.now()
+}"""
+FRAME_JS = """() => { window.__ds().r.model.aggregate_response = window.__frame }"""
+# ...or in one, as Panel's unlocked writes do.
+TOGETHER_JS = """([id, ms]) => {
   const {r} = window.__ds()
   r.model.aggregate_timing = {id, ms}
-  r.model.aggregate_response = buf.buffer
+  r.model.aggregate_response = window.__frame
 }"""
 PAN_JS = """(i) => window.__ds().view.frame.x_range.setv({start: i/10, end: 4 + i/10})"""
 
@@ -125,20 +135,28 @@ def noise(req, seed=0):
 SLOW = 1000
 
 
-def answer(pg, req, rate=None, buf=None):
+def answer(pg, req, rate=None, buf=None, together=False, server_ms=5.0):
     """Answers `req` with `buf` (random floats by default) as a link of `rate` bytes per ms would
-    deliver it after the server spent 5 ms on it, or at once with the server's time being all of
-    the time since the request was sent (rate None, a link too fast to measure)."""
+    deliver it after the server spent `server_ms` on it, or at once with the server's time being all of
+    the time since the request was sent (rate None, a link too fast to measure). The answer time
+    arrives as the frame starts to arrive, or with the frame if `together`."""
     buf = noise(req) if buf is None else buf
+    pg.evaluate(STAGE_JS, base64.b64encode(buf).decode())
     sent, now = pg.evaluate(f"() => [window.__ds().r.sent.get({req['id']}).t, performance.now()]")
     if rate is None:
         server_ms = max(now - sent - 1, 0)
+        pg.evaluate(TOGETHER_JS, [req["id"], server_ms])
     else:
-        server_ms = 5.0
-        due = max(sent + server_ms, getattr(pg, "last_arrival", 0)) + len(buf) / rate
+        start = max(sent + server_ms, getattr(pg, "last_arrival", 0))
+        if not together:
+            if start > now:
+                pg.wait_for_timeout(start - now)
+            start = pg.evaluate(TIMING_JS, [req["id"], server_ms])
+        now = pg.evaluate("() => performance.now()")
+        due = start + len(buf) / rate
         if due > now:
             pg.wait_for_timeout(due - now)
-    pg.evaluate(INJECT_TIMED_JS, [base64.b64encode(buf).decode(), req["id"], server_ms])
+        pg.evaluate(TOGETHER_JS if together else FRAME_JS, [req["id"], server_ms])
     pg.last_arrival = pg.evaluate("() => performance.now()")
     pg.wait_for_function(f"() => window.__ds().r.received_id >= {req['id']} && window.__ds().r.decoding == 0")
     return len(buf)
@@ -164,22 +182,22 @@ def css_size(pg):
     return round(geo[0]), round(geo[1])
 
 
-@pytest.mark.parametrize("rate", [SLOW, None])
-def test_a_slow_frame_caps_the_next_moving_request(browser, pages_dir, server, rate):
+@pytest.mark.parametrize("rate,together", [(SLOW, False), (SLOW, True), (None, False)])
+def test_a_slow_frame_caps_the_next_moving_request(browser, pages_dir, server, rate, together):
     pg = open_raw(browser, page(pages_dir, server, "budget_mean"))
     try:
         full = css_size(pg)
         req = wait_requests(pg, 1)["request"]
         assert (req["width"], req["height"]) == full
-        nbytes = answer(pg, req, rate)
+        nbytes = answer(pg, req, rate, together=together)
         pg.evaluate(PAN_JS, 1)
         moving = wait_requests(pg, 2)["request"]
         stats = pg.evaluate("() => window.__ds().r.stats")
         caps = stats["frame_caps"]
         if rate is None:
-            # A fast link: the caps are far above the frame, which is asked for at full size, once.
+            # A link too fast to time: no estimate, no cap, the frame is asked for at full size, once.
             assert (moving["width"], moving["height"]) == full
-            assert caps["move"] > 2 * full[0] * full[1]
+            assert stats["link_mbps"] is None and caps == {"move": None, "rest": None}
             answer(pg, moving)
             pg.wait_for_timeout(500)
             assert pg.evaluate(STATE_JS)["stats"]["requests"] == 2
@@ -215,6 +233,46 @@ def test_a_cap_that_barely_binds_is_not_applied(browser, pages_dir, server):
         assert (moving["width"], moving["height"]) == full
         pg.wait_for_timeout(500)
         assert pg.evaluate(STATE_JS)["stats"]["requests"] == 2
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+def test_previews_do_not_count_and_an_aggregation_change_keeps_only_the_rate(browser, pages_dir, server):
+    pg = open_raw(browser, page(pages_dir, server, "budget_preview"))
+    try:
+        full = css_size(pg)
+        first = wait_requests(pg, 1)["request"]
+        # A preview from the pyramid: half the size, wider ranges and all zeros, which compress to
+        # almost nothing. It times the link but says nothing of the exact frames' bytes per pixel.
+        w, h = first["width"] // 2, first["height"] // 2
+        preview = encode_aggregate(np.zeros((h, w)), "mean", (-1, 5), (-1, 4), id=first["id"])
+        answer(pg, first, SLOW, preview, server_ms=2.0)
+        nbytes = answer(pg, first, SLOW)
+        ratio = nbytes / (full[0] * full[1] * 4)
+        pg.evaluate(PAN_JS, 1)
+        moving = wait_requests(pg, 2)["request"]
+        stats = pg.evaluate("() => window.__ds().r.stats")
+        rate = stats["link_mbps"] * 1000 / 8
+        assert stats["frame_caps"]["move"] == pytest.approx(rate * 150 / (ratio * 4), rel=0.02)
+        assert moving["width"] * moving["height"] < full[0] * full[1] / 3
+        answer(pg, moving, SLOW)
+        answer(pg, wait_requests(pg, 3)["request"], SLOW)
+
+        # Another reduction: its frames compress almost completely, and once one arrived the
+        # moving frames are asked for at full size. The link's rate stays.
+        pg.evaluate("() => { window.__ds().r.model.agg = 'max' }")
+        changed = wait_requests(pg, 4)["request"]
+        assert changed["agg"] == "max" and (changed["width"], changed["height"]) == full
+        assert pg.evaluate("() => window.__ds().r.stats.link_mbps") == pytest.approx(stats["link_mbps"], rel=0.15)
+        flat = encode_aggregate(
+            np.ones((full[1], full[0])), "max", changed["x_range"], changed["y_range"], id=changed["id"]
+        )
+        answer(pg, changed, SLOW, flat)
+        pg.evaluate(PAN_JS, 2)
+        moving = wait_requests(pg, 5)["request"]
+        assert (moving["width"], moving["height"]) == full
+        assert pg.evaluate("() => window.__ds().r.stats.frame_caps")["move"] > full[0] * full[1]
         assert not pg.errors, pg.errors
     finally:
         pg.close()
@@ -378,7 +436,7 @@ def test_the_cap_binds_on_a_slow_link_and_not_on_localhost(browser, link_app):
     # Localhost: one full-size request per view and no refine.
     panned = [(q["width"], q["height"]) for q in requests if q["x_range"][0] != 0]
     assert panned == [(500, 400)] * len(PANS)
-    assert stats["link_mbps"] > 100 and stats["frame_caps"]["move"] > 500 * 400
+    assert stats["frame_caps"]["move"] is None or stats["frame_caps"]["move"] > 500 * 400
 
     proxy.mbits = 20
     try:
@@ -393,3 +451,18 @@ def test_the_cap_binds_on_a_slow_link_and_not_on_localhost(browser, link_app):
     for x0, _ in PANS:
         mine = [px for x, px in sizes if x == x0]
         assert len(mine) == 2 and mine[0] < 500 * 400 / 3 and mine[1] == 500 * 400, sizes
+
+
+def test_a_distant_fast_link_is_not_capped(browser, link_app):
+    # An unpaced link 150 ms away each way: the round trip is not time on the link, so the 1.6 MB
+    # frames, which cross it in a few ms, are asked for at full size, once per view.
+    _, slow_url, proxy = link_app
+    proxy.delay_ms = 150
+    try:
+        requests, stats, errors = drive(browser, slow_url)
+    finally:
+        proxy.delay_ms = 0
+    assert not errors, errors
+    panned = [(q["width"], q["height"]) for q in requests if q["x_range"][0] != 0]
+    assert panned == [(500, 400)] * len(PANS), (panned, stats)
+    assert stats["frame_caps"]["move"] is None or stats["frame_caps"]["move"] > 500 * 400, stats

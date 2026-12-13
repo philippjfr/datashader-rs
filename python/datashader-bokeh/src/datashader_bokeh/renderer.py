@@ -281,7 +281,8 @@ class DatashaderRenderer(Renderer):
         Dict(String, Any),
         help="Set by the server just before each aggregate_response it answers a request with: id, the "
         "request's, and ms, the time from receiving the request to setting the response. The browser "
-        "takes it off the time the frame took to arrive to measure the link (see server_move_transfer_ms).",
+        "times the frame from the arrival of this message, or of the request plus ms and the round trip "
+        "where both come in one message, to measure the link (see server_move_transfer_ms).",
     )
     resident_region = Nullable(
         Tuple(Float, Float, Float, Float),
@@ -327,7 +328,7 @@ class DatashaderRenderer(Renderer):
         "of the current aggregation, and asks for a lower resolution (drawn scaled to the canvas) where a "
         "frame would take longer, so that on a slow link the next request does not wait behind a large "
         "frame. Applies with server_pixel_ratio, under max_server_pixels and max_server_bytes; on fast "
-        "links the cap is above them and changes nothing. None for no limit.",
+        "links, near or distant, the cap is above the frame and changes nothing. None for no limit.",
     )
     server_rest_transfer_ms = Nullable(
         Float,

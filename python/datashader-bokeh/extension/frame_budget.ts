@@ -7,13 +7,19 @@
 
 // Messages smaller than this arrive too fast for their time to measure the link.
 export const MIN_RATE_BYTES = 64*1024
+// A transfer timed shorter than this is no sample. A frame that crosses the link this fast is far
+// under any target, and a short time is more often a timing error than a fast link: a message
+// handled late on a busy main thread, with the next one already arrived and handled right after.
+export const MIN_SAMPLE_MS = 20
 // The throughput is the fastest of the latest samples.
 export const RATE_SAMPLES = 3
+// The round trip is the shortest of the latest measurements.
+export const RTT_SAMPLES = 8
+// Samples older than this (by the arrival of the latest message) are dropped, apart from the
+// newest one, so an estimate from minutes ago on a different link does not stand for long.
+export const SAMPLE_AGE_MS = 30_000
 // The wire bytes per pixel are the median of the latest exact frames of one aggregation.
 export const RATIO_SAMPLES = 5
-// A transfer is taken to last at least this long, so a message that arrives together with the
-// one before it does not make an unbounded rate.
-export const MIN_TRANSFER_MS = 1
 // No cap goes below this many pixels (128 x 128), however slow the link.
 export const MIN_CAP_PIXELS = 128*128
 // A moving frame is only cut down for the link when that takes away a third of its pixels or
@@ -24,45 +30,82 @@ export const MIN_CAP_GAIN = 1.5
 export const SHRINK_BAND = 1.25
 export const GROW_BAND = 1.5
 
+type Sample = {t: number, value: number}
+
+function keep(samples: Sample[], max: number, now: number): void {
+  while (samples.length > max || (samples.length > 1 && samples[0].t < now - SAMPLE_AGE_MS)) {
+    samples.shift()
+  }
+}
+
 // The throughput of the link from the server, in bytes per millisecond.
 //
-// A message's time on the link starts when the server set it, `server_ms` after the request was
-// sent (the server reports its answer time with every frame), or when the message before it
-// arrived, if that was later: the link carries one message at a time, so a frame queued behind
-// another only starts arriving once that one has. It ends when the message has arrived.
+// The server sets aggregate_timing, a small message, just before each frame. Where that arrives
+// as a message of its own, its arrival is when the frame started to arrive, and the frame's time
+// on the link runs from there to the frame's arrival: both carry the same propagation delay, so
+// the round trip cancels out. Where it comes in the same message as the frame (Panel's unlocked
+// writes, which send their events as one patch), the frame started to arrive one round trip
+// after the server answered, `sent + server_ms + rtt`, with the round trip measured from
+// separate timing messages or from small frames. Either way a frame queued behind another only
+// starts arriving once that one has arrived, since the link carries one message at a time.
 //
-// Every error in that time makes it longer, not shorter (the request's own trip to the server,
-// a request that waited behind an earlier frame before the server read it, a main thread busy
-// when the message arrived), so each sample underestimates the rate and the fastest of the latest
-// samples is the estimate, as a windowed maximum, the way BBR estimates bottleneck bandwidth.
+// The fastest of the latest samples is the estimate, a windowed maximum, the way BBR estimates
+// bottleneck bandwidth: what lengthens a measured transfer (the browser reading the socket
+// late, the server writing slowly) is more common than what shortens it. A short one comes from
+// a stamp taken late, a busy main thread handling the message before a frame late and the frame
+// right after it, and MIN_SAMPLE_MS keeps those out.
 export class LinkRate {
-  private readonly samples: number[] = []
+  private readonly samples: Sample[] = []
+  private readonly rtts: Sample[] = []
   private last_arrival = -Infinity
 
   // A server message that cannot be timed (rows, a frame without an answer time): only its
   // arrival is noted, since the next message queued behind it.
   note(arrived: number): void {
     this.last_arrival = Math.max(this.last_arrival, arrived)
+    keep(this.samples, RATE_SAMPLES, this.last_arrival)
+    keep(this.rtts, RTT_SAMPLES, this.last_arrival)
   }
 
   // A frame of `bytes` for a request sent at `sent`, answered by the server `server_ms` later,
-  // arrived at `arrived` (all on the performance.now() clock). Returns the transfer ms taken.
-  sample(bytes: number, sent: number, server_ms: number, arrived: number): number {
-    const start = Math.max(sent + Math.max(server_ms, 0), this.last_arrival)
-    const ms = Math.max(arrived - start, MIN_TRANSFER_MS)
-    this.note(arrived)
-    if (bytes >= MIN_RATE_BYTES) {
-      this.samples.push(bytes/ms)
-      if (this.samples.length > RATE_SAMPLES) {
-        this.samples.shift()
+  // arrived at `arrived`, its answer time having arrived at `timing_arrived` in a message of its
+  // own, or null if in the frame's (all on the performance.now() clock). Returns the transfer ms
+  // taken.
+  sample(bytes: number, sent: number, server_ms: number, arrived: number, timing_arrived: number | null = null): number {
+    server_ms = Math.max(server_ms, 0)
+    const answered = sent + server_ms
+    let start: number
+    if (timing_arrived != null) {
+      this.add_rtt(timing_arrived - answered, timing_arrived)
+      start = timing_arrived
+    } else {
+      if (bytes < MIN_RATE_BYTES) {
+        this.add_rtt(arrived - answered, arrived)
       }
+      start = answered + (this.rtt ?? 0)
     }
+    const ms = arrived - Math.max(start, this.last_arrival)
+    if (bytes >= MIN_RATE_BYTES && ms >= MIN_SAMPLE_MS) {
+      this.samples.push({t: arrived, value: bytes/ms})
+    }
+    this.note(arrived)
     return ms
   }
 
   // Bytes per millisecond, or null before a large enough message arrived.
   get rate(): number | null {
-    return this.samples.length == 0 ? null : Math.max(...this.samples)
+    return this.samples.length == 0 ? null : Math.max(...this.samples.map((s) => s.value))
+  }
+
+  // The round trip from the browser to the server and back in ms, or null before one was measured.
+  get rtt(): number | null {
+    return this.rtts.length == 0 ? null : Math.min(...this.rtts.map((s) => s.value))
+  }
+
+  private add_rtt(ms: number, t: number): void {
+    if (ms >= 0) {
+      this.rtts.push({t, value: ms})
+    }
   }
 }
 

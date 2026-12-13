@@ -346,13 +346,16 @@ def free_port():
 
 class ThrottledProxy:
     """A TCP proxy on 127.0.0.1 to a local server that paces what the server sends to ``mbits``
-    Mbit/s (0: unpaced), as a slow link would. The browser's own traffic passes unpaced."""
+    Mbit/s (0: unpaced), as a slow link would, and delays everything by ``delay_ms`` each way, as
+    a distant one would (without limiting the throughput). The browser's own traffic is only
+    delayed."""
 
     CHUNK = 16384
 
-    def __init__(self, target_port, mbits=0.0):
+    def __init__(self, target_port, mbits=0.0, delay_ms=0.0):
         self.target_port = target_port
         self.mbits = mbits
+        self.delay_ms = delay_ms
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.listener.setblocking(False)
         self.port = self.listener.getsockname()[1]
@@ -398,15 +401,33 @@ class ThrottledProxy:
 
     async def _relay(self, src, dst, paced):
         loop = asyncio.get_running_loop()
-        while True:
-            chunk = await loop.sock_recv(src, self.CHUNK)
-            if not chunk:
-                with contextlib.suppress(OSError):
-                    dst.shutdown(socket.SHUT_WR)
-                return
-            if paced and self.mbits:
-                await asyncio.sleep(len(chunk) * 8 / (self.mbits * 1e6))
-            await loop.sock_sendall(dst, chunk)
+        # Chunks in flight with the time they are due at the other end.
+        queue = asyncio.Queue()
+
+        async def deliver():
+            while True:
+                due, chunk = await queue.get()
+                wait = due - loop.time()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                if not chunk:
+                    with contextlib.suppress(OSError):
+                        dst.shutdown(socket.SHUT_WR)
+                    return
+                await loop.sock_sendall(dst, chunk)
+
+        sender = loop.create_task(deliver())
+        try:
+            while True:
+                chunk = await loop.sock_recv(src, self.CHUNK)
+                if chunk and paced and self.mbits:
+                    await asyncio.sleep(len(chunk) * 8 / (self.mbits * 1e6))
+                queue.put_nowait((loop.time() + self.delay_ms / 1000, chunk))
+                if not chunk:
+                    break
+            await sender
+        finally:
+            sender.cancel()
 
 
 def open_websockets(log_text):

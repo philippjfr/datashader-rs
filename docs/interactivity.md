@@ -90,12 +90,19 @@ smaller frames, sized to arrive in about `server_move_transfer_ms` (150 ms) whil
 moves and `server_rest_transfer_ms` (1 s) for the frame it asks for once the view has rested.
 
 The server sets `aggregate_timing` (the request's id and how long it took from receiving the
-request to setting the frame) just before each frame. The browser takes a frame's time on the
-link to start at the request plus that answer time, or when the previous server message
-arrived if that was later, and to end when the frame arrives. Every error in that interval
-(the request's own trip, a request that waited behind an earlier frame, a busy main thread)
-makes it longer, so the rate is the fastest of the latest three frames of 64 KiB or more, a
-windowed maximum. The wire bytes per pixel are the median of the latest exact frames of the
+request to setting the frame) just before each frame. Bokeh sends it as a message of its own,
+so it arrives as the frame starts to arrive, and the frame's time on the link runs from there
+to the frame's arrival; both carry the same propagation delay, so a distant link is not taken
+for a slow one. Where the two come in one message (Panel's `unlocked` writes send their events
+as one patch), the time runs from the request plus the answer time plus the round trip, which
+the browser measures from separate timing messages and small frames. A frame queued behind the
+previous server message starts when that one arrived. Most timing errors lengthen a transfer
+(the browser reading the socket late, the server writing slowly), so the rate is the fastest of
+the latest three frames of 64 KiB or more, a windowed maximum. The errors that shorten one come
+from stamps taken late: after a long main-thread task, messages that have all arrived are
+handled back to back, a few ms apart. Transfers shorter than 20 ms are therefore no sample;
+such a frame is far under any target anyway. Samples more than 30 s older than the latest
+message are dropped, apart from the newest. The wire bytes per pixel are the median of the latest exact frames of the
 current aggregation (reduction, categories, colour sums or counts, codec), relative to the
 decoded bytes per pixel, so a new aggregation starts from the last one's compression. They are
 kept apart for moving and resting frames, since a coarser frame holds more points per pixel and
