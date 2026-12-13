@@ -202,10 +202,14 @@ is faster to both encode and decode).
 
 ### Artifact sizes
 
-ruzstd's decoder adds 76 KB to datashader-wasm (28 KB gzipped). datashader-bokeh's bundle
-inlines the .wasm as base64, so its min.js grows by 104 KB (41 KB gzipped).
+ruzstd's decoder adds 78 KB to datashader-wasm (29 KB gzipped). datashader-bokeh's bundle
+inlines the .wasm as base64, so its min.js grows by 107 KB (42 KB gzipped). Both columns come
+from clean exports of main at dd02640 (before) and of this change (after), built the same way
+on the same machine: `npm ci`, `npm run build --workspace datashader-wasm` (wasm-pack release
+build) and `python python/datashader-bokeh/hatch_build.py --force`. Gzip sizes are
+`gzip -9`.
 
-| artifact | before (raw / gzip) | after (raw / gzip) |
-|---|---:|---:|
-| `datashader-wasm` `datashader_wasm_bg.wasm` | 410,237 / 144,495 B | 486,373 / 172,668 B |
-| `datashader-bokeh` `datashader_bokeh.min.js` | 855,165 / 315,917 B | 959,193 / 356,988 B |
+| artifact | before (raw / gzip -9) | after (raw / gzip -9) | change (raw / gzip -9) |
+|---|---:|---:|---:|
+| `datashader-wasm` `datashader_wasm_bg.wasm` | 410,456 / 144,347 B | 488,401 / 173,083 B | +77,945 / +28,736 B |
+| `datashader-bokeh` `datashader_bokeh.min.js` | 855,457 / 315,521 B | 962,833 / 357,460 B | +107,376 / +41,939 B |
