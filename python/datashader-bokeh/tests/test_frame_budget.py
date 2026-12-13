@@ -283,6 +283,9 @@ def test_color_sum_frames_stay_color_sums_under_the_cap(browser, pages_dir, serv
         first = wait_requests(pg, 1)["request"]
         assert first["summary"] == "color_sum"
         sums = np.random.default_rng(1).integers(0, 2**31, (4, first["height"], first["width"]), dtype=np.uint32)
+        # Some empty pixels, as in real data: colour sums shade only where some pixel holds fewer
+        # points than there are categories (datashader's default color_baseline).
+        sums[:, ::10] = 0
         buf = encode_aggregate(sums, "color_sum", first["x_range"], first["y_range"], id=first["id"], ncat=3)
         answer(pg, first, 2 * SLOW, buf)
         pg.evaluate(PAN_JS, 1)
