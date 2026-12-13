@@ -380,8 +380,11 @@ def test_unlocked_answers_wait_for_the_last_write():
 
     @contextmanager
     def unlocked():
+        before = r.aggregate_response
         yield
-        sent.append(decode_aggregate(r.aggregate_response)[0]["id"])
+        # The answer time is set inside unlocked too; only record frames.
+        if r.aggregate_response is not before:
+            sent.append(decode_aggregate(r.aggregate_response)[0]["id"])
 
     def aggregate(q):
         calls.append(q["id"])
@@ -393,7 +396,7 @@ def test_unlocked_answers_wait_for_the_last_write():
     doc = TickDoc()
     r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
     release.set()
-    # The answer time is set under the lock, the frame in the next tick inside unlocked.
+    # The answer time is set in one tick, the frame in the next, both inside unlocked.
     doc.run_next()
     assert sent == []
     doc.run_next()
@@ -1045,3 +1048,27 @@ def test_server_codec_zstd_negotiation(browser, agg_server):
     finally:
         p_def.close()
         p_zst.close()
+
+
+def test_an_answer_overtaken_before_it_is_sent_is_dropped():
+    from contextlib import nullcontext
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    calls = []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        return np.full((q["height"], q["width"], 2), q["id"], np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=nullcontext)
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    doc.run_next()
+    # Request 2 arrives between the answer time and the frame: frame 1 is not sent.
+    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
+    assert r.aggregate_response is None and r.stage_counts["dropped"] == 1
+    doc.run_next()
+    doc.run_next()
+    assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2

@@ -92,14 +92,18 @@ moves and `server_rest_transfer_ms` (1 s) for the frame it asks for once the vie
 The server sets `aggregate_timing` (the request's id and how long it took from receiving the
 request to setting the frame) just before each frame. A background answer sets it in one session
 callback and the frame in the next, so it goes out as a message of its own also under
-`panel serve`, which sends the changes of one callback as one message. It arrives as the frame
-starts to arrive, and the frame's time on the link runs from there to the frame's arrival; both
-carry the same propagation delay, so a distant link is not taken for a slow one. A stamp later
-than the request plus the answer time plus the round trip was taken late and is bounded by that.
-Where the two come in one message (an answer set in the request's own callback under Panel),
-the time runs from the request plus the answer time plus the round trip, measured from separate
-timing messages and small frames; until one is measured such frames are no sample, so they
-leave the frame size alone rather than take the round trip for time on the link. A frame
+`panel serve`, which sends the changes of one callback as one message, as long as the socket is
+idle. It arrives as the frame starts to arrive, and the frame's time on the link runs from there
+to the frame's arrival; both carry the same propagation delay, so a distant link is not taken
+for a slow one. A stamp later than the request plus the answer time plus the round trip was
+taken late and is bounded by that. The bound also applies to a request the server read late
+(waiting for the document lock, or behind another message's reply), whose transfer then reads
+up to the answer time too long: this only tightens the cap. Where the two come in one message
+(an answer set in the request's own callback under Panel, or a background answer whose timing
+Panel queued behind another write with `unlocked` and then sent with the frame), the time runs
+from the request plus the answer time plus the round trip, measured from separate timing
+messages and small frames; until one is measured such frames are no sample, so they leave the
+frame size alone rather than take the round trip for time on the link. A frame
 queued behind the previous server message starts when that one arrived. Most timing errors
 lengthen a transfer (the browser reading the socket late, the server writing slowly), so the
 rate is the fastest of the latest three frames of 64 KiB or more, a windowed maximum. The

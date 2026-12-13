@@ -256,10 +256,15 @@ def test_a_frame_queued_behind_panel_writes_holds_back_the_next_answer(serve, as
     s.ask(1)
     wait_until(lambda: s.calls == [1])
     time.sleep(SETTLE)
-    release.set()
+    # The answer time is set outside the lock too: while it waits for the socket, the session's
+    # other callbacks run.
+    try:
+        assert s.tick_runs()
+    finally:
+        release.set()
     wait_until(lambda: s.socket.held is not None)
-    # The frame's answer time, set under the lock, follows Panel's batch; the frame waits.
-    assert [[a for a, _ in m] for m in s.socket.messages] == [["text"], ["aggregate_timing"]]
+    # The answer time was queued behind Panel's batch and goes out with the frame, which waits.
+    assert [[a for a, _ in m] for m in s.socket.messages] == [["text"]]
     s.ask(2)
     s.ask(3)
     time.sleep(SETTLE)

@@ -161,12 +161,15 @@ The server reports its answer time in `aggregate_timing`, set just before each f
 than in the DSAG header or by timing Bokeh's text frames against the binary one. A header field
 would extend the wire format every reader shares for one consumer, and frames that callbacks
 or caches return already encoded would have to be patched. Timing Bokeh's frames would need a
-hook into BokehJS's websocket, which is internal. The property is set in the same callback as
-the frame, so Bokeh sends it first on every path that sets a frame: previews, background
-answers, Panel's unlocked writes and Jupyter comms. Bokeh sends each event as its own
-`PATCH-DOC`, so the browser can time the frame from the timing message's arrival, which
-leaves the round trip out; Panel's `unlocked` writes send both in one patch, and there the
-browser subtracts a round trip it measured from separate timing messages or small frames.
+hook into BokehJS's websocket, which is internal. The property is set just before the frame
+on every path that sets one: previews, background answers, Panel's unlocked writes and Jupyter
+comms. Bokeh sends each event as its own `PATCH-DOC`, so the browser can time the frame from
+the timing message's arrival, which leaves the round trip out. Panel sends the changes of one
+session callback as one patch, so a background answer sets the timing in one callback and the
+frame in the next, both inside `unlocked` where it is used. While the socket is busy with
+another write, Panel queues the timing and sends it with the frame; there, as for answers set
+in the request's own callback, the browser subtracts a round trip it measured from separate
+timing messages or small frames.
 
 Measured with `bench_transport.py --drag` (results in
 [data/frame_cap_results.json](data/frame_cap_results.json)): each drag sets 8 views 250 ms

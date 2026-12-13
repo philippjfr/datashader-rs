@@ -281,7 +281,8 @@ class DatashaderRenderer(Renderer):
         Dict(String, Any),
         help="Set by the server just before each aggregate_response it answers a request with (for "
         "background answers in the session callback before, so that it is sent as a message of its own "
-        "also where a session combines one callback's changes): id, the request's, and ms, the time from "
+        "also where a session combines one callback's changes, unless Panel's unlocked queues it behind "
+        "a write in flight and sends it with the frame): id, the request's, and ms, the time from "
         "receiving the request to setting it. The browser times the frame from the arrival of this "
         "message, or of the request plus ms and the round trip where both come in one message, to "
         "measure the link (see server_move_transfer_ms).",
@@ -974,9 +975,14 @@ class DatashaderRenderer(Renderer):
                 # The answer time goes out in a callback of its own and the frame in the next
                 # one, so that the browser gets it in a message of its own even where the
                 # session combines the changes of one callback into one message, as Panel's
-                # does: its arrival then times the frame's start without the round trip. It is
-                # small, so it is written under the lock, before the next callback runs.
-                self._set_timing(request.get("id"))
+                # does: its arrival then times the frame's start without the round trip. With
+                # unlocked it is also set outside the lock, or a write in flight on the socket
+                # (another plot's frame, a preview) would hold the lock until it ends. Panel then
+                # queues it, and it goes out with the frame in one message, which the browser
+                # times from the round trip.
+                unlocked = self._unlocked_factory(doc)
+                with unlocked() if unlocked is not None else nullcontext():
+                    self._set_timing(request.get("id"))
                 doc.add_next_tick_callback(lambda: send(buf))
                 gated = True
             finally:
@@ -989,6 +995,10 @@ class DatashaderRenderer(Renderer):
                 return
             gated = False
             try:
+                if state["waiting"] is not None:
+                    # Overtaken since done(): the browser ignores the timing sent for it.
+                    self.stage_counts["dropped"] += 1
+                    return
                 unlocked = self._unlocked_factory(doc)
                 if unlocked is None:
                     self.aggregate_response = buf
