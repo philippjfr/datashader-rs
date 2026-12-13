@@ -34,7 +34,8 @@ The proxy paces every byte the server sends to Chromium over real TCP, so HTTP, 
 and Bokeh WebSocket all see the same backpressure.
 
 Run from the repository root after ``pixi run build``. The task takes the exclusive browser
-lock and sets a one-hour timeout. Use --frames-out PATH for the full per-frame trace.
+lock and sets a one-hour timeout. --out saves medians and summaries; use --frames-out PATH
+for the full per-frame trace.
 
     scripts/check-mem.sh 8 && pixi run --frozen bench-transport --devtools-control \\
         --out docs/notes/data/transport_latency_results.json
@@ -74,6 +75,7 @@ import tracemalloc
 import types
 import urllib.request
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -1825,17 +1827,12 @@ def format_markdown(data: dict[str, Any]) -> str:
     def config_cells(row):
         return f"| {points(row)} | {row['frame']} | {row['reduction']} | {link_label(row['mbits'])} |"
 
-    def per_frame(row, key):
-        bk = row["bokeh"]
-        if "per_frame" in bk:
-            return bk["per_frame"][key]
-        return [f[key] for f in bk["frames"]]
+    if "send_summary" not in data:
+        data = json.loads(json.dumps(data))
+        summarize_sends(data)
 
     def spread(values):
-        vals = [v for v in values if v is not None]
-        if not vals:
-            return "-"
-        return f"{min(vals):.1f} / {statistics.median(vals):.1f} / {max(vals):.1f}"
+        return "-" if not values else " / ".join(f"{v:.1f}" for v in values)
 
     def kib(value):
         return "-" if value is None else f"{value / 1024:.0f}"
@@ -2018,29 +2015,27 @@ def format_markdown(data: dict[str, Any]) -> str:
                 for w in data["wire"]
             ],
         )
+    if data.get("send_summary"):
+        counts = data["send_summary"]["framing_overhead_bytes"]
+        lines.extend(
+            [
+                "",
+                f"Tornado counter - DSAG across the {data['send_summary']['sends']} main-run sends: "
+                + ", ".join(f"{k} bytes in {v}" for k, v in counts.items())
+                + ".",
+            ]
+        )
 
     def send_rows():
         for r in runs:
-            sizes = per_frame(r, "ws_wire_bytes")
-            fwd = per_frame(r, "proxy_forwarded_bytes")
-            nwrite = per_frame(r, "server_nwrite_bytes")
-            queued = per_frame(r, "proxy_queued_bytes")
-            hand = per_frame(r, "proxy_in_hand_bytes")
-            rest = [
-                n - f - q - h if None not in (f, q, h) else None
-                for n, f, q, h in zip(sizes, fwd, queued, hand, strict=True)
-            ]
-
-            def med(vals):
-                vals = [v for v in vals if v is not None]
-                return statistics.median(vals) if vals else None
-
+            snd = r["bokeh"]["send"]
             yield (
                 f"{config_cells(r)} {r['bokeh']['median']['dsag_bytes'] / 1024:.0f} "
                 f"| {kib(r['bokeh']['median'].get('so_sndbuf_after'))} "
-                f"| {spread(per_frame(r, 'ws_write_ms'))} | {spread(per_frame(r, 'doc_lock_send_ms'))} "
-                f"| {kib(med(fwd))} | {kib(med(hand))} | {kib(med(queued))} | {kib(med(rest))} "
-                f"| {kib(med(nwrite))} |"
+                f"| {spread(snd['ws_write_ms'])} | {spread(snd['doc_lock_send_ms'])} "
+                f"| {kib(snd['proxy_forwarded_bytes'])} | {kib(snd['proxy_in_hand_bytes'])} "
+                f"| {kib(snd['proxy_queued_bytes'])} | {kib(snd['server_socket_bytes'])} "
+                f"| {kib(snd['server_nwrite_bytes'])} |"
             )
 
     table(
@@ -2067,6 +2062,48 @@ def format_markdown(data: dict[str, Any]) -> str:
             "unacknowledged bytes, which overlap the proxy queue."
         ),
     )
+
+    shaped = (data.get("send_summary") or {}).get("shaped")
+    if shaped:
+
+        def mb_range(v):
+            return f"{v[0] / 1e6:.2f} to {v[2] / 1e6:.2f}" if v else "-"
+
+        band_names = {
+            "below": "below the smallest that waited",
+            "between": "overlap",
+            "above": "above the largest that did not wait",
+        }
+        table(
+            f"Shaped-link writes by payload size (waited = WebSocket write of {shaped['wait_ms']:g} ms or more)",
+            ["~payload", "~DSAG MB", "frames", "waited", "~waits ms (min / med / max)"],
+            [
+                f"| {band_names[b['band']]} | {mb_range(b['dsag_bytes'])} | {b['frames']} | {b['waited']} "
+                f"| {spread(b['waited_write_ms'])} |"
+                for b in shaped["bands"]
+            ],
+        )
+        sb = shaped["slow_buffered"]
+        labels = (
+            ("left_bytes", "left when the write returned"),
+            ("proxy_queued_bytes", "proxy receive queue"),
+            ("proxy_in_hand_bytes", "proxy in hand"),
+            ("server_socket_bytes", "server socket"),
+            ("so_sndbuf_after", "SO_SNDBUF"),
+        )
+        table(
+            f"Bytes still buffered when a shaped write over {shaped['slow_write_ms']:g} ms returned "
+            f"({shaped['slow_frames']} frames)",
+            ["~quantity", "min KiB", "median KiB", "max KiB", "min MB", "median MB", "max MB"],
+            [
+                f"| {label} | "
+                + " | ".join(f"{v / 1024:.0f}" for v in sb[key])
+                + " | "
+                + " | ".join(f"{v / 1e6:.2f}" for v in sb[key])
+                + " |"
+                for key, label in labels
+            ],
+        )
 
     sc = data.get("server_costs")
     if sc:
@@ -2204,7 +2241,7 @@ def main() -> None:
     ap.add_argument("--gil-frames", type=int, default=40)
     ap.add_argument("--skip-wire", action="store_true")
     ap.add_argument("--skip-server-costs", action="store_true")
-    ap.add_argument("--out", type=Path, help="Save medians, per-frame lock/write timings and probes")
+    ap.add_argument("--out", type=Path, help="Save medians, send summaries and probes (no per-frame data)")
     ap.add_argument("--frames-out", type=Path, help="Save full results including all per-frame traces")
     ap.add_argument("--markdown", type=Path, help="Format a saved JSON results file as Markdown and exit")
     args = ap.parse_args()
@@ -2233,7 +2270,7 @@ def main() -> None:
     parsed_frames = [parse_frame(f) for f in args.frames]
     results: dict[str, Any] = {
         "schema": "datashader-rs/bench-transport",
-        "version": 2,
+        "version": 3,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": {
             "os": platform.platform(),
@@ -2353,19 +2390,12 @@ def main() -> None:
                     proc.wait(timeout=5)
         browser.close()
 
+    summarize_sends(results)
     if args.frames_out:
         args.frames_out.parent.mkdir(parents=True, exist_ok=True)
         args.frames_out.write_text(json.dumps(results, indent=2) + "\n")
     if args.out:
-        for row in results["runs"]:
-            for parent in (row, row.get("devtools_control", {})):
-                for kind in ("bokeh", "bokeh_direct", "http", "raw_ws"):
-                    frames = parent.get(kind, {}).pop("frames", None)
-                    if frames and kind == "bokeh" and parent is row:
-                        row["bokeh"]["per_frame"] = {
-                            key: [round(f[key], 3) if isinstance(f[key], float) else f[key] for f in frames]
-                            for key in PER_FRAME_KEYS
-                        }
+        strip_frames(results)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(results, indent=2) + "\n")
         print(f"\nWrote {args.out}", flush=True)
@@ -2373,18 +2403,122 @@ def main() -> None:
 
 
 DRIVER_KEYS = ("driver", "page", "clock_sync", "bokeh", "bokeh_direct", "http", "raw_ws")
-PER_FRAME_KEYS = (
-    "id",
-    "dsag_bytes",
-    "ws_wire_bytes",
-    "ws_write_ms",
-    "doc_lock_send_ms",
-    "so_sndbuf_after",
-    "server_nwrite_bytes",
-    "proxy_queued_bytes",
-    "proxy_in_hand_bytes",
-    "proxy_forwarded_bytes",
-)
+WAIT_MS = 5.0
+SLOW_WRITE_MS = 20.0
+
+
+def _send_frames(bokeh: dict[str, Any]) -> list[dict[str, Any]] | None:
+    if "frames" in bokeh:
+        return bokeh["frames"]
+    if "per_frame" in bokeh:  # results saved before the send summaries existed
+        cols = bokeh["per_frame"]
+        return [dict(zip(cols, vals, strict=True)) for vals in zip(*cols.values(), strict=True)]
+    return None
+
+
+def _spread(values) -> list[float] | None:
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return None
+    return [round(min(vals), 3), round(statistics.median(vals), 3), round(max(vals), 3)]
+
+
+def summarize_sends(results: dict[str, Any]) -> None:
+    """Reduce the main run's per-frame send readings to the summaries the notes cite.
+
+    Adds ``bokeh.send`` to each run and a top-level ``send_summary``; both survive
+    ``strip_frames``, so ``--out`` keeps them without the per-frame data."""
+    overhead: Counter[int] = Counter()
+    shaped: list[dict[str, Any]] = []
+    for row in results["runs"]:
+        frames = _send_frames(row["bokeh"])
+        if frames is None:
+            continue
+        rest = []
+        for f in frames:
+            parts = (f["proxy_forwarded_bytes"], f["proxy_queued_bytes"], f["proxy_in_hand_bytes"])
+            f = {**f, "server_socket_bytes": None if None in parts else f["ws_wire_bytes"] - sum(parts)}
+            rest.append(f)
+            overhead[f["ws_wire_bytes"] - f["dsag_bytes"]] += 1
+            if row["mbits"]:
+                shaped.append(f)
+        row["bokeh"]["send"] = {
+            "ws_write_ms": _spread(f["ws_write_ms"] for f in rest),
+            "doc_lock_send_ms": _spread(f["doc_lock_send_ms"] for f in rest),
+            **{
+                key: (s[1] if (s := _spread(f[key] for f in rest)) else None)
+                for key in (
+                    "proxy_forwarded_bytes",
+                    "proxy_in_hand_bytes",
+                    "proxy_queued_bytes",
+                    "server_socket_bytes",
+                    "server_nwrite_bytes",
+                )
+            },
+        }
+    if not overhead:
+        return
+    summary: dict[str, Any] = {
+        "sends": sum(overhead.values()),
+        "framing_overhead_bytes": {str(k): v for k, v in sorted(overhead.items())},
+    }
+    waited = [f for f in shaped if f["ws_write_ms"] >= WAIT_MS]
+    if shaped and waited:
+        lo = min(f["dsag_bytes"] for f in waited)
+        hi = max((f["dsag_bytes"] for f in shaped if f["ws_write_ms"] < WAIT_MS), default=lo)
+        bands = []
+        for label, rows in (
+            ("below", [f for f in shaped if f["dsag_bytes"] < lo]),
+            ("between", [f for f in shaped if lo <= f["dsag_bytes"] <= hi]),
+            ("above", [f for f in shaped if f["dsag_bytes"] > hi]),
+        ):
+            hit = [f["ws_write_ms"] for f in rows if f["ws_write_ms"] >= WAIT_MS]
+            bands.append(
+                {
+                    "band": label,
+                    "frames": len(rows),
+                    "waited": len(hit),
+                    "dsag_bytes": _spread(f["dsag_bytes"] for f in rows),
+                    "waited_write_ms": _spread(hit),
+                }
+            )
+        slow = [f for f in shaped if f["ws_write_ms"] > SLOW_WRITE_MS]
+        summary["shaped"] = {
+            "wait_ms": WAIT_MS,
+            "smallest_waited_bytes": lo,
+            "largest_unwaited_bytes": hi,
+            "bands": bands,
+            "slow_write_ms": SLOW_WRITE_MS,
+            "slow_frames": len(slow),
+            "slow_buffered": {
+                key: _spread(fn(f) for f in slow)
+                for key, fn in (
+                    ("left_bytes", lambda f: f["ws_wire_bytes"] - f["proxy_forwarded_bytes"]),
+                    ("proxy_queued_bytes", lambda f: f["proxy_queued_bytes"]),
+                    ("proxy_in_hand_bytes", lambda f: f["proxy_in_hand_bytes"]),
+                    ("server_socket_bytes", lambda f: f["server_socket_bytes"]),
+                    ("so_sndbuf_after", lambda f: f["so_sndbuf_after"]),
+                )
+            },
+        }
+    results["send_summary"] = summary
+
+
+DEVTOOLS_MEDIANS = ("dsag_bytes", "transport_total_ms")
+
+
+def strip_frames(results: dict[str, Any]) -> None:
+    """Drop per-frame data, keeping medians and the summaries from ``summarize_sends``.
+
+    The DevTools control keeps only the transport medians its comparison table uses."""
+    for row in results["runs"]:
+        for kind in ("bokeh", "bokeh_direct", "http", "raw_ws"):
+            row.get(kind, {}).pop("frames", None)
+            row.get(kind, {}).pop("per_frame", None)
+        for part in row.get("devtools_control", {}).values():
+            if isinstance(part, dict) and "median" in part:
+                part.pop("frames", None)
+                part["median"] = {k: part["median"][k] for k in DEVTOOLS_MEDIANS if k in part["median"]}
 
 
 class DownloadProxy:

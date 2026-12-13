@@ -1,6 +1,6 @@
 {
   "schema": "datashader-rs/bench-transport",
-  "version": 2,
+  "version": 3,
   "created": "2026-12-13T12:28:05Z",
   "machine": {
     "os": "macOS-26.4-arm64-arm-64bit-Mach-O",
@@ -99,107 +99,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            163387,
-            159775,
-            161980,
-            162171,
-            163734,
-            160913,
-            157866,
-            162846
-          ],
-          "ws_wire_bytes": [
-            163616,
-            160004,
-            162209,
-            162400,
-            163963,
-            161142,
-            158095,
-            163075
-          ],
+        "send": {
           "ws_write_ms": [
             0.298,
-            0.373,
-            0.593,
-            0.379,
-            0.519,
-            0.375,
-            0.571,
-            0.536
+            0.449,
+            0.593
           ],
           "doc_lock_send_ms": [
             0.592,
-            0.926,
-            0.891,
-            0.726,
-            0.811,
-            0.774,
-            1.158,
-            0.944
+            0.851,
+            1.158
           ],
-          "so_sndbuf_after": [
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948
-          ],
-          "server_nwrite_bytes": [
-            81737,
-            61793,
-            15002,
-            31525,
-            65752,
-            95595,
-            0,
-            48532
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 55162.5
         }
       },
       "bokeh_direct": {
@@ -311,132 +226,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 1.28,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.582,
-            "bokeh_serialize_cpu_ms": 0.06,
-            "bokeh_serialize_ms": 0.061,
-            "decode_ms": 2.6,
-            "doc_lock_send_ms": 0.761,
             "dsag_bytes": 162075.5,
-            "encode_ms": 2.918,
-            "gpu_upload_ms": 0.85,
-            "net_recv_ms": 0.842,
-            "next_tick_wait_ms": 0.26,
-            "paint_ms": 26.7,
-            "prop_set_ms": 0.06,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 26.65,
-            "raf_pre_shade_ms": 7.4,
-            "raf_wait_ms": 34.3,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 162075.5,
-            "renderer_transfer_ms": 6.65,
-            "req_to_server_ms": 0.59,
-            "server_dispatch_ms": 0.297,
-            "server_nwrite_bytes": 55162.5,
-            "shade_ms": 5.15,
-            "so_sndbuf_after": 187948.0,
-            "so_sndbuf_before": 187948.0,
-            "total_ms": 50.2,
-            "transport_total_ms": 2.412,
-            "view_to_request_ms": 61.15,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 162284.5,
-            "ws_wire_bytes": 162304.5,
-            "ws_write_ms": 0.425
+            "transport_total_ms": 2.412
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 1.127,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 0.524,
-            "bokeh_serialize_cpu_ms": 0.057,
-            "bokeh_serialize_ms": 0.059,
-            "decode_ms": 2.6,
-            "doc_lock_send_ms": 0.698,
             "dsag_bytes": 162075.5,
-            "encode_ms": 2.816,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 0.64,
-            "next_tick_wait_ms": 0.219,
-            "paint_ms": 6.95,
-            "prop_set_ms": 0.065,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 6.85,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 6.85,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 162075.5,
-            "renderer_transfer_ms": 6.05,
-            "req_to_server_ms": 0.52,
-            "server_dispatch_ms": 0.252,
-            "server_nwrite_bytes": 56360.5,
-            "shade_ms": 3.45,
-            "so_sndbuf_after": 187948.0,
-            "so_sndbuf_before": 187948.0,
-            "total_ms": 19.25,
-            "transport_total_ms": 1.972,
-            "view_to_request_ms": 64.7,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 162284.5,
-            "ws_wire_bytes": 162304.5,
-            "ws_write_ms": 0.386
+            "transport_total_ms": 1.972
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 1.133,
-            "blit_ms": 0.0,
-            "decode_ms": 2.4,
             "dsag_bytes": 162075.5,
-            "encode_ms": 2.841,
-            "fetch_ms": 5.4,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 0.494,
-            "prep_ms": 0.109,
-            "raf_paint_ms": 2.7,
-            "raw_bytes": 1920000.0,
-            "receive_ms": 0.1,
-            "req_to_server_ms": 0.714,
-            "server_dispatch_ms": 0.041,
-            "shade_ms": 4.5,
-            "total_immediate_ms": 12.4,
-            "total_raf_ms": 18.15,
-            "transport_total_ms": 1.421,
-            "write_ms": 0.11
+            "transport_total_ms": 1.421
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 1.145,
-            "blit_ms": 0.0,
-            "decode_ms": 2.45,
             "dsag_bytes": 162075.5,
-            "encode_ms": 2.793,
-            "gpu_upload_ms": 0.55,
-            "net_recv_ms": 0.257,
-            "prep_ms": 0.106,
-            "raf_paint_ms": 5.15,
-            "raw_bytes": 1920000.0,
-            "req_to_server_ms": 0.314,
-            "server_dispatch_ms": 0.044,
-            "shade_ms": 4.5,
-            "total_immediate_ms": 11.55,
-            "total_raf_ms": 16.65,
-            "transport_total_ms": 0.727,
-            "write_ms": 0.108
+            "transport_total_ms": 0.727
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -507,107 +322,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            163387,
-            159775,
-            161980,
-            162171,
-            163734,
-            160913,
-            157866,
-            162846
-          ],
-          "ws_wire_bytes": [
-            163616,
-            160004,
-            162209,
-            162400,
-            163963,
-            161142,
-            158095,
-            163075
-          ],
+        "send": {
           "ws_write_ms": [
             0.377,
-            0.519,
-            0.382,
-            0.708,
-            0.765,
-            0.608,
-            0.65,
-            0.647
+            0.627,
+            0.765
           ],
           "doc_lock_send_ms": [
-            0.826,
-            0.835,
             0.676,
-            1.443,
-            1.528,
-            1.07,
-            1.052,
-            1.11
+            1.061,
+            1.528
           ],
-          "so_sndbuf_after": [
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948
-          ],
-          "server_nwrite_bytes": [
-            32741,
-            12797,
-            63998,
-            96853,
-            424,
-            46599,
-            0,
-            64864
-          ],
-          "proxy_queued_bytes": [
-            130629,
-            127034,
-            129239,
-            129430,
-            163744,
-            128172,
-            125125,
-            130088
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            17,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            219,
-            202,
-            202,
-            202,
-            202,
-            202,
-            202,
-            219
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 129334.5,
+          "server_socket_bytes": 0.0,
+          "server_nwrite_bytes": 39670.0
         }
       },
       "http": {
@@ -723,107 +453,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            163387,
-            159775,
-            161980,
-            162171,
-            163734,
-            160913,
-            157866,
-            162846
-          ],
-          "ws_wire_bytes": [
-            163616,
-            160004,
-            162209,
-            162400,
-            163963,
-            161142,
-            158095,
-            163075
-          ],
+        "send": {
           "ws_write_ms": [
-            0.499,
-            0.439,
-            0.868,
-            0.374,
-            0.596,
             0.367,
-            0.595,
-            0.374
+            0.469,
+            0.868
           ],
           "doc_lock_send_ms": [
-            0.917,
-            0.738,
-            1.299,
-            0.668,
-            1.115,
             0.647,
-            1.186,
-            0.689
+            0.828,
+            1.299
           ],
-          "so_sndbuf_after": [
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948,
-            187948
-          ],
-          "server_nwrite_bytes": [
-            32741,
-            12797,
-            63998,
-            96853,
-            424,
-            46599,
-            10888,
-            64864
-          ],
-          "proxy_queued_bytes": [
-            163414,
-            127034,
-            129239,
-            162198,
-            130993,
-            160923,
-            157876,
-            162873
-          ],
-          "proxy_in_hand_bytes": [
-            136,
-            32768,
-            32768,
-            136,
-            32768,
-            153,
-            153,
-            136
-          ],
-          "proxy_forwarded_bytes": [
-            66,
-            202,
-            202,
-            66,
-            202,
-            66,
-            66,
-            66
-          ]
+          "proxy_forwarded_bytes": 66.0,
+          "proxy_in_hand_bytes": 153.0,
+          "proxy_queued_bytes": 159399.5,
+          "server_socket_bytes": 0.0,
+          "server_nwrite_bytes": 39670.0
         }
       },
       "http": {
@@ -939,107 +584,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            911867,
-            893710,
-            906149,
-            907558,
-            914406,
-            903033,
-            885494,
-            909185
-          ],
-          "ws_wire_bytes": [
-            912096,
-            893939,
-            906378,
-            907787,
-            914635,
-            903262,
-            885723,
-            909414
-          ],
+        "send": {
           "ws_write_ms": [
-            0.531,
             0.459,
-            0.512,
-            0.468,
-            0.87,
-            0.485,
-            0.681,
-            0.477
+            0.498,
+            0.87
           ],
           "doc_lock_send_ms": [
-            0.862,
             0.814,
-            1.216,
-            0.978,
-            1.29,
-            1.683,
-            1.229,
-            0.888
+            1.097,
+            1.683
           ],
-          "so_sndbuf_after": [
-            646700,
-            876076,
-            957996,
-            957996,
-            1007148,
-            1007148,
-            1007148,
-            1007148
-          ],
-          "server_nwrite_bytes": [
-            356589,
-            632408,
-            726507,
-            237956,
-            734764,
-            739723,
-            0,
-            745875
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 679457.5
         }
       },
       "bokeh_direct": {
@@ -1151,132 +711,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 2.2,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.758,
-            "bokeh_serialize_cpu_ms": 0.067,
-            "bokeh_serialize_ms": 0.068,
-            "decode_ms": 5.5,
-            "doc_lock_send_ms": 1.14,
             "dsag_bytes": 906853.5,
-            "encode_ms": 9.238,
-            "gpu_upload_ms": 0.8,
-            "net_recv_ms": 1.709,
-            "next_tick_wait_ms": 0.328,
-            "paint_ms": 29.15,
-            "prop_set_ms": 0.154,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 29.05,
-            "raf_pre_shade_ms": 12.85,
-            "raf_wait_ms": 40.85,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 906853.5,
-            "renderer_transfer_ms": 15.05,
-            "req_to_server_ms": 0.529,
-            "server_dispatch_ms": 0.248,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 4.3,
-            "so_sndbuf_after": 728620.0,
-            "so_sndbuf_before": 536108.0,
-            "total_ms": 65.85,
-            "transport_total_ms": 3.285,
-            "view_to_request_ms": 62.4,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 907062.5,
-            "ws_wire_bytes": 907082.5,
-            "ws_write_ms": 0.675
+            "transport_total_ms": 3.285
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 2.447,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 0.723,
-            "bokeh_serialize_cpu_ms": 0.063,
-            "bokeh_serialize_ms": 0.064,
-            "decode_ms": 5.35,
-            "doc_lock_send_ms": 1.061,
             "dsag_bytes": 906853.5,
-            "encode_ms": 9.156,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 1.767,
-            "next_tick_wait_ms": 0.314,
-            "paint_ms": 8.2,
-            "prop_set_ms": 0.177,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 8.15,
-            "raf_pre_shade_ms": 0.1,
-            "raf_wait_ms": 8.25,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 906853.5,
-            "renderer_transfer_ms": 15.0,
-            "req_to_server_ms": 0.57,
-            "server_dispatch_ms": 0.252,
-            "server_nwrite_bytes": 274695.5,
-            "shade_ms": 3.5,
-            "so_sndbuf_after": 974380.0,
-            "so_sndbuf_before": 974380.0,
-            "total_ms": 32.75,
-            "transport_total_ms": 3.311,
-            "view_to_request_ms": 63.95,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 907062.5,
-            "ws_wire_bytes": 907082.5,
-            "ws_write_ms": 0.619
+            "transport_total_ms": 3.311
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 2.418,
-            "blit_ms": 0.0,
-            "decode_ms": 5.3,
             "dsag_bytes": 906853.5,
-            "encode_ms": 9.094,
-            "fetch_ms": 13.55,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 1.04,
-            "prep_ms": 0.18,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 1920000.0,
-            "receive_ms": 0.3,
-            "req_to_server_ms": 0.684,
-            "server_dispatch_ms": 0.039,
-            "shade_ms": 3.55,
-            "total_immediate_ms": 22.4,
-            "total_raf_ms": 22.65,
-            "transport_total_ms": 2.056,
-            "write_ms": 0.429
+            "transport_total_ms": 2.056
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 2.644,
-            "blit_ms": 0.0,
-            "decode_ms": 5.45,
             "dsag_bytes": 906853.5,
-            "encode_ms": 9.281,
-            "gpu_upload_ms": 0.55,
-            "net_recv_ms": 1.304,
-            "prep_ms": 0.182,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 1920000.0,
-            "req_to_server_ms": 0.311,
-            "server_dispatch_ms": 0.051,
-            "shade_ms": 3.65,
-            "total_immediate_ms": 23.35,
-            "total_raf_ms": 24.65,
-            "transport_total_ms": 1.938,
-            "write_ms": 0.307
+            "transport_total_ms": 1.938
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -1347,107 +807,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            911867,
-            893710,
-            906149,
-            907558,
-            914406,
-            903033,
-            885494,
-            909185
-          ],
-          "ws_wire_bytes": [
-            912096,
-            893939,
-            906378,
-            907787,
-            914635,
-            903262,
-            885723,
-            909414
-          ],
+        "send": {
           "ws_write_ms": [
-            7.273,
-            1.365,
-            1.427,
-            0.941,
-            0.73,
-            1.45,
-            0.579,
-            0.576
+            0.576,
+            1.153,
+            7.273
           ],
           "doc_lock_send_ms": [
-            8.034,
-            2.296,
-            2.246,
-            1.525,
-            1.22,
-            2.067,
             0.961,
-            0.992
+            1.796,
+            8.034
           ],
-          "so_sndbuf_after": [
-            351788,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508
-          ],
-          "server_nwrite_bytes": [
-            257990,
-            370056,
-            481527,
-            351032,
-            473452,
-            329967,
-            428208,
-            549891
-          ],
-          "proxy_queued_bytes": [
-            555600,
-            490965,
-            391881,
-            523785,
-            408213,
-            540325,
-            424545,
-            326536
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            65738,
-            202,
-            202,
-            202,
-            202,
-            202,
-            202,
-            219
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 457755.0,
+          "server_socket_bytes": 399106.0,
+          "server_nwrite_bytes": 399132.0
         }
       },
       "http": {
@@ -1563,107 +938,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            911867,
-            893710,
-            906149,
-            907558,
-            914406,
-            903033,
-            885494,
-            909185
-          ],
-          "ws_wire_bytes": [
-            912096,
-            893939,
-            906378,
-            907787,
-            914635,
-            903262,
-            885723,
-            909414
-          ],
+        "send": {
           "ws_write_ms": [
-            1.261,
-            1.226,
-            16.201,
-            0.785,
-            15.194,
-            0.85,
-            29.334,
-            0.746
+            0.746,
+            1.244,
+            29.334
           ],
           "doc_lock_send_ms": [
-            2.256,
-            2.133,
-            16.585,
-            1.241,
-            15.999,
             1.216,
-            29.706,
-            1.234
+            2.194,
+            29.706
           ],
-          "so_sndbuf_after": [
-            376364,
-            474668,
-            474668,
-            474668,
-            474668,
-            474668,
-            474668,
-            556588
-          ],
-          "server_nwrite_bytes": [
-            323197,
-            419381,
-            285543,
-            416585,
-            277468,
-            395728,
-            232224,
-            369352
-          ],
-          "proxy_queued_bytes": [
-            555929,
-            441605,
-            555080,
-            458232,
-            571429,
-            474564,
-            554976,
-            507433
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            32987,
-            202,
-            32970,
-            202,
-            65755,
-            66
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 531204.5,
+          "server_socket_bytes": 346172.0,
+          "server_nwrite_bytes": 346274.5
         }
       },
       "http": {
@@ -1779,107 +1069,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            423074,
-            414618,
-            421091,
-            421003,
-            425460,
-            420526,
-            410724,
-            422989
-          ],
-          "ws_wire_bytes": [
-            423303,
-            414847,
-            421320,
-            421232,
-            425689,
-            420755,
-            410953,
-            423218
-          ],
+        "send": {
           "ws_write_ms": [
             0.442,
-            0.482,
-            0.546,
-            0.621,
-            0.473,
-            0.463,
-            0.645,
-            0.6
+            0.514,
+            0.645
           ],
           "doc_lock_send_ms": [
             0.832,
-            0.868,
-            1.046,
-            1.183,
-            0.897,
-            0.961,
-            1.185,
+            1.004,
             1.197
           ],
-          "so_sndbuf_after": [
-            400940,
-            450092,
-            450092,
-            450092,
-            450092,
-            466476,
-            466476,
-            466476
-          ],
-          "server_nwrite_bytes": [
-            55016,
-            0,
-            159789,
-            0,
-            0,
-            159224,
-            0,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 0.0
         }
       },
       "bokeh_direct": {
@@ -1991,132 +1196,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 4.292,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.244,
-            "bokeh_serialize_cpu_ms": 0.119,
-            "bokeh_serialize_ms": 0.124,
-            "decode_ms": 8.65,
-            "doc_lock_send_ms": 1.421,
             "dsag_bytes": 421047.0,
-            "encode_ms": 4.4,
-            "gpu_upload_ms": 1.1,
-            "net_recv_ms": 1.366,
-            "next_tick_wait_ms": 0.652,
-            "paint_ms": 25.8,
-            "prop_set_ms": 0.102,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 25.75,
-            "raf_pre_shade_ms": 12.0,
-            "raf_wait_ms": 37.0,
-            "raw_bytes": 9600000.0,
-            "renderer_transfer_bytes": 421047.0,
-            "renderer_transfer_ms": 12.9,
-            "req_to_server_ms": 0.755,
-            "server_dispatch_ms": 0.455,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 7.05,
-            "so_sndbuf_after": 433708.0,
-            "so_sndbuf_before": 433708.0,
-            "total_ms": 66.9,
-            "transport_total_ms": 3.712,
-            "view_to_request_ms": 61.2,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 421256.0,
-            "ws_wire_bytes": 421276.0,
-            "ws_write_ms": 0.895
+            "transport_total_ms": 3.712
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 4.148,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.232,
-            "bokeh_serialize_cpu_ms": 0.11,
-            "bokeh_serialize_ms": 0.112,
-            "decode_ms": 8.4,
-            "doc_lock_send_ms": 1.364,
             "dsag_bytes": 421047.0,
-            "encode_ms": 4.122,
-            "gpu_upload_ms": 0.4,
-            "net_recv_ms": 1.253,
-            "next_tick_wait_ms": 0.658,
-            "paint_ms": 6.75,
-            "prop_set_ms": 0.099,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 6.7,
-            "raf_pre_shade_ms": 0.1,
-            "raf_wait_ms": 6.75,
-            "raw_bytes": 9600000.0,
-            "renderer_transfer_bytes": 421047.0,
-            "renderer_transfer_ms": 12.3,
-            "req_to_server_ms": 0.671,
-            "server_dispatch_ms": 0.458,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 6.0,
-            "so_sndbuf_after": 486956.0,
-            "so_sndbuf_before": 482860.0,
-            "total_ms": 33.65,
-            "transport_total_ms": 3.953,
-            "view_to_request_ms": 66.85,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 421256.0,
-            "ws_wire_bytes": 421276.0,
-            "ws_write_ms": 0.765
+            "transport_total_ms": 3.953
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 3.904,
-            "blit_ms": 0.0,
-            "decode_ms": 8.7,
             "dsag_bytes": 421047.0,
-            "encode_ms": 3.756,
-            "fetch_ms": 9.9,
-            "gpu_upload_ms": 0.25,
-            "net_recv_ms": 0.902,
-            "prep_ms": 0.349,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 9600000.0,
-            "receive_ms": 0.2,
-            "req_to_server_ms": 0.918,
-            "server_dispatch_ms": 0.069,
-            "shade_ms": 5.5,
-            "total_immediate_ms": 23.95,
-            "total_raf_ms": 24.95,
-            "transport_total_ms": 2.238,
-            "write_ms": 0.238
+            "transport_total_ms": 2.238
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 3.699,
-            "blit_ms": 0.0,
-            "decode_ms": 8.25,
             "dsag_bytes": 421047.0,
-            "encode_ms": 3.878,
-            "gpu_upload_ms": 0.35,
-            "net_recv_ms": 0.753,
-            "prep_ms": 0.298,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 9600000.0,
-            "req_to_server_ms": 0.356,
-            "server_dispatch_ms": 0.069,
-            "shade_ms": 6.1,
-            "total_immediate_ms": 23.7,
-            "total_raf_ms": 23.85,
-            "transport_total_ms": 1.496,
-            "write_ms": 0.234
+            "transport_total_ms": 1.496
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -2187,107 +1292,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            423074,
-            414618,
-            421091,
-            421003,
-            425460,
-            420526,
-            410724,
-            422989
-          ],
-          "ws_wire_bytes": [
-            423303,
-            414847,
-            421320,
-            421232,
-            425689,
-            420755,
-            410953,
-            423218
-          ],
+        "send": {
           "ws_write_ms": [
-            0.725,
-            1.097,
-            0.916,
             0.664,
-            0.923,
-            1.03,
-            0.882,
-            0.834
+            0.899,
+            1.097
           ],
           "doc_lock_send_ms": [
-            1.317,
-            1.698,
-            1.604,
             1.123,
-            1.469,
-            1.717,
-            1.403,
-            1.482
+            1.476,
+            1.717
           ],
-          "so_sndbuf_after": [
-            400940,
-            400940,
-            441900,
-            441900,
-            441900,
-            458284,
-            458284,
-            458284
-          ],
-          "server_nwrite_bytes": [
-            14125,
-            21620,
-            0,
-            0,
-            0,
-            61232,
-            1394,
-            0
-          ],
-          "proxy_queued_bytes": [
-            376225,
-            368172,
-            388350,
-            388262,
-            392719,
-            326553,
-            377983,
-            390248
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            202,
-            202,
-            202,
-            202,
-            202,
-            202
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 383122.5,
+          "server_socket_bytes": 0.0,
+          "server_nwrite_bytes": 697.0
         }
       },
       "http": {
@@ -2403,107 +1423,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            423074,
-            414618,
-            421091,
-            421003,
-            425460,
-            420526,
-            410724,
-            422989
-          ],
-          "ws_wire_bytes": [
-            423303,
-            414847,
-            421320,
-            421232,
-            425689,
-            420755,
-            410953,
-            423218
-          ],
+        "send": {
           "ws_write_ms": [
-            0.691,
-            0.987,
-            0.766,
-            0.725,
-            0.635,
-            0.481,
-            0.503,
-            0.468
+            0.468,
+            0.663,
+            0.987
           ],
           "doc_lock_send_ms": [
-            1.183,
-            1.699,
-            1.345,
-            1.415,
-            1.026,
-            0.831,
-            0.938,
-            0.816
+            0.816,
+            1.105,
+            1.699
           ],
-          "so_sndbuf_after": [
-            359980,
-            359980,
-            376364,
-            376364,
-            376364,
-            376364,
-            376364,
-            376364
-          ],
-          "server_nwrite_bytes": [
-            0,
-            38333,
-            12142,
-            0,
-            127,
-            0,
-            51430,
-            13988
-          ],
-          "proxy_queued_bytes": [
-            390333,
-            343544,
-            388350,
-            388262,
-            425487,
-            420536,
-            359304,
-            423016
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            136,
-            153,
-            153,
-            136
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            202,
-            202,
-            66,
-            66,
-            66,
-            66
-          ]
+          "proxy_forwarded_bytes": 134.0,
+          "proxy_in_hand_bytes": 16460.5,
+          "proxy_queued_bytes": 389341.5,
+          "server_socket_bytes": 0.0,
+          "server_nwrite_bytes": 6134.5
         }
       },
       "http": {
@@ -2619,107 +1554,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            968682,
-            948526,
-            964582,
-            965745,
-            974353,
-            961214,
-            938584,
-            968577
-          ],
-          "ws_wire_bytes": [
-            968911,
-            948755,
-            964811,
-            965974,
-            974582,
-            961443,
-            938813,
-            968806
-          ],
+        "send": {
           "ws_write_ms": [
-            0.434,
-            0.59,
-            0.567,
-            0.619,
-            0.465,
             0.402,
-            0.454,
+            0.516,
             0.677
           ],
           "doc_lock_send_ms": [
             0.77,
-            1.898,
-            0.956,
-            1.004,
-            0.816,
-            1.051,
-            1.05,
-            1.213
+            1.027,
+            1.898
           ],
-          "so_sndbuf_after": [
-            925228,
-            933420,
-            933420,
-            1007148,
-            1039916,
-            1039916,
-            1039916,
-            1039916
-          ],
-          "server_nwrite_bytes": [
-            903364,
-            33944,
-            637952,
-            0,
-            843707,
-            160332,
-            0,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 97138.0
         }
       },
       "bokeh_direct": {
@@ -2831,132 +1681,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 4.091,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 0.805,
-            "bokeh_serialize_cpu_ms": 0.069,
-            "bokeh_serialize_ms": 0.071,
-            "decode_ms": 9.75,
-            "doc_lock_send_ms": 1.053,
             "dsag_bytes": 965163.5,
-            "encode_ms": 6.122,
-            "gpu_upload_ms": 0.75,
-            "net_recv_ms": 1.82,
-            "next_tick_wait_ms": 0.381,
-            "paint_ms": 27.4,
-            "prop_set_ms": 0.158,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 27.3,
-            "raf_pre_shade_ms": 10.15,
-            "raf_wait_ms": 37.15,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 965163.5,
-            "renderer_transfer_ms": 13.75,
-            "req_to_server_ms": 0.522,
-            "server_dispatch_ms": 0.291,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 6.0,
-            "so_sndbuf_after": 654892.0,
-            "so_sndbuf_before": 568876.0,
-            "total_ms": 66.95,
-            "transport_total_ms": 3.461,
-            "view_to_request_ms": 62.9,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 965372.5,
-            "ws_wire_bytes": 965392.5,
-            "ws_write_ms": 0.639
+            "transport_total_ms": 3.461
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 4.137,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 0.818,
-            "bokeh_serialize_cpu_ms": 0.068,
-            "bokeh_serialize_ms": 0.069,
-            "decode_ms": 9.45,
-            "doc_lock_send_ms": 1.044,
             "dsag_bytes": 965163.5,
-            "encode_ms": 6.065,
-            "gpu_upload_ms": 0.3,
-            "net_recv_ms": 1.771,
-            "next_tick_wait_ms": 0.371,
-            "paint_ms": 3.75,
-            "prop_set_ms": 0.178,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 3.75,
-            "raf_pre_shade_ms": 0.1,
-            "raf_wait_ms": 3.8,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 965163.5,
-            "renderer_transfer_ms": 13.7,
-            "req_to_server_ms": 0.47,
-            "server_dispatch_ms": 0.288,
-            "server_nwrite_bytes": 310930.0,
-            "shade_ms": 5.75,
-            "so_sndbuf_after": 1027628.0,
-            "so_sndbuf_before": 1015340.0,
-            "total_ms": 33.5,
-            "transport_total_ms": 3.418,
-            "view_to_request_ms": 62.15,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 965372.5,
-            "ws_wire_bytes": 965392.5,
-            "ws_write_ms": 0.568
+            "transport_total_ms": 3.418
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 3.958,
-            "blit_ms": 0.0,
-            "decode_ms": 9.3,
             "dsag_bytes": 965163.5,
-            "encode_ms": 6.03,
-            "fetch_ms": 12.2,
-            "gpu_upload_ms": 0.2,
-            "net_recv_ms": 1.202,
-            "prep_ms": 0.258,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 7680000.0,
-            "receive_ms": 0.3,
-            "req_to_server_ms": 0.664,
-            "server_dispatch_ms": 0.045,
-            "shade_ms": 5.45,
-            "total_immediate_ms": 27.05,
-            "total_raf_ms": 29.05,
-            "transport_total_ms": 2.243,
-            "write_ms": 0.35
+            "transport_total_ms": 2.243
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 3.954,
-            "blit_ms": 0.0,
-            "decode_ms": 9.2,
             "dsag_bytes": 965163.5,
-            "encode_ms": 6.012,
-            "gpu_upload_ms": 0.25,
-            "net_recv_ms": 1.445,
-            "prep_ms": 0.205,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 7680000.0,
-            "req_to_server_ms": 0.367,
-            "server_dispatch_ms": 0.048,
-            "shade_ms": 4.45,
-            "total_immediate_ms": 26.1,
-            "total_raf_ms": 27.6,
-            "transport_total_ms": 2.113,
-            "write_ms": 0.296
+            "transport_total_ms": 2.113
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -3027,107 +1777,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            968682,
-            948526,
-            964582,
-            965745,
-            974353,
-            961214,
-            938584,
-            968577
-          ],
-          "ws_wire_bytes": [
-            968911,
-            948755,
-            964811,
-            965974,
-            974582,
-            961443,
-            938813,
-            968806
-          ],
+        "send": {
           "ws_write_ms": [
-            1.054,
-            1.152,
-            9.533,
-            1.442,
             0.537,
-            6.678,
-            1.255,
-            0.956
+            1.204,
+            9.533
           ],
           "doc_lock_send_ms": [
-            1.625,
-            1.817,
-            9.885,
-            2.194,
             0.92,
-            7.074,
-            1.75,
-            1.791
+            1.804,
+            9.885
           ],
-          "so_sndbuf_after": [
-            474668,
-            474668,
-            474668,
-            474668,
-            474668,
-            474668,
-            474668,
-            474668
-          ],
-          "server_nwrite_bytes": [
-            445201,
-            343212,
-            261692,
-            442108,
-            369039,
-            290780,
-            447611,
-            363263
-          ],
-          "proxy_queued_bytes": [
-            490740,
-            572556,
-            571828,
-            490896,
-            572556,
-            572140,
-            458232,
-            572573
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            219,
-            98523,
-            202,
-            219,
-            65755,
-            202,
-            202
-          ]
+          "proxy_forwarded_bytes": 210.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 571984.0,
+          "server_socket_bytes": 366151.0,
+          "server_nwrite_bytes": 366151.0
         }
       },
       "http": {
@@ -3243,107 +1908,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            968682,
-            948526,
-            964582,
-            965745,
-            974353,
-            961214,
-            938584,
-            968577
-          ],
-          "ws_wire_bytes": [
-            968911,
-            948755,
-            964811,
-            965974,
-            974582,
-            961443,
-            938813,
-            968806
-          ],
+        "send": {
           "ws_write_ms": [
-            68.623,
-            0.963,
-            29.805,
-            0.951,
-            0.971,
-            0.959,
             0.844,
-            0.892
+            0.961,
+            68.623
           ],
           "doc_lock_send_ms": [
-            69.383,
-            1.601,
-            30.548,
-            1.642,
-            1.694,
-            1.91,
-            1.409,
-            1.38
+            1.38,
+            1.668,
+            69.383
           ],
-          "so_sndbuf_after": [
-            384556,
-            384556,
-            417324,
-            499244,
-            613932,
-            613932,
-            613932,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            224936,
-            384328,
-            302409,
-            482964,
-            409791,
-            585588,
-            480050,
-            412675
-          ],
-          "proxy_queued_bytes": [
-            547165,
-            531457,
-            563896,
-            450040,
-            531856,
-            342885,
-            425776,
-            523161
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            164042,
-            202,
-            65738,
-            202,
-            219,
-            202,
-            219,
-            202
-          ]
+          "proxy_forwarded_bytes": 210.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 527309.0,
+          "server_socket_bytes": 411207.0,
+          "server_nwrite_bytes": 411233.0
         }
       },
       "http": {
@@ -3459,107 +2039,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            378165,
-            370079,
-            376381,
-            375900,
-            379967,
-            375330,
-            366121,
-            378000
-          ],
-          "ws_wire_bytes": [
-            378394,
-            370308,
-            376610,
-            376129,
-            380196,
-            375559,
-            366350,
-            378229
-          ],
+        "send": {
           "ws_write_ms": [
-            0.392,
-            0.472,
             0.351,
-            0.464,
-            0.995,
-            0.549,
-            0.458,
-            0.732
+            0.468,
+            0.995
           ],
           "doc_lock_send_ms": [
             0.722,
-            0.806,
-            0.831,
-            0.767,
-            1.54,
-            0.853,
-            0.799,
-            1.045
+            0.819,
+            1.54
           ],
-          "so_sndbuf_after": [
-            327212,
-            327212,
-            327212,
-            351788,
-            392748,
-            417324,
-            417324,
-            417324
-          ],
-          "server_nwrite_bytes": [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 0.0
         }
       },
       "bokeh_direct": {
@@ -3671,132 +2166,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 2.44,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 0.892,
-            "bokeh_serialize_cpu_ms": 0.07,
-            "bokeh_serialize_ms": 0.071,
-            "decode_ms": 7.05,
-            "doc_lock_send_ms": 0.989,
             "dsag_bytes": 376140.5,
-            "encode_ms": 4.198,
-            "gpu_upload_ms": 0.8,
-            "net_recv_ms": 1.01,
-            "next_tick_wait_ms": 0.434,
-            "paint_ms": 21.35,
-            "prop_set_ms": 0.121,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 21.25,
-            "raf_pre_shade_ms": 13.25,
-            "raf_wait_ms": 34.2,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 376140.5,
-            "renderer_transfer_ms": 9.65,
-            "req_to_server_ms": 0.528,
-            "server_dispatch_ms": 0.332,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 10.55,
-            "so_sndbuf_after": 376364.0,
-            "so_sndbuf_before": 376364.0,
-            "total_ms": 59.3,
-            "transport_total_ms": 2.827,
-            "view_to_request_ms": 62.9,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 376349.5,
-            "ws_wire_bytes": 376369.5,
-            "ws_write_ms": 0.518
+            "transport_total_ms": 2.827
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 2.284,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.732,
-            "bokeh_serialize_cpu_ms": 0.067,
-            "bokeh_serialize_ms": 0.068,
-            "decode_ms": 6.85,
-            "doc_lock_send_ms": 0.787,
             "dsag_bytes": 376140.5,
-            "encode_ms": 4.442,
-            "gpu_upload_ms": 0.35,
-            "net_recv_ms": 0.895,
-            "next_tick_wait_ms": 0.395,
-            "paint_ms": 6.4,
-            "prop_set_ms": 0.092,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 6.3,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 6.3,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 376140.5,
-            "renderer_transfer_ms": 9.5,
-            "req_to_server_ms": 0.473,
-            "server_dispatch_ms": 0.257,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 9.65,
-            "so_sndbuf_after": 429612.0,
-            "so_sndbuf_before": 417324.0,
-            "total_ms": 30.1,
-            "transport_total_ms": 2.595,
-            "view_to_request_ms": 56.6,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 376349.5,
-            "ws_wire_bytes": 376369.5,
-            "ws_write_ms": 0.469
+            "transport_total_ms": 2.595
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 2.221,
-            "blit_ms": 0.0,
-            "decode_ms": 6.8,
             "dsag_bytes": 376140.5,
-            "encode_ms": 4.197,
-            "fetch_ms": 8.3,
-            "gpu_upload_ms": 0.2,
-            "net_recv_ms": 0.736,
-            "prep_ms": 0.277,
-            "raf_paint_ms": 1.2,
-            "raw_bytes": 7680000.0,
-            "receive_ms": 0.2,
-            "req_to_server_ms": 0.77,
-            "server_dispatch_ms": 0.043,
-            "shade_ms": 8.55,
-            "total_immediate_ms": 24.3,
-            "total_raf_ms": 24.4,
-            "transport_total_ms": 1.898,
-            "write_ms": 0.171
+            "transport_total_ms": 1.898
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 2.384,
-            "blit_ms": 0.0,
-            "decode_ms": 6.75,
             "dsag_bytes": 376140.5,
-            "encode_ms": 4.198,
-            "gpu_upload_ms": 0.2,
-            "net_recv_ms": 0.634,
-            "prep_ms": 0.195,
-            "raf_paint_ms": 1.95,
-            "raw_bytes": 7680000.0,
-            "req_to_server_ms": 0.289,
-            "server_dispatch_ms": 0.047,
-            "shade_ms": 8.45,
-            "total_immediate_ms": 23.75,
-            "total_raf_ms": 24.95,
-            "transport_total_ms": 1.235,
-            "write_ms": 0.21
+            "transport_total_ms": 1.235
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -3867,107 +2262,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            378165,
-            370079,
-            376381,
-            375900,
-            379967,
-            375330,
-            366121,
-            378000
-          ],
-          "ws_wire_bytes": [
-            378394,
-            370308,
-            376610,
-            376129,
-            380196,
-            375559,
-            366350,
-            378229
-          ],
+        "send": {
           "ws_write_ms": [
-            0.482,
-            0.856,
-            1.08,
-            0.541,
-            0.512,
             0.44,
-            0.556,
-            0.526
+            0.534,
+            1.08
           ],
           "doc_lock_send_ms": [
             0.824,
-            1.348,
-            1.528,
-            0.904,
-            0.878,
-            0.832,
-            0.865,
-            0.915
+            0.891,
+            1.528
           ],
-          "so_sndbuf_after": [
-            319020,
-            319020,
-            376364,
-            384556,
-            384556,
-            400940,
-            425516,
-            425516
-          ],
-          "server_nwrite_bytes": [
-            26491,
-            2090,
-            0,
-            49270,
-            0,
-            81364,
-            0,
-            2374
-          ],
-          "proxy_queued_bytes": [
-            318916,
-            337338,
-            343640,
-            343159,
-            347226,
-            342589,
-            333363,
-            345259
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            219,
-            202,
-            202,
-            202,
-            202,
-            202,
-            219,
-            202
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 342874.0,
+          "server_socket_bytes": 0.0,
+          "server_nwrite_bytes": 2232.0
         }
       },
       "http": {
@@ -4083,107 +2393,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            378165,
-            370079,
-            376381,
-            375900,
-            379967,
-            375330,
-            366121,
-            378000
-          ],
-          "ws_wire_bytes": [
-            378394,
-            370308,
-            376610,
-            376129,
-            380196,
-            375559,
-            366350,
-            378229
-          ],
+        "send": {
           "ws_write_ms": [
-            0.601,
-            0.529,
-            0.423,
-            0.498,
-            0.412,
-            0.447,
             0.41,
+            0.473,
             0.751
           ],
           "doc_lock_send_ms": [
-            1.079,
-            0.856,
             0.709,
-            0.801,
-            0.723,
-            0.817,
-            0.764,
+            0.809,
             1.11
           ],
-          "so_sndbuf_after": [
-            343596,
-            343596,
-            376364,
-            392748,
-            425516,
-            425516,
-            425516,
-            425516
-          ],
-          "server_nwrite_bytes": [
-            26508,
-            10178,
-            148,
-            343246,
-            281985,
-            310012,
-            0,
-            35038
-          ],
-          "proxy_queued_bytes": [
-            351684,
-            370106,
-            376408,
-            343804,
-            310308,
-            228665,
-            366131,
-            342989
-          ],
-          "proxy_in_hand_bytes": [
-            136,
-            136,
-            136,
-            153,
-            153,
-            136,
-            153,
-            136
-          ],
-          "proxy_forwarded_bytes": [
-            66,
-            66,
-            66,
-            66,
-            66,
-            66,
-            66,
-            66
-          ]
+          "proxy_forwarded_bytes": 66.0,
+          "proxy_in_hand_bytes": 136.0,
+          "proxy_queued_bytes": 347744.0,
+          "server_socket_bytes": 29307.0,
+          "server_nwrite_bytes": 30773.0
         }
       },
       "http": {
@@ -4299,107 +2524,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1955242,
-            1908411,
-            1949020,
-            1949068,
-            1967989,
-            1943961,
-            1890820,
-            1955704
-          ],
-          "ws_wire_bytes": [
-            1955471,
-            1908640,
-            1949249,
-            1949297,
-            1968218,
-            1944190,
-            1891049,
-            1955933
-          ],
+        "send": {
           "ws_write_ms": [
-            0.962,
-            0.979,
-            0.928,
             0.731,
             0.929,
-            0.998,
-            0.832,
-            0.825
+            0.998
           ],
           "doc_lock_send_ms": [
-            1.875,
-            1.573,
-            1.552,
             1.336,
-            1.543,
-            2.12,
-            1.427,
-            1.521
+            1.547,
+            2.12
           ],
-          "so_sndbuf_after": [
-            1170988,
-            1523244,
-            1801772,
-            1932844,
-            1932844,
-            1932844,
-            1941036,
-            1981996
-          ],
-          "server_nwrite_bytes": [
-            327228,
-            9957,
-            262466,
-            1687766,
-            69327,
-            291111,
-            1629518,
-            399598
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 309169.5
         }
       },
       "bokeh_direct": {
@@ -4511,132 +2651,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 7.17,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 1.248,
-            "bokeh_serialize_cpu_ms": 0.071,
-            "bokeh_serialize_ms": 0.072,
-            "decode_ms": 14.05,
-            "doc_lock_send_ms": 1.905,
             "dsag_bytes": 1949044.0,
-            "encode_ms": 6.527,
-            "gpu_upload_ms": 0.65,
-            "net_recv_ms": 3.439,
-            "next_tick_wait_ms": 0.462,
-            "paint_ms": 24.1,
-            "prop_set_ms": 0.374,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 24.1,
-            "raf_pre_shade_ms": 14.05,
-            "raf_wait_ms": 37.45,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 1949044.0,
-            "renderer_transfer_ms": 19.55,
-            "req_to_server_ms": 0.671,
-            "server_dispatch_ms": 0.284,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 8.15,
-            "so_sndbuf_after": 1134124.0,
-            "so_sndbuf_before": 949804.0,
-            "total_ms": 80.85,
-            "transport_total_ms": 5.609,
-            "view_to_request_ms": 59.1,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 1949253.0,
-            "ws_wire_bytes": 1949273.0,
-            "ws_write_ms": 1.146
+            "transport_total_ms": 5.609
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 7.103,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.273,
-            "bokeh_serialize_cpu_ms": 0.077,
-            "bokeh_serialize_ms": 0.078,
-            "decode_ms": 14.05,
-            "doc_lock_send_ms": 1.773,
             "dsag_bytes": 1949044.0,
-            "encode_ms": 6.692,
-            "gpu_upload_ms": 0.3,
-            "net_recv_ms": 3.558,
-            "next_tick_wait_ms": 0.532,
-            "paint_ms": 7.85,
-            "prop_set_ms": 0.428,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 7.8,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 7.85,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 1949044.0,
-            "renderer_transfer_ms": 19.35,
-            "req_to_server_ms": 0.655,
-            "server_dispatch_ms": 0.254,
-            "server_nwrite_bytes": 411829.5,
-            "shade_ms": 7.1,
-            "so_sndbuf_after": 2014764.0,
-            "so_sndbuf_before": 1900076.0,
-            "total_ms": 49.8,
-            "transport_total_ms": 5.62,
-            "view_to_request_ms": 61.55,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 1949253.0,
-            "ws_wire_bytes": 1949273.0,
-            "ws_write_ms": 1.084
+            "transport_total_ms": 5.62
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 7.231,
-            "blit_ms": 0.0,
-            "decode_ms": 13.75,
             "dsag_bytes": 1949044.0,
-            "encode_ms": 6.874,
-            "fetch_ms": 17.8,
-            "gpu_upload_ms": 0.3,
-            "net_recv_ms": 2.192,
-            "prep_ms": 0.309,
-            "raf_paint_ms": 10.6,
-            "raw_bytes": 7680000.0,
-            "receive_ms": 0.5,
-            "req_to_server_ms": 0.873,
-            "server_dispatch_ms": 0.046,
-            "shade_ms": 7.45,
-            "total_immediate_ms": 39.1,
-            "total_raf_ms": 49.8,
-            "transport_total_ms": 3.545,
-            "write_ms": 0.885
+            "transport_total_ms": 3.545
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 7.165,
-            "blit_ms": 0.0,
-            "decode_ms": 13.8,
             "dsag_bytes": 1949044.0,
-            "encode_ms": 7.091,
-            "gpu_upload_ms": 0.3,
-            "net_recv_ms": 2.85,
-            "prep_ms": 0.321,
-            "raf_paint_ms": 5.6,
-            "raw_bytes": 7680000.0,
-            "req_to_server_ms": 0.505,
-            "server_dispatch_ms": 0.063,
-            "shade_ms": 7.5,
-            "total_immediate_ms": 39.4,
-            "total_raf_ms": 45.0,
-            "transport_total_ms": 3.785,
-            "write_ms": 0.59
+            "transport_total_ms": 3.785
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -4707,107 +2747,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1955242,
-            1908411,
-            1949020,
-            1949068,
-            1967989,
-            1943961,
-            1890820,
-            1955704
-          ],
-          "ws_wire_bytes": [
-            1955471,
-            1908640,
-            1949249,
-            1949297,
-            1968218,
-            1944190,
-            1891049,
-            1955933
-          ],
+        "send": {
           "ws_write_ms": [
-            93.476,
-            83.935,
-            98.659,
-            87.775,
-            78.312,
-            87.55,
-            79.422,
-            73.941
+            73.941,
+            85.743,
+            98.659
           ],
           "doc_lock_send_ms": [
-            94.125,
-            84.528,
-            99.229,
-            88.479,
-            78.968,
-            88.107,
-            80.225,
-            74.757
+            74.757,
+            86.317,
+            99.229
           ],
-          "so_sndbuf_after": [
-            392748,
-            392748,
-            417324,
-            417324,
-            466476,
-            466476,
-            507436,
-            532012
-          ],
-          "server_nwrite_bytes": [
-            239612,
-            323246,
-            184394,
-            298714,
-            440099,
-            293399,
-            362774,
-            485834
-          ],
-          "proxy_queued_bytes": [
-            568760,
-            569384,
-            552220,
-            569037,
-            577628,
-            569245,
-            545016,
-            552393
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1114331,
-            983242,
-            1179867,
-            1048778,
-            917723,
-            1048778,
-            950491,
-            884938
-          ]
+          "proxy_forwarded_bytes": 1016010.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 568898.5,
+          "server_socket_bytes": 310980.0,
+          "server_nwrite_bytes": 310980.0
         }
       },
       "http": {
@@ -4923,107 +2878,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1955242,
-            1908411,
-            1949020,
-            1949068,
-            1967989,
-            1943961,
-            1890820,
-            1955704
-          ],
-          "ws_wire_bytes": [
-            1955471,
-            1908640,
-            1949249,
-            1949297,
-            1968218,
-            1944190,
-            1891049,
-            1955933
-          ],
+        "send": {
           "ws_write_ms": [
-            451.984,
-            397.664,
-            359.119,
-            424.913,
-            372.551,
-            425.857,
-            370.644,
-            346.857
+            346.857,
+            385.107,
+            451.984
           ],
           "doc_lock_send_ms": [
-            452.998,
-            398.425,
-            359.771,
-            425.502,
-            373.275,
-            426.546,
-            371.23,
-            347.467
+            347.467,
+            385.85,
+            452.998
           ],
-          "so_sndbuf_after": [
-            482860,
-            507436,
-            564780,
-            564780,
-            564780,
-            564780,
-            564780,
-            564780
-          ],
-          "server_nwrite_bytes": [
-            256724,
-            347649,
-            462818,
-            315878,
-            464623,
-            309731,
-            371122,
-            502166
-          ],
-          "proxy_queued_bytes": [
-            551665,
-            544964,
-            568708,
-            551856,
-            553121,
-            552913,
-            569453,
-            568812
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1114314,
-            983259,
-            884955,
-            1048795,
-            917706,
-            1048778,
-            917706,
-            852187
-          ]
+          "proxy_forwarded_bytes": 950482.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 553017.0,
+          "server_socket_bytes": 359385.5,
+          "server_nwrite_bytes": 359385.5
         }
       },
       "http": {
@@ -5139,107 +3009,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            862927,
-            845639,
-            862102,
-            861337,
-            870319,
-            859668,
-            837175,
-            864642
-          ],
-          "ws_wire_bytes": [
-            863156,
-            845868,
-            862331,
-            861566,
-            870548,
-            859897,
-            837404,
-            864871
-          ],
+        "send": {
           "ws_write_ms": [
-            0.514,
-            0.617,
-            0.478,
-            0.461,
-            0.466,
             0.427,
-            0.465,
-            0.57
+            0.472,
+            0.617
           ],
           "doc_lock_send_ms": [
-            0.85,
-            1.191,
-            0.842,
-            0.869,
-            0.952,
-            0.791,
             0.763,
-            0.958
+            0.859,
+            1.191
           ],
-          "so_sndbuf_after": [
-            507436,
-            654892,
-            761388,
-            761388,
-            761388,
-            761388,
-            835116,
-            884268
-          ],
-          "server_nwrite_bytes": [
-            0,
-            0,
-            0,
-            0,
-            0,
-            81958,
-            771857,
-            145004
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 0.0
         }
       },
       "bokeh_direct": {
@@ -5351,132 +3136,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 5.041,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.977,
-            "bokeh_serialize_cpu_ms": 0.068,
-            "bokeh_serialize_ms": 0.069,
-            "decode_ms": 25.7,
-            "doc_lock_send_ms": 0.996,
             "dsag_bytes": 861719.5,
-            "encode_ms": 7.362,
-            "gpu_upload_ms": 3.2,
-            "net_recv_ms": 1.647,
-            "next_tick_wait_ms": 0.567,
-            "paint_ms": 17.5,
-            "prop_set_ms": 0.146,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 17.5,
-            "raf_pre_shade_ms": 7.7,
-            "raf_wait_ms": 24.35,
-            "raw_bytes": 38400000.0,
-            "renderer_transfer_bytes": 861719.5,
-            "renderer_transfer_ms": 16.1,
-            "req_to_server_ms": 0.523,
-            "server_dispatch_ms": 0.255,
-            "server_nwrite_bytes": 92928.5,
-            "shade_ms": 14.1,
-            "so_sndbuf_after": 650796.0,
-            "so_sndbuf_before": 630316.0,
-            "total_ms": 81.9,
-            "transport_total_ms": 3.418,
-            "view_to_request_ms": 57.1,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 861928.5,
-            "ws_wire_bytes": 861948.5,
-            "ws_write_ms": 0.581
+            "transport_total_ms": 3.418
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 4.818,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 0.933,
-            "bokeh_serialize_cpu_ms": 0.068,
-            "bokeh_serialize_ms": 0.069,
-            "decode_ms": 25.25,
-            "doc_lock_send_ms": 0.95,
             "dsag_bytes": 861719.5,
-            "encode_ms": 7.305,
-            "gpu_upload_ms": 1.4,
-            "net_recv_ms": 1.594,
-            "next_tick_wait_ms": 0.56,
-            "paint_ms": 9.75,
-            "prop_set_ms": 0.118,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 9.7,
-            "raf_pre_shade_ms": 0.05,
-            "raf_wait_ms": 9.8,
-            "raw_bytes": 38400000.0,
-            "renderer_transfer_bytes": 861719.5,
-            "renderer_transfer_ms": 15.0,
-            "req_to_server_ms": 0.527,
-            "server_dispatch_ms": 0.27,
-            "server_nwrite_bytes": 167582.5,
-            "shade_ms": 15.9,
-            "so_sndbuf_after": 892460.0,
-            "so_sndbuf_before": 892460.0,
-            "total_ms": 66.1,
-            "transport_total_ms": 3.417,
-            "view_to_request_ms": 62.65,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 861928.5,
-            "ws_wire_bytes": 861948.5,
-            "ws_write_ms": 0.55
+            "transport_total_ms": 3.417
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 4.653,
-            "blit_ms": 0.05,
-            "decode_ms": 24.95,
             "dsag_bytes": 861719.5,
-            "encode_ms": 6.746,
-            "fetch_ms": 13.35,
-            "gpu_upload_ms": 1.75,
-            "net_recv_ms": 0.931,
-            "prep_ms": 0.402,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 38400000.0,
-            "receive_ms": 0.3,
-            "req_to_server_ms": 0.752,
-            "server_dispatch_ms": 0.042,
-            "shade_ms": 14.2,
-            "total_immediate_ms": 52.55,
-            "total_raf_ms": 52.55,
-            "transport_total_ms": 2.139,
-            "write_ms": 0.298
+            "transport_total_ms": 2.139
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 4.832,
-            "blit_ms": 0.0,
-            "decode_ms": 25.05,
             "dsag_bytes": 861719.5,
-            "encode_ms": 7.173,
-            "gpu_upload_ms": 2.1,
-            "net_recv_ms": 1.256,
-            "prep_ms": 0.41,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 38400000.0,
-            "req_to_server_ms": 0.286,
-            "server_dispatch_ms": 0.052,
-            "shade_ms": 14.75,
-            "total_immediate_ms": 54.35,
-            "total_raf_ms": 54.35,
-            "transport_total_ms": 2.081,
-            "write_ms": 0.313
+            "transport_total_ms": 2.081
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -5547,107 +3232,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            862927,
-            845639,
-            862102,
-            861337,
-            870319,
-            859668,
-            837175,
-            864642
-          ],
-          "ws_wire_bytes": [
-            863156,
-            845868,
-            862331,
-            861566,
-            870548,
-            859897,
-            837404,
-            864871
-          ],
+        "send": {
           "ws_write_ms": [
-            0.8,
-            0.527,
-            0.64,
-            0.632,
-            0.559,
             0.473,
-            0.52,
-            0.57
+            0.565,
+            0.8
           ],
           "doc_lock_send_ms": [
-            1.15,
-            0.991,
-            0.984,
-            1.017,
-            0.954,
             0.798,
-            0.883,
-            0.988
+            0.986,
+            1.15
           ],
-          "so_sndbuf_after": [
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            322889,
-            387313,
-            469312,
-            288063,
-            364037,
-            450338,
-            494213,
-            324864
-          ],
-          "proxy_queued_bytes": [
-            507349,
-            425585,
-            360049,
-            540533,
-            473524,
-            376572,
-            571516,
-            507037
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            202,
-            202,
-            219,
-            219,
-            219,
-            202
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 490280.5,
+          "server_socket_bytes": 344450.5,
+          "server_nwrite_bytes": 375675.0
         }
       },
       "http": {
@@ -5763,107 +3363,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            862927,
-            845639,
-            862102,
-            861337,
-            870319,
-            859668,
-            837175,
-            864642
-          ],
-          "ws_wire_bytes": [
-            863156,
-            845868,
-            862331,
-            861566,
-            870548,
-            859897,
-            837404,
-            864871
-          ],
+        "send": {
           "ws_write_ms": [
-            42.252,
-            15.625,
-            0.664,
-            0.593,
-            0.518,
-            0.546,
-            0.48,
-            0.433
+            0.433,
+            0.57,
+            42.252
           ],
           "doc_lock_send_ms": [
-            42.61,
-            15.983,
-            1.01,
-            1.027,
-            0.848,
-            0.894,
-            0.868,
-            0.805
+            0.805,
+            0.952,
+            42.61
           ],
-          "so_sndbuf_after": [
-            409132,
-            409132,
-            507436,
-            532012,
-            532012,
-            532012,
-            532012,
-            532012
-          ],
-          "server_nwrite_bytes": [
-            159846,
-            224409,
-            305732,
-            387719,
-            462029,
-            278670,
-            330269,
-            422440
-          ],
-          "proxy_queued_bytes": [
-            572036,
-            555721,
-            523612,
-            440877,
-            408300,
-            548257,
-            474165,
-            442229
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            153,
-            32768,
-            32768,
-            136
-          ],
-          "proxy_forwarded_bytes": [
-            98506,
-            32970,
-            219,
-            202,
-            66,
-            202,
-            202,
-            66
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 498888.5,
+          "server_socket_bytes": 318000.5,
+          "server_nwrite_bytes": 318000.5
         }
       },
       "http": {
@@ -5979,107 +3494,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1991191,
-            1948306,
-            1986395,
-            1988013,
-            2008596,
-            1984635,
-            1927382,
-            1994231
-          ],
-          "ws_wire_bytes": [
-            1991420,
-            1948535,
-            1986624,
-            1988242,
-            2008825,
-            1984864,
-            1927611,
-            1994460
-          ],
+        "send": {
           "ws_write_ms": [
-            1.029,
-            1.061,
-            1.14,
-            0.985,
-            1.136,
-            1.021,
             0.866,
-            0.903
+            1.025,
+            1.14
           ],
           "doc_lock_send_ms": [
-            1.674,
-            1.747,
-            2.361,
-            1.65,
-            1.911,
-            1.817,
             1.595,
-            1.976
+            1.782,
+            2.361
           ],
-          "so_sndbuf_after": [
-            654892,
-            1187372,
-            1187372,
-            1867308,
-            1867308,
-            1867308,
-            1867308,
-            1867308
-          ],
-          "server_nwrite_bytes": [
-            20413,
-            139288,
-            160421,
-            473699,
-            765918,
-            1231917,
-            259032,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 209726.5
         }
       },
       "bokeh_direct": {
@@ -6191,132 +3621,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 8.072,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.541,
-            "bokeh_serialize_cpu_ms": 0.086,
-            "bokeh_serialize_ms": 0.088,
-            "decode_ms": 29.4,
-            "doc_lock_send_ms": 1.973,
             "dsag_bytes": 1987204.0,
-            "encode_ms": 6.596,
-            "gpu_upload_ms": 3.2,
-            "net_recv_ms": 3.589,
-            "next_tick_wait_ms": 0.808,
-            "paint_ms": 10.7,
-            "prop_set_ms": 0.359,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 10.6,
-            "raf_pre_shade_ms": 11.8,
-            "raf_wait_ms": 18.35,
-            "raw_bytes": 30720000.0,
-            "renderer_transfer_bytes": 1987204.0,
-            "renderer_transfer_ms": 21.4,
-            "req_to_server_ms": 0.806,
-            "server_dispatch_ms": 0.386,
-            "server_nwrite_bytes": 15697.0,
-            "shade_ms": 15.85,
-            "so_sndbuf_after": 1515052.0,
-            "so_sndbuf_before": 1232428.0,
-            "total_ms": 81.8,
-            "transport_total_ms": 6.354,
-            "view_to_request_ms": 52.7,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 1987413.0,
-            "ws_wire_bytes": 1987433.0,
-            "ws_write_ms": 1.195
+            "transport_total_ms": 6.354
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 7.702,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 2.101,
-            "bokeh_serialize_cpu_ms": 0.131,
-            "bokeh_serialize_ms": 0.135,
-            "decode_ms": 30.1,
-            "doc_lock_send_ms": 2.416,
             "dsag_bytes": 1987204.0,
-            "encode_ms": 6.251,
-            "gpu_upload_ms": 2.6,
-            "net_recv_ms": 3.696,
-            "next_tick_wait_ms": 0.912,
-            "paint_ms": 9.95,
-            "prop_set_ms": 0.517,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 9.85,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 9.85,
-            "raw_bytes": 30720000.0,
-            "renderer_transfer_bytes": 1987204.0,
-            "renderer_transfer_ms": 21.3,
-            "req_to_server_ms": 0.969,
-            "server_dispatch_ms": 0.452,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 15.25,
-            "so_sndbuf_after": 1977900.0,
-            "so_sndbuf_before": 1932844.0,
-            "total_ms": 74.25,
-            "transport_total_ms": 7.159,
-            "view_to_request_ms": 54.85,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 1987413.0,
-            "ws_wire_bytes": 1987433.0,
-            "ws_write_ms": 1.349
+            "transport_total_ms": 7.159
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 7.709,
-            "blit_ms": 0.0,
-            "decode_ms": 29.55,
             "dsag_bytes": 1987204.0,
-            "encode_ms": 6.231,
-            "fetch_ms": 18.25,
-            "gpu_upload_ms": 2.25,
-            "net_recv_ms": 2.247,
-            "prep_ms": 0.563,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 30720000.0,
-            "receive_ms": 0.5,
-            "req_to_server_ms": 0.917,
-            "server_dispatch_ms": 0.057,
-            "shade_ms": 14.8,
-            "total_immediate_ms": 63.7,
-            "total_raf_ms": 63.75,
-            "transport_total_ms": 3.871,
-            "write_ms": 0.795
+            "transport_total_ms": 3.871
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 7.81,
-            "blit_ms": 0.0,
-            "decode_ms": 29.25,
             "dsag_bytes": 1987204.0,
-            "encode_ms": 6.68,
-            "gpu_upload_ms": 2.45,
-            "net_recv_ms": 2.988,
-            "prep_ms": 0.52,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 30720000.0,
-            "req_to_server_ms": 0.371,
-            "server_dispatch_ms": 0.08,
-            "shade_ms": 14.65,
-            "total_immediate_ms": 64.2,
-            "total_raf_ms": 64.25,
-            "transport_total_ms": 4.063,
-            "write_ms": 0.712
+            "transport_total_ms": 4.063
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -6387,107 +3717,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1991191,
-            1948306,
-            1986395,
-            1988013,
-            2008596,
-            1984635,
-            1927382,
-            1994231
-          ],
-          "ws_wire_bytes": [
-            1991420,
-            1948535,
-            1986624,
-            1988242,
-            2008825,
-            1984864,
-            1927611,
-            1994460
-          ],
+        "send": {
           "ws_write_ms": [
-            85.617,
             72.369,
-            83.564,
-            94.349,
-            83.257,
-            88.187,
-            75.034,
-            88.084
+            84.59,
+            94.349
           ],
           "doc_lock_send_ms": [
-            86.345,
             73.505,
-            84.736,
-            95.081,
-            84.303,
-            89.047,
-            75.843,
-            89.299
+            85.541,
+            95.081
           ],
-          "so_sndbuf_after": [
-            376364,
-            523820,
-            523820,
-            523820,
-            523820,
-            523820,
-            523820,
-            523820
-          ],
-          "server_nwrite_bytes": [
-            373605,
-            493953,
-            401022,
-            288247,
-            439555,
-            335113,
-            441180,
-            343877
-          ],
-          "proxy_queued_bytes": [
-            569037,
-            569644,
-            569592,
-            552913,
-            553260,
-            568205,
-            568725,
-            569037
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1016010,
-            852170,
-            983242,
-            1114314,
-            983242,
-            1048778,
-            884938,
-            1048778
-          ]
+          "proxy_forwarded_bytes": 999626.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 568881.0,
+          "server_socket_bytes": 387313.5,
+          "server_nwrite_bytes": 387313.5
         }
       },
       "http": {
@@ -6603,107 +3848,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1991191,
-            1948306,
-            1986395,
-            1988013,
-            2008596,
-            1984635,
-            1927382,
-            1994231
-          ],
-          "ws_wire_bytes": [
-            1991420,
-            1948535,
-            1986624,
-            1988242,
-            2008825,
-            1984864,
-            1927611,
-            1994460
-          ],
+        "send": {
           "ws_write_ms": [
-            306.557,
-            348.224,
-            398.001,
-            333.573,
-            386.571,
-            306.757,
-            345.258,
-            305.077
+            305.077,
+            339.415,
+            398.001
           ],
           "doc_lock_send_ms": [
-            308.553,
-            349.479,
-            399.205,
-            334.349,
-            388.005,
-            308.301,
-            346.114,
-            305.949
+            305.949,
+            340.231,
+            399.205
           ],
-          "so_sndbuf_after": [
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            642641,
-            509852,
-            402201,
-            567139,
-            473398,
-            627633,
-            473844,
-            638061
-          ],
-          "proxy_queued_bytes": [
-            562128,
-            553728,
-            568396,
-            568933,
-            552185,
-            570597,
-            568829,
-            569748
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            753883,
-            852187,
-            983259,
-            819402,
-            950474,
-            753866,
-            852170,
-            753883
-          ]
+          "proxy_forwarded_bytes": 835786.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 568612.5,
+          "server_socket_bytes": 538495.5,
+          "server_nwrite_bytes": 538495.5
         }
       },
       "http": {
@@ -6819,107 +3979,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            275090,
-            271036,
-            273490,
-            274897,
-            276825,
-            273087,
-            269719,
-            275724
-          ],
-          "ws_wire_bytes": [
-            275319,
-            271265,
-            273719,
-            275126,
-            277054,
-            273316,
-            269948,
-            275953
-          ],
+        "send": {
           "ws_write_ms": [
-            0.77,
+            0.539,
             0.581,
-            0.58,
-            0.564,
-            0.651,
-            0.578,
-            0.609,
-            0.539
+            0.77
           ],
           "doc_lock_send_ms": [
-            1.397,
             1.069,
-            1.198,
-            1.232,
-            1.134,
-            1.166,
-            1.099,
-            1.292
+            1.182,
+            1.397
           ],
-          "so_sndbuf_after": [
-            302636,
-            310828,
-            319020,
-            319020,
-            319020,
-            319020,
-            319020,
-            319020
-          ],
-          "server_nwrite_bytes": [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 0.0
         }
       },
       "bokeh_direct": {
@@ -7031,132 +4106,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 3.03,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 0.913,
-            "bokeh_serialize_cpu_ms": 0.083,
-            "bokeh_serialize_ms": 0.084,
-            "decode_ms": 3.15,
-            "doc_lock_send_ms": 1.146,
             "dsag_bytes": 274193.5,
-            "encode_ms": 3.58,
-            "gpu_upload_ms": 0.85,
-            "net_recv_ms": 0.904,
-            "next_tick_wait_ms": 0.424,
-            "paint_ms": 27.05,
-            "prop_set_ms": 0.151,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 27.0,
-            "raf_pre_shade_ms": 3.7,
-            "raf_wait_ms": 30.7,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 274193.5,
-            "renderer_transfer_ms": 9.95,
-            "req_to_server_ms": 0.645,
-            "server_dispatch_ms": 0.379,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 5.25,
-            "so_sndbuf_after": 319020.0,
-            "so_sndbuf_before": 319020.0,
-            "total_ms": 49.15,
-            "transport_total_ms": 2.972,
-            "view_to_request_ms": 64.2,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 274402.5,
-            "ws_wire_bytes": 274422.5,
-            "ws_write_ms": 0.677
+            "transport_total_ms": 2.972
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 2.589,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.952,
-            "bokeh_serialize_cpu_ms": 0.081,
-            "bokeh_serialize_ms": 0.083,
-            "decode_ms": 3.1,
-            "doc_lock_send_ms": 1.072,
             "dsag_bytes": 274193.5,
-            "encode_ms": 3.352,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 0.881,
-            "next_tick_wait_ms": 0.446,
-            "paint_ms": 7.6,
-            "prop_set_ms": 0.105,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 7.55,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 7.6,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 274193.5,
-            "renderer_transfer_ms": 9.15,
-            "req_to_server_ms": 0.742,
-            "server_dispatch_ms": 0.342,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 4.65,
-            "so_sndbuf_after": 319020.0,
-            "so_sndbuf_before": 319020.0,
-            "total_ms": 25.7,
-            "transport_total_ms": 2.932,
-            "view_to_request_ms": 59.6,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 274402.5,
-            "ws_wire_bytes": 274422.5,
-            "ws_write_ms": 0.627
+            "transport_total_ms": 2.932
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 2.877,
-            "blit_ms": 0.0,
-            "decode_ms": 3.0,
             "dsag_bytes": 274193.5,
-            "encode_ms": 3.415,
-            "fetch_ms": 8.1,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 0.713,
-            "prep_ms": 0.17,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 1920000.0,
-            "receive_ms": 0.2,
-            "req_to_server_ms": 0.894,
-            "server_dispatch_ms": 0.063,
-            "shade_ms": 4.65,
-            "total_immediate_ms": 16.0,
-            "total_raf_ms": 16.1,
-            "transport_total_ms": 1.876,
-            "write_ms": 0.213
+            "transport_total_ms": 1.876
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 2.833,
-            "blit_ms": 0.0,
-            "decode_ms": 2.9,
             "dsag_bytes": 274193.5,
-            "encode_ms": 3.37,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 0.58,
-            "prep_ms": 0.216,
-            "raf_paint_ms": 1.0,
-            "raw_bytes": 1920000.0,
-            "req_to_server_ms": 0.357,
-            "server_dispatch_ms": 0.055,
-            "shade_ms": 4.6,
-            "total_immediate_ms": 15.1,
-            "total_raf_ms": 16.6,
-            "transport_total_ms": 1.186,
-            "write_ms": 0.236
+            "transport_total_ms": 1.186
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -7227,107 +4202,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            275090,
-            271036,
-            273490,
-            274897,
-            276825,
-            273087,
-            269719,
-            275724
-          ],
-          "ws_wire_bytes": [
-            275319,
-            271265,
-            273719,
-            275126,
-            277054,
-            273316,
-            269948,
-            275953
-          ],
+        "send": {
           "ws_write_ms": [
-            0.803,
             0.623,
-            0.884,
-            0.875,
-            0.672,
-            1.031,
-            0.884,
-            1.006
+            0.879,
+            1.031
           ],
           "doc_lock_send_ms": [
-            1.36,
             1.113,
-            1.304,
-            1.42,
-            1.13,
-            1.855,
-            1.262,
-            1.61
+            1.332,
+            1.855
           ],
-          "so_sndbuf_after": [
-            269868,
-            269868,
-            319020,
-            319020,
-            319020,
-            319020,
-            319020,
-            319020
-          ],
-          "server_nwrite_bytes": [
-            13788,
-            25442,
-            44852,
-            62591,
-            15523,
-            11785,
-            0,
-            14422
-          ],
-          "proxy_queued_bytes": [
-            237100,
-            237100,
-            237187,
-            242156,
-            229376,
-            240346,
-            236978,
-            242966
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32681,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            202,
-            202,
-            219,
-            202,
-            202,
-            219
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 237143.5,
+          "server_socket_bytes": 597.5,
+          "server_nwrite_bytes": 14972.5
         }
       },
       "http": {
@@ -7443,107 +4333,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            275090,
-            271036,
-            273490,
-            274897,
-            276825,
-            273087,
-            269719,
-            275724
-          ],
-          "ws_wire_bytes": [
-            275319,
-            271265,
-            273719,
-            275126,
-            277054,
-            273316,
-            269948,
-            275953
-          ],
+        "send": {
           "ws_write_ms": [
-            1.14,
             0.585,
-            1.002,
-            0.831,
-            0.653,
-            0.678,
-            0.745,
+            0.788,
             1.319
           ],
           "doc_lock_send_ms": [
-            1.872,
             1.075,
-            1.577,
-            1.423,
-            1.132,
-            1.159,
-            1.231,
-            1.732
+            1.327,
+            1.872
           ],
-          "so_sndbuf_after": [
-            245292,
-            261676,
-            269868,
-            286252,
-            286252,
-            310828,
-            310828,
-            319020
-          ],
-          "server_nwrite_bytes": [
-            5353,
-            26066,
-            44852,
-            62591,
-            14899,
-            11785,
-            41081,
-            14422
-          ],
-          "proxy_queued_bytes": [
-            242349,
-            238295,
-            228908,
-            237100,
-            244067,
-            240346,
-            236978,
-            242983
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            202,
-            202,
-            219,
-            202,
-            202,
-            202
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 239320.5,
+          "server_socket_bytes": 0.0,
+          "server_nwrite_bytes": 20482.5
         }
       },
       "http": {
@@ -7659,107 +4464,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1520355,
-            1486571,
-            1487562,
-            1510424,
-            1519679,
-            1491901,
-            1488191,
-            1509018
-          ],
-          "ws_wire_bytes": [
-            1520584,
-            1486800,
-            1487791,
-            1510653,
-            1519908,
-            1492130,
-            1488420,
-            1509247
-          ],
+        "send": {
           "ws_write_ms": [
-            1.075,
-            1.663,
-            0.826,
-            1.076,
-            0.731,
             0.616,
-            1.261,
-            1.432
+            1.075,
+            1.663
           ],
           "doc_lock_send_ms": [
-            1.694,
-            2.581,
-            1.786,
-            2.229,
             1.426,
-            3.021,
-            1.92,
-            2.617
+            2.075,
+            3.021
           ],
-          "so_sndbuf_after": [
-            818732,
-            818732,
-            818732,
-            1334828,
-            1334828,
-            1367596,
-            1367596,
-            1367596
-          ],
-          "server_nwrite_bytes": [
-            0,
-            0,
-            96180,
-            209050,
-            0,
-            9887,
-            0,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 0.0
         }
       },
       "bokeh_direct": {
@@ -7871,132 +4591,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 8.002,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 1.049,
-            "bokeh_serialize_cpu_ms": 0.081,
-            "bokeh_serialize_ms": 0.084,
-            "decode_ms": 6.45,
-            "doc_lock_send_ms": 1.884,
             "dsag_bytes": 1500459.5,
-            "encode_ms": 7.228,
-            "gpu_upload_ms": 0.85,
-            "net_recv_ms": 3.019,
-            "next_tick_wait_ms": 0.4,
-            "paint_ms": 25.35,
-            "prop_set_ms": 0.293,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 25.3,
-            "raf_pre_shade_ms": 6.55,
-            "raf_wait_ms": 32.4,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 1500459.5,
-            "renderer_transfer_ms": 21.1,
-            "req_to_server_ms": 0.94,
-            "server_dispatch_ms": 0.369,
-            "server_nwrite_bytes": 0.0,
-            "shade_ms": 4.15,
-            "so_sndbuf_after": 818732.0,
-            "so_sndbuf_before": 818732.0,
-            "total_ms": 63.0,
-            "transport_total_ms": 5.409,
-            "view_to_request_ms": 62.35,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 1500668.5,
-            "ws_wire_bytes": 1500688.5,
-            "ws_write_ms": 1.053
+            "transport_total_ms": 5.409
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 8.602,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.308,
-            "bokeh_serialize_cpu_ms": 0.072,
-            "bokeh_serialize_ms": 0.073,
-            "decode_ms": 6.5,
-            "doc_lock_send_ms": 1.537,
             "dsag_bytes": 1500459.5,
-            "encode_ms": 7.125,
-            "gpu_upload_ms": 0.6,
-            "net_recv_ms": 2.881,
-            "next_tick_wait_ms": 0.617,
-            "paint_ms": 6.35,
-            "prop_set_ms": 0.296,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 6.25,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 6.25,
-            "raw_bytes": 1920000.0,
-            "renderer_transfer_bytes": 1500459.5,
-            "renderer_transfer_ms": 21.1,
-            "req_to_server_ms": 0.657,
-            "server_dispatch_ms": 0.295,
-            "server_nwrite_bytes": 51302.0,
-            "shade_ms": 4.15,
-            "so_sndbuf_after": 1580588.0,
-            "so_sndbuf_before": 1539628.0,
-            "total_ms": 37.1,
-            "transport_total_ms": 5.62,
-            "view_to_request_ms": 62.55,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 1500668.5,
-            "ws_wire_bytes": 1500688.5,
-            "ws_write_ms": 0.909
+            "transport_total_ms": 5.62
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 7.533,
-            "blit_ms": 0.0,
-            "decode_ms": 6.05,
             "dsag_bytes": 1500459.5,
-            "encode_ms": 7.086,
-            "fetch_ms": 17.55,
-            "gpu_upload_ms": 0.6,
-            "net_recv_ms": 2.088,
-            "prep_ms": 0.301,
-            "raf_paint_ms": 3.8,
-            "raw_bytes": 1920000.0,
-            "receive_ms": 0.5,
-            "req_to_server_ms": 0.943,
-            "server_dispatch_ms": 0.051,
-            "shade_ms": 3.65,
-            "total_immediate_ms": 27.7,
-            "total_raf_ms": 34.7,
-            "transport_total_ms": 3.405,
-            "write_ms": 0.813
+            "transport_total_ms": 3.405
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 9.835,
-            "blit_ms": 0.0,
-            "decode_ms": 7.25,
             "dsag_bytes": 1500459.5,
-            "encode_ms": 9.293,
-            "gpu_upload_ms": 0.6,
-            "net_recv_ms": 2.507,
-            "prep_ms": 0.349,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 1920000.0,
-            "req_to_server_ms": 0.598,
-            "server_dispatch_ms": 0.082,
-            "shade_ms": 3.95,
-            "total_immediate_ms": 33.75,
-            "total_raf_ms": 33.8,
-            "transport_total_ms": 3.542,
-            "write_ms": 0.737
+            "transport_total_ms": 3.542
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -8067,107 +4687,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1520355,
-            1486571,
-            1487562,
-            1510424,
-            1519679,
-            1491901,
-            1488191,
-            1509018
-          ],
-          "ws_wire_bytes": [
-            1520584,
-            1486800,
-            1487791,
-            1510653,
-            1519908,
-            1492130,
-            1488420,
-            1509247
-          ],
+        "send": {
           "ws_write_ms": [
-            36.446,
-            43.023,
-            49.29,
-            35.856,
-            41.653,
-            44.631,
             28.598,
-            36.497
+            39.075,
+            49.29
           ],
           "doc_lock_send_ms": [
-            37.295,
-            43.549,
-            49.715,
-            36.326,
-            43.002,
-            45.434,
             29.643,
-            37.161
+            40.148,
+            49.715
           ],
-          "so_sndbuf_after": [
-            556588,
-            556588,
-            556588,
-            581164,
-            581164,
-            646700,
-            646700,
-            646700
-          ],
-          "server_nwrite_bytes": [
-            490305,
-            407369,
-            328000,
-            530514,
-            489317,
-            413375,
-            589941,
-            529108
-          ],
-          "proxy_queued_bytes": [
-            571308,
-            554924,
-            569765,
-            553953,
-            571637,
-            554265,
-            570597,
-            553953
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            426203,
-            491739,
-            557258,
-            393418,
-            426186,
-            491722,
-            295114,
-            393418
-          ]
+          "proxy_forwarded_bytes": 426194.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 562344.5,
+          "server_socket_bytes": 489811.0,
+          "server_nwrite_bytes": 489811.0
         }
       },
       "http": {
@@ -8283,107 +4818,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            1520355,
-            1486571,
-            1487562,
-            1510424,
-            1519679,
-            1491901,
-            1488191,
-            1509018
-          ],
-          "ws_wire_bytes": [
-            1520584,
-            1486800,
-            1487791,
-            1510653,
-            1519908,
-            1492130,
-            1488420,
-            1509247
-          ],
+        "send": {
           "ws_write_ms": [
-            147.041,
-            176.089,
-            199.577,
-            255.124,
-            149.637,
-            175.032,
-            201.366,
-            137.185
+            137.185,
+            175.56,
+            255.124
           ],
           "doc_lock_send_ms": [
-            147.625,
-            176.596,
-            200.341,
-            255.676,
-            150.477,
-            175.694,
-            202.134,
-            137.743
+            137.743,
+            176.145,
+            255.676
           ],
-          "so_sndbuf_after": [
-            564780,
-            564780,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700
-          ],
-          "server_nwrite_bytes": [
-            555893,
-            472541,
-            400168,
-            595842,
-            556101,
-            478079,
-            392709,
-            593396
-          ],
-          "proxy_queued_bytes": [
-            571256,
-            555288,
-            563116,
-            488761,
-            570372,
-            555233,
-            571357,
-            555201
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            360667,
-            426203,
-            491739,
-            393282,
-            360667,
-            426050,
-            491586,
-            327882
-          ]
+          "proxy_forwarded_bytes": 409666.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 559202.0,
+          "server_socket_bytes": 516986.0,
+          "server_nwrite_bytes": 516986.0
         }
       },
       "http": {
@@ -8499,107 +4949,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            935977,
-            916070,
-            924932,
-            934787,
-            941928,
-            926435,
-            914788,
-            933656
-          ],
-          "ws_wire_bytes": [
-            936206,
-            916299,
-            925161,
-            935016,
-            942157,
-            926664,
-            915017,
-            933885
-          ],
+        "send": {
           "ws_write_ms": [
-            0.691,
-            0.812,
-            0.89,
-            0.752,
-            0.748,
-            0.796,
-            0.827,
-            0.638
+            0.638,
+            0.774,
+            0.89
           ],
           "doc_lock_send_ms": [
-            1.087,
+            1.083,
             1.244,
-            1.443,
-            1.244,
-            1.092,
-            1.574,
-            1.542,
-            1.083
+            1.574
           ],
-          "so_sndbuf_after": [
-            646700,
-            646700,
-            646700,
-            720428,
-            908844,
-            908844,
-            908844,
-            908844
-          ],
-          "server_nwrite_bytes": [
-            0,
-            0,
-            0,
-            75781,
-            0,
-            0,
-            227814,
-            197270
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 0.0
         }
       },
       "bokeh_direct": {
@@ -8711,132 +5076,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 9.747,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 0.991,
-            "bokeh_serialize_cpu_ms": 0.081,
-            "bokeh_serialize_ms": 0.082,
-            "decode_ms": 12.2,
-            "doc_lock_send_ms": 1.328,
             "dsag_bytes": 930045.5,
-            "encode_ms": 7.405,
-            "gpu_upload_ms": 1.0,
-            "net_recv_ms": 2.07,
-            "next_tick_wait_ms": 0.419,
-            "paint_ms": 26.9,
-            "prop_set_ms": 0.164,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 26.8,
-            "raf_pre_shade_ms": 14.05,
-            "raf_wait_ms": 42.35,
-            "raw_bytes": 9600000.0,
-            "renderer_transfer_bytes": 930045.5,
-            "renderer_transfer_ms": 21.2,
-            "req_to_server_ms": 0.674,
-            "server_dispatch_ms": 0.368,
-            "server_nwrite_bytes": 213270.0,
-            "shade_ms": 6.5,
-            "so_sndbuf_after": 925228.0,
-            "so_sndbuf_before": 855596.0,
-            "total_ms": 84.3,
-            "transport_total_ms": 4.07,
-            "view_to_request_ms": 60.65,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 930254.5,
-            "ws_wire_bytes": 930274.5,
-            "ws_write_ms": 0.811
+            "transport_total_ms": 4.07
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 9.832,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 1.022,
-            "bokeh_serialize_cpu_ms": 0.076,
-            "bokeh_serialize_ms": 0.078,
-            "decode_ms": 12.4,
-            "doc_lock_send_ms": 1.408,
             "dsag_bytes": 930045.5,
-            "encode_ms": 7.175,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 2.046,
-            "next_tick_wait_ms": 0.448,
-            "paint_ms": 9.35,
-            "prop_set_ms": 0.175,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 9.3,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 9.3,
-            "raw_bytes": 9600000.0,
-            "renderer_transfer_bytes": 930045.5,
-            "renderer_transfer_ms": 21.15,
-            "req_to_server_ms": 0.669,
-            "server_dispatch_ms": 0.337,
-            "server_nwrite_bytes": 164066.0,
-            "shade_ms": 6.3,
-            "so_sndbuf_after": 957996.0,
-            "so_sndbuf_before": 957996.0,
-            "total_ms": 49.55,
-            "transport_total_ms": 4.138,
-            "view_to_request_ms": 53.7,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 930254.5,
-            "ws_wire_bytes": 930274.5,
-            "ws_write_ms": 0.808
+            "transport_total_ms": 4.138
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 9.542,
-            "blit_ms": 0.0,
-            "decode_ms": 12.95,
             "dsag_bytes": 930045.5,
-            "encode_ms": 7.092,
-            "fetch_ms": 19.1,
-            "gpu_upload_ms": 0.5,
-            "net_recv_ms": 1.23,
-            "prep_ms": 0.227,
-            "raf_paint_ms": 9.2,
-            "raw_bytes": 9600000.0,
-            "receive_ms": 0.3,
-            "req_to_server_ms": 0.849,
-            "server_dispatch_ms": 0.05,
-            "shade_ms": 6.0,
-            "total_immediate_ms": 38.15,
-            "total_raf_ms": 47.95,
-            "transport_total_ms": 2.336,
-            "write_ms": 0.359
+            "transport_total_ms": 2.336
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 9.843,
-            "blit_ms": 0.0,
-            "decode_ms": 12.0,
             "dsag_bytes": 930045.5,
-            "encode_ms": 6.879,
-            "gpu_upload_ms": 0.65,
-            "net_recv_ms": 1.462,
-            "prep_ms": 0.22,
-            "raf_paint_ms": 12.35,
-            "raw_bytes": 9600000.0,
-            "req_to_server_ms": 0.415,
-            "server_dispatch_ms": 0.051,
-            "shade_ms": 6.55,
-            "total_immediate_ms": 37.1,
-            "total_raf_ms": 48.75,
-            "transport_total_ms": 2.14,
-            "write_ms": 0.364
+            "transport_total_ms": 2.14
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -8907,107 +5172,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            935977,
-            916070,
-            924932,
-            934787,
-            941928,
-            926435,
-            914788,
-            933656
-          ],
-          "ws_wire_bytes": [
-            936206,
-            916299,
-            925161,
-            935016,
-            942157,
-            926664,
-            915017,
-            933885
-          ],
+        "send": {
           "ws_write_ms": [
-            4.089,
             0.684,
-            1.06,
-            12.33,
-            0.782,
-            6.665,
-            0.799,
-            6.692
+            2.575,
+            12.33
           ],
           "doc_lock_send_ms": [
-            4.497,
             1.108,
-            1.669,
-            12.97,
-            1.303,
-            7.082,
-            1.312,
-            7.253
+            3.083,
+            12.97
           ],
-          "so_sndbuf_after": [
-            417324,
-            458284,
-            458284,
-            458284,
-            499244,
-            499244,
-            499244,
-            499244
-          ],
-          "server_nwrite_bytes": [
-            315371,
-            449777,
-            336990,
-            215218,
-            385662,
-            256833,
-            382907,
-            280386
-          ],
-          "proxy_queued_bytes": [
-            555097,
-            433552,
-            555201,
-            555756,
-            523525,
-            571325,
-            499140,
-            554993
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            32970,
-            202,
-            202,
-            131274,
-            202,
-            65738,
-            202,
-            65738
-          ]
+          "proxy_forwarded_bytes": 16586.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 555045.0,
+          "server_socket_bytes": 326180.5,
+          "server_nwrite_bytes": 326180.5
         }
       },
       "http": {
@@ -9123,107 +5303,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            935977,
-            916070,
-            924932,
-            934787,
-            941928,
-            926435,
-            914788,
-            933656
-          ],
-          "ws_wire_bytes": [
-            936206,
-            916299,
-            925161,
-            935016,
-            942157,
-            926664,
-            915017,
-            933885
-          ],
+        "send": {
           "ws_write_ms": [
-            0.878,
-            0.767,
-            0.958,
             0.573,
-            0.778,
-            1.036,
-            0.848,
-            0.618
+            0.813,
+            1.036
           ],
           "doc_lock_send_ms": [
-            1.312,
-            1.364,
-            1.472,
-            1.093,
-            1.341,
-            1.55,
-            1.505,
-            1.072
+            1.072,
+            1.353,
+            1.55
           ],
-          "so_sndbuf_after": [
-            646700,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700
-          ],
-          "server_nwrite_bytes": [
-            379607,
-            507780,
-            384322,
-            542829,
-            435646,
-            582433,
-            456670,
-            607026
-          ],
-          "proxy_queued_bytes": [
-            523664,
-            408317,
-            507852,
-            359217,
-            473541,
-            311261,
-            426001,
-            326640
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            136,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            153
-          ],
-          "proxy_forwarded_bytes": [
-            219,
-            66,
-            219,
-            202,
-            202,
-            202,
-            202,
-            66
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 417159.0,
+          "server_socket_bytes": 481913.0,
+          "server_nwrite_bytes": 482225.0
         }
       },
       "http": {
@@ -9339,107 +5434,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            2106678,
-            2065212,
-            2084104,
-            2096601,
-            2113031,
-            2079102,
-            2054283,
-            2104529
-          ],
-          "ws_wire_bytes": [
-            2106907,
-            2065441,
-            2084333,
-            2096830,
-            2113260,
-            2079331,
-            2054512,
-            2104758
-          ],
+        "send": {
           "ws_write_ms": [
-            0.839,
-            0.757,
-            0.728,
-            1.189,
-            0.705,
-            0.721,
-            0.768,
-            0.683
+            0.683,
+            0.742,
+            1.189
           ],
           "doc_lock_send_ms": [
-            1.506,
-            1.288,
-            1.385,
-            1.93,
-            1.218,
+            1.217,
             1.305,
-            1.305,
-            1.217
+            1.93
           ],
-          "so_sndbuf_after": [
-            2178604,
-            2178604,
-            2178604,
-            2178604,
-            2211372,
-            2285100,
-            2285100,
-            2334252
-          ],
-          "server_nwrite_bytes": [
-            1927036,
-            1656922,
-            973538,
-            1179731,
-            1933389,
-            1915792,
-            1711321,
-            1924887
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 1813556.5
         }
       },
       "bokeh_direct": {
@@ -9551,132 +5561,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 10.765,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.015,
-            "bokeh_serialize_cpu_ms": 0.064,
-            "bokeh_serialize_ms": 0.065,
-            "decode_ms": 14.0,
-            "doc_lock_send_ms": 1.509,
             "dsag_bytes": 2090352.5,
-            "encode_ms": 6.136,
-            "gpu_upload_ms": 0.95,
-            "net_recv_ms": 3.478,
-            "next_tick_wait_ms": 0.359,
-            "paint_ms": 25.15,
-            "prop_set_ms": 0.366,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 25.1,
-            "raf_pre_shade_ms": 12.75,
-            "raf_wait_ms": 39.65,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 2090352.5,
-            "renderer_transfer_ms": 22.45,
-            "req_to_server_ms": 0.451,
-            "server_dispatch_ms": 0.284,
-            "server_nwrite_bytes": 1533794.5,
-            "shade_ms": 5.85,
-            "so_sndbuf_after": 2227756.0,
-            "so_sndbuf_before": 2178604.0,
-            "total_ms": 82.05,
-            "transport_total_ms": 5.183,
-            "view_to_request_ms": 56.4,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 2090561.5,
-            "ws_wire_bytes": 2090581.5,
-            "ws_write_ms": 0.939
+            "transport_total_ms": 5.183
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 10.849,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.981,
-            "bokeh_serialize_cpu_ms": 0.067,
-            "bokeh_serialize_ms": 0.069,
-            "decode_ms": 14.1,
-            "doc_lock_send_ms": 1.35,
             "dsag_bytes": 2090352.5,
-            "encode_ms": 6.398,
-            "gpu_upload_ms": 0.3,
-            "net_recv_ms": 3.293,
-            "next_tick_wait_ms": 0.407,
-            "paint_ms": 8.5,
-            "prop_set_ms": 0.334,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 8.45,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 8.45,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 2090352.5,
-            "renderer_transfer_ms": 22.75,
-            "req_to_server_ms": 0.479,
-            "server_dispatch_ms": 0.291,
-            "server_nwrite_bytes": 1928505.5,
-            "shade_ms": 6.25,
-            "so_sndbuf_after": 2338348.0,
-            "so_sndbuf_before": 2334252.0,
-            "total_ms": 50.4,
-            "transport_total_ms": 5.069,
-            "view_to_request_ms": 61.85,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 2090561.5,
-            "ws_wire_bytes": 2090581.5,
-            "ws_write_ms": 0.775
+            "transport_total_ms": 5.069
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 10.915,
-            "blit_ms": 0.0,
-            "decode_ms": 14.1,
             "dsag_bytes": 2090352.5,
-            "encode_ms": 6.091,
-            "fetch_ms": 20.3,
-            "gpu_upload_ms": 0.2,
-            "net_recv_ms": 2.179,
-            "prep_ms": 0.23,
-            "raf_paint_ms": 11.2,
-            "raw_bytes": 7680000.0,
-            "receive_ms": 0.6,
-            "req_to_server_ms": 0.884,
-            "server_dispatch_ms": 0.043,
-            "shade_ms": 5.0,
-            "total_immediate_ms": 40.15,
-            "total_raf_ms": 50.1,
-            "transport_total_ms": 3.354,
-            "write_ms": 0.757
+            "transport_total_ms": 3.354
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 10.826,
-            "blit_ms": 0.0,
-            "decode_ms": 13.75,
             "dsag_bytes": 2090352.5,
-            "encode_ms": 6.137,
-            "gpu_upload_ms": 0.4,
-            "net_recv_ms": 3.04,
-            "prep_ms": 0.216,
-            "raf_paint_ms": 10.05,
-            "raw_bytes": 7680000.0,
-            "req_to_server_ms": 0.396,
-            "server_dispatch_ms": 0.057,
-            "shade_ms": 5.55,
-            "total_immediate_ms": 40.05,
-            "total_raf_ms": 50.7,
-            "transport_total_ms": 3.725,
-            "write_ms": 0.754
+            "transport_total_ms": 3.725
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -9747,107 +5657,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            2106678,
-            2065212,
-            2084104,
-            2096601,
-            2113031,
-            2079102,
-            2054283,
-            2104529
-          ],
-          "ws_wire_bytes": [
-            2106907,
-            2065441,
-            2084333,
-            2096830,
-            2113260,
-            2079331,
-            2054512,
-            2104758
-          ],
+        "send": {
           "ws_write_ms": [
-            92.763,
             72.645,
-            77.22,
-            77.284,
-            77.723,
-            74.5,
-            76.909,
-            81.22
+            77.252,
+            92.763
           ],
           "doc_lock_send_ms": [
-            93.465,
             73.508,
-            78.224,
-            78.12,
-            78.282,
-            75.284,
-            77.596,
-            82.179
+            78.172,
+            93.465
           ],
-          "so_sndbuf_after": [
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            638508,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            391828,
-            628006,
-            613194,
-            594067,
-            610497,
-            609232,
-            535417,
-            520335
-          ],
-          "proxy_queued_bytes": [
-            568133,
-            552497,
-            553433,
-            552289,
-            552289,
-            552393,
-            568621,
-            568413
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1114178,
-            852170,
-            884938,
-            917706,
-            917706,
-            884938,
-            917706,
-            983242
-          ]
+          "proxy_forwarded_bytes": 917706.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 552965.0,
+          "server_socket_bytes": 601649.5,
+          "server_nwrite_bytes": 601649.5
         }
       },
       "http": {
@@ -9963,107 +5788,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            2106678,
-            2065212,
-            2084104,
-            2096601,
-            2113031,
-            2079102,
-            2054283,
-            2104529
-          ],
-          "ws_wire_bytes": [
-            2106907,
-            2065441,
-            2084333,
-            2096830,
-            2113260,
-            2079331,
-            2054512,
-            2104758
-          ],
+        "send": {
           "ws_write_ms": [
             437.141,
-            439.395,
-            454.874,
-            452.652,
-            450.422,
-            439.155,
-            480.355,
-            452.249
+            451.336,
+            480.355
           ],
           "doc_lock_send_ms": [
             437.828,
-            440.121,
-            455.471,
-            453.751,
-            451.438,
-            439.706,
-            480.945,
-            452.838
+            452.138,
+            480.945
           ],
-          "so_sndbuf_after": [
-            507436,
-            507436,
-            507436,
-            507436,
-            507436,
-            507436,
-            507436,
-            532012
-          ],
-          "server_nwrite_bytes": [
-            424492,
-            399358,
-            385586,
-            397251,
-            414513,
-            413248,
-            372097,
-            389679
-          ],
-          "proxy_queued_bytes": [
-            568237,
-            551905,
-            551801,
-            552633,
-            551648,
-            551752,
-            568084,
-            567980
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1081410,
-            1081410,
-            1114178,
-            1114178,
-            1114331,
-            1081563,
-            1081563,
-            1114331
-          ]
+          "proxy_forwarded_bytes": 1097870.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 552269.0,
+          "server_socket_bytes": 398304.5,
+          "server_nwrite_bytes": 398304.5
         }
       },
       "http": {
@@ -10179,107 +5919,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            805385,
-            788043,
-            794614,
-            801736,
-            809875,
-            794868,
-            785567,
-            804216
-          ],
-          "ws_wire_bytes": [
-            805614,
-            788272,
-            794843,
-            801965,
-            810104,
-            795097,
-            785796,
-            804445
-          ],
+        "send": {
           "ws_write_ms": [
-            0.964,
-            0.579,
-            0.578,
-            0.867,
-            0.613,
-            0.86,
             0.502,
-            0.894
+            0.736,
+            0.964
           ],
           "doc_lock_send_ms": [
-            1.328,
-            0.997,
-            1.067,
-            1.254,
-            1.193,
-            1.364,
             0.91,
-            1.336
+            1.224,
+            1.364
           ],
-          "so_sndbuf_after": [
-            597548,
-            785964,
-            785964,
-            835116,
-            835116,
-            835116,
-            876076,
-            876076
-          ],
-          "server_nwrite_bytes": [
-            0,
-            608401,
-            435320,
-            0,
-            548573,
-            0,
-            671253,
-            0
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 217660.0
         }
       },
       "bokeh_direct": {
@@ -10391,132 +6046,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 5.699,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 0.802,
-            "bokeh_serialize_cpu_ms": 0.075,
-            "bokeh_serialize_ms": 0.077,
-            "decode_ms": 11.4,
-            "doc_lock_send_ms": 1.066,
             "dsag_bytes": 798302.0,
-            "encode_ms": 7.866,
-            "gpu_upload_ms": 0.85,
-            "net_recv_ms": 1.874,
-            "next_tick_wait_ms": 0.404,
-            "paint_ms": 22.15,
-            "prop_set_ms": 0.128,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 22.05,
-            "raf_pre_shade_ms": 3.75,
-            "raf_wait_ms": 26.1,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 798302.0,
-            "renderer_transfer_ms": 17.55,
-            "req_to_server_ms": 0.543,
-            "server_dispatch_ms": 0.317,
-            "server_nwrite_bytes": 29842.0,
-            "shade_ms": 10.95,
-            "so_sndbuf_after": 646700.0,
-            "so_sndbuf_before": 646700.0,
-            "total_ms": 66.4,
-            "transport_total_ms": 3.73,
-            "view_to_request_ms": 61.5,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 798511.0,
-            "ws_wire_bytes": 798531.0,
-            "ws_write_ms": 0.666
+            "transport_total_ms": 3.73
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 4.694,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 0.935,
-            "bokeh_serialize_cpu_ms": 0.064,
-            "bokeh_serialize_ms": 0.065,
-            "decode_ms": 9.75,
-            "doc_lock_send_ms": 0.982,
             "dsag_bytes": 798302.0,
-            "encode_ms": 6.537,
-            "gpu_upload_ms": 0.2,
-            "net_recv_ms": 1.522,
-            "next_tick_wait_ms": 0.418,
-            "paint_ms": 7.2,
-            "prop_set_ms": 0.176,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 7.1,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 7.1,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 798302.0,
-            "renderer_transfer_ms": 14.5,
-            "req_to_server_ms": 0.385,
-            "server_dispatch_ms": 0.258,
-            "server_nwrite_bytes": 602282.5,
-            "shade_ms": 9.25,
-            "so_sndbuf_after": 900652.0,
-            "so_sndbuf_before": 900652.0,
-            "total_ms": 46.1,
-            "transport_total_ms": 3.133,
-            "view_to_request_ms": 55.1,
-            "wire_reduction_code": 0.0,
-            "ws_message_bytes": 798511.0,
-            "ws_wire_bytes": 798531.0,
-            "ws_write_ms": 0.52
+            "transport_total_ms": 3.133
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 4.704,
-            "blit_ms": 0.0,
-            "decode_ms": 9.65,
             "dsag_bytes": 798302.0,
-            "encode_ms": 6.571,
-            "fetch_ms": 13.25,
-            "gpu_upload_ms": 0.25,
-            "net_recv_ms": 0.979,
-            "prep_ms": 0.215,
-            "raf_paint_ms": 0.05,
-            "raw_bytes": 7680000.0,
-            "receive_ms": 0.3,
-            "req_to_server_ms": 0.734,
-            "server_dispatch_ms": 0.041,
-            "shade_ms": 9.25,
-            "total_immediate_ms": 31.75,
-            "total_raf_ms": 31.8,
-            "transport_total_ms": 1.991,
-            "write_ms": 0.269
+            "transport_total_ms": 1.991
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 4.835,
-            "blit_ms": 0.0,
-            "decode_ms": 9.5,
             "dsag_bytes": 798302.0,
-            "encode_ms": 6.35,
-            "gpu_upload_ms": 0.25,
-            "net_recv_ms": 1.151,
-            "prep_ms": 0.201,
-            "raf_paint_ms": 2.15,
-            "raw_bytes": 7680000.0,
-            "req_to_server_ms": 0.255,
-            "server_dispatch_ms": 0.041,
-            "shade_ms": 6.9,
-            "total_immediate_ms": 29.45,
-            "total_raf_ms": 31.75,
-            "transport_total_ms": 1.71,
-            "write_ms": 0.382
+            "transport_total_ms": 1.71
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -10587,107 +6142,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            805385,
-            788043,
-            794614,
-            801736,
-            809875,
-            794868,
-            785567,
-            804216
-          ],
-          "ws_wire_bytes": [
-            805614,
-            788272,
-            794843,
-            801965,
-            810104,
-            795097,
-            785796,
-            804445
-          ],
+        "send": {
           "ws_write_ms": [
-            1.425,
-            0.964,
-            0.935,
-            1.802,
-            1.322,
-            0.932,
-            0.951,
-            0.828
+            0.828,
+            0.958,
+            1.802
           ],
           "doc_lock_send_ms": [
-            2.014,
-            1.334,
-            1.377,
-            2.369,
-            1.712,
-            1.602,
             1.295,
-            1.54
+            1.571,
+            2.369
           ],
-          "so_sndbuf_after": [
-            466476,
-            466476,
-            466476,
-            466476,
-            466476,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            446091,
-            445081,
-            190340,
-            213794,
-            245226,
-            246638,
-            245373,
-            265270
-          ],
-          "proxy_queued_bytes": [
-            326553,
-            375549,
-            571533,
-            555201,
-            531908,
-            515489,
-            507453,
-            506205
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            202,
-            202,
-            202,
-            202,
-            202,
-            202,
-            202,
-            202
-          ]
+          "proxy_forwarded_bytes": 202.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 511471.0,
+          "server_socket_bytes": 246005.5,
+          "server_nwrite_bytes": 246005.5
         }
       },
       "http": {
@@ -10803,107 +6273,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            805385,
-            788043,
-            794614,
-            801736,
-            809875,
-            794868,
-            785567,
-            804216
-          ],
-          "ws_wire_bytes": [
-            805614,
-            788272,
-            794843,
-            801965,
-            810104,
-            795097,
-            785796,
-            804445
-          ],
+        "send": {
           "ws_write_ms": [
-            0.781,
-            0.985,
-            0.983,
             0.689,
-            0.696,
-            1.095,
-            0.847,
-            0.941
+            0.894,
+            1.095
           ],
           "doc_lock_send_ms": [
-            1.29,
-            1.439,
-            1.476,
             1.214,
-            1.232,
-            1.619,
-            1.971,
-            1.579
+            1.458,
+            1.971
           ],
-          "so_sndbuf_after": [
-            433708,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700
-          ],
-          "server_nwrite_bytes": [
-            207951,
-            215341,
-            222172,
-            245626,
-            270929,
-            287130,
-            279285,
-            296894
-          ],
-          "proxy_queued_bytes": [
-            564676,
-            539996,
-            539684,
-            523352,
-            506188,
-            507748,
-            473524,
-            491049
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            153,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            219,
-            219,
-            219,
-            219,
-            219,
-            66,
-            219,
-            66
-          ]
+          "proxy_forwarded_bytes": 219.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 515550.0,
+          "server_socket_bytes": 258277.5,
+          "server_nwrite_bytes": 258277.5
         }
       },
       "http": {
@@ -11019,107 +6404,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            4805616,
-            4695233,
-            4735040,
-            4768678,
-            4809316,
-            4737627,
-            4679274,
-            4775543
-          ],
-          "ws_wire_bytes": [
-            4805845,
-            4695462,
-            4735269,
-            4768907,
-            4809545,
-            4737856,
-            4679503,
-            4775772
-          ],
+        "send": {
           "ws_write_ms": [
             1.329,
-            1.832,
-            1.743,
-            1.822,
-            2.237,
-            2.173,
-            2.231,
+            2.002,
             2.345
           ],
           "doc_lock_send_ms": [
             2.251,
-            2.703,
-            2.487,
-            2.67,
-            3.102,
-            3.155,
-            3.034,
+            2.869,
             3.539
           ],
-          "so_sndbuf_after": [
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304
-          ],
-          "server_nwrite_bytes": [
-            4087018,
-            3715323,
-            83450,
-            296740,
-            108314,
-            1596277,
-            272664,
-            303605
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 300172.5
         }
       },
       "bokeh_direct": {
@@ -11231,132 +6531,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 13.966,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 1.273,
-            "bokeh_serialize_cpu_ms": 0.071,
-            "bokeh_serialize_ms": 0.072,
-            "decode_ms": 23.4,
-            "doc_lock_send_ms": 2.702,
             "dsag_bytes": 4753152.5,
-            "encode_ms": 8.849,
-            "gpu_upload_ms": 0.75,
-            "net_recv_ms": 7.659,
-            "next_tick_wait_ms": 0.383,
-            "paint_ms": 25.0,
-            "prop_set_ms": 0.592,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 25.0,
-            "raf_pre_shade_ms": 10.6,
-            "raf_wait_ms": 35.15,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 4753152.5,
-            "renderer_transfer_ms": 32.4,
-            "req_to_server_ms": 0.446,
-            "server_dispatch_ms": 0.293,
-            "server_nwrite_bytes": 3763644.0,
-            "shade_ms": 8.05,
-            "so_sndbuf_after": 4194304.0,
-            "so_sndbuf_before": 4194304.0,
-            "total_ms": 99.35,
-            "transport_total_ms": 9.703,
-            "view_to_request_ms": 65.55,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 4753361.5,
-            "ws_wire_bytes": 4753381.5,
-            "ws_write_ms": 1.889
+            "transport_total_ms": 9.703
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 13.016,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.276,
-            "bokeh_serialize_cpu_ms": 0.066,
-            "bokeh_serialize_ms": 0.067,
-            "decode_ms": 22.25,
-            "doc_lock_send_ms": 3.107,
             "dsag_bytes": 4753152.5,
-            "encode_ms": 8.791,
-            "gpu_upload_ms": 0.25,
-            "net_recv_ms": 7.273,
-            "next_tick_wait_ms": 0.384,
-            "paint_ms": 6.5,
-            "prop_set_ms": 0.652,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 6.45,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 6.45,
-            "raw_bytes": 7680000.0,
-            "renderer_transfer_bytes": 4753152.5,
-            "renderer_transfer_ms": 30.9,
-            "req_to_server_ms": 0.454,
-            "server_dispatch_ms": 0.247,
-            "server_nwrite_bytes": 207029.0,
-            "shade_ms": 7.35,
-            "so_sndbuf_after": 4194304.0,
-            "so_sndbuf_before": 4194304.0,
-            "total_ms": 67.5,
-            "transport_total_ms": 9.284,
-            "view_to_request_ms": 59.95,
-            "wire_reduction_code": 4.0,
-            "ws_message_bytes": 4753361.5,
-            "ws_wire_bytes": 4753381.5,
-            "ws_write_ms": 2.228
+            "transport_total_ms": 9.284
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 12.361,
-            "blit_ms": 0.0,
-            "decode_ms": 22.6,
             "dsag_bytes": 4753152.5,
-            "encode_ms": 8.274,
-            "fetch_ms": 25.9,
-            "gpu_upload_ms": 0.3,
-            "net_recv_ms": 4.242,
-            "prep_ms": 0.226,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 7680000.0,
-            "receive_ms": 1.35,
-            "req_to_server_ms": 0.762,
-            "server_dispatch_ms": 0.038,
-            "shade_ms": 7.25,
-            "total_immediate_ms": 56.35,
-            "total_raf_ms": 56.35,
-            "transport_total_ms": 5.288,
-            "write_ms": 1.218
+            "transport_total_ms": 5.288
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 14.273,
-            "blit_ms": 0.0,
-            "decode_ms": 21.95,
             "dsag_bytes": 4753152.5,
-            "encode_ms": 8.235,
-            "gpu_upload_ms": 0.2,
-            "net_recv_ms": 6.527,
-            "prep_ms": 0.229,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 7680000.0,
-            "req_to_server_ms": 0.299,
-            "server_dispatch_ms": 0.046,
-            "shade_ms": 7.6,
-            "total_immediate_ms": 59.15,
-            "total_raf_ms": 59.2,
-            "transport_total_ms": 7.159,
-            "write_ms": 1.436
+            "transport_total_ms": 7.159
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -11427,107 +6627,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            4805616,
-            4695233,
-            4735040,
-            4768678,
-            4809316,
-            4737627,
-            4679274,
-            4775543
-          ],
-          "ws_wire_bytes": [
-            4805845,
-            4695462,
-            4735269,
-            4768907,
-            4809545,
-            4737856,
-            4679503,
-            4775772
-          ],
+        "send": {
           "ws_write_ms": [
-            304.72,
-            297.891,
-            303.263,
-            299.108,
-            296.278,
-            288.391,
             286.641,
+            298.5,
             306.749
           ],
           "doc_lock_send_ms": [
-            305.722,
-            298.699,
-            304.216,
-            299.926,
-            297.266,
-            289.655,
             288.073,
+            299.312,
             307.872
           ],
-          "so_sndbuf_after": [
-            638508,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            461314,
-            448923,
-            456066,
-            522368,
-            628334,
-            654637,
-            628948,
-            447573
-          ],
-          "proxy_queued_bytes": [
-            576145,
-            576457,
-            543449,
-            543553,
-            543744,
-            576841,
-            576945,
-            559677
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            3735618,
-            3637314,
-            3702986,
-            3670218,
-            3604699,
-            3473610,
-            3440842,
-            3735754
-          ]
+          "proxy_forwarded_bytes": 3653766.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 567911.0,
+          "server_socket_bytes": 491841.0,
+          "server_nwrite_bytes": 491841.0
         }
       },
       "http": {
@@ -11643,107 +6758,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            4805616,
-            4695233,
-            4735040,
-            4768678,
-            4809316,
-            4737627,
-            4679274,
-            4775543
-          ],
-          "ws_wire_bytes": [
-            4805845,
-            4695462,
-            4735269,
-            4768907,
-            4809545,
-            4737856,
-            4679506,
-            4775772
-          ],
+        "send": {
           "ws_write_ms": [
-            1508.096,
-            1465.787,
-            1467.416,
             1452.891,
-            1538.252,
-            1493.768,
-            1481.339,
+            1487.553,
             1546.817
           ],
           "doc_lock_send_ms": [
-            1509.514,
-            1466.992,
-            1468.507,
             1454.431,
-            1539.499,
-            1494.617,
-            1482.356,
+            1488.486,
             1548.129
           ],
-          "so_sndbuf_after": [
-            532012,
-            646700,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            477646,
-            472199,
-            505062,
-            555032,
-            399686,
-            442321,
-            415803,
-            463905
-          ],
-          "proxy_queued_bytes": [
-            559677,
-            553028,
-            559972,
-            576408,
-            575937,
-            559764,
-            560700,
-            576249
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            3735754,
-            3637467,
-            3637467,
-            3604699,
-            3801154,
-            3703003,
-            3670235,
-            3702850
-          ]
+          "proxy_forwarded_bytes": 3686542.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 560336.0,
+          "server_socket_bytes": 468052.0,
+          "server_nwrite_bytes": 468052.0
         }
       },
       "http": {
@@ -11859,107 +6889,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            2441179,
-            2385017,
-            2418861,
-            2429993,
-            2451470,
-            2417601,
-            2371143,
-            2433266
-          ],
-          "ws_wire_bytes": [
-            2441408,
-            2385246,
-            2419090,
-            2430222,
-            2451699,
-            2417830,
-            2371372,
-            2433495
-          ],
+        "send": {
           "ws_write_ms": [
-            0.953,
-            0.953,
             0.718,
-            0.86,
-            0.877,
-            1.062,
-            1.035,
-            0.733
+            0.915,
+            1.062
           ],
           "doc_lock_send_ms": [
-            1.52,
-            1.5,
-            1.312,
-            1.377,
-            1.467,
-            1.631,
-            1.659,
-            1.294
+            1.294,
+            1.484,
+            1.659
           ],
-          "so_sndbuf_after": [
-            1891884,
-            1973804,
-            2391596,
-            2580012,
-            2588204,
-            2620972,
-            2620972,
-            2620972
-          ],
-          "server_nwrite_bytes": [
-            1368921,
-            1274451,
-            2353543,
-            2364675,
-            2190168,
-            210711,
-            1570885,
-            2253624
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 1880526.5
         }
       },
       "bokeh_direct": {
@@ -12071,132 +7016,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 23.438,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 1.142,
-            "bokeh_serialize_cpu_ms": 0.064,
-            "bokeh_serialize_ms": 0.066,
-            "decode_ms": 35.0,
-            "doc_lock_send_ms": 1.461,
             "dsag_bytes": 2424427.0,
-            "encode_ms": 9.991,
-            "gpu_upload_ms": 1.05,
-            "net_recv_ms": 3.863,
-            "next_tick_wait_ms": 0.559,
-            "paint_ms": 18.95,
-            "prop_set_ms": 0.329,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 18.95,
-            "raf_pre_shade_ms": 8.55,
-            "raf_wait_ms": 25.05,
-            "raw_bytes": 38400000.0,
-            "renderer_transfer_bytes": 2424427.0,
-            "renderer_transfer_ms": 39.7,
-            "req_to_server_ms": 0.527,
-            "server_dispatch_ms": 0.312,
-            "server_nwrite_bytes": 2117368.0,
-            "shade_ms": 12.75,
-            "so_sndbuf_after": 2493996.0,
-            "so_sndbuf_before": 2407980.0,
-            "total_ms": 115.35,
-            "transport_total_ms": 5.986,
-            "view_to_request_ms": 62.2,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 2424636.0,
-            "ws_wire_bytes": 2424656.0,
-            "ws_write_ms": 0.878
+            "transport_total_ms": 5.986
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 23.263,
-            "blit_ms": 0.0,
-            "bokeh_prep_ms": 1.154,
-            "bokeh_serialize_cpu_ms": 0.063,
-            "bokeh_serialize_ms": 0.065,
-            "decode_ms": 34.45,
-            "doc_lock_send_ms": 1.422,
             "dsag_bytes": 2424427.0,
-            "encode_ms": 9.794,
-            "gpu_upload_ms": 0.7,
-            "net_recv_ms": 3.781,
-            "next_tick_wait_ms": 0.558,
-            "paint_ms": 7.25,
-            "prop_set_ms": 0.345,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 7.2,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 7.2,
-            "raw_bytes": 38400000.0,
-            "renderer_transfer_bytes": 2424427.0,
-            "renderer_transfer_ms": 38.75,
-            "req_to_server_ms": 0.475,
-            "server_dispatch_ms": 0.29,
-            "server_nwrite_bytes": 2352913.0,
-            "shade_ms": 14.7,
-            "so_sndbuf_after": 2715180.0,
-            "so_sndbuf_before": 2698796.0,
-            "total_ms": 100.1,
-            "transport_total_ms": 5.803,
-            "view_to_request_ms": 55.55,
-            "wire_reduction_code": 5.0,
-            "ws_message_bytes": 2424636.0,
-            "ws_wire_bytes": 2424656.0,
-            "ws_write_ms": 0.811
+            "transport_total_ms": 5.803
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 21.216,
-            "blit_ms": 0.0,
-            "decode_ms": 33.45,
             "dsag_bytes": 2424427.0,
-            "encode_ms": 9.048,
-            "fetch_ms": 33.75,
-            "gpu_upload_ms": 0.7,
-            "net_recv_ms": 2.17,
-            "prep_ms": 0.391,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 38400000.0,
-            "receive_ms": 0.65,
-            "req_to_server_ms": 0.72,
-            "server_dispatch_ms": 0.037,
-            "shade_ms": 13.0,
-            "total_immediate_ms": 79.7,
-            "total_raf_ms": 79.75,
-            "transport_total_ms": 3.408,
-            "write_ms": 0.676
+            "transport_total_ms": 3.408
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 21.362,
-            "blit_ms": 0.0,
-            "decode_ms": 33.65,
             "dsag_bytes": 2424427.0,
-            "encode_ms": 10.275,
-            "gpu_upload_ms": 0.75,
-            "net_recv_ms": 3.187,
-            "prep_ms": 0.389,
-            "raf_paint_ms": 0.05,
-            "raw_bytes": 38400000.0,
-            "req_to_server_ms": 0.291,
-            "server_dispatch_ms": 0.042,
-            "shade_ms": 11.3,
-            "total_immediate_ms": 80.7,
-            "total_raf_ms": 80.8,
-            "transport_total_ms": 3.994,
-            "write_ms": 0.624
+            "transport_total_ms": 3.994
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -12267,107 +7112,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            2441179,
-            2385017,
-            2418861,
-            2429993,
-            2451470,
-            2417601,
-            2371143,
-            2433266
-          ],
-          "ws_wire_bytes": [
-            2441408,
-            2385246,
-            2419090,
-            2430222,
-            2451699,
-            2417830,
-            2371372,
-            2433495
-          ],
+        "send": {
           "ws_write_ms": [
-            104.109,
-            95.912,
-            113.47,
-            109.987,
-            105.439,
-            99.69,
             94.151,
-            113.016
+            104.774,
+            113.47
           ],
           "doc_lock_send_ms": [
-            104.712,
-            96.433,
-            114.157,
-            110.642,
-            106.044,
-            100.369,
             95.01,
-            113.61
+            105.378,
+            114.157
           ],
-          "so_sndbuf_after": [
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            595673,
-            636671,
-            442699,
-            486495,
-            587968,
-            621091,
-            639961,
-            457104
-          ],
-          "proxy_queued_bytes": [
-            567717,
-            568708,
-            567301,
-            567269,
-            552809,
-            551353,
-            551544,
-            567165
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1245250,
-            1147099,
-            1376322,
-            1343690,
-            1278154,
-            1212618,
-            1147099,
-            1376458
-          ]
+          "proxy_forwarded_bytes": 1261702.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 567217.0,
+          "server_socket_bytes": 591820.5,
+          "server_nwrite_bytes": 591820.5
         }
       },
       "http": {
@@ -12483,107 +7243,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            2441179,
-            2385017,
-            2418861,
-            2429993,
-            2451470,
-            2417601,
-            2371143,
-            2433266
-          ],
-          "ws_wire_bytes": [
-            2441408,
-            2385246,
-            2419090,
-            2430222,
-            2451699,
-            2417830,
-            2371372,
-            2433495
-          ],
+        "send": {
           "ws_write_ms": [
-            571.956,
-            544.399,
-            529.35,
-            505.019,
-            567.837,
-            530.143,
-            539.054,
-            505.0
+            505.0,
+            534.599,
+            571.956
           ],
           "doc_lock_send_ms": [
-            572.601,
-            545.046,
-            529.934,
             505.551,
-            568.484,
-            530.913,
-            539.651,
-            505.574
+            535.282,
+            572.601
           ],
-          "so_sndbuf_after": [
-            638508,
-            638508,
-            638508,
-            646700,
-            646700,
-            646700,
-            646700,
-            646700
-          ],
-          "server_nwrite_bytes": [
-            416021,
-            457851,
-            524359,
-            600819,
-            442644,
-            506767,
-            524805,
-            603052
-          ],
-          "proxy_queued_bytes": [
-            583529,
-            550920,
-            551024,
-            551232,
-            567197,
-            567356,
-            568396,
-            552272
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            1409090,
-            1343707,
-            1310939,
-            1245403,
-            1409090,
-            1310939,
-            1245403,
-            1245403
-          ]
+          "proxy_forwarded_bytes": 1310939.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 559734.5,
+          "server_socket_bytes": 515563.0,
+          "server_nwrite_bytes": 515563.0
         }
       },
       "http": {
@@ -12699,107 +7374,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            5437833,
-            5315337,
-            5390238,
-            5411546,
-            5462459,
-            5379972,
-            5276448,
-            5429296
-          ],
-          "ws_wire_bytes": [
-            5438062,
-            5315566,
-            5390467,
-            5411775,
-            5462688,
-            5380201,
-            5276677,
-            5429525
-          ],
+        "send": {
           "ws_write_ms": [
             1.982,
-            2.323,
-            2.039,
-            2.0,
-            2.166,
-            2.994,
-            2.506,
-            2.272
+            2.219,
+            2.994
           ],
           "doc_lock_send_ms": [
-            3.053,
-            3.288,
-            2.929,
             2.922,
-            3.475,
-            3.923,
-            3.287,
-            3.155
+            3.221,
+            3.923
           ],
-          "so_sndbuf_after": [
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304,
-            4194304
-          ],
-          "server_nwrite_bytes": [
-            459603,
-            1597375,
-            3495736,
-            73804,
-            1039517,
-            124098,
-            428874,
-            91554
-          ],
-          "proxy_queued_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_in_hand_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ],
-          "proxy_forwarded_bytes": [
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null
-          ]
+          "proxy_forwarded_bytes": null,
+          "proxy_in_hand_bytes": null,
+          "proxy_queued_bytes": null,
+          "server_socket_bytes": null,
+          "server_nwrite_bytes": 444238.5
         }
       },
       "bokeh_direct": {
@@ -12911,132 +7501,32 @@
         },
         "bokeh": {
           "median": {
-            "aggregate_ms": 44.475,
-            "blit_ms": 0.1,
-            "bokeh_prep_ms": 1.725,
-            "bokeh_serialize_cpu_ms": 0.066,
-            "bokeh_serialize_ms": 0.067,
-            "decode_ms": 44.85,
-            "doc_lock_send_ms": 3.547,
             "dsag_bytes": 5400892.0,
-            "encode_ms": 10.06,
-            "gpu_upload_ms": 2.25,
-            "net_recv_ms": 8.451,
-            "next_tick_wait_ms": 0.674,
-            "paint_ms": 9.2,
-            "prop_set_ms": 0.756,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 9.1,
-            "raf_pre_shade_ms": 8.45,
-            "raf_wait_ms": 18.5,
-            "raw_bytes": 30720000.0,
-            "renderer_transfer_bytes": 5400892.0,
-            "renderer_transfer_ms": 65.8,
-            "req_to_server_ms": 0.573,
-            "server_dispatch_ms": 0.35,
-            "server_nwrite_bytes": 296879.5,
-            "shade_ms": 15.05,
-            "so_sndbuf_after": 4194304.0,
-            "so_sndbuf_before": 4194304.0,
-            "total_ms": 144.8,
-            "transport_total_ms": 11.252,
-            "view_to_request_ms": 58.9,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 5401101.0,
-            "ws_wire_bytes": 5401121.0,
-            "ws_write_ms": 2.523
+            "transport_total_ms": 11.252
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "bokeh_direct": {
           "median": {
-            "aggregate_ms": 46.414,
-            "blit_ms": 0.05,
-            "bokeh_prep_ms": 1.71,
-            "bokeh_serialize_cpu_ms": 0.065,
-            "bokeh_serialize_ms": 0.067,
-            "decode_ms": 45.05,
-            "doc_lock_send_ms": 3.238,
             "dsag_bytes": 5400892.0,
-            "encode_ms": 10.006,
-            "gpu_upload_ms": 1.9,
-            "net_recv_ms": 8.482,
-            "next_tick_wait_ms": 0.681,
-            "paint_ms": 2.4,
-            "prop_set_ms": 0.756,
-            "proxy_forwarded_bytes": null,
-            "proxy_in_hand_bytes": null,
-            "proxy_queued_bytes": null,
-            "raf_post_shade_ms": 2.35,
-            "raf_pre_shade_ms": 0.0,
-            "raf_wait_ms": 2.35,
-            "raw_bytes": 30720000.0,
-            "renderer_transfer_bytes": 5400892.0,
-            "renderer_transfer_ms": 67.75,
-            "req_to_server_ms": 0.511,
-            "server_dispatch_ms": 0.38,
-            "server_nwrite_bytes": 832120.5,
-            "shade_ms": 15.7,
-            "so_sndbuf_after": 4194304.0,
-            "so_sndbuf_before": 4194304.0,
-            "total_ms": 131.95,
-            "transport_total_ms": 11.136,
-            "view_to_request_ms": 57.5,
-            "wire_reduction_code": 10.0,
-            "ws_message_bytes": 5401101.0,
-            "ws_wire_bytes": 5401121.0,
-            "ws_write_ms": 2.204
+            "transport_total_ms": 11.136
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "http": {
           "median": {
-            "aggregate_ms": 38.072,
-            "blit_ms": 0.0,
-            "decode_ms": 46.6,
             "dsag_bytes": 5400892.0,
-            "encode_ms": 10.293,
-            "fetch_ms": 54.6,
-            "gpu_upload_ms": 2.55,
-            "net_recv_ms": 5.111,
-            "prep_ms": 0.511,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 30720000.0,
-            "receive_ms": 1.75,
-            "req_to_server_ms": 0.797,
-            "server_dispatch_ms": 0.041,
-            "shade_ms": 12.4,
-            "total_immediate_ms": 117.35,
-            "total_raf_ms": 117.45,
-            "transport_total_ms": 6.426,
-            "write_ms": 1.901
+            "transport_total_ms": 6.426
           },
           "n_frames": 8,
           "gpu_frames": 8
         },
         "raw_ws": {
           "median": {
-            "aggregate_ms": 37.883,
-            "blit_ms": 0.0,
-            "decode_ms": 43.95,
             "dsag_bytes": 5400892.0,
-            "encode_ms": 9.758,
-            "gpu_upload_ms": 2.05,
-            "net_recv_ms": 8.058,
-            "prep_ms": 0.524,
-            "raf_paint_ms": 0.1,
-            "raw_bytes": 30720000.0,
-            "req_to_server_ms": 0.219,
-            "server_dispatch_ms": 0.044,
-            "shade_ms": 13.4,
-            "total_immediate_ms": 115.45,
-            "total_raf_ms": 115.45,
-            "transport_total_ms": 8.851,
-            "write_ms": 1.93
+            "transport_total_ms": 8.851
           },
           "n_frames": 8,
           "gpu_frames": 8
@@ -13107,107 +7597,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            5437833,
-            5315337,
-            5390238,
-            5411546,
-            5462459,
-            5379972,
-            5276448,
-            5429296
-          ],
-          "ws_wire_bytes": [
-            5438062,
-            5315566,
-            5390467,
-            5411775,
-            5462691,
-            5380201,
-            5276677,
-            5429525
-          ],
+        "send": {
           "ws_write_ms": [
-            369.129,
-            349.584,
-            351.172,
-            359.486,
-            362.879,
-            344.916,
             338.016,
-            356.459
+            353.816,
+            369.129
           ],
           "doc_lock_send_ms": [
-            370.045,
-            350.437,
-            352.086,
-            360.386,
-            364.167,
-            345.788,
             338.934,
-            357.32
+            354.703,
+            370.045
           ],
-          "so_sndbuf_after": [
-            646700,
-            646700,
-            646700,
-            646700,
-            654892,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            391255,
-            448411,
-            604972,
-            495624,
-            448548,
-            578374,
-            621838,
-            529706
-          ],
-          "proxy_queued_bytes": [
-            557525,
-            574345,
-            558221,
-            557805,
-            557493,
-            574689,
-            558620,
-            574241
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            4456514,
-            4260042,
-            4194506,
-            4325578,
-            4423882,
-            4194370,
-            4063451,
-            4292810
-          ]
+          "proxy_forwarded_bytes": 4276426.0,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 558420.5,
+          "server_socket_bytes": 512665.0,
+          "server_nwrite_bytes": 512665.0
         }
       },
       "http": {
@@ -13323,107 +7728,22 @@
         },
         "n_frames": 8,
         "gpu_frames": 8,
-        "per_frame": {
-          "id": [
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9
-          ],
-          "dsag_bytes": [
-            5437833,
-            5315337,
-            5390238,
-            5411546,
-            5462459,
-            5379972,
-            5276448,
-            5429296
-          ],
-          "ws_wire_bytes": [
-            5438062,
-            5315566,
-            5390467,
-            5411775,
-            5462688,
-            5380201,
-            5276677,
-            5429525
-          ],
+        "send": {
           "ws_write_ms": [
-            1757.02,
-            1665.352,
-            1723.629,
-            1769.951,
-            1844.107,
-            1709.642,
             1655.287,
-            1727.907
+            1725.768,
+            1844.107
           ],
           "doc_lock_send_ms": [
-            1758.081,
-            1666.193,
-            1724.533,
-            1770.799,
-            1845.028,
-            1710.417,
             1656.116,
-            1729.104
+            1726.818,
+            1845.028
           ],
-          "so_sndbuf_after": [
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892,
-            654892
-          ],
-          "server_nwrite_bytes": [
-            538243,
-            611731,
-            522064,
-            446628,
-            415881,
-            578374,
-            621838,
-            562370
-          ],
-          "proxy_queued_bytes": [
-            541456,
-            574848,
-            575576,
-            574016,
-            557372,
-            541768,
-            558773,
-            574481
-          ],
-          "proxy_in_hand_bytes": [
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768,
-            32768
-          ],
-          "proxy_forwarded_bytes": [
-            4325595,
-            4096219,
-            4260059,
-            4358363,
-            4456667,
-            4227291,
-            4063298,
-            4259906
-          ]
+          "proxy_forwarded_bytes": 4259982.5,
+          "proxy_in_hand_bytes": 32768.0,
+          "proxy_queued_bytes": 566394.5,
+          "server_socket_bytes": 550306.5,
+          "server_nwrite_bytes": 550306.5
         }
       },
       "http": {
@@ -15392,5 +9712,89 @@
     "description": "",
     "fallback": false
   },
-  "proxy_so_rcvbuf": 342972
+  "proxy_so_rcvbuf": 342972,
+  "send_summary": {
+    "sends": 384,
+    "framing_overhead_bytes": {
+      "229": 382,
+      "232": 2
+    },
+    "shaped": {
+      "wait_ms": 5.0,
+      "smallest_waited_bytes": 845639,
+      "largest_unwaited_bytes": 974353,
+      "bands": [
+        {
+          "band": "below",
+          "frames": 82,
+          "waited": 0,
+          "dsag_bytes": [
+            157866,
+            376381.0,
+            837175
+          ],
+          "waited_write_ms": null
+        },
+        {
+          "band": "between",
+          "frames": 62,
+          "waited": 13,
+          "dsag_bytes": [
+            845639,
+            914788.0,
+            974353
+          ],
+          "waited_write_ms": [
+            6.665,
+            15.194,
+            68.623
+          ]
+        },
+        {
+          "band": "above",
+          "frames": 112,
+          "waited": 112,
+          "dsag_bytes": [
+            1486571,
+            2090352.5,
+            5462459
+          ],
+          "waited_write_ms": [
+            28.598,
+            305.817,
+            1844.107
+          ]
+        }
+      ],
+      "slow_write_ms": 20.0,
+      "slow_frames": 116,
+      "slow_buffered": {
+        "left_bytes": [
+          764650,
+          1062445.5,
+          1264246
+        ],
+        "proxy_queued_bytes": [
+          488761,
+          562622.0,
+          583529
+        ],
+        "proxy_in_hand_bytes": [
+          32768,
+          32768.0,
+          32768
+        ],
+        "server_socket_bytes": [
+          159846,
+          468411.0,
+          654637
+        ],
+        "so_sndbuf_after": [
+          376364,
+          646700.0,
+          654892
+        ]
+      }
+    }
+  }
 }

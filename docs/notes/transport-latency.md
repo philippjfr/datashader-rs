@@ -6,8 +6,9 @@ plain HTTP and over a bare Tornado WebSocket from the same server.
 
 Script: [`benchmarks/bokeh/bench_transport.py`](../../benchmarks/bokeh/bench_transport.py).
 Data: [`docs/notes/data/transport_latency_results.json`](data/transport_latency_results.json)
-(medians, per-frame send, lock and buffer readings, the DevTools control, wire and server
-probes; `--frames-out` writes the full per-frame trace). Every table below is the output of
+(medians, per-configuration send summaries, the DevTools control's transport medians, wire
+captures and server probes; per-frame data is not committed, `--frames-out` writes it). Every
+table below, and every line set off as generated output, is the output of
 `python benchmarks/bokeh/bench_transport.py --markdown docs/notes/data/transport_latency_results.json`.
 
 Reproduce from the repository root after `pixi run build` (the task wraps the run in
@@ -266,10 +267,12 @@ minus the DSAG size.
 | 1600x1200 | count_cat | 38.40 | 2,441,179 | 1 | 2,441,179 | 209 | 20 | 229 | 0.0094% | 229 | 12 (336 B) |
 | 1600x1200 | color_sum | 30.72 | 5,437,833 | 1 | 5,437,833 | 209 | 20 | 229 | 0.0042% | 229 | 12 (336 B) |
 
+Tornado counter - DSAG across the 384 main-run sends: 229 bytes in 382, 232 bytes in 2.
+
 In these isolated captures the overhead is 229 bytes: 209 bytes of JSON in the 4 text frames
 and 20 bytes of WebSocket frame headers. The JSON carries three Bokeh-generated ids (the
-`msgid` and the buffer id twice), so it grows by a byte whenever one of them gains a digit;
-across the 384 main-run sends Tornado's counter showed 229 bytes in 382 and 232 in two.
+`msgid` and the buffer id twice), so it grows by a byte whenever one of them gains a digit,
+which is where the main run's two 232-byte sends come from.
 
 ## 3. Bokeh WebSocket vs plain HTTP and a bare WebSocket
 
@@ -417,7 +420,7 @@ even if the callback was cancelled". `_send_pending_patches` awaits
 once the kernel has accepted the last byte. With `background=True` the aggregate and encode run
 outside the lock, but the property set and the whole write still run inside it.
 
-Per-frame values from the main run (`background=True`, 8 frames per configuration). `lock` is
+Per-configuration spreads over the main run's 8 frames (`background=True`). `lock` is
 from the property set to the end of the write. When the write returns, the server reads where
 the message's bytes are: what the proxy passed on to Chromium during the write, the chunk it
 is pacing, its upstream receive queue (`FIONREAD`), and by subtraction what is still in the
@@ -477,15 +480,30 @@ Byte columns are medians over the frames, read when Tornado's write returned. `s
 | 1e7 | 1600x1200 | color_sum | 100 Mbit | 5274 | 636 | 338.0 / 353.8 / 369.1 | 338.9 / 354.7 / 370.0 | 4176 | 32 | 545 | 501 | 501 |
 | 1e7 | 1600x1200 | color_sum | 20 Mbit | 5274 | 640 | 1655.3 / 1725.8 / 1844.1 | 1656.1 / 1726.8 / 1845.0 | 4160 | 32 | 553 | 537 | 537 |
 
-Every localhost frame released the lock within 3.9 ms. On the shaped links, frames under
-0.85 MB never waited on the write; frames of 0.85 to 0.97 MB sometimes waited 7 to 69 ms; and
-every larger frame held the lock for about (payload - buffered) / rate. The buffered amount
-is measured, not inferred: across the 116 shaped frames whose write took over 20 ms, 0.76 to
-1.26 MB (median 1.06 MB) was left when the write returned, made up of 477 to 570 KiB in the
-proxy's receive queue (median 549 KiB), 32 KiB in the proxy's hand and 156 to 639 KiB in the
-server socket (median 457 KiB, against an `SO_SNDBUF` of 368 to 640 KiB). On a real link the
-buffered amount is the server's send buffer plus whatever the path and the client hold, so the
-threshold will differ, but the mechanism is the same.
+| payload | DSAG MB | frames | waited | waits ms (min / med / max) |
+|---|---|---:|---:|---|
+| below the smallest that waited | 0.16 to 0.84 | 82 | 0 | - |
+| overlap | 0.85 to 0.97 | 62 | 13 | 6.7 / 15.2 / 68.6 |
+| above the largest that did not wait | 1.49 to 5.46 | 112 | 112 | 28.6 / 305.8 / 1844.1 |
+
+Every localhost frame released the lock within 3.9 ms. On the shaped links (table above, a
+frame "waited" when its WebSocket write took 5 ms or more), frames under 0.85 MB never waited
+on the write; frames of 0.85 to 0.97 MB sometimes waited 7 to 69 ms; and every larger frame
+held the lock for about (payload - buffered) / rate. The buffered amount is measured, not
+inferred, from the frames whose write took over 20 ms:
+
+| quantity | min KiB | median KiB | max KiB | min MB | median MB | max MB |
+|---|---:|---:|---:|---:|---:|---:|
+| left when the write returned | 747 | 1038 | 1235 | 0.76 | 1.06 | 1.26 |
+| proxy receive queue | 477 | 549 | 570 | 0.49 | 0.56 | 0.58 |
+| proxy in hand | 32 | 32 | 32 | 0.03 | 0.03 | 0.03 |
+| server socket | 156 | 457 | 639 | 0.16 | 0.47 | 0.65 |
+| SO_SNDBUF | 368 | 632 | 640 | 0.38 | 0.65 | 0.65 |
+
+Across those 116 frames a median 1.06 MB was still buffered: 549 KiB in the proxy's receive
+queue, 32 KiB in its hand and 457 KiB in the server socket, which never held more than its
+`SO_SNDBUF`. On a real link the buffered amount is the server's send buffer plus whatever the path
+and the client hold, so the threshold will differ, but the mechanism is the same.
 
 A separate probe on the same 1e7 `1600x1200 mean` frame (4.8 MB) arms a
 `doc.add_next_tick_callback()` once the lock is held and records how long it waits. It runs
