@@ -68,6 +68,7 @@ from ._native import (
 )
 from .arrow import ArrowTable, read_ipc
 from .parquet import ParquetPoints, read_parquet, write_parquet
+from .raster import raster
 from .server import AggregationService
 
 __all__ = [
@@ -101,6 +102,7 @@ __all__ = [
     "quantize",
     "quantiles",
     "query",
+    "raster",
     "read_ipc",
     "read_parquet",
     "select",
