@@ -7,7 +7,11 @@ float32 coordinates and values and 10 categories, viewed at its full extent
 is the Rust core with rayon; encode and decode are `encode_aggregate`/`decode_aggregate`
 from Python; JS decode is Node 24 (`benchmarks/browser/bench_aggregate_wire.mjs`).
 
-## Default encoding (shuffle + deflate level 1)
+## Default encoding (shuffle + deflate level 1), historical
+
+This section and the next two predate the zlib-rs backend and codec 2: they were measured
+with miniz_oxide on the desktop above, when deflate level 1 was the default. The current
+numbers are under [zlib-rs and codec 2 (zstd)](#zlib-rs-and-codec-2-zstd).
 
 | points | grid | reduction | aggregate ms | encode ms | Python decode ms | JS decode ms | raw | encoded | ratio |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -83,8 +87,8 @@ after (zlib-rs). zlib-rs's level 1 is zlib-ng's quick strategy, which is no fast
 miniz_oxide's level 1 here but writes 8-50% more bytes, so the default deflate level is now 2:
 smaller than the old default everywhere (count_cat at 1600x1200 by 22-37%) for up to 3.5 ms
 more encode time on the parallel path and up to 7 ms more on the 800x600 frames under the
-4 MiB parallel threshold (mean f64 at 1e7: 14.5 ms against 7.6 ms). Level 6 is 2-3x faster
-than it was.
+4 MiB parallel threshold (mean f64 at 1e7: 14.5 ms against 7.6 ms). Level 6 is 1.5-2.9x
+faster than it was, about 2x on most frames.
 
 | points | grid | reduction | miniz_oxide L1 | zlib-rs L1 | zlib-rs L2 (new default) | miniz_oxide L6 | zlib-rs L6 |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -146,8 +150,10 @@ the 76.8 MB count_cat frame); running it in the decode Worker costs nothing extr
 
 ### End to end
 
-Encode, transfer at the given bandwidth, and decode in Chromium's decode Worker, at
-1600x1200. Positive differences mean zstd is slower.
+Encode, transfer at the given bandwidth, and decode in Chromium's decode Worker, computed
+from the table above. Positive differences mean zstd is slower. The break-even column is the
+bandwidth at which the two take the same time (the difference is linear in 1/bandwidth);
+zstd wins below it.
 
 | case (1600x1200) | 100 Mbit/s deflate | 100 Mbit/s zstd | 25 Mbit/s zstd - deflate | 100 Mbit/s zstd - deflate | 1 Gbit/s zstd - deflate | break-even |
 |---|---:|---:|---:|---:|---:|---:|
@@ -162,14 +168,37 @@ Encode, transfer at the given bandwidth, and decode in Chromium's decode Worker,
 | 1e7 count_cat | 180.9 ms | 213.4 ms | -46.9 ms | +32.4 ms | +56.2 ms | 45 Mbit/s |
 | 1e7 color_sum | 308.1 ms | 311.6 ms | -32.4 ms | +3.5 ms | +14.3 ms | 77 Mbit/s |
 
-zstd wins on slow links. The break-even column is the bandwidth at which the two take the
-same time (the difference is linear in 1/bandwidth): about 27-57 Mbit/s for count_cat and count,
-75-95 Mbit/s for mean and color_sum. On a 100 Mbit/s link it is 1-4 ms behind
-on most frames and 32-42 ms behind on count_cat, and further behind on faster links, because
-the browser decode time it adds outweighs the bytes it saves. So
-`DatashaderRenderer.server_codec` and `AggregationService(codec=)` default to deflate and
-zstd is opt-in, for slow links or Python clients (where it is faster to both encode and
-decode).
+At 1600x1200 zstd wins on slow links only. It breaks even at about 27-57 Mbit/s for
+count_cat and count and 75-95 Mbit/s for mean and color_sum. On a 100 Mbit/s link it is
+1-4 ms behind on most frames and 32-42 ms behind on count_cat, and further behind on faster
+links, because the browser decode time it adds outweighs the bytes it saves.
+
+| case (800x600) | 100 Mbit/s deflate | 100 Mbit/s zstd | 25 Mbit/s zstd - deflate | 100 Mbit/s zstd - deflate | 1 Gbit/s zstd - deflate | break-even |
+|---|---:|---:|---:|---:|---:|---:|
+| 1e6 count | 11.2 ms | 10.8 ms | -2.4 ms | -0.4 ms | +0.1 ms | 320 Mbit/s |
+| 1e6 mean f64 | 80.4 ms | 74.2 ms | -19.4 ms | -6.2 ms | -2.3 ms | none, zstd always wins |
+| 1e6 mean f32 | 52.1 ms | 49.4 ms | -7.5 ms | -2.7 ms | -1.2 ms | none, zstd always wins |
+| 1e6 count_cat | 39.3 ms | 49.5 ms | -7.8 ms | +10.2 ms | +15.6 ms | 37 Mbit/s |
+| 1e6 color_sum | 64.8 ms | 66.2 ms | -9.5 ms | +1.3 ms | +4.6 ms | 73 Mbit/s |
+| 1e7 count | 18.8 ms | 17.9 ms | -1.5 ms | -0.8 ms | -0.6 ms | none, zstd always wins |
+| 1e7 mean f64 | 124.0 ms | 114.8 ms | -18.8 ms | -9.2 ms | -6.3 ms | none, zstd always wins |
+| 1e7 mean f32 | 68.6 ms | 64.5 ms | -8.2 ms | -4.2 ms | -2.9 ms | none, zstd always wins |
+| 1e7 count_cat | 63.6 ms | 70.3 ms | -19.9 ms | +6.7 ms | +14.7 ms | 57 Mbit/s |
+| 1e7 color_sum | 107.4 ms | 110.8 ms | +1.0 ms | +3.4 ms | +4.2 ms | below 25 Mbit/s |
+
+At 800x600 the payloads are under the 4 MiB parallel threshold, so both codecs encode on one
+thread, where deflate level 2 is slowest relative to zstd. zstd then wins six of the ten
+frames at 100 Mbit/s: count and both means at both point counts, by 0.4-9.2 ms, and all but
+1e6 count at any bandwidth, because the encode time it saves exceeds the decode time it adds.
+It loses on count_cat (by 6.7-10.2 ms) and color_sum (1.3-3.4 ms). The byte counts in this
+table are the rounded sizes of the table above, which moves each transfer by at most 0.8 ms
+at 100 Mbit/s; only the 1e7 color_sum break-even is within that rounding.
+
+So whether zstd pays off in the browser depends on the frame: it helps small mean and count
+frames and costs count_cat and color_sum frames and every large frame on fast links.
+`DatashaderRenderer.server_codec` and `AggregationService(codec=)` therefore default to
+deflate and zstd is opt-in, for slow links, small float frames or Python clients (where it
+is faster to both encode and decode).
 
 ### Artifact sizes
 

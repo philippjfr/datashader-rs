@@ -309,3 +309,81 @@ def test_zstd_worker_init_failure_falls_back(ds_page):
     )
     assert res == [case["values"], case["values"]]
     assert ds_page.errors == []
+
+
+def test_zstd_frames_rejected_on_main_thread_and_worker(ds_page):
+    """The hand-built frames of zstd-frames.json: corrupt sizes and checksums are rejected by the
+    WASM decoder on the main thread and in the decode Worker, and the controls decode."""
+    import json
+
+    cases = json.loads((FIXTURES / "aggregate-wire" / "zstd-frames.json").read_text())
+    enable_wasm(ds_page)
+    res = ds_page.evaluate(
+        """async (cases) => {
+          const hex = (s) => Uint8Array.from(s.match(/../g), (b) => parseInt(b, 16));
+          const run = async (buf, worker) => {
+            try {
+              return Array.from((await ds.decodeAggregate(buf, {worker})).data);
+            } catch (e) {
+              return String(e?.message ?? e);
+            }
+          };
+          const out = [];
+          for (const c of cases) {
+            out.push([await run(hex(c.frame), false), await run(hex(c.frame), true)]);
+          }
+          return out;
+        }""",
+        cases,
+    )
+    for (main, worker), case in zip(res, cases, strict=True):
+        for got in (main, worker):
+            if case["valid"]:
+                assert got == case["values"], case["name"]
+            else:
+                assert isinstance(got, str) and "corrupt zstd" in got, (case["name"], got)
+    assert ds_page.errors == []
+
+
+@pytest.mark.parametrize("failure", ["clone", "reply", "request"])
+def test_zstd_worker_transport_failure_falls_back(ds_page, failure):
+    """A decode Worker the module can't be posted to (DataCloneError), whose reply can't be
+    deserialized, or which can't deserialize a request: the job and later ones decode on the
+    main thread, and deflate keeps working."""
+    import json
+
+    enable_wasm(ds_page)
+    wire_dir = FIXTURES / "aggregate-wire"
+    manifest = json.loads((wire_dir / "manifest.json").read_text())
+    zcase = next(c for c in manifest if c["name"] == "count_cat_zstd")
+    dcase = next(c for c in manifest if c["name"] == "count_cat")
+    res = ds_page.evaluate(
+        """async ([failure, zbytes, dbytes]) => {
+          const post = Worker.prototype.postMessage;
+          let failed = 0;
+          Worker.prototype.postMessage = function (msg, transfer) {
+            if (!msg?.wasm) return post.call(this, msg, transfer);
+            failed++;
+            if (failure === 'clone') throw new DOMException('cannot clone the module', 'DataCloneError');
+            if (failure === 'reply') return this.dispatchEvent(new MessageEvent('messageerror'));
+            this.dispatchEvent(new MessageEvent('message', {data: {messageError: true}}));
+          };
+          try {
+            const nums = (d) => Array.from(d.data, (v) => (Number.isNaN(v) ? null : v));
+            const out = [];
+            for (let i = 0; i < 2; i++) {
+              out.push(nums(await ds.decodeAggregate(new Uint8Array(zbytes), {worker: true})));
+            }
+            out.push(nums(await ds.decodeAggregate(new Uint8Array(dbytes), {worker: true})));
+            return {out, failed};
+          } finally {
+            Worker.prototype.postMessage = post;
+          }
+        }""",
+        [failure, list((wire_dir / zcase["file"]).read_bytes()), list((wire_dir / dcase["file"]).read_bytes())],
+    )
+    assert res["out"] == [zcase["values"], zcase["values"], dcase["values"]]
+    # The module is offered once: a failed send is not retried, and a worker whose messages
+    # failed is not used again.
+    assert res["failed"] == 1
+    assert ds_page.errors == []

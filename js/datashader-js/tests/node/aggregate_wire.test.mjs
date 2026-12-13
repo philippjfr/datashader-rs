@@ -45,6 +45,18 @@ for (const c of manifest) {
   });
 }
 
+const zstdFrames = JSON.parse(readFileSync(new URL('zstd-frames.json', fixtures), 'utf8'));
+for (const c of zstdFrames) {
+  test(`zstd frame ${c.name} is ${c.valid ? 'accepted' : 'rejected'}`, async () => {
+    const bytes = Buffer.from(c.frame, 'hex');
+    if (c.valid) {
+      assert.deepEqual(Array.from((await decodeAggregate(bytes)).data), c.values);
+    } else {
+      await assert.rejects(decodeAggregate(bytes), /corrupt zstd/);
+    }
+  });
+}
+
 test('aggregateFromWire decodes zstd frames', async () => {
   const c = manifest.find((m) => m.name === 'mean_f64_zstd');
   const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));

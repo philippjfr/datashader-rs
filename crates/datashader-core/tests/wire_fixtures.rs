@@ -107,3 +107,46 @@ fn shared_fixtures_round_trip() {
         }
     }
 }
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Hand-built zstd frames that libzstd (`decode`) and ruzstd (`decompress_zstd`, the WASM
+/// decoder) must both accept or both reject: wrong content sizes and checksums, in the first
+/// or a later frame, and valid controls.
+#[test]
+fn shared_zstd_frames_agree() {
+    let cases: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures().join("zstd-frames.json")).unwrap(),
+    )
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let valid = case["valid"].as_bool().unwrap();
+        let bytes = unhex(case["frame"].as_str().unwrap());
+        let native = decode(&bytes);
+        let h = datashader_core::wire::read_header(&bytes).unwrap();
+        let ruzstd =
+            datashader_core::zstd_decode::decompress_zstd(&bytes[96..], h.raw_bytes as usize);
+        if valid {
+            let expected: Vec<u32> = case["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u32)
+                .collect();
+            let d = native.unwrap_or_else(|e| panic!("{name} (libzstd): {e}"));
+            assert_eq!(d.data, Data::U32(expected.clone()), "{name}");
+            let raw = ruzstd.unwrap_or_else(|e| panic!("{name} (ruzstd): {e}"));
+            let le: Vec<u8> = expected.iter().flat_map(|v| v.to_le_bytes()).collect();
+            assert_eq!(raw, le, "{name}");
+        } else {
+            assert!(native.is_err(), "{name}: libzstd accepted it");
+            assert!(ruzstd.is_err(), "{name}: ruzstd accepted it");
+        }
+    }
+}

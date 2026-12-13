@@ -408,6 +408,21 @@ def test_shared_fixtures(case):
         assert again == data
 
 
+ZSTD_FRAMES = json.loads((FIXTURES / "zstd-frames.json").read_text())
+
+
+@pytest.mark.parametrize("case", ZSTD_FRAMES, ids=lambda c: c["name"])
+def test_shared_zstd_frames(case):
+    """Hand-built zstd frames with wrong content sizes or checksums are rejected, as by the
+    WASM decoder and datashader-bokeh's numpy decoder."""
+    data = bytes.fromhex(case["frame"])
+    if case["valid"]:
+        assert decode_aggregate(data)[0].reshape(-1).tolist() == case["values"]
+    else:
+        with pytest.raises(ValueError, match="zstd"):
+            decode_aggregate(data)
+
+
 def test_request_aliases_and_float32_payload(df):
     svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, value_dtype="float32")
     req = request("mean", "v")

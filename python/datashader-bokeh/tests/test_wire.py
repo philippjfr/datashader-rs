@@ -1,6 +1,7 @@
 """The aggregate wire format and DatashaderRenderer's request handling, without a browser."""
 
 import json
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ from datashader_bokeh.wire import (
     encode_aggregate,
     has_zstd,
     read_header,
+    to_deflate,
     with_id,
 )
 
@@ -196,3 +198,176 @@ def test_shared_zstd_fixtures_stdlib(case, monkeypatch):
 
     monkeypatch.setattr(wire, "_zstd_backend", lambda: ("stdlib", stdlib_zstd))
     test_shared_fixtures(case)
+
+
+def _backends():
+    out = []
+    try:
+        import datashader_rs
+
+        out.append(pytest.param(("datashader_rs", datashader_rs), id="datashader_rs"))
+    except ImportError:
+        out.append(pytest.param(None, id="datashader_rs", marks=pytest.mark.skip("datashader-rs not installed")))
+    try:
+        from compression import zstd
+
+        out.append(pytest.param(("stdlib", zstd), id="stdlib"))
+    except ImportError:
+        out.append(pytest.param(None, id="stdlib", marks=pytest.mark.skip("compression.zstd needs Python 3.14+")))
+    return out
+
+
+@pytest.fixture(params=_backends())
+def zstd_backend(request, monkeypatch):
+    """Forces one zstd backend in datashader_bokeh.wire."""
+    import datashader_bokeh.wire as wire
+
+    monkeypatch.setattr(wire, "_zstd_backend", lambda: request.param)
+    return request.param[0]
+
+
+ZSTD_FRAMES = json.loads((FIXTURES / "zstd-frames.json").read_text()) if FIXTURES.exists() else []
+
+
+@pytest.mark.parametrize("case", ZSTD_FRAMES, ids=[c["name"] for c in ZSTD_FRAMES])
+def test_zstd_frames(case, zstd_backend):
+    """Wrong content sizes and checksums, in the first or a later frame, are rejected."""
+    buf = bytes.fromhex(case["frame"])
+    if case["valid"]:
+        assert decode_aggregate(buf)[1].reshape(-1).tolist() == case["values"]
+    else:
+        with pytest.raises(ValueError):
+            decode_aggregate(buf)
+
+
+def _patched(buf, offset, fmt, value):
+    out = bytearray(buf)
+    struct.pack_into(fmt, out, offset, value)
+    return bytes(out)
+
+
+@pytest.mark.parametrize("codec", ["none", "deflate", "zstd"])
+def test_rejects_invalid_frames(codec, zstd_backend):
+    """The checks of docs/aggregate-wire-format.md's Validation section, for each codec and
+    zstd backend: the pure-numpy decoder rejects what datashader_rs rejects."""
+    import zlib
+
+    counts = np.arange(1, 7, dtype=np.uint32).reshape(2, 3)
+    buf = encode_aggregate(counts, "count", (0, 1), (0, 1), codec=codec)
+    assert decode_aggregate(buf)[1].tolist() == counts.tolist()
+    payload = len(buf) - 96
+    bad = {
+        "payload_bytes past the end": _patched(buf, 88, "<Q", payload + 1),
+        "unknown filter bit": _patched(buf, 11, "<B", SHUFFLE | 128),
+        "float32 counts": _patched(buf, 9, "<B", 1),
+        "unknown dtype": _patched(buf, 9, "<B", 3),
+        "unknown codec": _patched(buf, 10, "<B", 3),
+        "unknown reduction": _patched(buf, 8, "<B", 11),
+        "delta on a mean": _patched(
+            _patched(_patched(_patched(buf, 8, "<B", 4), 9, "<B", 2), 11, "<B", 3), 80, "<Q", 48
+        ),
+        "ncat on a count": _patched(buf, 20, "<I", 2),
+        "raw_bytes off the shape": _patched(buf, 80, "<Q", 4 * 6 + 4),
+        "header_bytes short": _patched(buf, 6, "<H", 90),
+        "over the size cap": _patched(
+            _patched(_patched(buf, 12, "<I", 2**16), 16, "<I", 2**15 + 1), 80, "<Q", 4 * 2**16 * (2**15 + 1)
+        ),
+        "truncated": buf[:-1],
+    }
+    for name, frame in bad.items():
+        with pytest.raises(ValueError):
+            decode_aggregate(frame)
+            pytest.fail(name)
+    if codec == "none":
+        return
+    # A payload that decodes to more than raw_bytes, or stops short of it.
+    big = encode_aggregate(np.ones((4, 3), np.uint32), "count", (0, 1), (0, 1), codec=codec)
+    small = encode_aggregate(np.ones((1, 3), np.uint32), "count", (0, 1), (0, 1), codec=codec)
+    for other in (big, small):
+        frame = buf[:80] + struct.pack("<QQ", 24, len(other) - 96) + other[96:]
+        with pytest.raises(ValueError, match="decodes to|more than|expected"):
+            decode_aggregate(frame)
+    # A bomb: 64 MiB of zeros behind a 24-byte header is rejected without inflating all of it.
+    zeros = bytes(1 << 26)
+    if codec == "deflate":
+        bomb = zlib.compress(zeros, 9)
+    else:
+        bomb = encode_aggregate(np.zeros((1 << 12, 1 << 12), np.uint32), "count", (0, 1), (0, 1), codec="zstd")[96:]
+    frame = buf[:80] + struct.pack("<QQ", 24, len(bomb)) + bomb
+    with pytest.raises(ValueError, match="more than"):
+        decode_aggregate(frame)
+    # Bytes after the last zstd frame or the deflate stream.
+    trailing = buf[:88] + struct.pack("<Q", payload + 4) + buf[96:] + b"\x00\x00\x00\x00"
+    with pytest.raises(ValueError):
+        decode_aggregate(trailing)
+
+
+def test_to_deflate_keeps_metadata(zstd_backend):
+    for name in ("count_cat_zstd_frames", "count_wrapping_delta_zstd", "color_sum_zstd", "mean_f64_zstd"):
+        buf = (FIXTURES / f"{name}.dsag").read_bytes()
+        out = to_deflate(buf)
+        header, arr = decode_aggregate(out)
+        assert header["codec"] == "deflate"
+        assert out[:10] == buf[:10] and out[11:88] == buf[11:88], name
+        np.testing.assert_array_equal(arr, decode_aggregate(buf)[1])
+    plain = (FIXTURES / "count.dsag").read_bytes()
+    assert to_deflate(plain) == plain
+
+
+@pytest.mark.parametrize("site", ["answer", "preview"])
+@pytest.mark.parametrize(
+    "server_codec,codecs,expected",
+    [
+        ("deflate", None, "deflate"),
+        ("zstd", None, "deflate"),
+        ("zstd", ["deflate"], "deflate"),
+        ("deflate", ["zstd", "deflate"], "deflate"),
+        ("zstd", ["zstd", "deflate"], "zstd"),
+    ],
+)
+def test_renderer_recompresses_unnegotiated_zstd_bytes(site, server_codec, codecs, expected):
+    """Pre-encoded zstd bytes (from a cache, say) go out as zstd only to a browser that
+    negotiated it; others get the same aggregate as deflate. none and deflate bytes pass."""
+    if not has_zstd():
+        pytest.skip("zstd decoder not available")
+    zbuf = (FIXTURES / "count_zstd.dsag").read_bytes()
+    header, values = decode_aggregate(zbuf)
+    request = {"id": 9, "x_range": [0, 1], "y_range": [0, 2], "width": 5, "height": 4, "agg": "count"}
+    if codecs is not None:
+        request["codecs"] = codecs
+    sent = []
+    for buf in (zbuf, (FIXTURES / "count.dsag").read_bytes(), (FIXTURES / "sum_f32_raw.dsag").read_bytes()):
+        r = DatashaderRenderer(x="x", y="y", aggregation="server", server_codec=server_codec)
+        if site == "answer":
+            r.on_aggregate_request(lambda req, buf=buf: buf)
+        else:
+            r.on_aggregate_request(lambda req: None, preview=lambda req, buf=buf: buf)
+        r.set_from_json("aggregate_request", request)
+        sent.append(r.aggregate_response)
+    got, arr = decode_aggregate(sent[0])
+    assert got["codec"] == expected and got["id"] == 9
+    assert {k: v for k, v in got.items() if k not in ("codec", "id", "payload_bytes")} == {
+        k: v for k, v in header.items() if k not in ("codec", "id", "payload_bytes")
+    }
+    np.testing.assert_array_equal(arr, values)
+    assert read_header(sent[1])["codec"] == "deflate" and read_header(sent[2])["codec"] == "none"
+
+
+@pytest.mark.parametrize("site", ["answer", "preview"])
+def test_renderer_zstd_bytes_without_a_decoder(site, monkeypatch):
+    """Without a zstd decoder in Python, unnegotiated zstd bytes are not sent: an answer raises a
+    clear error and a preview is skipped."""
+    import datashader_bokeh.wire as wire
+
+    monkeypatch.setattr(wire, "_zstd_backend", lambda: None)
+    zbuf = (FIXTURES / "count_zstd.dsag").read_bytes()
+    r = DatashaderRenderer(x="x", y="y", aggregation="server")
+    request = {"id": 9, "x_range": [0, 1], "y_range": [0, 2], "width": 5, "height": 4, "agg": "count"}
+    if site == "answer":
+        r.on_aggregate_request(lambda req: zbuf)
+        with pytest.raises(ValueError, match="did not negotiate"):
+            r._answer(request)
+    else:
+        r.on_aggregate_request(lambda req: None, preview=lambda req: zbuf)
+        r._answer(request)
+        assert r.aggregate_response is None and r.stage_counts["previews"] == 0

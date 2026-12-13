@@ -41,7 +41,7 @@ from .selection import (
     encode_selection,
     hover_response,
 )
-from .wire import CODECS, color_sums, encode_aggregate, has_zstd, sums_need_counts, with_id
+from .wire import CODECS, color_sums, encode_aggregate, has_zstd, read_header, sums_need_counts, to_deflate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
 MAX_CATEGORIES = 256
@@ -533,7 +533,10 @@ class DatashaderRenderer(Renderer):
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
         a ``(height, width)`` array (``(height, width, ncat)`` for count_cat) with row 0 at
         the bottom, such as a ``ds.Canvas`` aggregate, or bytes already encoded with
-        ``datashader_bokeh.wire``. Returning None sends nothing.
+        ``datashader_bokeh.wire``. Returning None sends nothing. Encoded bytes keep their codec,
+        except that zstd ones are recompressed with deflate unless the request has
+        ``codec: "zstd"`` (see ``server_codec``); a zstd preview that cannot be recompressed is
+        not sent.
 
         The request comes from the browser, so it is checked first: ``agg``, ``values``,
         ``category`` and ``categories`` must equal this renderer's, the ranges must be finite
@@ -793,7 +796,13 @@ class DatashaderRenderer(Renderer):
         if preview is not None:
             buf = preview(request)
             if buf is not None:
-                self.aggregate_response = with_id(buf, request["id"])
+                try:
+                    buf = self._encoded_answer(buf, request)
+                except ValueError:
+                    log.warning("DatashaderRenderer: not sending a preview", exc_info=True)
+                    buf = None
+            if buf is not None:
+                self.aggregate_response = buf
                 self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
@@ -816,7 +825,7 @@ class DatashaderRenderer(Renderer):
             while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
                 self._answer_seconds.popitem(last=False)
             if isinstance(result, bytes | bytearray | memoryview):
-                buf = with_id(result, rid)
+                buf = self._encoded_answer(result, request)
             else:
                 agg, ncat = request["agg"], None
                 if request.get("summary") == "color_sum" and np.ndim(getattr(result, "values", result)) == 3:
@@ -836,6 +845,21 @@ class DatashaderRenderer(Renderer):
             self.stage_counts["answers"] += 1
         for callback in getattr(self, "_answered_callbacks", ()):
             callback(request)
+
+    @staticmethod
+    def _encoded_answer(buf, request):
+        """Bytes a callback already encoded, with the request's id. The browser listed the
+        codecs it reads, and ``_checked_request`` set ``codec`` only if it picked zstd, so a zstd
+        frame for any other request (from a cache, say) is recompressed with deflate."""
+        if read_header(buf)["codec"] == "zstd" and request.get("codec") != "zstd":
+            try:
+                buf = to_deflate(buf)
+            except ValueError as e:
+                raise ValueError(
+                    f"the aggregate for request {request['id']} is zstd, which the browser did not "
+                    f"negotiate, and could not be recompressed with deflate: {e}"
+                ) from e
+        return with_id(buf, request["id"])
 
     def _queue_answer(self, doc, request, callback):
         state = self.__dict__.setdefault("_background", {"busy": False, "waiting": None, "pool": None})

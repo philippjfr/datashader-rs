@@ -648,7 +648,10 @@ fn deflate(raw: &[u8], level: u32) -> Vec<u8> {
 ///
 /// The output buffer is sized past the worst-case expansion so one call always completes:
 /// resuming a sync flush after the buffer filled up mid-flush is where backends have lost
-/// output (miniz_oxide did), so a piece that needs a second call falls back to serial.
+/// output (miniz_oxide did), so a piece that needs a second call falls back to serial. The
+/// worst case is not the stored-block bound: zlib-rs's level 1 (zlib-ng's quick strategy)
+/// writes incompressible bytes as fixed-Huffman literals, 9 bits for the bytes 144-255, so
+/// 1 MiB of random bytes takes about 1.05 MiB and at most 9/8 of the input.
 #[cfg(feature = "parallel")]
 fn deflate_piece(piece: &[u8], level: u32, last: bool) -> Option<Vec<u8>> {
     use flate2::{Compress, FlushCompress, Status};
@@ -659,8 +662,8 @@ fn deflate_piece(piece: &[u8], level: u32, last: bool) -> Option<Vec<u8>> {
         FlushCompress::Sync
     };
     let mut c = Compress::new(Compression::new(level), false);
-    // Stored blocks cost 5 bytes per 64 KiB; the rest covers block headers and the flush.
-    let mut out = Vec::with_capacity(piece.len() + piece.len() / 1024 + 1024);
+    // 9 bits per fixed-Huffman literal, plus block headers and the flush.
+    let mut out = Vec::with_capacity(piece.len() + piece.len() / 8 + piece.len() / 1024 + 1024);
     let status = c.compress_vec(piece, &mut out, flush).ok()?;
     let complete = c.total_in() as usize == piece.len()
         && out.len() < out.capacity()
@@ -1076,40 +1079,52 @@ mod tests {
         let serial = span_serial(DataRef::U32(&counts), ncat);
         assert_eq!(span(DataRef::U32(&counts), ncat), serial);
         assert!(serial.1 > serial.0);
-        for filters in [0, FILTER_SHUFFLE, FILTER_DELTA | FILTER_SHUFFLE] {
-            for codec in [Codec::Deflate, Codec::Zstd] {
-                let opts = EncodeOptions {
-                    codec,
-                    level: 1,
-                    filters: Some(filters),
-                };
-                let bytes = encode(&m, DataRef::U32(&counts), &opts).unwrap();
-                if codec == Codec::Deflate {
-                    // A plain zlib reader, which checks the combined Adler-32.
-                    let mut raw = Vec::new();
-                    ZlibDecoder::new(&bytes[HEADER_BYTES..])
-                        .read_to_end(&mut raw)
-                        .unwrap();
-                    assert_eq!(raw.len(), counts.len() * 4);
-                } else {
-                    let payload = &bytes[HEADER_BYTES..];
-                    let first = zstd::zstd_safe::find_frame_compressed_size(payload).unwrap();
-                    assert!(first < payload.len(), "parallel zstd writes several frames");
-                    // The pure-Rust WASM decoder reads the multi-frame parallel zstd stream too.
-                    let raw = crate::zstd_decode::decompress_zstd(
-                        &bytes[HEADER_BYTES..],
-                        counts.len() * 4,
-                    )
-                    .unwrap();
-                    assert_eq!(raw.len(), counts.len() * 4);
+        // An explicit pool, so the test does not depend on RAYON_NUM_THREADS: two threads
+        // take the parallel path, one the serial one.
+        for threads in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                for filters in [0, FILTER_SHUFFLE, FILTER_DELTA | FILTER_SHUFFLE] {
+                    for codec in [Codec::Deflate, Codec::Zstd] {
+                        let opts = EncodeOptions {
+                            codec,
+                            level: 1,
+                            filters: Some(filters),
+                        };
+                        let bytes = encode(&m, DataRef::U32(&counts), &opts).unwrap();
+                        if codec == Codec::Deflate {
+                            // A plain zlib reader, which checks the combined Adler-32.
+                            let mut raw = Vec::new();
+                            ZlibDecoder::new(&bytes[HEADER_BYTES..])
+                                .read_to_end(&mut raw)
+                                .unwrap();
+                            assert_eq!(raw.len(), counts.len() * 4);
+                        } else {
+                            let payload = &bytes[HEADER_BYTES..];
+                            let first =
+                                zstd::zstd_safe::find_frame_compressed_size(payload).unwrap();
+                            // One thread compresses serially, into one frame.
+                            assert_eq!(first < payload.len(), threads > 1, "{threads} threads");
+                            // The pure-Rust WASM decoder reads the multi-frame parallel zstd stream too.
+                            let raw = crate::zstd_decode::decompress_zstd(
+                                &bytes[HEADER_BYTES..],
+                                counts.len() * 4,
+                            )
+                            .unwrap();
+                            assert_eq!(raw.len(), counts.len() * 4);
+                        }
+                        let d = decode(&bytes).unwrap();
+                        assert_eq!(
+                            d.data,
+                            Data::U32(counts.clone()),
+                            "{codec} filters {filters}, {threads} threads"
+                        );
+                    }
                 }
-                let d = decode(&bytes).unwrap();
-                assert_eq!(
-                    d.data,
-                    Data::U32(counts.clone()),
-                    "{codec} filters {filters}"
-                );
-            }
+            });
         }
     }
 
@@ -1118,7 +1133,8 @@ mod tests {
     fn parallel_deflate_round_trips_pieces_that_overflow_a_small_buffer() {
         // About 7.6% pseudo-random bytes: each 1 MiB piece deflates to about 160 KB, past the
         // buffer an earlier version started from, which then lost output resuming the flush.
-        // Incompressible and all-zero pieces cover the extremes of the buffer size.
+        // Incompressible (xorshift32) and all-zero pieces cover the extremes of the buffer
+        // size; the last piece is half a piece.
         let n = 4 * DEFLATE_PIECE + DEFLATE_PIECE / 2;
         let sparse = (0..n as u64).map(|i| {
             let h = (i.wrapping_add(305 << 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -1128,14 +1144,28 @@ mod tests {
                 0
             }
         });
-        let noise = (0..n as u64).map(|i| (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u8);
+        let mut state = 1u32;
+        let noise = std::iter::repeat_with(|| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .take(n);
         let zeros = std::iter::repeat_n(0u8, n);
         for (name, raw) in [
             ("sparse", sparse.collect::<Vec<u8>>()),
             ("noise", noise.collect()),
             ("zeros", zeros.collect()),
         ] {
-            for level in [1, 6] {
+            for level in [1, 2, 6] {
+                for (i, piece) in raw.chunks(DEFLATE_PIECE).enumerate() {
+                    let last = (i + 1) * DEFLATE_PIECE >= raw.len();
+                    assert!(
+                        deflate_piece(piece, level, last).is_some(),
+                        "{name} piece {i} at level {level} needs a second call"
+                    );
+                }
                 let bytes = deflate_par(&raw, level).expect("every piece completes in one call");
                 let mut out = Vec::new();
                 ZlibDecoder::new(&bytes[..]).read_to_end(&mut out).unwrap();

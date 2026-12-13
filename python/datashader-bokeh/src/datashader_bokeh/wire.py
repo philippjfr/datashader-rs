@@ -107,6 +107,17 @@ def _unshuffle(raw, size):
     return np.frombuffer(raw, np.uint8).reshape(size, -1).T.tobytes()
 
 
+def _filtered(arr, filters, ncat):
+    """The bytes of ``arr`` after the delta and shuffle filters in ``filters``."""
+    flat = arr.reshape(-1)
+    if filters & DELTA:
+        stride = max(ncat, 1)
+        flat = flat.copy()
+        flat[stride:] = arr.reshape(-1)[stride:] - arr.reshape(-1)[:-stride]
+    body = flat.tobytes()
+    return _shuffle(body, arr.itemsize) if filters & SHUFFLE else body
+
+
 def color_sums(counts, colors):
     """The colour sums of a ``(height, width, ncat)`` count_cat aggregate: a ``(4, height, width)``
     uint32 array of the totals and the sums of ``count * r``, ``count * g`` and ``count * b`` over
@@ -187,15 +198,8 @@ def encode_aggregate(
         nonempty = totals[totals > 0]
     else:
         nonempty = arr[~np.isnan(arr)]
-    raw = arr.reshape(-1)
-    if filters & DELTA:
-        stride = max(ncat, 1)
-        raw = raw.copy()
-        raw[stride:] = arr.reshape(-1)[stride:] - arr.reshape(-1)[:-stride]
     vmin, vmax = (float(nonempty.min()), float(nonempty.max())) if nonempty.size else (np.nan, np.nan)
-    body = raw.tobytes()
-    if filters & SHUFFLE:
-        body = _shuffle(body, arr.itemsize)
+    body = _filtered(arr, filters, ncat)
     if codec == "deflate":
         body = zlib.compress(body, level)
     elif codec == "zstd":
@@ -224,8 +228,14 @@ def encode_aggregate(
     return header + body
 
 
+#: Largest payload a decoder accepts once decompressed, as in datashader_rs.
+MAX_RAW_BYTES = 2**31
+
+
 def read_header(buf):
-    """The header of an encoded aggregate as a dict."""
+    """The header of an encoded aggregate as a dict, checked as docs/aggregate-wire-format.md's
+    Validation section asks: known codes and filters, a dtype that suits the reduction, ``ncat``,
+    ``raw_bytes`` matching the shape and at most ``MAX_RAW_BYTES``, and the whole payload present."""
     buf = memoryview(buf).cast("B")
     if len(buf) < HEADER.size:
         raise ValueError("not a datashader aggregate (too short)")
@@ -234,15 +244,41 @@ def read_header(buf):
         raise ValueError("not a datashader aggregate (bad magic)")
     if f[1] != VERSION:
         raise ValueError(f"aggregate wire format version {f[1]} is not supported (expected {VERSION})")
+    header_bytes, reduction, dtype, codec, filters, width, height, ncat = f[2:10]
+    if header_bytes < HEADER.size or len(buf) < header_bytes:
+        raise ValueError("truncated aggregate header")
+    for name, code, names in (("reduction", reduction, REDUCTIONS), ("dtype", dtype, DTYPES), ("codec", codec, CODECS)):
+        if code >= len(names):
+            raise ValueError(f"unknown {name} code {code}")
+    agg = REDUCTIONS[reduction]
+    counts = agg in ("count", "count_cat", *PLANES)
+    if counts != (dtype == 0):
+        raise ValueError(f"{agg} aggregates cannot be {np.dtype(DTYPES[dtype])}")
+    if filters & ~(DELTA | SHUFFLE):
+        raise ValueError(f"unknown filter bits {filters:#04x}")
+    if filters & DELTA and (dtype != 0 or agg in PLANES):
+        raise ValueError(f"the delta filter does not apply to {agg} aggregates")
+    if (agg == "count_cat" or agg in PLANES) != (ncat > 0):
+        raise ValueError("ncat must be positive for count_cat, summaries and colour sums and 0 otherwise")
+    if agg in SUMMARY_PLANES and ncat > 256:
+        raise ValueError(f"a summary holds at most 256 categories, got {ncat}")
+    per_pixel = PLANES.get(agg) or max(ncat, 1)
+    expected = width * height * per_pixel * np.dtype(DTYPES[dtype]).itemsize
+    if f[17] != expected:
+        raise ValueError(f"raw_bytes is {f[17]}, expected {expected} for the shape and dtype")
+    if expected > MAX_RAW_BYTES:
+        raise ValueError(f"aggregate payload of {expected} bytes exceeds the limit of {MAX_RAW_BYTES}")
+    if f[18] > len(buf) - header_bytes:
+        raise ValueError("truncated aggregate payload")
     return {
-        "header_bytes": f[2],
-        "agg": REDUCTIONS[f[3]],
-        "dtype": DTYPES[f[4]],
-        "codec": CODECS[f[5]],
-        "filters": f[6],
-        "width": f[7],
-        "height": f[8],
-        "ncat": f[9],
+        "header_bytes": header_bytes,
+        "agg": agg,
+        "dtype": DTYPES[dtype],
+        "codec": CODECS[codec],
+        "filters": filters,
+        "width": width,
+        "height": height,
+        "ncat": ncat,
         "id": None if f[10] == NO_ID else f[10],
         "x_range": [f[11], f[12]],
         "y_range": [f[13], f[14]],
@@ -252,20 +288,68 @@ def read_header(buf):
     }
 
 
-def decode_aggregate(buf):
-    """Decodes an encoded aggregate into ``(header, array)``."""
-    header = read_header(buf)
+def _inflate(body, raw_bytes):
+    d = zlib.decompressobj()
+    try:
+        # One byte past raw_bytes, so an oversized stream is caught without inflating all of it.
+        out = d.decompress(body, raw_bytes + 1)
+    except zlib.error as e:
+        raise ValueError(f"corrupt deflate payload: {e}") from None
+    if len(out) > raw_bytes:
+        raise ValueError(f"payload decodes to more than {raw_bytes} bytes")
+    if not d.eof:
+        raise ValueError("corrupt deflate payload: truncated stream")
+    if d.unused_data:
+        raise ValueError("corrupt deflate payload: bytes after the end of the stream")
+    return out
+
+
+def _unzstd(mod, body, raw_bytes):
+    """Decompresses every frame of a zstd stream with ``compression.zstd``, reading at most one
+    byte past ``raw_bytes``."""
+    if not body:
+        raise ValueError("corrupt zstd payload: empty stream")
+    limit = raw_bytes + 1
+    out = bytearray()
+    try:
+        while body:
+            d = mod.ZstdDecompressor()
+            out += d.decompress(body, max_length=limit - len(out))
+            while not d.eof:
+                if len(out) > raw_bytes:
+                    raise ValueError(f"payload decodes to more than {raw_bytes} bytes")
+                if d.needs_input:
+                    raise ValueError("corrupt zstd payload: truncated stream")
+                out += d.decompress(b"", max_length=limit - len(out))
+            if len(out) > raw_bytes:
+                raise ValueError(f"payload decodes to more than {raw_bytes} bytes")
+            body = d.unused_data
+    except mod.ZstdError as e:
+        raise ValueError(f"corrupt zstd payload: {e}") from None
+    return bytes(out)
+
+
+def _payload(buf, header):
+    """The payload of a checked frame, decompressed but still filtered."""
     start = header["header_bytes"]
     body = bytes(memoryview(buf).cast("B")[start : start + header["payload_bytes"]])
     if header["codec"] == "deflate":
-        body = zlib.decompress(body)
+        body = _inflate(body, header["raw_bytes"])
     elif header["codec"] == "zstd":
+        body = _unzstd(_need_zstd()[1], body, header["raw_bytes"])
+    if len(body) != header["raw_bytes"]:
+        raise ValueError(f"payload decodes to {len(body)} bytes, expected {header['raw_bytes']}")
+    return body
+
+
+def decode_aggregate(buf):
+    """Decodes an encoded aggregate into ``(header, array)``."""
+    header = read_header(buf)
+    if header["codec"] == "zstd":
         kind, mod = _need_zstd()
         if kind == "datashader_rs":
             return header, mod.decode_aggregate(bytes(buf))[0]
-        body = mod.decompress(body)
-    if len(body) != header["raw_bytes"]:
-        raise ValueError(f"payload decodes to {len(body)} bytes, expected {header['raw_bytes']}")
+    body = _payload(buf, header)
     dtype = np.dtype(header["dtype"])
     if header["filters"] & SHUFFLE:
         body = _unshuffle(body, dtype.itemsize)
@@ -278,6 +362,22 @@ def decode_aggregate(buf):
     else:
         shape = (header["height"], header["width"]) + ((header["ncat"],) if header["ncat"] else ())
     return header, flat.reshape(shape)
+
+
+def to_deflate(buf, level=1):
+    """An encoded aggregate with a zstd payload recompressed with deflate; every other header
+    field, the filters included, is kept. Other codecs are returned unchanged."""
+    header = read_header(buf)
+    if header["codec"] != "zstd":
+        return bytes(buf)
+    # Decoding and filtering again gives the same payload bytes as before the zstd stage.
+    _, arr = decode_aggregate(buf)
+    body = _filtered(np.ascontiguousarray(arr, dtype=header["dtype"]), header["filters"], header["ncat"])
+    body = zlib.compress(body, level)
+    out = bytearray(memoryview(buf).cast("B")[: header["header_bytes"]])
+    out[10] = CODECS.index("deflate")
+    struct.pack_into("<Q", out, 88, len(body))
+    return bytes(out) + body
 
 
 def with_id(buf, id):

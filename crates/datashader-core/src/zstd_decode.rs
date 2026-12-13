@@ -29,6 +29,11 @@ pub fn decompress_zstd_into(mut src: &[u8], dst: &mut [u8]) -> Result<(), String
             src = &src[8 + len..];
             continue;
         }
+        // Frame header descriptor: a content size is present when its flag is non-zero or the
+        // frame is single-segment. ruzstd reports an absent size as 0, so this tells them apart.
+        let descriptor = src.get(4).copied().unwrap_or(0);
+        let has_content_size = descriptor & 0xC0 != 0 || descriptor & 0x20 != 0;
+        let start = written;
         let mut dec = StreamingDecoder::new_with_decoder(src, &mut frame)
             .map_err(|e| format!("corrupt zstd payload: {e}"))?;
         while written < dst.len() {
@@ -47,6 +52,19 @@ pub fn decompress_zstd_into(mut src: &[u8], dst: &mut [u8]) -> Result<(), String
             Err(e) => return Err(format!("corrupt zstd payload: {e}")),
         }
         src = dec.into_inner();
+        // ruzstd checks neither the declared content size nor the checksum; libzstd does.
+        let produced = (written - start) as u64;
+        if has_content_size && frame.content_size() != produced {
+            return Err(format!(
+                "corrupt zstd payload: frame declares {} bytes but holds {produced}",
+                frame.content_size()
+            ));
+        }
+        if let Some(stored) = frame.get_checksum_from_data() {
+            if frame.get_calculated_checksum() != Some(stored) {
+                return Err("corrupt zstd payload: frame checksum mismatch".into());
+            }
+        }
     }
     if written != dst.len() {
         return Err(format!(

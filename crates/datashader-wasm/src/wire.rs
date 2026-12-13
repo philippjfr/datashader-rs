@@ -71,7 +71,7 @@ pub unsafe extern "C" fn ds_zstd_free(ptr: *mut u8, size: usize) {
 ///
 /// # Safety
 /// `src_ptr` must be valid for reads of `src_len` bytes, `dst_ptr` for writes of `dst_len`
-/// bytes, and `err_ptr` for writes of `err_cap` bytes; none of the ranges may overlap.
+/// bytes (which need not be initialized), and `err_ptr` for writes of `err_cap` bytes; none of the ranges may overlap.
 #[no_mangle]
 pub unsafe extern "C" fn ds_zstd_decompress(
     src_ptr: *const u8,
@@ -94,10 +94,15 @@ pub unsafe extern "C" fn ds_zstd_decompress(
     } else {
         unsafe { std::slice::from_raw_parts(src_ptr, src_len) }
     };
+    // `ds_zstd_alloc` hands out uninitialized memory and `Read::read` needs initialized bytes,
+    // so the destination is zeroed before it becomes a slice.
     let dst = if dst_len == 0 {
         &mut []
     } else {
-        unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) }
+        unsafe {
+            std::ptr::write_bytes(dst_ptr, 0, dst_len);
+            std::slice::from_raw_parts_mut(dst_ptr, dst_len)
+        }
     };
     match decompress_zstd_into(src, dst) {
         Ok(()) => 0,
@@ -140,6 +145,28 @@ mod tests {
             let msg = std::str::from_utf8(std::slice::from_raw_parts(err, n as usize)).unwrap();
             assert!(msg.contains("expected 4"), "{msg}");
             ds_zstd_free(dst, 4);
+
+            // A reused destination: decode [1], free it, then decode into a fresh allocation of
+            // the same size, and a short destination for a 4-byte frame reports the overflow.
+            let one = [
+                0x28u8, 0xb5, 0x2f, 0xfd, 0x20, 0x04, 0x21, 0x00, 0x00, 1, 0, 0, 0,
+            ];
+            let src1 = ds_zstd_alloc(one.len());
+            std::ptr::copy_nonoverlapping(one.as_ptr(), src1, one.len());
+            for _ in 0..2 {
+                let dst = ds_zstd_alloc(4);
+                std::ptr::write_bytes(dst, 0xAB, 4);
+                assert_eq!(ds_zstd_decompress(src1, one.len(), dst, 4, err, 256), 0);
+                assert_eq!(std::slice::from_raw_parts(dst, 4), &[1, 0, 0, 0]);
+                ds_zstd_free(dst, 4);
+            }
+            let short = ds_zstd_alloc(2);
+            let n = ds_zstd_decompress(src1, one.len(), short, 2, err, 256);
+            assert!(n > 0);
+            let msg = std::str::from_utf8(std::slice::from_raw_parts(err, n as usize)).unwrap();
+            assert!(msg.contains("more than 2"), "{msg}");
+            ds_zstd_free(short, 2);
+            ds_zstd_free(src1, one.len());
             ds_zstd_free(src, empty_frame.len());
             ds_zstd_free(err, 256);
         }

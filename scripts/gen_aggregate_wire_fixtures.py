@@ -7,6 +7,10 @@ the format; the encoder is deterministic, so unchanged code rewrites identical f
 Cases with `frames` in the manifest hold a zstd payload split into that many independently
 compressed frames, as the parallel encoder writes for large payloads; the re-encode tests
 skip their byte comparison, since a small payload re-encodes as one frame.
+
+`zstd-frames.json` holds hand-built zstd frames that every decoder must accept or reject
+alike: frames whose declared content size or checksum disagrees with their content (in the
+first or a later frame), and valid controls with a checksum or without a content size.
 """
 
 import json
@@ -70,6 +74,81 @@ def split_frames(data, agg, reduction, x_range, y_range, opts, frames):
     return data[:88] + struct.pack("<Q", len(payload)) + payload
 
 
+def xxh64(data, seed=0):
+    """XXH64 of up to 31 bytes, all a frame checksum below needs."""
+    assert len(data) < 32
+    m = 2**64 - 1
+    p1, p2, p3, p4, p5 = (
+        11400714785074694791,
+        14029467366897019727,
+        1609587929392839161,
+        9650029242287828579,
+        2870177450012600261,
+    )
+
+    def rotl(x, r):
+        return ((x << r) | (x >> (64 - r))) & m
+
+    h = (seed + p5 + len(data)) & m
+    i = 0
+    while i + 8 <= len(data):
+        k = rotl(int.from_bytes(data[i : i + 8], "little") * p2 & m, 31) * p1 & m
+        h = (rotl(h ^ k, 27) * p1 + p4) & m
+        i += 8
+    if i + 4 <= len(data):
+        h = (rotl(h ^ (int.from_bytes(data[i : i + 4], "little") * p1 & m), 23) * p2 + p3) & m
+        i += 4
+    for b in data[i:]:
+        h = rotl(h ^ (b * p5 & m), 11) * p1 & m
+    h = (h ^ (h >> 33)) * p2 & m
+    h = (h ^ (h >> 29)) * p3 & m
+    return h ^ (h >> 32)
+
+
+def zstd_frame(data, content_size="exact", checksum=None):
+    """A zstd frame holding `data` in one raw block. `content_size` is "exact", None (absent)
+    or a declared size; `checksum` is None (absent), "exact" or a 32-bit value."""
+    if content_size is None:
+        # No single-segment flag and no content size: a window descriptor (1 KiB) instead.
+        descriptor, extra = 0x00, b"\x00"
+    else:
+        size = len(data) if content_size == "exact" else content_size
+        assert size < 256
+        descriptor, extra = 0x20, bytes([size])
+    if checksum is not None:
+        descriptor |= 0x04
+    block = ((len(data) << 3) | 1).to_bytes(3, "little")
+    out = (0xFD2FB528).to_bytes(4, "little") + bytes([descriptor]) + extra + block + data
+    if checksum is not None:
+        value = xxh64(data) & 0xFFFFFFFF if checksum == "exact" else checksum
+        out += value.to_bytes(4, "little")
+    return out
+
+
+def zstd_frame_cases():
+    """Unfiltered u32 count frames of [1] or [1, 2] with hand-built zstd payloads."""
+    one, two = (1).to_bytes(4, "little"), (2).to_bytes(4, "little")
+    good = zstd_frame(one, checksum="exact")
+    bad_sum = (xxh64(two) & 0xFFFFFFFF) ^ 1
+    cases = [
+        ("checksum", [zstd_frame(one, checksum="exact")], [1], True),
+        ("no_content_size", [zstd_frame(one, content_size=None)], [1], True),
+        ("two_checksummed", [good, zstd_frame(two, checksum="exact")], [1, 2], True),
+        ("content_size_too_large", [zstd_frame(one, content_size=5)], [1], False),
+        ("content_size_zero", [zstd_frame(one, content_size=0)], [1], False),
+        ("bad_checksum", [zstd_frame(one, checksum=0)], [1], False),
+        ("later_content_size_too_small", [good, zstd_frame(two, content_size=3)], [1, 2], False),
+        ("later_bad_checksum", [good, zstd_frame(two, checksum=bad_sum)], [1, 2], False),
+    ]
+    for name, frames, values, valid in cases:
+        payload = b"".join(frames)
+        arr = np.array([values], dtype=np.uint32)
+        header = bytearray(encode_aggregate(arr, "count", (0, 1), (0, 1), id=1, codec="none", filters=0)[:96])
+        header[10] = 2
+        header[88:96] = struct.pack("<Q", len(payload))
+        yield {"name": name, "valid": valid, "values": values, "frame": (bytes(header) + payload).hex()}
+
+
 def jsonable(v):
     return None if isinstance(v, float) and math.isnan(v) else v
 
@@ -113,6 +192,8 @@ def main():
         )
     lines = ",\n".join(" " + json.dumps(entry) for entry in manifest)
     (OUT / "manifest.json").write_text("[\n" + lines + "\n]\n")
+    lines = ",\n".join(" " + json.dumps(entry) for entry in zstd_frame_cases())
+    (OUT / "zstd-frames.json").write_text("[\n" + lines + "\n]\n")
 
 
 if __name__ == "__main__":

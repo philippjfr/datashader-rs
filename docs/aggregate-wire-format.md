@@ -94,12 +94,16 @@ Deflate is the default codec, since every browser decodes it natively. Browsers 
 only through datashader-wasm, so a server uses it only when the client says it can read it.
 
 In datashader-bokeh's server mode the browser adds `codecs` to each `aggregate_request`, the
-codecs it can decode in order of preference: `["zstd", "deflate"]` once the datashader-wasm
-decoder has loaded, `["deflate"]` otherwise. The renderer answers with zstd only when
-`DatashaderRenderer(server_codec="zstd")` opts in, the request lists `"zstd"` and Python has
-a zstd encoder (datashader-rs or Python 3.14's `compression.zstd`); otherwise with deflate.
-When it picks zstd it passes `codec: "zstd"` to the aggregation callback in the request;
-otherwise the request has no `codec` and its `codecs` leave out `"zstd"`.
+codecs it can decode in order of preference. It sends `["zstd", "deflate"]` only when the
+renderer opts in with `DatashaderRenderer(server_codec="zstd")` and the datashader-wasm
+decoder has loaded, and `["deflate"]` otherwise; with the default `server_codec` it never
+loads the decoder. The renderer answers with zstd only when it opted in, the request lists
+`"zstd"` and Python has a zstd encoder (datashader-rs or Python 3.14's `compression.zstd`);
+otherwise with deflate. When it picks zstd it passes `codec: "zstd"` to the aggregation
+callback in the request; otherwise the request has no `codec` and its `codecs` leave out
+`"zstd"`. Bytes an aggregation or preview callback returns already encoded keep their codec,
+except that zstd bytes for a request without `codec: "zstd"` (from a cache of frames, say)
+are recompressed with deflate, with every other header field kept.
 
 `AggregationService` (and `ParquetAggregationService`) treat requests as untrusted and follow
 the same rule. zstd goes only to a request whose `codecs` lists `"zstd"`: a service built with
@@ -108,10 +112,11 @@ request with `codec: "zstd"` and `"zstd"` in `codecs` gets zstd from a service o
 Every other `codec` value on a request is ignored, so a client can never ask for `"none"`.
 
 zstd stays opt-in. It makes payloads 1-27% smaller and is faster to encode, but in Chromium
-the WASM decoder takes about twice as long as `DecompressionStream('deflate')`, which costs
-more than the saved bytes on links of 100 Mbit/s and faster. It breaks even between about
-27 Mbit/s (count_cat) and 95 Mbit/s (mean f64), depending on the frame, and it wins for
-Python clients. The WASM decoder also decodes into WebAssembly memory, which never shrinks: after a
+the WASM decoder takes about twice as long as `DecompressionStream('deflate')`. At 1600x1200
+that costs more than the saved bytes on links of 100 Mbit/s and faster for every measured
+frame: zstd breaks even between about 27 Mbit/s (count_cat) and 95 Mbit/s (mean f64). At
+800x600, where both codecs encode on one thread, zstd wins at 100 Mbit/s on count and mean
+frames and loses on count_cat and color_sum. It wins for Python clients. The WASM decoder also decodes into WebAssembly memory, which never shrinks: after a
 zstd frame the page keeps memory about the size of the largest decoded frame, once on the
 main thread and once in the decode Worker (about 80 MB each after a 1600x1200 count_cat frame
 of 10 categories). Deflate decodes into ordinary JS buffers.
@@ -122,7 +127,8 @@ Decoders reject a buffer whose magic, version, codes or filter bits are unknown,
 reduction and dtype do not match, whose `ncat` is non-zero for anything but count_cat and the
 summaries (or 0 for them, or above 256 for a summary), whose `raw_bytes` does not equal the size implied by the shape and dtype,
 whose payload is shorter than `payload_bytes`, or whose payload does not inflate to exactly
-`raw_bytes`. Payloads above 2^31 bytes are rejected before any allocation, and inflation
+`raw_bytes`. zstd decoders also reject a frame whose output differs from its declared content
+size, or whose checksum, when present, does not match. Payloads above 2^31 bytes are rejected before any allocation, and inflation
 stops as soon as the output passes `raw_bytes`.
 
 ## Versioning

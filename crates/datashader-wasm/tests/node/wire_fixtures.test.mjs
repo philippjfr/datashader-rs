@@ -101,3 +101,32 @@ test('decompressZstd rejects corrupt, truncated, and wrong-size streams', () => 
   assert.throws(() => ds.decompressZstd(payload, rawBytes + 4), /expected/);
   assert.throws(() => decompressRawAbi(payload, rawBytes - 4), /more than/);
 });
+
+// Hand-built frames that libzstd and every other decoder accept or reject alike.
+const zstdFrames = JSON.parse(readFileSync(new URL('zstd-frames.json', fixtures), 'utf8'));
+for (const c of zstdFrames) {
+  test(`zstd frame ${c.name} is ${c.valid ? 'accepted' : 'rejected'}`, () => {
+    const buf = Buffer.from(c.frame, 'hex');
+    const rawBytes = Number(buf.readBigUInt64LE(80));
+    const payload = buf.subarray(96);
+    if (c.valid) {
+      const expected = new Uint8Array(Uint32Array.from(c.values).buffer);
+      assert.deepEqual(ds.decompressZstd(payload, rawBytes), expected);
+      assert.deepEqual(decompressRawAbi(payload, rawBytes), expected);
+    } else {
+      assert.throws(() => ds.decompressZstd(payload, rawBytes), /corrupt zstd/);
+      assert.throws(() => decompressRawAbi(payload, rawBytes), /corrupt zstd/);
+    }
+  });
+}
+
+test('the raw ABI decodes into reused memory and reports short output', () => {
+  const buf = readFileSync(new URL('count_cat_zstd_frames.dsag', fixtures));
+  const rawBytes = Number(buf.readBigUInt64LE(80));
+  const payload = buf.subarray(96);
+  const first = decompressRawAbi(payload, rawBytes);
+  // The freed buffers are handed out again, now holding the previous output.
+  for (let i = 0; i < 3; i++) assert.deepEqual(decompressRawAbi(payload, rawBytes), first);
+  assert.throws(() => decompressRawAbi(payload, rawBytes - 1), /more than/);
+  assert.deepEqual(decompressRawAbi(payload, rawBytes), first);
+});

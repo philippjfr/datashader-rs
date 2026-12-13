@@ -362,6 +362,7 @@ function decodeWorker() {
 const inflate = (${inflate});
 const unshuffle = (${unshuffle});
 const zstd = (${makeWorkerZstd})();
+self.addEventListener('messageerror', () => self.postMessage({ messageError: true }));
 self.onmessage = async (e) => {
   const { id, payload, plan, wasm } = e.data;
   try {
@@ -386,47 +387,70 @@ self.onmessage = async (e) => {
   const pending = new Map();
   let next = 0;
   let wasmSent = false;
+  let wasmBroken = false;
+  let disabled = false;
   const failAll = (/** @type {string} */ msg) => {
     for (const { reject } of pending.values()) reject(new Error(msg));
     pending.clear();
   };
+  // Pending jobs fail with "aggregate decode worker failed" and decode on the calling thread,
+  // as do later calls.
+  const disable = (/** @type {string} */ why) => {
+    disabled = true;
+    if (sharedWorker === api) sharedWorker = null;
+    failAll(`aggregate decode worker failed: ${why}`);
+    w.terminate();
+  };
   w.onmessage = (e) => {
-    const { id, raw, error } = e.data;
+    const { id, raw, error, messageError } = e.data;
+    // The worker could not deserialize a request, and cannot tell which.
+    if (messageError) return disable('it could not read a request');
     const job = pending.get(id);
     if (!job) return;
     pending.delete(id);
     if (error) job.reject(new Error(error));
     else job.resolve(new Uint8Array(raw));
   };
+  // A reply that cannot be deserialized here names no job either. (Chromium has no
+  // onmessageerror on Worker, so this is a listener.)
+  w.addEventListener('messageerror', () => disable('a reply could not be read'));
   w.onerror = (e) => {
     e.preventDefault?.();
-    // A worker that cannot start (blocked by a CSP, say) fails every job; later calls decode
-    // on the calling thread.
-    sharedWorker = null;
-    failAll(`aggregate decode worker failed: ${e.message ?? e}`);
-    w.terminate();
+    // A worker that cannot start (blocked by a CSP, say).
+    disable(e.message ?? String(e));
   };
-  sharedWorker = {
+  const api = {
     decode(payload, p, compiled, zstdFallback) {
+      const local = () => decodePayload(payload, p, inflate, zstdFallback, unshuffle);
+      // The module could not be sent: zstd decodes here, deflate still in the worker.
+      if (disabled || (compiled && wasmBroken)) return local();
       const id = next++;
       // A copy: the caller's buffer (a Bokeh property, say) must stay usable.
       const copy = payload.slice();
       const msg = { id, payload: copy, plan: p };
-      if (compiled && !wasmSent) {
-        msg.wasm = compiled;
-        wasmSent = true;
-      }
+      const withWasm = Boolean(compiled && !wasmSent);
+      if (withWasm) msg.wasm = compiled;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        w.postMessage(msg, [copy.buffer]);
+        try {
+          w.postMessage(msg, [copy.buffer]);
+        } catch (err) {
+          // A DataCloneError, say, for a module this browser won't share with workers.
+          pending.delete(id);
+          const why = `could not send a job: ${err instanceof Error ? err.message : err}`;
+          if (withWasm) wasmBroken = true;
+          else disable(why);
+          reject(new Error(`aggregate decode worker failed: ${why}`));
+          return;
+        }
+        if (withWasm) wasmSent = true;
       }).catch((err) => {
         // Decode here if the worker went away; a corrupt payload fails here too.
-        if (String(err?.message).startsWith('aggregate decode worker failed')) {
-          return decodePayload(payload, p, inflate, zstdFallback, unshuffle);
-        }
+        if (String(err?.message).startsWith('aggregate decode worker failed')) return local();
         throw err;
       });
     },
   };
+  sharedWorker = api;
   return sharedWorker;
 }
