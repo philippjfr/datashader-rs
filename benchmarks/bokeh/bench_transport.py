@@ -1,7 +1,7 @@
-"""Measure per-frame server transport latency for datashader-bokeh vs plain HTTP.
+"""Measure per-frame server transport latency for datashader-bokeh vs HTTP and raw WebSocket.
 
 Runs a real Bokeh server (same Tornado stack as ``bokeh serve``) and drives headless Chromium
-via Playwright over localhost and CDP-throttled links (e.g. 100 Mbit/s and 20 Mbit/s) on a
+via Playwright over localhost and a rate-limited TCP proxy (e.g. 100 Mbit/s and 20 Mbit/s) on a
 synthetic 5-category Gaussian mixture (census-like) at 1e6 and 1e7 points, 800x600 and
 1600x1200 frames, and reductions ``count``, ``mean``, ``count_cat`` and ``color_sum``.
 
@@ -13,25 +13,29 @@ What it measures:
 2. How Bokeh ships ``Bytes`` (``aggregate_response``): verified from CDP WebSocket frames
    (4 text frames + 1 binary opcode-2 frame, no base64) and Tornado's ``_wire_bytes_out`` vs
    DSAG v1 payload size.
-3. A plain HTTP comparison prototype on the same Tornado server (``POST /bench/aggregate`` via
-   ``extra_patterns``) fetched with ``fetch()`` and decoded/shaded with the same datashader-js
-   functions.
+3. Plain HTTP and binary WebSocket controls on the same Tornado server. Both replay the
+   renderer's requests and decode and shade the results with datashader-js.
 4. Server-side costs Bokeh adds while sending an answer: ``ServerSession._lock`` hold time and
    concurrent callback blocking (``background=True`` and ``background=False``), GIL pause
-   jitter during aggregate/encode vs Bokeh send, and live/peak memory of ``Bytes`` buffers.
+   jitter during aggregate/encode vs Bokeh send, retained buffers and an emulated frame copy.
+5. On localhost, a second Bokeh pass that starts shading straight from ``on_response()``
+   instead of waiting for a repaint, to measure what removing that paint hop would save.
 
-Run from the repository root (with ``pixi run build`` and ``pixi run build-js`` done) under
-the exclusive browser lock:
+The proxy shaper paces every byte the server sends to Chromium over real TCP, so HTTP, raw
+WebSocket and Bokeh WebSocket all see the same backpressure. ``--shaper cdp`` uses Chromium's
+``Network.emulateNetworkConditions`` instead, which does not pace WebSocket frames like a real
+link (some frames beat the payload/rate floor).
 
-    scripts/browser-lock.sh --exclusive scripts/to.sh 1800 \\
-        pixi run --frozen python benchmarks/bokeh/bench_transport.py \\
+Run from the repository root after ``pixi run build``. The task takes the exclusive browser
+lock and sets a one-hour timeout. Use --frames-out PATH for the full per-frame trace.
+
+    scripts/check-mem.sh 8 && pixi run --frozen bench-transport --shaper proxy \\
         --out docs/notes/data/transport_latency_results.json
 
 A fast smoke run:
 
-    scripts/browser-lock.sh --exclusive scripts/to.sh 300 \\
-        pixi run --frozen python benchmarks/bokeh/bench_transport.py \\
-        --sizes 100000 --frames 800x600 --reductions count --mbits 0 --repeats 2
+    pixi run --frozen bench-transport --sizes 100000 --frames 800x600 \\
+        --reductions count --mbits 0 20 --repeats 2
 
 Print Markdown tables from a saved JSON file:
 
@@ -48,6 +52,7 @@ import gc
 import json
 import os
 import platform
+import socket
 import statistics
 import struct
 import subprocess
@@ -56,6 +61,8 @@ import threading
 import time
 import tracemalloc
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +94,280 @@ VIEW_OFFSETS = (
     (-0.02, -0.03, 0.96),
     (0.05, -0.01, 0.95),
 )
+
+
+# ---------------------------------------------------------------------------
+# Browser instrumentation JS (performance.mark, no changes to production code)
+# ---------------------------------------------------------------------------
+
+INSTRUMENT_JS = """() => {
+  const walk = (v) => {
+    if (v.renderer_views) {
+      const r = [...v.renderer_views.values()].find(x => x.stats)
+      if (r) return {view: v, r}
+    }
+    for (const c of (v.child_views ?? [])) { const f = walk(c); if (f) return f }
+    return null
+  }
+  let found = null
+  for (const v of [...Bokeh.index]) { found = walk(v); if (found) break }
+  if (!found) throw new Error("DatashaderRendererView not found")
+  window.__ds = () => found
+
+  const {r} = found
+  const marks = new Map()
+  window.__tx_marks = marks
+  const ensure = (id) => {
+    let m = marks.get(id)
+    if (!m) { m = {id}; marks.set(id, m) }
+    return m
+  }
+
+  r.model.properties.aggregate_request.change.connect(() => {
+    const req = r.model.aggregate_request
+    if (!req) return
+    const id = req.id
+    performance.mark(`ds:req_set:${id}`)
+    const m = ensure(id)
+    m.t_req_set = performance.now()
+    m.req_width = req.width
+    m.req_height = req.height
+    m.req_summary = req.summary ?? null
+  })
+
+  // With window.__direct_render, emulate starting ds_render() from on_response() in place of
+  // its request_paint(): the repaint that on_response() asks for right after the decoded
+  // aggregate replaces the old one (drop_aggregate) is suppressed, and the shade starts at once.
+  let in_response = 0
+  let suppress_paint = false
+  const orig_request_paint = r.request_paint.bind(r)
+  r.request_paint = function() { if (!suppress_paint) orig_request_paint() }
+  const orig_drop_aggregate = r.drop_aggregate.bind(r)
+  r.drop_aggregate = function() {
+    if (in_response > 0 && window.__direct_render) {
+      suppress_paint = true
+      queueMicrotask(() => { suppress_paint = false })
+    }
+    return orig_drop_aggregate()
+  }
+  const start_shade = () => {
+    const {frame} = r.plot_view
+    const dpr = r.canvas.pixel_ratio
+    const view = {
+      xr: [frame.x_range.start, frame.x_range.end],
+      yr: [frame.y_range.start, frame.y_range.end],
+      w: Math.max(1, Math.round(frame.bbox.width*dpr)),
+      h: Math.max(1, Math.round(frame.bbox.height*dpr)),
+      dpr,
+    }
+    const key = JSON.stringify([r.server_seq, r.shade_options()])
+    if (r.aggregate != null && key != r.last_key && !r.busy) {
+      void r.ds_render(view, key)
+    } else {
+      orig_request_paint()
+    }
+  }
+
+  let pending_decode_id = null
+  const orig_on_response = r.on_response.bind(r)
+  r.on_response = async function() {
+    const buf = r.model.aggregate_response
+    const id = buf && buf.byteLength >= 32 ? Number(new DataView(buf).getBigUint64(24, true)) : null
+    if (id != null) {
+      performance.mark(`ds:resp_arrived:${id}`)
+      const m = ensure(id)
+      m.t_resp_arrived = performance.now()
+      m.resp_bytes = buf.byteLength
+      pending_decode_id = id
+    }
+    const seq = r.server_seq
+    in_response++
+    try {
+      await orig_on_response()
+    } finally {
+      in_response--
+    }
+    if (id != null) {
+      performance.mark(`ds:decoded:${id}`)
+      const m = ensure(id)
+      m.t_decoded = performance.now()
+      m.decode_ms = r.stats.decode_ms
+    }
+    if (window.__direct_render && r.server_seq != seq) start_shade()
+  }
+
+  const orig_frame_on_gpu = r.frame_on_gpu.bind(r)
+  r.frame_on_gpu = async function(aggregate) {
+    const wid = aggregate?.wire?.id != null ? Number(aggregate.wire.id) : pending_decode_id
+    const t0 = performance.now()
+    const out = await orig_frame_on_gpu(aggregate)
+    const t1 = performance.now()
+    if (wid != null) {
+      const m = ensure(wid)
+      m.t_gpu_start = t0
+      m.t_gpu_end = t1
+      m.gpu_upload_ms = t1 - t0
+      m.shaded_on_gpu = out != null
+    }
+    return out
+  }
+
+  let painting_id = null
+  let painting_frame_n = -1
+  const orig_ds_render = r.ds_render.bind(r)
+  r.ds_render = async function(view, key) {
+    const id = r.aggregate?.wire?.id != null ? Number(r.aggregate.wire.id) : pending_decode_id
+    if (id != null) {
+      performance.mark(`ds:shade_start:${id}`)
+      ensure(id).t_shade_start = performance.now()
+    }
+    await orig_ds_render(view, key)
+    if (id != null) {
+      performance.mark(`ds:shaded:${id}`)
+      const m = ensure(id)
+      m.t_shaded = performance.now()
+      m.last_ms = {...r.stats.last_ms}
+      m.frame_n = r.stats.frames
+      painting_id = id
+      painting_frame_n = r.stats.frames
+    }
+  }
+
+  const orig_paint = r._paint.bind(r)
+  r._paint = function(ctx) {
+    const before = r.stats.drawn
+    const t_paint_enter = performance.now()
+    orig_paint(ctx)
+    if (painting_id != null && r.stats.drawn >= painting_frame_n && r.stats.drawn > before) {
+      performance.mark(`ds:painted:${painting_id}`)
+      const m = ensure(painting_id)
+      m.t_paint_enter = t_paint_enter
+      m.t_painted = performance.now()
+      m.blit_ms = m.t_painted - t_paint_enter
+      m.transfer = r.model.transfer ? {...r.model.transfer} : null
+      painting_id = null
+    }
+  }
+}"""
+
+CLOCK_SYNC_JS = """async (n) => {
+  const samples = []
+  for (let i = 0; i < n; i++) {
+    const t0 = performance.now()
+    const resp = await fetch('/bench/clock', {cache: 'no-store'})
+    const body = await resp.json()
+    const t1 = performance.now()
+    const rtt = t1 - t0
+    samples.push({rtt, offset: body.server_perf_ms - (t0 + t1) / 2, t0, t1, s: body.server_perf_ms})
+  }
+  samples.sort((a, b) => a.rtt - b.rtt)
+  const best = samples[0]
+  return {offset_ms: best.offset, min_rtt_ms: best.rtt, median_rtt_ms: samples[Math.floor(samples.length / 2)].rtt}
+}"""
+
+CONTROL_BENCH_JS = """async ({kind, request}) => {
+  if (!window.__control) {
+    const ds = await import('/bench/js/datashader.js')
+    const gpuCanvas = document.createElement('canvas')
+    const outCanvas = document.createElement('canvas')
+    outCanvas.width = request.width
+    outCanvas.height = request.height
+    outCanvas.style.position = 'fixed'
+    outCanvas.style.left = '-9999px'
+    document.body.appendChild(outCanvas)
+    window.__control = {ds, gpuCanvas, outCanvas}
+  }
+  const {ds, gpuCanvas, outCanvas} = window.__control
+  const ctx = outCanvas.getContext('2d')
+  const colors = request.color_key ?? (request.agg === 'count_cat'
+    ? ds.resolveColorKey(null, request.categories.length, request.categories) : null)
+  const ws = kind === 'raw_ws'
+  if (ws && !window.__control.socket) {
+    const socket = new WebSocket(`ws://${location.host}/bench/ws`)
+    socket.binaryType = 'arraybuffer'
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve
+      socket.onerror = () => reject(new Error('WebSocket handshake failed'))
+    })
+    window.__control.socket = socket
+  }
+  const url = new URL('/bench/aggregate', location.href).href
+  if (!ws) performance.clearResourceTimings()
+  const t_req = performance.now()
+  performance.mark(`${kind}:req:${request.id}`)
+  let buf
+  if (ws) {
+    const {socket} = window.__control
+    buf = await new Promise((resolve, reject) => {
+      socket.onmessage = event => resolve(event.data)
+      socket.onclose = () => reject(new Error('WebSocket closed before response'))
+      socket.send(JSON.stringify(request))
+    })
+  } else {
+    const resp = await fetch(url, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(request), cache: 'no-store',
+    })
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    buf = await resp.arrayBuffer()
+  }
+  const t_buf = performance.now()
+  const bytes = buf.byteLength
+  performance.mark(`${kind}:buf:${request.id}`)
+  if (Number(new DataView(buf).getBigUint64(24, true)) !== request.id)
+    throw new Error('Wrong DSAG request id')
+  const agg = await ds.aggregateFromWire(buf, {worker: true, colors})
+  const t_decoded = performance.now()
+  performance.mark(`${kind}:decoded:${request.id}`)
+
+  let gpuAgg = null
+  try { gpuAgg = await ds.uploadAggregate(agg) } catch { gpuAgg = null }
+  const t_gpu = performance.now()
+
+  const opts = {
+    cmap: 'viridis',
+    how: 'eq_hist',
+    background: null,
+    colorKey: agg.agg === 'color_sum' ? null : undefined,
+    categoryNames: request.categories,
+    shading: 'mix',
+  }
+  let bitmap
+  if (gpuAgg != null) {
+    await ds.shadeToCanvas(gpuAgg, gpuCanvas, opts)
+    bitmap = await createImageBitmap(gpuCanvas)
+    gpuAgg.destroy()
+  } else {
+    bitmap = await createImageBitmap(ds.shade(agg, opts))
+  }
+  const t_shaded = performance.now()
+  performance.mark(`${kind}:shaded:${request.id}`)
+
+  // Immediate blit (what a fetch-driven renderer can do without an extra Bokeh rAF)
+  // AND next-rAF timestamp (to compare with Bokeh's rAF-scheduled paint).
+  ctx.clearRect(0, 0, outCanvas.width, outCanvas.height)
+  ctx.drawImage(bitmap, 0, 0)
+  const t_blit = performance.now()
+  const t_raf = await new Promise(resolve => requestAnimationFrame(() => resolve(performance.now())))
+  bitmap.close()
+  agg.destroy?.()
+
+  const resource = ws ? null : performance.getEntriesByName(url, 'resource').at(-1)
+  return {
+    bytes,
+    shaded_on_gpu: gpuAgg != null,
+    t_req,
+    t_buf,
+    receive_ms: ws ? null : resource.responseEnd - resource.responseStart,
+    decode_ms: t_decoded - t_buf,
+    gpu_upload_ms: t_gpu - t_decoded,
+    shade_ms: t_shaded - t_gpu,
+    blit_ms: t_blit - t_shaded,
+    raf_paint_ms: t_raf - t_shaded,
+    total_immediate_ms: t_blit - t_req,
+    total_raf_ms: t_raf - t_req,
+  }
+}"""
 
 
 # ---------------------------------------------------------------------------
@@ -158,14 +439,13 @@ def dsag_header(buf: bytes) -> dict[str, Any]:
 
 
 def run_server(n: int, port: int, value_dtype: str | None) -> None:
-    from concurrent.futures import ThreadPoolExecutor
-
     import bokeh
     import bokeh.server.session as bk_session
     from bokeh.plotting import figure
     from bokeh.server.server import Server
     from datashader_rs.server import AggregationService, data_origin
     from tornado.web import RequestHandler, StaticFileHandler
+    from tornado.websocket import WebSocketHandler
 
     from datashader_bokeh import DatashaderRenderer
 
@@ -174,20 +454,15 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
     codes = pd.Categorical.from_codes(cat, categories=CATEGORIES)
     svc = AggregationService(x, y, {"cat": codes, "v": v}, origin=origin, value_dtype=value_dtype)
 
-    # Shared per-request timing store, keyed by ("bokeh", id) or ("http", id).
     metrics_lock = threading.Lock()
     bokeh_metrics: dict[int, dict[str, Any]] = {}
-    http_metrics: dict[int, dict[str, Any]] = {}
+    controls = {"http": {}, "raw_ws": {}}
     active_sessions: list[dict[str, Any]] = []
     lock_probe_armed = {"armed": False, "bg": True, "wait_ms": None, "hold_ms": None}
 
     def record_bokeh(rid: int, **kw: Any) -> None:
         with metrics_lock:
             bokeh_metrics.setdefault(rid, {"id": rid}).update(kw)
-
-    def record_http(rid: int, **kw: Any) -> None:
-        with metrics_lock:
-            http_metrics.setdefault(rid, {"id": rid}).update(kw)
 
     def schedule_lock_wait_probe(doc) -> None:
         """Schedule a lightweight next_tick_callback right while ServerSession._lock is held."""
@@ -204,18 +479,14 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
     orig_serialize_patches = bk_session._serialize_patches
 
     def extract_req_id(message) -> int | None:
-        try:
-            for ev in message.content.get("events", ()):
-                if ev.get("kind") == "ModelChanged" and ev.get("attr") == "aggregate_request":
-                    new = ev.get("new")
-                    if isinstance(new, dict) and new.get("type") == "map":
-                        for k, val in new.get("entries", ()):
-                            if k == "id":
-                                return int(val)
-                    elif isinstance(new, dict) and "id" in new:
-                        return int(new["id"])
-        except Exception:
-            pass
+        for ev in message.content.get("events", ()):
+            if ev.get("kind") != "ModelChanged" or ev.get("attr") != "aggregate_request":
+                continue
+            new = ev.get("new")
+            if isinstance(new, dict) and new.get("type") == "map":
+                new = dict(new["entries"])
+            if isinstance(new, dict) and "id" in new:
+                return int(new["id"])
         return None
 
     def extract_resp_id(pending) -> int | None:
@@ -280,9 +551,13 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         t_send_start = time.perf_counter() * 1000.0
         wire_delta = 0
         msg_delta = 0
+        sndbuf = {}
         for message, connections in messages:
             for connection in connections:
                 ws_conn = getattr(connection._socket, "ws_connection", None)
+                sock = getattr(getattr(ws_conn, "stream", None), "socket", None)
+                if sock is not None and not sndbuf:
+                    sndbuf["so_sndbuf_before"] = sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
                 w0 = getattr(ws_conn, "_wire_bytes_out", None)
                 m0 = getattr(ws_conn, "_message_bytes_out", None)
                 await connection.send_message(message)
@@ -290,6 +565,8 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
                     wire_delta += ws_conn._wire_bytes_out - w0
                 if m0 is not None:
                     msg_delta += ws_conn._message_bytes_out - m0
+                if sock is not None and sock.fileno() != -1:
+                    sndbuf["so_sndbuf_after"] = sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
         t_send_end = time.perf_counter() * 1000.0
         record_bokeh(
             rid,
@@ -298,6 +575,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             s_ws_send_end=t_send_end,
             ws_wire_bytes=wire_delta,
             ws_message_bytes=msg_delta,
+            **sndbuf,
         )
 
     bk_session.ServerSession._handle_patch = patched_handle_patch
@@ -428,8 +706,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         active_sessions.append(entry)
         doc.on_session_destroyed(lambda _sc: active_sessions.remove(entry) if entry in active_sessions else None)
 
-    # ---- Plain HTTP handlers mounted via extra_patterns ----
-    http_pool = ThreadPoolExecutor(1, thread_name_prefix="http-aggregate")
+    control_pool = ThreadPoolExecutor(1, thread_name_prefix="control-aggregate")
 
     class ClockHandler(RequestHandler):
         def get(self):
@@ -437,44 +714,43 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             self.set_header("Cache-Control", "no-store")
             self.write(json.dumps({"server_perf_ms": time.perf_counter() * 1000.0}))
 
+    async def control_response(kind, body, send):
+        t_in = time.perf_counter() * 1000.0
+        req = json.loads(body)
+
+        def work():
+            t0 = time.perf_counter() * 1000.0
+            grid = svc.aggregate(req)
+            t1 = time.perf_counter() * 1000.0
+            buf = svc.encode(grid, req)
+            return buf, t0, t1, time.perf_counter() * 1000.0
+
+        buf, t0, t1, t2 = await asyncio.get_running_loop().run_in_executor(control_pool, work)
+        t_write = time.perf_counter() * 1000.0
+        await send(buf)
+        controls[kind][req["id"]] = {
+            "s_req_in": t_in,
+            "s_agg_start": t0,
+            "agg_ms": t1 - t0,
+            "encode_ms": t2 - t1,
+            "prep_ms": t_write - t2,
+            "s_write_start": t_write,
+            "write_ms": time.perf_counter() * 1000.0 - t_write,
+            **dsag_header(buf),
+        }
+
     class AggregateHttpHandler(RequestHandler):
         async def post(self):
-            t_in = time.perf_counter() * 1000.0
-            req = json.loads(self.request.body.decode("utf-8"))
-            rid = int(req["id"])
+            await control_response("http", self.request.body, self.send)
 
-            def work():
-                t0 = time.perf_counter() * 1000.0
-                grid = svc.aggregate(req)
-                t1 = time.perf_counter() * 1000.0
-                buf = svc.encode(grid, req)
-                t2 = time.perf_counter() * 1000.0
-                return buf, t0, t1, t2
-
-            loop = asyncio.get_running_loop()
-            buf, t0, t1, t2 = await loop.run_in_executor(http_pool, work)
-            t_write0 = time.perf_counter() * 1000.0
+        async def send(self, buf):
             self.set_header("Content-Type", "application/octet-stream")
             self.set_header("Cache-Control", "no-store")
-            self.set_header("Server-Timing", f"agg;dur={t1 - t0:.3f}, enc;dur={t2 - t1:.3f}")
-            self.write(buf)
-            await self.flush()
-            t_write1 = time.perf_counter() * 1000.0
-            hdr = dsag_header(buf)
-            record_http(
-                rid,
-                s_req_in=t_in,
-                s_agg_start=t0,
-                s_agg_end=t1,
-                s_enc_start=t1,
-                s_enc_end=t2,
-                s_write_start=t_write0,
-                s_write_end=t_write1,
-                agg_ms=t1 - t0,
-                encode_ms=t2 - t1,
-                http_write_ms=t_write1 - t_write0,
-                **hdr,
-            )
+            await self.finish(buf)
+
+    class AggregateWebSocket(WebSocketHandler):
+        async def on_message(self, message):
+            await control_response("raw_ws", message, lambda buf: self.write_message(buf, binary=True))
 
     class MetricsHandler(RequestHandler):
         def get(self):
@@ -482,7 +758,9 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             with metrics_lock:
                 data = {
                     "bokeh": dict(bokeh_metrics),
-                    "http": dict(http_metrics),
+                    **{k: dict(v) for k, v in controls.items()},
+                    "proxy_port": proxy_port,
+                    "proxy_so_rcvbuf": proxy.rcvbuf,
                     "bokeh_version": bokeh.__version__,
                     "value_dtype": str(svc.value_dtype),
                     "origin": list(origin),
@@ -491,7 +769,8 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
                 }
                 if clear:
                     bokeh_metrics.clear()
-                    http_metrics.clear()
+                    for rows in controls.values():
+                        rows.clear()
             self.set_header("Content-Type", "application/json")
             self.set_header("Cache-Control", "no-store")
             self.write(json.dumps(data))
@@ -503,6 +782,11 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             action = self.get_argument("action", "memory")
             self.set_header("Content-Type", "application/json")
             self.set_header("Cache-Control", "no-store")
+
+            if action == "rate":
+                proxy.bytes_per_second = float(self.get_argument("mbits")) * 1e6 / 8
+                self.write({"ok": True})
+                return
 
             if action == "gil_start":
                 gil_monitor.start()
@@ -568,8 +852,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
                 return
 
             if action == "send_alloc":
-                # Measure peak Python allocation of setting aggregate_response + _serialize_patches
-                # + Tornado frame construction for a synthetic DSAG buffer of `size` bytes.
+                # Trace PATCH-DOC construction and an emulated Tornado frame copy.
                 size = int(self.get_argument("size", str(2 * 1024 * 1024)))
                 if not active_sessions:
                     self.write(json.dumps({"error": "no active session"}))
@@ -620,6 +903,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
     extra_patterns = [
         (r"/bench/clock", ClockHandler),
         (r"/bench/aggregate", AggregateHttpHandler),
+        (r"/bench/ws", AggregateWebSocket),
         (r"/bench/metrics", MetricsHandler),
         (r"/bench/probe", ServerProbeHandler),
         (r"/bench/js/(.*)", StaticFileHandler, {"path": str(REPO / "js" / "datashader-js" / "src")}),
@@ -627,261 +911,25 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
+    proxy = DownloadProxy(port)
+    listener = loop.run_until_complete(asyncio.start_server(proxy.connect, "127.0.0.1", 0))
+    proxy_port = listener.sockets[0].getsockname()[1]
     server = Server(
         {"/app": make_doc},
         port=port,
         address="127.0.0.1",
-        allow_websocket_origin=[f"127.0.0.1:{port}"],
+        allow_websocket_origin=[f"127.0.0.1:{port}", f"127.0.0.1:{proxy_port}"],
         websocket_max_message_size=2**30,
         extra_patterns=extra_patterns,
     )
     server.start()
     print(f"READY port={port} n={n} value_dtype={svc.value_dtype}", flush=True)
     try:
-        loop.run_forever()
-    except KeyboardInterrupt:
-        pass
+        with suppress(KeyboardInterrupt):
+            loop.run_forever()
     finally:
+        listener.close()
         server.stop()
-
-
-# ---------------------------------------------------------------------------
-# Browser instrumentation JS (performance.mark, no changes to production code)
-# ---------------------------------------------------------------------------
-
-INSTRUMENT_JS = """() => {
-  const walk = (v) => {
-    if (v.renderer_views) {
-      const r = [...v.renderer_views.values()].find(x => x.stats)
-      if (r) return {view: v, r}
-    }
-    for (const c of (v.child_views ?? [])) { const f = walk(c); if (f) return f }
-    return null
-  }
-  let found = null
-  for (const v of [...Bokeh.index]) { found = walk(v); if (found) break }
-  if (!found) throw new Error("DatashaderRendererView not found")
-  window.__ds = () => found
-
-  const {r} = found
-  const marks = new Map()
-  window.__tx_marks = marks
-  const ensure = (id) => {
-    let m = marks.get(id)
-    if (!m) { m = {id}; marks.set(id, m) }
-    return m
-  }
-
-  r.model.properties.aggregate_request.change.connect(() => {
-    const req = r.model.aggregate_request
-    if (!req) return
-    const id = req.id
-    performance.mark(`ds:req_set:${id}`)
-    const m = ensure(id)
-    m.t_req_set = performance.now()
-    m.req_width = req.width
-    m.req_height = req.height
-    m.req_summary = req.summary ?? null
-  })
-
-  let pending_decode_id = null
-  const orig_on_response = r.on_response.bind(r)
-  r.on_response = async function() {
-    const buf = r.model.aggregate_response
-    const id = buf && buf.byteLength >= 32 ? Number(new DataView(buf).getBigUint64(24, true)) : null
-    if (id != null) {
-      performance.mark(`ds:resp_arrived:${id}`)
-      const m = ensure(id)
-      m.t_resp_arrived = performance.now()
-      m.resp_bytes = buf.byteLength
-      pending_decode_id = id
-    }
-    await orig_on_response()
-    if (id != null) {
-      performance.mark(`ds:decoded:${id}`)
-      const m = ensure(id)
-      m.t_decoded = performance.now()
-      m.decode_ms = r.stats.decode_ms
-    }
-  }
-
-  const orig_frame_on_gpu = r.frame_on_gpu.bind(r)
-  r.frame_on_gpu = async function(aggregate) {
-    const wid = aggregate?.wire?.id != null ? Number(aggregate.wire.id) : pending_decode_id
-    const t0 = performance.now()
-    const out = await orig_frame_on_gpu(aggregate)
-    const t1 = performance.now()
-    if (wid != null) {
-      const m = ensure(wid)
-      m.t_gpu_start = t0
-      m.t_gpu_end = t1
-      m.gpu_upload_ms = t1 - t0
-      m.shaded_on_gpu = out != null
-    }
-    return out
-  }
-
-  let painting_id = null
-  let painting_frame_n = -1
-  const orig_ds_render = r.ds_render.bind(r)
-  r.ds_render = async function(view, key) {
-    const id = r.aggregate?.wire?.id != null ? Number(r.aggregate.wire.id) : pending_decode_id
-    if (id != null) {
-      performance.mark(`ds:shade_start:${id}`)
-      ensure(id).t_shade_start = performance.now()
-    }
-    await orig_ds_render(view, key)
-    if (id != null) {
-      performance.mark(`ds:shaded:${id}`)
-      const m = ensure(id)
-      m.t_shaded = performance.now()
-      m.last_ms = {...r.stats.last_ms}
-      m.frame_n = r.stats.frames
-      painting_id = id
-      painting_frame_n = r.stats.frames
-    }
-  }
-
-  const orig_paint = r._paint.bind(r)
-  r._paint = function(ctx) {
-    const before = r.stats.drawn
-    const t_paint_enter = performance.now()
-    orig_paint(ctx)
-    if (painting_id != null && r.stats.drawn >= painting_frame_n && r.stats.drawn > before) {
-      performance.mark(`ds:painted:${painting_id}`)
-      const m = ensure(painting_id)
-      m.t_paint_enter = t_paint_enter
-      m.t_painted = performance.now()
-      m.blit_ms = m.t_painted - t_paint_enter
-      m.transfer = r.model.transfer ? {...r.model.transfer} : null
-      painting_id = null
-    }
-  }
-}"""
-
-CLOCK_SYNC_JS = """async (n) => {
-  const samples = []
-  for (let i = 0; i < n; i++) {
-    const t0 = performance.now()
-    const resp = await fetch('/bench/clock', {cache: 'no-store'})
-    const body = await resp.json()
-    const t1 = performance.now()
-    const rtt = t1 - t0
-    samples.push({rtt, offset: body.server_perf_ms - (t0 + t1) / 2, t0, t1, s: body.server_perf_ms})
-  }
-  samples.sort((a, b) => a.rtt - b.rtt)
-  const best = samples[0]
-  return {offset_ms: best.offset, min_rtt_ms: best.rtt, median_rtt_ms: samples[Math.floor(samples.length / 2)].rtt}
-}"""
-
-HTTP_BENCH_JS = """async (spec) => {
-  if (!window.__http_ds) {
-    window.__http_ds = await import('/bench/js/datashader.js')
-    window.__http_gpu_canvas = document.createElement('canvas')
-    window.__http_out_canvas = document.createElement('canvas')
-    window.__http_out_canvas.width = spec.width
-    window.__http_out_canvas.height = spec.height
-    window.__http_out_canvas.style.position = 'fixed'
-    window.__http_out_canvas.style.left = '-9999px'
-    document.body.appendChild(window.__http_out_canvas)
-  }
-  const ds = window.__http_ds
-  const gpuCanvas = window.__http_gpu_canvas
-  const outCanvas = window.__http_out_canvas
-  if (outCanvas.width !== spec.width || outCanvas.height !== spec.height) {
-    outCanvas.width = spec.width
-    outCanvas.height = spec.height
-  }
-  const ctx = outCanvas.getContext('2d')
-
-  const colors = spec.agg === 'count_cat' ? ds.resolveColorKey(null, spec.categories.length, spec.categories) : null
-  const body = {
-    id: spec.id,
-    x_range: spec.x_range,
-    y_range: spec.y_range,
-    width: spec.width,
-    height: spec.height,
-    agg: spec.agg,
-    column: spec.column,
-  }
-  if (spec.summary) {
-    body.summary = spec.summary
-    if (spec.summary === 'color_sum') body.color_key = colors
-  }
-
-  const t_req = performance.now()
-  performance.mark(`http:req:${spec.id}`)
-  const resp = await fetch('/bench/aggregate', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body),
-    cache: 'no-store',
-  })
-  const t_headers = performance.now()
-  const buf = await resp.arrayBuffer()
-  const t_buf = performance.now()
-  performance.mark(`http:buf:${spec.id}`)
-
-  const agg = await ds.aggregateFromWire(buf, {worker: true, colors})
-  const t_decoded = performance.now()
-  performance.mark(`http:decoded:${spec.id}`)
-
-  let gpuAgg = null
-  if (spec.use_gpu) {
-    try { gpuAgg = await ds.uploadAggregate(agg) } catch { gpuAgg = null }
-  }
-  const t_gpu = performance.now()
-
-  const opts = {
-    cmap: 'viridis',
-    how: 'eq_hist',
-    background: null,
-    colorKey: agg.agg === 'color_sum' ? null : undefined,
-    categoryNames: spec.categories,
-    shading: 'mix',
-  }
-  let bitmap
-  if (gpuAgg != null) {
-    await ds.shadeToCanvas(gpuAgg, gpuCanvas, opts)
-    bitmap = await createImageBitmap(gpuCanvas)
-    gpuAgg.destroy()
-  } else {
-    bitmap = await createImageBitmap(ds.shade(agg, opts))
-  }
-  const t_shaded = performance.now()
-  performance.mark(`http:shaded:${spec.id}`)
-
-  // Immediate blit (what a fetch-driven renderer can do without an extra Bokeh rAF)
-  // AND next-rAF timestamp (to compare with Bokeh's rAF-scheduled paint).
-  ctx.clearRect(0, 0, outCanvas.width, outCanvas.height)
-  ctx.drawImage(bitmap, 0, 0)
-  const t_blit = performance.now()
-  const t_raf = await new Promise(resolve => requestAnimationFrame(() => resolve(performance.now())))
-  bitmap.close()
-  agg.destroy?.()
-
-  return {
-    id: spec.id,
-    bytes: buf.byteLength,
-    shaded_on_gpu: gpuAgg != null,
-    t_req,
-    t_headers,
-    t_buf,
-    t_decoded,
-    t_gpu,
-    t_shaded,
-    t_blit,
-    t_raf,
-    fetch_ms: t_buf - t_req,
-    decode_ms: t_decoded - t_buf,
-    gpu_upload_ms: t_gpu - t_decoded,
-    shade_ms: t_shaded - t_gpu,
-    blit_ms: t_blit - t_shaded,
-    raf_paint_ms: t_raf - t_shaded,
-    total_immediate_ms: t_blit - t_req,
-    total_raf_ms: t_raf - t_req,
-  }
-}"""
 
 
 # ---------------------------------------------------------------------------
@@ -916,6 +964,12 @@ def start_server_proc(n: int, port: int, value_dtype: str | None) -> subprocess.
             continue
         lines.append(line)
         if line.startswith("READY "):
+
+            def drain():
+                for message in proc.stdout:
+                    sys.stderr.write(message)
+
+            threading.Thread(target=drain, daemon=True).start()
             return proc
     proc.terminate()
     raise RuntimeError("server timed out waiting for READY:\n" + "".join(lines))
@@ -924,30 +978,6 @@ def start_server_proc(n: int, port: int, value_dtype: str | None) -> subprocess.
 def http_get_json(url: str, timeout: float = 30.0) -> dict[str, Any]:
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
-
-
-def set_throttle(cdp, mbits: float, latency_ms: float = 0.0) -> None:
-    if mbits and mbits > 0:
-        rate = mbits * 1e6 / 8.0
-        cdp.send(
-            "Network.emulateNetworkConditions",
-            {
-                "offline": False,
-                "latency": latency_ms,
-                "downloadThroughput": rate,
-                "uploadThroughput": rate,
-            },
-        )
-    else:
-        cdp.send(
-            "Network.emulateNetworkConditions",
-            {
-                "offline": False,
-                "latency": 0,
-                "downloadThroughput": -1,
-                "uploadThroughput": -1,
-            },
-        )
 
 
 def view_ranges(bounds: tuple[float, float, float, float], step: int) -> tuple[list[float], list[float]]:
@@ -963,7 +993,7 @@ def view_ranges(bounds: tuple[float, float, float, float], step: int) -> tuple[l
 
 def measure_config(
     browser,
-    base_url: str,
+    link: Link,
     bounds: tuple[float, float, float, float],
     *,
     n_points: int,
@@ -973,7 +1003,8 @@ def measure_config(
     mbits: float,
     repeats: int,
 ) -> dict[str, Any]:
-    """Run Bokeh WS path and plain HTTP comparison on the same page & link profile."""
+    """Replay each Bokeh request over both controls on the same page and link."""
+    base_url = link.base_url
     pg = browser.new_page(viewport={"width": max(1800, width + 100), "height": max(1350, height + 100)})
     errors: list[str] = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -983,7 +1014,7 @@ def measure_config(
     # Note: Network.enable is intentionally NOT sent during timing runs so DevTools does not
     # base64-encode binary WebSocket frames (verified separately in inspect_wire).
 
-    app_url = f"{base_url}/app?w={width}&h={height}&agg={reduction}&bg=1"
+    app_url = f"{link.url(mbits)}/app?w={width}&h={height}&agg={reduction}&bg=1"
     pg.goto(app_url)
     pg.wait_for_function("window.Bokeh && Bokeh.index && Bokeh.index.roots.length > 0", timeout=60_000)
     pg.evaluate(INSTRUMENT_JS)
@@ -992,251 +1023,191 @@ def measure_config(
         timeout=60_000,
     )
 
-    # Align clocks while unthrottled (min RTT ~0.3-0.5 ms -> <= 0.25 ms uncertainty).
+    # Align clocks before pacing the existing Bokeh connection.
     sync_before = pg.evaluate(CLOCK_SYNC_JS, 20)
     offset_ms = sync_before["offset_ms"]
 
     # Clear server metrics collected during initial page load.
     http_get_json(f"{base_url}/bench/metrics?clear=1")
 
-    set_throttle(cdp, mbits, latency_ms=0.0)
+    def bokeh_pass():
+        requests = []
+        bokeh_frames: list[dict[str, Any]] = []
+        for step in range(repeats + 1):
+            xr, yr = view_ranges(bounds, step + 1)
+            prev_frames = pg.evaluate("() => window.__ds().r.stats.frames")
+            t_set_view = pg.evaluate(
+                """([xr, yr]) => {
+                  const {view} = window.__ds()
+                  const t = performance.now()
+                  view.frame.x_range.setv({start: xr[0], end: xr[1]})
+                  view.frame.y_range.setv({start: yr[0], end: yr[1]})
+                  return t
+                }""",
+                [xr, yr],
+            )
+            pg.wait_for_function(
+                "(n) => { const {r} = window.__ds(); return r.stats.frames > n && !r.busy && r.stats.drawn == r.stats.frames && r.has_finished() }",
+                arg=prev_frames,
+                timeout=120_000,
+            )
+            # Allow the deferred transfer property update (setTimeout 0) to settle.
+            pg.wait_for_timeout(30)
+            mark = pg.evaluate(
+                """() => {
+                  const {r} = window.__ds()
+                  const id = r.model.aggregate_request?.id
+                  const m = window.__tx_marks.get(id)
+                  return {id, request: r.model.aggregate_request, mark: m ? {...m} : null, transfer: r.model.transfer ? {...r.model.transfer} : null}
+                }"""
+            )
+            requests.append(mark["request"])
+            if step == 0:
+                continue  # warmup
+            rid = mark["id"]
+            bm = mark["mark"]
+            srv_all = http_get_json(f"{base_url}/bench/metrics")
+            sm = srv_all["bokeh"].get(str(rid))
+            if not bm or not sm:
+                raise RuntimeError(f"missing metrics for id={rid}: browser={bm} server={sm}")
+            assert bm["req_width"] == width and bm["req_height"] == height, (
+                f"requested {bm['req_width']}x{bm['req_height']} != {width}x{height}"
+            )
 
-    # ---- 1. Bokeh WebSocket path: 1 warmup + `repeats` measured frames ----
-    bokeh_frames: list[dict[str, Any]] = []
-    for step in range(repeats + 1):
-        xr, yr = view_ranges(bounds, step + 1)
-        prev_frames = pg.evaluate("() => window.__ds().r.stats.frames")
-        t_set_view = pg.evaluate(
-            """([xr, yr]) => {
-              const {view} = window.__ds()
-              const t = performance.now()
-              view.frame.x_range.setv({start: xr[0], end: xr[1]})
-              view.frame.y_range.setv({start: yr[0], end: yr[1]})
-              return t
-            }""",
-            [xr, yr],
-        )
-        pg.wait_for_function(
-            "(n) => { const {r} = window.__ds(); return r.stats.frames > n && !r.busy && r.stats.drawn == r.stats.frames && r.has_finished() }",
-            arg=prev_frames,
-            timeout=120_000,
-        )
-        # Allow the deferred transfer property update (setTimeout 0) to settle.
-        pg.wait_for_timeout(30)
-        mark = pg.evaluate(
-            """() => {
-              const {r} = window.__ds()
-              const id = r.model.aggregate_request?.id
-              const m = window.__tx_marks.get(id)
-              return {id, mark: m ? {...m} : null, transfer: r.model.transfer ? {...r.model.transfer} : null}
-            }"""
-        )
-        if step == 0:
-            continue  # warmup
-        rid = mark["id"]
-        bm = mark["mark"]
-        srv_all = http_get_json(f"{base_url}/bench/metrics")
-        sm = srv_all["bokeh"].get(str(rid))
-        if not bm or not sm:
-            raise RuntimeError(f"missing metrics for id={rid}: browser={bm} server={sm}")
-        assert bm["req_width"] == width and bm["req_height"] == height, (
-            f"requested {bm['req_width']}x{bm['req_height']} != {width}x{height}"
-        )
+            # Convert server perf_counter ms onto browser performance.now() timeline: t_b = s - offset_ms.
+            t_req_set = bm["t_req_set"]
+            t_ws_in = sm["s_ws_patch_in"] - offset_ms
+            t_agg_start = sm["s_agg_start"] - offset_ms
+            t_agg_end = sm["s_agg_end"] - offset_ms
+            t_enc_end = sm["s_enc_end"] - offset_ms
+            t_prop_start = sm["s_prop_set_start"] - offset_ms
+            t_prop_end = sm["s_prop_set_end"] - offset_ms
+            t_ser_start = sm["s_serialize_start"] - offset_ms
+            t_ser_end = sm["s_serialize_end"] - offset_ms
+            t_ws_send_start = sm["s_ws_send_start"] - offset_ms
+            t_ws_send_end = sm["s_ws_send_end"] - offset_ms
 
-        # Convert server perf_counter ms onto browser performance.now() timeline: t_b = s - offset_ms.
-        t_req_set = bm["t_req_set"]
-        t_ws_in = sm["s_ws_patch_in"] - offset_ms
-        t_agg_start = sm["s_agg_start"] - offset_ms
-        t_agg_end = sm["s_agg_end"] - offset_ms
-        t_enc_end = sm["s_enc_end"] - offset_ms
-        t_prop_start = sm["s_prop_set_start"] - offset_ms
-        t_prop_end = sm["s_prop_set_end"] - offset_ms
-        t_ser_start = sm["s_serialize_start"] - offset_ms
-        t_ser_end = sm["s_serialize_end"] - offset_ms
-        t_ws_send_start = sm["s_ws_send_start"] - offset_ms
-        t_ws_send_end = sm["s_ws_send_end"] - offset_ms
+            t_resp = bm["t_resp_arrived"]
+            t_decoded = bm["t_decoded"]
+            t_shade_start = bm["t_shade_start"]
+            t_shaded = bm["t_shaded"]
+            t_paint_enter = bm["t_paint_enter"]
+            t_painted = bm["t_painted"]
 
-        t_resp = bm["t_resp_arrived"]
-        t_decoded = bm["t_decoded"]
-        t_shade_start = bm["t_shade_start"]
-        t_shaded = bm["t_shaded"]
-        t_paint_enter = bm["t_paint_enter"]
-        t_painted = bm["t_painted"]
+            # Exact additive decomposition summing to total_post_debounce_ms = t_painted - t_req_set:
+            req_to_server_ms = t_ws_in - t_req_set
+            server_dispatch_ms = t_agg_start - t_ws_in
+            aggregate_ms = t_agg_end - t_agg_start
+            encode_ms = t_enc_end - t_agg_end
+            bokeh_prep_ms = t_ws_send_start - t_enc_end  # next_tick + doc_lock + prop_set + serialize
+            net_recv_ms = t_resp - t_ws_send_start  # ws write + wire transfer + BokehJS receive/apply
+            decode_ms = t_decoded - t_resp
+            raf_pre_shade_ms = t_shade_start - t_decoded
+            shade_ms = t_shaded - t_shade_start
+            raf_post_shade_ms = t_paint_enter - t_shaded
+            blit_ms = t_painted - t_paint_enter
+            paint_ms = t_painted - t_shaded
+            total_ms = t_painted - t_req_set
 
-        # Exact additive decomposition summing to total_post_debounce_ms = t_painted - t_req_set:
-        req_to_server_ms = t_ws_in - t_req_set
-        server_dispatch_ms = t_agg_start - t_ws_in
-        aggregate_ms = t_agg_end - t_agg_start
-        encode_ms = t_enc_end - t_agg_end
-        bokeh_prep_ms = t_ws_send_start - t_enc_end  # next_tick + doc_lock + prop_set + serialize
-        net_recv_ms = t_resp - t_ws_send_start  # ws write + wire transfer + BokehJS receive/apply
-        decode_ms = t_decoded - t_resp
-        raf_pre_shade_ms = t_shade_start - t_decoded
-        shade_ms = t_shaded - t_shade_start
-        raf_post_shade_ms = t_paint_enter - t_shaded
-        blit_ms = t_painted - t_paint_enter
-        paint_ms = t_painted - t_shaded
-        total_ms = t_painted - t_req_set
+            bokeh_frames.append(
+                {
+                    "id": rid,
+                    "dsag_bytes": sm["dsag_bytes"],
+                    "raw_bytes": sm["raw_bytes"],
+                    "ws_wire_bytes": sm["ws_wire_bytes"],
+                    "ws_message_bytes": sm["ws_message_bytes"],
+                    "so_sndbuf_before": sm.get("so_sndbuf_before"),
+                    "so_sndbuf_after": sm.get("so_sndbuf_after"),
+                    "wire_reduction_code": sm["reduction_code"],
+                    "shaded_on_gpu": bm.get("shaded_on_gpu", False),
+                    "debounce_ms": t_req_set - t_set_view,
+                    "req_to_server_ms": req_to_server_ms,
+                    "server_dispatch_ms": server_dispatch_ms,
+                    "aggregate_ms": aggregate_ms,
+                    "encode_ms": encode_ms,
+                    "next_tick_wait_ms": t_prop_start - t_enc_end,
+                    "prop_set_ms": t_prop_end - t_prop_start,
+                    "bokeh_serialize_ms": t_ser_end - t_ser_start,
+                    "bokeh_serialize_cpu_ms": sm.get("s_serialize_cpu_ms", 0.0),
+                    "bokeh_prep_ms": bokeh_prep_ms,
+                    "ws_write_ms": t_ws_send_end - t_ws_send_start,
+                    "doc_lock_send_ms": t_ws_send_end - t_prop_start,
+                    "net_recv_ms": net_recv_ms,
+                    "decode_ms": decode_ms,
+                    "raf_pre_shade_ms": raf_pre_shade_ms,
+                    "gpu_upload_ms": bm.get("gpu_upload_ms", 0.0),
+                    "shade_ms": shade_ms,
+                    "raf_post_shade_ms": raf_post_shade_ms,
+                    "raf_wait_ms": raf_pre_shade_ms + raf_post_shade_ms,
+                    "blit_ms": blit_ms,
+                    "paint_ms": paint_ms,
+                    "total_ms": total_ms,
+                    "transport_total_ms": (t_resp - t_req_set) - (aggregate_ms + encode_ms),
+                    "renderer_transfer_ms": (mark["transfer"] or {}).get("ms"),
+                    "renderer_transfer_bytes": (mark["transfer"] or {}).get("bytes"),
+                }
+            )
+        return bokeh_frames, requests
 
-        bokeh_frames.append(
-            {
-                "id": rid,
-                "dsag_bytes": sm["dsag_bytes"],
-                "raw_bytes": sm["raw_bytes"],
-                "ws_wire_bytes": sm["ws_wire_bytes"],
-                "ws_message_bytes": sm["ws_message_bytes"],
-                "wire_reduction_code": sm["reduction_code"],
-                "shaded_on_gpu": bm.get("shaded_on_gpu", False),
-                "debounce_ms": t_req_set - t_set_view,
-                "req_to_server_ms": req_to_server_ms,
-                "server_dispatch_ms": server_dispatch_ms,
-                "aggregate_ms": aggregate_ms,
-                "encode_ms": encode_ms,
-                "next_tick_wait_ms": t_prop_start - t_enc_end,
-                "prop_set_ms": t_prop_end - t_prop_start,
-                "bokeh_serialize_ms": t_ser_end - t_ser_start,
-                "bokeh_serialize_cpu_ms": sm.get("s_serialize_cpu_ms", 0.0),
-                "bokeh_prep_ms": bokeh_prep_ms,
-                "ws_write_ms": t_ws_send_end - t_ws_send_start,
-                "doc_lock_send_ms": t_ws_send_end - t_prop_start,
-                "net_recv_ms": net_recv_ms,
-                "decode_ms": decode_ms,
-                "raf_pre_shade_ms": raf_pre_shade_ms,
-                "gpu_upload_ms": bm.get("gpu_upload_ms", 0.0),
-                "shade_ms": shade_ms,
-                "raf_post_shade_ms": raf_post_shade_ms,
-                "blit_ms": blit_ms,
-                "paint_ms": paint_ms,
-                "total_ms": total_ms,
-                "transport_total_ms": (t_resp - t_req_set) - (aggregate_ms + encode_ms),
-                "renderer_transfer_ms": (mark["transfer"] or {}).get("ms"),
-                "renderer_transfer_bytes": (mark["transfer"] or {}).get("bytes"),
-            }
-        )
+    link.set_rate(cdp, mbits)
+    # Warm up on the first view and replay it on each control too.
+    bokeh_frames, requests = bokeh_pass()
+    direct_frames = None
+    if not mbits:
+        pg.evaluate("() => { window.__direct_render = true }")
+        direct_frames, _ = bokeh_pass()
+        pg.evaluate("() => { window.__direct_render = false }")
 
-    # ---- 2. Plain HTTP fetch() prototype on the exact same views & link ----
-    http_frames: list[dict[str, Any]] = []
-    agg_name = "count_cat" if reduction in ("count_cat", "color_sum") else reduction
-    col_name = "cat" if agg_name == "count_cat" else ("v" if agg_name == "mean" else None)
-    summary = "color_sum" if reduction == "color_sum" else None
+    controls = {}
+    for kind in ("http", "raw_ws"):
+        rows = []
+        for step, request in enumerate(requests):
+            res = pg.evaluate(CONTROL_BENCH_JS, {"kind": kind, "request": request})
+            if step == 0:
+                continue
+            rid = request["id"]
+            sm = http_get_json(f"{base_url}/bench/metrics")[kind][str(rid)]
+            if sm["dsag_bytes"] != res["bytes"] or res["bytes"] != bokeh_frames[step - 1]["dsag_bytes"]:
+                raise RuntimeError(f"{kind} payload length mismatch for id={rid}")
+            t_req = res["t_req"]
+            elapsed = res["t_buf"] - t_req
+            rows.append(
+                {
+                    "id": rid,
+                    "dsag_bytes": sm["dsag_bytes"],
+                    "raw_bytes": sm["raw_bytes"],
+                    "shaded_on_gpu": res["shaded_on_gpu"],
+                    "req_to_server_ms": sm["s_req_in"] - offset_ms - t_req,
+                    "server_dispatch_ms": sm["s_agg_start"] - sm["s_req_in"],
+                    "aggregate_ms": sm["agg_ms"],
+                    "encode_ms": sm["encode_ms"],
+                    "prep_ms": sm["prep_ms"],
+                    "write_ms": sm["write_ms"],
+                    "net_recv_ms": res["t_buf"] - (sm["s_write_start"] - offset_ms),
+                    "transport_total_ms": elapsed - sm["agg_ms"] - sm["encode_ms"],
+                    "decode_ms": res["decode_ms"],
+                    "gpu_upload_ms": res["gpu_upload_ms"],
+                    "shade_ms": res["shade_ms"] + res["gpu_upload_ms"],
+                    "blit_ms": res["blit_ms"],
+                    "raf_paint_ms": res["raf_paint_ms"],
+                    "total_immediate_ms": res["total_immediate_ms"],
+                    "total_raf_ms": res["total_raf_ms"],
+                }
+            )
+            if kind == "http":
+                rows[-1].update(fetch_ms=elapsed, receive_ms=res["receive_ms"])
+        controls[kind] = rows
 
-    for step in range(repeats + 1):
-        xr, yr = view_ranges(bounds, step + 1)
-        hid = 10_000 + step
-        res = pg.evaluate(
-            HTTP_BENCH_JS,
-            {
-                "id": hid,
-                "x_range": xr,
-                "y_range": yr,
-                "width": width,
-                "height": height,
-                "agg": agg_name,
-                "column": col_name,
-                "categories": CATEGORIES if agg_name == "count_cat" else None,
-                "summary": summary,
-                "use_gpu": True,
-            },
-        )
-        if step == 0:
-            continue
-        srv_all = http_get_json(f"{base_url}/bench/metrics")
-        sm = srv_all["http"].get(str(hid))
-        if not sm:
-            raise RuntimeError(f"missing HTTP server metrics for id={hid}")
-        t_req = res["t_req"]
-        t_in = sm["s_req_in"] - offset_ms
-        t_agg_start = sm["s_agg_start"] - offset_ms
-        t_agg_end = sm["s_agg_end"] - offset_ms
-        t_enc_end = sm["s_enc_end"] - offset_ms
-        t_write_start = sm["s_write_start"] - offset_ms
-        t_write_end = sm["s_write_end"] - offset_ms
-
-        http_frames.append(
-            {
-                "id": hid,
-                "dsag_bytes": sm["dsag_bytes"],
-                "raw_bytes": sm["raw_bytes"],
-                "shaded_on_gpu": res["shaded_on_gpu"],
-                "req_to_server_ms": t_in - t_req,
-                "server_dispatch_ms": t_agg_start - t_in,
-                "aggregate_ms": t_agg_end - t_agg_start,
-                "encode_ms": t_enc_end - t_agg_end,
-                "http_prep_ms": t_write_start - t_enc_end,
-                "http_write_ms": t_write_end - t_write_start,
-                "net_recv_ms": res["t_buf"] - t_write_start,
-                "fetch_ms": res["fetch_ms"],
-                "transport_total_ms": res["fetch_ms"] - (sm["agg_ms"] + sm["encode_ms"]),
-                "decode_ms": res["decode_ms"],
-                "gpu_upload_ms": res["gpu_upload_ms"],
-                "shade_ms": res["shade_ms"] + res["gpu_upload_ms"],
-                "blit_ms": res["blit_ms"],
-                "raf_paint_ms": res["raf_paint_ms"],
-                "total_immediate_ms": res["total_immediate_ms"],
-                "total_raf_ms": res["total_raf_ms"],
-            }
-        )
-
-    # Verify clock drift after run (unthrottled).
-    set_throttle(cdp, 0)
+    link.set_rate(cdp, 0)
     sync_after = pg.evaluate(CLOCK_SYNC_JS, 10)
     pg.close()
 
     if errors:
         raise RuntimeError(f"browser errors during {n_points} {width}x{height} {reduction} {mbits}Mbit: {errors}")
 
-    def summarize(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> dict[str, Any]:
-        return {k: median([r[k] for r in rows]) for k in keys}
-
-    bokeh_keys = (
-        "dsag_bytes",
-        "raw_bytes",
-        "ws_wire_bytes",
-        "ws_message_bytes",
-        "debounce_ms",
-        "req_to_server_ms",
-        "server_dispatch_ms",
-        "aggregate_ms",
-        "encode_ms",
-        "next_tick_wait_ms",
-        "prop_set_ms",
-        "bokeh_serialize_ms",
-        "bokeh_serialize_cpu_ms",
-        "bokeh_prep_ms",
-        "ws_write_ms",
-        "doc_lock_send_ms",
-        "net_recv_ms",
-        "decode_ms",
-        "raf_pre_shade_ms",
-        "gpu_upload_ms",
-        "shade_ms",
-        "raf_post_shade_ms",
-        "blit_ms",
-        "paint_ms",
-        "total_ms",
-        "transport_total_ms",
-        "renderer_transfer_ms",
-    )
-    http_keys = (
-        "dsag_bytes",
-        "raw_bytes",
-        "req_to_server_ms",
-        "server_dispatch_ms",
-        "aggregate_ms",
-        "encode_ms",
-        "http_prep_ms",
-        "http_write_ms",
-        "net_recv_ms",
-        "fetch_ms",
-        "transport_total_ms",
-        "decode_ms",
-        "gpu_upload_ms",
-        "shade_ms",
-        "blit_ms",
-        "raf_paint_ms",
-        "total_immediate_ms",
-        "total_raf_ms",
-    )
+    def summarize(rows):
+        keys = rows[0].keys() - {"id", "shaded_on_gpu"}
+        return {"median": {k: median([r[k] for r in rows]) for k in sorted(keys)}, "frames": rows}
 
     return {
         "n_points": n_points,
@@ -1252,8 +1223,9 @@ def measure_config(
             "after_offset_ms": round(sync_after["offset_ms"], 3),
             "drift_ms": round(sync_after["offset_ms"] - sync_before["offset_ms"], 3),
         },
-        "bokeh": {"median": summarize(bokeh_frames, bokeh_keys), "frames": bokeh_frames},
-        "http": {"median": summarize(http_frames, http_keys), "frames": http_frames},
+        "bokeh": summarize(bokeh_frames),
+        **({"bokeh_direct": summarize(direct_frames)} if direct_frames else {}),
+        **{kind: summarize(rows) for kind, rows in controls.items()},
     }
 
 
@@ -1272,7 +1244,6 @@ def inspect_wire(
             cdp = pg.context.new_cdp_session(pg)
             cdp.send("Network.enable")
             recv_frames: list[dict[str, Any]] = []
-            sent_frames: list[dict[str, Any]] = []
 
             def on_recv(ev, bucket=recv_frames):
                 resp = ev["response"]
@@ -1281,15 +1252,7 @@ def inspect_wire(
                 nbytes = len(base64.b64decode(raw)) if op == 2 else len(raw.encode("utf-8"))
                 bucket.append({"opcode": op, "bytes": nbytes, "preview": raw[:120] if op == 1 else "<binary>"})
 
-            def on_sent(ev, bucket=sent_frames):
-                resp = ev["response"]
-                op = resp["opcode"]
-                raw = resp["payloadData"]
-                nbytes = len(base64.b64decode(raw)) if op == 2 else len(raw.encode("utf-8"))
-                bucket.append({"opcode": op, "bytes": nbytes, "preview": raw[:120] if op == 1 else "<binary>"})
-
             cdp.on("Network.webSocketFrameReceived", on_recv)
-            cdp.on("Network.webSocketFrameSent", on_sent)
 
             pg.goto(f"{base_url}/app?w={width}&h={height}&agg={reduction}&bg=1")
             pg.wait_for_function("window.Bokeh && Bokeh.index && Bokeh.index.roots.length > 0", timeout=60_000)
@@ -1300,7 +1263,6 @@ def inspect_wire(
             )
             http_get_json(f"{base_url}/bench/metrics?clear=1")
             recv_frames.clear()
-            sent_frames.clear()
 
             xr, yr = view_ranges(bounds, 2)
             prev = pg.evaluate("() => window.__ds().r.stats.frames")
@@ -1357,7 +1319,7 @@ def inspect_wire(
 
 def measure_server_costs(
     browser,
-    base_url: str,
+    link: Link,
     bounds: tuple[float, float, float, float],
     *,
     width: int = 1600,
@@ -1365,7 +1327,8 @@ def measure_server_costs(
     reduction: str = "mean",
     mbits_list: list[float] = (0, 100, 20),
 ) -> dict[str, Any]:
-    """Measure Requirement #4: document lock hold & contention, GIL pauses, and Bytes memory."""
+    """Probe document lock contention, GIL pauses and retained Bytes values."""
+    base_url = link.base_url
     out: dict[str, Any] = {"frame": f"{width}x{height}", "reduction": reduction}
 
     # 1. Memory held by Bytes values after 1, 5, 10 frames + peak allocation during send.
@@ -1463,19 +1426,20 @@ def measure_server_costs(
         for mbits in mbits_list:
             pg = browser.new_page(viewport={"width": max(1800, width + 100), "height": max(1350, height + 100)})
             cdp = pg.context.new_cdp_session(pg)
-            pg.goto(f"{base_url}/app?w={width}&h={height}&agg={reduction}&bg={1 if bg else 0}")
+            pg.goto(f"{link.url(mbits)}/app?w={width}&h={height}&agg={reduction}&bg={1 if bg else 0}")
             pg.wait_for_function("window.Bokeh && Bokeh.index && Bokeh.index.roots.length > 0", timeout=60_000)
             pg.evaluate(INSTRUMENT_JS)
             pg.wait_for_function(
                 "() => { const d = window.__ds(); return d.r.stats.frames >= 1 && !d.r.busy && d.r.stats.drawn == d.r.stats.frames && d.r.has_finished() }",
                 timeout=60_000,
             )
-            set_throttle(cdp, mbits, latency_ms=0.0)
+            link.set_rate(cdp, mbits)
             http_get_json(f"{base_url}/bench/metrics?clear=1")
 
             lock_holds = []
             cb_waits = []
-            for step in range(3):
+            sndbufs = []
+            for step in range(5):
                 xr, yr = view_ranges(bounds, step + 1)
                 prev = pg.evaluate("() => window.__ds().r.stats.frames")
                 http_get_json(f"{base_url}/bench/probe?action=arm_lock_probe&bg={1 if bg else 0}")
@@ -1503,7 +1467,8 @@ def measure_server_costs(
                 else:
                     # In background=False, doc lock is held continuously across agg + encode + send.
                     hold_ms = sm["s_ws_send_end"] - sm["s_ws_patch_in"]
-                lock_holds.append(hold_ms)
+                lock_holds.append(round(hold_ms, 3))
+                sndbufs.append(sm.get("so_sndbuf_after"))
                 if probe["wait_ms"] is not None:
                     cb_waits.append(probe["wait_ms"])
 
@@ -1515,8 +1480,12 @@ def measure_server_costs(
                     "doc_lock_hold_ms_max": round(max(lock_holds), 3),
                     "concurrent_callback_wait_ms_median": median(cb_waits),
                     "concurrent_callback_wait_ms_max": round(max(cb_waits), 3) if cb_waits else None,
+                    "doc_lock_hold_ms": lock_holds,
+                    "concurrent_callback_wait_ms": [round(w, 3) for w in cb_waits],
+                    "so_sndbuf_after": sndbufs,
                 }
             )
+            link.set_rate(cdp, 0)
             pg.close()
     out["doc_lock"] = lock_results
     return out
@@ -1528,19 +1497,25 @@ def measure_server_costs(
 
 
 def format_markdown(data: dict[str, Any]) -> str:
+    def link_label(mbits):
+        return f"{mbits:g} Mbit" if mbits else "localhost"
+
+    def config_cells(row):
+        points = f"{row['n_points']:.0e}".replace("+0", "")
+        return f"| {points} | {row['frame']} | {row['reduction']} | {link_label(row['mbits'])} |"
+
     lines: list[str] = []
-    lines.append("## Per-frame stage breakdown (median ms, Bokeh WebSocket path)")
+    shaper = data["config"]["shaper"]
+    lines.append(f"## Bokeh WebSocket stages (median ms, {shaper} shaping)")
     lines.append("")
     lines.append(
-        "| points | frame | reduction | link | dsag KB | req->srv | disp | agg | enc | bk prep | net+rx | decode | rAF1 | shade | rAF2 | blit | total |"
+        "| points | frame | reduction | link | DSAG KiB | req->srv | disp | agg | enc | bk prep | net+rx | decode | rAF1 | shade | rAF2 | blit | total |"
     )
     lines.append("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r in data["runs"]:
         m = r["bokeh"]["median"]
-        link = "localhost" if r["mbits"] == 0 else f"{int(r['mbits'])} Mbit"
-        pts = f"{r['n_points']:.0e}".replace("+0", "")
         lines.append(
-            f"| {pts} | {r['frame']} | {r['reduction']} | {link} | {m['dsag_bytes'] / 1024:.0f} "
+            f"{config_cells(r)} {m['dsag_bytes'] / 1024:.0f} "
             f"| {m['req_to_server_ms']:.1f} | {m['server_dispatch_ms']:.1f} | {m['aggregate_ms']:.1f} "
             f"| {m['encode_ms']:.1f} | {m['bokeh_prep_ms']:.1f} | {m['net_recv_ms']:.1f} "
             f"| {m['decode_ms']:.1f} | {m['raf_pre_shade_ms']:.1f} | {m['shade_ms']:.1f} "
@@ -1548,23 +1523,43 @@ def format_markdown(data: dict[str, Any]) -> str:
         )
 
     lines.append("")
-    lines.append("## Bokeh WebSocket vs plain HTTP fetch() (median ms)")
+    lines.append(f"## Transport comparison (median ms, {shaper} shaping)")
     lines.append("")
     lines.append(
-        "| points | frame | reduction | link | dsag KB | Bokeh tx | HTTP tx | tx diff | Bokeh total | HTTP total (rAF) | HTTP total (imm) |"
+        "| points | frame | reduction | link | DSAG KiB | payload/rate | Bokeh tx | raw WS tx | HTTP tx | tx diff | HTTP rx | Bokeh total | HTTP total (rAF) | HTTP total (imm) |"
     )
-    lines.append("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r in data["runs"]:
         bm = r["bokeh"]["median"]
         hm = r["http"]["median"]
-        link = "localhost" if r["mbits"] == 0 else f"{int(r['mbits'])} Mbit"
-        pts = f"{r['n_points']:.0e}".replace("+0", "")
+        floor = f"{bm['dsag_bytes'] * 8 / (r['mbits'] * 1000):.1f}" if r["mbits"] else "-"
         diff = bm["transport_total_ms"] - hm["transport_total_ms"]
         lines.append(
-            f"| {pts} | {r['frame']} | {r['reduction']} | {link} | {bm['dsag_bytes'] / 1024:.0f} "
-            f"| {bm['transport_total_ms']:.1f} | {hm['transport_total_ms']:.1f} | {diff:+.1f} "
+            f"{config_cells(r)} {bm['dsag_bytes'] / 1024:.0f} "
+            f"| {floor} | {bm['transport_total_ms']:.1f} | {r['raw_ws']['median']['transport_total_ms']:.1f} "
+            f"| {hm['transport_total_ms']:.1f} | {diff:+.1f} | {hm['receive_ms']:.1f} "
             f"| {bm['total_ms']:.1f} | {hm['total_raf_ms']:.1f} | {hm['total_immediate_ms']:.1f} |"
         )
+
+    direct = [r for r in data["runs"] if "bokeh_direct" in r]
+    if direct:
+        lines.extend(
+            [
+                "",
+                "## Paint scheduling: current renderer vs shading straight from on_response (localhost, median ms)",
+                "",
+                "| points | frame | reduction | rAF1 | rAF2 | total | direct rAF1 | direct rAF2 | direct total | saved |",
+                "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for r in direct:
+            m, d = r["bokeh"]["median"], r["bokeh_direct"]["median"]
+            points = f"{r['n_points']:.0e}".replace("+0", "")
+            lines.append(
+                f"| {points} | {r['frame']} | {r['reduction']} | {m['raf_pre_shade_ms']:.1f} "
+                f"| {m['raf_post_shade_ms']:.1f} | {m['total_ms']:.1f} | {d['raf_pre_shade_ms']:.1f} "
+                f"| {d['raf_post_shade_ms']:.1f} | {d['total_ms']:.1f} | {m['total_ms'] - d['total_ms']:.1f} |"
+            )
 
     if data.get("wire"):
         lines.append("")
@@ -1581,21 +1576,43 @@ def format_markdown(data: dict[str, Any]) -> str:
                 f"| {w['overhead_bytes']:,} | {w['overhead_pct']:.4f}% |"
             )
 
+    lines.extend(
+        [
+            "",
+            "## Main run: individual Bokeh sends (ms, background=True)",
+            "",
+            "| points | frame | reduction | link | DSAG KiB | SO_SNDBUF KiB | WS write | lock interval during send |",
+            "|---:|---|---|---|---:|---:|---|---|",
+        ]
+    )
+    for r in data["runs"]:
+        samples = []
+        bk = r["bokeh"]
+        for key in ("ws_write_ms", "doc_lock_send_ms"):
+            values = bk[key] if key in bk else [round(f[key], 3) for f in bk["frames"]]
+            samples.append(", ".join(f"{v:.1f}" for v in values))
+        sndbuf = bk["median"].get("so_sndbuf_after")
+        sndbuf = f"{sndbuf / 1024:.0f}" if sndbuf else "-"
+        lines.append(
+            f"{config_cells(r)} {bk['median']['dsag_bytes'] / 1024:.0f} | {sndbuf} | {samples[0]} | {samples[1]} |"
+        )
+
     if data.get("server_costs"):
         sc = data["server_costs"]
         lines.append("")
         lines.append(f"## Server-side costs ({sc['frame']} {sc['reduction']})")
         lines.append("")
         lines.append(
-            "| background | link | doc lock hold (med ms) | doc lock hold (max ms) | concurrent cb wait (med ms) | concurrent cb wait (max ms) |"
+            "| background | link | lock interval per frame (ms) | concurrent callback wait per frame (ms) | SO_SNDBUF KiB |"
         )
-        lines.append("|---|---|---:|---:|---:|---:|")
+        lines.append("|---|---|---|---|---:|")
         for row in sc["doc_lock"]:
-            link = "localhost" if row["mbits"] == 0 else f"{int(row['mbits'])} Mbit"
+            link = link_label(row["mbits"])
+            sndbuf = [b for b in row.get("so_sndbuf_after", []) if b]
             lines.append(
-                f"| {row['background']} | {link} | {row['doc_lock_hold_ms_median']:.1f} "
-                f"| {row['doc_lock_hold_ms_max']:.1f} | {row['concurrent_callback_wait_ms_median']:.1f} "
-                f"| {row['concurrent_callback_wait_ms_max']:.1f} |"
+                f"| {row['background']} | {link} | {', '.join(f'{v:.1f}' for v in row['doc_lock_hold_ms'])} "
+                f"| {', '.join(f'{v:.1f}' for v in row['concurrent_callback_wait_ms'])} "
+                f"| {f'{statistics.median(sndbuf) / 1024:.0f}' if sndbuf else '-'} |"
             )
         lines.append("")
         gil = sc["gil"]
@@ -1610,10 +1627,10 @@ def format_markdown(data: dict[str, Any]) -> str:
         lines.append(
             "Memory: after 1/5/10 frames live DSAG buffers = "
             + "/".join(
-                f"{s['live_dsag_count']} ({s['live_dsag_bytes'] / 1024:.0f} KB, {s['active_sessions']} sessions)"
+                f"{s['live_dsag_count']} ({s['live_dsag_bytes'] / 1024:.0f} KiB, {s['active_sessions']} sessions)"
                 for s in snaps
             )
-            + f"; serialize+WS-frame-copy peak = {sa['tracemalloc_peak_bytes'] / 1024:.0f} KB "
+            + f"; serialize+emulated WS copy peak = {sa['tracemalloc_peak_bytes'] / 1024:.0f} KiB "
             f"({sa['peak_ratio']:.2f}x payload, serialize {sa['serialize_ms']:.2f} ms, frame copy {sa['ws_frame_copy_ms']:.2f} ms)."
         )
 
@@ -1635,10 +1652,12 @@ def main() -> None:
     ap.add_argument("--frames", nargs="+", default=list(DEFAULT_FRAMES))
     ap.add_argument("--reductions", nargs="+", choices=REDUCTIONS, default=list(REDUCTIONS))
     ap.add_argument("--mbits", type=float, nargs="+", default=list(DEFAULT_MBITS), help="0 is unthrottled localhost")
+    ap.add_argument("--shaper", choices=("proxy", "cdp"), default="proxy", help="TCP download pacing or CDP emulation")
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--skip-wire", action="store_true")
     ap.add_argument("--skip-server-costs", action="store_true")
-    ap.add_argument("--out", type=Path, help="Write JSON results here")
+    ap.add_argument("--out", type=Path, help="Save medians, per-frame lock/write timings and probes")
+    ap.add_argument("--frames-out", type=Path, help="Save full results including all per-frame traces")
     ap.add_argument("--markdown", type=Path, help="Format a saved JSON results file as Markdown and exit")
     args = ap.parse_args()
 
@@ -1650,6 +1669,12 @@ def main() -> None:
         print(format_markdown(json.loads(args.markdown.read_text())))
         return
 
+    if args.repeats < 1 or min(args.mbits) < 0:
+        ap.error("need at least one repeat and nonnegative rates")
+    if max(args.sizes) > 10_000_000:
+        ap.error("limit the benchmark to 1e7 points")
+    if args.frames_out and args.out and args.frames_out.resolve() == args.out.resolve():
+        ap.error("use separate paths for --out and --frames-out")
     if max(args.sizes) > 1_000_000:
         avail_gb = psutil.virtual_memory().available / 2**30
         if avail_gb < 8.0:
@@ -1660,7 +1685,7 @@ def main() -> None:
     parsed_frames = [parse_frame(f) for f in args.frames]
     results: dict[str, Any] = {
         "schema": "datashader-rs/bench-transport",
-        "version": 1,
+        "version": 2,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": {
             "os": platform.platform(),
@@ -1673,6 +1698,7 @@ def main() -> None:
             "frames": args.frames,
             "reductions": args.reductions,
             "mbits": args.mbits,
+            "shaper": args.shaper,
             "repeats": args.repeats,
             "value_dtype": args.value_dtype or "default (float32 with origin)",
         },
@@ -1683,10 +1709,7 @@ def main() -> None:
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=GPU_ARGS)
-        # Probe WebGPU adapter once.
-        probe_pg = browser.new_page()
-        probe_pg.goto("about:blank")
-        probe_pg.close()
+        results["chromium_version"] = browser.version
 
         for n_idx, n_points in enumerate(args.sizes):
             port = free_port()
@@ -1695,6 +1718,7 @@ def main() -> None:
             try:
                 meta = http_get_json(f"{base_url}/bench/metrics")
                 bounds = tuple(meta["bounds"])
+                link = Link(base_url, meta["proxy_port"], args.shaper)
                 results["bokeh_version"] = meta["bokeh_version"]
                 results["value_dtype"] = meta["value_dtype"]
 
@@ -1709,7 +1733,7 @@ def main() -> None:
                         for mbits in args.mbits:
                             row = measure_config(
                                 browser,
-                                base_url,
+                                link,
                                 bounds,
                                 n_points=n_points,
                                 width=width,
@@ -1721,18 +1745,22 @@ def main() -> None:
                             results["runs"].append(row)
                             bm = row["bokeh"]["median"]
                             hm = row["http"]["median"]
-                            link = "local" if mbits == 0 else f"{int(mbits)}M"
+                            label = "local" if mbits == 0 else f"{mbits:g}M"
                             print(
-                                f"n={n_points:>8d} {width:4d}x{height:<4d} {reduction:<9s} {link:<5s} "
-                                f"dsag={bm['dsag_bytes'] / 1024:6.0f}KB "
+                                f"n={n_points:>8d} {width:4d}x{height:<4d} {reduction:<9s} {label:<5s} "
+                                f"dsag={bm['dsag_bytes'] / 1024:6.0f}KiB "
                                 f"agg={bm['aggregate_ms']:5.1f} enc={bm['encode_ms']:5.1f} "
                                 f"bk_prep={bm['bokeh_prep_ms']:4.1f} net={bm['net_recv_ms']:6.1f} "
                                 f"dec={bm['decode_ms']:5.1f} raf={bm['raf_pre_shade_ms']:4.1f} "
                                 f"shd={bm['shade_ms']:4.1f} pnt={bm['paint_ms']:4.1f} "
                                 f"tot={bm['total_ms']:6.1f}ms | "
-                                f"tx_bk={bm['transport_total_ms']:6.1f} tx_http={hm['transport_total_ms']:6.1f}ms",
+                                f"tx_bk={bm['transport_total_ms']:6.1f} tx_http={hm['transport_total_ms']:6.1f} "
+                                f"tx_raw={row['raw_ws']['median']['transport_total_ms']:6.1f}ms",
                                 flush=True,
                             )
+
+                if args.shaper == "proxy" and any(args.mbits):
+                    results["proxy_so_rcvbuf"] = http_get_json(f"{base_url}/bench/metrics")["proxy_so_rcvbuf"]
 
                 # Run wire inspection & server cost probes on the largest size.
                 if n_idx == len(args.sizes) - 1:
@@ -1743,7 +1771,7 @@ def main() -> None:
                         cost_red = "mean" if "mean" in args.reductions else args.reductions[-1]
                         results["server_costs"] = measure_server_costs(
                             browser,
-                            base_url,
+                            link,
                             bounds,
                             width=cost_w,
                             height=cost_h,
@@ -1759,11 +1787,87 @@ def main() -> None:
                     proc.wait(timeout=5)
         browser.close()
 
+    if args.frames_out:
+        args.frames_out.parent.mkdir(parents=True, exist_ok=True)
+        args.frames_out.write_text(json.dumps(results, indent=2) + "\n")
     if args.out:
+        for row in results["runs"]:
+            frames = row["bokeh"].pop("frames")
+            for key in ("ws_write_ms", "doc_lock_send_ms"):
+                row["bokeh"][key] = [round(frame[key], 3) for frame in frames]
+            for kind in ("bokeh_direct", "http", "raw_ws"):
+                row.get(kind, {}).pop("frames", None)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(results, indent=2) + "\n")
         print(f"\nWrote {args.out}", flush=True)
     print("\n" + format_markdown(results))
+
+
+class DownloadProxy:
+    """Pace each downstream TCP stream, including existing WebSocket connections."""
+
+    def __init__(self, port: int):
+        self.port = port
+        self.bytes_per_second = 0.0
+        self.rcvbuf = None
+
+    async def relay(self, reader, writer, downstream):
+        loop = asyncio.get_running_loop()
+        credit = 0.0
+        while True:
+            start = loop.time()
+            chunk = await reader.read(32768)
+            if not chunk:
+                writer.close()
+                return
+            if downstream and self.bytes_per_second:
+                # Charge before forwarding, including the first chunk. Only a late timer
+                # earns credit (at most one chunk); idle time cannot bank a burst.
+                now = loop.time()
+                duration = len(chunk) / self.bytes_per_second
+                deadline = now + duration - max(0, credit - (now - start))
+                await asyncio.sleep(deadline - now)
+                credit = min(duration, max(0, loop.time() - deadline))
+            writer.write(chunk)
+            await writer.drain()
+
+    async def connect(self, client_reader, client_writer):
+        server_writer = None
+        try:
+            server_reader, server_writer = await asyncio.open_connection("127.0.0.1", self.port, limit=32768)
+            # Bound read-ahead so the proxy can't swallow a whole large response.
+            upstream = server_writer.get_extra_info("socket")
+            upstream.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+            self.rcvbuf = upstream.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+            # Closing the page can reset Chromium's speculative connections.
+            with suppress(BrokenPipeError, ConnectionResetError):
+                await asyncio.gather(
+                    self.relay(client_reader, server_writer, False),
+                    self.relay(server_reader, client_writer, True),
+                )
+        finally:
+            client_writer.close()
+            if server_writer:
+                server_writer.close()
+
+
+class Link:
+    def __init__(self, base_url, proxy_port, shaper):
+        self.base_url = base_url
+        self.proxy_url = f"http://127.0.0.1:{proxy_port}" if shaper == "proxy" else None
+
+    def url(self, mbits):
+        return self.proxy_url if mbits and self.proxy_url else self.base_url
+
+    def set_rate(self, cdp, mbits):
+        if self.proxy_url:
+            http_get_json(f"{self.base_url}/bench/probe?action=rate&mbits={mbits}")
+        else:
+            rate = mbits * 1e6 / 8 if mbits else -1
+            cdp.send(
+                "Network.emulateNetworkConditions",
+                {"offline": False, "latency": 0, "downloadThroughput": rate, "uploadThroughput": rate},
+            )
 
 
 if __name__ == "__main__":

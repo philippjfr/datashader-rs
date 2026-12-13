@@ -1,247 +1,228 @@
 # Server-frame transport latency (datashader-bokeh)
 
-Measurements of where time goes when `DatashaderRenderer` draws a server frame over Bokeh's
-WebSocket property sync (`aggregate_request` / `aggregate_response`), compared against a
-plain HTTP `fetch()` endpoint on the same Tornado server.
+Where the time goes when `DatashaderRenderer` draws a server frame over Bokeh's property sync
+(`aggregate_request` / `aggregate_response`), compared with the same DSAG bytes served over
+plain HTTP and over a bare Tornado WebSocket from the same server.
 
 Script: [`benchmarks/bokeh/bench_transport.py`](../../benchmarks/bokeh/bench_transport.py).
-Raw results: [`docs/notes/data/transport_latency_results.json`](data/transport_latency_results.json).
+Data: [`docs/notes/data/transport_latency_results.json`](data/transport_latency_results.json)
+(medians, per-frame send and lock timings, wire and server probes; `--frames-out` writes the
+full per-frame trace). Every table below is the output of
+`python benchmarks/bokeh/bench_transport.py --markdown docs/notes/data/transport_latency_results.json`.
+
+Reproduce from the repository root after `pixi run build` (the task wraps the run in
+`scripts/browser-lock.sh --exclusive` and `scripts/to.sh 3600`; about 7 minutes on the machine below):
+
+```
+scripts/check-mem.sh 8 && pixi run --frozen bench-transport --shaper proxy \
+    --out docs/notes/data/transport_latency_results.json
+```
 
 ## Summary
 
-- **Bokeh's `Bytes` sync is binary, not base64, and cheap on localhost.** `PATCH-DOC` sends
-  `aggregate_response` as one raw binary WebSocket frame (`opcode=2`) plus 4 small JSON text
-  frames. Total wire overhead is **229 bytes** per frame (0.004% to 0.084% for 271 KB to
-  5.3 MB DSAG v1 payloads). On localhost, Bokeh's entire server+client transport overhead adds
-  **0.9 to 4.4 ms** over a plain Tornado HTTP `POST` + `fetch()` (serialization itself is
-  **0.07 to 0.2 ms**).
-- **On localhost, browser paint scheduling costs far more than Bokeh transport.**
-  `DatashaderRendererView` pays two `PlotView.throttled_paint` (16.7 ms throttle + rAF) waits
-  per frame: once between decode finishing in `on_response()` and `ds_render()` starting
-  (`rAF1`: 3 to 16 ms), and again between `ds_render()` finishing shading and `_paint()`
-  blitting (`rAF2`: 12 to 29 ms, while `ctx.drawImage` takes 0.1 ms). Together those two hops
-  add **25 to 43 ms** on every frame, on top of the fixed **50 ms** `REQUEST_DEBOUNCE_MS`.
-- **On 100 Mbit/s and 20 Mbit/s links, DSAG payload size dominates.** A 4.6 MB `1600x1200`
-  `mean` frame takes **1,904 ms** over HTTP at 20 Mbit/s (physical wire floor: 1,898 ms);
-  a 5.3 MB `color_sum` frame takes **2,162 ms**. Neither WebSocket nor HTTP can beat
-  `payload_bytes * 8 / bandwidth`.
-- **The one real server-side Bokeh cost is `ServerSession._lock` held across WebSocket writes.**
-  Even with `background=True`, Bokeh 3.10 keeps the document lock held across
-  `await connection.send_message(message)` (`bokeh/server/session.py`). Once a payload exceeds
-  the OS TCP send buffer on a slow link, Tornado's `stream.write` backpressure freezes the
-  session lock: for a 4.6 MB `1600x1200 mean` frame, the lock stayed held (blocking concurrent
-  callbacks such as hover or widget updates) for **3.0 ms** on localhost, **278.7 ms** at
-  100 Mbit/s, and **502.6 ms** median (**1,182.6 ms** max) at 20 Mbit/s.
-- **GIL holding is not a bottleneck, and `Bytes` memory does not leak per frame**, though each
-  active session retains its last `aggregate_response` buffer until replaced or expired (15 s
-  unused-session lifetime), and Tornado's `WebSocketProtocol13._write_frame` copies the buffer
-  once (`frame += data`), giving a ~2x to 3x transient peak during sends.
-- **Recommendation:** keep the Bokeh WebSocket path for now. Do not add a second HTTP channel
-  just for transport speed. Instead, fix the two `request_paint()` hops in
-  `DatashaderRendererView` (20 to 35 ms win on every localhost frame), shrink slow-link
-  payloads (zstd codec, `server_pixel_ratio`, pyramid previews), and revisit an HTTP endpoint
-  (or upstream Bokeh lock release before `send_message`) only if WAN document-lock blocking or
-  tile caching becomes a priority.
+- **Bokeh ships `Bytes` as one binary WebSocket frame.** A `PATCH-DOC` carrying
+  `aggregate_response` is 4 small JSON text frames plus 1 binary frame (`opcode=2`, no base64,
+  no recompression): **229 bytes** of overhead per response, 0.004% to 0.084% of the payload.
+- **Bokeh's protocol cost is a few milliseconds.** On localhost Bokeh's transport time
+  (request set to response arrived, minus aggregate and encode) is **0.5 to 5.4 ms** above
+  plain HTTP `fetch()` and 0.8 to 3.6 ms above a bare Tornado WebSocket. Through a 100 or
+  20 Mbit/s link all three stay within 17 ms of each other (Bokeh minus HTTP: -11.7 to +9.0 ms)
+  and within 41 ms of the payload/rate floor: the DSAG byte count sets the time.
+- **Paint scheduling costs more than transport on localhost.** The renderer waits on BokehJS's
+  throttled repaint twice per frame (rAF1 + rAF2: **7.8 to 43.0 ms** on localhost) while the
+  blit itself takes 0.1 ms. Starting the shade straight from `on_response()` saved a measured
+  **32 ms median** per localhost frame (-0.9 to 34.1 ms across the 16 configurations).
+- **The server-side cost is `ServerSession._lock` held while large frames drain.** Bokeh
+  holds the document lock until the WebSocket write completes. Frames up to 0.96 MB fit
+  in the kernel buffers and release it in about 1 ms; larger ones hold it for roughly
+  (payload - 1.2 MB) / link rate. For a 4.7 MB `1600x1200 mean` frame that is 274 to 299 ms
+  per frame at 100 Mbit/s and 1,350 to 1,553 ms at 20 Mbit/s, and concurrent callbacks on the
+  session wait just as long.
+- **GIL and memory are not problems.** GIL jitter during sends matches idle, and each
+  session keeps exactly one DSAG buffer alive.
+- **Recommendation:** keep the Bokeh path. Fix the paint hop first (about 32 ms per frame, no
+  protocol change), shrink slow-link payloads, and treat the document lock on slow links as
+  the one reason that could justify a separate HTTP frame channel later.
 
 ## Method
 
 ### Setup
 
-- **Machine:** Apple Silicon (`arm64`, macOS 26.4), 18 CPU cores, 48 GB RAM.
-- **Browser:** Headless Chromium via Playwright with `GPU_ARGS` (`--enable-unsafe-webgpu
-  --use-angle=metal --enable-features=Vulkan`); WebGPU adapter `apple metal-3` (hardware GPU,
-  all server frames shaded on WebGPU).
-- **Stack:** Bokeh 3.10.2, Tornado 6.6.2, `datashader-rs` (release build, rayon CPU backend),
-  `datashader-bokeh` unmodified.
-- **Dataset:** Synthetic census-like Gaussian mixture of 600 clusters plus 10% uniform
-  background, 5 categories (`White`, `Black`, `Asian`, `Hispanic`, `Other`) and a float32
-  value column `v`, at `1e6` and `1e7` points. `AggregationService` is configured with
-  `origin=data_origin(x, y)` (matching production hybrid apps, which uses float32 offsets and
-  `value_dtype="float32"`).
-- **Frames and reductions:** `800x600` and `1600x1200` device pixels (`dpr=1`,
-  `max_server_pixels=None`, `max_server_bytes=None` so requests are never downscaled),
-  reductions `count`, `mean`, `count_cat` (`server_color_sum_categories=None`), and
-  `color_sum` (`server_color_sum_categories=1`, forcing 4-plane colour sums on 5 categories).
-- **Repeats:** 1 warmup frame plus 5 measured views per configuration along deterministic
-  near-full-extent pan/zoom offsets. Tables report medians.
-- **Process isolation:** The Bokeh server runs in its own Python subprocess (`--serve`) so its
-  event loop, GIL, and memory are isolated from the Playwright driver.
+- **Machine:** Apple Silicon (`arm64`, macOS 26.4), 18 cores, 48 GB RAM.
+- **Browser:** headless Chromium 159.0.8154.6 via Playwright with `GPU_ARGS`; WebGPU adapter
+  `apple metal-3`, and every frame was shaded on WebGPU.
+- **Stack:** Bokeh 3.10.2, Tornado 6.6.2, `datashader-rs` release build, `datashader-bokeh`
+  unmodified. All instrumentation is patched in by the benchmark process.
+- **Data:** synthetic Gaussian mixture (600 clusters plus 10% uniform background), 5
+  categories and a float32 value column, at 1e6 and 1e7 points, with
+  `origin=data_origin(x, y)` as in the hybrid apps.
+- **Frames:** 800x600 and 1600x1200 device pixels with `max_server_pixels` and
+  `max_server_bytes` off, so requests are never downscaled. Reductions `count`, `mean`,
+  `count_cat` (`server_color_sum_categories=None`) and `color_sum`
+  (`server_color_sum_categories=1`, which forces colour sums on 5 categories).
+- **Repeats:** 1 warmup plus 5 measured views per configuration along fixed near-full-extent
+  pan/zoom offsets; tables show medians. The HTTP and raw WebSocket controls replay the exact
+  requests the renderer sent, on the same page and link, and the run checks that all three
+  return the same number of bytes.
+- **Server:** the Bokeh server runs in its own subprocess (same Tornado stack as
+  `bokeh serve`) with `background=True`, so its event loop, GIL and memory are separate from
+  the Playwright driver.
 
-### Clock alignment and stage decomposition
+### Clock alignment
 
-Browser stages use `performance.mark()` / `performance.now()` (injected on the renderer view
-without changing production code); server stages use `time.perf_counter() * 1000`. Before
-enabling network throttling on each page, the browser runs 20 sequential unthrottled
-`GET /bench/clock` requests and applies Cristian's algorithm, taking the sample with minimum
-RTT:
+Browser stages use `performance.now()` marks patched onto the renderer view; server stages use
+`time.perf_counter()`. Before shaping is switched on, each page runs 20 sequential
+`GET /bench/clock` requests and keeps the sample with the smallest round trip (Cristian's
+algorithm):
 
 ```
 offset_ms = server_perf_ms - (t_req_start + t_req_end) / 2
 t_browser = t_server - offset_ms
 ```
 
-Across all 48 configurations, the median minimum localhost RTT was **0.50 ms** (clock
-alignment uncertainty <= 0.25 ms), and a 10-ping check after each run showed max absolute
-clock drift of **0.34 ms**.
+The median minimum round trip was 0.50 ms (so offsets are good to about 0.25 ms), and a
+10-sample check after each configuration found at most 0.18 ms of drift.
 
-Every Bokeh frame decomposes additively from `t_req_set` (right after the 50 ms
-`REQUEST_DEBOUNCE_MS` when `model.aggregate_request` is assigned) to `t_painted` (right after
-`ctx.drawImage(r.bitmap, ...)` finishes in `_paint`):
+### Stages
 
-1. `req->srv`: `t_ws_patch_in - t_req_set` (client WS send to server `ServerSession._handle_patch`)
-2. `disp`: `t_agg_start - t_ws_patch_in` (applying the patch and waking the 1-thread pool)
-3. `agg`: `svc.aggregate(req)` (Rust rayon)
-4. `enc`: `svc.encode(grid, req)` (DSAG v1 shuffle + deflate level 1)
-5. `bk prep`: `t_ws_send_start - t_enc_end` (`add_next_tick_callback` + acquiring
-   `ServerSession._lock` + `self.aggregate_response = buf` + `_serialize_patches`)
-6. `net+rx`: `t_resp_arrived - t_ws_send_start` (Tornado WebSocket write + network receive +
-   BokehJS `PATCH-DOC` decode/property update)
-7. `decode`: `aggregateFromWire(buf, {worker: true, colors})` (Web Worker inflate + unshuffle)
-8. `rAF1`: `t_shade_start - t_decoded` (`on_response` calling `request_paint()` until
-   `ds_render()` begins)
-9. `shade`: `frame_on_gpu` upload (0.5 to 1.5 ms) + WebGPU `shadeToCanvas` + `createImageBitmap`
-10. `rAF2`: `t_paint_enter - t_shaded` (`ds_render` calling `request_paint()` until `_paint()`
-    is invoked by `PlotView.throttled_paint`)
-11. `blit`: `ctx.drawImage(r.bitmap, ...)` inside `_paint()`
+Each Bokeh frame decomposes additively from `t_req_set` (the renderer assigns
+`aggregate_request`, after its 50 ms `REQUEST_DEBOUNCE_MS`) to `t_painted` (`ctx.drawImage`
+returns in `_paint`):
 
-The renderer's built-in `transfer.ms` (request set to response arrived) matches the sum of
-stages 1 through 6 to within 1 ms (for example, `1e7 1600x1200 mean` localhost: `transfer.ms`
-= 32.9 ms vs stages 1..6 sum = 32.5 ms).
+1. `req->srv`: browser sets the request to `ServerSession._handle_patch` on the server.
+2. `disp`: applying the patch and starting the job on the one-thread pool.
+3. `agg`: `svc.aggregate(req)`.
+4. `enc`: `svc.encode(grid, req)` (DSAG v1).
+5. `bk prep`: `add_next_tick_callback`, taking `ServerSession._lock`, setting
+   `aggregate_response` and `_serialize_patches`.
+6. `net+rx`: from the start of the server's WebSocket write to `on_response()` in the browser.
+   This covers the write, the wire and BokehJS parsing the `PATCH-DOC` and applying the
+   property. BokehJS exposes no hook between the last byte arriving and the property change,
+   and WebSocket messages have no resource timing, so this stage can't be split further. For
+   the HTTP control, `PerformanceResourceTiming` splits out the receive time on its own
+   (`responseEnd - responseStart`, the `HTTP rx` column in section 3).
+7. `decode`: `aggregateFromWire(buf, {worker: true, colors})`.
+8. `rAF1`: `on_response()` calls `request_paint()`; wait until `ds_render()` starts.
+9. `shade`: GPU upload, `shadeToCanvas` and `createImageBitmap`.
+10. `rAF2`: `ds_render()` calls `request_paint()`; wait until `_paint()` runs.
+11. `blit`: `ctx.drawImage` in `_paint()`.
 
-### Network throttling and CDP WebSocket caveats
+The renderer's own `transfer.ms` agrees with the sum of the stage 1 to 6 medians to within
+1 ms in 42 of 48 configurations (1e7 `1600x1200 mean`: 32.1 vs 31.8 ms on localhost, 1,958.7
+vs 1,958.9 ms at 20 Mbit/s). The other six differ by up to 11 ms, since a sum of medians is
+not the median of the sums.
 
-Slower links are simulated with Chromium DevTools Protocol `Network.emulateNetworkConditions`
-(`downloadThroughput = uploadThroughput = mbits * 1e6 / 8`, `latency = 0`). Two CDP details
-were checked experimentally before interpreting the throttled runs:
+### Link shaping
 
-1. **Observer effect:** `Network.enable` was left **off** during latency runs because
-   DevTools base64-encodes binary WebSocket frames for `Network.webSocketFrameReceived`,
-   adding 1 to 10 ms per frame. WebSocket frame capture runs in a separate pass (`inspect_wire`).
-2. **CDP WebSocket throttler asymmetry:** Chromium's `Network.emulateNetworkConditions`
-   enforces `latency` per HTTP request but not per message on an already-open WebSocket (so
-   running with `latency=0` keeps HTTP and WebSocket comparable; on a real WAN link both an
-   open WebSocket and a keep-alive HTTP connection pay 1 RTT per frame). Furthermore, a
-   control test sending a 4,633 KB payload over a **raw Tornado WebSocket (no Bokeh)** under
-   CDP throttling gave:
+Slower links are emulated by a rate-limited TCP proxy inside the server process
+(`--shaper proxy`, the default). The page loads through the proxy, so the Bokeh WebSocket, the
+HTTP `fetch()` and the raw WebSocket all travel over it. The proxy forwards client-to-server
+traffic untouched and paces server-to-client bytes with a token bucket at 100 or 20 Mbit/s
+(32 KiB chunks, no burst credit from idle time). It reads from the server with a 64 KiB
+`SO_RCVBUF` and a 64 KiB asyncio read limit, so the server sees real TCP backpressure rather
+than a proxy that swallows whole responses. The rate is switched on after the page has loaded
+and the clocks are aligned, and applies to already open connections. No latency is added, so
+the numbers isolate bandwidth; on a real WAN every frame also pays one round trip on any of
+these transports.
 
-| link | theoretical wire floor | plain HTTP `fetch()` | raw Tornado WebSocket (no Bokeh) | Bokeh WebSocket |
-|---|---:|---:|---:|---:|
-| localhost | 0.0 ms | 6.7 ms | 7.2 ms | 9.8 ms |
-| 100 Mbit/s | 379.5 ms | 386.3 ms | 526.5 ms | 519.2 ms |
-| 20 Mbit/s | 1,897.7 ms | 1,904.7 ms | 2,255.1 ms | 2,204.3 ms |
-
-   Raw WebSocket shows the exact same 16% to 39% slowdown under CDP throughput shaping as
-   Bokeh WebSocket, and small frames after Bokeh's 50 ms debounce occasionally benefit from
-   CDP's idle token-bucket burst. Therefore, the **localhost** `Bokeh tx` vs `HTTP tx` delta
-   measures Bokeh's true protocol cost; the throttled numbers show how total frame latency
-   behaves when bandwidth dominates.
+`--shaper cdp` instead uses Chromium's `Network.emulateNetworkConditions`. I don't use it for
+the tables: in an earlier run with it, Bokeh WebSocket frames arrived faster than
+payload/rate in four configurations (for example 68 ms for a 267 KiB frame at 20 Mbit/s, floor
+110 ms), so CDP does not pace WebSocket frames the way a link does, and the server's
+backpressure under it reflects when Chromium's throttler stops reading. `Network.enable` stays
+off during timing runs because DevTools then base64-encodes every binary frame; the wire
+capture in section 2 is a separate pass.
 
 ## 1. Per-frame stage breakdown
 
-All times are medians in milliseconds (post-debounce; add 50 to 65 ms for `REQUEST_DEBOUNCE_MS`
-and initial `throttled_paint` trigger).
+Medians in ms, from the request being set to the paint (add the 50 ms debounce for the time
+from the user's last pan).
 
-### 1e6 points
+| points | frame | reduction | link | DSAG KiB | req->srv | disp | agg | enc | bk prep | net+rx | decode | rAF1 | shade | rAF2 | blit | total |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1e6 | 800x600 | count | localhost | 158 | 0.5 | 0.2 | 1.2 | 2.8 | 0.6 | 1.0 | 2.8 | 7.9 | 3.8 | 29.2 | 0.0 | 50.3 |
+| 1e6 | 800x600 | count | 100 Mbit | 158 | 0.5 | 0.3 | 1.3 | 3.0 | 0.6 | 14.6 | 2.9 | 9.2 | 6.0 | 27.3 | 0.1 | 65.5 |
+| 1e6 | 800x600 | count | 20 Mbit | 158 | 0.5 | 0.3 | 1.3 | 3.1 | 0.6 | 67.6 | 2.8 | 5.7 | 4.9 | 26.5 | 0.0 | 115.0 |
+| 1e6 | 800x600 | mean | localhost | 881 | 0.5 | 0.3 | 2.7 | 9.0 | 0.7 | 2.0 | 5.7 | 12.6 | 4.1 | 29.0 | 0.1 | 66.2 |
+| 1e6 | 800x600 | mean | 100 Mbit | 881 | 0.5 | 0.2 | 2.4 | 8.8 | 0.7 | 76.7 | 5.5 | 5.4 | 4.6 | 28.8 | 0.1 | 133.3 |
+| 1e6 | 800x600 | mean | 20 Mbit | 881 | 0.7 | 0.3 | 2.3 | 9.1 | 0.7 | 365.7 | 5.5 | 14.6 | 4.0 | 29.3 | 0.1 | 433.5 |
+| 1e6 | 800x600 | count_cat | localhost | 411 | 0.5 | 0.3 | 3.2 | 3.2 | 0.6 | 1.0 | 8.6 | 16.3 | 6.4 | 27.1 | 0.0 | 67.1 |
+| 1e6 | 800x600 | count_cat | 100 Mbit | 411 | 0.6 | 0.3 | 3.2 | 3.6 | 0.8 | 35.7 | 8.2 | 13.6 | 6.2 | 24.6 | 0.1 | 98.5 |
+| 1e6 | 800x600 | count_cat | 20 Mbit | 411 | 0.6 | 0.3 | 3.0 | 3.4 | 0.7 | 172.3 | 8.1 | 13.0 | 6.2 | 26.9 | 0.1 | 233.7 |
+| 1e6 | 800x600 | color_sum | localhost | 939 | 0.8 | 0.5 | 7.2 | 17.4 | 1.5 | 2.0 | 10.2 | 13.4 | 6.2 | 26.6 | 0.1 | 82.5 |
+| 1e6 | 800x600 | color_sum | 100 Mbit | 939 | 0.8 | 0.5 | 5.3 | 7.4 | 1.6 | 85.5 | 10.2 | 1.8 | 6.3 | 27.0 | 0.1 | 148.7 |
+| 1e6 | 800x600 | color_sum | 20 Mbit | 939 | 0.8 | 0.4 | 4.9 | 6.7 | 1.2 | 393.1 | 10.5 | 10.8 | 6.4 | 26.3 | 0.1 | 466.0 |
+| 1e6 | 1600x1200 | count | localhost | 366 | 0.4 | 0.3 | 2.7 | 4.0 | 0.7 | 1.0 | 7.4 | 14.7 | 11.8 | 21.7 | 0.0 | 65.4 |
+| 1e6 | 1600x1200 | count | 100 Mbit | 366 | 0.6 | 0.3 | 2.6 | 4.3 | 0.7 | 32.2 | 7.4 | 2.9 | 9.6 | 22.8 | 0.1 | 82.3 |
+| 1e6 | 1600x1200 | count | 20 Mbit | 366 | 0.5 | 0.3 | 2.2 | 4.2 | 0.9 | 153.6 | 7.2 | 11.3 | 10.3 | 21.8 | 0.0 | 201.1 |
+| 1e6 | 1600x1200 | mean | localhost | 1897 | 0.8 | 0.3 | 6.8 | 7.0 | 1.3 | 3.8 | 13.8 | 16.9 | 7.8 | 24.0 | 0.1 | 83.5 |
+| 1e6 | 1600x1200 | mean | 100 Mbit | 1897 | 0.7 | 0.3 | 7.2 | 6.8 | 1.3 | 161.9 | 13.9 | 6.8 | 8.7 | 24.6 | 0.0 | 233.5 |
+| 1e6 | 1600x1200 | mean | 20 Mbit | 1897 | 0.4 | 0.2 | 7.3 | 6.3 | 1.0 | 785.8 | 13.7 | 7.7 | 9.6 | 23.6 | 0.1 | 867.1 |
+| 1e6 | 1600x1200 | count_cat | localhost | 839 | 0.5 | 0.2 | 4.7 | 7.2 | 0.9 | 1.5 | 25.7 | 9.5 | 13.9 | 18.3 | 0.1 | 82.2 |
+| 1e6 | 1600x1200 | count_cat | 100 Mbit | 839 | 0.6 | 0.3 | 4.6 | 7.8 | 1.0 | 71.9 | 26.1 | 4.0 | 15.5 | 16.6 | 0.1 | 148.8 |
+| 1e6 | 1600x1200 | count_cat | 20 Mbit | 839 | 0.6 | 0.3 | 6.1 | 8.3 | 1.1 | 348.0 | 24.7 | 10.1 | 15.0 | 14.8 | 0.0 | 431.3 |
+| 1e6 | 1600x1200 | color_sum | localhost | 1934 | 0.6 | 0.3 | 6.6 | 5.8 | 1.4 | 3.7 | 27.1 | 6.8 | 14.4 | 18.8 | 0.1 | 83.6 |
+| 1e6 | 1600x1200 | color_sum | 100 Mbit | 1934 | 0.7 | 0.3 | 7.2 | 6.5 | 1.5 | 167.2 | 27.4 | 10.7 | 14.8 | 2.0 | 0.1 | 250.1 |
+| 1e6 | 1600x1200 | color_sum | 20 Mbit | 1934 | 0.8 | 0.4 | 7.0 | 6.8 | 1.4 | 803.4 | 27.5 | 3.8 | 13.6 | 4.7 | 0.1 | 881.4 |
+| 1e7 | 800x600 | count | localhost | 267 | 0.6 | 0.3 | 3.0 | 3.2 | 0.9 | 1.1 | 3.1 | 4.4 | 7.1 | 14.4 | 0.1 | 36.4 |
+| 1e7 | 800x600 | count | 100 Mbit | 267 | 0.9 | 0.4 | 3.0 | 3.1 | 0.9 | 23.7 | 3.2 | 16.3 | 5.2 | 28.1 | 0.1 | 83.7 |
+| 1e7 | 800x600 | count | 20 Mbit | 267 | 0.7 | 0.3 | 2.6 | 3.0 | 0.9 | 111.9 | 3.1 | 10.7 | 4.6 | 28.6 | 0.1 | 166.9 |
+| 1e7 | 800x600 | mean | localhost | 1474 | 0.4 | 0.2 | 7.4 | 6.0 | 0.8 | 2.6 | 6.1 | 10.2 | 5.3 | 28.0 | 0.1 | 66.5 |
+| 1e7 | 800x600 | mean | 100 Mbit | 1474 | 0.8 | 0.3 | 7.3 | 6.5 | 1.2 | 127.5 | 6.0 | 12.0 | 4.6 | 28.7 | 0.0 | 196.0 |
+| 1e7 | 800x600 | mean | 20 Mbit | 1474 | 0.7 | 0.3 | 6.7 | 6.4 | 1.4 | 611.6 | 6.1 | 14.5 | 4.2 | 28.8 | 0.1 | 682.2 |
+| 1e7 | 800x600 | count_cat | localhost | 907 | 0.7 | 0.3 | 10.6 | 7.3 | 1.1 | 2.0 | 13.5 | 14.3 | 8.1 | 25.4 | 0.1 | 83.4 |
+| 1e7 | 800x600 | count_cat | 100 Mbit | 907 | 0.8 | 0.3 | 9.4 | 7.0 | 1.0 | 78.4 | 12.9 | 4.5 | 6.7 | 25.4 | 0.1 | 147.0 |
+| 1e7 | 800x600 | count_cat | 20 Mbit | 907 | 0.7 | 0.3 | 8.4 | 7.4 | 1.0 | 376.7 | 12.5 | 8.7 | 6.5 | 24.7 | 0.0 | 448.4 |
+| 1e7 | 800x600 | color_sum | localhost | 2038 | 0.5 | 0.3 | 10.4 | 5.9 | 1.0 | 3.5 | 14.2 | 11.4 | 7.5 | 12.1 | 0.1 | 67.0 |
+| 1e7 | 800x600 | color_sum | 100 Mbit | 2038 | 0.7 | 0.3 | 11.5 | 6.1 | 1.1 | 174.8 | 14.2 | 8.6 | 5.6 | 27.6 | 0.0 | 247.7 |
+| 1e7 | 800x600 | color_sum | 20 Mbit | 2038 | 0.7 | 0.4 | 14.9 | 7.4 | 1.1 | 856.8 | 23.8 | 11.7 | 6.0 | 27.1 | 0.1 | 950.3 |
+| 1e7 | 1600x1200 | count | localhost | 780 | 0.5 | 0.3 | 4.7 | 6.6 | 0.7 | 1.5 | 10.1 | 6.6 | 11.6 | 21.7 | 0.1 | 65.4 |
+| 1e7 | 1600x1200 | count | 100 Mbit | 780 | 0.6 | 0.2 | 4.5 | 6.4 | 0.9 | 67.3 | 10.1 | 8.9 | 7.0 | 26.2 | 0.0 | 133.6 |
+| 1e7 | 1600x1200 | count | 20 Mbit | 780 | 0.5 | 0.3 | 4.5 | 6.2 | 0.7 | 323.0 | 9.6 | 5.3 | 8.4 | 24.5 | 0.1 | 382.2 |
+| 1e7 | 1600x1200 | mean | localhost | 4633 | 0.4 | 0.2 | 14.1 | 8.5 | 1.4 | 7.2 | 25.0 | 10.6 | 10.2 | 23.0 | 0.1 | 100.3 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | 4633 | 0.5 | 0.2 | 13.5 | 8.7 | 1.3 | 393.8 | 24.2 | 6.5 | 10.8 | 21.2 | 0.0 | 483.5 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | 4633 | 0.6 | 0.3 | 13.9 | 8.9 | 1.3 | 1933.9 | 25.6 | 13.5 | 11.5 | 21.7 | 0.0 | 2032.5 |
+| 1e7 | 1600x1200 | count_cat | localhost | 2363 | 0.4 | 0.2 | 22.5 | 10.4 | 1.2 | 3.8 | 35.0 | 9.9 | 15.9 | 2.6 | 0.1 | 115.5 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | 2363 | 0.6 | 0.3 | 28.5 | 10.7 | 1.6 | 204.9 | 45.1 | 8.2 | 15.9 | 15.4 | 0.0 | 330.6 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | 2363 | 0.6 | 0.3 | 22.1 | 9.9 | 1.3 | 980.5 | 36.0 | 8.7 | 20.1 | 13.4 | 0.0 | 1099.4 |
+| 1e7 | 1600x1200 | color_sum | localhost | 5263 | 0.5 | 0.3 | 41.9 | 10.9 | 1.7 | 9.2 | 47.4 | 6.7 | 15.5 | 2.0 | 0.1 | 132.8 |
+| 1e7 | 1600x1200 | color_sum | 100 Mbit | 5263 | 0.6 | 0.3 | 39.8 | 11.1 | 1.7 | 449.1 | 45.7 | 7.9 | 17.0 | 1.7 | 0.0 | 584.5 |
+| 1e7 | 1600x1200 | color_sum | 20 Mbit | 5263 | 0.8 | 0.4 | 40.7 | 10.5 | 1.8 | 2182.0 | 47.6 | 9.6 | 14.4 | 12.2 | 0.1 | 2317.1 |
 
-| frame | reduction | link | dsag KB | req->srv | disp | agg | enc | bk prep | net+rx | decode | rAF1 | shade | rAF2 | blit | total |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 800x600 | count | localhost | 158 | 0.5 | 0.3 | 1.4 | 3.0 | 0.8 | 1.0 | 2.7 | 5.0 | 4.6 | 28.4 | 0.1 | 48.7 |
-| 800x600 | count | 100 Mbit | 158 | 1.1 | 0.6 | 2.4 | 3.3 | 1.6 | 20.6 | 3.9 | 5.9 | 6.0 | 26.8 | 0.1 | 68.4 |
-| 800x600 | count | 20 Mbit | 158 | 1.2 | 0.5 | 1.6 | 3.4 | 1.2 | 94.8 | 3.1 | 10.3 | 6.8 | 24.5 | 0.1 | 148.7 |
-| 800x600 | mean | localhost | 881 | 0.4 | 0.2 | 2.4 | 9.1 | 0.8 | 2.0 | 5.5 | 13.2 | 5.6 | 27.7 | 0.0 | 67.0 |
-| 800x600 | mean | 100 Mbit | 881 | 0.7 | 0.3 | 2.8 | 8.9 | 0.9 | 89.7 | 5.6 | 12.5 | 5.4 | 27.4 | 0.0 | 147.8 |
-| 800x600 | mean | 20 Mbit | 881 | 0.8 | 0.3 | 2.7 | 9.1 | 0.8 | 369.4 | 5.6 | 10.4 | 4.3 | 27.9 | 0.1 | 432.0 |
-| 800x600 | count_cat | localhost | 411 | 0.5 | 0.3 | 3.0 | 3.3 | 0.7 | 1.1 | 8.5 | 15.0 | 6.5 | 21.8 | 0.0 | 65.9 |
-| 800x600 | count_cat | 100 Mbit | 411 | 1.3 | 0.4 | 3.8 | 4.8 | 1.1 | 44.4 | 8.8 | 4.3 | 6.6 | 26.8 | 0.2 | 117.3 |
-| 800x600 | count_cat | 20 Mbit | 411 | 1.3 | 0.4 | 4.2 | 6.3 | 1.3 | 139.9 | 8.7 | 10.7 | 6.8 | 26.5 | 0.1 | 200.5 |
-| 800x600 | color_sum | localhost | 939 | 1.1 | 0.6 | 7.4 | 23.0 | 1.5 | 4.0 | 11.4 | 8.6 | 7.6 | 13.1 | 0.1 | 84.4 |
-| 800x600 | color_sum | 100 Mbit | 939 | 2.5 | 0.7 | 7.6 | 9.2 | 2.6 | 100.9 | 11.7 | 9.7 | 6.0 | 27.4 | 0.1 | 178.9 |
-| 800x600 | color_sum | 20 Mbit | 939 | 1.9 | 0.6 | 7.6 | 13.7 | 3.2 | 403.2 | 16.3 | 7.4 | 7.7 | 25.1 | 0.1 | 501.3 |
-| 1600x1200 | count | localhost | 366 | 0.7 | 0.3 | 3.0 | 6.5 | 1.1 | 1.4 | 9.0 | 9.8 | 9.6 | 21.9 | 0.1 | 67.1 |
-| 1600x1200 | count | 100 Mbit | 366 | 0.8 | 0.5 | 3.3 | 9.4 | 1.7 | 42.7 | 9.0 | 4.4 | 9.8 | 23.6 | 0.1 | 108.2 |
-| 1600x1200 | count | 20 Mbit | 366 | 1.5 | 0.5 | 3.8 | 8.4 | 2.6 | 119.5 | 10.1 | 8.7 | 13.4 | 18.9 | 0.1 | 200.4 |
-| 1600x1200 | mean | localhost | 1897 | 1.3 | 0.7 | 11.3 | 21.6 | 3.5 | 5.2 | 18.0 | 12.6 | 8.6 | 11.8 | 0.0 | 87.0 |
-| 1600x1200 | mean | 100 Mbit | 1897 | 0.9 | 0.5 | 10.4 | 12.5 | 1.9 | 211.7 | 16.4 | 13.5 | 9.8 | 20.3 | 0.0 | 300.4 |
-| 1600x1200 | mean | 20 Mbit | 1897 | 1.2 | 0.5 | 8.9 | 8.1 | 1.9 | 916.1 | 16.8 | 10.4 | 8.2 | 21.0 | 0.1 | 996.2 |
-| 1600x1200 | count_cat | localhost | 839 | 0.7 | 0.4 | 5.6 | 8.8 | 1.4 | 2.1 | 30.3 | 3.4 | 18.7 | 14.5 | 0.0 | 84.1 |
-| 1600x1200 | count_cat | 100 Mbit | 839 | 0.8 | 0.4 | 6.2 | 8.7 | 1.6 | 94.2 | 28.7 | 7.5 | 20.0 | 11.4 | 0.1 | 183.6 |
-| 1600x1200 | count_cat | 20 Mbit | 839 | 0.6 | 0.3 | 5.4 | 8.2 | 1.3 | 352.6 | 28.6 | 4.3 | 17.9 | 15.9 | 0.1 | 435.1 |
-| 1600x1200 | color_sum | localhost | 1934 | 0.6 | 0.6 | 10.9 | 37.1 | 2.4 | 3.9 | 34.3 | 7.3 | 23.3 | 11.6 | 0.1 | 133.8 |
-| 1600x1200 | color_sum | 100 Mbit | 1934 | 0.8 | 0.4 | 8.3 | 6.6 | 1.7 | 219.5 | 27.2 | 2.6 | 14.6 | 2.1 | 0.1 | 287.7 |
-| 1600x1200 | color_sum | 20 Mbit | 1934 | 0.6 | 0.4 | 7.5 | 6.9 | 1.7 | 880.2 | 28.4 | 4.4 | 14.9 | 9.3 | 0.1 | 950.4 |
+- **Bokeh's server work is about 1 ms.** `bk prep` is 0.6 to 1.8 ms. Inside it,
+  `_serialize_patches` takes 0.06 to 0.12 ms, setting the property 0.07 to 0.83 ms, and the
+  hop through `add_next_tick_callback` 0.3 to 0.8 ms.
+- **The two paint hops are the largest browser cost on localhost.** BokehJS throttles
+  `PlotView` repaints to one per 16.7 ms window, then waits for the next animation frame.
+  `on_response()` asks for a repaint after decoding (rAF1), the repaint starts `ds_render()`,
+  and `ds_render()` asks for another one when the bitmap is ready (rAF2). Since the shade
+  usually finishes inside the window rAF1 opened, rAF2 waits out the rest of it. Together they
+  take 7.8 to 43.0 ms on localhost; `blit` is 0.1 ms or less. rAF2 is short (2 ms) only when
+  the shade itself outlasts the window, as for 1e7 1600x1200 `count_cat` and `color_sum`.
+  Section 5 measures what removing rAF1 saves.
+- **On the shaped links, `net+rx` is the frame.** At 20 Mbit/s it is 59% of the total for
+  the smallest frame (158 KiB) and up to 95% for the largest.
+- **`color_sum` is about 2.2x the bytes of `count_cat` at 5 categories:** 5,263 vs 2,363 KiB
+  at 1e7 1600x1200 and 2,038 vs 907 KiB at 800x600. That is why
+  `server_color_sum_categories` defaults to 8.
 
-### 1e7 points
+## 2. How Bokeh ships `Bytes`
 
-| frame | reduction | link | dsag KB | req->srv | disp | agg | enc | bk prep | net+rx | decode | rAF1 | shade | rAF2 | blit | total |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 800x600 | count | localhost | 267 | 0.6 | 0.3 | 2.8 | 3.6 | 0.7 | 1.0 | 3.1 | 3.4 | 6.2 | 26.8 | 0.1 | 49.0 |
-| 800x600 | count | 100 Mbit | 267 | 0.7 | 0.3 | 2.5 | 3.2 | 0.7 | 16.4 | 3.1 | 3.5 | 5.4 | 27.1 | 0.1 | 67.1 |
-| 800x600 | count | 20 Mbit | 267 | 0.7 | 0.3 | 2.4 | 3.1 | 0.8 | 66.5 | 3.2 | 4.9 | 6.6 | 26.5 | 0.0 | 115.7 |
-| 800x600 | mean | localhost | 1474 | 0.6 | 0.3 | 7.7 | 6.7 | 0.9 | 3.0 | 6.1 | 8.1 | 4.4 | 28.9 | 0.1 | 66.0 |
-| 800x600 | mean | 100 Mbit | 1474 | 0.8 | 0.3 | 8.5 | 6.6 | 1.4 | 170.1 | 6.1 | 8.5 | 5.6 | 27.6 | 0.1 | 236.0 |
-| 800x600 | mean | 20 Mbit | 1474 | 0.7 | 0.3 | 7.7 | 6.2 | 1.1 | 660.9 | 6.2 | 9.6 | 4.0 | 29.2 | 0.0 | 718.7 |
-| 800x600 | count_cat | localhost | 907 | 0.4 | 0.2 | 8.4 | 7.0 | 0.9 | 1.8 | 12.3 | 16.3 | 5.9 | 27.3 | 0.1 | 83.7 |
-| 800x600 | count_cat | 100 Mbit | 907 | 0.7 | 0.3 | 9.6 | 6.6 | 0.7 | 91.4 | 12.4 | 12.1 | 6.5 | 26.7 | 0.1 | 165.8 |
-| 800x600 | count_cat | 20 Mbit | 907 | 1.1 | 0.3 | 9.8 | 6.7 | 0.8 | 379.2 | 12.3 | 4.8 | 6.3 | 26.9 | 0.0 | 450.4 |
-| 800x600 | color_sum | localhost | 2038 | 0.5 | 0.3 | 12.4 | 6.5 | 1.0 | 3.5 | 14.0 | 7.3 | 6.9 | 25.8 | 0.1 | 82.0 |
-| 800x600 | color_sum | 100 Mbit | 2038 | 0.5 | 0.3 | 11.6 | 6.2 | 1.0 | 224.1 | 14.4 | 6.0 | 5.9 | 24.4 | 0.1 | 298.4 |
-| 800x600 | color_sum | 20 Mbit | 2038 | 1.0 | 0.3 | 13.0 | 6.5 | 1.0 | 928.5 | 14.4 | 13.9 | 6.1 | 27.2 | 0.1 | 1015.8 |
-| 1600x1200 | count | localhost | 780 | 0.8 | 0.2 | 5.1 | 6.5 | 1.1 | 1.6 | 9.9 | 7.2 | 9.3 | 24.8 | 0.1 | 67.1 |
-| 1600x1200 | count | 100 Mbit | 780 | 0.5 | 0.3 | 4.8 | 6.7 | 0.9 | 87.6 | 10.0 | 5.0 | 13.3 | 18.6 | 0.0 | 142.9 |
-| 1600x1200 | count | 20 Mbit | 780 | 0.9 | 0.3 | 5.0 | 6.8 | 0.9 | 317.4 | 10.2 | 4.1 | 12.2 | 8.1 | 0.1 | 367.7 |
-| 1600x1200 | mean | localhost | 4633 | 0.7 | 0.3 | 14.1 | 8.7 | 1.2 | 7.5 | 25.3 | 9.7 | 12.0 | 19.1 | 0.1 | 100.3 |
-| 1600x1200 | mean | 100 Mbit | 4633 | 0.5 | 0.3 | 14.8 | 8.6 | 1.3 | 517.0 | 25.7 | 10.3 | 10.0 | 22.9 | 0.1 | 615.9 |
-| 1600x1200 | mean | 20 Mbit | 4633 | 0.9 | 0.5 | 19.6 | 11.5 | 2.0 | 2202.1 | 24.9 | 3.2 | 10.9 | 20.0 | 0.1 | 2302.0 |
-| 1600x1200 | count_cat | localhost | 2363 | 0.8 | 0.3 | 26.9 | 10.8 | 1.7 | 4.4 | 36.8 | 10.9 | 16.4 | 15.1 | 0.0 | 130.3 |
-| 1600x1200 | count_cat | 100 Mbit | 2363 | 0.5 | 0.3 | 23.4 | 9.6 | 1.2 | 262.7 | 36.9 | 4.5 | 17.7 | 13.2 | 0.1 | 379.5 |
-| 1600x1200 | count_cat | 20 Mbit | 2363 | 1.6 | 0.4 | 27.7 | 12.7 | 1.5 | 1093.4 | 37.4 | 10.4 | 21.7 | 11.7 | 0.1 | 1215.7 |
-| 1600x1200 | color_sum | localhost | 5263 | 0.7 | 0.4 | 60.6 | 12.7 | 2.5 | 9.3 | 49.9 | 13.3 | 17.3 | 15.9 | 0.1 | 185.2 |
-| 1600x1200 | color_sum | 100 Mbit | 5263 | 0.7 | 0.4 | 49.1 | 11.2 | 2.2 | 596.8 | 47.3 | 5.6 | 15.6 | 2.6 | 0.1 | 733.8 |
-| 1600x1200 | color_sum | 20 Mbit | 5263 | 0.8 | 0.3 | 47.5 | 10.8 | 1.8 | 2500.0 | 47.5 | 11.1 | 18.3 | 15.2 | 0.1 | 2665.7 |
+From Bokeh 3.10.2's source:
 
-### Observations from the breakdown
+1. `aggregate_response` is `Nullable(Bytes)`.
+2. `PATCH-DOC` serialises with `Serializer(deferred=True)`. `Serializer._encode_bytes()`
+   (`bokeh/core/serialization.py`) turns the `bytes` into a `Buffer` and puts only a reference,
+   `{"id": ...}`, in the JSON. Base64 is used only when `deferred=False`, for standalone HTML.
+3. `Message.send()` (`bokeh/protocol/message.py`) writes the header, metadata and content
+   JSON as text frames, then each buffer as a buffer-header text frame followed by a binary
+   frame (`binary=True`).
+4. `BokehTornado` leaves `websocket_compression_level=None`, so permessage-deflate is off and
+   the DSAG bytes go out as they are.
 
-- **Bokeh server prep (`bk prep`) is tiny:** 0.7 to 2.5 ms across every size and reduction.
-  Inside `bk prep`, `_serialize_patches` takes **0.07 to 0.2 ms** of CPU; the rest is thread
-  hops (`add_next_tick_callback` -> `asyncio.to_thread` -> `_ServerExecutor`, ~0.4 ms) and
-  `self.aggregate_response = buf` (~0.6 to 1.0 ms).
-- **Two `PlotView.throttled_paint` hops cost 25 to 43 ms on every frame:** BokehJS wraps
-  `PlotView.repaint()` in `throttle(..., 1000 / 60)` (~16.7 ms). `on_response()` finishes
-  decoding and calls `request_paint()` (`rAF1`: 3 to 16 ms); `_paint()` starts `ds_render()`,
-  which shades in 4 to 17 ms and calls `request_paint()` again. Because `ds_render()` finishes
-  inside the 16.7 ms throttle window opened by `rAF1`, `rAF2` waits for the remainder of the
-  throttle plus the next frame (15 to 29 ms on 800x600), while the actual `ctx.drawImage`
-  (`blit`) takes **0.1 ms**.
-- **At 5 categories, `color_sum` is 2.2x larger than `count_cat` on the wire:** 5.26 MB vs
-  2.36 MB at `1e7` `1600x1200` (and 2.04 MB vs 0.91 MB at `800x600`). The 4 uint32 colour-sum
-  planes have high entropy across all 32 bits, whereas 5 sparse count planes compress tightly.
-  This confirms why `DatashaderRenderer.server_color_sum_categories` defaults to 8 (only
-  switching to `color_sum` for high-category datasets such as the 77-category fetal atlas).
-
-## 2. How Bokeh ships `Bytes` on the wire
-
-Confirmed from Bokeh 3.10.2's source:
-
-1. `DatashaderRenderer.aggregate_response` is `Nullable(Bytes)` (`bokeh/core/property/primitive.py`).
-2. `patch_doc.create()` (`bokeh/protocol/messages/patch_doc.py`) instantiates
-   `Serializer(references=...)` with `deferred=True` (the default).
-3. `Serializer._encode_bytes()` (`bokeh/core/serialization.py`) wraps the `bytes` object in a
-   `Buffer(make_id(), obj)` and appends it to `self._buffers`; `PayloadEncoder`
-   (`bokeh/core/json_encoder.py`) serializes the `Buffer` inside the JSON content as a small
-   reference `{"id": "..."}`, **not** base64. (Base64 + gzip via `Buffer.to_base64()` is only
-   used when `deferred=False`, i.e. standalone HTML exports.)
-4. `Message.send()` and `Message.write_buffers()` (`bokeh/protocol/message.py`) write **5
-   WebSocket frames** per `PATCH-DOC`:
-   - Text frame 1 (`opcode=1`): header JSON, e.g. `{"msgid": "p1058", "msgtype": "PATCH-DOC", "num_buffers": 1}` (60 B)
-   - Text frame 2 (`opcode=1`): metadata JSON `{}` (2 B)
-   - Text frame 3 (`opcode=1`): content JSON with `{"type":"bytes","data":{"id":"p1059"}}` (132 B)
-   - Text frame 4 (`opcode=1`): buffer header `{"id": "p1059"}` (15 B)
-   - **Binary frame 5 (`opcode=2`)**: raw DSAG v1 bytes (`binary=True`).
-5. By default `BokehTornado` sets `websocket_compression_level=None`, so Tornado's
-   permessage-deflate is off and the binary frame is not re-compressed.
-
-Verified empirically at `1e7` points from both CDP `Network.webSocketFrameReceived` and
-Tornado's `WebSocketProtocol13._wire_bytes_out` (which includes RFC 6455 frame headers):
+Checked against the frames Chromium received (CDP `Network.webSocketFrameReceived`, captured in a
+separate unshaped pass at 1e7 points) and Tornado's own byte counter
+(`WebSocketProtocol13._wire_bytes_out`, which includes frame headers):
 
 | frame | reduction | raw MB | DSAG bytes | binary frames | CDP binary bytes | WS wire bytes | overhead bytes | overhead % |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -254,193 +235,311 @@ Tornado's `WebSocketProtocol13._wire_bytes_out` (which includes RFC 6455 frame h
 | 1600x1200 | count_cat | 38.40 | 2,384,495 | 1 | 2,384,495 | 2,384,724 | 229 | 0.0096% |
 | 1600x1200 | color_sum | 30.72 | 5,311,887 | 1 | 5,311,887 | 5,312,116 | 229 | 0.0043% |
 
-Every response has `CDP binary bytes == DSAG bytes` and exactly **229 bytes** of overhead
-(209 B of JSON across the 4 text frames + 20 B of RFC 6455 frame headers; the separate `OK`
-reply to the client's `aggregate_request` adds another 84 B of JSON).
+Every response has CDP binary bytes equal to the DSAG size and exactly 229 bytes of
+overhead: 209 bytes of JSON in the 4 text frames and 20 bytes of WebSocket frame headers. The
+`OK` reply to the browser's `aggregate_request` patch adds another 84 bytes of JSON.
 
-## 3. Bokeh WebSocket vs plain HTTP `fetch()`
+## 3. Bokeh WebSocket vs plain HTTP and a bare WebSocket
 
-A benchmark-only Tornado handler (`POST /bench/aggregate`, mounted via Bokeh `extra_patterns`)
-runs the exact same `svc.aggregate` + `svc.encode` on a 1-thread `ThreadPoolExecutor` and
-streams the same DSAG v1 bytes with `Content-Type: application/octet-stream`. The browser
-fetches it with `fetch()` -> `arrayBuffer()` and decodes/shades with the same `datashader-js`
-functions (`aggregateFromWire`, `uploadAggregate`, `shadeToCanvas`).
+Two benchmark-only handlers mounted with Bokeh's `extra_patterns` run the same
+`svc.aggregate` + `svc.encode` on their own one-thread pool:
 
-`Bokeh tx` and `HTTP tx` below are pure transport time (`(t_buf_ready - t_req_start) -
-(agg_ms + encode_ms)`). `HTTP total (imm)` blits immediately after shading without waiting for
-Bokeh's two `throttled_paint` hops; `HTTP total (rAF)` includes one `requestAnimationFrame`.
+- `POST /bench/aggregate` returns the DSAG bytes as `application/octet-stream`; the page reads
+  them with `fetch()` and `arrayBuffer()`.
+- `/bench/ws` is a `tornado.websocket.WebSocketHandler` that answers each JSON request with
+  `write_message(buf, binary=True)`; the page uses a plain `WebSocket`.
 
-### Localhost (unthrottled; true Bokeh protocol overhead)
+The page decodes and shades both with the same datashader-js calls the renderer uses
+(`aggregateFromWire` in a worker, `uploadAggregate`, `shadeToCanvas`). `tx` columns are
+transport only: time from request to bytes in hand, minus `agg` and `enc`. `payload/rate` is
+the floor `dsag_bytes * 8 / rate`. `HTTP rx` is `responseEnd - responseStart`. `HTTP total
+(imm)` blits as soon as the bitmap is ready; `HTTP total (rAF)` waits for one animation frame
+after the blit, which is the closer comparison with the renderer's painted frame.
 
-| points | frame | reduction | dsag KB | Bokeh tx | HTTP tx | tx diff | Bokeh total | HTTP total (imm) |
-|---:|---|---|---:|---:|---:|---:|---:|---:|
-| 1e6 | 800x600 | count | 158 | 2.7 | 1.7 | +1.0 | 48.7 | 13.2 |
-| 1e6 | 800x600 | mean | 881 | 3.4 | 2.1 | +1.3 | 67.0 | 22.5 |
-| 1e6 | 800x600 | count_cat | 411 | 2.7 | 1.5 | +1.2 | 65.9 | 21.9 |
-| 1e6 | 800x600 | color_sum | 939 | 7.2 | 4.1 | +3.1 | 84.4 | 55.0 |
-| 1e6 | 1600x1200 | count | 366 | 3.5 | 2.5 | +1.0 | 67.1 | 29.9 |
-| 1e6 | 1600x1200 | mean | 1897 | 10.6 | 5.7 | +4.9 | 87.0 | 73.2 |
-| 1e6 | 1600x1200 | count_cat | 839 | 4.7 | 2.7 | +2.0 | 84.1 | 64.9 |
-| 1e6 | 1600x1200 | color_sum | 1934 | 8.1 | 5.5 | +2.6 | 133.8 | 132.7 |
-| 1e7 | 800x600 | count | 267 | 2.5 | 1.6 | +0.9 | 49.0 | 16.3 |
-| 1e7 | 800x600 | mean | 1474 | 5.0 | 3.0 | +2.0 | 66.0 | 27.6 |
-| 1e7 | 800x600 | count_cat | 907 | 3.5 | 2.4 | +1.1 | 83.7 | 41.4 |
-| 1e7 | 800x600 | color_sum | 2038 | 5.5 | 3.6 | +1.9 | 82.0 | 42.6 |
-| 1e7 | 1600x1200 | count | 780 | 4.0 | 2.0 | +2.0 | 67.1 | 32.5 |
-| 1e7 | 1600x1200 | mean | 4633 | 9.8 | 6.1 | +3.7 | 100.3 | 64.1 |
-| 1e7 | 1600x1200 | count_cat | 2363 | 7.2 | 5.2 | +2.0 | 130.3 | 91.3 |
-| 1e7 | 1600x1200 | color_sum | 5263 | 13.0 | 8.6 | +4.4 | 185.2 | 136.5 |
+| points | frame | reduction | link | DSAG KiB | payload/rate | Bokeh tx | raw WS tx | HTTP tx | tx diff | HTTP rx | Bokeh total | HTTP total (rAF) | HTTP total (imm) |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1e6 | 800x600 | count | localhost | 158 | - | 2.4 | 0.7 | 1.5 | +0.8 | 0.1 | 50.3 | 14.4 | 11.5 |
+| 1e6 | 800x600 | count | 100 Mbit | 158 | 12.9 | 16.3 | 14.7 | 15.0 | +1.3 | 10.4 | 65.5 | 27.8 | 27.5 |
+| 1e6 | 800x600 | count | 20 Mbit | 158 | 64.5 | 68.9 | 67.2 | 68.7 | +0.2 | 52.8 | 115.0 | 80.1 | 80.1 |
+| 1e6 | 800x600 | mean | localhost | 881 | - | 3.3 | 2.4 | 2.4 | +0.9 | 0.4 | 66.2 | 30.7 | 26.4 |
+| 1e6 | 800x600 | mean | 100 Mbit | 881 | 72.2 | 78.2 | 76.4 | 76.3 | +1.9 | 71.2 | 133.3 | 96.8 | 96.7 |
+| 1e6 | 800x600 | mean | 20 Mbit | 881 | 360.8 | 368.0 | 366.3 | 368.6 | -0.6 | 350.8 | 433.5 | 393.4 | 393.4 |
+| 1e6 | 800x600 | count_cat | localhost | 411 | - | 2.4 | 1.1 | 1.6 | +0.8 | 0.2 | 67.1 | 23.6 | 23.6 |
+| 1e6 | 800x600 | count_cat | 100 Mbit | 411 | 33.6 | 37.4 | 35.9 | 36.5 | +0.9 | 31.4 | 98.5 | 58.8 | 58.7 |
+| 1e6 | 800x600 | count_cat | 20 Mbit | 411 | 168.2 | 173.7 | 176.3 | 176.7 | -3.0 | 159.4 | 233.7 | 215.8 | 215.7 |
+| 1e6 | 800x600 | color_sum | localhost | 939 | - | 6.4 | 2.8 | 4.0 | +2.4 | 0.4 | 82.5 | 47.5 | 47.5 |
+| 1e6 | 800x600 | color_sum | 100 Mbit | 939 | 76.9 | 88.2 | 84.7 | 85.7 | +2.5 | 79.4 | 148.7 | 114.8 | 114.7 |
+| 1e6 | 800x600 | color_sum | 20 Mbit | 939 | 384.7 | 395.5 | 389.9 | 390.5 | +5.0 | 373.9 | 466.0 | 417.7 | 417.5 |
+| 1e6 | 1600x1200 | count | localhost | 366 | - | 2.4 | 1.2 | 1.6 | +0.8 | 0.3 | 65.4 | 30.3 | 23.5 |
+| 1e6 | 1600x1200 | count | 100 Mbit | 366 | 29.9 | 33.7 | 31.8 | 32.8 | +0.9 | 27.4 | 82.3 | 53.6 | 53.5 |
+| 1e6 | 1600x1200 | count | 20 Mbit | 366 | 149.7 | 155.3 | 153.0 | 153.2 | +2.0 | 136.2 | 201.1 | 176.2 | 176.1 |
+| 1e6 | 1600x1200 | mean | localhost | 1897 | - | 6.2 | 3.9 | 3.2 | +3.0 | 0.5 | 83.5 | 47.2 | 39.3 |
+| 1e6 | 1600x1200 | mean | 100 Mbit | 1897 | 155.4 | 164.3 | 161.5 | 162.4 | +1.8 | 156.0 | 233.5 | 197.5 | 197.4 |
+| 1e6 | 1600x1200 | mean | 20 Mbit | 1897 | 777.0 | 787.4 | 784.5 | 785.7 | +1.8 | 767.2 | 867.1 | 824.4 | 824.3 |
+| 1e6 | 1600x1200 | count_cat | localhost | 839 | - | 3.1 | 2.3 | 2.6 | +0.5 | 0.4 | 82.2 | 59.1 | 59.1 |
+| 1e6 | 1600x1200 | count_cat | 100 Mbit | 839 | 68.7 | 73.6 | 72.0 | 73.0 | +0.6 | 67.3 | 148.8 | 122.8 | 122.7 |
+| 1e6 | 1600x1200 | count_cat | 20 Mbit | 839 | 343.5 | 349.9 | 348.1 | 347.4 | +2.5 | 329.8 | 431.3 | 401.9 | 401.8 |
+| 1e6 | 1600x1200 | color_sum | localhost | 1934 | - | 5.9 | 3.9 | 3.5 | +2.4 | 0.5 | 83.6 | 62.7 | 62.6 |
+| 1e6 | 1600x1200 | color_sum | 100 Mbit | 1934 | 158.4 | 169.7 | 166.8 | 166.9 | +2.8 | 160.1 | 250.1 | 219.9 | 219.8 |
+| 1e6 | 1600x1200 | color_sum | 20 Mbit | 1934 | 792.1 | 806.1 | 808.1 | 805.9 | +0.2 | 786.8 | 881.4 | 861.6 | 861.5 |
+| 1e7 | 800x600 | count | localhost | 267 | - | 2.9 | 1.0 | 1.6 | +1.3 | 0.2 | 36.4 | 17.1 | 17.0 |
+| 1e7 | 800x600 | count | 100 Mbit | 267 | 21.9 | 25.7 | 24.0 | 24.5 | +1.2 | 19.4 | 83.7 | 47.8 | 38.3 |
+| 1e7 | 800x600 | count | 20 Mbit | 267 | 109.5 | 113.8 | 112.4 | 112.7 | +1.1 | 95.7 | 166.9 | 126.5 | 126.4 |
+| 1e7 | 800x600 | mean | localhost | 1474 | - | 4.0 | 2.9 | 2.9 | +1.1 | 0.4 | 66.5 | 27.2 | 26.2 |
+| 1e7 | 800x600 | mean | 100 Mbit | 1474 | 120.7 | 130.0 | 129.8 | 128.9 | +1.1 | 122.7 | 196.0 | 153.8 | 153.7 |
+| 1e7 | 800x600 | mean | 20 Mbit | 1474 | 603.6 | 614.2 | 612.8 | 612.2 | +2.0 | 594.2 | 682.2 | 635.2 | 635.1 |
+| 1e7 | 800x600 | count_cat | localhost | 907 | - | 4.1 | 1.7 | 1.9 | +2.2 | 0.3 | 83.4 | 40.2 | 34.4 |
+| 1e7 | 800x600 | count_cat | 100 Mbit | 907 | 74.3 | 80.5 | 80.0 | 78.1 | +2.3 | 72.7 | 147.0 | 114.4 | 114.2 |
+| 1e7 | 800x600 | count_cat | 20 Mbit | 907 | 371.6 | 378.7 | 375.5 | 376.9 | +1.8 | 359.7 | 448.4 | 411.5 | 411.4 |
+| 1e7 | 800x600 | color_sum | localhost | 2038 | - | 5.3 | 3.7 | 3.3 | +2.0 | 0.5 | 67.0 | 47.8 | 40.6 |
+| 1e7 | 800x600 | color_sum | 100 Mbit | 2038 | 166.9 | 176.6 | 177.0 | 173.8 | +2.8 | 168.0 | 247.7 | 211.0 | 211.0 |
+| 1e7 | 800x600 | color_sum | 20 Mbit | 2038 | 834.7 | 859.0 | 853.2 | 850.1 | +9.0 | 830.0 | 950.3 | 902.2 | 902.0 |
+| 1e7 | 1600x1200 | count | localhost | 780 | - | 2.9 | 1.6 | 1.7 | +1.2 | 0.3 | 65.4 | 30.9 | 30.8 |
+| 1e7 | 1600x1200 | count | 100 Mbit | 780 | 63.9 | 69.0 | 67.5 | 68.1 | +0.9 | 62.7 | 133.6 | 98.8 | 98.8 |
+| 1e7 | 1600x1200 | count | 20 Mbit | 780 | 319.3 | 324.5 | 324.1 | 325.1 | -0.6 | 308.8 | 382.2 | 356.3 | 356.3 |
+| 1e7 | 1600x1200 | mean | localhost | 4633 | - | 9.5 | 7.2 | 5.2 | +4.2 | 1.4 | 100.3 | 55.7 | 55.5 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | 4633 | 379.5 | 396.0 | 391.7 | 390.8 | +5.3 | 382.8 | 483.5 | 447.3 | 447.1 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | 4633 | 1897.7 | 1936.6 | 1931.7 | 1930.5 | +6.1 | 1911.2 | 2032.5 | 1993.6 | 1993.4 |
+| 1e7 | 1600x1200 | count_cat | localhost | 2363 | - | 5.7 | 4.0 | 3.3 | +2.5 | 0.7 | 115.5 | 80.7 | 80.6 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | 2363 | 193.6 | 207.4 | 204.0 | 201.9 | +5.5 | 195.1 | 330.6 | 297.7 | 297.7 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | 2363 | 968.0 | 982.8 | 981.9 | 981.9 | +0.9 | 963.1 | 1099.4 | 1065.0 | 1064.9 |
+| 1e7 | 1600x1200 | color_sum | localhost | 5263 | - | 11.5 | 9.1 | 6.1 | +5.4 | 1.2 | 132.8 | 115.6 | 115.5 |
+| 1e7 | 1600x1200 | color_sum | 100 Mbit | 5263 | 431.1 | 451.7 | 448.0 | 444.4 | +7.2 | 435.9 | 584.5 | 558.4 | 558.2 |
+| 1e7 | 1600x1200 | color_sum | 20 Mbit | 5263 | 2155.6 | 2185.2 | 2180.1 | 2196.9 | -11.7 | 2176.4 | 2317.1 | 2309.5 | 2309.4 |
 
-### Throttled links (1e7 points; see CDP WebSocket throttler note above)
+On localhost, Bokeh adds 0.5 to 5.4 ms over HTTP. About half of that on the large frames is
+the WebSocket itself: the bare WebSocket is itself up to 3.0 ms slower than HTTP on 4 to 5 MB
+frames, and Bokeh is 0.8 to 3.6 ms above the bare WebSocket. Through the proxy all three
+transports land 1.8 to 41 ms above the floor and within 17 ms of each other, with no
+consistent sign between Bokeh and HTTP. The localhost `Bokeh total` vs `HTTP total (rAF)` gap (17 to 44 ms) is almost entirely
+the paint hops from section 1, not transport.
 
-| frame | reduction | link | dsag KB | wire floor | Bokeh tx | HTTP tx | Bokeh total | HTTP total (imm) |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| 800x600 | count | 100 Mbit | 267 | 21.9 | 17.9 | 24.1 | 67.1 | 39.2 |
-| 800x600 | count | 20 Mbit | 267 | 109.4 | 68.4 | 111.5 | 115.7 | 124.9 |
-| 800x600 | mean | 100 Mbit | 1474 | 120.8 | 172.0 | 124.0 | 236.0 | 147.1 |
-| 800x600 | mean | 20 Mbit | 1474 | 603.8 | 663.2 | 607.2 | 718.7 | 631.4 |
-| 800x600 | count_cat | 100 Mbit | 907 | 74.3 | 92.8 | 76.7 | 165.8 | 115.3 |
-| 800x600 | count_cat | 20 Mbit | 907 | 371.5 | 381.0 | 374.4 | 450.4 | 409.4 |
-| 800x600 | color_sum | 100 Mbit | 2038 | 167.0 | 226.1 | 171.1 | 298.4 | 214.2 |
-| 800x600 | color_sum | 20 Mbit | 2038 | 834.8 | 930.8 | 838.1 | 1015.8 | 876.4 |
-| 1600x1200 | count | 100 Mbit | 780 | 63.9 | 89.5 | 66.1 | 142.9 | 97.5 |
-| 1600x1200 | count | 20 Mbit | 780 | 319.5 | 320.2 | 322.3 | 367.7 | 356.0 |
-| 1600x1200 | mean | 100 Mbit | 4633 | 379.5 | 519.2 | 386.7 | 615.9 | 445.8 |
-| 1600x1200 | mean | 20 Mbit | 4633 | 1897.7 | 2204.3 | 1904.1 | 2302.0 | 1959.5 |
-| 1600x1200 | count_cat | 100 Mbit | 2363 | 193.6 | 266.1 | 198.5 | 379.5 | 287.7 |
-| 1600x1200 | count_cat | 20 Mbit | 2363 | 967.9 | 1096.7 | 973.1 | 1215.7 | 1078.0 |
-| 1600x1200 | color_sum | 100 Mbit | 5263 | 431.1 | 600.3 | 440.8 | 733.8 | 561.8 |
-| 1600x1200 | color_sum | 20 Mbit | 5263 | 2155.7 | 2503.2 | 2162.2 | 2665.7 | 2287.4 |
+### What HTTP would add and cost
 
-### Trade-offs: what HTTP would add vs cost
+HTTP would add:
 
-**What HTTP would add:**
-- **No Bokeh document lock while writing bytes:** Tornado flushes the HTTP response directly
-  from the event loop without holding `ServerSession._lock`, so hover, selection, and widget
-  callbacks stay responsive while a multi-megabyte frame drains on a slow link.
-- **Parallel requests and in-flight cancellation:** `AbortController` can cancel an in-flight
-  response body mid-transfer when the user pans again, and independent panels or preview +
-  exact requests do not serialize behind a single WebSocket write lock.
-- **Caching:** deterministic tile or pyramid-level GET URLs can use browser `Cache-Control`,
-  ETags, or a reverse-proxy/CDN cache (less useful for arbitrary continuous pan/zoom ranges).
-- **Zero idle session retention:** the server drops the `bytes` buffer as soon as Tornado
-  flushes the HTTP response instead of holding it on `renderer.aggregate_response`.
-- **`Content-Encoding` note:** HTTP `Content-Encoding: gzip` or `br` does **not** help DSAG v1
-  payloads, because DSAG v1 already compresses its shuffled payload with deflate. A better
-  wire codec (zstd) works identically over Bokeh's binary WebSocket frame or HTTP.
+- **No document lock while bytes drain.** Tornado writes an HTTP response without
+  `ServerSession._lock`, so other callbacks on the session keep running while a large frame
+  goes out on a slow link (section 4).
+- **Cancellation and parallel requests.** `AbortController` can drop a frame mid-transfer
+  when the user pans again, and several renderers or a preview plus the exact frame don't
+  queue behind one WebSocket.
+- **Caching** for addressable requests (tiles, pyramid levels) via `Cache-Control`, ETags
+  or a CDN. Little use for arbitrary pan/zoom ranges.
+- **`Content-Encoding`** brings nothing for DSAG v1, which is already deflated; a better codec
+  (zstd) works over either transport.
 
-**What HTTP would cost:**
-- **Auth and session plumbing:** Bokeh's WebSocket already carries the signed session JWT,
-  origin allowlist, and `AuthProvider` hooks. A separate HTTP endpoint must authenticate
-  requests (session token or cookies + CSRF/CORS checks) and verify authorization against the
-  user's session.
-- **Session-to-service routing and lifecycle:** each `DatashaderRenderer` session needs a
-  registry key mapping HTTP requests to its `AggregationService`, active filters/selections,
-  and cleanup on `on_session_destroyed` (plus sticky routing behind multi-process load
-  balancers).
-- **A second channel to configure and embed:** works smoothly when `datashader-bokeh` owns the
-  server, but breaks or needs special wiring in `panel serve` sub-paths, JupyterHub/Binder
-  proxies, `server_document` embeds, and multi-app Bokeh servers where `extra_patterns` are
-  owned by the host application.
-- **No push:** server-initiated updates (streaming data, `renderer.refresh()`, pyramid preview
-  followed by exact frame from one request) still need the WebSocket or a second request.
+HTTP would cost:
 
-## 4. Server-side costs Bokeh adds while sending an answer
+- **Auth and session plumbing.** The Bokeh WebSocket already carries the signed session
+  token, the origin allowlist and `AuthProvider`. An HTTP endpoint needs its own token or
+  cookie checks, CSRF/CORS handling and a map from request to session, renderer and
+  `AggregationService`, cleaned up in `on_session_destroyed` and kept sticky behind
+  multi-process load balancers.
+- **A second channel to deploy.** Easy when datashader-bokeh owns the server, harder under
+  `panel serve` prefixes, JupyterHub or Binder proxies, `server_document` embeds and hosts that
+  own `extra_patterns`.
+- **No push.** Server-initiated frames (`refresh()`, streaming, a preview followed by the exact
+  frame) still need the WebSocket.
 
-Measured on `1e7` points, `1600x1200 mean` (4.63 MB DSAG payload).
+## 4. Server-side costs while an answer is sent
 
-### Document lock hold and concurrent callback blocking
+### Document lock
 
-In Bokeh 3.10 (`bokeh/server/session.py`), `_needs_document_lock` acquires `async with
-self._lock:` and holds it through `await self._send_pending_patches(pending_writes)`, which
-includes `await connection.send_message(message)` -> Tornado `await stream.write(frame)`.
-To measure the impact on concurrent session work, the benchmark schedules a lightweight
-`doc.add_next_tick_callback()` right as the lock is entered and measures how long it waits:
+Bokeh 3.10.2's `ServerSession._needs_document_lock` (`bokeh/server/session.py:122-148`) takes
+`self._lock`, runs the callback, and then awaits `_send_pending_patches` before releasing it,
+with the comment "Finish response generation and writes before releasing the document lock,
+even if the callback was cancelled". `_send_pending_patches` awaits
+`connection.send_message()`, which awaits Tornado's `stream.write()`, and that only returns
+once the kernel has accepted the last byte. With `background=True` the aggregate and encode run
+outside the lock, but the property set and the whole write still run inside it.
 
-| `background` | link | doc lock hold (med ms) | doc lock hold (max ms) | concurrent cb wait (med ms) | concurrent cb wait (max ms) |
-|---|---|---:|---:|---:|---:|
-| True | localhost | 3.0 | 6.9 | 2.6 | 5.6 |
-| True | 100 Mbit | 278.7 | 280.0 | 278.8 | 284.8 |
-| True | 20 Mbit | 502.6 | 1182.6 | 502.0 | 1182.0 |
-| False | localhost | 26.3 | 30.5 | 25.3 | 30.0 |
-| False | 100 Mbit | 28.6 | 29.3 | 27.6 | 28.4 |
-| False | 20 Mbit | 28.2 | 237.4 | 27.3 | 238.3 |
+Per-frame values from the main run (`background=True`). `lock interval` is from the property
+set to the end of the write; `SO_SNDBUF` is the server socket's value right after the send
+(median over the 5 frames):
 
-Two takeaways:
-1. On localhost, `background=True` cuts lock hold from **26.3 ms** (full aggregate + encode +
-   send) to **3.0 ms** (property set + serialize + write into kernel socket buffer).
-2. On 100 Mbit/s and 20 Mbit/s, whenever the 4.6 MB payload exceeds the OS TCP send buffer,
-   Tornado's `stream.write` awaits TCP drain while holding `ServerSession._lock`, stalling
-   concurrent callbacks for **279 ms** at 100 Mbit/s and **502 to 1,183 ms** at 20 Mbit/s.
-   (The `background=False` median stayed at 28 ms in this run because macOS dynamically grew
-   the loopback socket buffer after the first 237 ms backpressure hit; on real WAN sockets
-   with smaller TCP windows, both modes hit TCP backpressure whenever payload > `SO_SNDBUF`.)
+| points | frame | reduction | link | DSAG KiB | SO_SNDBUF KiB | WS write | lock interval during send |
+|---:|---|---|---|---:|---:|---|---|
+| 1e6 | 800x600 | count | localhost | 158 | 184 | 0.6, 0.5, 0.6, 0.5, 0.4 | 1.0, 0.8, 0.9, 0.8, 0.7 |
+| 1e6 | 800x600 | count | 100 Mbit | 158 | 184 | 0.5, 0.6, 0.4, 0.6, 0.6 | 0.9, 1.0, 0.8, 1.0, 0.8 |
+| 1e6 | 800x600 | count | 20 Mbit | 158 | 184 | 0.7, 0.4, 1.5, 0.5, 0.5 | 1.1, 0.7, 12.0, 0.8, 0.8 |
+| 1e6 | 800x600 | mean | localhost | 881 | 880 | 0.9, 0.7, 0.6, 0.8, 0.7 | 1.2, 1.0, 1.0, 1.8, 1.4 |
+| 1e6 | 800x600 | mean | 100 Mbit | 881 | 632 | 0.6, 0.6, 0.8, 0.6, 0.6 | 1.0, 1.0, 1.3, 1.0, 1.0 |
+| 1e6 | 800x600 | mean | 20 Mbit | 881 | 584 | 0.7, 0.9, 0.7, 0.7, 0.7 | 1.1, 1.6, 1.1, 1.1, 1.0 |
+| 1e6 | 800x600 | count_cat | localhost | 411 | 472 | 0.5, 0.5, 0.5, 0.5, 0.5 | 0.8, 0.8, 0.8, 0.8, 0.7 |
+| 1e6 | 800x600 | count_cat | 100 Mbit | 411 | 464 | 0.5, 0.4, 0.5, 0.4, 0.5 | 0.8, 0.8, 0.9, 0.8, 1.0 |
+| 1e6 | 800x600 | count_cat | 20 Mbit | 411 | 440 | 0.7, 0.5, 0.7, 0.4, 0.5 | 1.1, 0.8, 1.2, 0.7, 0.9 |
+| 1e6 | 800x600 | color_sum | localhost | 939 | 696 | 0.9, 8.4, 0.7, 0.7, 0.6 | 1.7, 9.2, 1.2, 24.2, 1.2 |
+| 1e6 | 800x600 | color_sum | 100 Mbit | 939 | 384 | 0.9, 0.8, 0.7, 1.2, 0.6 | 1.9, 1.7, 1.4, 2.3, 1.1 |
+| 1e6 | 800x600 | color_sum | 20 Mbit | 939 | 456 | 1.3, 1.2, 1.5, 1.1, 0.7 | 2.2, 1.9, 2.1, 1.5, 1.1 |
+| 1e6 | 1600x1200 | count | localhost | 366 | 392 | 0.7, 0.4, 0.5, 0.4, 0.5 | 1.1, 0.7, 0.8, 1.0, 0.8 |
+| 1e6 | 1600x1200 | count | 100 Mbit | 366 | 384 | 0.9, 0.6, 0.5, 0.5, 0.5 | 1.2, 1.0, 0.9, 0.8, 0.8 |
+| 1e6 | 1600x1200 | count | 20 Mbit | 366 | 424 | 0.4, 0.6, 0.7, 0.4, 0.5 | 0.8, 1.1, 1.1, 0.8, 0.9 |
+| 1e6 | 1600x1200 | mean | localhost | 1897 | 1280 | 1.0, 1.2, 1.1, 1.1, 1.0 | 1.7, 1.9, 1.8, 1.8, 1.9 |
+| 1e6 | 1600x1200 | mean | 100 Mbit | 1897 | 432 | 60.4, 61.0, 81.9, 39.9, 61.0 | 61.3, 61.6, 82.7, 40.7, 61.6 |
+| 1e6 | 1600x1200 | mean | 20 Mbit | 1897 | 608 | 359.5, 293.0, 292.5, 240.8, 294.4 | 360.2, 293.6, 293.0, 241.4, 295.2 |
+| 1e6 | 1600x1200 | count_cat | localhost | 839 | 624 | 0.6, 0.6, 0.7, 0.6, 0.7 | 0.9, 0.9, 1.0, 1.0, 1.3 |
+| 1e6 | 1600x1200 | count_cat | 100 Mbit | 839 | 536 | 1.0, 0.6, 0.7, 0.6, 0.6 | 1.5, 1.0, 1.1, 1.0, 1.0 |
+| 1e6 | 1600x1200 | count_cat | 20 Mbit | 839 | 632 | 0.5, 0.8, 0.6, 0.7, 0.7 | 0.9, 1.4, 1.0, 1.0, 1.3 |
+| 1e6 | 1600x1200 | color_sum | localhost | 1934 | 1704 | 1.2, 1.0, 1.2, 1.5, 0.8 | 1.9, 1.7, 2.0, 2.3, 1.3 |
+| 1e6 | 1600x1200 | color_sum | 100 Mbit | 1934 | 544 | 62.4, 60.6, 63.4, 81.9, 62.1 | 63.0, 61.6, 64.4, 82.6, 62.8 |
+| 1e6 | 1600x1200 | color_sum | 20 Mbit | 1934 | 488 | 305.8, 412.0, 294.3, 398.3, 306.4 | 306.5, 412.8, 295.0, 398.9, 307.0 |
+| 1e7 | 800x600 | count | localhost | 267 | 312 | 0.6, 0.6, 0.6, 0.6, 0.7 | 1.0, 1.2, 1.2, 1.1, 1.1 |
+| 1e7 | 800x600 | count | 100 Mbit | 267 | 312 | 0.5, 0.7, 0.6, 0.8, 0.6 | 1.0, 1.2, 1.1, 1.2, 1.0 |
+| 1e7 | 800x600 | count | 20 Mbit | 267 | 312 | 0.9, 0.6, 0.9, 0.8, 0.6 | 1.4, 1.2, 1.4, 1.3, 1.0 |
+| 1e7 | 800x600 | mean | localhost | 1474 | 1584 | 0.7, 0.7, 0.8, 0.6, 0.7 | 1.1, 1.2, 1.2, 1.0, 1.1 |
+| 1e7 | 800x600 | mean | 100 Mbit | 1474 | 560 | 39.7, 18.5, 18.1, 41.2, 18.2 | 40.4, 19.2, 18.8, 42.0, 19.0 |
+| 1e7 | 800x600 | mean | 20 Mbit | 1474 | 640 | 189.2, 202.7, 96.2, 96.5, 82.8 | 190.1, 203.6, 97.1, 97.3, 83.5 |
+| 1e7 | 800x600 | count_cat | localhost | 907 | 640 | 0.8, 0.8, 0.9, 0.8, 0.7 | 1.4, 1.5, 1.3, 1.5, 1.2 |
+| 1e7 | 800x600 | count_cat | 100 Mbit | 907 | 496 | 1.2, 0.8, 1.2, 1.0, 0.6 | 1.7, 1.3, 1.9, 1.6, 1.0 |
+| 1e7 | 800x600 | count_cat | 20 Mbit | 907 | 408 | 0.8, 0.7, 0.7, 0.9, 0.7 | 1.5, 1.4, 1.2, 1.4, 1.3 |
+| 1e7 | 800x600 | color_sum | localhost | 2038 | 2064 | 0.8, 0.8, 1.0, 0.8, 0.7 | 1.4, 1.3, 1.6, 1.5, 1.2 |
+| 1e7 | 800x600 | color_sum | 100 Mbit | 2038 | 640 | 76.1, 60.5, 61.8, 60.2, 61.5 | 76.8, 61.0, 62.8, 60.8, 62.4 |
+| 1e7 | 800x600 | color_sum | 20 Mbit | 2038 | 640 | 373.2, 374.8, 376.7, 292.2, 293.2 | 374.0, 375.4, 377.4, 292.8, 293.9 |
+| 1e7 | 1600x1200 | count | localhost | 780 | 640 | 0.7, 0.6, 0.8, 0.6, 0.7 | 1.0, 0.9, 1.2, 1.0, 1.1 |
+| 1e7 | 1600x1200 | count | 100 Mbit | 780 | 544 | 0.5, 0.8, 0.7, 0.6, 1.2 | 1.0, 1.2, 1.0, 1.1, 1.7 |
+| 1e7 | 1600x1200 | count | 20 Mbit | 780 | 640 | 0.6, 0.8, 0.7, 0.6, 0.8 | 1.0, 1.1, 1.1, 1.0, 1.4 |
+| 1e7 | 1600x1200 | mean | localhost | 4633 | 4096 | 1.4, 2.8, 2.1, 1.9, 1.8 | 2.6, 3.7, 3.1, 2.7, 2.8 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | 4633 | 632 | 298.3, 274.3, 273.7, 273.4, 294.7 | 299.4, 275.2, 274.7, 274.4, 295.5 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | 4633 | 632 | 1405.5, 1552.7, 1421.7, 1350.3, 1352.9 | 1406.4, 1553.6, 1422.6, 1351.2, 1353.9 |
+| 1e7 | 1600x1200 | count_cat | localhost | 2363 | 2560 | 0.8, 0.8, 0.8, 1.3, 1.0 | 1.3, 1.4, 1.4, 2.3, 1.7 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | 2363 | 624 | 103.8, 102.9, 97.2, 105.5, 96.3 | 104.5, 103.5, 97.8, 106.2, 97.2 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | 2363 | 632 | 520.9, 505.2, 384.7, 398.3, 506.2 | 521.5, 505.8, 385.4, 399.0, 507.2 |
+| 1e7 | 1600x1200 | color_sum | localhost | 5263 | 4096 | 3.1, 2.1, 2.8, 2.1, 2.2 | 4.0, 3.7, 3.8, 3.1, 3.2 |
+| 1e7 | 1600x1200 | color_sum | 100 Mbit | 5263 | 640 | 330.9, 351.7, 345.7, 347.9, 337.5 | 332.0, 352.8, 347.7, 349.0, 338.6 |
+| 1e7 | 1600x1200 | color_sum | 20 Mbit | 5263 | 624 | 1791.2, 1666.7, 1667.3, 1688.3, 1670.8 | 1792.3, 1667.8, 1668.5, 1689.6, 1671.6 |
 
-### GIL holding
+The pattern is consistent across all 48 configurations. Frames up to 962 KB (939 KiB), and
+every frame on localhost, never waited on the write: the lock was released in 0.7 to 4.0 ms,
+apart from three outliers of 9, 12 and 24 ms. Shaped frames of 1.5 MB and up held it for about (payload - buffered) / rate, where the
+amount buffered before Tornado has to wait comes out at 0.86 to 1.46 MB (median 1.20 MB) across
+the 70 throttled frames of that size. The server's `SO_SNDBUF` read 432 to 640 KiB on those
+frames (macOS sizes it on its own; it reached 4 MiB on unshaped localhost), and the proxy holds at
+most 64 KiB in its socket plus 64 KiB in its read buffer and one 32 KiB chunk being paced. I
+didn't attribute the remaining 0.3 to 0.5 MB, which presumably sits in loopback TCP buffers
+that these counters don't report. On a real link the buffered amount is the server's send
+buffer plus whatever the path holds in flight, so the threshold will differ, but the
+mechanism is the same.
 
-A background Python thread sleeping 0.5 ms in a loop recorded scheduling jitter during 5
-consecutive `1600x1200 mean` frames:
+A separate probe on the same 1e7 `1600x1200 mean` frame (4.72 MB) arms a
+`doc.add_next_tick_callback()` once the lock is held and records how long it waits. It runs
+for both `background` settings:
 
-| phase | samples | median jitter (ms) | p95 jitter (ms) | max jitter (ms) |
+| background | link | lock interval per frame (ms) | concurrent callback wait per frame (ms) | SO_SNDBUF KiB |
+|---|---|---|---|---:|
+| True | localhost | 2.9, 3.4, 3.5, 3.1, 2.5 | 2.2, 2.9, 3.0, 2.4, 2.1 | 4096 |
+| True | 100 Mbit | 302.8, 296.9, 300.5, 281.1, 278.0 | 302.0, 296.4, 299.9, 280.0, 277.1 | 544 |
+| True | 20 Mbit | 1458.0, 1401.1, 1349.2, 1446.8, 1348.3 | 1456.6, 1400.6, 1348.7, 1446.3, 1347.8 | 640 |
+| False | localhost | 26.3, 25.7, 25.9, 25.6, 26.9 | 25.4, 24.8, 25.1, 24.7, 25.9 | 4096 |
+| False | 100 Mbit | 319.4, 320.2, 322.4, 298.9, 307.0 | 318.5, 319.3, 321.4, 297.9, 306.0 | 640 |
+| False | 20 Mbit | 1789.7, 1434.6, 1455.8, 1426.0, 1376.9 | 1789.1, 1433.6, 1454.8, 1425.0, 1375.9 | 640 |
+
+A callback that arrives during the send waits for the whole interval: up to 303 ms at
+100 Mbit/s and 1,458 ms at 20 Mbit/s with `background=True`. On localhost `background=True`
+cuts the hold from about 26 ms (aggregate + encode + send) to about 3 ms. On the slow links
+both settings are dominated by the write.
+
+### GIL
+
+A thread sleeping 0.5 ms in a loop measured its oversleep over 5 consecutive frames:
+
+| phase | samples | median (ms) | p95 (ms) | max (ms) |
 |---|---:|---:|---:|---:|
-| idle | 980 | 0.255 | 0.272 | 0.870 |
-| `svc.aggregate` + `svc.encode` | 143 | 0.259 | 0.327 | 1.010 |
-| Bokeh property set + serialize + WS write | 18 | 0.278 | 0.758 | 0.758 |
+| idle | 943 | 0.255 | 0.268 | 1.232 |
+| `svc.aggregate` + `svc.encode` | 151 | 0.258 | 0.363 | 0.687 |
+| Bokeh property set + serialise + WebSocket write | 18 | 0.304 | 0.565 | 0.565 |
 
-`datashader_rs` releases the GIL (`py.detach`) during both `aggregate` and `encode`. On the
-Bokeh send side, `_serialize_patches` takes **0.07 to 0.19 ms** and Tornado's `frame += data`
-copy of 4.6 MB takes **0.32 ms** in C. GIL contention during send is negligible.
+`datashader_rs` releases the GIL during `aggregate` and `encode`, and the send side is
+short (serialisation 0.22 ms and the frame copy 0.29 ms for this frame).
 
 ### Memory held by `Bytes` values
 
-Scanning all reachable `b"DSAG"` `bytes` objects across Python's GC containers after 1, 5, and
-10 frames on the same session:
+Counting every reachable `bytes` object that starts with `DSAG` after 1, 5 and 10 frames:
 
-- **No per-frame leak:** after 1, 5, and 10 frames, the server held **exactly 1 live DSAG
-  buffer per active session** (`renderer._property_values["aggregate_response"]`). Earlier
-  frames are freed as soon as the next frame replaces `aggregate_response` and its `PATCH-DOC`
-  finishes sending.
-- **Idle per-session retention:** during the memory check, 10 sessions were still alive on the
-  server (9 recently closed benchmark tabs waiting out Bokeh's default 15 s
-  `unused_session_lifetime_milliseconds`, plus the active session), holding **10 live DSAG
-  buffers (27.5 MB total)**. Each active session pins its last frame (1 to 5 MB) in Python
-  RAM, and BokehJS pins the same `ArrayBuffer` on `model.aggregate_response` in the browser
-  until the next frame replaces it.
-- **Transient peak during send:** `tracemalloc` over `PATCH-DOC` serialization plus Tornado's
-  `WebSocketProtocol13._write_frame` (`frame += data`) peaked at **4,621 KB (1.00x payload)**
-  of new allocation on top of the `bytes` object already held by `aggregate_response`. While
-  `PropertyDescriptor.__set__` replaces the old frame and Tornado constructs the framed copy,
-  peak live memory is **2x to 3x** the DSAG payload size (~9 to 14 MB for a 4.6 MB frame).
+| after frames | sessions | live DSAG buffers | live DSAG KiB |
+|---:|---:|---:|---:|
+| 1 | 10 | 10 | 27,631 |
+| 5 | 10 | 10 | 27,492 |
+| 10 | 10 | 10 | 27,472 |
+
+- **No per-frame growth.** Each session holds exactly one DSAG buffer, its current
+  `aggregate_response`, and the count stayed at 10 across 1, 5 and 10 frames. The
+  older buffer is freed once the next one replaces it and its send finishes.
+- **Idle sessions keep theirs.** The 10 sessions were the active one plus 9 recently closed
+  benchmark pages waiting out Bokeh's 15 s `unused_session_lifetime_milliseconds`, holding
+  28.1 MB (26.8 MiB) between them. BokehJS likewise keeps the last `ArrayBuffer` on the model
+  in the browser.
+- **Transient copy while sending.** Tornado's `WebSocketProtocol13._write_frame` builds the
+  frame with `frame += data`. The probe emulates that step (it builds the same header plus
+  payload itself rather than calling Tornado) together with the `PATCH-DOC` construction under
+  `tracemalloc`: it allocates 1.00x the payload on top of the buffer the property already
+  holds. So a send needs about twice the frame size of live memory, briefly. I didn't measure
+  the peak around the property swap itself.
+
+## 5. Paint scheduling
+
+To check what the first paint hop costs, the benchmark runs a second Bokeh pass on localhost
+with `on_response()` patched in the page: the `request_paint()` it makes right after a new
+aggregate is swapped in is suppressed, and `ds_render()` starts as soon as the decode
+returns. `ds_render()`'s own `request_paint()` (`datashader_renderer.ts:1919`) is kept, so the
+frame still goes through one throttled repaint. Same page, same requests, medians of 5
+frames:
+
+| points | frame | reduction | rAF1 | rAF2 | total | direct rAF1 | direct rAF2 | direct total | saved |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1e6 | 800x600 | count | 7.9 | 29.2 | 50.3 | 0.0 | 4.1 | 17.0 | 33.3 |
+| 1e6 | 800x600 | mean | 12.6 | 29.0 | 66.2 | 0.0 | 3.5 | 32.1 | 34.1 |
+| 1e6 | 800x600 | count_cat | 16.3 | 27.1 | 67.1 | 0.0 | 9.2 | 33.6 | 33.5 |
+| 1e6 | 800x600 | color_sum | 13.4 | 26.6 | 82.5 | 0.0 | 11.7 | 65.8 | 16.7 |
+| 1e6 | 1600x1200 | count | 14.7 | 21.7 | 65.4 | 0.1 | 7.8 | 32.1 | 33.3 |
+| 1e6 | 1600x1200 | mean | 16.9 | 24.0 | 83.5 | 0.0 | 9.8 | 50.2 | 33.3 |
+| 1e6 | 1600x1200 | count_cat | 9.5 | 18.3 | 82.2 | 0.1 | 4.9 | 66.9 | 15.3 |
+| 1e6 | 1600x1200 | color_sum | 6.8 | 18.8 | 83.6 | 0.0 | 14.1 | 71.6 | 12.0 |
+| 1e7 | 800x600 | count | 4.4 | 14.4 | 36.4 | 0.0 | 13.4 | 31.7 | 4.7 |
+| 1e7 | 800x600 | mean | 10.2 | 28.0 | 66.5 | 0.0 | 4.8 | 33.6 | 32.9 |
+| 1e7 | 800x600 | count_cat | 14.3 | 25.4 | 83.4 | 0.0 | 13.6 | 50.3 | 33.1 |
+| 1e7 | 800x600 | color_sum | 11.4 | 12.1 | 67.0 | 0.1 | 6.8 | 50.4 | 16.6 |
+| 1e7 | 1600x1200 | count | 6.6 | 21.7 | 65.4 | 0.0 | 4.8 | 33.7 | 31.7 |
+| 1e7 | 1600x1200 | mean | 10.6 | 23.0 | 100.3 | 0.0 | 5.7 | 67.2 | 33.1 |
+| 1e7 | 1600x1200 | count_cat | 9.9 | 2.6 | 115.5 | 0.0 | 12.4 | 100.2 | 15.3 |
+| 1e7 | 1600x1200 | color_sum | 6.7 | 2.0 | 132.8 | 0.0 | 8.3 | 133.7 | -0.9 |
+
+Removing rAF1 saved 32 ms per frame at the median, and 31 to 34 ms in 9 of the 16
+configurations. The `color_sum` and 1600x1200 `count_cat` frames saved 12 to 17 ms, except 1e7
+1600x1200 `color_sum`, which saved nothing: its shade already outlasts the throttle window, so
+the baseline rAF2 was only 2 ms. 1e7 800x600 `count` saved 4.7 ms, but its baseline was
+unusually fast in this run (36 ms against 50 ms for the same frame at 1e6). The remaining
+`direct rAF2` of 3.5 to 14.1 ms is the one throttled repaint left.
 
 ## Recommendation
 
-**Keep the Bokeh WebSocket path as the default transport.**
+**Keep the Bokeh WebSocket path as the transport for server frames.** Its overhead over HTTP
+is 0.5 to 5.4 ms on localhost and within run-to-run noise on 100 and 20 Mbit/s links, the
+wire format is already binary with 229 bytes of framing, and an HTTP channel would add auth,
+session routing and deployment work for no speed gain.
 
-The numbers do not justify moving server frames to a separate HTTP channel right now:
-- Bokeh's `Bytes` sync already sends raw binary WebSocket frames with 229 bytes of overhead
-  and adds only **1 to 4.4 ms** over plain Tornado HTTP on localhost.
-- On slow links (20 to 100 Mbit/s), transfer time is set by the DSAG byte count, which HTTP
-  does not reduce.
-- Building and maintaining an authenticated HTTP side-channel across `bokeh serve`,
-  `panel serve`, JupyterHub proxies, and embedded apps carries real plumbing cost.
+In order of payoff:
 
-Instead, the measurements point to three higher-return improvements in priority order:
-
-1. **Remove the two `throttled_paint` hops in `DatashaderRendererView` (20 to 35 ms win on
-   every frame, no protocol change).** Right now `on_response()` finishes decoding and calls
-   `request_paint()`, waits for BokehJS's 60 Hz `throttled_paint`, starts `ds_render()`, and
-   calls `request_paint()` again right inside the throttle window. Starting `ds_render()`
-   directly when decode finishes (and only calling `request_paint()` once the `ImageBitmap`
-   is ready) cuts localhost `800x600 count` latency roughly in half (from ~49 ms toward ~20 ms).
-2. **Shrink wire bytes for slow links.** At 20 Mbit/s, 80% to 90% of latency is moving DSAG
-   bytes. The biggest levers are `server_pixel_ratio=1` while moving (already supported),
-   pyramid previews for wide views, and a zstd wire codec (`docs/notes/aggregate-wire-benchmarks.md`
-   shows 15% to 35% smaller payloads and 3 to 5x faster encode).
-3. **Address `ServerSession._lock` held across `send_message` only when WAN multi-interaction
-   stalls matter.** That 279 to 1,183 ms lock freeze on 20 to 100 Mbit/s links is the one
-   genuine Bokeh transport problem found here. The cleanest fix is upstream in Bokeh (finish
-   `_serialize_patches` under `_lock`, then release `_lock` before awaiting
-   `connection.send_message`, using `WSHandler.write_lock` to preserve wire ordering). An
-   opt-in HTTP frame endpoint becomes worth building only if we also need `AbortController`
-   cancellation of large in-flight WAN frames, CDN/browser caching of tile pyramids, or zero
-   per-session `Bytes` retention at high session counts.
+1. **Start shading from `on_response()`.** Calling `ds_render()` once the decode finishes,
+   instead of `request_paint()`, saved a measured 32 ms per localhost frame (section 5).
+   This is a renderer-only change.
+2. **Send fewer bytes on slow links.** At 20 Mbit/s moving the DSAG bytes is up to 95% of
+   a frame. The levers are `server_pixel_ratio` while moving, pyramid previews for wide
+   views and a denser wire codec (see
+   [`aggregate-wire-benchmarks.md`](aggregate-wire-benchmarks.md)).
+3. **Decide whether the document lock on slow links matters.** Frames above about 1.2 MB
+   block every other callback on the session for (payload - 1.2 MB) / rate, 1.4 s for a
+   4.7 MB frame at 20 Mbit/s. Options:
+   - Keep frames under the buffered threshold on slow links (item 2), which removes the stall
+     without touching Bokeh.
+   - Change Bokeh to release `_lock` after `_serialize_patches` and before
+     `send_message`. `WSHandler.write_lock` (`bokeh/server/views/ws.py:90`) already serialises
+     whole messages per connection, so wire order would survive. But Bokeh holds the lock on
+     purpose: "Finish response generation and writes before releasing the document lock, even
+     if the callback was cancelled". With the lock released, a later callback could change the
+     document and send its patch before an earlier, cancelled send has finished, and patches
+     for one document could interleave differently across connections. That is an upstream
+     design change, not a local fix.
+   - An opt-in HTTP frame endpoint avoids the lock entirely and also brings `AbortController`
+     cancellation and caching, at the costs listed in section 3. Worth it only if slow-link
+     interactivity with other callbacks becomes a requirement.
