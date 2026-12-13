@@ -4,6 +4,7 @@ import logging
 import math
 import time
 from collections import OrderedDict
+from contextlib import nullcontext
 
 import bokeh.palettes
 import numpy as np
@@ -27,6 +28,7 @@ from bokeh.core.properties import (
     String,
     Tuple,
 )
+from bokeh.document import without_document_lock
 from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Renderer
 
 from .capabilities import Bandwidth, ClientCapabilities
@@ -527,7 +529,7 @@ class DatashaderRenderer(Renderer):
         palette = getattr(bokeh.palettes, f"{cmap[:1].upper()}{cmap[1:]}256", None)
         return palette[-1] if palette else "black"
 
-    def on_aggregate_request(self, callback, *, background: bool = False, preview=None):
+    def on_aggregate_request(self, callback, *, background: bool = False, preview=None, unlocked=None):
         """Answers the browser's aggregate requests in server mode with ``callback(request)``.
 
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
@@ -557,10 +559,21 @@ class DatashaderRenderer(Renderer):
         ``datashader_rs.AggregationService.preview``) or None. They are sent at once and the
         browser draws them until ``callback``'s aggregate replaces them. ``stage_counts``
         counts previews and answers sent, and answers dropped for a newer request.
+
+        Bokeh holds the session's document lock until a frame set in a callback is written to
+        the socket, which for a frame larger than the socket buffers takes as long as the link
+        needs to carry it; the session's other callbacks and the browser's next request wait
+        meanwhile. ``unlocked``, a context manager factory such as Panel's
+        ``panel.io.document.unlocked``, is entered around setting previews and background
+        answers in a server session; under ``panel serve`` (Panel 1.11 and later) it serialises
+        the frame and writes it from the event loop, so the lock is released at once. The next
+        background answer is then sent only once the socket has written the last one, so
+        answers do not queue up behind a slow link.
         """
         self._aggregate_callback = callback
         self._aggregate_background = background
         self._preview_callback = preview
+        self._unlocked = unlocked
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
@@ -802,7 +815,8 @@ class DatashaderRenderer(Renderer):
                     log.warning("DatashaderRenderer: not sending a preview", exc_info=True)
                     buf = None
             if buf is not None:
-                self.aggregate_response = buf
+                with self._unlocked_context(self.document) or nullcontext():
+                    self.aggregate_response = buf
                 self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
@@ -881,15 +895,22 @@ class DatashaderRenderer(Renderer):
         def done(result, seconds):
             if state.get("closed"):
                 return
+            written = False
             try:
                 # A newer request is waiting: this view is already left, so its bytes are not sent.
                 if state["waiting"] is None:
-                    self._send_answer(request, result, seconds)
+                    unlocked = self._unlocked_context(doc)
+                    with unlocked or nullcontext():
+                        self._send_answer(request, result, seconds)
+                    written = unlocked is not None and result is not None
                 else:
                     self.stage_counts["dropped"] += 1
             finally:
                 # Also when sending fails, or every later request would wait forever.
-                self._next_answer(doc, state)
+                if written:
+                    _after_writes(doc, lambda: self._next_answer(doc, state))
+                else:
+                    self._next_answer(doc, state)
 
         def work():
             t0 = time.perf_counter()
@@ -902,6 +923,14 @@ class DatashaderRenderer(Renderer):
             doc.add_next_tick_callback(lambda: done(result, seconds))
 
         state["pool"].submit(work)
+
+    def _unlocked_context(self, doc):
+        """A new context of ``unlocked`` (see :meth:`on_aggregate_request`) in a server session,
+        else None."""
+        unlocked = getattr(self, "_unlocked", None)
+        if unlocked is None or doc is None or doc.session_context is None:
+            return None
+        return unlocked()
 
     def _record_transfer(self, report):
         """Keeps the browser's timing of one answer, net of the time the server spent on it."""
@@ -973,3 +1002,32 @@ class DatashaderRenderer(Renderer):
         codes, names = categorical_codes(col, self.categories)
         source.data[name] = codes
         self.categories = names
+
+
+def _after_writes(doc, callback):
+    """Runs ``callback()`` in a locked callback of ``doc``'s session once the session's websockets
+    have written every message queued on them so far.
+
+    Bokeh's ``WSHandler`` writes each message holding its ``write_lock``, a FIFO lock that Panel's
+    writes from the event loop take as well, so acquiring it after them waits for their last
+    byte to be accepted by the socket. Messages Bokeh writes itself at the end of a locked
+    callback are written before the lock is released, so a locked ``callback`` follows them too.
+    """
+    session = getattr(doc.session_context, "session", None)
+    if session is None:
+        doc.add_next_tick_callback(callback)
+        return
+
+    @without_document_lock
+    async def drained():
+        try:
+            for connection in list(session._subscribed_connections):
+                lock = getattr(getattr(connection, "_socket", None), "write_lock", None)
+                if lock is not None:
+                    async with lock:
+                        pass
+        finally:
+            if not session.destroyed:
+                doc.add_next_tick_callback(callback)
+
+    doc.add_next_tick_callback(drained)

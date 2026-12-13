@@ -133,7 +133,9 @@ class DatashaderPointPlot(PointPlot):
         doc="""
         Further ViewportHybrid arguments for plots above server_threshold, such as budget,
         min_margin, preview_frames or background (True by default). The plot sets
-        extra_columns and row_column itself.""",
+        extra_columns and row_column itself, and unlocked to Panel's unlocked (1.11 and
+        later), so frames are written without Bokeh's document lock; unlocked=None turns
+        that off.""",
     )
 
     source = param.Parameter(
@@ -973,7 +975,7 @@ class DatashaderPointPlot(PointPlot):
         # A new dataset has its own bounds, and the browser stores its rows from its own origin.
         renderer.update(origin=None, data_bounds=None)
         extra = [c for c in (LABEL_COLUMN, FINE_LABEL_COLUMN) if c in columns]
-        options = {"background": True, **self.hybrid_options}
+        options = {"background": True, "unlocked": _panel_unlocked(), **self.hybrid_options}
         points = self._points()
         if points is not None:
             if extra:
@@ -1171,6 +1173,24 @@ def _in_pyodide():
     except ImportError:
         return False
     return bool(getattr(state, "_is_pyodide", False))
+
+
+def _panel_unlocked():
+    """Panel's ``unlocked`` if it writes the changes made in a locked Bokeh callback without the
+    document lock, else None.
+
+    From Panel 1.11 on, changes made inside ``unlocked()`` in a callback Bokeh runs on a worker
+    thread with the lock held are serialised there and written from the event loop, so Bokeh
+    releases the lock when the callback returns. Panel 1.10 hands them back to Bokeh, which
+    writes them before it releases the lock, as without ``unlocked``.
+    """
+    try:
+        import panel
+        from packaging.version import Version
+        from panel.io.document import unlocked
+    except ImportError:
+        return None
+    return unlocked if Version(panel.__version__).release >= (1, 11) else None
 
 
 def _has_datashader_rs():

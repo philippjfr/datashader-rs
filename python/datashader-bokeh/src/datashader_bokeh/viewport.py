@@ -214,7 +214,9 @@ class ViewportHybrid:
     rows as float32 offsets from it, and the service bins from it with the browser's rule.
 
     ``background=True`` answers requests on a worker thread and drops answers to views the
-    browser has already left (see :meth:`DatashaderRenderer.on_aggregate_request`).
+    browser has already left (see :meth:`DatashaderRenderer.on_aggregate_request`). ``unlocked``,
+    such as Panel's ``panel.io.document.unlocked``, is passed on to it, so that under
+    ``panel serve`` large frames are written without holding Bokeh's document lock.
 
     With ``preview_frames`` (and the built-in service) each request is first answered from the
     service's aggregate pyramid (``AggregationService.preview``), built in the background at
@@ -262,6 +264,7 @@ class ViewportHybrid:
         serve_rows: bool | None = None,
         limits=DEFAULT_LIMITS,
         background: bool = False,
+        unlocked=None,
         preview_frames: bool = True,
         preview_min_rows: int = 1_000_000,
         extra_columns=(),
@@ -370,7 +373,7 @@ class ViewportHybrid:
             )
             column = renderer.category if renderer.agg == "count_cat" else renderer.values
             service._build_in_background(renderer.agg, column)
-        renderer.on_aggregate_request(self._answer, background=background, preview=preview)
+        renderer.on_aggregate_request(self._answer, background=background, preview=preview, unlocked=unlocked)
         # The rows follow the aggregate that answers the same request.
         self._answered_callbacks = [lambda request: self._ship(), self._resume]
         self._watchers = {
