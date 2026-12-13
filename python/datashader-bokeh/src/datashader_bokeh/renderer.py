@@ -562,13 +562,15 @@ class DatashaderRenderer(Renderer):
 
         Bokeh holds the session's document lock until a frame set in a callback is written to
         the socket, which for a frame larger than the socket buffers takes as long as the link
-        needs to carry it; the session's other callbacks and the browser's next request wait
-        meanwhile. ``unlocked``, a context manager factory such as Panel's
-        ``panel.io.document.unlocked``, is entered around setting previews and background
-        answers in a server session; under ``panel serve`` (Panel 1.11 and later) it serialises
-        the frame and writes it from the event loop, so the lock is released at once. The next
-        background answer is then sent only once the socket has written the last one, so
-        answers do not queue up behind a slow link.
+        needs to carry it; the session's other callbacks wait meanwhile. ``unlocked``, a
+        context manager factory such as Panel's ``panel.io.document.unlocked``, is entered
+        around setting previews and background answers in a server session; under ``panel
+        serve`` (Panel 1.11 and later) it serialises the frame and writes it from the event
+        loop, so the lock is released at once. Messages from the browser still wait for the
+        frame either way: Bokeh reads at most one while it drains, since its reply queues
+        behind the frame, and a document change written while it drains (a preview included)
+        goes behind it under the lock. The next background answer is sent only once the socket
+        has written the last one, so answers do not queue up behind a slow link.
         """
         self._aggregate_callback = callback
         self._aggregate_background = background
