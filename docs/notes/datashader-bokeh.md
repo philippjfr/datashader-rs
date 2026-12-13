@@ -147,3 +147,61 @@ Shuffle already turns the zero high bytes of the u32 planes into runs deflate re
 exact narrow layout saves 2-5% on the wide views that are the large frames, and quantizing
 purity to a byte makes them larger (it has more entropy than the count outside the dominant
 category). The wire format keeps the three u32 planes.
+
+## Server frames sized to the link (2026-12-13)
+
+On a slow link a large server frame holds the session's websocket until it has arrived, and
+the browser's next request waits behind it ([transport-latency.md](transport-latency.md)).
+The browser now caps frames to arrive in about `server_move_transfer_ms` (150 ms) while the
+view moves and `server_rest_transfer_ms` (1 s) once it rests, from the link's measured
+throughput and the wire bytes per pixel of the current aggregation; the estimator is described
+in [interactivity.md](../interactivity.md#frame-size-and-the-link).
+
+The server reports its answer time in `aggregate_timing`, set just before each frame, rather
+than in the DSAG header or by timing Bokeh's text frames against the binary one. A header field
+would extend the wire format every reader shares for one consumer, and frames that callbacks
+or caches return already encoded would have to be patched. Timing Bokeh's frames would need a
+hook into BokehJS's websocket, which is internal. The property is set in the same callback as
+the frame, so Bokeh sends it first (its own message, or the same `PATCH-DOC` under Panel's
+`unlocked`) on every path that sets a frame: previews, background answers, Panel's unlocked
+writes and Jupyter comms.
+
+Measured with `bench_transport.py --drag` (results in
+[data/frame_cap_results.json](data/frame_cap_results.json)): each drag sets 8 views 250 ms
+apart without waiting for frames, 1.5% of the width each, then waits for the last frame and
+rests 300 ms. Rows with the cap off set both targets to None, which is the previous behaviour.
+"Pan to frame" is the time from a view change until a frame of that view or a later one is
+painted, "request wait" from the browser setting a request until the server's callback gets
+it, and the last column from the last step until the drag's last frame is painted. Bokeh
+server with `background=True`, the same machine and proxy as transport-latency.md, WebGPU.
+
+```
+scripts/check-mem.sh 8 && pixi run --frozen bench-transport --drag --sizes 1e7 --frames 1600x1200 \
+    --reductions mean count_cat --mbits 0 100 20 --out docs/notes/data/frame_cap_results.json
+```
+
+Medians over 3 drags per row after a warm-up drag, p90 in brackets (the maximum for the request
+wait):
+
+| points | frame | reduction | link | cap | frames | frame KiB | request kpx | last frame KiB | pan to frame ms | request wait ms (max) | last step to last frame ms | measured Mbit/s |
+|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1e7 | 1600x1200 | mean | localhost | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 139 (149) | 1 (2) | 142 (144) | 8684 |
+| 1e7 | 1600x1200 | mean | localhost | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 136 (150) | 1 (3) | 134 (137) | 7281 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 682 (873) | 120 (319) | 616 (624) | 98 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | on | 27 | 1821 (3061) | 620 (1237) | 4316 (4367) | 291 (321) | 1 (3) | 853 (857) | 95 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | off | 9 | 4380 (4419) | 1920 (1920) | 4316 (4367) | 3084 (3872) | 676 (1766) | 3860 (3874) | 20 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | on | 27 | 360 (1411) | 121 (520) | 2814 (2831) | 253 (290) | 1 (6) | 1613 (1619) | 19 |
+| 1e7 | 1600x1200 | count_cat | localhost | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 150 (163) | 1 (2) | 139 (144) | 5319 |
+| 1e7 | 1600x1200 | count_cat | localhost | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 154 (159) | 1 (2) | 140 (142) | 5920 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 316 (324) | 1 (2) | 314 (317) | 97 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 316 (334) | 1 (1) | 330 (334) | 96 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | off | 12 | 1951 (1975) | 1920 (1920) | 1884 (1940) | 1619 (1900) | 224 (758) | 1645 (1648) | 20 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | on | 27 | 436 (1168) | 190 (984) | 1884 (1940) | 289 (339) | 1 (2) | 1288 (1319) | 19 |
+
+On localhost both settings ask for the full 1600x1200 frame. At 20 Mbit/s every step of a
+drag gets a frame of about 150 ms instead of a third of them getting 1.8 s frames, and the next
+request no longer waits behind a frame. At rest the mean frame is 2,814 KiB rather than
+4,316 KiB, so it arrives in about 1.2 s instead of 1.8 s, at about 80% of the linear resolution. At 100 Mbit/s the
+1e7 mean frames are capped while moving and refined once the view rests, which brings the
+final frame about 240 ms later than without the cap; the count_cat frames are 5% over the
+150 ms budget, which the cap leaves alone rather than cutting them and asking again at rest.

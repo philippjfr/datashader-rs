@@ -1710,7 +1710,7 @@ def format_drag_markdown(data: dict[str, Any]) -> str:
         wait_cell = "-" if wait is None else f"{wait['median']:.0f} ({wait['max']:.0f})"
         mbps = "-" if row["link_mbps"] is None else f"{row['link_mbps']:.0f}"
         lines.append(
-            f"| {row['n_points']:.0e} | {row['frame']} | {row['reduction']} | {link} | {'on' if row['cap'] else 'off'} "
+            f"| {f'{row["n_points"]:.0e}'.replace('e+0', 'e')} | {row['frame']} | {row['reduction']} | {link} | {'on' if row['cap'] else 'off'} "
             f"| {row['frames']} | {cell(row['frame_kib'])} | {cell(row['request_kpx'])} "
             f"| {cell(row['rest_frame_kib'])} | {cell(row['pan_to_frame_ms'])} | {wait_cell} "
             f"| {cell(row['settle_ms'])} | {mbps} |"
