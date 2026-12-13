@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use datashader_core::raster::{resample, Downsample, RasterOptions, Upsample};
+use datashader_core::raster::{resample, resample_f64_as_f32, Downsample, RasterOptions, Upsample};
 use datashader_core::Canvas;
 use serde_json::Value;
 
@@ -102,6 +102,16 @@ fn raster_fixtures_match_datashader() {
                 "float32" => {
                     let src = f32s(&raw);
                     let grid = resample(&src, src_w, src_h, src_x, src_y, &canvas, &opts).unwrap();
+                    assert_eq!(grid.shape(), [height, width], "{tag}");
+                    let got: Vec<f64> = grid.data.into_iter().map(f64::from).collect();
+                    check_slice(&tag, &got, &want, tol);
+                }
+                "float64" if exp_dtype == "float32" => {
+                    // datashader computes float64 var/std in float32.
+                    let src = f64s(&raw);
+                    let grid =
+                        resample_f64_as_f32(&src, src_w, src_h, src_x, src_y, &canvas, &opts)
+                            .unwrap();
                     assert_eq!(grid.shape(), [height, width], "{tag}");
                     let got: Vec<f64> = grid.data.into_iter().map(f64::from).collect();
                     check_slice(&tag, &got, &want, tol);

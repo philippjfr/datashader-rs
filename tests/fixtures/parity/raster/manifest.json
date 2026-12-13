@@ -1,6 +1,23 @@
 {
   "datashader_version": "0.19.1",
   "datasets": {
+    "big_f32": {
+      "file": "data/big_f32.bin",
+      "dtype": "float32",
+      "shape": [
+        24,
+        32
+      ],
+      "src_x_range": [
+        -100.0,
+        220.0
+      ],
+      "src_y_range": [
+        50.0,
+        290.0
+      ],
+      "sha256": "48f8a3b3da5dcbdcd254d9ff854994d23cf4678c670122559170d37c490cd4ae"
+    },
     "smooth_f64": {
       "file": "data/smooth_f64.bin",
       "dtype": "float64",
@@ -418,7 +435,7 @@
       "agg": "std",
       "interpolate": "linear",
       "nodata": null,
-      "tol": 1e-06,
+      "tol": 0.0,
       "expected": {
         "file": "expected/smooth_f32_down_int_std.bin",
         "dtype": "float32",
@@ -661,7 +678,7 @@
       "agg": "std",
       "interpolate": "linear",
       "nodata": null,
-      "tol": 1e-06,
+      "tol": 0.0,
       "expected": {
         "file": "expected/smooth_f32_down_frac_std.bin",
         "dtype": "float32",
@@ -769,7 +786,7 @@
       "agg": "mean",
       "interpolate": "linear",
       "nodata": null,
-      "tol": 2e-06,
+      "tol": 0.0,
       "expected": {
         "file": "expected/smooth_f32_up_frac_linear.bin",
         "dtype": "float32",
@@ -1012,7 +1029,7 @@
       "agg": "mean",
       "interpolate": "linear",
       "nodata": null,
-      "tol": 2e-06,
+      "tol": 0.0,
       "expected": {
         "file": "expected/desc_xy_f32_up_linear.bin",
         "dtype": "float32",
@@ -1021,6 +1038,330 @@
           45
         ],
         "sha256": "6ab85e1bc73da591bb0fbb494108900b831b263214e24134e5a11d79b7f55723"
+      }
+    },
+    {
+      "id": "smooth_f64_down_int_var",
+      "dataset": "smooth_f64",
+      "width": 16,
+      "height": 12,
+      "x_range": [
+        0.0,
+        32.0
+      ],
+      "y_range": [
+        0.0,
+        24.0
+      ],
+      "agg": "var",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/smooth_f64_down_int_var.bin",
+        "dtype": "float32",
+        "shape": [
+          12,
+          16
+        ],
+        "sha256": "07cf90408374c72189145acec0ecdd3c1a2c85d45be576f2f6962e171e581a2d"
+      }
+    },
+    {
+      "id": "smooth_f64_down_int_std",
+      "dataset": "smooth_f64",
+      "width": 16,
+      "height": 12,
+      "x_range": [
+        0.0,
+        32.0
+      ],
+      "y_range": [
+        0.0,
+        24.0
+      ],
+      "agg": "std",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/smooth_f64_down_int_std.bin",
+        "dtype": "float32",
+        "shape": [
+          12,
+          16
+        ],
+        "sha256": "9bcd5e1fdb178620a01553f2b3112078eb7d41fdb71a739801969e6d71019f8c"
+      }
+    },
+    {
+      "id": "smooth_f64_down_frac_var",
+      "dataset": "smooth_f64",
+      "width": 13,
+      "height": 11,
+      "x_range": [
+        0.0,
+        32.0
+      ],
+      "y_range": [
+        0.0,
+        24.0
+      ],
+      "agg": "var",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/smooth_f64_down_frac_var.bin",
+        "dtype": "float32",
+        "shape": [
+          11,
+          13
+        ],
+        "sha256": "697431ca1af2216e8f47667f93a0f5e06efd1147c442c7f53f958f103078e908"
+      }
+    },
+    {
+      "id": "smooth_f64_down_frac_std",
+      "dataset": "smooth_f64",
+      "width": 13,
+      "height": 11,
+      "x_range": [
+        0.0,
+        32.0
+      ],
+      "y_range": [
+        0.0,
+        24.0
+      ],
+      "agg": "std",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/smooth_f64_down_frac_std.bin",
+        "dtype": "float32",
+        "shape": [
+          11,
+          13
+        ],
+        "sha256": "ca61fc17df0128b6785796ee12ffca3c5cc4df0a854f23d294106b85e48ece2f"
+      }
+    },
+    {
+      "id": "smooth_f32_mixed_dx_uy",
+      "dataset": "smooth_f32",
+      "width": 13,
+      "height": 37,
+      "x_range": [
+        0.0,
+        32.0
+      ],
+      "y_range": [
+        0.0,
+        24.0
+      ],
+      "agg": "mean",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/smooth_f32_mixed_dx_uy.bin",
+        "dtype": "float32",
+        "shape": [
+          37,
+          13
+        ],
+        "sha256": "52e09c406d957c3a32de6b8354f86d83feed105ab61cc4af44b1fa67aa522ca0"
+      }
+    },
+    {
+      "id": "smooth_f32_mixed_ux_dy",
+      "dataset": "smooth_f32",
+      "width": 51,
+      "height": 11,
+      "x_range": [
+        0.0,
+        32.0
+      ],
+      "y_range": [
+        0.0,
+        24.0
+      ],
+      "agg": "last",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/smooth_f32_mixed_ux_dy.bin",
+        "dtype": "float32",
+        "shape": [
+          11,
+          51
+        ],
+        "sha256": "57c34717c57fa04c8485909e4d2a1ead6fe2883f3881e922460b8b9be0d7be68"
+      }
+    },
+    {
+      "id": "big_f32_up_frac_linear",
+      "dataset": "big_f32",
+      "width": 51,
+      "height": 37,
+      "x_range": [
+        -100.0,
+        220.0
+      ],
+      "y_range": [
+        50.0,
+        290.0
+      ],
+      "agg": "mean",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/big_f32_up_frac_linear.bin",
+        "dtype": "float32",
+        "shape": [
+          37,
+          51
+        ],
+        "sha256": "2c673db5e304123de73687388a6a0b393f1c82bf09ee355424d3cbbc8b9619c0"
+      }
+    },
+    {
+      "id": "big_f32_down_frac_std",
+      "dataset": "big_f32",
+      "width": 13,
+      "height": 11,
+      "x_range": [
+        -100.0,
+        220.0
+      ],
+      "y_range": [
+        50.0,
+        290.0
+      ],
+      "agg": "std",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/big_f32_down_frac_std.bin",
+        "dtype": "float32",
+        "shape": [
+          11,
+          13
+        ],
+        "sha256": "e0549fc5148c4d951b2f55b7261fedbc5adaf5400ac8c55dc431cb6d827e281e"
+      }
+    },
+    {
+      "id": "big_f32_mixed_dx_uy",
+      "dataset": "big_f32",
+      "width": 13,
+      "height": 37,
+      "x_range": [
+        -100.0,
+        220.0
+      ],
+      "y_range": [
+        50.0,
+        290.0
+      ],
+      "agg": "mean",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/big_f32_mixed_dx_uy.bin",
+        "dtype": "float32",
+        "shape": [
+          37,
+          13
+        ],
+        "sha256": "3233c0baef5c019f4c2dfdfea92671f3bf0aff7b1faed870fcd55fa736fc7c28"
+      }
+    },
+    {
+      "id": "desc_xy_f32_partial",
+      "dataset": "desc_xy_f32",
+      "width": 20,
+      "height": 18,
+      "x_range": [
+        -8.0,
+        20.0
+      ],
+      "y_range": [
+        6.0,
+        30.0
+      ],
+      "agg": "max",
+      "interpolate": "linear",
+      "nodata": null,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/desc_xy_f32_partial.bin",
+        "dtype": "float32",
+        "shape": [
+          18,
+          20
+        ],
+        "sha256": "655f8efc1b46a837b6332ab4ae1fb3530b1712c5cbcd3dfed960fd273224b4da"
+      }
+    },
+    {
+      "id": "nodata_f32_up_linear",
+      "dataset": "nodata_f32",
+      "width": 37,
+      "height": 29,
+      "x_range": [
+        0.0,
+        16.0
+      ],
+      "y_range": [
+        0.0,
+        16.0
+      ],
+      "agg": "mean",
+      "interpolate": "linear",
+      "nodata": -999.0,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/nodata_f32_up_linear.bin",
+        "dtype": "float32",
+        "shape": [
+          29,
+          37
+        ],
+        "sha256": "2f09b3f8b0db4959e7ea4539d4bb2b4357b9be99a4d6b6f39d756974fae645ab"
+      }
+    },
+    {
+      "id": "nodata_f32_up_nearest",
+      "dataset": "nodata_f32",
+      "width": 37,
+      "height": 29,
+      "x_range": [
+        -2.0,
+        16.0
+      ],
+      "y_range": [
+        0.0,
+        18.0
+      ],
+      "agg": "mean",
+      "interpolate": "nearest",
+      "nodata": -999.0,
+      "tol": 0.0,
+      "expected": {
+        "file": "expected/nodata_f32_up_nearest.bin",
+        "dtype": "float32",
+        "shape": [
+          29,
+          37
+        ],
+        "sha256": "3636a0b0bd10264837d4076d9ff99a48803e36107c0745459d93f721f436dc2c"
       }
     },
     {

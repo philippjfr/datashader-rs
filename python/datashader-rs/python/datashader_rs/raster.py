@@ -91,7 +91,8 @@ def raster(
         defaults to ``x_range``/``y_range`` if given, or ``(0, width)``/``(0, height)``.
     agg : str or datashader Reduction, default ``"mean"``
         Downsampling reduction: ``mean``, ``min``, ``max``, ``first``, ``last``, ``mode``,
-        ``std``, or ``var``.
+        ``std``, or ``var``. Like datashader, ``std`` and ``var`` of a ``float64`` grid are
+        computed in ``float32`` and return ``float32``.
     interpolate : str, default ``"linear"``
         Upsampling interpolation: ``nearest`` or ``linear``.
     nodata : float, optional

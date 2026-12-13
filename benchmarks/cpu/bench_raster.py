@@ -79,10 +79,12 @@ def bench_downsample(sides, targets, methods, repeats):
                 # Warm up numba JIT and verify parity once.
                 want = run_ds().values
                 got = run_par().values
-                np.testing.assert_array_equal(np.isnan(got), np.isnan(want))
-                valid = ~np.isnan(want)
-                tol = 2e-6 if method in ("std", "var") else 1e-6
-                np.testing.assert_allclose(got[valid], want[valid], rtol=0, atol=tol)
+                # Fractional-scale mode deliberately uses exact area weights (docs/notes/raster.md).
+                if method != "mode":
+                    np.testing.assert_array_equal(np.isnan(got), np.isnan(want))
+                    valid = ~np.isnan(want)
+                    tol = 2e-6 if method in ("std", "var") else 1e-6
+                    np.testing.assert_allclose(got[valid], want[valid], rtol=0, atol=tol)
 
                 t_ds, _ = best_of(run_ds, repeats=repeats)
                 t_ser, _ = best_of(run_ser, repeats=repeats)

@@ -53,7 +53,17 @@ def _make_datasets() -> dict[str, dict]:
     nodata32[7, 9] = -999.0
     nodata32[11, 3] = np.nan
 
+    # Large magnitudes, where rounding the interpolation differences to float32 matters.
+    big32 = rng.normal(1.0e4, 5.0e3, size=(24, 32)).astype(np.float32)
+    big32[3, 5] = np.nan
+    big32[15:17, 20:23] = np.nan
+
     return {
+        "big_f32": {
+            "data": big32,
+            "src_x_range": [-100.0, 220.0],
+            "src_y_range": [50.0, 290.0],
+        },
         "smooth_f64": {
             "data": smooth64,
             "src_x_range": [0.0, 32.0],
@@ -124,7 +134,7 @@ CASES = [
             "agg": agg,
             "interpolate": "linear",
             "nodata": None,
-            "tol": 1e-6 if agg == "std" else 0.0,
+            "tol": 0.0,
         }
         for agg in ("mean", "min", "max", "first", "last", "var", "std")
     ],
@@ -167,7 +177,7 @@ CASES = [
             "agg": agg,
             "interpolate": "linear",
             "nodata": None,
-            "tol": 1e-6 if agg == "std" else 0.0,
+            "tol": 0.0,
         }
         for agg in ("mean", "var", "std")
     ],
@@ -218,7 +228,7 @@ CASES = [
         "agg": "mean",
         "interpolate": "linear",
         "nodata": None,
-        "tol": 2e-6,
+        "tol": 0.0,
     },
     # 1:1 copy
     {
@@ -330,7 +340,124 @@ CASES = [
         "agg": "mean",
         "interpolate": "linear",
         "nodata": None,
-        "tol": 2e-6,
+        "tol": 0.0,
+    },
+    # float64 var/std: datashader computes them on the float32-cast window
+    *[
+        {
+            "id": f"smooth_f64_down_{scale}_{agg}",
+            "dataset": "smooth_f64",
+            "width": w,
+            "height": h,
+            "x_range": [0.0, 32.0],
+            "y_range": [0.0, 24.0],
+            "agg": agg,
+            "interpolate": "linear",
+            "nodata": None,
+            "tol": 0.0,
+        }
+        for scale, w, h in (("int", 16, 12), ("frac", 13, 11))
+        for agg in ("var", "std")
+    ],
+    # float32 mixed-axis
+    {
+        "id": "smooth_f32_mixed_dx_uy",
+        "dataset": "smooth_f32",
+        "width": 13,
+        "height": 37,
+        "x_range": [0.0, 32.0],
+        "y_range": [0.0, 24.0],
+        "agg": "mean",
+        "interpolate": "linear",
+        "nodata": None,
+        "tol": 0.0,
+    },
+    {
+        "id": "smooth_f32_mixed_ux_dy",
+        "dataset": "smooth_f32",
+        "width": 51,
+        "height": 11,
+        "x_range": [0.0, 32.0],
+        "y_range": [0.0, 24.0],
+        "agg": "last",
+        "interpolate": "linear",
+        "nodata": None,
+        "tol": 0.0,
+    },
+    # Large magnitudes
+    {
+        "id": "big_f32_up_frac_linear",
+        "dataset": "big_f32",
+        "width": 51,
+        "height": 37,
+        "x_range": [-100.0, 220.0],
+        "y_range": [50.0, 290.0],
+        "agg": "mean",
+        "interpolate": "linear",
+        "nodata": None,
+        "tol": 0.0,
+    },
+    {
+        "id": "big_f32_down_frac_std",
+        "dataset": "big_f32",
+        "width": 13,
+        "height": 11,
+        "x_range": [-100.0, 220.0],
+        "y_range": [50.0, 290.0],
+        "agg": "std",
+        "interpolate": "linear",
+        "nodata": None,
+        "tol": 0.0,
+    },
+    {
+        "id": "big_f32_mixed_dx_uy",
+        "dataset": "big_f32",
+        "width": 13,
+        "height": 37,
+        "x_range": [-100.0, 220.0],
+        "y_range": [50.0, 290.0],
+        "agg": "mean",
+        "interpolate": "linear",
+        "nodata": None,
+        "tol": 0.0,
+    },
+    # Descending x with partial overlap
+    {
+        "id": "desc_xy_f32_partial",
+        "dataset": "desc_xy_f32",
+        "width": 20,
+        "height": 18,
+        "x_range": [-8.0, 20.0],
+        "y_range": [6.0, 30.0],
+        "agg": "max",
+        "interpolate": "linear",
+        "nodata": None,
+        "tol": 0.0,
+    },
+    # Nodata with upsampling
+    {
+        "id": "nodata_f32_up_linear",
+        "dataset": "nodata_f32",
+        "width": 37,
+        "height": 29,
+        "x_range": [0.0, 16.0],
+        "y_range": [0.0, 16.0],
+        "agg": "mean",
+        "interpolate": "linear",
+        "nodata": -999.0,
+        "tol": 0.0,
+    },
+    {
+        "id": "nodata_f32_up_nearest",
+        "dataset": "nodata_f32",
+        "width": 37,
+        "height": 29,
+        "x_range": [-2.0, 16.0],
+        "y_range": [0.0, 18.0],
+        "agg": "mean",
+        "interpolate": "nearest",
+        "nodata": -999.0,
+        "tol": 0.0,
     },
     # Nodata masking (output empty/outside cells normalized to NaN)
     {

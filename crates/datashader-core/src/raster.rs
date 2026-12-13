@@ -379,7 +379,8 @@ fn get_indices(start: f64, end: f64, lo: f64, hi: f64, size: usize) -> (usize, u
     let mut start_i = sidx.clamp(0, size as isize) as usize;
     let mut end_excl = (eidx + 1).clamp(0, size as isize) as usize;
     if start_i >= size {
-        // Sub-cell zoom inside the upper half of the last cell.
+        // The view starts inside the last cell. datashader slices an empty window here and
+        // returns zeros; resampling that one cell is the correct result.
         start_i = size - 1;
         end_excl = size;
     } else if end_excl <= start_i {
@@ -417,25 +418,49 @@ fn check_src_len(len: usize, width: usize, height: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// Resample a regular 2D grid onto `canvas`, matching datashader's `Canvas.raster`.
-///
-/// `src` is a row-major `(src_height, src_width)` slice covering `src_x_range` along columns
-/// and `src_y_range` along rows. Either source range may be descending (`lo > hi`) to indicate
-/// a flipped axis (such as GeoTIFF top-to-bottom rows); the output preserves the source's
-/// axis orientation, matching `ds.Canvas.raster`.
-///
-/// Cells outside the source extent, or with no valid (finite and not `nodata`) source
-/// contributions, are `NaN`.
-pub fn resample<T: Float>(
-    src: &[T],
+/// Source window and output layout for one [`resample`] call.
+struct Plan {
+    rmin: usize,
+    cmin: usize,
+    win_w: usize,
+    win_h: usize,
+    x_flip: bool,
+    y_flip: bool,
+    layout: DstLayout,
+}
+
+impl Plan {
+    fn view<'a, T: Copy>(
+        &self,
+        src: &'a [T],
+        src_width: usize,
+        src_height: usize,
+    ) -> SrcView<'a, T> {
+        SrcView {
+            data: src,
+            stride: src_width,
+            src_w: src_width,
+            src_h: src_height,
+            rmin: self.rmin,
+            cmin: self.cmin,
+            win_w: self.win_w,
+            win_h: self.win_h,
+            x_flip: self.x_flip,
+            y_flip: self.y_flip,
+        }
+    }
+}
+
+/// `None` when the view does not overlap the source.
+fn plan(
+    src_len: usize,
     src_width: usize,
     src_height: usize,
     src_x_range: (f64, f64),
     src_y_range: (f64, f64),
     canvas: &Canvas,
-    options: &RasterOptions,
-) -> Result<RasterGrid<T>, Error> {
-    check_src_len(src.len(), src_width, src_height)?;
+) -> Result<Option<Plan>, Error> {
+    check_src_len(src_len, src_width, src_height)?;
     let (left, right, x_flip) = validate_src_range(src_x_range)?;
     let (bottom, top, y_flip) = validate_src_range(src_y_range)?;
 
@@ -452,11 +477,7 @@ pub fn resample<T: Float>(
     let ymax = y_hi.min(top);
 
     if xmax <= xmin || ymax <= ymin {
-        return Ok(RasterGrid {
-            data: vec![T::NAN; plot_h * plot_w],
-            height: plot_h,
-            width: plot_w,
-        });
+        return Ok(None);
     }
 
     let width_ratio = ((xmax - xmin) / (x_hi - x_lo)).min(1.0);
@@ -496,19 +517,6 @@ pub fn resample<T: Float>(
         0
     };
 
-    let view = SrcView {
-        data: src,
-        stride: src_width,
-        src_w: src_width,
-        src_h: src_height,
-        rmin,
-        cmin,
-        win_w: cmax_excl - cmin,
-        win_h: rmax_excl - rmin,
-        x_flip,
-        y_flip,
-    };
-
     let layout = DstLayout {
         full_w: plot_w,
         full_h: plot_h,
@@ -520,16 +528,117 @@ pub fn resample<T: Float>(
         y_flip,
     };
 
+    Ok(Some(Plan {
+        rmin,
+        cmin,
+        win_w: cmax_excl - cmin,
+        win_h: rmax_excl - rmin,
+        x_flip,
+        y_flip,
+        layout,
+    }))
+}
+
+fn nan_grid<T: Float>(canvas: &Canvas) -> RasterGrid<T> {
+    RasterGrid {
+        data: vec![T::NAN; canvas.height() * canvas.width()],
+        height: canvas.height(),
+        width: canvas.width(),
+    }
+}
+
+/// Resample a regular 2D grid onto `canvas`, matching datashader's `Canvas.raster`.
+///
+/// `src` is a row-major `(src_height, src_width)` slice covering `src_x_range` along columns
+/// and `src_y_range` along rows. Either source range may be descending (`lo > hi`) to indicate
+/// a flipped axis (such as GeoTIFF top-to-bottom rows); the output preserves the source's
+/// axis orientation, matching `ds.Canvas.raster`.
+///
+/// Cells outside the source extent, or with no valid (finite and not `nodata`) source
+/// contributions, are `NaN`.
+pub fn resample<T: Float>(
+    src: &[T],
+    src_width: usize,
+    src_height: usize,
+    src_x_range: (f64, f64),
+    src_y_range: (f64, f64),
+    canvas: &Canvas,
+    options: &RasterOptions,
+) -> Result<RasterGrid<T>, Error> {
+    let Some(plan) = plan(
+        src.len(),
+        src_width,
+        src_height,
+        src_x_range,
+        src_y_range,
+        canvas,
+    )?
+    else {
+        return Ok(nan_grid(canvas));
+    };
+    let view = plan.view(src, src_width, src_height);
     // Zero-initialized allocation lets the OS hand out calloc pages lazily; every padding and
     // active cell is written in parallel inside `for_each_row`.
-    let mut out = vec![T::from_f64(0.0); plot_h * plot_w];
+    let mut out = vec![T::from_f64(0.0); canvas.height() * canvas.width()];
     let nodata = nodata_as::<T>(options.nodata);
-    dispatch_resample(&view, &mut out, layout, options, nodata);
-
+    dispatch_resample(&view, &mut out, plan.layout, options, nodata);
     Ok(RasterGrid {
         data: out,
-        height: plot_h,
-        width: plot_w,
+        height: canvas.height(),
+        width: canvas.width(),
+    })
+}
+
+/// Like [`resample`] for an `f64` grid, but casts the cropped source window to `f32` first and
+/// returns `f32`, as `datashader.Canvas.raster` does for `var` and `std`. `nodata` is matched
+/// against the `f64` values before the cast, like datashader's mask.
+pub fn resample_f64_as_f32(
+    src: &[f64],
+    src_width: usize,
+    src_height: usize,
+    src_x_range: (f64, f64),
+    src_y_range: (f64, f64),
+    canvas: &Canvas,
+    options: &RasterOptions,
+) -> Result<RasterGrid<f32>, Error> {
+    let Some(plan) = plan(
+        src.len(),
+        src_width,
+        src_height,
+        src_x_range,
+        src_y_range,
+        canvas,
+    )?
+    else {
+        return Ok(nan_grid(canvas));
+    };
+    let view = plan.view(src, src_width, src_height);
+    let nodata = nodata_as::<f64>(options.nodata);
+    let mut window = vec![0.0_f32; plan.win_w * plan.win_h];
+    for_each_row(
+        &mut window,
+        DstLayout::unpadded(plan.win_w, plan.win_h),
+        options.parallel,
+        || (),
+        |_, r, dst_row| {
+            let srow = view.row_storage(r);
+            for (c, px) in dst_row.iter_mut().enumerate() {
+                let v = view.get_from_row(srow, c);
+                *px = if nodata == Some(v) {
+                    f32::NAN
+                } else {
+                    v as f32
+                };
+            }
+        },
+    );
+    let window_view = SrcView::full(&window, plan.win_w, plan.win_h);
+    let mut out = vec![0.0_f32; canvas.height() * canvas.width()];
+    dispatch_resample(&window_view, &mut out, plan.layout, options, None);
+    Ok(RasterGrid {
+        data: out,
+        height: canvas.height(),
+        width: canvas.width(),
     })
 }
 
@@ -698,7 +807,7 @@ fn copy_1to1<T: Float>(
                 for out_x in 0..layout.out_w {
                     let v = src.get_from_row(srow, out_x);
                     let out_v = match nodata {
-                        Some(nd) if !v.is_finite() || v == nd => T::NAN,
+                        Some(nd) if v == nd => T::NAN,
                         _ => v,
                     };
                     layout.write_pixel(dst_row, out_x, out_v);
@@ -765,6 +874,8 @@ fn upsample_nearest<T: Float>(
     );
 }
 
+// The neighbour differences are rounded to `T` because datashader's kernel subtracts in the
+// source dtype before promoting to f64; without it f32 output drifts from datashader.
 fn upsample_linear<T: Float>(
     src: &SrcView<'_, T>,
     dst: &mut [T],
@@ -826,8 +937,8 @@ fn upsample_linear<T: Float>(
                         let a01 = v01.to_f64();
                         let a10 = v10.to_f64();
                         let a11 = v11.to_f64();
-                        let v0 = a00 + wx * (a01 - a00);
-                        let v1 = a10 + wx * (a11 - a10);
+                        let v0 = a00 + wx * T::from_f64(a01 - a00).to_f64();
+                        let v1 = a10 + wx * T::from_f64(a11 - a10).to_f64();
                         T::from_f64(v0 + wy * (v1 - v0))
                     } else if wx < 0.5 {
                         if wy < 0.5 {
@@ -869,8 +980,8 @@ fn upsample_linear<T: Float>(
                         let a01 = v01.to_f64();
                         let a10 = v10.to_f64();
                         let a11 = v11.to_f64();
-                        let v0 = a00 + wx * (a01 - a00);
-                        let v1 = a10 + wx * (a11 - a10);
+                        let v0 = a00 + wx * T::from_f64(a01 - a00).to_f64();
+                        let v1 = a10 + wx * T::from_f64(a11 - a10).to_f64();
                         T::from_f64(v0 + wy * (v1 - v0))
                     } else if wx < 0.5 {
                         if wy < 0.5 {
@@ -1398,7 +1509,8 @@ fn downsample_std_var<T: Float>(
                     let wvvs = wvv_sum[out_x];
                     let var = ((wvvs * ws - wvs * wvs) / ws / ws).max(0.0);
                     if take_sqrt {
-                        T::from_f64(var.sqrt())
+                        // datashader stores the variance in the output dtype, then takes sqrt.
+                        T::from_f64(T::from_f64(var).to_f64().sqrt())
                     } else {
                         T::from_f64(var)
                     }
@@ -1527,6 +1639,69 @@ mod tests {
         let disjoint = Canvas::new((10.0, 20.0), (0.0, 4.0), 4, 2).unwrap();
         let g2 = resample(&src, 4, 4, (0.0, 4.0), (0.0, 4.0), &disjoint, &opts).unwrap();
         assert!(g2.data.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn view_starting_inside_last_cell() {
+        let src = grid_4x4();
+        let opts = RasterOptions::default();
+        let canvas = Canvas::new((3.2, 3.8), (3.2, 3.8), 2, 2).unwrap();
+        let g = resample(&src, 4, 4, (0.0, 4.0), (0.0, 4.0), &canvas, &opts).unwrap();
+        assert_eq!(g.data, vec![15.0; 4]);
+
+        let column = Canvas::new((3.5, 3.9), (0.0, 4.0), 1, 4).unwrap();
+        let g = resample(&src, 4, 4, (0.0, 4.0), (0.0, 4.0), &column, &opts).unwrap();
+        assert_eq!(g.data, vec![3.0, 7.0, 11.0, 15.0]);
+    }
+
+    #[test]
+    fn nodata_copy_keeps_infinity() {
+        let src = [1.0_f32, f32::INFINITY, -999.0, f32::NAN];
+        let canvas = Canvas::new((0.0, 2.0), (0.0, 2.0), 2, 2).unwrap();
+        let opts = RasterOptions::default().with_nodata(Some(-999.0));
+        let g = resample(&src, 2, 2, (0.0, 2.0), (0.0, 2.0), &canvas, &opts).unwrap();
+        assert_eq!(g.data[0], 1.0);
+        assert_eq!(g.data[1], f32::INFINITY);
+        assert!(g.data[2].is_nan() && g.data[3].is_nan());
+    }
+
+    #[test]
+    fn f64_as_f32_matches_masked_f32_input() {
+        let nodata = 0.1;
+        let src64: Vec<f64> = (0..48)
+            .map(|i| match i {
+                5 | 17 => nodata,
+                // Rounds to the same f32 as `nodata` but is not equal to it in f64.
+                9 => nodata + 1e-12,
+                30 => f64::NAN,
+                _ => (i as f64 * 0.37).sin() * 1e3 + 1.0 / 3.0,
+            })
+            .collect();
+        let src32: Vec<f32> = src64
+            .iter()
+            .map(|&v| if v == nodata { f32::NAN } else { v as f32 })
+            .collect();
+        let canvases = [
+            Canvas::new((0.0, 8.0), (0.0, 6.0), 3, 2).unwrap(),
+            Canvas::new((-2.0, 7.0), (1.0, 9.0), 13, 11).unwrap(),
+            Canvas::new((0.0, 8.0), (0.0, 6.0), 3, 9).unwrap(),
+        ];
+        for canvas in &canvases {
+            for (sx, sy) in [((0.0, 8.0), (0.0, 6.0)), ((8.0, 0.0), (6.0, 0.0))] {
+                for method in [Downsample::Var, Downsample::Std] {
+                    let opts = RasterOptions::default()
+                        .with_downsample(method)
+                        .with_nodata(Some(nodata));
+                    let got = resample_f64_as_f32(&src64, 8, 6, sx, sy, canvas, &opts).unwrap();
+                    let want =
+                        resample(&src32, 8, 6, sx, sy, canvas, &opts.with_nodata(None)).unwrap();
+                    let bits = |g: &RasterGrid<f32>| -> Vec<u32> {
+                        g.data.iter().map(|v| v.to_bits()).collect()
+                    };
+                    assert_eq!(bits(&got), bits(&want), "{method} {sx:?} {sy:?}");
+                }
+            }
+        }
     }
 
     #[test]

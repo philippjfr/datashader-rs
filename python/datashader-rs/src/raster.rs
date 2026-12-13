@@ -12,7 +12,8 @@ use crate::value_error;
 ///
 /// Expects a C-contiguous 2D float32 or float64 NumPy array. `src_x_range` and `src_y_range`
 /// may be descending (`lo > hi`) to indicate flipped source axes; `x_range` and `y_range` are
-/// the ascending canvas view bounds.
+/// the ascending canvas view bounds. Like `ds.Canvas.raster`, `var` and `std` of a float64
+/// grid are computed on the float32-cast window and returned as float32.
 #[pyfunction]
 #[pyo3(signature = (
     src,
@@ -79,6 +80,24 @@ pub fn _raster<'py>(
         let slice = arr
             .as_slice()
             .map_err(|_| PyValueError::new_err("src must be C-contiguous"))?;
+        if matches!(downsample, Downsample::Var | Downsample::Std) {
+            // datashader computes var/std of a float64 raster in float32 and returns float32.
+            let grid = py
+                .detach(|| {
+                    datashader_core::raster::resample_f64_as_f32(
+                        slice,
+                        src_w,
+                        src_h,
+                        src_x_range,
+                        src_y_range,
+                        &canvas,
+                        &options,
+                    )
+                })
+                .map_err(value_error)?;
+            let shape = grid.shape();
+            return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
+        }
         let grid = py
             .detach(|| {
                 datashader_core::raster::resample(

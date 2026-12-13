@@ -2,6 +2,10 @@
 
 datashader-rs on PyPI.
 
+## (unreleased)
+
+- `raster` resamples a 2D float32 or float64 NumPy array or xarray `DataArray` onto a canvas like `ds.Canvas(...).raster(...)`, with the same downsampling and upsampling methods, coordinates and dtypes, returning a `DataArray` when given one.
+
 ## 0.1.0 (2026-12-10)
 
 First release.

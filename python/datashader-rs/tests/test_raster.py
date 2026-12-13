@@ -52,6 +52,16 @@ def _assert_matches(got: np.ndarray, want: np.ndarray, *, tol: float = 0.0, msg:
         )
 
 
+def _mask_variance_clamp(agg: str, got: np.ndarray, want: np.ndarray):
+    """Zero the cells where datashader-rs clamps a tiny negative variance (NaN for std) to 0."""
+    if agg not in ("var", "std"):
+        return got, want
+    got, want = got.copy(), want.copy()
+    clamped = (got == 0) & (np.isnan(want) | (want < 0))
+    got[clamped] = want[clamped] = 0
+    return got, want
+
+
 def test_raster_fixtures_match_datashader():
     r = subprocess.run(
         [sys.executable, str(FIXTURE_ROOT / "generate.py"), "--check"],
@@ -87,7 +97,7 @@ def test_golden_fixtures(case, parallel):
         parallel=parallel,
     )
     assert isinstance(got_np, np.ndarray)
-    assert got_np.dtype == arr.dtype
+    assert got_np.dtype == want.dtype
     _assert_matches(got_np, want, tol=case["tol"], msg=f"{case['id']} numpy parallel={parallel}")
 
     # DataArray path
@@ -104,7 +114,7 @@ def test_golden_fixtures(case, parallel):
         parallel=parallel,
     )
     assert isinstance(got_da, xr.DataArray)
-    assert got_da.dtype == arr.dtype
+    assert got_da.dtype == want.dtype
     _assert_matches(got_da.values, want, tol=case["tol"], msg=f"{case['id']} xr parallel={parallel}")
 
 
@@ -153,35 +163,151 @@ def test_parity_matrix_against_datashader(dtype, orient, view_name, w, h, xr_v, 
 
     for agg in ("mean", "min", "max", "first", "last", "var", "std"):
         for interp in ("linear", "nearest") if agg == "mean" else ("linear",):
-            # datashader's std on mixed-axis can produce NaN from sqrt(-1e-14) on single-sample
-            # cells; datashader-core clamps variance at 0.0.
-            if agg == "std" and view_name.startswith("mixed_"):
+            # datashader's variance can round to a tiny negative value (NaN after sqrt) on
+            # single-sample cells, which mixed-axis interpolation spreads to neighbours;
+            # datashader-rs clamps variance at 0.
+            if agg in ("var", "std") and view_name.startswith("mixed_"):
                 continue
             want = cvs.raster(da, agg=agg, interpolate=interp)
             got = datashader_rs.raster(da, w, h, xr_v, yr_v, agg=agg, interpolate=interp)
 
             assert got.dims == want.dims
-            assert got.dtype == dtype
+            assert got.dtype == want.dtype
             np.testing.assert_allclose(got.coords["x"].values, want.coords["x"].values, rtol=0, atol=1e-14)
             np.testing.assert_allclose(got.coords["y"].values, want.coords["y"].values, rtol=0, atol=1e-14)
             assert got.attrs["x_range"] == want.attrs["x_range"]
             assert got.attrs["y_range"] == want.attrs["y_range"]
             assert np.isclose(got.attrs["res"], want.attrs["res"])
-
-            if agg in ("var", "std") and dtype == np.float64:
-                # datashader downcasts var/std inputs with astype('f') (float32); core keeps f64.
-                tol = 1e-4
-            elif dtype == np.float32 and (interp == "linear" or agg == "std" or agg == "var"):
-                # Up to 1-2 ULPs in f32: core does linear diffs and sqrt in f64 before rounding.
-                tol = 4e-6
-            else:
-                tol = 0.0
+            g, wv = _mask_variance_clamp(agg, got.values, want.values)
             _assert_matches(
-                got.values,
-                want.values,
-                tol=tol,
+                g,
+                wv,
                 msg=f"{dtype.__name__} {orient} {view_name} agg={agg} interp={interp}",
             )
+
+
+def _starts_in_last_cell(view_lo: float, src_range) -> bool:
+    lo, hi, n = min(src_range[:2]), max(src_range[:2]), src_range[2]
+    return max(view_lo, lo) >= hi - (hi - lo) / n * 1.001
+
+
+def _random_case(rng):
+    dtype = rng.choice([np.float32, np.float64])
+    agg = str(rng.choice(["mean", "min", "max", "first", "last", "mode", "var", "std"]))
+    interp = str(rng.choice(["linear", "nearest"]))
+    if agg == "mode":
+        # Fractional-scale mode deliberately differs (exact area weights), so integer scales only.
+        pw, ph = (int(v) for v in rng.integers(1, 15, size=2))
+        w, h = pw * int(rng.integers(1, 4)), ph * int(rng.integers(1, 4))
+        arr = rng.integers(1, 5, size=(h, w)).astype(dtype)
+    else:
+        h, w = (int(v) for v in rng.integers(2, 40, size=2))
+        loc = float(rng.choice([10.0, 1.0e4]))
+        arr = rng.normal(loc, loc / 2, size=(h, w)).astype(dtype)
+    arr[rng.random((h, w)) < 0.05] = np.nan
+
+    x0, y0 = (float(v) for v in rng.uniform(-50, 50, size=2))
+    xw = float(rng.choice([float(w), rng.uniform(1, 100)]))
+    yw = float(rng.choice([float(h), rng.uniform(1, 100)]))
+    sx, sy = (x0, x0 + xw), (y0, y0 + yw)
+    if rng.random() < 0.3:
+        sx, arr = sx[::-1], arr[:, ::-1].copy()
+    if rng.random() < 0.3:
+        sy, arr = sy[::-1], arr[::-1].copy()
+    left, right, bottom, top = min(sx), max(sx), min(sy), max(sy)
+
+    if agg in ("mode", "var", "std"):
+        # Full extent only: mode needs an exact integer scale, and the variance clamp spreads
+        # through mixed-axis interpolation, so var/std are kept to pure up or down sampling.
+        xr_v, yr_v = (left, right), (bottom, top)
+        if agg != "mode":
+            pw, ph = (int(rng.integers(1, w)), int(rng.integers(1, h)))
+            if rng.random() < 0.3:
+                pw, ph = int(rng.integers(w, 2 * w + 1)), int(rng.integers(h, 2 * h + 1))
+    else:
+        pw, ph = (int(v) for v in rng.integers(1, 100, size=2))
+        kind = rng.integers(0, 3)
+        if kind == 0:
+            xr_v, yr_v = (left, right), (bottom, top)
+        elif kind == 1:
+            a, b = sorted(rng.uniform(left, right, 2))
+            c, d = sorted(rng.uniform(bottom, top, 2))
+            xr_v, yr_v = (float(a), float(b)), (float(c), float(d))
+        else:
+            xr_v = (left - rng.uniform(0, xw), right + rng.uniform(-xw / 2, xw))
+            yr_v = (bottom - rng.uniform(0, yw), top + rng.uniform(-yw / 2, yw))
+    return dict(arr=arr, sx=sx, sy=sy, xr_v=xr_v, yr_v=yr_v, pw=pw, ph=ph, agg=agg, interp=interp)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_random_parity_against_datashader(seed):
+    """Bit-for-bit parity on random grids, views, orientations and methods.
+
+    Excluded, as documented in docs/notes/raster.md: fractional-scale mode, views starting inside
+    the last source cell (datashader returns zeros there) and cells where the variance clamp
+    returns 0 for datashader's NaN or tiny negative variance.
+    """
+    rng = np.random.default_rng(seed)
+    checked = 0
+    for _ in range(100):
+        c = _random_case(rng)
+        arr, xr_v, yr_v = c["arr"], tuple(map(float, c["xr_v"])), tuple(map(float, c["yr_v"]))
+        if xr_v[1] <= xr_v[0] or yr_v[1] <= yr_v[0]:
+            continue
+        h, w = arr.shape
+        if _starts_in_last_cell(xr_v[0], (*c["sx"], w)) or _starts_in_last_cell(yr_v[0], (*c["sy"], h)):
+            continue
+        da = _make_da(arr, c["sx"], c["sy"])
+        try:
+            want = ds.Canvas(c["pw"], c["ph"], x_range=xr_v, y_range=yr_v).raster(
+                da, agg=c["agg"], interpolate=c["interp"]
+            )
+        except ValueError:
+            continue
+        got = datashader_rs.raster(da, c["pw"], c["ph"], xr_v, yr_v, agg=c["agg"], interpolate=c["interp"])
+        msg = repr({k: v for k, v in c.items() if k != "arr"} | {"dtype": arr.dtype.name, "shape": arr.shape})
+        assert got.dtype == want.dtype, msg
+        np.testing.assert_array_equal(got.coords["x"].values, want.coords["x"].values, err_msg=msg)
+        np.testing.assert_array_equal(got.coords["y"].values, want.coords["y"].values, err_msg=msg)
+        _assert_matches(*_mask_variance_clamp(c["agg"], got.values, want.values), msg=msg)
+        checked += 1
+    assert checked > 60
+
+
+def test_view_starting_inside_last_cell():
+    # datashader slices an empty source window here and returns zeros; datashader-rs resamples
+    # the last cell.
+    arr = np.arange(16, dtype=np.float64).reshape(4, 4)
+    da = _make_da(arr, (0.0, 4.0), (0.0, 4.0))
+    got = datashader_rs.raster(da, 2, 2, (3.2, 3.8), (3.2, 3.8))
+    np.testing.assert_array_equal(got.values, np.full((2, 2), 15.0))
+    want = ds.Canvas(2, 2, x_range=(3.2, 3.8), y_range=(3.2, 3.8)).raster(da)
+    np.testing.assert_array_equal(want.values, np.zeros((2, 2)))
+
+
+def test_nodata_copy_keeps_infinity():
+    arr = np.array([[1.0, np.inf], [-999.0, np.nan]], dtype=np.float32)
+    da = _make_da(arr, (0.0, 2.0), (0.0, 2.0))
+    got = datashader_rs.raster(da, 2, 2, (0.0, 2.0), (0.0, 2.0), nodata=-999.0).values
+    want = ds.Canvas(2, 2, x_range=(0.0, 2.0), y_range=(0.0, 2.0)).raster(da, nan_value=-999.0).values
+    assert got[0, 1] == want[0, 1] == np.inf
+    assert got[0, 0] == 1.0 and np.isnan(got[1]).all()
+
+
+def test_float64_var_std_return_float32():
+    rng = np.random.default_rng(3)
+    arr = rng.normal(1.0e3, 10.0, size=(30, 20))
+    arr[0:3, 0:3] = -1.0
+    da = _make_da(arr, (0.0, 20.0), (0.0, 30.0))
+    for agg in ("var", "std"):
+        for w, h in ((7, 9), (20, 30), (31, 47)):
+            got = datashader_rs.raster(da, w, h, agg=agg, nodata=-1.0)
+            want = ds.Canvas(w, h).raster(da, agg=agg, nan_value=-1.0)
+            assert got.dtype == want.dtype == np.float32
+            want_vals = np.where(want.values == np.float32(-1.0), np.nan, want.values)
+            _assert_matches(got.values, want_vals, msg=f"{agg} {(w, h)}")
+        assert datashader_rs.raster(arr, 7, 9, agg=agg).dtype == np.float32
+    assert datashader_rs.raster(arr, 7, 9, agg="mean").dtype == np.float64
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -230,8 +356,7 @@ def test_nodata_and_nan_parity(dtype):
             got = datashader_rs.raster(da, w, h, xr_v, yr_v, agg=agg, nodata=-999.0)
             assert got.attrs.get("nodata") == -999.0
             want_vals = np.where(want.values == dtype(-999.0), np.nan, want.values)
-            tol = 2e-6 if dtype == np.float32 and w > 16 else 0.0
-            _assert_matches(got.values, want_vals, tol=tol, msg=f"nodata {(w, h)} {agg} {dtype}")
+            _assert_matches(got.values, want_vals, msg=f"nodata {(w, h)} {agg} {dtype}")
 
     # Mixed-axis with nodata: datashader-core normalizes nodata to NaN after pass 1 so pass 2
     # never interpolates the sentinel value (-999.0) with real data.
