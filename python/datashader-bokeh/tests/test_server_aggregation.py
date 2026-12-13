@@ -342,6 +342,28 @@ def test_background_answers_go_on_after_a_failed_send():
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
 
 
+def test_unlocked_answers_go_on_after_a_failed_encode():
+    from contextlib import nullcontext
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    calls = []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        shape = (2, 2) if q["id"] == 1 else (q["height"], q["width"], 2)
+        return np.zeros(shape, np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=nullcontext)
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    with pytest.raises(ValueError, match="shape"):
+        doc.run_next()
+    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
+    assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
+
+
 def test_unlocked_answers_wait_for_the_last_write():
     import threading
     from contextlib import contextmanager
