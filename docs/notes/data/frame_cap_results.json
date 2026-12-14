@@ -1,0 +1,1107 @@
+{
+  "schema": "datashader-rs/bench-transport-drag",
+  "version": 1,
+  "created": "2026-12-14T00:01:45Z",
+  "machine": {
+    "os": "macOS-26.4-arm64-arm-64bit-Mach-O",
+    "arch": "arm64",
+    "cpus": 18
+  },
+  "config": {
+    "sizes": [
+      10000000
+    ],
+    "frames": [
+      "1600x1200"
+    ],
+    "reductions": [
+      "mean",
+      "count_cat"
+    ],
+    "mbits": [
+      0.0,
+      100.0,
+      20.0
+    ],
+    "rtt_ms": [
+      0,
+      100
+    ],
+    "caps": [
+      "off",
+      "on"
+    ],
+    "drags": 4,
+    "steps": 8,
+    "step_ms": 250,
+    "mbits_rtt": "rows with rtt_ms 100 ran with --mbits 0 100 --rtt-ms 100, the link paced before the page loads",
+    "commit": "c34f54c",
+    "load_average": "6 to 16 (other test runs on the machine)",
+    "rtt_rows": {
+      "commit": "bc57c30",
+      "load_average": "12 to 22 (other test runs on the machine)"
+    }
+  },
+  "runs": [
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 0.0,
+      "rtt_ms": 0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4401.7,
+        "p90": 4423.1,
+        "max": 4425.0,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 126.3,
+        "p90": 134.6,
+        "max": 147.6,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.6,
+        "p90": 0.9,
+        "max": 1.1,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 129.6,
+        "p90": 133.9,
+        "max": 135.0,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 0.0,
+      "rtt_ms": 0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4401.7,
+        "p90": 4423.1,
+        "max": 4425.0,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 127.1,
+        "p90": 136.4,
+        "max": 141.4,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.6,
+        "p90": 0.9,
+        "max": 1.1,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 132.2,
+        "p90": 139.6,
+        "max": 141.4,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 100.0,
+      "rtt_ms": 0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4397.9,
+        "p90": 4423.5,
+        "max": 4425.0,
+        "n": 18
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 674.5,
+        "p90": 860.0,
+        "max": 874.5,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 120.4,
+        "p90": 300.7,
+        "max": 311.2,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 588.8,
+        "p90": 616.6,
+        "max": 623.5,
+        "n": 3
+      },
+      "frames": 18,
+      "link_mbps": 97.609821904136,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 100.0,
+      "rtt_ms": 0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 2154.7,
+        "p90": 3017.3,
+        "max": 4379.6,
+        "n": 27
+      },
+      "request_kpx": {
+        "median": 752.5,
+        "p90": 1219.5,
+        "max": 1920.0,
+        "n": 27
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 312.4,
+        "p90": 317.1,
+        "max": 343.2,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.6,
+        "p90": 0.9,
+        "max": 2.2,
+        "n": 27
+      },
+      "settle_ms": {
+        "median": 808.6,
+        "p90": 808.7,
+        "max": 808.7,
+        "n": 3
+      },
+      "frames": 27,
+      "link_mbps": 97.01356249655767,
+      "frame_caps": {
+        "move": 753989,
+        "rest": 5026594
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 20.0,
+      "rtt_ms": 0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4379.6,
+        "p90": 4419.1,
+        "max": 4424.0,
+        "n": 9
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 3066.5,
+        "p90": 3840.9,
+        "max": 4102,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 697.1,
+        "p90": 1504.6,
+        "max": 1742.6,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 3821.0,
+        "p90": 3843.7,
+        "max": 3849.4,
+        "n": 3
+      },
+      "frames": 9,
+      "link_mbps": 19.877861377624203,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 20.0,
+      "rtt_ms": 0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 359.8,
+        "p90": 1414.8,
+        "max": 2840.8,
+        "n": 27
+      },
+      "request_kpx": {
+        "median": 121.0,
+        "p90": 521.1,
+        "max": 1063.6,
+        "n": 27
+      },
+      "rest_frame_kib": {
+        "median": 2819.5,
+        "p90": 2836.5,
+        "max": 2840.8,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 243.9,
+        "p90": 258.1,
+        "max": 294,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 1.0,
+        "p90": 1.8,
+        "max": 8.7,
+        "n": 27
+      },
+      "settle_ms": {
+        "median": 1616.8,
+        "p90": 1620.5,
+        "max": 1621.4,
+        "n": 3
+      },
+      "frames": 27,
+      "link_mbps": 19.644746666666666,
+      "frame_caps": {
+        "move": 121476,
+        "rest": 1064710
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 0.0,
+      "rtt_ms": 0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 152.1,
+        "p90": 184.0,
+        "max": 209.8,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.9,
+        "p90": 5.8,
+        "max": 30.5,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 154.0,
+        "p90": 165.8,
+        "max": 168.7,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 0.0,
+      "rtt_ms": 0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 139.9,
+        "p90": 157.5,
+        "max": 182.0,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.5,
+        "p90": 1.0,
+        "max": 1.5,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 135.7,
+        "p90": 139.7,
+        "max": 140.7,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 100.0,
+      "rtt_ms": 0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 316.6,
+        "p90": 342.7,
+        "max": 356.7,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.9,
+        "p90": 1.3,
+        "max": 2.8,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 329.4,
+        "p90": 351.2,
+        "max": 356.7,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": 95.60222897285888,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 100.0,
+      "rtt_ms": 0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 350.8,
+        "p90": 382.4,
+        "max": 525.0,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 1.9,
+        "p90": 3.4,
+        "max": 10.7,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 370.9,
+        "p90": 494.2,
+        "max": 525.0,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": 89.69818669650093,
+      "frame_caps": {
+        "move": 1502010,
+        "rest": 10013401
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 20.0,
+      "rtt_ms": 0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1951.2,
+        "p90": 1974.6,
+        "max": 1976.1,
+        "n": 12
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 1638.2,
+        "p90": 1926.9,
+        "max": 2177.6,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 257.6,
+        "p90": 568.7,
+        "max": 795.5,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 1644.8,
+        "p90": 1669.1,
+        "max": 1675.2,
+        "n": 3
+      },
+      "frames": 12,
+      "link_mbps": 20.01694058786742,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 20.0,
+      "rtt_ms": 0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 432.4,
+        "p90": 1011.4,
+        "max": 1953.6,
+        "n": 27
+      },
+      "request_kpx": {
+        "median": 187.5,
+        "p90": 880.5,
+        "max": 1920.0,
+        "n": 27
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 287.9,
+        "p90": 293.1,
+        "max": 310.9,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 0.9,
+        "p90": 1.4,
+        "max": 27.1,
+        "n": 27
+      },
+      "settle_ms": {
+        "median": 1258.1,
+        "p90": 1268.8,
+        "max": 1271.5,
+        "n": 3
+      },
+      "frames": 27,
+      "link_mbps": 19.597093451626268,
+      "frame_caps": {
+        "move": 187694,
+        "rest": 2306019
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 0.0,
+      "rtt_ms": 100.0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4401.7,
+        "p90": 4423.1,
+        "max": 4425.0,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 254.0,
+        "p90": 284.4,
+        "max": 349.4,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 52.2,
+        "p90": 52.7,
+        "max": 54.1,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 254.0,
+        "p90": 268.7,
+        "max": 272.4,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 0.0,
+      "rtt_ms": 100.0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4401.7,
+        "p90": 4423.1,
+        "max": 4425.0,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 262.7,
+        "p90": 297.5,
+        "max": 487.6,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 52.8,
+        "p90": 57.4,
+        "max": 79.1,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 280.1,
+        "p90": 293.8,
+        "max": 297.2,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": 553.8556371537649,
+      "frame_caps": {
+        "move": 4407427,
+        "rest": 29382852
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 100.0,
+      "rtt_ms": 100.0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 4397.9,
+        "p90": 4423.5,
+        "max": 4425.0,
+        "n": 18
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 764.2,
+        "p90": 953.7,
+        "max": 977.7,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 159.4,
+        "p90": 347.6,
+        "max": 360.9,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 708.6,
+        "p90": 814.4,
+        "max": 840.8,
+        "n": 3
+      },
+      "frames": 18,
+      "link_mbps": 98.63813443072702,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "mean",
+      "mbits": 100.0,
+      "rtt_ms": 100.0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 2125.8,
+        "p90": 3000.3,
+        "max": 4379.6,
+        "n": 27
+      },
+      "request_kpx": {
+        "median": 740.5,
+        "p90": 1212.3,
+        "max": 1920.0,
+        "n": 27
+      },
+      "rest_frame_kib": {
+        "median": 4315.8,
+        "p90": 4366.8,
+        "max": 4379.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 421.1,
+        "p90": 428.4,
+        "max": 476.3,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 52.1,
+        "p90": 52.8,
+        "max": 53.7,
+        "n": 27
+      },
+      "settle_ms": {
+        "median": 920.6,
+        "p90": 934.7,
+        "max": 938.2,
+        "n": 3
+      },
+      "frames": 27,
+      "link_mbps": 96.40823573839522,
+      "frame_caps": {
+        "move": 741885,
+        "rest": 4945904
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 0.0,
+      "rtt_ms": 100.0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 276.6,
+        "p90": 291.9,
+        "max": 339.1,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 51.7,
+        "p90": 52.9,
+        "max": 53.4,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 277.3,
+        "p90": 299.5,
+        "max": 305.1,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 0.0,
+      "rtt_ms": 100.0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 276.7,
+        "p90": 307.6,
+        "max": 323.0,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 52.4,
+        "p90": 53.2,
+        "max": 53.5,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 273.4,
+        "p90": 313.1,
+        "max": 323.0,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": null,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 100.0,
+      "rtt_ms": 100.0,
+      "cap": false,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 418.8,
+        "p90": 435.1,
+        "max": 455.4,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 51.5,
+        "p90": 52.5,
+        "max": 87.7,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 410.0,
+        "p90": 431.2,
+        "max": 436.5,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": 95.15940886377835,
+      "frame_caps": {
+        "move": null,
+        "rest": null
+      }
+    },
+    {
+      "n_points": 10000000,
+      "frame": "1600x1200",
+      "reduction": "count_cat",
+      "mbits": 100.0,
+      "rtt_ms": 100.0,
+      "cap": true,
+      "drags": 3,
+      "steps": 8,
+      "step_ms": 250,
+      "frame_kib": {
+        "median": 1955.0,
+        "p90": 1974.3,
+        "max": 1976.1,
+        "n": 24
+      },
+      "request_kpx": {
+        "median": 1920.0,
+        "p90": 1920.0,
+        "max": 1920.0,
+        "n": 24
+      },
+      "rest_frame_kib": {
+        "median": 1884.1,
+        "p90": 1939.7,
+        "max": 1953.6,
+        "n": 3
+      },
+      "pan_to_frame_ms": {
+        "median": 462.7,
+        "p90": 489.8,
+        "max": 518.9,
+        "n": 24
+      },
+      "request_wait_ms": {
+        "median": 52.3,
+        "p90": 55.2,
+        "max": 126.1,
+        "n": 24
+      },
+      "settle_ms": {
+        "median": 445.4,
+        "p90": 476.3,
+        "max": 484.0,
+        "n": 3
+      },
+      "frames": 24,
+      "link_mbps": 94.2004936978606,
+      "frame_caps": {
+        "move": 1684210,
+        "rest": 11228070
+      }
+    }
+  ]
+}

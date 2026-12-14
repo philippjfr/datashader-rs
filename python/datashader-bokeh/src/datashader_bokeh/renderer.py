@@ -277,6 +277,16 @@ class DatashaderRenderer(Renderer):
         help="The server's encoded aggregate (datashader_bokeh.wire) for an aggregate_request. A response "
         "older than the one drawn last is dropped.",
     )
+    aggregate_timing = Nullable(
+        Dict(String, Any),
+        help="Set by the server just before each aggregate_response it answers a request with (for "
+        "background answers in the session callback before, so that it is sent as a message of its own "
+        "also where a session combines one callback's changes, unless Panel's unlocked queues it behind "
+        "a write in flight and sends it with the frame): id, the request's, and ms, the time from "
+        "receiving the request to setting it. The browser times the frame from the arrival of this "
+        "message, or of the request plus ms and the round trip where both come in one message, to "
+        "measure the link (see server_move_transfer_ms).",
+    )
     resident_region = Nullable(
         Tuple(Float, Float, Float, Float),
         help="Server mode only: the box (x0, x1, y0, y1) whose points the source holds, all of them. Views "
@@ -312,6 +322,25 @@ class DatashaderRenderer(Renderer):
         "(one plane per category of a count_cat aggregate, three for a predominance summary, two for "
         "entropy, one otherwise). The default is half the smallest storage binding WebGPU guarantees, "
         "so frames shade on the GPU. None for no limit.",
+    )
+    server_move_transfer_ms = Nullable(
+        Float,
+        default=150,
+        help="Server mode: about how long a frame asked for while the view moves may take to arrive. The "
+        "browser measures the link's throughput from the frames it receives and the wire bytes per pixel "
+        "of the current aggregation, and asks for a lower resolution (drawn scaled to the canvas) where a "
+        "frame would take longer, so that on a slow link the next request does not wait behind a large "
+        "frame. Applies with server_pixel_ratio, under max_server_pixels and max_server_bytes. The round "
+        "trip is not counted as time on the link, so the cap depends on the throughput only: for "
+        "1600x1200 frames of 1e7-point means it stops binding from roughly 150 to 200 Mbit/s, and on "
+        "localhost it changes nothing. None for no limit.",
+    )
+    server_rest_transfer_ms = Nullable(
+        Float,
+        default=1000,
+        help="Server mode: about how long the full-resolution frame asked for once the view has rested for "
+        "300 ms may take to arrive (see server_move_transfer_ms), and a limit on moving frames too. A "
+        "view whose moving frame is smaller than this allows is asked for again at rest. None for no limit.",
     )
     server_color_sum_categories = Nullable(
         Int,
@@ -454,6 +483,7 @@ class DatashaderRenderer(Renderer):
         self._attach_points()
         self._encode_categories()
         self._answer_seconds = OrderedDict()
+        self._request_times = OrderedDict()
         self._transfers = OrderedDict()
         self._initialized = True
 
@@ -810,9 +840,13 @@ class DatashaderRenderer(Renderer):
         callback = getattr(self, "_aggregate_callback", None)
         if request is None or callback is None:
             return
+        received = time.perf_counter()
         request = self._checked_request(request)
         if request is None:
             return
+        self._request_times[request["id"]] = received
+        while len(self._request_times) > 4 * TRANSFER_SAMPLES:
+            self._request_times.popitem(last=False)
         preview = getattr(self, "_preview_callback", None)
         if preview is not None:
             buf = preview(request)
@@ -825,7 +859,7 @@ class DatashaderRenderer(Renderer):
             if buf is not None:
                 unlocked = self._unlocked_factory(self.document)
                 with unlocked() if unlocked is not None else nullcontext():
-                    self.aggregate_response = buf
+                    self._set_frame(request["id"], buf)
                 self.stage_counts["previews"] += 1
         doc = self.document
         if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
@@ -846,8 +880,15 @@ class DatashaderRenderer(Renderer):
         self._answered(request)
 
     def _set_response(self, request, result, seconds):
+        buf = self._response_bytes(request, result, seconds)
+        if buf is not None:
+            self._set_frame(request.get("id"), buf)
+            self.stage_counts["answers"] += 1
+
+    def _response_bytes(self, request, result, seconds):
+        """The encoded frame answering ``request`` with ``result``, or None to send nothing."""
         if result is None:
-            return
+            return None
         rid = request.get("id")
         self._answer_seconds[rid] = seconds
         while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
@@ -869,8 +910,18 @@ class DatashaderRenderer(Renderer):
                 codec=request.get("codec", "deflate"),
                 ncat=ncat,
             )
+        return buf
+
+    def _set_frame(self, rid, buf):
+        """Sets ``aggregate_response``, after ``aggregate_timing`` with the time since the request
+        arrived. Bokeh sends both in order, so the browser reads the timing as the frame arrives."""
+        self._set_timing(rid)
         self.aggregate_response = buf
-        self.stage_counts["answers"] += 1
+
+    def _set_timing(self, rid):
+        received = self._request_times.get(rid)
+        if received is not None:
+            self.aggregate_timing = {"id": rid, "ms": round((time.perf_counter() - received) * 1000, 2)}
 
     def _answered(self, request):
         for callback in getattr(self, "_answered_callbacks", ()):
@@ -913,23 +964,57 @@ class DatashaderRenderer(Renderer):
                 return
             gated = False
             try:
-                unlocked = self._unlocked_factory(doc) if result is not None else None
                 if state["waiting"] is not None:
                     # A newer request is waiting: this view is already left, so its bytes are not sent.
                     self.stage_counts["dropped"] += 1
-                elif unlocked is None:
-                    self._send_answer(request, result, seconds)
+                    return
+                buf = self._response_bytes(request, result, seconds)
+                if buf is None:
+                    self._answered(request)
+                    return
+                # The answer time goes out in a callback of its own and the frame in the next
+                # one, so that the browser gets it in a message of its own even where the
+                # session combines the changes of one callback into one message, as Panel's
+                # does: its arrival then times the frame's start without the round trip. With
+                # unlocked it is also set outside the lock, or a write in flight on the socket
+                # (another plot's frame, a preview) would hold the lock until it ends. Panel then
+                # queues it, and it goes out with the frame in one message, which the browser
+                # times from the round trip.
+                unlocked = self._unlocked_factory(doc)
+                with unlocked() if unlocked is not None else nullcontext():
+                    self._set_timing(request.get("id"))
+                doc.add_next_tick_callback(lambda: send(buf))
+                gated = True
+            finally:
+                # Also when sending fails, or every later request would wait forever.
+                if not gated:
+                    self._next_answer(doc, state)
+
+        def send(buf):
+            if state.get("closed"):
+                return
+            gated = False
+            try:
+                if state["waiting"] is not None:
+                    # Overtaken since done(): the browser ignores the timing sent for it.
+                    self.stage_counts["dropped"] += 1
+                    return
+                unlocked = self._unlocked_factory(doc)
+                if unlocked is None:
+                    self.aggregate_response = buf
+                    self.stage_counts["answers"] += 1
+                    self._answered(request)
                 else:
                     # Only the frame goes outside the lock: the answered callbacks' changes then
                     # reach Python listeners and follow the frame in order, in a locked callback
                     # of their own once it is written.
                     with unlocked():
-                        self._set_response(request, result, seconds)
+                        self.aggregate_response = buf
+                    self.stage_counts["answers"] += 1
                     queued = getattr(unlocked, "queued", None)
                     _after_write(doc, queued(doc) if queued is not None else None, lambda: finish(request))
                     gated = True
             finally:
-                # Also when sending fails, or every later request would wait forever.
                 if not gated:
                     self._next_answer(doc, state)
 

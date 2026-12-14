@@ -313,10 +313,14 @@ def test_background_answers_drop_overtaken_requests():
     doc.run_next()
     assert r.aggregate_response is None and answered == []
     doc.run_next()
+    # 3's frame is set in the tick after its answer time.
+    assert r.aggregate_response is None and answered == []
+    doc.run_next()
     assert calls == [1, 3] and answered == [3]
     assert decode_aggregate(r.aggregate_response)[0]["id"] == 3
     # Idle again: the next request runs at once and is sent.
     r._queue_answer(doc, r._checked_request(request(id=4)), aggregate)
+    doc.run_next()
     doc.run_next()
     assert calls == [1, 3, 4] and answered == [3, 4]
 
@@ -338,6 +342,7 @@ def test_background_answers_go_on_after_a_failed_send():
     with pytest.raises(ValueError, match="shape"):
         doc.run_next()
     r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
     doc.run_next()
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
 
@@ -361,6 +366,7 @@ def test_unlocked_answers_go_on_after_a_failed_encode():
         doc.run_next()
     r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
     doc.run_next()
+    doc.run_next()
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
 
 
@@ -374,8 +380,11 @@ def test_unlocked_answers_wait_for_the_last_write():
 
     @contextmanager
     def unlocked():
+        before = r.aggregate_response
         yield
-        sent.append(decode_aggregate(r.aggregate_response)[0]["id"])
+        # The answer time is set inside unlocked too; only record frames.
+        if r.aggregate_response is not before:
+            sent.append(decode_aggregate(r.aggregate_response)[0]["id"])
 
     def aggregate(q):
         calls.append(q["id"])
@@ -387,6 +396,9 @@ def test_unlocked_answers_wait_for_the_last_write():
     doc = TickDoc()
     r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
     release.set()
+    # The answer time is set in one tick, the frame in the next, both inside unlocked.
+    doc.run_next()
+    assert sent == []
     doc.run_next()
     # Answer 1 is set inside unlocked; its answered callbacks wait for it to be written.
     assert sent == [1] and answered == []
@@ -397,6 +409,7 @@ def test_unlocked_answers_wait_for_the_last_write():
     # Written: only the latest request is aggregated, and sent unlocked in turn.
     doc.run_next()
     assert answered == [1]
+    doc.run_next()
     doc.run_next()
     assert calls == [1, 3] and sent == [1, 3]
     doc.run_next()
@@ -423,6 +436,7 @@ def test_python_response_listeners_turn_unlocked_off():
     r.on_change("aggregate_response", lambda attr, old, new: seen.append(decode_aggregate(new)[0]["id"]))
     doc = TickDoc()
     r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    doc.run_next()
     doc.run_next()
     assert entered == [] and seen == [1] and not r._background["busy"]
 
@@ -1034,3 +1048,27 @@ def test_server_codec_zstd_negotiation(browser, agg_server):
     finally:
         p_def.close()
         p_zst.close()
+
+
+def test_an_answer_overtaken_before_it_is_sent_is_dropped():
+    from contextlib import nullcontext
+
+    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
+    r = DatashaderRenderer(agg="count_cat", **kw)
+    calls = []
+
+    def aggregate(q):
+        calls.append(q["id"])
+        return np.full((q["height"], q["width"], 2), q["id"], np.uint32)
+
+    r.on_aggregate_request(aggregate, background=True, unlocked=nullcontext)
+    doc = TickDoc()
+    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
+    doc.run_next()
+    # Request 2 arrives between the answer time and the frame: frame 1 is not sent.
+    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
+    doc.run_next()
+    assert r.aggregate_response is None and r.stage_counts["dropped"] == 1
+    doc.run_next()
+    doc.run_next()
+    assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2

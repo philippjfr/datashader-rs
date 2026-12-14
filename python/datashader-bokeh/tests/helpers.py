@@ -1,10 +1,12 @@
 """Page helpers, the Bokeh server runner and the datashader reference shared by the browser tests."""
 
+import asyncio
 import contextlib
 import math
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -288,7 +290,7 @@ def points_rows(x, y, view, threshold, hysteresis=False):
 
 
 @contextlib.contextmanager
-def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh"):
+def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh", args=()):
     """Runs `bokeh serve app_dir` (`panel serve` with command="panel") and yields (url, log);
     fails if the log shows a server error.
 
@@ -305,7 +307,7 @@ def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh"):
             port = s.getsockname()[1]
     url = f"http://localhost:{port}/{app_dir.name}"
     proc = subprocess.Popen(
-        [sys.executable, "-m", command, "serve", str(app_dir), "--port", str(port)],
+        [sys.executable, "-m", command, "serve", str(app_dir), "--port", str(port), *args],
         stdout=log.open("w"),
         stderr=subprocess.STDOUT,
     )
@@ -334,6 +336,110 @@ def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh"):
     text = log.read_text()
     assert "Error running application handler" not in text, text
     assert "Traceback" not in text, text
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class ThrottledProxy:
+    """A TCP proxy on 127.0.0.1 to a local server that paces what the server sends to ``mbits``
+    Mbit/s (0: unpaced), as a slow link would, and delays everything by ``delay_ms`` each way, as
+    a distant one would (without limiting the throughput). The browser's own traffic is only
+    delayed."""
+
+    CHUNK = 16384
+
+    def __init__(self, target_port, mbits=0.0, delay_ms=0.0):
+        self.target_port = target_port
+        self.mbits = mbits
+        self.delay_ms = delay_ms
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.setblocking(False)
+        self.port = self.listener.getsockname()[1]
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        asyncio.run_coroutine_threadsafe(self._serve(), self.loop)
+        return self
+
+    def __exit__(self, *exc):
+        asyncio.run_coroutine_threadsafe(self._shutdown(), self.loop).result(10)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(10)
+        self.loop.close()
+        self.listener.close()
+
+    async def _shutdown(self):
+        tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _serve(self):
+        loop = asyncio.get_running_loop()
+        while True:
+            client, _ = await loop.sock_accept(self.listener)
+            client.setblocking(False)
+            loop.create_task(self._connect(client))
+
+    async def _connect(self, client):
+        loop = asyncio.get_running_loop()
+        upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        upstream.setblocking(False)
+        relays = []
+        try:
+            await loop.sock_connect(upstream, ("127.0.0.1", self.target_port))
+            relays = [
+                loop.create_task(self._relay(client, upstream, False)),
+                loop.create_task(self._relay(upstream, client, True)),
+            ]
+            with contextlib.suppress(OSError):
+                await asyncio.gather(*relays)
+        finally:
+            # Both directions stop before the sockets close: a relay still waiting on a closed
+            # socket's fd leaves it registered with the loop, and a new socket given the same fd
+            # then fails to register (ENOENT from epoll).
+            for task in relays:
+                task.cancel()
+            await asyncio.gather(*relays, return_exceptions=True)
+            client.close()
+            upstream.close()
+
+    async def _relay(self, src, dst, paced):
+        loop = asyncio.get_running_loop()
+        # Chunks in flight with the time they are due at the other end.
+        queue = asyncio.Queue()
+
+        async def deliver():
+            while True:
+                due, chunk = await queue.get()
+                wait = due - loop.time()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                if not chunk:
+                    with contextlib.suppress(OSError):
+                        dst.shutdown(socket.SHUT_WR)
+                    return
+                await loop.sock_sendall(dst, chunk)
+
+        sender = loop.create_task(deliver())
+        try:
+            while True:
+                chunk = await loop.sock_recv(src, self.CHUNK)
+                if chunk and paced and self.mbits:
+                    await asyncio.sleep(len(chunk) * 8 / (self.mbits * 1e6))
+                queue.put_nowait((loop.time() + self.delay_ms / 1000, chunk))
+                if not chunk:
+                    break
+            await sender
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
 
 
 def open_websockets(log_text):

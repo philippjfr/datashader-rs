@@ -17,6 +17,8 @@ import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
 import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
+import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
+import type {Stage} from "./frame_budget"
 import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
 
@@ -96,6 +98,10 @@ export type RenderStats = {
   // first and its exact frame (the last STAGE_TRACE requests).
   previews: number
   stages: StageTrace[]
+  // Server mode: the link's measured throughput in Mbit/s (null before a frame large enough to
+  // time it) and the pixel caps it set on the last view's frames while moving and at rest.
+  link_mbps: number | null
+  frame_caps: {move: number | null, rest: number | null}
   // Client mode: width and height of the aggregate made last, and the bytes it had to fit in.
   client_size: [number, number] | null
   client_limit: number | null
@@ -122,6 +128,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     requests: 0, responses: 0, stale: 0, frames: 0, drawn: 0, last_ms: {}, decode_ms: null,
     local_selections: 0, selection_requests: 0, server_selections: 0, stale_selections: 0,
     local_hovers: 0, hover_requests: 0, server_hovers: 0, previews: 0, stages: [],
+    link_mbps: null, frame_caps: {move: null, rest: null},
     client_size: null, client_limit: null,
     points_switches: 0, points_fills: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
   }
@@ -163,7 +170,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private overview_gen = 0
   // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
   private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace,
-    colors: ds.RGB[] | null}>()
+    colors: ds.RGB[] | null, wire_base: string, decoded_bpp: number, stage: Stage}>()
   private last_key: string | null = null
   private _bounds: Rect | null = null
   // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
@@ -176,6 +183,22 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private refined_view: string | null = null
   private refine_view: string | null = null
   private refine_timer: ReturnType<typeof setTimeout> | null = null
+  // The refine timer fired and the paint that asks for the view at rest has not run yet.
+  private refine_due = false
+  // The link's throughput and the frames' wire bytes, which cap the size of server frames on
+  // slow links, and the sizes asked for the current view while it moves and once it rests. They
+  // are kept while the view and the settings stay, so a new estimate does not ask again.
+  private readonly budget = new FrameBudget()
+  private frame_plan: {key: string, move: [number, number], rest: [number, number]} | null = null
+  // The aggregate_timing a frame was last timed with: one answer time times one frame.
+  private timing_used: unknown = null
+  // When aggregate_timing last arrived, and whether that was in the message being applied now
+  // (then the frame came with it, in one patch, and its arrival says nothing of the frame's).
+  private timing_arrived = -Infinity
+  private timing_in_task = false
+  // The codec of the server's latest frame (the header's codec byte): with server_codec="zstd"
+  // a browser without a zstd decoder or a server without an encoder gets deflate frames.
+  private served_codec: number | null = null
   // Responses to requests sent before the last switch between the server and the resident
   // region are dropped.
   private min_response_id = 0
@@ -269,10 +292,18 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.connect(pr.resident_region.change, () => this.request_paint())
     this.connect(pr.max_client_bytes.change, () => this.request_paint())
     this.connect(pr.server_codec.change, () => {
+      this.served_codec = null
       this.request_key = null
       this.request_paint()
     })
     this.report_received()
+    this.connect(pr.aggregate_timing.change, () => {
+      this.timing_arrived = performance.now()
+      this.timing_in_task = true
+      queueMicrotask(() => {
+        this.timing_in_task = false
+      })
+    })
     this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.selection.change, () => {
       this.on_selection(false)
@@ -393,6 +424,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private stream_changed(): void {
+    if (this.model.aggregation == "server") {
+      this.budget.link.note(performance.now())
+    }
     this.local_index.invalidate()
     this.points_fill_key = null
     this.streaming = true
@@ -991,31 +1025,33 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.model.server_codec == "zstd") {
       void this.probe_zstd()
     }
-    const {agg, values, category, categories, server_pixel_ratio} = this.model
+    const {agg, values, category, categories} = this.model
     const view_key = JSON.stringify([view.xr, view.yr, view.w, view.h])
-    let {w, h} = view
-    const coarse = server_pixel_ratio != null && server_pixel_ratio < view.dpr && this.refined_view != view_key
+    const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
+    const ncat = categories?.length ?? 0
+    const color_key = this.offers_color_sums() &&
+      uses_color_sums(ncat, view.w, view.h, max_server_pixels, max_server_bytes, server_color_sum_categories)
+      ? this.color_key_rgb(ncat) : null
+    const sums = color_key != null
+    const summary = sums ? "color_sum" : this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
+    const decoded_bpp = frame_bytes_per_pixel(agg, ncat, summary)
+    const wire_base = JSON.stringify([agg, values, category, ncat, summary ?? null])
+    this.refine_due = false
+    const plan = this.plan_frames(view, view_key, wire_base, decoded_bpp)
+    const coarse = plan.move[0]*plan.move[1] < plan.rest[0]*plan.rest[1] && this.refined_view != view_key
+    const [w, h] = coarse ? plan.move : plan.rest
     if (coarse) {
-      w = Math.max(1, Math.round(view.w*server_pixel_ratio/view.dpr))
-      h = Math.max(1, Math.round(view.h*server_pixel_ratio/view.dpr))
       if (this.refine_view != view_key) {
         this.cancel_refine()
         this.refine_view = view_key
         this.refine_timer = setTimeout(() => {
           this.refine_timer = null
+          this.refine_due = true
           this.refined_view = view_key
           this.request_paint()
         }, REFINE_MS)
       }
     }
-    const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
-    const ncat = categories?.length ?? 0
-    const color_key = this.offers_color_sums() &&
-      uses_color_sums(ncat, w, h, max_server_pixels, max_server_bytes, server_color_sum_categories)
-      ? this.color_key_rgb(ncat) : null
-    const sums = color_key != null
-    const summary = sums ? "color_sum" : this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
-    ;[w, h] = capped_frame_size(w, h, max_server_pixels, max_server_bytes, frame_bytes_per_pixel(agg, ncat, summary))
     const request: Omit<AggregateRequest, "id"> = {x_range: view.xr, y_range: view.yr, width: w, height: h, agg, values, category, categories}
     if (summary != null) {
       request.summary = summary
@@ -1027,13 +1063,47 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const request_key = JSON.stringify(request)
     if (request_key != this.request_key) {
       this.request_key = request_key
-      this.schedule_request(request)
+      this.schedule_request(request, wire_base, decoded_bpp, coarse ? "move" : "rest")
     }
     const key = JSON.stringify([this.server_seq, this.shade_options()])
     this.shade_pending = this.aggregate != null && key != this.last_key
     if (this.shade_pending && !this.busy) {
       void this.ds_render(view, key)
     }
+  }
+
+  // The sizes of the frames asked for a view: while it moves, at server_pixel_ratio and under
+  // the cap that server_move_transfer_ms sets on this link, and once it rests, at the device's
+  // ratio under server_rest_transfer_ms's cap; both also under max_server_pixels and
+  // max_server_bytes. Planned once per view and settings, so that a frame which changes the
+  // estimates (or shows the server's codec) does not make the view ask again.
+  private plan_frames(view: View, view_key: string, wire_base: string, decoded_bpp: number): {move: [number, number], rest: [number, number]} {
+    const {server_pixel_ratio, max_server_pixels, max_server_bytes, server_move_transfer_ms, server_rest_transfer_ms} = this.model
+    const key = JSON.stringify([view_key, wire_base, view.dpr, server_pixel_ratio, max_server_pixels, max_server_bytes,
+      server_move_transfer_ms, server_rest_transfer_ms])
+    if (this.frame_plan?.key == key) {
+      return this.frame_plan
+    }
+    const wire_key = wire_key_of(wire_base, this.served_codec ?? (this.model.server_codec == "zstd" ? 2 : 1))
+    const rest_cap = this.budget.cap("rest", wire_key, decoded_bpp, server_rest_transfer_ms)
+    const move_cap = min_cap(this.budget.cap("move", wire_key, decoded_bpp, server_move_transfer_ms), rest_cap)
+    let mw = view.w, mh = view.h
+    if (server_pixel_ratio != null && server_pixel_ratio < view.dpr) {
+      mw = Math.max(1, Math.round(view.w*server_pixel_ratio/view.dpr))
+      mh = Math.max(1, Math.round(view.h*server_pixel_ratio/view.dpr))
+    }
+    const rate = this.budget.link.rate
+    this.stats.link_mbps = rate == null ? null : rate*8/1000
+    this.stats.frame_caps = {move: move_cap, rest: rest_cap}
+    const rest = capped_frame_size(view.w, view.h, min_cap(max_server_pixels, rest_cap), max_server_bytes, decoded_bpp)
+    const uncapped = capped_frame_size(mw, mh, min_cap(max_server_pixels, rest_cap), max_server_bytes, decoded_bpp)
+    let move = capped_frame_size(mw, mh, min_cap(max_server_pixels, move_cap), max_server_bytes, decoded_bpp)
+    // A cut that small would cost a second request at rest for a frame barely larger.
+    if (move[0]*move[1]*MIN_CAP_GAIN > uncapped[0]*uncapped[1]) {
+      move = uncapped
+    }
+    this.frame_plan = {key, move, rest}
+    return this.frame_plan
   }
 
   // Predominance needs only each pixel's total, dominant category and count outside it, and
@@ -1096,7 +1166,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return false
     }
     return !this.server || !(this.busy || this.shade_pending || this.local_due || this.request_timer != null ||
-      this.request_sending || this.refine_timer != null || this.decoding > 0 ||
+      this.request_sending || this.refine_timer != null || this.refine_due || this.decoding > 0 ||
       this.received_id < this.requested_id || this.awaiting_exact())
   }
 
@@ -1116,18 +1186,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return this.zstd_probe
   }
 
-  private schedule_request(request: Omit<AggregateRequest, "id">): void {
+  private schedule_request(request: Omit<AggregateRequest, "id">, wire_base: string, decoded_bpp: number, stage: Stage): void {
     if (this.request_timer != null) {
       clearTimeout(this.request_timer)
     }
     const key = this.request_key
     this.request_timer = setTimeout(() => {
       this.request_timer = null
-      void this.send_request(request, key)
+      void this.send_request(request, key, wire_base, decoded_bpp, stage)
     }, REQUEST_DEBOUNCE_MS)
   }
 
-  private async send_request(request: Omit<AggregateRequest, "id">, key: string | null): Promise<void> {
+  private async send_request(request: Omit<AggregateRequest, "id">, key: string | null, wire_base: string,
+      decoded_bpp: number, stage: Stage): Promise<void> {
     this.request_sending = true
     try {
       const has_zstd = this.model.server_codec == "zstd" && (this.zstd_ready ?? await this.probe_zstd())
@@ -1154,7 +1225,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           this.sent.delete(old)
         }
       }
-      this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null})
+      this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null,
+        wire_base, decoded_bpp, stage})
       const codecs: ("zstd" | "deflate")[] = has_zstd ? ["zstd", "deflate"] : ["deflate"]
       this.model.aggregate_request = {id, ...request, codecs}
     } finally {
@@ -1175,6 +1247,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       clearTimeout(this.refine_timer)
       this.refine_timer = null
     }
+    this.refine_due = false
     this.refine_view = null
   }
 
@@ -1193,11 +1266,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return
     }
     const arrived = performance.now()
+    const sent = header_id == NO_ID ? null : this.sent.get(Number(header_id))
+    this.time_frame(buf, header_id, sent ?? null, arrived)
     this.decoding++
     try {
       // Colour sums are summed with the colours of their request; a push has none and takes the
       // current ones.
-      const sent = header_id == NO_ID ? null : this.sent.get(Number(header_id))
       const colors = sent?.colors ?? this.color_key_rgb(this.model.categories?.length ?? 0)
       // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
       const aggregate = await ds.aggregateFromWire(buf, {worker: true, colors})
@@ -1229,11 +1303,47 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
+  // Times a server frame on arrival, before decoding (which may transfer the buffer away): its
+  // time on the link with the answer time the server set in aggregate_timing just before it, and
+  // for an exact frame (not a preview) its wire bytes per pixel. A frame without its answer time
+  // (a push, an answer sent again after the request's exact frame was drawn) is only noted.
+  private time_frame(buf: ArrayBuffer, header_id: bigint, sent: {t: number, xr: [number, number],
+      yr: [number, number], wire_base: string, decoded_bpp: number, stage: Stage} | null, arrived: number): void {
+    const dv = buf.byteLength >= 96 ? new DataView(buf) : null
+    const timing = this.model.aggregate_timing
+    const field = (name: string): unknown => timing instanceof Map ? timing.get(name) : timing?.[name]
+    const ms = field("ms")
+    const fresh = timing != null && timing !== this.timing_used && typeof ms == "number" && Number.isFinite(ms) &&
+      header_id != NO_ID && field("id") === Number(header_id)
+    if (fresh) {
+      this.timing_used = timing
+    }
+    if (sent == null || !fresh) {
+      this.budget.link.note(arrived)
+      return
+    }
+    this.budget.link.sample(buf.byteLength, sent.t, ms, arrived, this.timing_in_task ? null : this.timing_arrived)
+    if (dv == null) {
+      return
+    }
+    const exact = dv.getFloat64(32, true) == sent.xr[0] && dv.getFloat64(40, true) == sent.xr[1] &&
+      dv.getFloat64(48, true) == sent.yr[0] && dv.getFloat64(56, true) == sent.yr[1]
+    if (exact) {
+      // Previews keep the codec they were stored with, so only exact frames tell the codec in use.
+      this.served_codec = dv.getUint8(10)
+      this.budget.wire.add(wire_key_of(sent.wire_base, this.served_codec), sent.stage, buf.byteLength,
+        dv.getUint32(12, true)*dv.getUint32(16, true), sent.decoded_bpp)
+    }
+  }
+
   // Rows replacing the source in server mode answer the request whose aggregate arrived just
   // before them (ViewportHybrid ships them right after its aggregate).
   private count_received_rows(): void {
     const id = this.rows_answer
     this.rows_answer = null
+    if (this.model.aggregation == "server") {
+      this.budget.link.note(performance.now())
+    }
     if (id == null || this.model.aggregation != "server") {
       return
     }
@@ -1999,6 +2109,12 @@ const REQUEST_DEBOUNCE_MS = 50
 const REFINE_MS = 300
 const STAGE_TRACE = 200
 
+// The key of an aggregation's wire bytes per pixel: what decides them apart from the size and
+// the data (reduction, values, categories, summary), and the frame header's codec byte.
+function wire_key_of(base: string, codec: number): string {
+  return `${base}/${codec}`
+}
+
 // Bytes per pixel of a server frame once decoded: a 4-byte plane per category of a full
 // count_cat, per plane of colour sums or a summary, and one otherwise (datashader-js shades
 // floats as f32).
@@ -2238,11 +2354,14 @@ export namespace DatashaderRenderer {
     aggregation: p.Property<"client" | "server">
     aggregate_request: p.Property<AggregateRequest | null>
     aggregate_response: p.Property<ArrayBuffer | null>
+    aggregate_timing: p.Property<Dict<unknown> | null>
     resident_region: p.Property<[number, number, number, number] | null>
     incoming_rows: p.Property<number | null>
     server_pixel_ratio: p.Property<number | null>
     max_server_pixels: p.Property<number | null>
     max_server_bytes: p.Property<number | null>
+    server_move_transfer_ms: p.Property<number | null>
+    server_rest_transfer_ms: p.Property<number | null>
     server_color_sum_categories: p.Property<number | null>
     server_codec: p.Property<"deflate" | "zstd">
     max_client_bytes: p.Property<number | null>
@@ -2310,11 +2429,14 @@ export class DatashaderRenderer extends Renderer {
       aggregation:    [ Enum("client", "server"), "client" ],
       aggregate_request:  [ Nullable(Any), null ],
       aggregate_response: [ Nullable(Bytes), null ],
+      aggregate_timing:   [ Nullable(Dict(Unknown)), null ],
       resident_region: [ Nullable(Tuple(Float, Float, Float, Float)), null ],
       incoming_rows:   [ Nullable(Int), null ],
       server_pixel_ratio: [ Nullable(Float), null ],
       max_server_pixels: [ Nullable(Int), 4_000_000 ],
       max_server_bytes: [ Nullable(Int), 64*2**20 ],
+      server_move_transfer_ms: [ Nullable(Float), 150 ],
+      server_rest_transfer_ms: [ Nullable(Float), 1000 ],
       server_color_sum_categories: [ Nullable(Int), 8 ],
       server_codec: [ Enum("deflate", "zstd"), "deflate" ],
       max_client_bytes: [ Nullable(Int), null ],
