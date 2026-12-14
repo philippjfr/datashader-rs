@@ -59,6 +59,18 @@ test("an answer time stamped late is bounded by the round trip", () => {
   assert.equal(link.rate, SLOW)
 })
 
+test("a frame handled right after its late-stamped answer time is no sample", () => {
+  const link = new LinkRate()
+  // A fast link 100 ms away: a 4 MB frame crosses in a few ms.
+  link.sample(4*MB, 0, 50, 152, 150)
+  assert.equal(link.rate, null)
+  assert.equal(link.rtt, 100)
+  // The main thread is busy drawing until 1250: the answer time (in at 1150) and the frame (in at
+  // 1152) are handled back to back. Bounded to 1150, the busy time would read as transfer.
+  link.sample(4*MB, 1000, 50, 1253, 1250)
+  assert.equal(link.rate, null)
+})
+
 test("a request the server read late is timed from its answer plus the round trip, so its rate reads low", () => {
   const link = new LinkRate()
   // 20 Mbit/s, 10 ms round trip, 50 ms server time, 150 ms frames.

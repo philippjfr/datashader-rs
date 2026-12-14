@@ -77,6 +77,7 @@ export class LinkRate {
     server_ms = Math.max(server_ms, 0)
     const answered = sent + server_ms
     let start: number
+    let back_to_back = false
     if (timing_arrived != null) {
       this.add_rtt(timing_arrived - answered, timing_arrived)
       // A stamp taken late (the main thread busy when the message came) would shorten the
@@ -87,6 +88,9 @@ export class LinkRate {
       // by up to the server time and its rate read low. That only tightens the cap, and the
       // windowed maximum drops it unless every sample is affected.
       start = Math.min(timing_arrived, answered + this.rtt!)
+      // Handled right after its answer time, the frame had arrived while the main thread was
+      // busy and both stamps are late, so the bound would count the busy time as transfer.
+      back_to_back = arrived - timing_arrived < MIN_SAMPLE_MS
     } else {
       if (bytes < MIN_RATE_BYTES) {
         this.add_rtt(arrived - answered, arrived)
@@ -97,7 +101,7 @@ export class LinkRate {
     // Without a round trip a frame that came with its answer time cannot be told from a slow
     // one, so it is no sample: no cap rather than a cap from the round trip.
     const timed = timing_arrived != null || this.rtt != null
-    if (timed && bytes >= MIN_RATE_BYTES && ms >= MIN_SAMPLE_MS) {
+    if (timed && !back_to_back && bytes >= MIN_RATE_BYTES && ms >= MIN_SAMPLE_MS) {
       this.samples.push({t: arrived, value: bytes/ms})
     }
     this.note(arrived)
