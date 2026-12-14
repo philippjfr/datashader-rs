@@ -194,35 +194,42 @@ after a warm-up drag, p90 in brackets (the maximum for the request wait):
 
 | points | frame | reduction | link | cap | frames | frame KiB | request kpx | last frame KiB | pan to frame ms | request wait ms (max) | last step to last frame ms | measured Mbit/s |
 |---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1e7 | 1600x1200 | mean | localhost | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 131 (140) | 1 (2) | 131 (134) | - |
-| 1e7 | 1600x1200 | mean | localhost | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 130 (145) | 1 (2) | 122 (130) | - |
-| 1e7 | 1600x1200 | mean | 100 Mbit | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 661 (842) | 121 (323) | 583 (585) | 99 |
-| 1e7 | 1600x1200 | mean | 100 Mbit | on | 27 | 2173 (3028) | 760 (1224) | 4316 (4367) | 318 (325) | 1 (2) | 822 (832) | 97 |
-| 1e7 | 1600x1200 | mean | 20 Mbit | off | 9 | 4380 (4419) | 1920 (1920) | 4316 (4367) | 3146 (3952) | 761 (1738) | 3788 (3794) | 20 |
-| 1e7 | 1600x1200 | mean | 20 Mbit | on | 27 | 362 (1417) | 122 (522) | 2826 (2842) | 246 (261) | 1 (1) | 1609 (1620) | 20 |
-| 1e7 | 1600x1200 | count_cat | localhost | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 140 (148) | 0 (1) | 141 (145) | - |
-| 1e7 | 1600x1200 | count_cat | localhost | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 140 (148) | 1 (1) | 139 (143) | - |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 300 (317) | 1 (1) | 300 (302) | 98 |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 298 (315) | 1 (1) | 308 (315) | 99 |
-| 1e7 | 1600x1200 | count_cat | 20 Mbit | off | 12 | 1944 (1974) | 1920 (1920) | 1884 (1940) | 1595 (2077) | 239 (751) | 1584 (1600) | 20 |
-| 1e7 | 1600x1200 | count_cat | 20 Mbit | on | 27 | 438 (1014) | 190 (882) | 1884 (1940) | 291 (294) | 1 (1) | 1255 (1272) | 20 |
-| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 233 (249) | 53 (54) | 223 (237) | - |
-| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 231 (241) | 52 (53) | 227 (238) | - |
-| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 755 (923) | 160 (342) | 657 (667) | 100 |
-| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | on | 27 | 2198 (3043) | 771 (1230) | 4316 (4367) | 406 (420) | 51 (53) | 900 (902) | 99 |
-| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 250 (271) | 53 (54) | 253 (269) | - |
-| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 261 (281) | 52 (80) | 265 (329) | - |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 407 (417) | 51 (53) | 407 (411) | 98 |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 400 (411) | 51 (52) | 396 (401) | 99 |
+| 1e7 | 1600x1200 | mean | localhost | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 126 (135) | 1 (1) | 130 (134) | - |
+| 1e7 | 1600x1200 | mean | localhost | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 127 (136) | 1 (1) | 132 (140) | - |
+| 1e7 | 1600x1200 | mean | 100 Mbit | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 674 (860) | 120 (311) | 589 (617) | 98 |
+| 1e7 | 1600x1200 | mean | 100 Mbit | on | 27 | 2155 (3017) | 752 (1220) | 4316 (4367) | 312 (317) | 1 (2) | 809 (809) | 97 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | off | 9 | 4380 (4419) | 1920 (1920) | 4316 (4367) | 3066 (3841) | 697 (1743) | 3821 (3844) | 20 |
+| 1e7 | 1600x1200 | mean | 20 Mbit | on | 27 | 360 (1415) | 121 (521) | 2820 (2836) | 244 (258) | 1 (9) | 1617 (1620) | 20 |
+| 1e7 | 1600x1200 | count_cat | localhost | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 152 (184) | 1 (30) | 154 (166) | - |
+| 1e7 | 1600x1200 | count_cat | localhost | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 140 (158) | 0 (2) | 136 (140) | - |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 317 (343) | 1 (3) | 329 (351) | 96 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 351 (382) | 2 (11) | 371 (494) | 90 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | off | 12 | 1951 (1975) | 1920 (1920) | 1884 (1940) | 1638 (1927) | 258 (796) | 1645 (1669) | 20 |
+| 1e7 | 1600x1200 | count_cat | 20 Mbit | on | 27 | 432 (1011) | 188 (880) | 1884 (1940) | 288 (293) | 1 (27) | 1258 (1269) | 20 |
+| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 231 (240) | 52 (53) | 230 (231) | - |
+| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 233 (242) | 51 (52) | 229 (233) | - |
+| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 764 (937) | 169 (348) | 672 (686) | 99 |
+| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | on | 27 | 1359 (2539) | 448 (1037) | 4316 (4367) | 319 (331) | 51 (53) | 905 (907) | 98 |
+| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 263 (274) | 51 (52) | 259 (267) | - |
+| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 256 (274) | 52 (53) | 254 (263) | - |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 413 (426) | 51 (52) | 410 (422) | 98 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 411 (417) | 51 (53) | 420 (423) | 98 |
 
 On localhost both settings ask for the full 1600x1200 frame, and the frames cross too fast to
 time, so there is no estimate at all ("-"). At 20 Mbit/s every step of a drag gets a frame of
 about 150 ms instead of a third of them getting 1.8 s frames, and the next request no longer
-waits behind a frame. At rest the mean frame is 2,826 KiB rather than 4,316 KiB, so it arrives
+waits behind a frame. At rest the mean frame is 2,820 KiB rather than 4,316 KiB, so it arrives
 in about 1.2 s instead of 1.8 s, at about 80% of the linear resolution. At 100 Mbit/s the 1e7
 mean frames are capped while moving and refined once the view rests, which brings the final
-frame about 240 ms later than without the cap; the count_cat frames are 5% over the 150 ms
-budget, which the cap leaves alone rather than cutting them and asking again at rest. For
-1600x1200 mean frames the moving cap stops binding at roughly 150 to 200 Mbit/s. A 100 ms round trip
-changes none of this: the rate is still measured at 99 Mbit/s, the 100 Mbit/s caps are the
-same as without the delay, and an unpaced link with that delay is left uncapped.
+frame about 220 ms later than without the cap; the count_cat frames are 5% over the 150 ms
+budget, which the cap leaves alone rather than cutting them and asking again at rest (the cap-on
+count_cat row at 100 Mbit/s asks for the same frames as the cap-off one; its slower times are
+load on the machine). For 1600x1200 mean frames the moving cap stops binding at roughly 150 to
+200 Mbit/s. With a 100 ms round trip the rate is still measured at 98 Mbit/s and an unpaced link
+with that delay is left uncapped, but the moving mean frames are about 40% smaller (448 against
+754 kpx): a timing message that arrives later than the request plus the answer time plus the
+shortest round trip is taken to have arrived at that bound, which guards against stamps taken
+late but lengthens the transfers of frames whose timing really came late. Pan to frame is still
+319 ms against 764 ms without the cap, and the final frame arrives as before.
+
+Measured at c34f54c with other test runs on the machine (load average 6 to 16).
