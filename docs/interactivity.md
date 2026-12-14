@@ -98,8 +98,7 @@ to the frame's arrival; both carry the same propagation delay, so a distant link
 for a slow one. A stamp later than the request plus the answer time plus the round trip was
 taken late and is bounded by that. The bound also applies to a request the server read late
 (waiting for the document lock, or behind another message's reply), whose transfer then reads up
-to the answer time too long. The bound only tightens the cap: in the bench, over a 100 ms round
-trip at 100 Mbit/s, it makes the moving cap for 1600x1200 mean frames about 40% smaller. A frame
+to the answer time too long. The bound only tightens the cap. A frame
 handled less than 20 ms after its answer time arrived while the main thread was busy, so both
 stamps are late and it is no sample. Where the two come in one message (an answer set in the
 request's own callback under Panel, or a background answer whose timing Panel queued behind
@@ -119,7 +118,10 @@ per pixel, so a new aggregation starts from the last one's compression. They are
 moving and resting frames, since a coarser frame holds more points per pixel and compresses less
 well (3.0 against 2.3 bytes per pixel for 1e7-point mean frames). The cap is rate x target /
 wire bytes per pixel, at least 128 x 128 pixels, kept until a new value is 1.25 times smaller or
-1.5 times larger, and planned once per view so a frame that changes the estimates does not make
+1.5 times larger (so a cap that a brief dip in the rate shrank, or a round trip that grew
+after it was measured, recovers only once the rate is 1.5 times what it held, and errs towards
+smaller frames meanwhile; the round trip is the shortest of the latest eight measurements), and
+planned once per view so a frame that changes the estimates does not make
 the view ask again. For 1600x1200 frames of 1e7-point means it stops binding from roughly 150 to
 200 Mbit/s, near or distant, and on localhost it changes nothing. A moving frame the cap would
 cut by less than a third is asked for as it is, since the cut would cost a second request at

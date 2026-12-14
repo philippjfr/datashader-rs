@@ -2109,15 +2109,15 @@ const REQUEST_DEBOUNCE_MS = 50
 const REFINE_MS = 300
 const STAGE_TRACE = 200
 
-// Bytes per pixel of a server frame once decoded: a 4-byte plane per category of a full
-// count_cat, per plane of colour sums or a summary, and one otherwise (datashader-js shades
-// floats as f32).
 // The key of an aggregation's wire bytes per pixel: what decides them apart from the size and
 // the data (reduction, values, categories, summary), and the frame header's codec byte.
 function wire_key_of(base: string, codec: number): string {
   return `${base}/${codec}`
 }
 
+// Bytes per pixel of a server frame once decoded: a 4-byte plane per category of a full
+// count_cat, per plane of colour sums or a summary, and one otherwise (datashader-js shades
+// floats as f32).
 function frame_bytes_per_pixel(agg: string, ncat: number, summary?: "predominance" | "entropy" | "color_sum"): number {
   if (summary == "color_sum") {
     return 4*4

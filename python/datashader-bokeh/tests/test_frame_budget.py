@@ -491,3 +491,27 @@ def test_a_distant_fast_link_is_not_capped(browser, link_app):
     panned = [(q["width"], q["height"]) for q in requests if q["x_range"][0] != 0]
     assert panned == [(500, 400)] * len(PANS), (panned, stats)
     assert stats["frame_caps"]["move"] is None or stats["frame_caps"]["move"] > 500 * 400, stats
+
+
+def test_a_paced_distant_link_is_capped_as_a_near_one(browser, link_app):
+    # 20 Mbit/s with the round trip set before the page loads, so the first frame measures this
+    # link's round trip: the late-stamp bound must not make the moving frames smaller than on
+    # the same link without a delay.
+    _, slow_url, proxy = link_app
+
+    def moving_pixels(delay_ms):
+        proxy.mbits = 20
+        proxy.delay_ms = delay_ms
+        try:
+            requests, stats, errors = drive(browser, slow_url)
+        finally:
+            proxy.mbits = 0
+            proxy.delay_ms = 0
+        assert not errors, errors
+        return {x0: min(q["width"] * q["height"] for q in requests if q["x_range"][0] == x0) for x0, _ in PANS}, stats
+
+    near, _ = moving_pixels(0)
+    far, stats = moving_pixels(150)
+    for x0, _ in PANS:
+        assert near[x0] < 500 * 400 / 3 and far[x0] < 500 * 400 / 3, (near, far, stats)
+        assert far[x0] > 0.75 * near[x0], (near, far, stats)

@@ -512,7 +512,7 @@ async function runJob(cfg) {
   await waitFor(() => { instrument(); return true }, 60000, 'renderer view')
   await waitFor(() => settled(0), 60000, 'first frame')
   const sync_before = await clockSync(20)
-  await setRate(cfg.mbits, cfg.rtt_ms ?? 0)
+  if (!cfg.drags) await setRate(cfg.mbits, cfg.rtt_ms ?? 0)
   if (cfg.drags) {
     const out = await runDrags(cfg)
     await setRate(0)
@@ -1402,6 +1402,9 @@ def run_job(launcher, link: Link, app_query: str, mbits: float, config: dict[str
     base_url = link.base_url
     http_get_json(f"{base_url}/bench/metrics?clear=1")
     jid = http_post_json(f"{base_url}/bench/job", config)["id"]
+    if config.get("drags"):
+        # The link is paced before the page loads, so the first frame already measures this link's round trip.
+        http_get_json(f"{base_url}/bench/probe?action=rate&mbits={mbits}&rtt_ms={config.get('rtt_ms') or 0}")
     alive, close = launcher.open(f"{link.url(mbits or config.get('rtt_ms'))}/app?{app_query}&job={jid}")
     try:
         deadline = time.monotonic() + 900

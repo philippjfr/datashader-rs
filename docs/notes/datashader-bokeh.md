@@ -206,14 +206,14 @@ after a warm-up drag, p90 in brackets (the maximum for the request wait):
 | 1e7 | 1600x1200 | count_cat | 100 Mbit | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 351 (382) | 2 (11) | 371 (494) | 90 |
 | 1e7 | 1600x1200 | count_cat | 20 Mbit | off | 12 | 1951 (1975) | 1920 (1920) | 1884 (1940) | 1638 (1927) | 258 (796) | 1645 (1669) | 20 |
 | 1e7 | 1600x1200 | count_cat | 20 Mbit | on | 27 | 432 (1011) | 188 (880) | 1884 (1940) | 288 (293) | 1 (27) | 1258 (1269) | 20 |
-| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 231 (240) | 52 (53) | 230 (231) | - |
-| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 233 (242) | 51 (52) | 229 (233) | - |
-| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 764 (937) | 169 (348) | 672 (686) | 99 |
-| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | on | 27 | 1359 (2539) | 448 (1037) | 4316 (4367) | 319 (331) | 51 (53) | 905 (907) | 98 |
-| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 263 (274) | 51 (52) | 259 (267) | - |
-| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 256 (274) | 52 (53) | 254 (263) | - |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 413 (426) | 51 (52) | 410 (422) | 98 |
-| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 411 (417) | 51 (53) | 420 (423) | 98 |
+| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | off | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 254 (284) | 52 (54) | 254 (269) | - |
+| 1e7 | 1600x1200 | mean | localhost, 100 ms RTT | on | 24 | 4402 (4423) | 1920 (1920) | 4316 (4367) | 263 (298) | 53 (79) | 280 (294) | 554 |
+| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | off | 18 | 4398 (4424) | 1920 (1920) | 4316 (4367) | 764 (954) | 159 (361) | 709 (814) | 99 |
+| 1e7 | 1600x1200 | mean | 100 Mbit, 100 ms RTT | on | 27 | 2126 (3000) | 740 (1212) | 4316 (4367) | 421 (428) | 52 (54) | 921 (935) | 96 |
+| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 277 (292) | 52 (53) | 277 (300) | - |
+| 1e7 | 1600x1200 | count_cat | localhost, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 277 (308) | 52 (54) | 273 (313) | - |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | off | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 419 (435) | 52 (88) | 410 (431) | 95 |
+| 1e7 | 1600x1200 | count_cat | 100 Mbit, 100 ms RTT | on | 24 | 1955 (1974) | 1920 (1920) | 1884 (1940) | 463 (490) | 52 (126) | 445 (476) | 94 |
 
 On localhost both settings ask for the full 1600x1200 frame, and the frames cross too fast to
 time, so there is no estimate at all ("-"). At 20 Mbit/s every step of a drag gets a frame of
@@ -225,11 +225,6 @@ frame about 220 ms later than without the cap; the count_cat frames are 5% over 
 budget, which the cap leaves alone rather than cutting them and asking again at rest (the cap-on
 count_cat row at 100 Mbit/s asks for the same frames as the cap-off one; its slower times are
 load on the machine). For 1600x1200 mean frames the moving cap stops binding at roughly 150 to
-200 Mbit/s. With a 100 ms round trip the rate is still measured at 98 Mbit/s and an unpaced link
-with that delay is left uncapped, but the moving mean frames are about 40% smaller (448 against
-754 kpx): a timing message that arrives later than the request plus the answer time plus the
-shortest round trip is taken to have arrived at that bound, which guards against stamps taken
-late but lengthens the transfers of frames whose timing really came late. Pan to frame is still
-319 ms against 764 ms without the cap, and the final frame arrives as before.
+200 Mbit/s. With a 100 ms round trip, set before the page loads, the rate is still measured at 96 Mbit/s and the moving mean frames are as large as over the same link without the delay (740 against 752 kpx). An unpaced link with that delay is left uncapped. Pan to frame is 421 ms against 764 ms without the cap, and the final frame arrives about 210 ms later, as at 100 Mbit/s without the delay. On localhost with the delay it measures 554 Mbit/s, far above any cap. The count_cat frames are 5% over the budget and left alone, so their cap-on and cap-off rows ask for the same frames and differ by load.
 
-Measured at c34f54c with other test runs on the machine (load average 6 to 16).
+The first 12 rows were measured at c34f54c (load average 6 to 16), the 100 ms RTT rows at bc57c30 (12 to 22), both with other test runs on the machine.
