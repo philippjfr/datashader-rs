@@ -251,7 +251,7 @@ export class GpuShader {
       ],
     });
     const enc = device.createCommandEncoder();
-    const ts = timing ? this.timestamps() : null;
+    const ts = this.timestamps(timing);
     const run = (name, x, y = 1) => {
       // Timestamps bracket the final present pass only (see encodePostPasses); shade and
       // spread are separate submissions.
@@ -276,18 +276,21 @@ export class GpuShader {
     return { ts, ...post };
   }
 
-  /** Query set plus resolve and read buffers, created once. Null without timestamp-query. */
-  timestamps() {
+  /**
+   * Query set and resolve buffer, created once, plus the caller's 16-byte `read` buffer, which
+   * is per frame because overlapping frames cannot map one buffer twice. Null without `read`
+   * or timestamp-query.
+   */
+  timestamps(read) {
     const { ctx } = this;
-    if (!ctx.device.features.has('timestamp-query')) return null;
+    if (!read || !ctx.device.features.has('timestamp-query')) return null;
     if (!this._ts) {
       this._ts = {
         set: ctx.device.createQuerySet({ type: 'timestamp', count: 2 }),
         resolve: ctx.buffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-        read: ctx.buffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
       };
     }
-    return this._ts;
+    return { ...this._ts, read };
   }
 
   lut(cmap, tables) {
@@ -370,7 +373,7 @@ export class GpuShader {
     });
     const enc = device.createCommandEncoder();
     // GPU time of the whole shade sequence, when the device has timestamp-query.
-    const ts = timing ? this.timestamps() : null;
+    const ts = this.timestamps(timing);
     const run = (name, x, y = 1) => {
       // Timestamps bracket the final present pass only (see encodePostPasses); shade and
       // spread are separate submissions.
