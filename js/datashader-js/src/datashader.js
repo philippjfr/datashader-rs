@@ -3291,27 +3291,34 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
   const { ctx } = agg.gpu;
   const p = presenterFor(ctx, canvas, agg.width, agg.height);
   const t0 = performance.now();
-  // The swapchain texture is only valid until the current task yields, and banded spread
-  // awaits between submissions, so the texture is acquired lazily for the final present pass.
-  // The swapchain is premultiplied; the present pass premultiplies when there is no
-  // background (a background makes every pixel opaque).
-  const post = await encodeAny(ctx, agg, () => p.context.getCurrentTexture(), {
-    ...opts, cmap, how, span, background, timing: true, premultiplied: true,
-  });
-  await ctx.workDone();
-  const wall = performance.now() - t0;
   // The 16-byte timestamp read is timing data, not the aggregate, and is skipped on devices
-  // without timestamp-query.
-  let gpu_ms = null;
-  if (post.ts) {
-    await ctx.map(post.ts.read);
-    const t = new BigUint64Array(post.ts.read.getMappedRange().slice(0));
-    post.ts.read.unmap();
-    gpu_ms = Number(t[1] - t[0]) / 1e6;
+  // without timestamp-query. Each frame has its own: frames on one context can overlap.
+  const tsRead = ctx.device.features.has('timestamp-query')
+    ? ctx.buffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    : null;
+  try {
+    // The swapchain texture is only valid until the current task yields, and banded spread
+    // awaits between submissions, so the texture is acquired lazily for the final present pass.
+    // The swapchain is premultiplied; the present pass premultiplies when there is no
+    // background (a background makes every pixel opaque).
+    const post = await encodeAny(ctx, agg, () => p.context.getCurrentTexture(), {
+      ...opts, cmap, how, span, background, timing: tsRead, premultiplied: true,
+    });
+    await ctx.workDone();
+    const wall = performance.now() - t0;
+    let gpu_ms = null;
+    if (post.ts) {
+      await ctx.map(tsRead);
+      const t = new BigUint64Array(tsRead.getMappedRange().slice(0));
+      tsRead.unmap();
+      gpu_ms = Number(t[1] - t[0]) / 1e6;
+    }
+    // The dynspread choice is chosen on the device; px is reported by readSpreadPx() on demand
+    // (a 4-byte mapping), kept out of this path so frames stay free of readback.
+    return { shade_ms: wall, gpu_ms, dynamic: post.dynamic };
+  } finally {
+    tsRead?.destroy();
   }
-  // The dynspread choice is chosen on the device; px is reported by readSpreadPx() on demand
-  // (a 4-byte mapping), kept out of this path so frames stay free of readback.
-  return { shade_ms: wall, gpu_ms, dynamic: post.dynamic };
 }
 
 /**
@@ -3347,7 +3354,7 @@ export async function shadeGpuToImageData(agg, opts = {}) {
   const { device } = ctx;
   const { width, height } = agg;
   const tex = ctx.shader.target(width, height);
-  await encodeAny(ctx, agg, tex, { ...opts, cmap, how, span, background });
+  await encodeAny(ctx, agg, tex, { ...opts, cmap, how, span, background, timing: null });
   // Rows must be padded to 256 bytes for texture to buffer copies.
   const bpr = Math.ceil((width * 4) / 256) * 256;
   const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });

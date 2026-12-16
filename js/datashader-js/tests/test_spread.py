@@ -274,3 +274,30 @@ def test_spread_frames_no_readback_no_leak(ds_page, require_webgpu, mode):
     )
     assert res["maps"] == (15 if res["ts"] else 0), res
     assert res["live"] == 0, res
+
+
+def test_overlapping_frames_on_one_context(ds_page, require_webgpu):
+    """Frames shaded concurrently on one GPU context each map their own timestamp buffer."""
+    res = ds_page.evaluate(
+        """async () => {
+          const n = 50000, x = new Float64Array(n), y = new Float64Array(n);
+          for (let i = 0; i < n; i++) { x[i] = Math.random(); y[i] = Math.random(); }
+          const pts = await ds.upload(x, y, null, {backend: 'webgpu'});
+          const cv = new ds.Canvas({width: 128, height: 128, xRange: [0, 1], yRange: [0, 1], backend: 'webgpu'});
+          const canvases = [0, 1, 2].map(() => document.body.appendChild(document.createElement('canvas')));
+          const round = () => Promise.all(canvases.map(async (canvas) => {
+            const a = await cv.points(pts, null, {agg: 'count', keepOnGpu: true});
+            try { return await ds.shadeToCanvas(a, canvas, {how: 'eq_hist', spread: {mode: 'dynspread', maxPx: 3}}); }
+            finally { a.destroy(); }
+          }));
+          await round();
+          const before = await ds.gpuStats();
+          const frames = await round();
+          const after = await ds.gpuStats();
+          const ts = (await ds.gpuContextForTests()).device.features.has('timestamp-query');
+          return {ts, gpu_ms: frames.map((f) => f.gpu_ms), live: after.liveBuffers - before.liveBuffers};
+        }"""
+    )
+    assert res["live"] == 0, res
+    if res["ts"]:
+        assert all(ms is not None and ms >= 0 for ms in res["gpu_ms"]), res
