@@ -54,9 +54,9 @@ Each release's extension is also on cdn.holoviz.org, for pages that embed docume
 | `color_key` | `None` | `count_cat` colours: a list in code order or a dict of category name to colour. `None` uses datashader's `Sets1to3`. |
 | `alpha`, `min_alpha` | `255`, `40` | `count_cat` alpha of the densest and of the sparsest non-empty pixel, as in `tf.shade`. |
 | `color_baseline` | `None` | `count_cat`: subtracted from each category count before mixing colours; `None` uses the minimum. |
-| `spread` | `0` | Spread each non-empty pixel by this many pixels after shading, as `tf.spread`; `0` is off. |
+| `spread` | `0` | Spread each non-empty pixel by this many pixels after shading, as `tf.spread`; `0` is off. Takes precedence over `dynspread`. |
 | `shape` | `"circle"` | `circle` or `square`, for `spread` and `dynspread`. |
-| `dynspread` | `False` | Spread adaptively as `tf.dynspread`, by up to `max_px` while the share of non-empty pixels with non-empty neighbours stays below `threshold`. Takes precedence over `spread`. |
+| `dynspread` | `True` | Spread adaptively as `tf.dynspread`, by up to `max_px` while the share of non-empty pixels with non-empty neighbours stays below `threshold`, so sparse points stay visible when zoomed in. Applies when `spread` is `0`. |
 | `threshold`, `max_px` | `0.5`, `3` | `dynspread` parameters. |
 | `background` | `None` | Colour under empty pixels; `None` leaves them transparent. |
 | `backend` | `"auto"` | `auto` (WebGPU, then WASM, then the JS CPU loop), `webgpu`, `wasm` or `cpu`. |

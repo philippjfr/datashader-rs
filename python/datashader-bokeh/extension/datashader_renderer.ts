@@ -873,10 +873,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private spread_spec(): ShadeOptions["spread"] {
     const {spread, shape, dynspread, threshold, max_px} = this.model
-    if (dynspread) {
-      return {mode: "dynspread", threshold, maxPx: max_px, shape}
+    if (spread > 0) {
+      return {mode: "spread", px: spread, shape}
     }
-    return spread > 0 ? {mode: "spread", px: spread, shape} : null
+    return dynspread ? {mode: "dynspread", threshold, maxPx: max_px, shape} : null
   }
 
   protected _paint(ctx: Context2d): void {
@@ -2421,7 +2421,7 @@ export class DatashaderRenderer extends Renderer {
       lightness:      [ Tuple(Float, Float), [0.35, 0.9] ],
       spread:         [ Int, 0 ],
       shape:          [ Enum("circle", "square"), "circle" ],
-      dynspread:      [ Bool, false ],
+      dynspread:      [ Bool, true ],
       threshold:      [ Float, 0.5 ],
       max_px:         [ Int, 3 ],
       backend:        [ Str, "auto" ],

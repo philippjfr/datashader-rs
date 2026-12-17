@@ -58,7 +58,7 @@ how = Select(title="how", value="eq_hist", options=["linear", "log", "cbrt", "eq
 cmap = Select(title="cmap", value="viridis", options=["viridis", "fire", "inferno", "magma", "blues"], width=150)
 npoints = Slider(title="points (millions)", start=0.1, end=MAX_POINTS / 1e6, value=1.0, step=0.1, width=310)
 spread = Slider(title="spread (px)", start=0, end=5, value=0, step=1, width=310)
-dynspread = Checkbox(label="dynspread", active=False)
+dynspread = Checkbox(label="dynspread", active=True)
 stream = Button(label="Stream 100k points (rollover 5M)", width=310)
 status = Div(text="", width=310)
 
