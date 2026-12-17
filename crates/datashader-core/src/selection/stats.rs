@@ -2,7 +2,7 @@
 //! per-pixel aggregates, so that linked views and the agent read the same numbers as the
 //! picture.
 //!
-//! Every function walks the selection's words, skipping empty words and running a tight loop
+//! Except for the full-column histogram, every function walks the selection's words, skipping empty words and running a tight loop
 //! over full ones, so the cost follows the selected rows rather than the dataset for sparse
 //! selections. Rows are visited in ascending order; serial results are exactly those of the
 //! same computation over the selected rows gathered into new columns.
@@ -354,6 +354,86 @@ pub fn histogram<T: Column>(
     ))
 }
 
+/// Bin-major counts and optional sums. Divide sums by counts for the per-bin means.
+#[derive(Debug, PartialEq)]
+pub struct Histogram {
+    pub counts: Vec<u32>,
+    pub sums: Option<Vec<f64>>,
+}
+
+/// Bin a resident column without constructing a selection. As in [histogram],
+/// only the last bin includes its right edge. Skip missing weights and invalid
+/// category codes. Categories vary fastest within a bin.
+pub fn histogram_bins<T: Column>(
+    values: &[T],
+    bins: usize,
+    range: (f64, f64),
+    categories: Option<(&[i32], usize)>,
+    weights: Option<&[f64]>,
+    parallel: bool,
+) -> Result<Histogram, Error> {
+    let ncat = if let Some((codes, n)) = categories {
+        crate::check_len("categories", codes.len(), values.len())?;
+        n
+    } else {
+        1
+    };
+    if let Some(w) = weights {
+        crate::check_len("weights", w.len(), values.len())?;
+    }
+    let cells = bins.saturating_mul(ncat);
+    if values.len() > u32::MAX as usize || ncat == 0 || cells > (1 << 24) {
+        return Err(Error::Invalid(
+            "histogram needs <= 2^32-1 rows, positive categories and <= 2^24 cells".into(),
+        ));
+    }
+    let axis = Bins::new(bins, range.0, range.1)?;
+    let scan = |start: usize, rows: &[T]| {
+        let mut counts = vec![0u32; cells];
+        let mut sums = weights.map(|_| vec![0.; cells]);
+        for (i, &v) in rows.iter().enumerate() {
+            let Some(bin) = axis.bin(v.to_f64()) else {
+                continue;
+            };
+            let cat = categories.map_or(0, |(c, _)| c[start + i] as usize);
+            if cat >= ncat {
+                continue;
+            }
+            let k = bin * ncat + cat;
+            if let (Some(w), Some(s)) = (weights, &mut sums) {
+                let weight = w[start + i];
+                if !weight.is_finite() {
+                    continue;
+                }
+                s[k] += weight;
+            }
+            counts[k] += 1;
+        }
+        Histogram { counts, sums }
+    };
+    #[cfg(feature = "parallel")]
+    if parallel
+        && values.len() > BLOCK_WORDS * 64
+        && cells.saturating_mul(24 * crate::kernels::threads()) <= GRID_BUDGET
+    {
+        let chunk = (BLOCK_WORDS * 64).max(cells);
+        return Ok(values
+            .par_chunks(chunk)
+            .enumerate()
+            .map(|(i, rows)| scan(i * chunk, rows))
+            .reduce_with(|mut a, b| {
+                a.counts.iter_mut().zip(b.counts).for_each(|(a, b)| *a += b);
+                if let (Some(x), Some(y)) = (&mut a.sums, b.sums) {
+                    x.iter_mut().zip(y).for_each(|(a, b)| *a += b);
+                }
+                a
+            })
+            .unwrap());
+    }
+    let _ = parallel;
+    Ok(scan(0, values))
+}
+
 /// Ranges of whole words, one per accumulating thread. Each extra thread costs a grid to
 /// clear and merge, so a thread is only added for at least as many selected rows as the grid
 /// has cells (and [`MIN_CHUNK`](crate::kernels::MIN_CHUNK)), and only while the grids fit in
@@ -648,6 +728,30 @@ mod tests {
         );
         assert!(percentile_span(&v, &sel, (99.0, 1.0), false).is_err());
         assert!(quantiles(&v[..10], &sel, &[0.5], false).is_err());
+    }
+
+    #[test]
+    fn full_histogram() {
+        let x = [-1., 0., 0.5, 1., 1.1, f64::NAN, 0.2, 0.2];
+        let c = [0, 0, 1, 0, 1, 0, -1, 0];
+        let w = [1., 2., 3., 4., 5., 6., 7., f64::NAN];
+        let h = histogram_bins(&x, 2, (0., 1.), Some((&c, 2)), Some(&w), true).unwrap();
+        assert_eq!(h.counts, [1, 0, 1, 1]);
+        assert_eq!(h.sums.unwrap(), [2., 0., 4., 3.]);
+        for (xs, want) in [
+            (&x[..], [3, 2]),
+            (&x[3..4], [0, 1]),
+            (&x[0..1], [0, 0]),
+            (&x[0..0], [0, 0]),
+        ] {
+            assert_eq!(
+                histogram_bins(xs, 2, (0., 1.), None, None, false)
+                    .unwrap()
+                    .counts,
+                want
+            );
+        }
+        assert!(histogram_bins(&x, 2, (0., 0.), None, None, true).is_err());
     }
 
     #[test]
