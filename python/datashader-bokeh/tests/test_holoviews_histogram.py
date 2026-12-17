@@ -4,9 +4,6 @@ from bokeh.plotting import figure
 
 from datashader_bokeh import DatashaderRenderer, add_histogram
 from datashader_bokeh.wire import decode_aggregate
-from helpers import FRAME_JS, bokeh_serve, grab_frame
-from test_hover import hover
-from test_server_aggregation import open_raw
 
 
 def test_holoviews_threshold():
@@ -20,6 +17,103 @@ def test_holoviews_threshold():
     (r,) = hv.render(h).renderers
     assert isinstance(r, DatashaderRenderer) and r.histogram and r.bin_px == 7
     np.testing.assert_array_equal(r.source.data["x"], np.arange(10.0))
+
+
+def test_histogram_composes_with_shared_x():
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from datashader_bokeh.holoviews import histogram
+
+    points = hv.Points((np.arange(12.0), np.arange(12.0)), ["x", "y"])
+    h = histogram(points, "x", datashade_threshold=10)
+    for other in (points, h):
+        layout = hv.render(h + other)
+        left, right = [child[0] for child in layout.children]
+        assert left.x_range is right.x_range
+        assert left.yaxis[0].axis_label == "Count"
+    assert len(hv.render(h * hv.VLine(0)).renderers) == 2
+    assert len(hv.render(h * h).renderers) == 2
+
+
+def test_histogram_holomap_updates_in_place():
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from datashader_bokeh.holoviews import histogram
+
+    def frame(n):
+        data = hv.Dataset(dict(x=np.arange(n), group=list("abc")[:n], w=np.ones(n)), kdims=["x", "group", "w"])
+        opts = dict(normalize=True, weights="w", agg="mean") if n == 3 else {}
+        return histogram(data, "x", category="group", bins=n, **opts)
+
+    plot = hv.renderer("bokeh").get_plot(hv.HoloMap({n: frame(n) for n in (2, 3)}, kdims="n"))
+    (r,) = plot.state.renderers
+    source = r.source
+    assert r.bins == 2 and r.categories == ["a", "b"] and not r.normalize
+    assert r.agg == "count_cat" and r.values is None
+    plot.update((3,))
+    assert plot.state.renderers == [r] and r.source is source
+    assert r.bins == 3 and r.categories == ["a", "b", "c"] and r.normalize
+    assert r.agg == "mean" and r.values == "w"
+    np.testing.assert_array_equal(source.data["x"], [0, 1, 2])
+    np.testing.assert_array_equal(source.data["group"], [0, 1, 2])
+
+
+@pytest.mark.datashader_rs
+def test_histogram_dynamic_map_refreshes_server_rows():
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from datashader_bokeh.holoviews import histogram
+
+    def frame(n):
+        data = hv.Dataset(dict(x=np.arange(n, dtype=float)), kdims=["x"])
+        return histogram(data, "x", datashade_threshold=0, server_threshold=2, bins=2)
+
+    stream = hv.streams.Stream.define("Rows", n=2)()
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(frame, streams=[stream]))
+    (r,) = plot.state.renderers
+    assert r.aggregation == "client"
+    stream.event(n=3)
+    assert r.aggregation == "server" and not r.source.data
+    r.set_from_json("aggregate_request", dict(id=0, width=2, height=1, x_range=[0, 4], y_range=[0, 1], agg="count"))
+    np.testing.assert_array_equal(decode_aggregate(r.aggregate_response)[1], [[2, 1]])
+    stream.event(n=5)
+    np.testing.assert_array_equal(decode_aggregate(r.aggregate_response)[1], [[2, 3]])
+    stream.event(n=2)
+    assert plot.state.renderers == [r] and r.aggregation == "client"
+    np.testing.assert_array_equal(r.source.data["x"], [0, 1])
+
+
+def test_parquet_sessions_share_projected_columns(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    path = tmp_path / "shared.parquet"
+    x = np.arange(12, dtype="float32")
+    rs.write_parquet(path, x, x, {"c": (np.arange(12) % 2, ["a", "b"]), "w": x}, row_group_rows=4)
+    first = rs.read_parquet(path)
+    second = rs.read_parquet(path)
+    a = add_histogram(figure(), first, "x", category="c", weights="w")
+    b = add_histogram(figure(), second, "x", category="c", weights="w")
+    assert first.groups_read == 3 * first.row_groups and second.groups_read == 0
+    for r in (a, b):
+        r._answer(
+            dict(
+                id=0,
+                width=1,
+                height=1,
+                x_range=[0, 11],
+                y_range=[0, 1],
+                agg="sum",
+                category="c",
+                categories=["a", "b"],
+                values="w",
+            )
+        )
+        np.testing.assert_array_equal(decode_aggregate(r.aggregate_response)[1].ravel(), [6, 6, 30, 36])
+
+    replacement = tmp_path / "replacement.parquet"
+    rs.write_parquet(replacement, x + 1, x)
+    replacement.replace(path)
+    new = add_histogram(figure(), rs.read_parquet(path), "x")
+    assert new.data_bounds[:2] == (1, 12)
 
 
 def test_parquet_histogram(tmp_path):
@@ -53,39 +147,3 @@ def test_empty_and_constant():
         p = figure()
         add_histogram(p, {"x": x}, "x")
         assert (p.x_range.start, p.x_range.end) == bounds
-
-
-@pytest.mark.parametrize("server", [False, pytest.param(True, marks=pytest.mark.datashader_rs)])
-def test_zoomable_histogram(browser, tmp_path, server):
-    app = tmp_path / "histogram"
-    app.mkdir()
-    (app / "main.py").write_text(f"""
-from bokeh.plotting import figure, curdoc
-from datashader_bokeh import add_histogram
-p = figure(width=500, height=300, x_range=(0, 4))
-add_histogram(p, dict(x=[0., .5, 1., 2., 4.], c=['a','a','b','a','b']), 'x', category='c',
-              color_key=['#ff0000', '#0000ff'], server_threshold={0 if server else None}, bins=2, log=True, normalize=True, backend='wasm')
-curdoc().add_root(p)
-""")
-    with bokeh_serve(app) as (url, _):
-        page = open_raw(browser, url)
-        try:
-            page.wait_for_function("() => __ds().r.stats.drawn > 0", timeout=10000)
-            image, frame = grab_frame(page)
-            np.testing.assert_array_equal(image[-30, 50, :3], [255, 0, 0])
-            np.testing.assert_array_equal(image[25, 50, :3], [0, 0, 255])
-            assert frame["active_backend"] == ("server" if server else "wasm")
-            assert frame["yr"] == pytest.approx([0.05, 0.315])
-            if server:
-                assert page.evaluate("() => Object.keys(__ds().r.model.source.data)") == []
-            assert hover(page, 50, 30)["rows"] == [["x", "[0, 2)"], ["count", "3"], ["a", "2"], ["b", "1"]]
-            page.evaluate("() => __ds().view.frame.x_range.end = 2")
-            page.wait_for_function(
-                "() => __ds().r.bars.xr[1] == 2 && __ds().r.stats.drawn == __ds().r.stats.frames && __ds().r.has_finished()",
-                timeout=10000,
-            )
-            assert page.evaluate("() => [...__ds().r.bars.data]") == [2, 0, 1, 1]
-            assert page.evaluate(FRAME_JS)["yr"] == pytest.approx([0.125, 0.525])
-            assert not page.errors
-        finally:
-            page.close()

@@ -30,7 +30,7 @@ from holoviews.util.transform import dim
 
 from ._unlocked import _panel_unlocked
 from ._unlocked import _PanelUnlocked as _PanelUnlocked
-from .histogram import add_histogram
+from .histogram import _update_histogram, add_histogram
 from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
@@ -1186,6 +1186,10 @@ class AdaptiveHistogram(Distribution):
 
     group = param.String(default="AdaptiveHistogram", constant=True)
 
+    def dimensions(self, selection="all", label=False):
+        # Only x has data for HoloViews to range. The renderer computes y after binning.
+        return super().dimensions("key" if selection == "ranges" else selection, label)
+
 
 class DatashaderHistogramPlot(ElementPlot):
     bins = param.Integer(default=None, bounds=(1, 16384), allow_None=True)
@@ -1200,13 +1204,28 @@ class DatashaderHistogramPlot(ElementPlot):
     source = param.Parameter(default=None)
     style_opts = ["cmap"]
 
-    def _init_glyphs(self, plot, element, ranges, source):
-        x = element.kdims[0].name
-        data = element.data if self.source is None else self.source
-        renderer = add_histogram(
-            plot,
-            data,
-            x,
+    def _apply_plot_opts(self, plot_opts):
+        # HoloViews only updates options present on the new frame. A missing
+        # weights or category option must not keep reading the old column.
+        names = (
+            "agg",
+            "bins",
+            "bin_px",
+            "category",
+            "color_key",
+            "ds_backend",
+            "normalize",
+            "server_threshold",
+            "source",
+            "weights",
+        )
+        defaults = {k: self.param[k].default for k in names}
+        super()._apply_plot_opts({**defaults, **plot_opts})
+
+    def _histogram_options(self, element, style):
+        return dict(
+            source=element.data if self.source is None else self.source,
+            x=element.kdims[0].name,
             bins=self.bins,
             bin_px=self.bin_px,
             server_threshold=self.server_threshold,
@@ -1216,9 +1235,15 @@ class DatashaderHistogramPlot(ElementPlot):
             color_key=self.color_key,
             normalize=self.normalize,
             backend=self.ds_backend,
-            **self.style[self.cyclic_index],
+            cmap=style.get("cmap", "viridis"),
         )
+
+    def _init_glyphs(self, plot, element, ranges, source):
+        renderer = add_histogram(plot, **self._histogram_options(element, self.style[self.cyclic_index]))
         self.handles.update(glyph_renderer=renderer, source=renderer.source, cds=renderer.source, y_range=plot.y_range)
+
+    def _update_glyphs(self, element, ranges, style):
+        _update_histogram(self.handles["glyph_renderer"], **self._histogram_options(element, style))
 
 
 def histogram(element=None, dimension=None, *, source=None, datashade_threshold=100_000, **options):

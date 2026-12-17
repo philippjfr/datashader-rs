@@ -4,6 +4,7 @@ datashader-rs on PyPI.
 
 ## (unreleased)
 
+- `ParquetPoints.file_id` identifies the mapped file for sharing columns between open plots.
 - `histogram_bins` returns per-bin counts and optional sums over a column or per category, without a selection mask.
 - `raster` resamples a 2D float32 or float64 NumPy array or xarray `DataArray` onto a canvas like `ds.Canvas(...).raster(...)`, with the same downsampling and upsampling methods, coordinates and dtypes, returning a `DataArray` when given one.
 - `encode_aggregate(..., codec="zstd")` and `decode_aggregate` handle zstd frames (codec 2); `level=None`, the new default, picks the codec's level (2 for deflate, which now uses zlib-rs, and 1 for zstd).

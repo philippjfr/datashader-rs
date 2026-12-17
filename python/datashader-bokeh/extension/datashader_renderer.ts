@@ -161,6 +161,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private aggregate: Aggregate | null = null
   private histogram: Awaited<ReturnType<typeof ds.uploadHistogram>> | null = null
   private bars: Bars | null = null
+  private bar_extent: {start: number, end: number} | null = null
   private agg_key: string | null = null
   // With a selection shown: the aggregates of the selected and of the other rows, drawn over
   // each other. `aggregate` stays the aggregate of all rows, for hover.
@@ -549,6 +550,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.last_key = null
     if (this.server) {
+      this.histogram?.destroy()
+      this.histogram = null
       // Resident points are not used in server mode; free them, and upload again on return.
       this.points?.destroy()
       this.points = null
@@ -558,6 +561,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private data_changed(): void {
+    if (this.model.histogram) {
+      this.bars = null
+      this.bar_extent = null
+      // An in-flight answer can still have the previous frame's categories or weights.
+      this.min_response_id = this.next_request_id
+      this.request_key = null
+      this.cancel_request()
+    }
     this.prefill_failed = false
     this.points_fill_key = null
     if (this.prefilling) {
@@ -919,7 +930,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     if (bars == null) return
     const log = y_scale instanceof LogScale
-    const {heights, start, end} = bar_layout(bars, model.agg == "mean", model.normalize, log)
+    const layout = bar_layout(bars, model.agg == "mean", model.normalize, log)
+    const {heights} = layout
+    let {start, end} = layout
+    this.bar_extent = {start, end}
+    // Every layer must set the same range, or each paint schedules another one.
+    for (const view of this.plot_view.renderer_views.values()) {
+      if (view instanceof DatashaderRendererView && view.model.visible && view.bar_extent != null) {
+        start = Math.min(start, view.bar_extent.start)
+        end = Math.max(end, view.bar_extent.end)
+      }
+    }
     if (y_range.start != start || y_range.end != end) y_range.setv({start, end})
     const {bins, ncat} = bars
     const {cmap} = this.shade_options()
@@ -960,7 +981,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         const weights = model.values == null ? null : Float64Array.from(this.column(model.values))
         const backend = this.fallback_pending ? "wasm" : this.backend
         const h = await ds.uploadHistogram(this.column(model.x), {backend, categories, ncat, weights})
-        if (this.torn_down) { h.destroy(); return }
+        if (this.torn_down || this.server) { h.destroy(); return }
         this.histogram = h
         this.gpu = h.backend == "webgpu"
         model.active_backend = h.backend
@@ -1553,6 +1574,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.gpu = false
     this.data_changed()
+  }
+
+  // Inspect the GPU context of the extension bundle, not a second copy of datashader-js.
+  _gpu_stats() {
+    return ds.gpuStats()
   }
 
   // Test hook: destroys the shared WebGPU device to simulate a loss.

@@ -68,17 +68,22 @@ import holoviews as hv
 from datashader_bokeh.holoviews import histogram
 
 hv.extension("bokeh")
-histogram(hv.Dataset(frame), dimension="age", bin_px=5).opts(width=720, logy=True)
+h = histogram(hv.Dataset(frame), dimension="age", bin_px=5).opts(width=720, logy=True)
+h
 ~~~
 
 At or below `datashade_threshold` (100,000 rows) this returns a normal `hv.Histogram`.
 Above it, `AdaptiveHistogram` retains the input column. Category stacks and Parquet
-sources always use the adaptive plot. Neither changes how existing HoloViews histograms render.
+sources always use the adaptive plot. You can put it next to a points plot with
+`h + points` or add a reference line with `h * hv.VLine(0)`. Overlaid histograms
+share a y range that fits all visible bars. For a HoloMap or DynamicMap, set
+`datashade_threshold=0` to keep the adaptive element across nonempty frames.
 
 Both APIs keep rows above `server_threshold` (10 million by default) in Python.
 This needs a live Bokeh or Panel server and datashader-rs. Use `server_threshold=None`
 for standalone HTML when the rows fit in the browser. A Parquet source always uses
-the server, which loads only the requested columns into memory once per plot:
+the server. Histograms in the same process share the requested columns while
+plots use them. Those columns must fit in server memory:
 
 ~~~python
 from datashader_rs import read_parquet

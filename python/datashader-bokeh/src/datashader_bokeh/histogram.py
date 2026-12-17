@@ -1,5 +1,8 @@
 """Range-dependent histograms on the same renderer and transport as points."""
 
+from threading import Lock
+from weakref import WeakValueDictionary
+
 import numpy as np
 from bokeh.models import (
     ColumnDataSource,
@@ -15,19 +18,43 @@ from .hover import DatashaderHoverTool
 from .renderer import MAX_CATEGORIES, MAX_REQUEST_PX, DatashaderRenderer, categorical_codes
 from .viewport import _parquet_points
 
+# Keep a single projection per process, only while a server callback uses it.
+_projections = WeakValueDictionary()
+_projection_lock = Lock()
+
+
+def _project(points, name, dtype):
+    key = (points.file_id, name, dtype)
+    with _projection_lock:
+        column = _projections.get(key)
+        if column is None:
+            values = points.read_offsets(name, np.arange(points.row_groups), origin=None)
+            column = np.ascontiguousarray(values, dtype=dtype)
+            column.flags.writeable = False
+            _projections[key] = column
+        return column
+
 
 def _columns(source, x, category, weights, categories):
     # Project once, not once per wheel event. Parquet columns stay in Python.
     points = _parquet_points(source)
-    if points is not None:
-        read = points.read
-        if category and categories is None:
-            categories = points.categories(category)
-    else:
-        read = (source.data if isinstance(source, ColumnDataSource) else source).__getitem__
-    data = {x: np.ascontiguousarray(read(x))}
+    if points is not None and category and categories is None:
+        categories = points.categories(category)
+    if isinstance(source, ColumnDataSource):
+        source = source.data
+
+    def read(name, dtype=None):
+        if points is not None:
+            return _project(points, name, dtype)
+        return np.ascontiguousarray(source[name], dtype=dtype)
+
+    data = {x: read(x)}
     if category:
-        labels = read(category)
+        if points is not None:
+            dtype = None if points.dtype(category) in ("float32", "float64") else np.int32
+            labels = _project(points, category, dtype)
+        else:
+            labels = source[category]
         if np.asarray(labels).dtype.kind not in "iu" and not hasattr(labels, "codes") and not hasattr(labels, "cat"):
             # Keep missing labels out of the stacks instead of counting a "nan" category.
             import pandas as pd
@@ -43,7 +70,7 @@ def _columns(source, x, category, weights, categories):
             categories = ["0"]  # all codes are missing
         data[category] = np.ascontiguousarray(codes, dtype=np.int32)
     if weights:
-        data[weights] = np.ascontiguousarray(read(weights), dtype=np.float64)
+        data[weights] = read(weights, np.float64)
     if any(len(col) != len(data[x]) for col in data.values()):
         raise ValueError("histogram column lengths differ")
     return data, categories, points is not None
@@ -78,6 +105,34 @@ def add_histogram(
     Category counts stack in color_key order. With weights, agg defaults to sum
     and can also be mean. Set server_threshold=None for standalone HTML.
     """
+    renderer = DatashaderRenderer(histogram=True)
+    _update_histogram(
+        renderer,
+        source,
+        x,
+        category=category,
+        weights=weights,
+        agg=agg,
+        categories=categories,
+        server_threshold=server_threshold,
+        **options,
+    )
+    lo, hi, _, _ = renderer.data_bounds
+    if isinstance(plot.x_range, DataRange1d):
+        plot.x_range = Range1d(lo, hi)
+    if log and not isinstance(plot.y_scale, LogScale):
+        plot.y_scale = LogScale()
+        for axis in plot.yaxis:
+            axis.ticker = LogTicker()
+            axis.formatter = LogTickFormatter(ticker=axis.ticker)
+    plot.y_range = Range1d(0.1 if isinstance(plot.y_scale, LogScale) else 0, 1)
+    plot.renderers.append(renderer)
+    if hover:
+        plot.add_tools(DatashaderHoverTool(renderers=[renderer]))
+    return renderer
+
+
+def _update_histogram(renderer, source, x, *, category, weights, agg, server_threshold, categories=None, **options):
     if categories is not None and not category:
         raise ValueError("categories requires a category column")
     reductions = ("sum", "mean") if weights else ("count_cat" if category else "count",)
@@ -90,15 +145,15 @@ def add_histogram(
     data, categories, parquet = _columns(source, x, category, weights, categories)
     lo, hi = _extent(data[x])
     server = parquet or (server_threshold is not None and len(data[x]) > server_threshold)
-    renderer = DatashaderRenderer(
-        histogram=True,
+    if not server or renderer.source.data:
+        renderer.source.data = {} if server else data
+    renderer.update(
         x=x,
         y=x,
         agg=agg,
         category=category,
         categories=categories,
         values=weights,
-        source=ColumnDataSource({} if server else data),
         aggregation="server" if server else "client",
         data_bounds=(lo, hi, 0, 1),
         **options,
@@ -123,15 +178,11 @@ def add_histogram(
             return counts.reshape(1, bins, -1) if category else counts.reshape(1, bins)
 
         renderer.on_aggregate_request(answer, background=True, unlocked=_panel_unlocked())
-    if isinstance(plot.x_range, DataRange1d):
-        plot.x_range = Range1d(lo, hi)
-    if log and not isinstance(plot.y_scale, LogScale):
-        plot.y_scale = LogScale()
-        for axis in plot.yaxis:
-            axis.ticker = LogTicker()
-            axis.formatter = LogTickFormatter(ticker=axis.ticker)
-    plot.y_range = Range1d(0.1 if isinstance(plot.y_scale, LogScale) else 0, 1)
-    plot.renderers.append(renderer)
-    if hover:
-        plot.add_tools(DatashaderHoverTool(renderers=[renderer]))
-    return renderer
+        # A data-only update doesn't change the browser's request key.
+        last = renderer.aggregate_request
+        if last is not None and all(
+            last.get(k) == getattr(renderer, k) for k in ("agg", "values", "category", "categories")
+        ):
+            renderer.refresh()
+    elif getattr(renderer, "_aggregate_callback", None) is not None:
+        renderer.on_aggregate_request(None)
