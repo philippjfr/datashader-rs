@@ -138,6 +138,35 @@ renderer = DatashaderRenderer(..., selection_color=None, nonselection_alpha=0.2,
 
 While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike.
 
+#### Reporting a brush without a row mask
+
+To link plots by column values, set `selection_policy="geometry"` instead of the default `"mask"`. In both client and server mode the renderer draws the latest box or lasso in data coordinates. Moving the brush repaints the region over the existing image without aggregating again or sending selected rows. `show_selection=False` hides the region.
+
+```python
+renderer.selection_policy = "geometry"
+renderer.hover_columns = ["vessel_id"]
+fig.add_tools(DatashaderBoxSelectTool(), DatashaderLassoSelectTool())
+
+
+def on_brush(attr, old, new):
+    if new is not None:
+        print(new["mode"], new["geometry"])
+
+
+renderer.on_change("selection_geometry", on_brush)
+```
+
+`selection_geometry` is `None` after clearing (Escape with a Datashader select tool, or plot reset). Each gesture sets a new `id`, the tool's `mode` and a `geometry` dictionary:
+
+| `type` | Fields |
+| --- | --- |
+| `rect` | `x0`, `x1`, `y0`, `y1` in data coordinates. |
+| `poly` | `x` and `y` lists in data coordinates, implicitly closed. The browser simplifies the ring to one CSS pixel on release and keeps at most 1,024 vertices. |
+| `tap` | `x`, `y`, the nearest `row` within the row hover radius (5 pixels), and its `hover_columns` values in `keys`. A miss gives `None` and `{}`. `bin` gives the tapped aggregate cell's bounds in the same format as a box, or `None` without a cell. |
+| `legend` | `column` (the renderer's `category`) and `category` (the clicked label). Call `renderer.link_legend(fig.legend[0])` on a Bokeh legend with one `legend_label` per category. |
+
+In server mode register `renderer.on_hover_request(service.nearest_rows)` for taps. Only expose columns that may leave the server. No `on_selection_request` callback is needed. The report describes one gesture, not a combination of regions: apply the mode in your callback if you support multiple brushes. Taps and legend clicks replace the region. Invert only applies to masks. See the [Bokeh server example](../../examples/bokeh/server_app/main.py) for all four gestures.
+
 ### Zooming in to points
 
 Zoomed in far enough, an aggregate of a few scattered points is hard to read. `add_points` adds a scatter glyph that takes over from the image whenever the view holds at most `threshold` rows, and hands back to the image once it holds more than 1.25 times as many, so a view near the boundary does not flicker:
@@ -356,7 +385,7 @@ If the GPU device is lost (a driver reset, a GPU crash), the renderer uploads th
 
 ## Limitations
 
-No selection, no hover over original rows and no legend; no colorbar for the aggregate. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
+There is no colorbar for the aggregate. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
 
 ## Development
 

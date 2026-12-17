@@ -6,6 +6,9 @@ on Escape. The renderer draws the selected rows over the others.
 """
 
 import base64
+import json
+import shutil
+import subprocess
 import textwrap
 from pathlib import Path
 
@@ -27,6 +30,7 @@ N = 200_000
 
 APP = textwrap.dedent(
     """
+    import json
     import sys
     sys.path.insert(0, {tests!r})
     from bokeh.io import curdoc
@@ -42,7 +46,10 @@ APP = textwrap.dedent(
     idx = rng.integers(0, 3, 200_000)
     pts = centers[idx] + rng.normal(0, 1, (200_000, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
     data = {{"x": pts[:, 0], "y": pts[:, 1]}}
-    mode = curdoc().session_context.request.arguments["mode"][0].decode()
+    args = curdoc().session_context.request.arguments
+    mode = args["mode"][0].decode()
+    if "geometry" in args:
+        data = dict(x=[-2., 0.], y=[-1., 0.], vessel=[10, 20], name=["A", "B"], kind=[0, 1])
     fig = figure(width=500, height=400, x_range=(-4, 4), y_range=(-3, 4), tools="")
     box = DatashaderBoxSelectTool()
     lasso = DatashaderLassoSelectTool(mode="xor")
@@ -55,6 +62,18 @@ APP = textwrap.dedent(
     else:
         r = DatashaderRenderer(source=ColumnDataSource(data), x="x", y="y", backend="wasm")
     fig.renderers.append(r)
+    if "geometry" in args:
+        r.selection_policy = "geometry"
+        r.hover_columns = ["vessel", "name"]
+        r.on_hover_request(lambda request: server_stub.nearest_rows(data, request))
+        r.category = "kind"
+        r.categories = ["Boat", "Ferry"]
+        for name in r.categories:
+            fig.scatter([], [], legend_label=name)
+        r.link_legend(fig.legend[0])
+        def echo(attr, old, new):
+            fig.tags = [json.dumps(new)]
+        r.on_change("selection_geometry", echo)
     curdoc().add_root(fig)
     """
 )
@@ -163,6 +182,84 @@ def test_tool_modes_and_escape(browser, tools_server, mode):
         )
         pg.wait_for_function("() => window.__ds().r.model.selection == null", timeout=10000)
         assert not errors, errors
+    finally:
+        pg.close()
+
+
+def test_simplify_polygon():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs Node.js")
+    subprocess.run([node, "--test", TESTS / "js" / "selection_geometry.test.mjs"], check=True, timeout=30)
+
+
+def test_geometry_policy_is_opt_in():
+    renderer = DatashaderRenderer()
+    assert renderer.selection_policy == "mask"
+    assert renderer.selection_geometry is None
+    with pytest.raises(ValueError):
+        renderer.selection_policy = "unknown"
+
+    renderer.selection_policy = "geometry"
+    renderer.on_selection_request(lambda request: pytest.fail("geometry should never request a mask"))
+    box = {"type": "rect", "x0": 0, "x1": 1, "y0": 0, "y1": 1}
+    renderer.set_from_json("selection_request", {"id": 0, "geometry": box})
+
+
+@pytest.mark.parametrize("mode", ["client", "server"])
+def test_geometry_reaches_python_without_selecting_rows(browser, tools_server, mode):
+    """The server echoes what Python received, not just what the browser set."""
+    pg = open_page(browser, f"{tools_server}?mode={mode}&geometry=1")
+    try:
+        before, geo = grab_frame(pg)
+        canvas = pg.locator(".bk-Canvas, canvas").first.bounding_box()
+        ox, oy = canvas["x"] + geo["left"], canvas["y"] + geo["top"]
+
+        def point(x, y):
+            return ox + (x + 4) * geo["width"] / 8, oy + (4 - y) * geo["height"] / 7
+
+        def report(kind):
+            pg.wait_for_function(
+                "kind => JSON.parse(window.__ds().view.model.tags[0] ?? 'null')?.geometry.type === kind",
+                arg=kind,
+                timeout=5000,
+            )
+            return json.loads(pg.evaluate("window.__ds().view.model.tags[0]"))
+
+        pg.mouse.click(*point(-3, 3))
+        miss = report("tap")["geometry"]
+        assert miss["row"] is None and miss["keys"] == {}
+        drag(pg, [point(1, -2), point(-3, 2)], ["Shift"])
+        box = report("rect")
+        assert box["mode"] == "append"
+        assert check_selection_request(box)["x_range"] == pytest.approx((-3, 1), abs=0.03)
+        assert check_selection_request(box)["y_range"] == pytest.approx((-2, 2), abs=0.03)
+        after, _ = grab_frame(pg)
+        assert np.count_nonzero(before != after) > 1000
+
+        pg.keyboard.press("Escape")
+        pg.wait_for_function("window.__ds().view.model.tags[0] === 'null'")
+        assert np.array_equal(before, grab_frame(pg)[0])
+        pg.locator(".bk-tool-icon-lasso-select").first.click()
+        drag(pg, [point(-3, 2), point(1, 2), point(1, -2), point(-3, -2), point(-3, 2)])
+        lasso = report("poly")
+        assert lasso["mode"] == "xor"
+        vertices = check_selection_request(lasso)["polygon"]
+        assert 4 <= len(vertices) <= 6
+        assert vertices.mean(axis=0) == pytest.approx((-1, 0), abs=0.6)
+
+        pg.mouse.click(*point(0, 0))
+        tap = report("tap")["geometry"]
+        assert tap["row"] == 1 and tap["keys"] == {"vessel": 20, "name": "B"}
+        assert tap["bin"]["x0"] <= tap["x"] < tap["bin"]["x1"]
+        assert tap["bin"]["y0"] <= tap["y"] < tap["bin"]["y1"]
+        pg.get_by_text("Ferry", exact=True).click()
+        assert report("legend")["geometry"] == {"type": "legend", "column": "kind", "category": "Ferry"}
+        assert pg.evaluate("window.__ds().r.model.selection == null && window.__ds().r.model.selection_request == null")
+        stats = pg.evaluate("window.__ds().r.stats")
+        assert stats["local_selections"] == stats["selection_requests"] == 0
+        assert stats["frames"] == geo["stats"]["frames"]
+        assert not pg.errors
     finally:
         pg.close()
 

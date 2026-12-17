@@ -8,10 +8,11 @@ Bokeh serves the extension bundle from /static/extensions/datashader_bokeh/.
 import numpy as np
 from bokeh.io import curdoc
 from bokeh.layouts import column, row
-from bokeh.models import Button, Checkbox, ColumnDataSource, Div, Select, Slider
+from bokeh.models import Button, Checkbox, ColumnDataSource, Div, PreText, Select, Slider
+from bokeh.palettes import Colorblind3
 from bokeh.plotting import figure
 
-from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+from datashader_bokeh import DatashaderBoxSelectTool, DatashaderHoverTool, DatashaderLassoSelectTool, DatashaderRenderer
 
 MAX_POINTS = 5_000_000
 
@@ -48,10 +49,43 @@ fig = figure(
     active_scroll="wheel_zoom",
     title="datashader.js in Bokeh",
 )
-renderer = DatashaderRenderer(source=source, x="x", y="y", category="blob", categories=CATEGORIES)
+renderer = DatashaderRenderer(
+    source=source,
+    x="x",
+    y="y",
+    category="blob",
+    categories=CATEGORIES,
+    color_key=list(Colorblind3),
+    selection_policy="geometry",
+    hover_columns=["blob"],
+)
 fig.renderers.append(renderer)
-# Shows the aggregate value of the pixel under the cursor, per category for count_cat.
-fig.add_tools(DatashaderHoverTool())
+fig.add_tools(DatashaderHoverTool(), DatashaderBoxSelectTool(), DatashaderLassoSelectTool())
+for name, color in zip(CATEGORIES, Colorblind3, strict=True):
+    fig.scatter([], [], color=color, legend_label=name)
+fig.legend.visible = False
+renderer.link_legend(fig.legend[0])
+
+selection = PreText(text="Box, lasso or tap a point.", width=310)
+
+
+def describe_selection(attr, old, new):
+    if new is None:
+        selection.text = "Box, lasso or tap a point."
+        return
+    g = new["geometry"]
+    if g["type"] == "rect":
+        label = f"x: {g['x0']:.2f} to {g['x1']:.2f}\ny: {g['y0']:.2f} to {g['y1']:.2f}"
+    elif g["type"] == "poly":
+        label = f"{len(g['x'])} vertices"
+    elif g["type"] == "tap":
+        label = "No point nearby" if g["row"] is None else f"Row {g['row']}, blob {g['keys']['blob']}"
+    else:
+        label = g["category"]
+    selection.text = f"{g['type']} ({new['mode']})\n{label}"
+
+
+renderer.on_change("selection_geometry", describe_selection)
 
 agg = Select(title="agg", value="count", options=["count", "sum", "mean", "min", "max", "count_cat"], width=150)
 how = Select(title="how", value="eq_hist", options=["linear", "log", "cbrt", "eq_hist"], width=150)
@@ -90,7 +124,8 @@ def update_status(n=None):
 
 
 def on_agg(attr, old, new):
-    # The view re-aggregates on every property change, so never expose agg != count without values.
+    fig.legend.visible = new == "count_cat"
+    # Never expose agg != count without values.
     if new in ("count", "count_cat"):
         renderer.agg = new
         renderer.values = None
@@ -144,6 +179,6 @@ dynspread.on_change("active", on_dynspread)
 stream.on_click(on_stream)
 update_status()
 
-controls = column(agg, how, cmap, spread, dynspread, npoints, stream, status, width=330)
+controls = column(agg, how, cmap, spread, dynspread, npoints, stream, status, selection, width=330)
 curdoc().add_root(row(fig, controls))
 curdoc().title = "datashader-bokeh"
