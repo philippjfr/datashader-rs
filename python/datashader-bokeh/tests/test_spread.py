@@ -20,6 +20,7 @@ CASES = [
         {"dynspread": True, "threshold": 0.9, "max_px": 5, "shape": "square"},
         {"threshold": 0.9, "max_px": 5, "shape": "square"},
     ),
+    ({"spread": 2, "dynspread": True, "threshold": 0.9, "max_px": 5}, {"px": 2}),
 ]
 
 
@@ -39,7 +40,9 @@ def page(browser, built):
     pg.close()
 
 
-@pytest.mark.parametrize("attrs, ref_spread", CASES, ids=["spread1", "square2", "dyn", "dyn-0.9-5-square"])
+@pytest.mark.parametrize(
+    "attrs, ref_spread", CASES, ids=["spread1", "square2", "dyn", "dyn-0.9-5-square", "spread-over-dyn"]
+)
 def test_spread_matches_datashader(page, built, attrs, ref_spread):
     s0 = page.evaluate(FRAME_JS)["stats"]
     base = {"spread": 0, "shape": "circle", "dynspread": False, "threshold": 0.5, "max_px": 3}

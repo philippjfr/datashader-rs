@@ -236,13 +236,15 @@ class DatashaderRenderer(Renderer):
     )
     spread = Int(
         default=0,
-        help="Spread each non-empty pixel to a circle or square of this radius in pixels, as tf.spread; 0 is off.",
+        help="Spread each non-empty pixel to a circle or square of this radius in pixels, as tf.spread; 0 is off. "
+        "Takes precedence over dynspread.",
     )
     shape = Enum("circle", "square", default="circle", help="Shape used by spread and dynspread.")
     dynspread = Bool(
-        default=False,
+        default=True,
         help="Spread adaptively as tf.dynspread: grow the radius up to max_px while the share of "
-        "non-empty pixels with non-empty neighbours stays below threshold. Overrides spread.",
+        "non-empty pixels with non-empty neighbours stays below threshold, so sparse points stay "
+        "visible. Applies when spread is 0.",
     )
     threshold = Float(default=0.5, help="dynspread threshold, between 0 and 1.")
     max_px = Int(default=3, help="Largest radius dynspread may choose.")

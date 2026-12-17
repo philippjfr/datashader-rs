@@ -108,9 +108,11 @@ class DatashaderPointPlot(PointPlot):
         doc="How count_cat is coloured (see DatashaderRenderer.shading).",
     )
 
-    spread = param.Integer(default=0, bounds=(0, None), doc="Spread each non-empty pixel by this many pixels.")
+    spread = param.Integer(
+        default=0, bounds=(0, None), doc="Spread each non-empty pixel by this many pixels; overrides dynspread."
+    )
 
-    dynspread = param.Boolean(default=False, doc="Spread adaptively as tf.dynspread; overrides spread.")
+    dynspread = param.Boolean(default=True, doc="Spread adaptively as tf.dynspread when spread is 0.")
 
     max_px = param.Integer(default=3, bounds=(0, None), doc="Largest radius dynspread may choose.")
 
