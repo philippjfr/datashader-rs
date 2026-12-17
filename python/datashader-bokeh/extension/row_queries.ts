@@ -26,7 +26,7 @@ type WasmPoints = {
   setX(src: ArrayLike<number>): void
   setY(src: ArrayLike<number>): void
   selectBox(xMin: number, xMax: number, yMin: number, yMax: number): Uint32Array
-  selectPolygon(coords: ArrayLike<number>): Uint32Array
+  selectPolygon(coords: ArrayLike<number>, offsets?: number[], out?: Uint32Array, strict?: boolean): Uint32Array
   nearest(x: number, y: number, k: number, maxDist?: number): Uint32Array
 }
 type WasmModule = {Points: new (length: number, dtype: string) => WasmPoints}
@@ -123,6 +123,16 @@ export class LocalIndex {
       }
       words = pts.selectPolygon(coords)
     }
+    return Selection.fromWords(this.length, words)
+  }
+
+  async within(rings: number[][][]): Promise<Selection> {
+    const pts = await this.ensure()
+    const offsets = [0]
+    for (const ring of rings) {
+      offsets.push(offsets[offsets.length - 1] + ring.length)
+    }
+    const words = pts.selectPolygon(rings.flat(2), offsets, undefined, true)
     return Selection.fromWords(this.length, words)
   }
 

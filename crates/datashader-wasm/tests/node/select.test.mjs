@@ -37,6 +37,8 @@ for (const dtype of ['float32', 'float64']) {
     const coords = [o, 0, o + 10, 0, o + 10, 10, o, 10, o + 3, 3, o + 7, 3, o + 7, 7, o + 3, 7];
     const ring = pts.selectPolygon(coords, new Uint32Array([0, 4, 8]));
     assert.equal(bits(ring, n).reduce((a, b) => a + b), 100 - 16);
+    const interior = pts.selectPolygon(coords, [0, 4, 8], undefined, true);
+    assert.equal(bits(interior, n).reduce((a, b) => a + b), 9 * 9 - 5 * 5);
     const solid = pts.selectPolygon(coords.slice(0, 8));
     assert.equal(bits(solid, n).reduce((a, b) => a + b), 100);
 

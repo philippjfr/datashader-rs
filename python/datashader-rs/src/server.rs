@@ -77,7 +77,7 @@ fn canvas_for(
 /// binned with datashader.js's float32 rule (`Canvas::browser`), so the aggregate equals the
 /// browser's for points uploaded with the same origin.
 #[pyfunction]
-#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, codes=None, ncat=None, parallel=true, origin=None, colors=None))]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, codes=None, ncat=None, parallel=true, origin=None, colors=None, selection=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn server_aggregate<'py>(
     py: Python<'py>,
@@ -94,6 +94,7 @@ pub fn server_aggregate<'py>(
     parallel: bool,
     origin: Option<(f64, f64)>,
     colors: Option<Vec<Bound<'py, PyAny>>>,
+    selection: Option<PyRef<'py, crate::selection::Selection>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let canvas = canvas_for(x_range, y_range, width, height, origin)?;
     let options = Options {
@@ -106,7 +107,11 @@ pub fn server_aggregate<'py>(
             "with an origin, x and y must be float32 offsets from it",
         ));
     }
+    let sel = selection.as_deref().map(|s| &s.0);
     if reduction == "color_sum" {
+        if sel.is_some() {
+            return Err(PyValueError::new_err("use count_cat for selected rows"));
+        }
         let (Some(codes), Some(ncat), Some(colors)) = (codes, ncat, colors) else {
             return Err(PyValueError::new_err(
                 "color_sum requires codes, ncat and colors",
@@ -142,32 +147,41 @@ pub fn server_aggregate<'py>(
             _ => return Err(PyValueError::new_err("count_cat requires codes and ncat")),
         };
         let cs = codes.as_slice()?;
+        macro_rules! count {
+            ($x:expr, $y:expr) => {{
+                let (xs, ys) = ($x.as_slice()?, $y.as_slice()?);
+                py.detach(|| match sel {
+                    Some(s) => datashader_core::selection::count_cat_selected(
+                        xs, ys, cs, ncat, s, &canvas, &options,
+                    ),
+                    None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
+                })
+            }};
+        }
         let grid = match &cols {
-            Columns::F32(x, y, _) => {
-                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-                py.detach(|| datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options))
-            }
-            Columns::F64(x, y, _) => {
-                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-                py.detach(|| datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options))
-            }
+            Columns::F32(x, y, _) => count!(x, y),
+            Columns::F64(x, y, _) => count!(x, y),
         }
         .map_err(value_error)?;
         let shape = grid.shape();
         return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
     }
     let red: Reduction = reduction.parse().map_err(value_error)?;
+    macro_rules! aggregate {
+        ($x:expr, $y:expr, $v:expr) => {{
+            let (xs, ys) = ($x.as_slice()?, $y.as_slice()?);
+            let vs = $v.as_ref().map(|v| v.as_slice()).transpose()?;
+            py.detach(|| match sel {
+                Some(s) => datashader_core::selection::aggregate_selected(
+                    red, xs, ys, vs, s, &canvas, &options,
+                ),
+                None => datashader_core::aggregate(red, xs, ys, vs, &canvas, &options),
+            })
+        }};
+    }
     let grid = match &cols {
-        Columns::F32(x, y, v) => {
-            let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-            let vs = v.as_ref().map(|v| v.as_slice()).transpose()?;
-            py.detach(|| datashader_core::aggregate(red, xs, ys, vs, &canvas, &options))
-        }
-        Columns::F64(x, y, v) => {
-            let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-            let vs = v.as_ref().map(|v| v.as_slice()).transpose()?;
-            py.detach(|| datashader_core::aggregate(red, xs, ys, vs, &canvas, &options))
-        }
+        Columns::F32(x, y, v) => aggregate!(x, y, v),
+        Columns::F64(x, y, v) => aggregate!(x, y, v),
     }
     .map_err(value_error)?;
     let shape = grid.shape();

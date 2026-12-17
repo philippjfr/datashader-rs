@@ -136,7 +136,7 @@ fig.add_tools(DatashaderBoxSelectTool(), DatashaderLassoSelectTool())
 renderer = DatashaderRenderer(..., selection_color=None, nonselection_alpha=0.2, nonselection_color="lightgray")
 ```
 
-While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike.
+While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike. To highlight rows in either mode without sending a bitmask, see [Highlighting linked selections](#highlighting-linked-selections).
 
 ### Zooming in to points
 
@@ -271,6 +271,38 @@ renderer.hover_columns = ["v"]  # the only row values that leave the server
 Frames go out deflate-compressed, which every browser decodes natively. `DatashaderRenderer(server_codec="zstd")` sends them as zstd instead, 1-27% smaller, once the browser has loaded datashader-wasm's decoder (it says so in each request) and Python has an encoder (datashader-rs, or Python 3.14+); otherwise it stays with deflate. The browser takes about twice as long to decode zstd, so it pays off on slow links, not on fast ones, and its WASM decoder keeps memory the size of the largest frame it has decoded for the life of the page. When the renderer picks zstd, the request it passes to the aggregation callback has `codec: "zstd"`, which `AggregationService.handle` follows; otherwise the request leaves zstd out and the service sends its own codec, or deflate if that is zstd. Encoded zstd bytes that a callback or preview returns for any other request are recompressed with deflate before they are sent.
 
 `on_selection_request` gets `{"id", "type": "polygon", "polygon"}` (an `(n, 2)` vertex array) or `{"id", "type": "box", "x_range", "y_range"}` and returns a `Selection`, a boolean array or encoded bytes. `on_hover_request` gets `{"id", "x", "y", "max_dist", "k", "columns"}` and returns `{"rows": [...], "data": {column: [...]}}`; columns outside `hover_columns` are dropped before anything is sent.
+
+### Highlighting linked selections
+
+To keep the whole dataset visible, set `highlight_predicates=[]` when creating the renderer. Replace the list with all current brushes, including the plot's own. The renderer dims the base image and draws rows matching **every** predicate over it. Hover still reports the full bin. Clear the list to restore the original image, or use `None` for the bitmask behavior above.
+
+```python
+from datashader_rs import AggregationService
+
+service = AggregationService(df["lon"], df["lat"], {"kind": df["kind"]}, predicate_columns={"mmsi": df["mmsi"]})
+renderer = DatashaderRenderer(
+    aggregation="server",
+    x="lon",
+    y="lat",
+    agg="count_cat",
+    category="kind",
+    categories=list(df["kind"].cat.categories),
+)
+renderer.on_aggregate_request(service.handle, overlay=service.handle_overlay, background=True)
+renderer.highlight_predicates = [
+    {"field": "lon", "op": "range", "values": [-5, 2]},
+    {"field": "lat", "op": "range", "values": [48, 52]},
+    {"field": "kind", "op": "in", "values": ["Cargo", "Tanker"]},
+]
+```
+
+The server sends the base once per canvas and only the selected aggregate as brushes move. A pan, zoom or resize requests a new base and reapplies the predicates. In client mode, put the columns in `source` instead and set `highlight_predicates=[]` up front. The browser does both aggregations.
+
+- `range` includes both endpoints by default. Set `closed` to `"left"`, `"right"` or `"neither"` to exclude one or both. Use `None` for an open end.
+- For a lasso, pass `{"field": "lon", "y": "lat", "op": "within", "values": [polygon]}` with a GeoJSON Polygon or MultiPolygon in data coordinates. Points on edges are excluded.
+- `in` accepts category labels or integer identifiers. Use `predicate_columns` to keep integer ids exact even with float32 coordinates. On the displayed category of a `count_cat` plot, membership only changes shading. This requires full per-category counts instead of summary planes, so the same byte budget may give a smaller image.
+
+Try [the speed and vessel type example](../../examples/bokeh/highlight.py) in either mode.
 
 ### Same picture in both modes
 
