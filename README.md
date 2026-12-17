@@ -63,6 +63,10 @@ means = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", v
 
 Each package's README has the full API.
 
+For a single large column, [zoomable histograms](python/datashader-bokeh/README.md#zoomable-histograms)
+recompute the bars over the visible x range. Try the [Panel example](examples/holoviews/histogram.py)
+with `pixi run panel serve examples/holoviews/histogram.py`.
+
 ## Browser requirements
 
 WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Without it, datashader-js and datashader-bokeh run on the CPU, in WebAssembly where the WASM backend is loaded and in plain JavaScript otherwise, which needs only ES2022. Points per column are capped by the adapter's storage buffer size, commonly 32M to 1G points.

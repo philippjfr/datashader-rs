@@ -39,6 +39,53 @@ Each release's extension is also on cdn.holoviz.org, for pages that embed docume
 
 `dist/datashader_bokeh.js` is the unminified build and `dist/build-info.json` records the Bokeh version it was built against.
 
+## Zoomable histograms
+
+Pan or zoom on x to count the rows in the new range. The y axis follows the tallest
+visible bar. Hover for the interval, total count and counts by category.
+
+~~~python
+from bokeh.plotting import figure, show
+from datashader_bokeh import add_histogram
+
+plot = figure(tools="xpan,xwheel_zoom,reset", active_scroll="xwheel_zoom")
+add_histogram(plot, frame, "age", category="region", bin_px=5, normalize=True)
+show(plot)
+~~~
+
+Use `bins=100` to keep the number of bars fixed while their edges move. Otherwise
+`bin_px` sets the target width in CSS pixels (default 4). The last bin includes
+its right edge. `normalize=True` divides heights by their visible total and the bin
+width so the area is one. `log=True` uses a log y axis and hides nonpositive bars.
+Pass `weights="sales"` to sum sales in each bin, or add `agg="mean"` to average them.
+`category` stacks bars in category order, with the same `color_key` as `count_cat`.
+
+For HoloViews, pass the **unbinned** element to `histogram` instead of calling
+`hv.operation.histogram` first:
+
+~~~python
+import holoviews as hv
+from datashader_bokeh.holoviews import histogram
+
+hv.extension("bokeh")
+histogram(hv.Dataset(frame), dimension="age", bin_px=5).opts(width=720, logy=True)
+~~~
+
+At or below `datashade_threshold` (100,000 rows) this returns a normal `hv.Histogram`.
+Above it, `AdaptiveHistogram` retains the input column. Category stacks and Parquet
+sources always use the adaptive plot. Neither changes how existing HoloViews histograms render.
+
+Both APIs keep rows above `server_threshold` (10 million by default) in Python.
+This needs a live Bokeh or Panel server and datashader-rs. Use `server_threshold=None`
+for standalone HTML when the rows fit in the browser. A Parquet source always uses
+the server, which loads only the requested columns into memory once per plot:
+
+~~~python
+from datashader_rs import read_parquet
+
+histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
+~~~
+
 ## Properties
 
 | property | default | |

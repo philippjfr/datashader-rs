@@ -4,6 +4,7 @@ import { HISTOGRAM_WGSL } from './wgsl.js';
 // bin-sized output crosses the device boundary after the first upload.
 export async function histogramBackend(values, options, gpu, wasm, dispatch) {
   const { backend = 'auto', categories = null, weights = null } = options;
+  if (!['auto', 'cpu', 'wasm', 'webgpu'].includes(backend)) throw new Error(`unknown histogram backend '${backend}'`);
   const ncat = categories ? options.ncat : 1;
   if (!Number.isInteger(ncat) || !(ncat > 0) || [categories, weights].some(a => a && a.length !== values.length)) {
     throw new RangeError('expected positive ncat and equal histogram column lengths');

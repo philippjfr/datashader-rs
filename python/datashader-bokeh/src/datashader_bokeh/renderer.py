@@ -170,6 +170,10 @@ class DatashaderRenderer(Renderer):
         default=InstanceDefault(ColumnDataSource),
         help="Source holding the point columns; may stay empty in server mode.",
     )
+    histogram = Bool(default=False, help="Draw bins along x instead of a shaded image. See add_histogram.")
+    bins = Nullable(Int, help="Fixed histogram bin count, overriding bin_px.")
+    bin_px = Float(default=4, help="Target histogram bin width in CSS pixels.")
+    normalize = Bool(default=False, help="Scale visible histogram bars to unit area.")
     x = String(help="Column with the x coordinates.")
     y = String(help="Column with the y coordinates.")
     values = Nullable(String, help="Column aggregated by sum, mean, min and max.")
@@ -799,13 +803,13 @@ class DatashaderRenderer(Renderer):
         else:
             codecs = [c for c in codecs if c != "zstd"]
         checked["codecs"] = codecs
-        size = capped_frame_size(
-            width,
-            height,
-            self.max_server_pixels,
-            self.max_server_bytes,
-            frame_bytes_per_pixel(mine["agg"], ncat, checked.get("summary")),
-        )
+        bpp = frame_bytes_per_pixel(mine["agg"], ncat, checked.get("summary"))
+        if self.histogram:
+            if height != 1 or ranges[0][0] >= ranges[0][1] or "summary" in checked:
+                return None
+            if mine["values"] is not None:
+                bpp = 16 * max(ncat, 1)  # float64 counts and sums per bin
+        size = capped_frame_size(width, height, self.max_server_pixels, self.max_server_bytes, bpp)
         if size != (width, height):
             log.debug("DatashaderRenderer: capping a %dx%d aggregate request to %dx%d", width, height, *size)
             checked["width"], checked["height"] = size

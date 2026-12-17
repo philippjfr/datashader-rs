@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-
 from datashader_rs import histogram_bins
 
 

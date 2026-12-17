@@ -2,6 +2,26 @@
 // runner (Node strips the TypeScript types).
 import assert from "node:assert/strict"
 import {test} from "node:test"
+import {bar_layout, bin_count, stale_response} from "../../extension/histogram.ts"
+
+test("histogram bins use CSS pixels, with explicit bins taking precedence", () => {
+  assert.equal(bin_count(801, 4, null), 200)
+  assert.equal(bin_count(1, 4, null), 1)
+  assert.equal(bin_count(801, 4, 17), 17)
+})
+
+test("drop old replies, but keep same-id updates and unsolicited pushes", () => {
+  assert.equal(stale_response(4, 5, 0, false), true)
+  assert.equal(stale_response(5, 5, 6, false), true)
+  assert.equal(stale_response(5, 5, 6, true), false)
+  assert.equal(stale_response(5, 5, 5, false), false)
+})
+
+test("weighted heights and visible density", () => {
+  const bars = {xr: [0, 4], bins: 2, ncat: 1, data: [2, 1, 6, -1]}
+  assert.deepEqual([...bar_layout(bars, true, false, false).heights], [3, -1])
+  assert.deepEqual([...bar_layout({...bars, data: [3, 1]}, false, true, false).heights], [0.375, 0.125])
+})
 
 import {
   FrameBudget, GROW_BAND, Hysteresis, LinkRate, MIN_CAP_PIXELS, MIN_RATE_BYTES, MIN_SAMPLE_MS, RATE_SAMPLES,

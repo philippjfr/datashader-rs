@@ -10,7 +10,6 @@ those rows as markers. ``register()`` makes it the plot class of ``hv.Points`` f
 backend. Needs HoloViews; importing ``datashader_bokeh`` alone does not import it.
 """
 
-import asyncio
 import importlib.util
 import os
 import weakref
@@ -21,18 +20,22 @@ from bokeh.io import curdoc
 from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
-from holoviews.element import Points
+from holoviews.element import Distribution, Points
 from holoviews.plotting.bokeh.chart import PointPlot
+from holoviews.plotting.bokeh.element import ElementPlot
 from holoviews.plotting.bokeh.styles import mpl_to_bokeh, validate
 from holoviews.plotting.util import dim_range_key, process_cmap
 from holoviews.streams import Selection1D
 from holoviews.util.transform import dim
 
+from ._unlocked import _panel_unlocked
+from ._unlocked import _PanelUnlocked as _PanelUnlocked
+from .histogram import add_histogram
 from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
-from .viewport import ViewportHybrid
+from .viewport import ViewportHybrid, _parquet_points
 
 __all__ = ["DatashaderPointPlot", "register", "unregister"]
 
@@ -1178,59 +1181,78 @@ def _in_pyodide():
     return bool(getattr(state, "_is_pyodide", False))
 
 
-def _panel_unlocked():
-    """A :class:`_PanelUnlocked` if Panel writes the changes made in a locked Bokeh callback
-    without the document lock, else None.
+class AdaptiveHistogram(Distribution):
+    """An unbinned distribution drawn as bars instead of a kernel density estimate."""
 
-    From Panel 1.11 on, changes made inside ``unlocked()`` in a callback Bokeh runs on a worker
-    thread with the lock held are serialised there and written from the event loop, so Bokeh
-    releases the lock when the callback returns. Panel 1.10 hands them back to Bokeh, which
-    writes them before it releases the lock, as without ``unlocked``.
+    group = param.String(default="AdaptiveHistogram", constant=True)
+
+
+class DatashaderHistogramPlot(ElementPlot):
+    bins = param.Integer(default=None, bounds=(1, 16384), allow_None=True)
+    bin_px = param.Number(default=4, bounds=(0, None), inclusive_bounds=(False, True))
+    server_threshold = param.Integer(default=10_000_000, allow_None=True, bounds=(0, None))
+    normalize = param.Boolean(default=False)
+    category = param.String(default=None, allow_None=True)
+    weights = param.String(default=None, allow_None=True)
+    agg = param.Selector(default=None, objects=["count", "count_cat", "sum", "mean"], allow_None=True)
+    color_key = param.Parameter(default=None)
+    ds_backend = param.String(default="auto")
+    source = param.Parameter(default=None)
+    style_opts = ["cmap"]
+
+    def _init_glyphs(self, plot, element, ranges, source):
+        x = element.kdims[0].name
+        data = element.data if self.source is None else self.source
+        renderer = add_histogram(
+            plot,
+            data,
+            x,
+            bins=self.bins,
+            bin_px=self.bin_px,
+            server_threshold=self.server_threshold,
+            category=self.category,
+            weights=self.weights,
+            agg=self.agg,
+            color_key=self.color_key,
+            normalize=self.normalize,
+            backend=self.ds_backend,
+            **self.style[self.cyclic_index],
+        )
+        self.handles.update(glyph_renderer=renderer, source=renderer.source, cds=renderer.source, y_range=plot.y_range)
+
+
+def histogram(element=None, dimension=None, *, source=None, datashade_threshold=100_000, **options):
+    """Like hv.operation.histogram, retaining the column when zooming should re-bin it.
+
+    Use a Dataset or another tabular element, or pass source=ParquetPoints.
+    Category stacks and file sources always use the adaptive plot.
     """
-    try:
-        import panel
-        from packaging.version import Version
-        from panel.io import document
-    except ImportError:
-        return None
-    if Version(panel.__version__).release < (1, 11):
-        return None
-    if not all(hasattr(document, name) for name in ("unlocked", "_WRITE_EVENTS", "_WRITE_LOCK")):
-        return None
-    return _PanelUnlocked(document)
+    from holoviews.operation import histogram as fixed
 
-
-class _PanelUnlocked:
-    """Panel's ``unlocked`` for ``DatashaderRenderer.on_aggregate_request``.
-
-    Its events are collected rather than combined, so they are written in the order they were
-    made. ``queued`` tells the renderer when Panel put the frame behind batches it is still
-    writing, where the socket's write lock does not show when the frame has been written.
-    """
-
-    def __init__(self, document):
-        self._document = document
-
-    def __call__(self):
-        return self._document.unlocked(policy="collect")
-
-    def queued(self, doc):
-        d = self._document
-        with d._WRITE_LOCK:
-            batches = d._WRITE_EVENTS.get(doc)
-            if not batches:
-                return None
-            batch = batches[-1]
-
-        async def written():
-            # Panel's dispatcher removes a batch once it has written it.
-            while not getattr(doc.session_context, "destroyed", True):
-                with d._WRITE_LOCK:
-                    if d._WRITE_EVENTS.get(doc) is not batches or not any(b is batch for b in batches):
-                        return
-                await asyncio.sleep(0.005)
-
-        return written
+    points = _parquet_points(source)
+    if points is None:
+        dim = element.get_dimension(dimension if dimension is not None else 0, strict=True)
+        if not options.get("category") and (datashade_threshold is None or len(element) <= datashade_threshold):
+            return fixed(
+                element,
+                dimension=dim.name,
+                num_bins=options.get("bins") or 20,
+                normed=options.get("normalize", False),
+                weight_dimension=options.get("weights"),
+                mean_weighted=options.get("agg") == "mean",
+            )
+        columns = [dim.name, *[options[k] for k in ("category", "weights") if options.get(k)]]
+        data = {k: element.dimension_values(k) for k in columns}
+    else:
+        dim = Dimension(dimension or points.x_name)
+        data = {dim.name: []}
+        options.update(source=points, xlim=points.column_range(dim.name))
+    if AdaptiveHistogram not in Store.registry.get("bokeh", {}):
+        Store.register({AdaptiveHistogram: DatashaderHistogramPlot}, "bokeh")
+    label = (
+        "Density" if options.get("normalize") else options.get("agg") or ("Sum" if options.get("weights") else "Count")
+    )
+    return AdaptiveHistogram(data, kdims=[dim], vdims=[label]).opts(**options)
 
 
 def _has_datashader_rs():

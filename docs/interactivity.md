@@ -81,6 +81,26 @@ it, which the browser already does for a response with the id it drew last. The 
 every frame at the ranges in its header, so a preview lands in the right place. Renderer stats
 gain `previews` and per-request timings (request to first pixel, request to exact).
 
+## Histograms
+
+Histogram mode uses the point renderer's request schedule, latest-wins queue,
+codec negotiation and response IDs. Only the x range and the number of bins
+enter the view key. Changing the y range to fit the bars must not trigger a scan.
+While the next frame is pending, the previous bars stay at their data coordinates.
+
+Requests have height 1 and y range [0, 1]. Counts and category counts are ordinary
+one-row v1 frames. For weighted data the renderer uses a v1 float64 frame of width
+`bins` and height `2 * max(ncat, 1)`. Its flattened values are two equal parts:
+counts then sums, each in bin order with categories contiguous within each bin.
+The browser needs counts for hover and for dividing the sums when drawing means.
+The frame budget charges both parts. Densities use the visible total, so changing
+normalization or colors only repaints the bars.
+
+The WebGPU count pass compares the bits of resident float64 values and bin edges
+as ordered pairs of unsigned integers. This keeps points on the same side of each
+edge as the Rust kernel, even at zoom levels where adjacent edges would round to
+the same float32 value. Weighted data uses WASM or the JS fallback.
+
 ## Frame size and the link
 
 A frame holds the session's websocket until it has arrived, and whatever the browser sends
