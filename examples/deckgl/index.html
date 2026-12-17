@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DatashaderLayer on MapLibre</title>
+  <!--
+    Millions of points datashaded on a MapLibre basemap with deck.gl's MapboxOverlay.
+    Serve the repository root and open /examples/deckgl/index.html after `npm run build` in
+    js/datashader-js, or pass ?ds=<url> to load a released bundle from cdn.holoviz.org:
+      ?ds=https://cdn.holoviz.org/datashader-js/<version>/dist/datashader-deckgl-wasm.min.mjs
+    Other options: ?n=<points> (default 5e6), ?backend=<auto|webgpu|wasm|cpu>.
+  -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+  <!-- deck.gl's standalone bundle, so the map overlay and the layer share one deck.gl. -->
+  <script src="https://cdn.jsdelivr.net/npm/deck.gl@9.4.2/dist.min.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "@deck.gl/core": "data:text/javascript,export const {CompositeLayer} = globalThis.deck;",
+        "@deck.gl/layers": "data:text/javascript,export const {BitmapLayer, PathLayer, SolidPolygonLayer} = globalThis.deck;"
+      }
+    }
+  </script>
+  <style>
+    html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; }
+    #map { position: absolute; inset: 0; }
+    #panel {
+      position: absolute; top: 10px; left: 10px; z-index: 1; padding: 10px 12px;
+      background: rgba(20, 20, 24, 0.85); color: #eee; border-radius: 6px; max-width: 280px;
+    }
+    #panel .row { display: flex; gap: 4px; margin: 6px 0; align-items: center; }
+    #panel button, #panel select { font: inherit; }
+    #panel button[aria-pressed="true"] { background: #4c8bf5; color: white; border-color: #4c8bf5; }
+    #status { color: #aaa; white-space: pre-line; }
+    .hint { color: #888; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel">
+    <div class="row" role="group" aria-label="Tool">
+      <button data-tool="" aria-pressed="true">Pan</button>
+      <button data-tool="box" aria-pressed="false">Box</button>
+      <button data-tool="lasso" aria-pressed="false">Lasso</button>
+      <button id="clear">Clear</button>
+    </div>
+    <div class="row">
+      <label>Aggregate <select id="agg">
+        <option value="count">count</option>
+        <option value="count_cat">count_cat</option>
+      </select></label>
+      <label>Shading <select id="how">
+        <option>eq_hist</option>
+        <option>log</option>
+        <option>cbrt</option>
+        <option>linear</option>
+      </select></label>
+    </div>
+    <div class="hint">Shift adds to a selection, Ctrl or Cmd intersects, both subtract, Escape clears.</div>
+    <div id="status">Loading...</div>
+  </div>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const n = Number(params.get("n") ?? 5e6);
+    const backend = params.get("backend") ?? "auto";
+    const dsUrl = params.get("ds") ?? "../../js/datashader-js/dist/datashader-deckgl-wasm.min.mjs";
+    const { DatashaderLayer } = await import(new URL(dsUrl, location.href).href);
+    const status = document.getElementById("status");
+
+    // Cities of different sizes: dense centres ("commercial"), residential rings around them,
+    // industry along a few corridors and parks scattered throughout.
+    const CITIES = [
+      [-74.0, 40.7, 1.0], [-118.2, 34.1, 0.9], [-87.6, 41.9, 0.6], [-0.1, 51.5, 0.9],
+      [2.35, 48.86, 0.8], [13.4, 52.5, 0.5], [139.7, 35.7, 1.0], [77.2, 28.6, 0.8],
+      [-46.6, -23.5, 0.8], [151.2, -33.9, 0.5], [31.2, 30.0, 0.6], [116.4, 39.9, 0.9],
+      [-99.1, 19.4, 0.8], [28.98, 41.0, 0.6], [103.8, 1.35, 0.4], [-58.4, -34.6, 0.6],
+    ];
+    const CATEGORIES = ["commercial", "residential", "industrial", "parks"];
+
+    function makePoints(count) {
+      let seed = 1;
+      const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+      const gauss = () => Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
+      const weights = CITIES.map((c) => c[2]);
+      const total = weights.reduce((a, b) => a + b);
+      const lng = new Float64Array(count);
+      const lat = new Float64Array(count);
+      const kind = new Uint8Array(count);
+      for (let i = 0; i < count; i++) {
+        let pick = rand() * total;
+        let c = 0;
+        while (pick > weights[c]) pick -= weights[c++];
+        const [cx, cy, size] = CITIES[c];
+        const r = rand();
+        let dx, dy, k;
+        if (r < 0.2) {
+          dx = gauss() * 0.04; dy = gauss() * 0.04; k = 0;
+        } else if (r < 0.75) {
+          dx = gauss() * 0.25; dy = gauss() * 0.25; k = 1;
+        } else if (r < 0.9) {
+          const angle = (c * 2.4 + Math.floor(rand() * 3) * 2.1) % (2 * Math.PI);
+          const t = Math.abs(gauss()) * 0.9;
+          dx = Math.cos(angle) * t + gauss() * 0.02; dy = Math.sin(angle) * t + gauss() * 0.02; k = 2;
+        } else {
+          dx = gauss() * 0.5; dy = gauss() * 0.5; k = 3;
+        }
+        lng[i] = cx + dx * size;
+        lat[i] = cy + dy * size * 0.8;
+        kind[i] = k;
+      }
+      return { lng, lat, kind };
+    }
+
+    const t0 = performance.now();
+    const data = makePoints(n);
+    const generated = performance.now() - t0;
+
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+      center: [-74.0, 40.72],
+      zoom: 8,
+      attributionControl: { compact: true },
+    });
+    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    await map.once("load");
+    // Under the first label layer, so place names stay readable on top of the points.
+    const beforeId = map.getStyle().layers.find((l) => l.type === "symbol")?.id;
+
+    const props = {
+      id: "points",
+      data: { lng: data.lng, lat: data.lat, kind: data.kind },
+      x: "lng",
+      y: "lat",
+      category: "kind",
+      categories: CATEGORIES,
+      agg: "count",
+      how: "eq_hist",
+      cmap: "fire",
+      color_key: ["#ff4d6d", "#ffd166", "#4cc9f0", "#80ed99"],
+      backend,
+      beforeId,
+      pickable: true,
+      selectionTool: null,
+      onFrame: (frame) => {
+        last = frame;
+        report();
+      },
+      onSelect: (sel) => {
+        selected = sel?.count ?? null;
+        report();
+      },
+      onError: (error) => {
+        status.textContent = `Error: ${error.message ?? error}`;
+      },
+    };
+    let last = null;
+    let selected = null;
+
+    function report() {
+      if (last == null) return;
+      const lines = [
+        `${n.toLocaleString()} points (${generated.toFixed(0)} ms to generate)`,
+        `${last.backend}: ${last.width} x ${last.height} grid in ${last.ms.total.toFixed(1)} ms`,
+      ];
+      if (selected != null) lines.push(`${selected.toLocaleString()} selected`);
+      status.textContent = lines.join("\n");
+    }
+
+    function tooltip({ object }) {
+      if (object == null) return null;
+      if (object.categories != null) {
+        const rows = Object.entries(object.categories).filter(([, v]) => v > 0);
+        return rows.length ? rows.map(([k, v]) => `${k}: ${v}`).join("\n") : null;
+      }
+      return object.count ? `${object.count.toLocaleString()} points` : null;
+    }
+
+    const overlay = new deck.MapboxOverlay({
+      interleaved: true,
+      layers: [new DatashaderLayer(props)],
+      getTooltip: tooltip,
+    });
+    map.addControl(overlay);
+    const update = (changes) => {
+      Object.assign(props, changes);
+      overlay.setProps({ layers: [new DatashaderLayer(props)] });
+    };
+
+    for (const button of document.querySelectorAll("[data-tool]")) {
+      button.addEventListener("click", () => {
+        for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(b === button));
+        update({ selectionTool: button.dataset.tool || null });
+      });
+    }
+    document.getElementById("clear").addEventListener("click", () => {
+      // null clears once; undefined then leaves the selection to the tools again.
+      update({ selectionGeometry: null });
+      props.selectionGeometry = undefined;
+    });
+    document.getElementById("agg").addEventListener("change", (e) => update({ agg: e.target.value }));
+    document.getElementById("how").addEventListener("change", (e) => update({ how: e.target.value }));
+    window.example = { map, overlay, update };
+  </script>
+</body>
+</html>
