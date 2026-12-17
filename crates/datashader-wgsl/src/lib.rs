@@ -9,6 +9,8 @@
 /// Point aggregation: entry points `count`, `count_cat`, `min_key`, `max_key` and `sum_fixed`,
 /// optionally restricted to the selected or unselected rows of a mask (binding 7).
 pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
+/// Resident f64 column counts for browser histograms.
+pub const HISTOGRAM: &str = include_str!("histogram.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
 pub const RESOLVE: &str = include_str!("resolve.wgsl");
 /// Mixing of a `count_cat` aggregate into one f32 per cell (entropy or purity, NaN = empty):
@@ -334,6 +336,7 @@ pub fn js_module() -> String {
     );
     for (name, src) in [
         ("AGGREGATE_WGSL", AGGREGATE),
+        ("HISTOGRAM_WGSL", HISTOGRAM),
         ("RESOLVE_WGSL", RESOLVE),
         ("MIXING_WGSL", MIXING),
         ("SHADE_WGSL", SHADE),
