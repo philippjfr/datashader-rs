@@ -12,11 +12,14 @@ def test_holoviews_threshold():
     from datashader_bokeh.holoviews import histogram
 
     ds = hv.Dataset({"x": np.arange(10.0)}, kdims=["x"])
-    assert isinstance(histogram(ds, "x", datashade_threshold=10), hv.Histogram)
+    fixed = histogram(ds, "x", datashade_threshold=10, normalize=True)
+    assert isinstance(fixed, hv.Histogram)
+    assert np.sum(fixed.dimension_values(1) * np.diff(fixed.edges)) == pytest.approx(1)
     h = histogram(ds, "x", datashade_threshold=9).opts(bin_px=7, logy=True)
     (r,) = hv.render(h).renderers
     assert isinstance(r, DatashaderRenderer) and r.histogram and r.bin_px == 7
     np.testing.assert_array_equal(r.source.data["x"], np.arange(10.0))
+    assert hv.render(h.opts(density=True, normalize=False)).renderers[0].normalize
 
 
 def test_histogram_composes_with_shared_x():
@@ -33,6 +36,30 @@ def test_histogram_composes_with_shared_x():
         assert left.yaxis[0].axis_label == "Count"
     assert len(hv.render(h * hv.VLine(0)).renderers) == 2
     assert len(hv.render(h * h).renderers) == 2
+
+
+@pytest.mark.parametrize("framewise", [False, True], ids=["holomap", "framewise_dynamic_map"])
+def test_histogram_x_range_across_disjoint_frames(framewise):
+    """Count histograms share the full x range unless each frame requests its own."""
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from datashader_bokeh.holoviews import histogram
+
+    def frame(offset):
+        data = hv.Dataset({"x": np.linspace(offset, offset + 1, 50)}, kdims=["x"])
+        return histogram(data, "x", datashade_threshold=0).opts(padding=0)
+
+    offsets = [0, 10]
+    if framewise:
+        frames = hv.DynamicMap(frame, kdims=[hv.Dimension("offset", values=offsets)]).opts(framewise=True)
+    else:
+        frames = hv.HoloMap({offset: frame(offset) for offset in offsets})
+    plot = hv.renderer("bokeh").get_plot(frames)
+    for offset in offsets:
+        plot.update((offset,))
+        x_range = plot.state.x_range
+        assert (x_range.start, x_range.end) == ((offset, offset + 1) if framewise else (0, 11))
+        assert not plot.state.renderers[0].normalize
 
 
 def test_histogram_holomap_updates_in_place():

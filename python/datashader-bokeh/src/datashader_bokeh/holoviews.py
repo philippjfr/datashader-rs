@@ -1195,7 +1195,7 @@ class DatashaderHistogramPlot(ElementPlot):
     bins = param.Integer(default=None, bounds=(1, 16384), allow_None=True)
     bin_px = param.Number(default=4, bounds=(0, None), inclusive_bounds=(False, True))
     server_threshold = param.Integer(default=10_000_000, allow_None=True, bounds=(0, None))
-    normalize = param.Boolean(default=False)
+    density = param.Boolean(default=False, doc="Scale the visible bars to unit area.")
     category = param.String(default=None, allow_None=True)
     weights = param.String(default=None, allow_None=True)
     agg = param.Selector(default=None, objects=["count", "count_cat", "sum", "mean"], allow_None=True)
@@ -1213,8 +1213,8 @@ class DatashaderHistogramPlot(ElementPlot):
             "bin_px",
             "category",
             "color_key",
+            "density",
             "ds_backend",
-            "normalize",
             "server_threshold",
             "source",
             "weights",
@@ -1233,7 +1233,7 @@ class DatashaderHistogramPlot(ElementPlot):
             weights=self.weights,
             agg=self.agg,
             color_key=self.color_key,
-            normalize=self.normalize,
+            normalize=self.density,
             backend=self.ds_backend,
             cmap=style.get("cmap", "viridis"),
         )
@@ -1251,9 +1251,13 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
 
     Use a Dataset or another tabular element, or pass source=ParquetPoints.
     Category stacks and file sources always use the adaptive plot.
+    ``normalize=True`` requests a density. On the adaptive plot this is
+    ``.opts(density=True)`` because HoloViews uses ``normalize`` for axis ranges.
     """
     from holoviews.operation import histogram as fixed
 
+    if "normalize" in options:
+        options["density"] = options.pop("normalize")
     points = _parquet_points(source)
     if points is None:
         dim = element.get_dimension(dimension if dimension is not None else 0, strict=True)
@@ -1262,7 +1266,7 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
                 element,
                 dimension=dim.name,
                 num_bins=options.get("bins") or 20,
-                normed=options.get("normalize", False),
+                normed=options.get("density", False),
                 weight_dimension=options.get("weights"),
                 mean_weighted=options.get("agg") == "mean",
             )
@@ -1275,7 +1279,7 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
     if AdaptiveHistogram not in Store.registry.get("bokeh", {}):
         Store.register({AdaptiveHistogram: DatashaderHistogramPlot}, "bokeh")
     label = (
-        "Density" if options.get("normalize") else options.get("agg") or ("Sum" if options.get("weights") else "Count")
+        "Density" if options.get("density") else options.get("agg") or ("Sum" if options.get("weights") else "Count")
     )
     return AdaptiveHistogram(data, kdims=[dim], vdims=[label]).opts(**options)
 

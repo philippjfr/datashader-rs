@@ -79,6 +79,10 @@ sources always use the adaptive plot. You can put it next to a points plot with
 share a y range that fits all visible bars. For a HoloMap or DynamicMap, set
 `datashade_threshold=0` to keep the adaptive element across nonempty frames.
 
+Use `histogram(..., normalize=True)` for density on either side of the threshold.
+On an adaptive histogram, `.opts(density=True)` scales the visible bars to unit
+area. HoloViews uses `.opts(normalize=...)` to compute axis ranges across frames.
+
 Both APIs keep rows above `server_threshold` (10 million by default) in Python.
 This needs a live Bokeh or Panel server and datashader-rs. Use `server_threshold=None`
 for standalone HTML when the rows fit in the browser. A Parquet source always uses
