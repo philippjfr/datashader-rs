@@ -2,7 +2,7 @@
 
 Released on npm only (the Rust crate has `publish = false`; Rust users depend on `datashader-core`).
 
-## (unreleased)
+## 0.2.0 (2026-12-18)
 
 - `Histogram.rebin` counts a resident column over changing ranges, with optional categories and weights.
 - `decompressZstd(payload, expectedBytes)` decodes the zstd payload of an aggregate wire frame (codec 2, one or more frames) and rejects corrupt, truncated or oversized streams. `compiledModule()` returns the compiled `WebAssembly.Module`, which datashader-js's decode Worker instantiates to decode zstd off the main thread. The decoder adds 78 KB to the .wasm (29 KB gzipped).

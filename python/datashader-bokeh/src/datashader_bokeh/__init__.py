@@ -2,7 +2,7 @@
 
 import bokeh
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # The prebuilt extension links against BokehJS internals, which change between minor
 # releases; keep in sync with pyproject.toml and extension/package.json.

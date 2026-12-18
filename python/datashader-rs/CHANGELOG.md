@@ -2,7 +2,7 @@
 
 datashader-rs on PyPI.
 
-## (unreleased)
+## 0.2.0 (2026-12-18)
 
 - `ParquetPoints.file_id` identifies the mapped file for sharing columns between open plots.
 - `histogram_bins` returns per-bin counts and optional sums over a column or per category, without a selection mask.

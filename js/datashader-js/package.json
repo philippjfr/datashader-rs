@@ -1,6 +1,6 @@
 {
   "name": "datashader-js",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Datashader-style 2D point aggregation and shading in the browser, on WebGPU with WASM and JS CPU fallbacks.",
   "license": "BSD-3-Clause",
   "author": "Philipp Rudiger",
@@ -64,7 +64,7 @@
     "dist"
   ],
   "dependencies": {
-    "datashader-wasm": "0.1.0"
+    "datashader-wasm": "0.2.0"
   },
   "sideEffects": [
     "./src/wasm.js",

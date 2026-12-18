@@ -23,7 +23,7 @@ _projections = WeakValueDictionary()
 _projection_lock = Lock()
 
 
-_NEEDS_RS = "server-mode histograms need datashader-rs > 0.1.0 (histogram_bins and ParquetPoints.file_id)"
+_NEEDS_RS = "server-mode histograms need datashader-rs 0.2.0 or later (histogram_bins and ParquetPoints.file_id)"
 
 
 def _require_rs(points=None):

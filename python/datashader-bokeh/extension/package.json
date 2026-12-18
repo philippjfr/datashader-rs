@@ -1,6 +1,6 @@
 {
   "name": "datashader-bokeh-extension",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "BokehJS side of datashader-bokeh, built with `bokeh build` and shipped inside the Python package.",
   "license": "BSD-3-Clause",
@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@bokeh/bokehjs": "~3.10.2",
-    "datashader-js": "0.1.0",
-    "datashader-wasm": "0.1.0"
+    "datashader-js": "0.2.0",
+    "datashader-wasm": "0.2.0"
   }
 }
