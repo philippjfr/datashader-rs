@@ -24,7 +24,7 @@ export const MIN_SHARD_ROWS = 1 << 18;
  *   capped at 8; 1 gives a single background worker.
  * @property {string | URL} [module] URL of the datashader-wasm module (its JS glue), imported
  *   by each worker. Workers do not see the page's import map, so the default resolves the
- *   bare `datashader-wasm` specifier here with `import.meta.resolve`.
+ *   bare `@holoviz/datashader-wasm` specifier here with `import.meta.resolve`.
  * @property {string | URL | WebAssembly.Module | BufferSource} [wasm] The .wasm: a URL, bytes
  *   or a compiled module. Defaults to `datashader_wasm_bg.wasm` next to `module`. It is
  *   compiled once on this thread and the module is shared with every worker.
@@ -491,9 +491,9 @@ async function startPool({ workers = defaultWorkers(), module, wasm, workerUrl, 
   if (!(Number.isInteger(workers) && workers >= 1)) throw new Error(`workers must be a positive integer, got ${workers}`);
   if (!(Number.isInteger(minShardRows) && minShardRows >= 64)) throw new Error(`minShardRows must be an integer of at least 64, got ${minShardRows}`);
   if (module == null && typeof import.meta.resolve !== 'function') {
-    throw new Error("cannot resolve 'datashader-wasm' here: pass registerWorkerBackend({module: <URL of datashader_wasm.js>})");
+    throw new Error("cannot resolve '@holoviz/datashader-wasm' here: pass registerWorkerBackend({module: <URL of datashader_wasm.js>})");
   }
-  const moduleUrl = new URL(String(module ?? import.meta.resolve('datashader-wasm')), import.meta.url).href;
+  const moduleUrl = new URL(String(module ?? import.meta.resolve('@holoviz/datashader-wasm')), import.meta.url).href;
   const compiled = await compileWasm(wasm, moduleUrl);
   const url = new URL(String(workerUrl ?? new URL('./wasm_worker.js', import.meta.url)), import.meta.url);
   const channels = [];

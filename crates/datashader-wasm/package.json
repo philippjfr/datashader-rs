@@ -1,5 +1,5 @@
 {
-  "name": "datashader-wasm",
+  "name": "@holoviz/datashader-wasm",
   "version": "0.2.0",
   "description": "Datashader's 2D point aggregation compiled to WebAssembly, for browsers and Node",
   "license": "BSD-3-Clause",

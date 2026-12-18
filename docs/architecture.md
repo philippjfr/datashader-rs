@@ -9,8 +9,8 @@ Five packages are versioned and released independently:
 | Package | Path | Registry | Role |
 |---|---|---|---|
 | `datashader-core` | `crates/datashader-core` | crates.io | Pure Rust CPU kernels (points and regular-grid rasters), optional `parallel` (rayon), `wire`, `arrow`, and `parquet` features |
-| `datashader-wasm` | `crates/datashader-wasm` | npm | `wasm-bindgen` wrapper over `datashader-core` (`publish = false` on crates.io) |
-| `datashader-js` | `js/datashader-js` | npm | Browser/Node aggregation, shading, spreading, selection, and labeling (WebGPU, Worker/WASM, JS CPU) |
+| `@holoviz/datashader-wasm` | `crates/datashader-wasm` | npm | `wasm-bindgen` wrapper over `datashader-core` (`publish = false` on crates.io) |
+| `@holoviz/datashader-js` | `js/datashader-js` | npm | Browser/Node aggregation, shading, spreading, selection, and labeling (WebGPU, Worker/WASM, JS CPU) |
 | `datashader-rs` | `python/datashader-rs` | PyPI | PyO3 bindings to `datashader-core` (points and `raster`) and `datashader-wgpu`, plus server/wire helpers |
 | `datashader-bokeh` | `python/datashader-bokeh` | PyPI | Bokeh extension (`DatashaderRenderer`, `DatashaderLabels`, hybrid server/client viewport, HoloViews bridge) |
 
@@ -27,13 +27,13 @@ Internal workspace crates (`publish = false`):
 | Rust CPU | Native (Rust, Python) | `crates/datashader-core` | Rust / PyO3 | Multi-threaded via rayon; f64 and f32 point coordinates (f64 sums) and regular-grid raster resampling |
 | Native GPU | Native (Vulkan, Metal, DX12) | `crates/datashader-wgsl` | `crates/datashader-wgpu` (`datashader_rs.gpu`) | Resident f32 points with residual offsets; 96-bit fixed-point sums |
 | WebGPU | Browser | `crates/datashader-wgsl` (`wgsl.js`) | `js/datashader-js` | Primary browser backend; on-GPU shading, spreading, selection, labeling, device-loss recovery |
-| Worker WASM | Browser | `crates/datashader-core` via `datashader-wasm` | `js/datashader-js/src/worker_backend.js` | Sharded Web Worker pool with pairwise grid merge (no `SharedArrayBuffer` required); `'auto'` tries it after WebGPU |
-| WASM CPU | Browser, Node, Pyodide | `crates/datashader-core` via `datashader-wasm` | `js/datashader-js/src/wasm_backend.js` | Single-threaded WASM fallback |
+| Worker WASM | Browser | `crates/datashader-core` via `@holoviz/datashader-wasm` | `js/datashader-js/src/worker_backend.js` | Sharded Web Worker pool with pairwise grid merge (no `SharedArrayBuffer` required); `'auto'` tries it after WebGPU |
+| WASM CPU | Browser, Node, Pyodide | `crates/datashader-core` via `@holoviz/datashader-wasm` | `js/datashader-js/src/wasm_backend.js` | Single-threaded WASM fallback |
 | JS CPU | Browser, Node | `js/datashader-js/src/datashader.js` | JavaScript | Frozen last-resort fallback for environments without WebGPU or WebAssembly |
 
 ## Specifications and cross-language verification
 
-- [docs/aggregate-wire-format.md](aggregate-wire-format.md): Binary v1 wire format for sending server aggregates (`datashader_rs`) to the browser (`datashader-js`, `datashader-bokeh`).
+- [docs/aggregate-wire-format.md](aggregate-wire-format.md): Binary v1 wire format for sending server aggregates (`datashader_rs`) to the browser (`@holoviz/datashader-js`, `datashader-bokeh`).
 - [docs/selection-format.md](selection-format.md): Cross-language bitmask and selection wire encoding.
 - [docs/interactivity.md](interactivity.md): Hybrid server/client viewport, progressive previews, hover readback, and linked selections.
 - [docs/benchmarks.md](benchmarks.md): Benchmark harness and target measurements.

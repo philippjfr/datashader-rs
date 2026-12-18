@@ -21,8 +21,8 @@ pixi run cargo publish --workspace --dry-run "${dirty[@]+"${dirty[@]}"}"
 
 step "npm: datashader-wasm, datashader-js (prepack builds them)"
 pixi run npm ci --no-audit --no-fund
-pixi run npm pack --dry-run --workspace datashader-wasm
-pixi run npm pack --dry-run --workspace datashader-js
+pixi run npm pack --dry-run --workspace @holoviz/datashader-wasm
+pixi run npm pack --dry-run --workspace @holoviz/datashader-js
 
 step "PyPI: datashader-rs wheel and sdist"
 rm -rf dist/datashader-rs

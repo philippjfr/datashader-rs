@@ -127,8 +127,8 @@ def static_server(directory, port=0):
 
 JS_PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
-    b'{"imports": {"datashader-wasm": "/_wasm/datashader_wasm.js",'
-    b' "datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
+    b'{"imports": {"@holoviz/datashader-wasm": "/_wasm/datashader_wasm.js",'
+    b' "@holoviz/datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
     b"</script></head><body><canvas id='c'></canvas></body></html>"
 )
 

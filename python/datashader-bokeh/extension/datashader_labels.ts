@@ -1,5 +1,5 @@
-import * as ds from "datashader-js"
-import type {LabelAnchor, Points} from "datashader-js"
+import * as ds from "@holoviz/datashader-js"
+import type {LabelAnchor, Points} from "@holoviz/datashader-js"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import type {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"

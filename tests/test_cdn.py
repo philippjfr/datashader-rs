@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CDN = ROOT / "scripts" / "cdn.py"
 
 JS_FILES = {
-    "package/package.json": json.dumps({"name": "datashader-js", "version": "1.2.3"}),
+    "package/package.json": json.dumps({"name": "@holoviz/datashader-js", "version": "1.2.3"}),
     "package/README.md": "# datashader-js\n",
     "package/LICENSE": "BSD\n",
     "package/dist/datashader.mjs": "export const a = 1;\n",
@@ -114,7 +114,7 @@ def test_stage_refuses_another_package_and_unsafe_members(tmp_path):
     res = cdn(
         "stage", "datashader-wasm", npm_tarball(tmp_path / "js.tgz", JS_FILES), "--out", tmp_path / "out", check=False
     )
-    assert res.returncode != 0 and "not datashader-wasm" in res.stderr
+    assert res.returncode != 0 and "not @holoviz/datashader-wasm" in res.stderr
     evil = npm_tarball(tmp_path / "evil.tgz", {**JS_FILES, "package/../../escaped.js": "x"})
     res = cdn("stage", "datashader-js", evil, "--out", tmp_path / "out", check=False)
     assert res.returncode != 0 and "refusing archive member" in res.stderr

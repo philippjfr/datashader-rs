@@ -1,4 +1,5 @@
-# Publishes one npm package for a tag <package>-v<version>, with provenance.
+# Publishes one npm package for a tag <package>-v<version>, with provenance. The npm names are
+# scoped (@holoviz/<package>); tags, environments and CDN directories use the unscoped name.
 # Order: datashader-wasm before datashader-js, which depends on the published version.
 # Authentication is npm trusted publishing (OIDC). The NPM_TOKEN secret is only needed for a
 # package's very first publish, before its trusted publisher can be configured on npmjs.com.
@@ -60,7 +61,7 @@ jobs:
             packages=(datashader-wasm datashader-js)
           fi
           for pkg in "${packages[@]}"; do
-            npm test --workspace "$pkg"
+            npm test --workspace "@holoviz/$pkg"
           done
       # The CDN gets the tested build as npm packs it; --ignore-scripts skips the prepack rebuild.
       - name: Pack and stage CDN files
@@ -72,8 +73,8 @@ jobs:
           fi
           mkdir -p dist/npm
           for pkg in "${packages[@]}"; do
-            npm pack --ignore-scripts --workspace "$pkg" --pack-destination dist/npm
-            python3 scripts/cdn.py stage "$pkg" dist/npm/"$pkg"-*.tgz --out dist/cdn
+            npm pack --ignore-scripts --workspace "@holoviz/$pkg" --pack-destination dist/npm
+            python3 scripts/cdn.py stage "$pkg" dist/npm/holoviz-"$pkg"-*.tgz --out dist/cdn
           done
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             python3 scripts/cdn.py upload dist/cdn --tag "$GITHUB_REF_NAME" --dry-run
@@ -98,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: ${{ needs.check.outputs.package }}
-      url: https://www.npmjs.com/package/${{ needs.check.outputs.package }}
+      url: https://www.npmjs.com/package/@holoviz/${{ needs.check.outputs.package }}
     permissions:
       contents: read
       id-token: write
@@ -117,7 +118,7 @@ jobs:
         env:
           PACKAGE: ${{ needs.check.outputs.package }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish dist/npm/"$PACKAGE"-*.tgz --provenance --access public
+        run: npm publish dist/npm/holoviz-"$PACKAGE"-*.tgz --provenance --access public
 
   cdn:
     name: Upload ${{ needs.check.outputs.package }} to cdn.holoviz.org

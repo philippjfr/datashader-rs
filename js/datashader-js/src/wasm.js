@@ -13,7 +13,7 @@ export { WasmPoints };
  * the backend is first used.
  * @param {import('./wasm_backend.js').WasmBackendOptions} [options]
  */
-export function registerWasmBackend({ module = () => import('datashader-wasm'), ...options } = {}) {
+export function registerWasmBackend({ module = () => import('@holoviz/datashader-wasm'), ...options } = {}) {
   registerWasm({ module, ...options });
 }
 

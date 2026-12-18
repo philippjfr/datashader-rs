@@ -1,8 +1,8 @@
-import * as ds from "datashader-js"
-import type {Aggregate, How, Points, Reduction, ShadeOptions} from "datashader-js"
+import * as ds from "@holoviz/datashader-js"
+import type {Aggregate, How, Points, Reduction, ShadeOptions} from "@holoviz/datashader-js"
 // Registers the wasm backend from the build with the .wasm embedded, so saved HTML needs no
 // extra request. It is compiled and instantiated only when the backend is first used.
-import "datashader-js/wasm-inline"
+import "@holoviz/datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"

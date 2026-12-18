@@ -1,4 +1,4 @@
-import {Aggregate, Selection, select} from "datashader-js"
+import {Aggregate, Selection, select} from "@holoviz/datashader-js"
 import type {DatashaderRenderer} from "./datashader_renderer"
 import type {LocalIndex} from "./row_queries"
 
