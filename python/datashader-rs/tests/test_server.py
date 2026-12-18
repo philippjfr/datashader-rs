@@ -241,6 +241,69 @@ def test_float32_columns_match_float64_mapping(df):
     np.testing.assert_array_equal(got, canvas().points(f32, "x", "y", ds.count()).values)
 
 
+@pytest.mark.parametrize("origin", [None, "min"])
+@pytest.mark.parametrize("reduction,column", [("count", None), ("count_cat", "cat"), ("mean", "v")])
+def test_overlay_intersects_resident_predicates(df, origin, reduction, column):
+    ids = np.arange(len(df), dtype=np.int64) % 4 + 900_000_000
+    svc = AggregationService(df.x, df.y, {"v": df.v, "cat": df.cat}, origin=origin, predicate_columns={"id": ids})
+    predicates = [
+        dict(field="lng", op="range", values=[-1, 2]),
+        dict(field="lat", op="range", values=[1, 3]),
+        dict(field="v", op="range", values=[0, None], closed="neither"),
+        dict(field="cat", op="in", values=["b", "d"]),
+        dict(field="id", op="in", values=[900_000_001]),
+    ]
+    req = dict(request(reduction, column), predicates=predicates, x="lng", y="lat")
+    mask = df.x.between(-1, 2) & df.y.between(1, 3) & (df.v > 0) & df.cat.isin(["b", "d"]) & (ids == 900_000_001)
+    expected = svc.aggregate(req, mask=mask)
+    overlay, meta = decode_aggregate(svc.handle_overlay(req))
+    assert meta["id"] == req["id"]
+    np.testing.assert_allclose(overlay, expected, equal_nan=True)
+
+
+def test_range_predicate_uses_original_precision_on_float32_plot():
+    x = np.arange(2, dtype=np.float32)
+    columns = {"speed": np.array([1.0, 1.0 + 1e-9])}
+    svc = AggregationService(x, x, columns, predicate_columns=columns)
+    speed = dict(field="speed", op="range", values=[None, 1.0])
+    assert svc.select_predicates([speed]).to_indices().tolist() == [0]
+
+
+def test_within_excludes_polygon_edges_and_respects_other_ranges():
+    svc = AggregationService([0, 1, 2, 1, 1], [1, 1, 1, 0, 2])
+    shape = {"type": "Polygon", "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]]}
+    within = dict(field="x", y="y", op="within", values=[shape])
+    assert svc.select_predicates([within]).to_indices().tolist() == [1]
+    left = dict(field="x", op="range", values=[0, 1], closed="left")
+    assert svc.select_predicates([left, within]).none()
+    assert svc.select_predicates([left]).to_indices().tolist() == [0]
+    multi = dict(type="MultiPolygon", coordinates=[shape["coordinates"], [[[10, 10], [10, 12], [12, 12], [10, 10]]]])
+    assert svc.select_predicates([dict(within, values=[multi])]).to_indices().tolist() == [1]
+    assert svc.select_predicates([dict(field="x", op="in", values=[])]).none()
+    right = dict(field="x", op="range", values=[0, 2], closed="right")
+    assert svc.select_predicates([left, right]).none()
+
+
+@pytest.mark.parametrize("index", ["grid", "hilbert"])
+@pytest.mark.parametrize(
+    "shape, expected",
+    [
+        (dict(type="Box", coordinates=[[1, 0], [2, 1]]), [1, 2, 3, 5]),
+        (dict(type="Circle", coordinates=[1, 1], radius=1), [0, 1, 2, 3, 4]),
+    ],
+)
+def test_within_includes_box_and_circle_edges(index, shape, expected):
+    # Include enough points outside both shapes to exercise multiple Hilbert cells.
+    x = np.array([0, 1, 2, 1, 1, 2] + [3] * 16, dtype=float)
+    y = np.array([1, 1, 1, 0, 2, 0] + [3] * 16, dtype=float)
+    rows = np.arange(len(x))
+    if index == "hilbert":
+        rows = RowOrder.hilbert(x, y).apply(rows)
+    svc = AggregationService(x[rows], y[rows], spatial_index=index)
+    within = dict(field="x", y="y", op="within", values=[shape])
+    assert sorted(rows[svc.select_predicates([within]).to_indices()]) == expected
+
+
 def test_mask_restricts_rows(df):
     mask = df["v"].to_numpy() > 0
     got = server.aggregate(

@@ -34,6 +34,7 @@ from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Ren
 from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
     MAX_LEN,
+    MAX_VERTICES,
     _bools,
     check_cell_request,
     check_hover_request,
@@ -66,6 +67,60 @@ SETS1TO3 = [
 ]  # fmt: skip
 
 log = logging.getLogger(__name__)
+
+
+def _number(value):
+    return isinstance(value, (int, float, np.integer, np.floating)) and math.isfinite(value)
+
+
+def _valid_shape(shape):
+    def point(pair):
+        return isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(_number, pair))
+
+    if not isinstance(shape, dict):
+        return False
+    kind, coords = shape.get("type"), shape.get("coordinates")
+    if not isinstance(coords, (list, tuple)) or not coords:
+        return False
+    if kind == "Box":
+        return len(coords) == 2 and all(map(point, coords))
+    if kind == "Circle":
+        radius = shape.get("radius")
+        return point(coords) and _number(radius) and radius >= 0
+    if kind not in ("Polygon", "MultiPolygon"):
+        return False
+    vertices = 0
+    for polygon in [coords] if kind == "Polygon" else coords:
+        if not isinstance(polygon, (list, tuple)) or not polygon:
+            return False
+        for ring in polygon:
+            if not isinstance(ring, (list, tuple)) or len(ring) < 3:
+                return False
+            vertices += len(ring)
+            if vertices > MAX_VERTICES or not all(map(point, ring)):
+                return False
+    return True
+
+
+def _validate_predicates(_renderer, predicates):
+    for p in predicates or ():
+        op, values = p.get("op"), p.get("values")
+        if not isinstance(p.get("field"), str) or not isinstance(values, (list, tuple)):
+            raise ValueError("a highlight predicate needs a field and a list of values")
+        if op == "range":
+            if len(values) != 2 or not all(v is None or _number(v) for v in values):
+                raise ValueError("a highlight range needs two numeric or null bounds")
+            if p.get("closed", "both") not in ("both", "left", "right", "neither"):
+                raise ValueError("invalid highlight range closure")
+        elif op == "in":
+            if not all(isinstance(v, str) or _number(v) for v in values):
+                raise ValueError("highlight members must be strings or numbers")
+        elif op == "within":
+            if not isinstance(p.get("y"), str) or len(values) != 1 or not _valid_shape(values[0]):
+                raise ValueError(f"within highlight needs y and one valid shape (at most {MAX_VERTICES} vertices)")
+        else:
+            return False
+    return True
 
 
 def categorical_codes(values, categories=None):
@@ -435,6 +490,13 @@ class DatashaderRenderer(Renderer):
         help="Draw the selected rows over the others when there is a selection. Needs the rows in the browser "
         "(client mode) on a backend that can mask them (WebGPU or WASM); otherwise all rows are drawn alike.",
     )
+    highlight_predicates = Nullable(
+        List(Dict(String, Any)),
+        help="Highlight rows matching every range, within or in predicate, including this chart's own. "
+        "In server mode row predicates require on_aggregate_request(..., overlay=service.handle_overlay). "
+        "Set [] before the first frame to keep category counts for legend highlights. None uses selection instead.",
+    ).asserts(_validate_predicates, "highlight predicate op must be range, in or within")
+    overlay_response = Nullable(Bytes, help="Selected-only aggregate for the current base frame in server mode.")
     selection_color = Nullable(
         Color, help="Colour of the selected rows; None shades them with cmap (or color_key) as usual."
     )
@@ -492,7 +554,14 @@ class DatashaderRenderer(Renderer):
     # Not on_change: a Python callback makes every standalone output (save, file_html,
     # json_item) warn that Python callbacks cannot work there.
     def __setattr__(self, name, value):
+        # Bokeh suppresses change events for equal assignments. Reapplying a failed
+        # brush must still retry, without rerunning successful or pending overlays.
+        previous = None
+        if name == "highlight_predicates" and getattr(self, "_overlay_base", None) is not None:
+            previous = self.highlight_predicates
         super().__setattr__(name, value)
+        if previous and self.highlight_predicates is previous and self._overlay_request is None:
+            self._update_overlay()
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
         if name in ("points_renderer", "source") and getattr(self, "_initialized", False):
@@ -561,7 +630,7 @@ class DatashaderRenderer(Renderer):
         palette = getattr(bokeh.palettes, f"{cmap[:1].upper()}{cmap[1:]}256", None)
         return palette[-1] if palette else "black"
 
-    def on_aggregate_request(self, callback, *, background: bool = False, preview=None, unlocked=None):
+    def on_aggregate_request(self, callback, *, background: bool = False, preview=None, unlocked=None, overlay=None):
         """Answers the browser's aggregate requests in server mode with ``callback(request)``.
 
         ``callback`` gets the request dict and returns an aggregate for its ranges and size:
@@ -578,6 +647,11 @@ class DatashaderRenderer(Renderer):
         ignored. The dict also has ``column``, the column the reduction reads (``category``
         for count_cat, entropy and purity, otherwise ``values``), so ``datashader_rs.AggregationService.handle``
         can answer it.
+
+        With ``overlay=service.handle_overlay``, changes to ``highlight_predicates`` request
+        only the selected rows on the same canvas. The overlay callback receives the checked
+        request plus ``x``, ``y`` and ``predicates``. Membership of the displayed categories
+        is handled by the browser from the counts, so it never calls either callback.
 
         With ``background=True`` in a Bokeh server session, ``callback`` runs on a worker
         thread, so the session keeps handling events while it aggregates, and one request is
@@ -608,6 +682,12 @@ class DatashaderRenderer(Renderer):
         exits and returns None if the changes were handed to the socket or to Bokeh, or an
         async function that returns once changes queued behind earlier writes are written.
         """
+        self._overlay_callback = overlay
+        self._overlay_base = None
+        self._pending_base = None
+        self._overlay_request = None
+        if overlay is not None and self.highlight_predicates is None:
+            self.highlight_predicates = []
         self._aggregate_callback = callback
         self._aggregate_background = background
         self._preview_callback = preview
@@ -615,6 +695,7 @@ class DatashaderRenderer(Renderer):
         if not getattr(self, "_aggregate_watching", False):
             self._aggregate_watching = True
             self.on_change("aggregate_request", lambda attr, old, new: self._answer(new))
+            self.on_change("highlight_predicates", lambda attr, old, new: self._update_overlay())
             self.on_change("transfer", lambda attr, old, new: self._record_transfer(new))
 
     def on_aggregate_answered(self, callback):
@@ -782,9 +863,11 @@ class DatashaderRenderer(Renderer):
             "column": column,
         }
         ncat = len(mine["categories"] or ())
-        if mine["agg"] == "count_cat" and self.shading != "mix" and request.get("summary") == self.shading:
+        # A legend change must be answerable locally, even with many categories.
+        summary = request.get("summary") if self.highlight_predicates is None else None
+        if mine["agg"] == "count_cat" and self.shading != "mix" and summary == self.shading:
             checked["summary"] = self.shading
-        elif request.get("summary") == "color_sum" and self._color_sums_allowed(request, ncat, width, height):
+        elif summary == "color_sum" and self._color_sums_allowed(request, ncat, width, height):
             checked["summary"] = "color_sum"
             checked["color_key"] = [[int(v) for v in c] for c in request["color_key"]]
         raw_codecs = request.get("codecs")
@@ -846,6 +929,10 @@ class DatashaderRenderer(Renderer):
         request = self._checked_request(request)
         if request is None:
             return
+        # A new canvas supersedes an overlay in flight. While the base is pending,
+        # selections replace one another without preempting the base computation.
+        self._pending_base = request
+        self._overlay_base = self._overlay_request = None
         self._request_times[request["id"]] = received
         while len(self._request_times) > 4 * TRANSFER_SAMPLES:
             self._request_times.popitem(last=False)
@@ -892,9 +979,10 @@ class DatashaderRenderer(Renderer):
         if result is None:
             return None
         rid = request.get("id")
-        self._answer_seconds[rid] = seconds
-        while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
-            self._answer_seconds.popitem(last=False)
+        if seconds is not None:
+            self._answer_seconds[rid] = seconds
+            while len(self._answer_seconds) > 4 * TRANSFER_SAMPLES:
+                self._answer_seconds.popitem(last=False)
         if isinstance(result, bytes | bytearray | memoryview):
             buf = self._encoded_answer(result, request)
         else:
@@ -925,7 +1013,47 @@ class DatashaderRenderer(Renderer):
         if received is not None:
             self.aggregate_timing = {"id": rid, "ms": round((time.perf_counter() - received) * 1000, 2)}
 
+    def _update_overlay(self):
+        if self._overlay_callback is None or self._overlay_base is None:
+            return
+        predicates = [
+            p
+            for p in self.highlight_predicates or ()
+            if not (self.agg == "count_cat" and p["field"] == self.category and p["op"] == "in")
+        ]
+        if self._overlay_request is not None and self._overlay_request["predicates"] == predicates:
+            return
+        if not predicates:
+            self._overlay_request = None
+            state = getattr(self, "_background", None)
+            if state and state["waiting"] and "predicates" in state["waiting"][0]:
+                state["waiting"] = None
+            self.overlay_response = None
+            return
+        request = dict(self._overlay_base, predicates=predicates, x=self.x, y=self.y)
+        self._overlay_request = request
+        doc = self.document
+        if self._aggregate_background and doc is not None and doc.session_context is not None:
+            self._queue_answer(doc, request, self._overlay_callback)
+        else:
+            try:
+                result = self._overlay_callback(request)
+            except Exception:
+                log.exception("DatashaderRenderer: overlay callback failed for request %s", request.get("id"))
+                result = None
+            self._set_overlay(request, result)
+
+    def _set_overlay(self, request, result):
+        if request is self._overlay_request:
+            if result is None:
+                self._overlay_request = None
+            self.overlay_response = self._response_bytes(request, result, None)
+
     def _answered(self, request):
+        # An unlocked write can finish after the next base has already queued.
+        if getattr(self, "_overlay_callback", None) is not None and request is self._pending_base:
+            self._overlay_base = request
+            self._update_overlay()
         for callback in getattr(self, "_answered_callbacks", ()):
             callback(request)
 
@@ -966,6 +1094,10 @@ class DatashaderRenderer(Renderer):
                 return
             gated = False
             try:
+                if "predicates" in request:
+                    # _set_overlay checks request identity; stage_counts tracks only base frames.
+                    self._set_overlay(request, result)
+                    return
                 if state["waiting"] is not None:
                     # A newer request is waiting: this view is already left, so its bytes are not sent.
                     self.stage_counts["dropped"] += 1
