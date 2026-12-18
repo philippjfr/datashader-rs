@@ -1,7 +1,7 @@
-"""Box and lasso select tools that select the rows of DatashaderRenderers."""
+"""Selection tools for DatashaderRenderers."""
 
 from bokeh.core.properties import Auto, Either, Instance, List
-from bokeh.models import BoxSelectTool, LassoSelectTool
+from bokeh.models import BoxSelectTool, LassoSelectTool, TapTool
 
 from .renderer import DatashaderRenderer
 
@@ -20,6 +20,10 @@ class DatashaderBoxSelectTool(BoxSelectTool):
     inverts it. With the points in the browser the selection is computed there, otherwise
     the renderer asks the server (``DatashaderRenderer.on_selection_request``).
 
+    With ``selection_policy="geometry"`` the renderer reports only the finished gesture
+    and mode in ``selection_geometry``. The outline shows only the latest gesture, even in
+    append, intersect, subtract or xor mode. Escape clears the region. Invert requires a mask.
+
     Bokeh's own BoxSelectTool also selects on DatashaderRenderers, but always replaces the
     selection and cannot clear it.
     """
@@ -33,6 +37,18 @@ class DatashaderLassoSelectTool(LassoSelectTool):
     """A LassoSelectTool that also selects the rows of DatashaderRenderers.
 
     Behaves as ``DatashaderBoxSelectTool`` with a lasso.
+    """
+
+    __view_module__ = "datashader_bokeh"
+
+    datashader_renderers = Either(Auto, List(Instance(DatashaderRenderer)), default="auto", help=_RENDERERS_HELP)
+
+
+class DatashaderTapTool(TapTool):
+    """Report the nearest row for renderers with ``selection_policy="geometry"``.
+
+    Like Bokeh's TapTool, the default mode is toggle (reported as xor). Set
+    ``mode="replace"`` for a single selection. Shift appends.
     """
 
     __view_module__ = "datashader_bokeh"

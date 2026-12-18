@@ -1,8 +1,9 @@
 import {BoxSelectTool, BoxSelectToolView} from "@bokehjs/models/tools/gestures/box_select_tool"
 import {LassoSelectTool, LassoSelectToolView} from "@bokehjs/models/tools/gestures/lasso_select_tool"
+import {TapTool, TapToolView} from "@bokehjs/models/tools/gestures/tap_tool"
 import type {PlotView} from "@bokehjs/models/plots/plot"
 import type {DataRenderer} from "@bokehjs/models/renderers/data_renderer"
-import type {Geometry as ScreenGeometry} from "@bokehjs/core/geometry"
+import type {Geometry as ScreenGeometry, PointGeometry} from "@bokehjs/core/geometry"
 import type {SelectionMode} from "@bokehjs/core/enums"
 import type * as p from "@bokehjs/core/properties"
 
@@ -52,12 +53,16 @@ function glyph_targets(plot_view: PlotView, renderers: DataRenderer[]): DataRend
   return points.size == 0 ? renderers : renderers.filter((r) => !points.has(r))
 }
 
-// What both tools add to Bokeh's: the final geometry goes to each target DatashaderRenderer
+function select_mode(mode: SelectionMode): SelectMode {
+  return mode == "toggle" ? "xor" : mode
+}
+
+// What both region tools add to Bokeh's: the final geometry goes to each target DatashaderRenderer
 // with the tool's mode (Bokeh's SelectionGeometry event carries no mode), and the tool's clear
 // and invert reach them too. Glyph renderers are selected as by the base tool.
-function select(plot_view: PlotView, target: Target, geometry: ScreenGeometry, final: boolean, mode: SelectionMode,
-                base: () => void): void {
-  const views = target_views(plot_view, target)
+function select(plot_view: PlotView, tool: DatashaderBoxSelectTool | DatashaderLassoSelectTool,
+                geometry: ScreenGeometry, final: boolean, mode: SelectionMode, base: () => void): void {
+  const views = target_views(plot_view, tool.datashader_renderers)
   // The base tool's SelectionGeometry event would select again in replace mode, and would
   // select on the DatashaderRenderers left out of datashader_renderers.
   tool_selecting.renderers = new Set(plot_view.model.renderers.filter((r) => r instanceof DatashaderRenderer))
@@ -68,10 +73,9 @@ function select(plot_view: PlotView, target: Target, geometry: ScreenGeometry, f
   }
   const geom = final ? data_geometry(plot_view, geometry) : null
   if (geom != null) {
-    // "toggle" is the tap tool's; region tools never pass it.
-    const m: SelectMode = mode == "toggle" ? "xor" : mode
+    const visuals = plot_view.views.find_one(tool.overlay)?.visuals
     for (const view of views) {
-      void view.select_geometry(geom, m)
+      void view.select_geometry(geom, select_mode(mode), visuals)
     }
   }
 }
@@ -84,7 +88,7 @@ export class DatashaderBoxSelectToolView extends BoxSelectToolView {
   }
 
   override _select(geometry: ScreenGeometry, final: boolean, mode: SelectionMode): void {
-    select(this.plot_view, this.model.datashader_renderers, geometry, final, mode, () => super._select(geometry, final, mode))
+    select(this.plot_view, this.model, geometry, final, mode, () => super._select(geometry, final, mode))
   }
 
   override _clear_selection(): void {
@@ -110,7 +114,7 @@ export class DatashaderLassoSelectToolView extends LassoSelectToolView {
   }
 
   override _select(geometry: ScreenGeometry, final: boolean, mode: SelectionMode): void {
-    select(this.plot_view, this.model.datashader_renderers, geometry, final, mode, () => super._select(geometry, final, mode))
+    select(this.plot_view, this.model, geometry, final, mode, () => super._select(geometry, final, mode))
   }
 
   override _clear_selection(): void {
@@ -125,6 +129,55 @@ export class DatashaderLassoSelectToolView extends LassoSelectToolView {
     for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
       view.invert_selection()
     }
+  }
+}
+
+export class DatashaderTapToolView extends TapToolView {
+  declare model: DatashaderTapTool
+
+  override get computed_renderers(): DataRenderer[] {
+    return glyph_targets(this.plot_view, super.computed_renderers)
+  }
+
+  protected override _select(geometry: PointGeometry, final: boolean, mode: SelectionMode): void {
+    super._select(geometry, final, mode)
+    for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
+      if (view.model.visible && view.model.selection_policy == "geometry") {
+        void view.select_tap(geometry, select_mode(mode))
+      }
+    }
+  }
+
+  override _clear_selection(): void {
+    super._clear_selection()
+    for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
+      if (view.model.selection_policy == "geometry") {
+        view.clear_selection()
+      }
+    }
+  }
+}
+
+export namespace DatashaderTapTool {
+  export type Attrs = p.AttrsOf<Props>
+  export type Props = TapTool.Props & {
+    datashader_renderers: p.Property<Target>
+  }
+}
+
+export interface DatashaderTapTool extends DatashaderTapTool.Attrs {}
+
+export class DatashaderTapTool extends TapTool {
+  declare properties: DatashaderTapTool.Props
+  declare __view_type__: DatashaderTapToolView
+
+  static override __module__ = "datashader_bokeh"
+
+  static {
+    this.prototype.default_view = DatashaderTapToolView
+    this.define<DatashaderTapTool.Props>(({List, Or, Ref, Auto}) => ({
+      datashader_renderers: [ Or(List(Ref(DatashaderRenderer)), Auto), "auto" ],
+    }))
   }
 }
 

@@ -29,7 +29,8 @@ from bokeh.core.properties import (
     Tuple,
 )
 from bokeh.document import without_document_lock
-from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Renderer
+from bokeh.events import LegendItemClick
+from bokeh.models import ColumnDataSource, CustomJS, GlyphRenderer, LinearColorMapper, Renderer
 
 from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
@@ -468,6 +469,23 @@ class DatashaderRenderer(Renderer):
         "bytes (the aggregate and any rows sent with it) and ms, from sending the request to the last byte. "
         "``measured_bandwidth`` turns these into the throughput the budget plans with.",
     )
+    selection_policy = Enum(
+        "mask",
+        "geometry",
+        help="'mask' selects rows. 'geometry' reports gestures in selection_geometry instead, without "
+        "computing or transferring a mask. Taps use the row hover lookup and hover_columns.",
+    )
+    selection_geometry = Readonly(
+        Nullable(Dict(String, Any)),
+        default=None,
+        help="Last gesture with selection_policy='geometry': id, mode and geometry (rect, poly, tap or "
+        "legend), or None on clear. Coordinates are in data units with x0 <= x1 and y0 <= y1 for boxes. "
+        "The renderer draws the latest box or lasso while show_selection is true, including in server mode.",
+    )
+    geometry_clear_id = Int(
+        default=0,
+        help="Incremented by clear_selection_geometry to cancel pending taps even without a brush.",
+    )
     selection = Nullable(
         Bytes,
         help="The current selection as a bitmask over the rows, in the selection wire format v1 "
@@ -498,7 +516,8 @@ class DatashaderRenderer(Renderer):
     ).asserts(_validate_predicates, "highlight predicate op must be range, in or within")
     overlay_response = Nullable(Bytes, help="Selected-only aggregate for the current base frame in server mode.")
     selection_color = Nullable(
-        Color, help="Colour of the selected rows; None shades them with cmap (or color_key) as usual."
+        Color,
+        help="Colour of selected rows or brush. None uses the colormap for rows and the tool overlay for brushes.",
     )
     nonselection_color = Nullable(
         Color, help="Colour of the rows that are not selected; None shades them with cmap (or color_key)."
@@ -517,7 +536,7 @@ class DatashaderRenderer(Renderer):
     )
     hover_columns = Nullable(
         List(String),
-        help="Columns whose values a row hover may show. In server mode only these leave the server; "
+        help="Columns whose values a row hover or tap may show. In server mode only these leave the server; "
         "None allows none, so only the row number is shown.",
     )
     points_renderer = Nullable(
@@ -711,6 +730,28 @@ class DatashaderRenderer(Renderer):
             self._answered_callbacks = []
         self._answered_callbacks.append(callback)
 
+    def clear_selection_geometry(self):
+        """Clear the reported gesture and drawn region, including any pending tap."""
+        self.geometry_clear_id += 1
+        self.set_from_json("selection_geometry", None)
+
+    def link_legend(self, legend):
+        """Report clicks on a Bokeh legend with one item per category in selection_geometry.
+
+        Use selection_policy='geometry' and legend_label matching each category name.
+        A legend_field item shared by several labels cannot identify the clicked label.
+        """
+        # Bokeh deduplicates callbacks by identity on each legend.
+        if not hasattr(self, "_legend_callback"):
+            self._legend_callback = CustomJS(
+                args={"renderer": self},
+                code="""
+                const labels = cb_obj.item.get_labels_list_from_label_prop()
+                if (labels.length == 1) renderer.select_category(labels[0])
+                """,
+            )
+        legend.js_on_event(LegendItemClick, self._legend_callback)
+
     def on_selection_request(self, callback):
         """Answers the browser's selection requests (server mode) with ``callback(request)``.
 
@@ -767,7 +808,7 @@ class DatashaderRenderer(Renderer):
 
     def _answer_selection(self, request):
         callback = getattr(self, "_selection_callback", None)
-        if request is None or callback is None:
+        if self.selection_policy == "geometry" or request is None or callback is None:
             return
         try:
             request = check_selection_request(request)
@@ -806,6 +847,7 @@ class DatashaderRenderer(Renderer):
         callback = getattr(self, "_hover_callback", None)
         if request is None or callback is None:
             return
+        tap = isinstance(request, dict) and request.get("tap") is True
         try:
             request = check_hover_request(request, self.hover_columns)
         except ValueError as e:
@@ -813,7 +855,10 @@ class DatashaderRenderer(Renderer):
             return
         result = callback(request)
         rows = {"rows": []} if result is None else result
-        self.hover_response = hover_response(request["id"], rows, self.hover_columns)
+        response = hover_response(request["id"], rows, self.hover_columns)
+        if tap:
+            response["tap"] = True
+        self.hover_response = response
 
     def _answer_cell(self, request):
         callback = getattr(self, "_cells_callback", None)

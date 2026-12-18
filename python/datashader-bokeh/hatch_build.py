@@ -40,6 +40,7 @@ EXT_INPUTS = [
     "datashader_labels.ts",
     "datashader_select_tools.ts",
     "row_queries.ts",
+    "selection_geometry.ts",
     "frame_budget.ts",
     "package.json",
     "tsconfig.json",
