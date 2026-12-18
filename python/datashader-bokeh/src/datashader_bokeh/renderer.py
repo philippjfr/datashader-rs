@@ -34,6 +34,7 @@ from bokeh.models import ColumnDataSource, GlyphRenderer, LinearColorMapper, Ren
 from .capabilities import Bandwidth, ClientCapabilities
 from .selection import (
     MAX_LEN,
+    MAX_VERTICES,
     _bools,
     check_cell_request,
     check_hover_request,
@@ -66,6 +67,60 @@ SETS1TO3 = [
 ]  # fmt: skip
 
 log = logging.getLogger(__name__)
+
+
+def _number(value):
+    return isinstance(value, (int, float, np.integer, np.floating)) and math.isfinite(value)
+
+
+def _valid_shape(shape):
+    def point(pair):
+        return isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(_number, pair))
+
+    if not isinstance(shape, dict):
+        return False
+    kind, coords = shape.get("type"), shape.get("coordinates")
+    if not isinstance(coords, (list, tuple)) or not coords:
+        return False
+    if kind == "Box":
+        return len(coords) == 2 and all(map(point, coords))
+    if kind == "Circle":
+        radius = shape.get("radius")
+        return point(coords) and _number(radius) and radius >= 0
+    if kind not in ("Polygon", "MultiPolygon"):
+        return False
+    vertices = 0
+    for polygon in [coords] if kind == "Polygon" else coords:
+        if not isinstance(polygon, (list, tuple)) or not polygon:
+            return False
+        for ring in polygon:
+            if not isinstance(ring, (list, tuple)) or len(ring) < 3:
+                return False
+            vertices += len(ring)
+            if vertices > MAX_VERTICES or not all(map(point, ring)):
+                return False
+    return True
+
+
+def _validate_predicates(_renderer, predicates):
+    for p in predicates or ():
+        op, values = p.get("op"), p.get("values")
+        if not isinstance(p.get("field"), str) or not isinstance(values, (list, tuple)):
+            raise ValueError("a highlight predicate needs a field and a list of values")
+        if op == "range":
+            if len(values) != 2 or not all(v is None or _number(v) for v in values):
+                raise ValueError("a highlight range needs two numeric or null bounds")
+            if p.get("closed", "both") not in ("both", "left", "right", "neither"):
+                raise ValueError("invalid highlight range closure")
+        elif op == "in":
+            if not all(isinstance(v, str) or _number(v) for v in values):
+                raise ValueError("highlight members must be strings or numbers")
+        elif op == "within":
+            if not isinstance(p.get("y"), str) or len(values) != 1 or not _valid_shape(values[0]):
+                raise ValueError(f"within highlight needs y and one valid shape (at most {MAX_VERTICES} vertices)")
+        else:
+            return False
+    return True
 
 
 def categorical_codes(values, categories=None):
@@ -438,8 +493,9 @@ class DatashaderRenderer(Renderer):
     highlight_predicates = Nullable(
         List(Dict(String, Any)),
         help="Highlight rows matching every range, within or in predicate, including this chart's own. "
+        "In server mode row predicates require on_aggregate_request(..., overlay=service.handle_overlay). "
         "Set [] before the first frame to keep category counts for legend highlights. None uses selection instead.",
-    )
+    ).asserts(_validate_predicates, "highlight predicate op must be range, in or within")
     overlay_response = Nullable(Bytes, help="Selected-only aggregate for the current base frame in server mode.")
     selection_color = Nullable(
         Color, help="Colour of the selected rows; None shades them with cmap (or color_key) as usual."
@@ -498,7 +554,14 @@ class DatashaderRenderer(Renderer):
     # Not on_change: a Python callback makes every standalone output (save, file_html,
     # json_item) warn that Python callbacks cannot work there.
     def __setattr__(self, name, value):
+        # Bokeh suppresses change events for equal assignments. Reapplying a failed
+        # brush must still retry, without rerunning successful or pending overlays.
+        previous = None
+        if name == "highlight_predicates" and getattr(self, "_overlay_base", None) is not None:
+            previous = self.highlight_predicates
         super().__setattr__(name, value)
+        if previous and self.highlight_predicates is previous and self._overlay_request is None:
+            self._update_overlay()
         if name in ("category", "source") and getattr(self, "_initialized", False):
             self._encode_categories()
         if name in ("points_renderer", "source") and getattr(self, "_initialized", False):
@@ -973,10 +1036,17 @@ class DatashaderRenderer(Renderer):
         if self._aggregate_background and doc is not None and doc.session_context is not None:
             self._queue_answer(doc, request, self._overlay_callback)
         else:
-            self._set_overlay(request, self._overlay_callback(request))
+            try:
+                result = self._overlay_callback(request)
+            except Exception:
+                log.exception("DatashaderRenderer: overlay callback failed for request %s", request.get("id"))
+                result = None
+            self._set_overlay(request, result)
 
     def _set_overlay(self, request, result):
         if request is self._overlay_request:
+            if result is None:
+                self._overlay_request = None
             self.overlay_response = self._response_bytes(request, result, None)
 
     def _answered(self, request):
@@ -1024,12 +1094,13 @@ class DatashaderRenderer(Renderer):
                 return
             gated = False
             try:
+                if "predicates" in request:
+                    # _set_overlay checks request identity; stage_counts tracks only base frames.
+                    self._set_overlay(request, result)
+                    return
                 if state["waiting"] is not None:
                     # A newer request is waiting: this view is already left, so its bytes are not sent.
                     self.stage_counts["dropped"] += 1
-                    return
-                if "predicates" in request:
-                    self._set_overlay(request, result)
                     return
                 buf = self._response_bytes(request, result, seconds)
                 if buf is None:

@@ -426,7 +426,9 @@ class AggregationService:
 
     ``predicate_columns`` holds additional numeric columns for ``select_predicates`` and
     ``handle_overlay`` without casting them to the coordinate dtype. Use it for integer
-    identifiers such as MMSI numbers when the coordinates are float32.
+    identifiers such as MMSI numbers or float64 range columns on float32 plots.
+    For a field in both mappings, predicates use the original precision in
+    ``predicate_columns`` and aggregates use the converted values in ``columns``.
 
     ``origin`` makes the aggregates identical to the browser's: ``"min"`` (the data minimum,
     as datashader.js picks it) or an ``(x, y)`` pair. The float32 offsets of the coordinates
@@ -897,7 +899,7 @@ class AggregationService:
         return Selection.from_words(len(self), words)
 
     def select_predicates(self, predicates, *, x="x", y="y") -> Selection:
-        """Intersect range, membership and polygon predicates on resident columns.
+        """Intersect range, membership and spatial predicates on resident columns.
 
         Coordinate names refer to the index. Other fields name value, categorical or
         predicate-only columns. Categorical members are labels, not dictionary indices.
@@ -912,9 +914,19 @@ class AggregationService:
             name, op, args = p["field"], p["op"], p["values"]
             if op == "within":
                 (shape,) = args
-                if (name, p["y"]) != (x, y) or shape["type"] not in ("Polygon", "MultiPolygon"):
-                    raise ValueError("within needs a polygon on the indexed coordinates")
-                words = self.index.select_polygon(shape["coordinates"], strict=True)
+                if (name, p["y"]) != (x, y):
+                    raise ValueError("within needs the indexed coordinates")
+                kind, coords = shape["type"], shape["coordinates"]
+                if kind == "Box":
+                    (x0, y0), (x1, y1) = coords
+                    words = self.index.select_box((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
+                elif kind == "Circle":
+                    cx, cy = coords
+                    words = self.index.select_radius(cx, cy, shape["radius"])
+                elif kind in ("Polygon", "MultiPolygon"):
+                    words = self.index.select_polygon(coords, strict=True)
+                else:
+                    raise ValueError(f"unknown within shape {kind!r}")
                 region = Selection.from_words(len(self), words)
                 spatial = region if spatial is None else spatial & region
             elif op == "range":

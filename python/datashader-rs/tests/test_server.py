@@ -261,6 +261,14 @@ def test_overlay_intersects_resident_predicates(df, origin, reduction, column):
     np.testing.assert_allclose(overlay, expected, equal_nan=True)
 
 
+def test_range_predicate_uses_original_precision_on_float32_plot():
+    x = np.arange(2, dtype=np.float32)
+    columns = {"speed": np.array([1.0, 1.0 + 1e-9])}
+    svc = AggregationService(x, x, columns, predicate_columns=columns)
+    speed = dict(field="speed", op="range", values=[None, 1.0])
+    assert svc.select_predicates([speed]).to_indices().tolist() == [0]
+
+
 def test_within_excludes_polygon_edges_and_respects_other_ranges():
     svc = AggregationService([0, 1, 2, 1, 1], [1, 1, 1, 0, 2])
     shape = {"type": "Polygon", "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]]}
@@ -274,6 +282,26 @@ def test_within_excludes_polygon_edges_and_respects_other_ranges():
     assert svc.select_predicates([dict(field="x", op="in", values=[])]).none()
     right = dict(field="x", op="range", values=[0, 2], closed="right")
     assert svc.select_predicates([left, right]).none()
+
+
+@pytest.mark.parametrize("index", ["grid", "hilbert"])
+@pytest.mark.parametrize(
+    "shape, expected",
+    [
+        (dict(type="Box", coordinates=[[1, 0], [2, 1]]), [1, 2, 3, 5]),
+        (dict(type="Circle", coordinates=[1, 1], radius=1), [0, 1, 2, 3, 4]),
+    ],
+)
+def test_within_includes_box_and_circle_edges(index, shape, expected):
+    # Include enough points outside both shapes to exercise multiple Hilbert cells.
+    x = np.array([0, 1, 2, 1, 1, 2] + [3] * 16, dtype=float)
+    y = np.array([1, 1, 1, 0, 2, 0] + [3] * 16, dtype=float)
+    rows = np.arange(len(x))
+    if index == "hilbert":
+        rows = RowOrder.hilbert(x, y).apply(rows)
+    svc = AggregationService(x[rows], y[rows], spatial_index=index)
+    within = dict(field="x", y="y", op="within", values=[shape])
+    assert sorted(rows[svc.select_predicates([within]).to_indices()]) == expected
 
 
 def test_mask_restricts_rows(df):

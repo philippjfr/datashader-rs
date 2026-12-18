@@ -168,6 +168,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private base_layer: {grid: Aggregate, key: string, bitmap: ImageBitmap} | null = null
   private server_overlay: {id: number, grid: Aggregate} | null = null
   private client_overlay: {key: string, grid: Aggregate} | null = null
+  private legend_cache: {source: Aggregate, key: string, grid: Aggregate} | null = null
   private row_mask: {key: string, mask: ds.Selection} | null = null
   private data_revision = 0
   private result: Frame | null = null
@@ -1488,6 +1489,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.base_layer = null
     this.client_overlay?.grid.destroy()
     this.client_overlay = null
+    this.drop_legend()
     this.drop_sel_aggs()
   }
 
@@ -1537,8 +1539,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (m.highlight_predicates == null) {
       return null
     }
-    // Row predicates on the server take effect on receipt of their overlay.
-    const style = this.server ? split_predicates(m).legend : m.highlight_predicates
+    // Dim immediately on the first brush. Later row changes repaint on overlay receipt.
+    const {rows, legend} = split_predicates(m)
+    const style = this.server ? [rows.length != 0, legend] : m.highlight_predicates
     return [style, m.show_selection, m.selection_color, m.nonselection_color, m.nonselection_alpha]
   }
 
@@ -1581,7 +1584,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // Shades the selected rows over the others, which are drawn at nonselection_alpha (in
   // nonselection_color if set). The background is filled once, under both.
-  private async shade_selection(selected: Aggregate, unselected: Aggregate, opts: ShadeOptions): Promise<ImageBitmap> {
+  private async shade_selection(selected: Aggregate | null, unselected: Aggregate, opts: ShadeOptions): Promise<ImageBitmap> {
     const {model} = this
     const layer = async (aggregate: Aggregate, color: Color | null): Promise<ImageBitmap> => {
       let layer_opts: ShadeOptions = {...opts, background: null}
@@ -1607,8 +1610,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       cached?.bitmap.close()
       this.base_layer = {grid: unselected, key, bitmap: below}
     }
-    const above = await layer(selected, model.selection_color)
-    const canvas = new OffscreenCanvas(Math.max(above.width, below.width), Math.max(above.height, below.height))
+    const above = selected != null ? await layer(selected, model.selection_color) : null
+    const canvas = new OffscreenCanvas(Math.max(above?.width ?? 0, below.width), Math.max(above?.height ?? 0, below.height))
     const ctx = canvas.getContext("2d")!
     if (opts.background != null) {
       ctx.fillStyle = opts.background
@@ -1617,12 +1620,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     ctx.globalAlpha = model.nonselection_alpha
     // A layer that fell back to counts on the CPU may have been aggregated smaller.
     ctx.drawImage(below, 0, 0, canvas.width, canvas.height)
-    ctx.globalAlpha = 1
-    ctx.drawImage(above, 0, 0, canvas.width, canvas.height)
+    if (above != null) {
+      ctx.globalAlpha = 1
+      ctx.drawImage(above, 0, 0, canvas.width, canvas.height)
+      above.close()
+    }
     if (!cache) {
       below.close()
     }
-    above.close()
     return createImageBitmap(canvas)
   }
 
@@ -1701,6 +1706,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
+  private drop_legend(): void {
+    this.legend_cache?.grid.destroy()
+    this.legend_cache = null
+  }
+
   private async highlight(base: Aggregate, points: Points | null, view: View, size: [number, number] | null): Promise<Aggregate | null> {
     const {rows, legend} = split_predicates(this.model)
     let source = base
@@ -1724,8 +1734,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       }
     }
     if (legend.length != 0 && source.agg == "count_cat") {
-      return legend_layer(source, this.model.categories, legend)
+      const names = this.model.categories
+      const key = JSON.stringify([names, legend])
+      if (this.legend_cache?.source !== source || this.legend_cache.key != key) {
+        this.drop_legend()
+        this.legend_cache = {source, key, grid: await legend_layer(source, names, legend)}
+      }
+      return this.legend_cache.grid
     }
+    this.drop_legend()
     return source == base ? null : source
   }
 
@@ -2124,8 +2141,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (aggregate == null || sums_unshadable || (summary_shading != null && model.shading != summary_shading)) {
         return
       }
-      const highlight = model.show_selection && model.highlight_predicates?.length
-        ? await this.highlight(aggregate, points, view, size) : null
+      const highlighting = model.show_selection && (model.highlight_predicates?.length ?? 0) > 0
+      const highlight = highlighting ? await this.highlight(aggregate, points, view, size) : null
+      if (!highlighting) {
+        this.drop_legend()
+      }
       if (this.server) {
         aggregate = await this.frame_on_gpu(aggregate) ?? aggregate
       }
@@ -2148,7 +2168,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // asked for with a new color_key replaces them.
       const opts = this.server && aggregate.agg == "color_sum" ? {...this.shade_options(), colorKey: null} : this.shade_options()
       let bitmap: ImageBitmap
-      if (highlight != null) {
+      if (highlighting) {
+        // A new server base may arrive before its overlay. Draw only the dimmed layer until they match.
         bitmap = await this.shade_selection(highlight, aggregate, opts)
       } else if (this.sel_aggs != null) {
         const {selected, unselected} = this.sel_aggs

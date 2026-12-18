@@ -298,8 +298,8 @@ renderer.highlight_predicates = [
 
 The server sends the base once per canvas and only the selected aggregate as brushes move. A pan, zoom or resize requests a new base and reapplies the predicates. In client mode, put the columns in `source` instead and set `highlight_predicates=[]` up front. The browser does both aggregations.
 
-- `range` includes both endpoints by default. Set `closed` to `"left"`, `"right"` or `"neither"` to exclude one or both. Use `None` for an open end.
-- For a lasso, pass `{"field": "lon", "y": "lat", "op": "within", "values": [polygon]}` with a GeoJSON Polygon or MultiPolygon in data coordinates. Points on edges are excluded.
+- `range` includes both endpoints by default. Set `closed` to `"left"`, `"right"` or `"neither"` to exclude one or both. Use `None` for an open end. For float32 coordinates, pass float64 range columns in `predicate_columns` too, e.g. `predicate_columns={"speed": df["speed"]}`. Otherwise the server rounds value columns to float32 before comparing them to the endpoints.
+- `within` takes a shape in data coordinates, e.g. `{"field": "lon", "y": "lat", "op": "within", "values": [shape]}`. GeoJSON Polygon and MultiPolygon exclude points on edges. `{"type": "Box", "coordinates": [[x0, y0], [x1, y1]]}` and `{"type": "Circle", "coordinates": [x, y], "radius": r}` include their boundaries.
 - `in` accepts category labels or integer identifiers. Use `predicate_columns` to keep integer ids exact even with float32 coordinates. On the displayed category of a `count_cat` plot, membership only changes shading. This requires full per-category counts instead of summary planes, so the same byte budget may give a smaller image.
 
 Try [the speed and vessel type example](../../examples/bokeh/highlight.py) in either mode.
