@@ -34,10 +34,10 @@ APP = textwrap.dedent(
     import sys
     sys.path.insert(0, {tests!r})
     from bokeh.io import curdoc
-    from bokeh.models import ColumnDataSource
+    from bokeh.models import Button, ColumnDataSource
     from bokeh.plotting import figure
 
-    from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer
+    from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer, DatashaderTapTool
     import numpy as np
     import server_stub
 
@@ -63,9 +63,21 @@ APP = textwrap.dedent(
         r = DatashaderRenderer(source=ColumnDataSource(data), x="x", y="y", backend="wasm")
     fig.renderers.append(r)
     if "geometry" in args:
+        fig.add_tools(DatashaderTapTool(datashader_renderers=[r], mode="replace"))
+        fig.toolbar.active_tap = None
+        box.overlay.fill_color = "red"
+        box.overlay.fill_alpha = 0.5
         r.selection_policy = "geometry"
         r.hover_columns = ["vessel", "name"]
-        r.on_hover_request(lambda request: server_stub.nearest_rows(data, request))
+        if "service" in args:
+            from datashader_rs import AggregationService
+            service = AggregationService(data["x"], data["y"], dict(vessel=data["vessel"]))
+            r.on_hover_request(service.nearest_rows)
+        elif "delayed" not in args:
+            r.on_hover_request(lambda request: server_stub.nearest_rows(data, request))
+        clear = Button(label="Clear brush")
+        clear.on_click(lambda: r.clear_selection_geometry())
+        curdoc().add_root(clear)
         r.category = "kind"
         r.categories = ["Boat", "Ferry"]
         for name in r.categories:
@@ -226,16 +238,15 @@ def test_geometry_reaches_python_without_selecting_rows(browser, tools_server, m
             )
             return json.loads(pg.evaluate("window.__ds().view.model.tags[0]"))
 
-        pg.mouse.click(*point(-3, 3))
-        miss = report("tap")["geometry"]
-        assert miss["row"] is None and miss["keys"] == {}
-        drag(pg, [point(1, -2), point(-3, 2)], ["Shift"])
+        drag(pg, [point(1, 2), point(-3, -2)], ["Shift"])
         box = report("rect")
         assert box["mode"] == "append"
-        assert check_selection_request(box)["x_range"] == pytest.approx((-3, 1), abs=0.03)
-        assert check_selection_request(box)["y_range"] == pytest.approx((-2, 2), abs=0.03)
+        rect = box["geometry"]
+        assert (rect["x0"], rect["x1"], rect["y0"], rect["y1"]) == pytest.approx((-3, 1, -2, 2), abs=0.03)
+        pg.mouse.click(*point(-3, 3))
         after, _ = grab_frame(pg)
-        assert np.count_nonzero(before != after) > 1000
+        assert pg.evaluate("window.__ds().r.model.selection_geometry") == box
+        assert np.count_nonzero((after[:, :, 0] > 240) & (after[:, :, 1] < 150)) > 1000
 
         pg.keyboard.press("Escape")
         pg.wait_for_function("window.__ds().view.model.tags[0] === 'null'")
@@ -248,8 +259,21 @@ def test_geometry_reaches_python_without_selecting_rows(browser, tools_server, m
         assert 4 <= len(vertices) <= 6
         assert vertices.mean(axis=0) == pytest.approx((-1, 0), abs=0.6)
 
+        drag(pg, [point(-3, 1), point(-2, 1), point(-1, 1)])
+        assert pg.evaluate("window.__ds().r.model.selection_geometry") == lasso
+        pg.get_by_role("button", name="Clear brush").click()
+        pg.wait_for_function(
+            "window.__ds().view.model.tags[0] === 'null' && window.__ds().r.model.selection_geometry == null"
+        )
+        assert np.array_equal(before, grab_frame(pg)[0])
+
+        pg.locator(".bk-tool-icon-tap-select").first.click()
+        pg.keyboard.down("Shift")
         pg.mouse.click(*point(0, 0))
-        tap = report("tap")["geometry"]
+        pg.keyboard.up("Shift")
+        hit = report("tap")
+        assert hit["mode"] == "append"
+        tap = hit["geometry"]
         assert tap["row"] == 1 and tap["keys"] == {"vessel": 20, "name": "B"}
         assert tap["bin"]["x0"] <= tap["x"] < tap["bin"]["x1"]
         assert tap["bin"]["y0"] <= tap["y"] < tap["bin"]["y1"]
@@ -259,6 +283,88 @@ def test_geometry_reaches_python_without_selecting_rows(browser, tools_server, m
         stats = pg.evaluate("window.__ds().r.stats")
         assert stats["local_selections"] == stats["selection_requests"] == 0
         assert stats["frames"] == geo["stats"]["frames"]
+        assert not pg.errors
+    finally:
+        pg.close()
+
+
+def test_switching_to_mask_removes_the_brush(browser, tools_server):
+    pg = open_page(browser, f"{tools_server}?mode=client&geometry=1")
+    try:
+        before, _ = grab_frame(pg)
+        pg.evaluate('window.__ds().r.select_geometry({type: "rect", x0: 1, x1: -3, y0: 2, y1: -2})')
+        pg.wait_for_function("window.__ds().view.model.tags.length > 0")
+        report = json.loads(pg.evaluate("window.__ds().view.model.tags[0]"))
+        assert report["geometry"] == {"type": "rect", "x0": -3, "x1": 1, "y0": -2, "y1": 2}
+        assert not np.array_equal(before, grab_frame(pg)[0])
+        pg.evaluate('window.__ds().r.model.selection_policy = "mask"')
+        pg.wait_for_function("window.__ds().view.model.tags[0] === 'null'")
+        assert np.array_equal(before, grab_frame(pg)[0])
+        assert not pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.mark.datashader_rs
+@pytest.mark.parametrize(("x", "y", "row", "keys"), [(0, 0, 1, {"vessel": 20}), (-3, 3, None, {})])
+def test_tap_uses_service_index(browser, tools_server, x, y, row, keys):
+    pg = open_page(browser, f"{tools_server}?mode=server&geometry=1&service=1")
+    try:
+        pg.locator(".bk-tool-icon-tap-select").first.click()
+        sx, sy = pg.evaluate(
+            """([x, y]) => {
+              const {frame} = window.__ds().view
+              return [frame.x_scale.compute(x), frame.y_scale.compute(y)]
+            }""",
+            [x, y],
+        )
+        canvas = pg.locator(".bk-Canvas, canvas").first.bounding_box()
+        pg.mouse.click(canvas["x"] + sx, canvas["y"] + sy)
+        pg.wait_for_function("window.__ds().view.model.tags.length > 0", timeout=5000)
+        report = json.loads(pg.evaluate("window.__ds().view.model.tags[0]"))
+        assert report["mode"] == "replace"
+        assert report["geometry"]["row"] == row and report["geometry"]["keys"] == keys
+        assert not pg.errors
+    finally:
+        pg.close()
+
+
+def test_tap_waits_for_its_own_answer(browser, tools_server):
+    """Deliver a later hover answer first, then clear or time out an unanswered tap."""
+    pg = open_page(browser, f"{tools_server}?mode=server&geometry=1&delayed=1")
+    try:
+        hit = pg.evaluate(
+            """async () => {
+              const {r, view} = window.__ds()
+              const sx = view.frame.x_scale.compute(0), sy = view.frame.y_scale.compute(0)
+              window.tap = () => r.select_tap({type: "point", sx, sy}, "replace")
+              const tap = window.tap()
+              const request = r.model.hover_request
+              const hover = r.nearest_rows(-2, -1, 0.1)
+              r.model.hover_response = {id: r.model.hover_request.id, rows: [0], data: {vessel: [10]}}
+              await hover
+              r.model.hover_response = {id: request.id, tap: true, rows: [1], data: {vessel: [20]}}
+              await tap
+              return r.model.selection_geometry
+            }"""
+        )
+        assert hit["geometry"]["row"] == 1 and hit["geometry"]["keys"] == {"vessel": 20}
+        pg.evaluate("window.tap()")
+        assert pg.evaluate("window.__ds().r.model.selection_geometry") == hit
+
+        pg.get_by_role("button", name="Clear brush").click()
+        pg.wait_for_function("window.__ds().r.model.selection_geometry == null")
+        pg.evaluate("() => { window.pending = window.tap() }")
+        pg.get_by_role("button", name="Clear brush").click()
+        pg.wait_for_function("window.__ds().r.model.geometry_clear_id === 2")
+        pg.evaluate(
+            """() => {
+              const {model} = window.__ds().r
+              model.hover_response = {id: model.hover_request.id, tap: true, rows: [1], data: {}}
+              return window.pending
+            }"""
+        )
+        assert pg.evaluate("window.__ds().r.model.selection_geometry") is None
         assert not pg.errors
     finally:
         pg.close()

@@ -12,7 +12,13 @@ from bokeh.models import Button, Checkbox, ColumnDataSource, Div, PreText, Selec
 from bokeh.palettes import Colorblind3
 from bokeh.plotting import figure
 
-from datashader_bokeh import DatashaderBoxSelectTool, DatashaderHoverTool, DatashaderLassoSelectTool, DatashaderRenderer
+from datashader_bokeh import (
+    DatashaderBoxSelectTool,
+    DatashaderHoverTool,
+    DatashaderLassoSelectTool,
+    DatashaderRenderer,
+    DatashaderTapTool,
+)
 
 MAX_POINTS = 5_000_000
 
@@ -60,7 +66,9 @@ renderer = DatashaderRenderer(
     hover_columns=["blob"],
 )
 fig.renderers.append(renderer)
-fig.add_tools(DatashaderHoverTool(), DatashaderBoxSelectTool(), DatashaderLassoSelectTool())
+fig.add_tools(
+    DatashaderHoverTool(), DatashaderBoxSelectTool(), DatashaderLassoSelectTool(), DatashaderTapTool(mode="replace")
+)
 for name, color in zip(CATEGORIES, Colorblind3, strict=True):
     fig.scatter([], [], color=color, legend_label=name)
 fig.legend.visible = False

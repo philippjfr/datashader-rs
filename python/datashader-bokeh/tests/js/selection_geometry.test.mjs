@@ -1,9 +1,20 @@
 import assert from "node:assert/strict"
 import {test} from "node:test"
 
-import {simplify_polygon} from "../../extension/selection_geometry.ts"
+import {Aggregate} from "../../../../js/datashader-js/src/datashader.js"
+import {simplify_polygon, tap_bin} from "../../extension/selection_geometry.ts"
 
 const identity = (v) => v
+
+test("tap bounds include the upper edge and require a cell in the displayed aggregate", () => {
+  const agg = new Aggregate({xRange: [-1, 3], yRange: [-2, 1], width: 2, height: 3})
+  assert.deepEqual(tap_bin(agg, -1, -2), {x0: -1, x1: 1, y0: -2, y1: -1})
+  assert.deepEqual(tap_bin(agg, 3, 1), {x0: 1, x1: 3, y0: 0, y1: 1})
+  assert.equal(tap_bin(agg, 4, 1), null)
+  assert.equal(tap_bin(null, 0, 0), null)
+  agg.xRange = [3, -1]
+  assert.equal(tap_bin(agg, 0, 0), null)
+})
 
 test("simplification measures distance in CSS pixels but keeps original coordinates", () => {
   const poly = {type: "poly", x: Float64Array.of(0, 5, 10, 10, 0, 0), y: [0, 0.9, 0, 10, 10, 0]}

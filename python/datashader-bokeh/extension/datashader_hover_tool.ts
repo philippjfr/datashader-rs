@@ -17,6 +17,7 @@ import * as styles from "@bokehjs/styles/tooltips.css"
 import {DatashaderRenderer} from "./datashader_renderer"
 import type {DatashaderRendererView, HoverCell} from "./datashader_renderer"
 import type {Aggregate} from "datashader-js"
+import {DEFAULT_ROW_RADIUS} from "./row_queries"
 import type {HoverRows} from "./row_queries"
 
 type Row = {label: string, value: string, color?: string | null}
@@ -481,7 +482,7 @@ export class DatashaderHoverTool extends InspectTool {
       show_arrow: [ Bool, true ],
       attachment: [ TooltipAttachment, "horizontal" ],
       rows:       [ Bool, false ],
-      row_radius: [ Int, 5 ],
+      row_radius: [ Int, DEFAULT_ROW_RADIUS ],
       radius:     [ NonNegative(Int), 5 ],
     }))
   }

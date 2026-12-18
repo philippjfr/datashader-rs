@@ -1,7 +1,7 @@
-"""Box and lasso select tools that select the rows of DatashaderRenderers."""
+"""Selection tools for DatashaderRenderers."""
 
 from bokeh.core.properties import Auto, Either, Instance, List
-from bokeh.models import BoxSelectTool, LassoSelectTool
+from bokeh.models import BoxSelectTool, LassoSelectTool, TapTool
 
 from .renderer import DatashaderRenderer
 
@@ -36,6 +36,18 @@ class DatashaderLassoSelectTool(LassoSelectTool):
     """A LassoSelectTool that also selects the rows of DatashaderRenderers.
 
     Behaves as ``DatashaderBoxSelectTool`` with a lasso.
+    """
+
+    __view_module__ = "datashader_bokeh"
+
+    datashader_renderers = Either(Auto, List(Instance(DatashaderRenderer)), default="auto", help=_RENDERERS_HELP)
+
+
+class DatashaderTapTool(TapTool):
+    """Report the nearest row for renderers with ``selection_policy="geometry"``.
+
+    Like Bokeh's TapTool, the default mode is toggle (reported as xor). Set
+    ``mode="replace"`` for a single selection. Shift appends.
     """
 
     __view_module__ = "datashader_bokeh"

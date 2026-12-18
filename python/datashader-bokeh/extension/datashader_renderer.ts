@@ -15,13 +15,15 @@ import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
-import {Reset, SelectionGeometry, Tap} from "@bokehjs/core/bokeh_events"
+import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
+import type {PointGeometry} from "@bokehjs/core/geometry"
+import type {Fill, Line} from "@bokehjs/core/visuals"
 
 import {simplify_polygon, tap_bin} from "./selection_geometry"
 import type {SelectionReport} from "./selection_geometry"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
 import type {Stage} from "./frame_budget"
-import {LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
+import {DEFAULT_ROW_RADIUS, LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
@@ -231,6 +233,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Selections and row hovers: local on resident points, otherwise asked of the server.
   private readonly local_index = new LocalIndex(() => [this.column(this.model.x), this.column(this.model.y)])
   private readonly selections = new ServerQueries<ArrayBuffer>()
+  private region_visuals?: {fill: Fill, line: Line}
+  private readonly taps = new ServerQueries<HoverRows>()
   private readonly hovers = new ServerQueries<HoverRows>()
   // Per-category counts of one pixel of a colour-sum frame, asked of the server.
   private readonly cell_hovers = new ServerQueries<Uint32Array>()
@@ -308,6 +312,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     })
     this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.selection_geometry.change, () => this.request_paint())
+    this.connect(pr.geometry_clear_id.change, () => this.model.report_geometry(null))
     this.connect(pr.selection_policy.change, () => {
       this.clear_selection()
       this.request_paint()
@@ -326,12 +331,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (!this.torn_down && event.final && (event.geometry.type == "rect" || event.geometry.type == "poly") &&
           !(tool_selecting.renderers?.has(this.model) ?? false)) {
         void this.select_geometry(event.geometry as Geometry)
-      }
-    })
-    plot.on_event(Tap, (event: Tap) => {
-      if (!this.torn_down && this.model.visible && this.model.selection_policy == "geometry" &&
-          this.plot_view.frame.bbox.contains(event.sx, event.sy)) {
-        void this.select_tap(event)
       }
     })
     // PlotView.reset() clears only the selections of glyph renderers' sources.
@@ -534,6 +533,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.local = false
     this.local_index.invalidate()
     this.selections.cancel()
+    this.taps.cancel()
     this.hovers.cancel()
     this.cell_hovers.cancel()
     this.cancel_request()
@@ -685,12 +685,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // current selection by `mode`, and sets `selection`: here on resident points, otherwise
   // through selection_request (Python combines the answer). Resolves to the selection, or
   // null if a later one replaced it first.
-  async select_geometry(geometry: Geometry, mode: SelectMode = "replace"): Promise<ds.Selection | null> {
+  async select_geometry(geometry: Geometry, mode: SelectMode = "replace",
+                        visuals?: {fill: Fill, line: Line}): Promise<ds.Selection | null> {
     if (this.model.selection_policy == "geometry") {
       const {x_scale, y_scale} = this.coordinates
       const region = geometry.type == "rect" ? plain_geometry(geometry) :
         simplify_polygon(geometry, (x) => x_scale.compute(x), (y) => y_scale.compute(y))
-      this.model.report_geometry(region, mode)
+      if (region != null) {
+        this.region_visuals = visuals
+        this.model.report_geometry(region, mode)
+      }
       return null
     }
     geometry = plain_geometry(geometry)
@@ -794,26 +798,27 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return Math.max(dx, dy)
   }
 
-  private async select_tap({sx, sy}: Tap): Promise<void> {
+  async select_tap({sx, sy}: PointGeometry, mode: SelectMode): Promise<void> {
     const {x_scale, y_scale} = this.coordinates
     const x = x_scale.invert(sx), y = y_scale.invert(sy)
     const bin = tap_bin(this.aggregate ?? this.handoff, x, y)
     const id = ++this.model.geometry_id
-    const hit = await this.nearest_rows(x, y, this.row_distance(sx, sy, 5))
-    if (this.torn_down || id != this.model.geometry_id) {
+    const hit = await this.nearest_rows(x, y, this.row_distance(sx, sy, DEFAULT_ROW_RADIUS), 1, "tap")
+    if (hit == null || this.torn_down || id != this.model.geometry_id) {
       return
     }
-    const row = hit?.rows[0] ?? null
-    const keys = hit == null || row == null ? {} : Object.fromEntries(
+    const row = hit.rows[0] ?? null
+    const keys = row == null ? {} : Object.fromEntries(
       Object.entries(hit.data).map(([name, values]) => [name, values[0]]),
     )
-    this.model.selection_geometry = {id, mode: "replace", geometry: {type: "tap", x, y, bin, row, keys}}
+    this.model.selection_geometry = {id, mode, geometry: {type: "tap", x, y, bin, row, keys}}
   }
 
   // The rows nearest to data point (x, y) within max_dist, nearest first, with the values of
   // hover_columns: from resident points, otherwise asked of the server. Null when a later
-  // request replaced this one.
-  async nearest_rows(x: number, y: number, max_dist: number, k: number = 1): Promise<HoverRows | null> {
+  // request replaced this one or the server didn't reply in time.
+  async nearest_rows(x: number, y: number, max_dist: number, k: number = 1,
+                     kind: "hover" | "tap" = "hover"): Promise<HoverRows | null> {
     k = Math.max(1, Math.min(MAX_HOVER_ROWS, Math.floor(k)))
     const columns = this.model.hover_columns ?? []
     if (this.rows_resident) {
@@ -831,8 +836,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.stats.hover_requests++
     // The hover tool waits for this; without an answer (no on_hover_request callback, or one
     // that failed) it would never show another tooltip.
-    return this.hovers.request((id) => {
-      this.model.hover_request = {id, x, y, max_dist, k} satisfies HoverRequest
+    const queries = kind == "tap" ? this.taps : this.hovers
+    return queries.request((id) => {
+      const request: HoverRequest = {id, x, y, max_dist, k}
+      if (kind == "tap") {
+        request.tap = true
+      }
+      this.model.hover_request = request
     }, HOVER_TIMEOUT_MS)
   }
 
@@ -855,7 +865,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       }
       return
     }
-    if (this.hovers.answer(fields.id as number, rows)) {
+    const queries = fields.tap === true ? this.taps : this.hovers
+    if (queries.answer(fields.id as number, rows)) {
       this.stats.server_hovers++
     }
   }
@@ -947,11 +958,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       }
       ctx.closePath()
     }
-    ctx.fillStyle = "rgba(51, 153, 255, 0.12)"
-    ctx.fill("evenodd")
-    ctx.strokeStyle = "#3399ff"
-    ctx.lineWidth = 2
-    ctx.stroke()
+    if (this.region_visuals != null) {
+      this.region_visuals.fill.apply(ctx, "evenodd")
+      this.region_visuals.line.apply(ctx)
+    } else {
+      // A plain Bokeh SelectionGeometry event doesn't identify the originating tool.
+      ctx.fillStyle = "rgba(51, 153, 255, 0.12)"
+      ctx.fill("evenodd")
+      ctx.strokeStyle = "#3399ff"
+      ctx.lineWidth = 2
+      ctx.stroke()
+    }
     ctx.restore()
   }
 
@@ -2158,6 +2175,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.torn_down = true
     this.local_index.invalidate()
     this.selections.cancel()
+    this.taps.cancel()
     this.hovers.cancel()
     this.cell_hovers.cancel()
     this.cancel_request()
@@ -2450,6 +2468,7 @@ export namespace DatashaderRenderer {
     transfer: p.Property<Dict<unknown> | null>
     selection_policy: p.Property<"mask" | "geometry">
     selection_geometry: p.Property<SelectionReport | null>
+    geometry_clear_id: p.Property<number>
     selection: p.Property<ArrayBuffer | null>
     selection_id: p.Property<number>
     selection_request: p.Property<SelectionRequest | null>
@@ -2541,6 +2560,7 @@ export class DatashaderRenderer extends Renderer {
       transfer:       [ Nullable(Dict(Unknown)), null ],
       selection_policy: [ Enum("mask", "geometry"), "mask" ],
       selection_geometry: [ Nullable(Any), null ],
+      geometry_clear_id: [ Int, 0 ],
       selection:      [ Nullable(Bytes), null ],
       selection_id:   [ Int, -1 ],
       selection_request: [ Nullable(Any), null ],

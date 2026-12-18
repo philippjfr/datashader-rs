@@ -424,8 +424,12 @@ class DatashaderRenderer(Renderer):
         Nullable(Dict(String, Any)),
         default=None,
         help="Last gesture with selection_policy='geometry': id, mode and geometry (rect, poly, tap or "
-        "legend), or None on clear. Coordinates are in data units. The renderer draws the latest box "
-        "or lasso while show_selection is true, including in server mode.",
+        "legend), or None on clear. Coordinates are in data units with x0 <= x1 and y0 <= y1 for boxes. "
+        "The renderer draws the latest box or lasso while show_selection is true, including in server mode.",
+    )
+    geometry_clear_id = Int(
+        default=0,
+        help="Incremented by clear_selection_geometry to cancel pending taps even without a brush.",
     )
     selection = Nullable(
         Bytes,
@@ -644,6 +648,11 @@ class DatashaderRenderer(Renderer):
             self._answered_callbacks = []
         self._answered_callbacks.append(callback)
 
+    def clear_selection_geometry(self):
+        """Clear the reported gesture and drawn region, including any pending tap."""
+        self.geometry_clear_id += 1
+        self.set_from_json("selection_geometry", None)
+
     def link_legend(self, legend):
         """Report clicks on a Bokeh legend with one item per category in selection_geometry.
 
@@ -756,6 +765,7 @@ class DatashaderRenderer(Renderer):
         callback = getattr(self, "_hover_callback", None)
         if request is None or callback is None:
             return
+        tap = isinstance(request, dict) and request.get("tap") is True
         try:
             request = check_hover_request(request, self.hover_columns)
         except ValueError as e:
@@ -763,7 +773,10 @@ class DatashaderRenderer(Renderer):
             return
         result = callback(request)
         rows = {"rows": []} if result is None else result
-        self.hover_response = hover_response(request["id"], rows, self.hover_columns)
+        response = hover_response(request["id"], rows, self.hover_columns)
+        if tap:
+            response["tap"] = True
+        self.hover_response = response
 
     def _answer_cell(self, request):
         callback = getattr(self, "_cells_callback", None)
