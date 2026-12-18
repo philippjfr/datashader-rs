@@ -3,7 +3,7 @@
 //! and `points_count_cat`.
 
 use datashader_core::selection as core;
-use numpy::{PyArray1, PyArrayMethods};
+use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -94,6 +94,37 @@ pub fn histogram<'py>(
     Ok(PyArray1::from_vec(py, counts?))
 }
 
+/// Return (uint32 counts, float64 sums or None) in bin-major order. Divide
+/// sums by counts for means. Skip invalid codes and non-finite weights.
+#[pyfunction]
+#[pyo3(signature = (values, bins, range, *, categories=None, ncat=1, weights=None, parallel=true))]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn histogram_bins<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyAny>,
+    bins: usize,
+    range: (f64, f64),
+    categories: Option<PyReadonlyArray1<'py, i32>>,
+    ncat: usize,
+    weights: Option<PyReadonlyArray1<'py, f64>>,
+    parallel: bool,
+) -> PyResult<(Bound<'py, PyArray1<u32>>, Option<Bound<'py, PyArray1<f64>>>)> {
+    let codes = categories
+        .as_ref()
+        .map(|c| c.as_slice())
+        .transpose()?
+        .map(|c| (c, ncat));
+    let w = weights.as_ref().map(|w| w.as_slice()).transpose()?;
+    let h: PyResult<core::Histogram> = with_column!("values", values, |v| py
+        .detach(|| core::histogram_bins(v, bins, range, codes, w, parallel))
+        .map_err(value_error));
+    let h = h?;
+    Ok((
+        PyArray1::from_vec(py, h.counts),
+        h.sums.map(|s| PyArray1::from_vec(py, s)),
+    ))
+}
+
 /// The quantiles ``q`` (each in [0, 1]) of the selected non-NaN values as a float64 array,
 /// like ``numpy.nanquantile(values[mask], q)`` for float64 values. NaN when no selected
 /// value is non-NaN. Exact, without sorting or copying the column.
@@ -134,6 +165,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(column_stats, m)?)?;
     m.add_function(wrap_pyfunction!(category_counts, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
+    m.add_function(wrap_pyfunction!(histogram_bins, m)?)?;
     m.add_function(wrap_pyfunction!(quantiles, m)?)?;
     m.add_function(wrap_pyfunction!(column_percentile_span, m)?)?;
     Ok(())

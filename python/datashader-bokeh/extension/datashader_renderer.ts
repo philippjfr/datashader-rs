@@ -6,7 +6,7 @@ import "datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
-import {GlyphRenderer} from "@bokehjs/models/renderers/glyph_renderer"
+import {GlyphRenderer, GlyphRendererView} from "@bokehjs/models/renderers/glyph_renderer"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
@@ -19,6 +19,9 @@ import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 import type {PointGeometry} from "@bokehjs/core/geometry"
 import type {Fill, Line} from "@bokehjs/core/visuals"
 
+import {bar_layout, bin_plan, stale_response, y_extent} from "./histogram"
+import type {Bars} from "./histogram"
+import {LogScale} from "@bokehjs/models/scales/log_scale"
 import {ordered_box, simplify_polygon, tap_bin} from "./selection_geometry"
 import type {SelectionReport} from "./selection_geometry"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
@@ -162,6 +165,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private resident: Resident | null = null
   // The last aggregate is kept so that style changes re-shade it without aggregating again.
   private aggregate: Aggregate | null = null
+  private histogram: Awaited<ReturnType<typeof ds.uploadHistogram>> | null = null
+  private bars: Bars | null = null
+  private bar_extent: {start: number, end: number} | null = null
   private agg_key: string | null = null
   // With a selection shown: the aggregates of the selected and of the other rows, drawn over
   // each other. `aggregate` stays the aggregate of all rows, for hover.
@@ -367,7 +373,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.request_paint()
       }
     })
-    for (const prop of [pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
+    for (const prop of [pr.bins, pr.bin_px, pr.normalize, pr.how, pr.cmap, pr.background, pr.color_key, pr.alpha, pr.min_alpha, pr.color_baseline,
                         pr.shading, pr.lightness, pr.spread, pr.shape, pr.dynspread, pr.threshold, pr.max_px, pr.show_selection,
                         pr.selection_color, pr.nonselection_color, pr.nonselection_alpha]) {
       this.connect(prop.change, () => this.request_paint())
@@ -449,6 +455,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private stream_changed(): void {
+    if (this.model.histogram) {
+      this.data_changed()
+      return
+    }
     this.data_revision++
     if (this.model.aggregation == "server") {
       this.budget.link.note(performance.now())
@@ -567,6 +577,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.last_key = null
     if (this.server) {
+      this.histogram?.destroy()
+      this.histogram = null
       // Resident points are not used in server mode; free them, and upload again on return.
       this.points?.destroy()
       this.points = null
@@ -577,6 +589,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private data_changed(): void {
     this.data_revision++
+    if (this.model.histogram) {
+      // The old bars stay drawn until the new rows are binned. An in-flight answer can still have the previous frame's categories or weights.
+      this.min_response_id = this.next_request_id
+      this.request_key = null
+      this.cancel_request()
+    }
     this.prefill_failed = false
     this.points_fill_key = null
     if (this.prefilling) {
@@ -968,6 +986,129 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return dynspread ? {mode: "dynspread", threshold, maxPx: max_px, shape} : null
   }
 
+  histogram_hover(sx: number) {
+    const bars = this.bars
+    if (bars == null) return null
+    const {xr, bins, ncat, data} = bars
+    const x = this.plot_view.frame.x_scale.invert(sx)
+    if (x < xr[0] || x > xr[1]) return null
+    const step = (xr[1] - xr[0])/bins
+    const i = Math.min(bins-1, Math.floor((x-xr[0])/step))
+    const counts = Array.from({length: ncat}, (_, j) => data[i*ncat+j])
+    const end = i == bins-1 ? xr[1]+"]" : (xr[0]+(i+1)*step)+")"
+    return {x, i, counts, interval: "["+(xr[0]+i*step)+", "+end}
+  }
+
+  private paint_histogram(ctx: Context2d): void {
+    const {bbox, x_scale, y_scale, x_range, y_range} = this.plot_view.frame
+    const {model, bars} = this
+    const xr: [number, number] = [Math.min(x_range.start, x_range.end), Math.max(x_range.start, x_range.end)]
+    const {range, bins: w} = bin_plan(xr, bbox.width, model.bin_px, model.bins, this.integer_x())
+    if (this.server) {
+      this.paint_server({xr: range, yr: [0, 1], w, h: 1, dpr: 1})
+    } else {
+      const key = JSON.stringify([range, w])
+      if (key != this.last_key || this.data_dirty) {
+        this._has_finished = false
+        if (!this.busy) void this.rebin(range, w, key, xr)
+      } else {
+        this.mark_finished()
+      }
+    }
+    if (bars == null) return
+    const log = y_scale instanceof LogScale
+    const layout = bar_layout(bars, model.agg == "mean", model.normalize, log)
+    const {heights} = layout
+    let {start, end} = layout
+    this.bar_extent = {start, end}
+    // Every layer must set the same range, or each paint schedules another one.
+    const others: {y0: number, y1: number, padded?: boolean}[] = []
+    for (const view of this.plot_view.renderer_views.values()) {
+      if (view === this || !view.model.visible) continue
+      if (view instanceof DatashaderRendererView) {
+        if (view.bar_extent != null) others.push({y0: view.bar_extent.start, y1: view.bar_extent.end, padded: true})
+      } else if (view instanceof GlyphRendererView) {
+        const {y0, y1} = view.glyph.bounds()
+        others.push({y0, y1})
+      }
+    }
+    ;[start, end] = y_extent({start, end}, others, log, model.y_limits)
+    if (y_range.start != start || y_range.end != end) y_range.setv({start, end})
+    const {bins, ncat} = bars
+    const {cmap} = this.shade_options()
+    const palette = typeof cmap == "string" ? ds.CMAPS[cmap] : cmap
+    const colors = model.category != null ? this.color_key_rgb(ncat) : [palette?.[Math.floor(palette.length*0.65)]]
+    const dx = (bars.xr[1]-bars.xr[0])/bins
+    ctx.save()
+    ctx.globalAlpha = model.alpha/255
+    for (let i = 0; i < bins; i++) {
+      const x = x_scale.compute(bars.xr[0]+i*dx)
+      const width = x_scale.compute(bars.xr[0]+(i+1)*dx)-x
+      let pos = 0, neg = 0
+      for (let j = 0; j < ncat; j++) {
+        const h = heights[i*ncat+j]
+        if (h == 0 || (log && h < 0)) continue
+        const base = h > 0 ? pos : neg
+        if (h > 0) pos += h
+        else neg += h
+        const y = y_scale.compute(log && base == 0 ? start : base)
+        ctx.fillStyle = "rgb("+(colors?.[j] ?? [31, 119, 180]).join(",")+")"
+        ctx.fillRect(x, y, width-Math.sign(width)*Math.min(1, Math.abs(width)*0.15), y_scale.compute(base+h)-y)
+      }
+    }
+    ctx.restore()
+    this.stats.drawn = this.stats.frames
+  }
+
+  private integer_x(): boolean {
+    const {integer_x} = this.model
+    if (integer_x != null) return integer_x
+    const col = this.model.source.get_column(this.model.x)
+    return col != null && ArrayBuffer.isView(col) && !(col instanceof Float32Array || col instanceof Float64Array)
+  }
+
+  private async rebin(xr: [number, number], bins: number, key: string, view: [number, number]): Promise<void> {
+    this.busy = true
+    const {model} = this
+    try {
+      const ncat = model.categories?.length ?? 1
+      if (this.data_dirty || this.histogram == null) {
+        this.histogram?.destroy()
+        this.histogram = null
+        this.data_dirty = false
+        const categories = model.category == null ? null : Int32Array.from(this.category_codes().codes)
+        const weights = model.values == null ? null : Float64Array.from(this.column(model.values))
+        const backend = this.fallback_pending ? "wasm" : this.backend
+        const h = await ds.uploadHistogram(this.column(model.x), {backend, categories, ncat, weights})
+        if (this.torn_down || this.server) { h.destroy(); return }
+        this.histogram = h
+        this.gpu = h.backend == "webgpu"
+        model.active_backend = h.backend
+        this.stats.uploads++
+      }
+      const data = await this.histogram.rebin(bins, ...xr)
+      const {x_range} = this.plot_view.frame
+      if (this.data_dirty || view[0] != Math.min(x_range.start, x_range.end) || view[1] != Math.max(x_range.start, x_range.end)) {
+        this.stats.stale++
+        return
+      }
+      this.bars = {xr, bins, data, ncat}
+      this.stats.aggregations++
+      this.stats.frames++
+      this.last_key = key
+    } catch (error) {
+      if (error instanceof ds.DeviceLostError) this.device_lost(error.generation)
+      else {
+        console.error("Histogram failed:", error)
+        this.last_key = key
+      }
+    } finally {
+      this.busy = false
+      this.request_paint()
+      this.notify_finished_after_paint()
+    }
+  }
+
   private paint_region(ctx: Context2d): void {
     const g = this.model.selection_geometry?.geometry
     if (!this.model.show_selection || (g?.type != "rect" && g?.type != "poly")) {
@@ -1001,6 +1142,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   protected _paint(ctx: Context2d): void {
+    if (this.model.histogram) return this.paint_histogram(ctx)
     const {frame} = this.plot_view
     const {bbox, x_range, y_range, x_scale, y_scale} = frame
     const dpr = this.canvas.pixel_ratio
@@ -1122,6 +1264,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.overview = {...frame, bitmap, key}
       })
     }
+    this.note_drawn(frame, id)
+  }
+
+  private note_drawn(frame: Pick<Frame, "xr" | "yr">, id: number): void {
     const sent = this.sent.get(id)
     if (sent == null) {
       return
@@ -1152,12 +1298,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
     const ncat = categories?.length ?? 0
     const counts = this.model.highlight_predicates != null
-    const color_key = !counts && this.offers_color_sums() &&
+    const color_key = !this.model.histogram && !counts && this.offers_color_sums() &&
       uses_color_sums(ncat, view.w, view.h, max_server_pixels, max_server_bytes, server_color_sum_categories)
       ? this.color_key_rgb(ncat) : null
     const sums = color_key != null
     const summary = sums ? "color_sum" : !counts && this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
-    const decoded_bpp = frame_bytes_per_pixel(agg, ncat, summary)
+    const decoded_bpp = this.model.histogram && values != null ? 16*Math.max(ncat, 1) : frame_bytes_per_pixel(agg, ncat, summary)
     const wire_base = JSON.stringify([agg, values, category, ncat, summary ?? null])
     this.refine_due = false
     const plan = this.plan_frames(view, view_key, wire_base, decoded_bpp)
@@ -1188,6 +1334,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.request_key = request_key
       this.schedule_request(request, wire_base, decoded_bpp, coarse ? "move" : "rest")
     }
+    if (this.model.histogram) return
     const key = JSON.stringify([this.server_seq, this.shade_options(), this.highlight_key()])
     this.shade_pending = this.aggregate != null && key != this.last_key
     if (this.shade_pending && !this.busy) {
@@ -1426,7 +1573,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
       const wire_id = aggregate.wire.id
       const id = wire_id == NO_ID ? this.received_id : Number(wire_id)
-      if (id < this.received_id || (wire_id != NO_ID && id < this.min_response_id) || !this.server) {
+      if (stale_response(id, this.received_id, this.min_response_id, wire_id == NO_ID) || !this.server) {
         this.stats.stale++
         return
       }
@@ -1438,6 +1585,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.aggregate = aggregate
       this.server_seq++
       this.stats.responses++
+      if (this.model.histogram && aggregate.data != null) {
+        const {width: bins, xRange: xr, yRange: yr, data} = aggregate
+        this.bars = {xr, bins, data, ncat: this.model.categories?.length ?? 1}
+        this.stats.frames++
+        this.note_drawn({xr, yr}, id)
+      }
     } catch (error) {
       console.error("DatashaderRenderer: invalid aggregate from the server:", error)
     } finally {
@@ -1575,6 +1728,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.gpu = false
     this.data_changed()
+  }
+
+  // Inspect the GPU context of the extension bundle, not a second copy of datashader-js.
+  _gpu_stats() {
+    return ds.gpuStats()
   }
 
   // Test hook: destroys the shared WebGPU device to simulate a loss.
@@ -2338,6 +2496,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   override remove(): void {
     this.torn_down = true
+    this.histogram?.destroy()
     this.local_index.invalidate()
     this.selections.cancel()
     this.taps.cancel()
@@ -2588,6 +2747,12 @@ function minmax(a: ArrayLike<unknown>): [number, number] {
 export namespace DatashaderRenderer {
   export type Attrs = p.AttrsOf<Props>
   export type Props = Renderer.Props & {
+    histogram: p.Property<boolean>
+    bins: p.Property<number | null>
+    bin_px: p.Property<number>
+    normalize: p.Property<boolean>
+    integer_x: p.Property<boolean | null>
+    y_limits: p.Property<[number | null, number | null] | null>
     source: p.Property<ColumnDataSource>
     x: p.Property<string>
     y: p.Property<string>
@@ -2682,6 +2847,12 @@ export class DatashaderRenderer extends Renderer {
     this.prototype.default_view = DatashaderRendererView
 
     this.define<DatashaderRenderer.Props>(({Bool, Str, Int, Float, List, Dict, Or, Nullable, Color, Ref, Enum, Any, Bytes, Tuple, Unknown}) => ({
+      histogram:      [ Bool, false ],
+      bins:           [ Nullable(Int), null ],
+      bin_px:         [ Float, 4 ],
+      normalize:      [ Bool, false ],
+      integer_x:      [ Nullable(Bool), null ],
+      y_limits:       [ Nullable(Tuple(Nullable(Float), Nullable(Float))), null ],
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],

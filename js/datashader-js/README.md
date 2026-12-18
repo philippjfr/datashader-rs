@@ -63,6 +63,16 @@ gpuAgg.destroy();
 
 The generated declarations (`src/*.d.ts`) document every option.
 
+### Zoomable histograms
+
+Upload a numeric column once with `const h = await uploadHistogram(x)`. Call
+`await h.rebin(bins, lo, hi)` for each new view and `h.destroy()` when done.
+The optional second argument takes `backend`, `categories` (Int32Array codes) with
+`ncat`, and `weights` (Float64Array). The result holds counts in bin order, with
+categories contiguous within each bin, followed by sums in the same order if
+weighted. Divide by the corresponding count for means. WebGPU handles counts;
+weighted histograms use WASM when registered, otherwise JS.
+
 ## Backends
 
 `backend` is `'auto'` (default), `'webgpu'`, `'wasm'`, `'worker'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM or the worker pool when their entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`, so one large outlier costs precision in every cell), the CPU backends in float64.

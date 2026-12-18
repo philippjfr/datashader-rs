@@ -39,12 +39,74 @@ Each release's extension is also on cdn.holoviz.org, for pages that embed docume
 
 `dist/datashader_bokeh.js` is the unminified build and `dist/build-info.json` records the Bokeh version it was built against.
 
+## Zoomable histograms
+
+Pan or zoom on x to count the rows in the new range. The y axis follows the tallest
+visible bar. Hover for the interval, total count and counts by category.
+
+~~~python
+from bokeh.plotting import figure, show
+from datashader_bokeh import add_histogram
+
+plot = figure(tools="xpan,xwheel_zoom,reset", active_scroll="xwheel_zoom")
+add_histogram(plot, frame, "age", category="region", bin_px=5, normalize=True)
+show(plot)
+~~~
+
+Use `bins=100` to keep the number of bars fixed while their edges move. Otherwise
+`bin_px` sets the target width in CSS pixels (default 4). The last bin includes
+its right edge. `normalize=True` divides heights by their visible total and the bin
+width so the area is one. `log=True` uses a log y axis and hides nonpositive bars.
+Pass `weights="sales"` to sum sales in each bin, or add `agg="mean"` to average them.
+`category` stacks bars in category order, with the same `color_key` as `count_cat`.
+
+For HoloViews, pass the **unbinned** element to `histogram` instead of calling
+`hv.operation.histogram` first:
+
+~~~python
+import holoviews as hv
+from datashader_bokeh.holoviews import histogram
+
+hv.extension("bokeh")
+h = histogram(hv.Dataset(frame), dimension="age", bin_px=5).opts(width=720, logy=True)
+h
+~~~
+
+At or below `datashade_threshold` (100,000 rows) this returns a normal `hv.Histogram`.
+Above it, `AdaptiveHistogram` retains the input column. Category stacks and Parquet
+sources always use the adaptive plot. You can put it next to a points plot with
+`h + points` or add a reference line with `h * hv.VLine(0)`. Overlaid histograms
+share a y range that fits all visible bars and the y extents of other layers such as a
+curve. Set `.opts(ylim=...)` on the histogram to fix the range; a `ylim` set on the
+overlay itself is not seen by the histogram layer. For a HoloMap or DynamicMap, set
+`datashade_threshold=0` to keep the adaptive element across nonempty frames.
+
+Use `histogram(..., normalize=True)` for density on either side of the threshold.
+On an adaptive histogram, `.opts(density=True)` scales the visible bars to unit
+area. HoloViews uses `.opts(normalize=...)` to compute axis ranges across frames.
+
+Both APIs keep rows above `server_threshold` (10 million by default) in Python.
+This needs a live Bokeh or Panel server and datashader-rs. Use `server_threshold=None`
+for standalone HTML when the rows fit in the browser. A Parquet source always uses
+the server. Histograms in the same process share the requested columns while
+plots use them. Those columns must fit in server memory:
+
+~~~python
+from datashader_rs import read_parquet
+
+histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
+~~~
+
 ## Properties
 
 | property | default | |
 |---|---|---|
 | `source` | | `ColumnDataSource` with the point columns. Float32 columns are used as is, others are converted. |
 | `x`, `y` | | Coordinate column names. |
+| `histogram` | `False` | Draw bars that re-bin the visible x range instead of a shaded image. See `add_histogram`. |
+| `bins`, `bin_px` | `None`, `4` | Histogram bin count, overriding `bin_px`, the target bin width in CSS pixels. Integer columns get whole-number widths on half-integer edges unless `bins` is set. |
+| `normalize` | `False` | Scale the visible histogram bars to unit area. |
+| `integer_x`, `y_limits` | `None`, `None` | Histogram: treat x as integers (`None` detects integer typed arrays), and fix either end of the y range (`None` ends follow the bars and other layers). |
 | `values` | `None` | Column reduced by `sum`, `mean`, `min` and `max`. |
 | `category` | `None` | Column with each point's category, for `count_cat`. Integer codes are used as is; string and pandas categorical columns are replaced in the source by `int16` codes. |
 | `categories` | `None` | Category names in code order. Set from the labels when `category` is a string or categorical column; for integer codes it names them (needed for a dict `color_key`) and fixes their number. |

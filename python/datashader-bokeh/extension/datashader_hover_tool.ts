@@ -177,6 +177,19 @@ export class DatashaderHoverToolView extends InspectToolView {
           }
           continue
         }
+        if (renderer.histogram && view != null) {
+          const hit = renderer.visible ? view.histogram_hover(sx) : null
+          if (hit == null) {
+            tooltip.clear()
+            continue
+          }
+          const {x, i, counts, interval} = hit
+          const rows = [{label: renderer.x, value: interval}, {label: "count", value: String(counts.reduce((a, b) => a+b, 0))}]
+          renderer.categories?.forEach((label, j) => rows.push({label, value: String(counts[j])}))
+          this.stats.last_cell = [i, 0]
+          this.fill(tooltip, rows, {x, sx, sy, index: i}, sx, sy)
+          continue
+        }
         const cell = view?.hover_cell(sx, sy) ?? null
         if (view == null || cell == null || !renderer.visible) {
           tooltip.clear()

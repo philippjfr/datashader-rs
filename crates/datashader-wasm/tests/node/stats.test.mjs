@@ -3,6 +3,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ds, upload } from './load.mjs';
 
+test('resident histogram re-bins absolute values, with counts before sums', () => {
+  const x = Float64Array.of(0, .5, 1, NaN, 2);
+  const hist = new ds.Histogram(x, Int32Array.of(0, 1, 0, 1, 0), 2, Float64Array.of(1, 2, 3, 4, NaN));
+  assert.deepEqual([...hist.rebin(2, 0, 1)], [1, 0, 1, 1, 1, 0, 3, 2]);
+  assert.deepEqual([...hist.rebin(1, 1, 2)], [1, 0, 3, 0]);
+  assert.throws(() => hist.rebin(0, 0, 1));
+  hist.free();
+  const counts = new ds.Histogram(x, null, 1);
+  assert.deepEqual([...counts.rebin(2, 0, 1)], [1, 2]);
+  counts.free();
+});
+
 function data(n) {
   let s = 12345;
   const rand = () => {

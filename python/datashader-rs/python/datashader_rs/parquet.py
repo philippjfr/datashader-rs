@@ -210,6 +210,9 @@ class ParquetPoints:
     `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
     groups (pyarrow's, for compressed files) can stand in for it by providing the same.
 
+    ``file_id`` identifies the mapped file by device, inode, size and modification time
+    in nanoseconds at open, so readers can share projections across sessions.
+
     ``bounds`` is an ``(n_groups, 4)`` array of each row group's ``x0, x1, y0, y1`` (NaN for
     groups without a finite point), ``group_rows`` and ``group_start`` the rows of each group
     and the file row it starts at. Rows are numbered in file order; `original_rows` maps them
@@ -219,7 +222,10 @@ class ParquetPoints:
     def __init__(self, path, *, x: str | None = None, y: str | None = None):
         self.path = os.fspath(path)
         with open(self.path, "rb") as fh:
-            if os.fstat(fh.fileno()).st_size == 0:
+            stat = os.fstat(fh.fileno())
+            # Identify the mapped file, even if its path is replaced while a plot is open.
+            self.file_id = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if stat.st_size == 0:
                 raise ValueError("empty Parquet file")
             self._map = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
         self._buf = np.frombuffer(self._map, np.uint8)

@@ -4,6 +4,8 @@ datashader-rs on PyPI.
 
 ## (unreleased)
 
+- `ParquetPoints.file_id` identifies the mapped file for sharing columns between open plots.
+- `histogram_bins` returns per-bin counts and optional sums over a column or per category, without a selection mask.
 - `raster` resamples a 2D float32 or float64 NumPy array or xarray `DataArray` onto a canvas like `ds.Canvas(...).raster(...)`, with the same downsampling and upsampling methods, coordinates and dtypes, returning a `DataArray` when given one.
 - `encode_aggregate(..., codec="zstd")` and `decode_aggregate` handle zstd frames (codec 2); `level=None`, the new default, picks the codec's level (2 for deflate, which now uses zlib-rs, and 1 for zstd).
 - `AggregationService(codec="zstd")` and `ParquetAggregationService(codec="zstd")` answer with zstd only requests whose `codecs` list includes `"zstd"`; any other request, including one without `codecs`, gets deflate. A request with `codec: "zstd"` and `"zstd"` in `codecs` gets zstd from a service of any codec; other `codec` values on a request are ignored. `level` applies only to the service's own codec.
