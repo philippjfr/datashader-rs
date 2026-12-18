@@ -193,17 +193,19 @@ impl Points {
     /// `[x0, y0, x1, y1, ...]`; `ringOffsets` (GeoArrow style, `nrings + 1` vertex offsets)
     /// splits them into rings, one ring if omitted. Rings are filled with the even-odd rule,
     /// so holes, multipolygons and self-intersecting lassos all work.
+    /// Set `strict` to exclude points exactly on an edge.
     #[wasm_bindgen(js_name = selectPolygon)]
     pub fn select_polygon(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] coords: &[f64],
         #[wasm_bindgen(js_name = ringOffsets)] ring_offsets: Option<Vec<u32>>,
         out: Option<Uint32Array>,
+        strict: Option<bool>,
     ) -> Result<Uint32Array, JsError> {
         let poly = self
             .polygon_region(coords, ring_offsets.as_deref().unwrap_or_default())
             .map_err(js_err)?;
-        self.select_js(&poly, out)
+        self.select_js(&poly.strict(strict.unwrap_or(false)), out)
     }
 
     /// Rows within distance `r` of `(cx, cy)` in data units, boundary included.

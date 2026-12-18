@@ -252,16 +252,18 @@ impl SpatialIndex {
     /// ``polygon`` is an ``(n, 2)`` array of vertices, a list of rings or a list of polygons
     /// (GeoJSON ``Polygon``/``MultiPolygon`` coordinates). All rings are filled with the
     /// even-odd rule, so holes, multipolygons and self-intersecting lassos work as expected.
-    #[pyo3(signature = (polygon, out=None))]
+    /// With ``strict=True`` points exactly on an edge are excluded.
+    #[pyo3(signature = (polygon, out=None, *, strict=false))]
     fn select_polygon<'py>(
         &self,
         py: Python<'py>,
         polygon: &Bound<'py, PyAny>,
         out: Option<Bound<'py, PyArray1<u64>>>,
+        strict: bool,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let mut rs = Vec::new();
         rings(polygon, 0, &mut rs)?;
-        let poly = Polygon::from_rings(rs).map_err(value_error)?;
+        let poly = Polygon::from_rings(rs).map_err(value_error)?.strict(strict);
         Ok(query(py, self, &poly, out)?.0)
     }
 

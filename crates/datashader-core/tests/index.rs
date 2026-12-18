@@ -231,6 +231,13 @@ fn lattice_points_on_edges_and_vertices() {
     let sq = Polygon::from_rings([[[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]]).unwrap();
     assert!(sq.contains(-5.0, 0.0) && sq.contains(0.0, -5.0) && sq.contains(-5.0, -5.0));
     assert!(!sq.contains(5.0, 0.0) && !sq.contains(0.0, 5.0));
+    let interior = sq.clone().strict(true);
+    check(&index, &x, &y, &interior);
+    for (&xi, &yi) in x.iter().zip(&y) {
+        let expected = xi.abs() < 5.0 && yi.abs() < 5.0;
+        assert_eq!(interior.contains(xi, yi), expected);
+        assert_eq!(interior.contains_scan(xi, yi), expected);
+    }
     // Two squares sharing an edge split its points between them.
     let right = Polygon::from_rings([[[5.0, -5.0], [9.0, -5.0], [9.0, 5.0], [5.0, 5.0]]]).unwrap();
     for t in -4..5 {
