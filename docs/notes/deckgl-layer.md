@@ -31,20 +31,26 @@ pushes it out by a frame or two. The first frame includes projecting and uploadi
 
 ## Selection
 
-A five-vertex lasso through `layer.select()`, in float64 JavaScript over all rows (the same
-for every backend), then the two aggregates (selected and unselected rows) and two shades.
+A five-vertex lasso through `layer.select()`, then the two aggregates (selected and unselected
+rows) and two shades, at device-pixel ratio 1. The page has datashader-wasm loaded, so the rows
+are selected by datashader-core's index in WASM over float64 copies of the coordinates, the code
+`AggregationService.select` runs on the server. The first selection copies the rows and builds
+the index (with `selectionTool` set the layer does this ahead of the first drag, when the main
+thread is idle); "select ms" is the median of the four after it.
 
-| points | backend | dpr | select ms | select to frame ms |
+| points | backend | first select ms | select ms | select to frame ms |
 |---|---|---:|---:|---:|
-| 1e6 | webgpu | 1 | 17.1 | 31.3 |
-| 1e6 | wasm | 1 | 17.0 | 29.8 |
-| 1e7 | webgpu | 1 | 170.1 | 197.5 |
-| 1e7 | wasm | 1 | 163.6 | 186.3 |
-| 1e7 | wasm | 2 | 165.7 | 220.2 |
+| 1e6 | webgpu | 31.5 | 1.4 | 17.8 |
+| 1e6 | wasm | 10.9 | 2.3 | 15.2 |
+| 1e7 | webgpu | 309.7 | 6.9 | 33.2 |
+| 1e7 | wasm | 121.5 | 15.3 | 43.0 |
 
-The point-in-polygon test dominates at 1e7. The WebGPU `selectPolygon` would be faster but works
-in float32 offsets, so its edge cases differ from numpy's float64 test, which the client and
-server selections both match exactly now.
+Without datashader-wasm the layer selects in JavaScript with the same test (datashader-core's
+`crosses`: upward edges, half-open in y, the side decided by the sign of one cross product), so
+both paths select exactly the rows the server selects, points on an edge included. That loop
+takes about 17 ms at 1e6 and 165 ms at 1e7 points on every selection, during which the map
+cannot move. The WebGPU `selectPolygon` would be faster still but tests float32 offsets, so
+points within f32 rounding of an edge can land on the other side from the server's answer.
 
 ## WebGPU to deck.gl texture
 

@@ -131,7 +131,7 @@ Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The lo
 
 ## deck.gl layer
 
-`datashader-js/deckgl` is `DatashaderLayer`, a deck.gl 9 layer that datashades millions of points on a map. It uploads the points once; on every view change it aggregates the visible part of them at the screen's device-pixel size, shades the grid and draws it as a bitmap on the ground, so it stays put when the map pitches or rotates. The previous image stays up until the next one is ready. deck.gl is a peer dependency (`@deck.gl/core` and `@deck.gl/layers` 9.4 or later), not bundled.
+`datashader-js/deckgl` exports `DatashaderLayer`, a deck.gl 9 layer that datashades millions of points on a map. It uploads the points once; on every view change it aggregates the visible part of them at the screen's device-pixel size, shades the grid and draws it as a bitmap on the ground, so it stays put when the map pitches or rotates. The previous image stays up until the next one is ready. deck.gl is a peer dependency (`@deck.gl/core` and `@deck.gl/layers` 9.4 or later), not bundled.
 
 ```js
 import { Deck } from '@deck.gl/core';
@@ -182,11 +182,27 @@ new DatashaderLayer({
 });
 ```
 
-Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms and answers to older requests are dropped by the id in the frame's header. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`.
+Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms, answers to older requests are dropped, and a frame's header id must match its request. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`.
 
-### From the CDN, and with the JSON converter
+### With your own deck.gl: CDN bundles and layer modules
 
-`dist/datashader-deckgl.min.mjs` and `dist/datashader-deckgl-wasm.min.mjs` (with the WASM backend) bundle datashader-js and import `@deck.gl/core` and `@deck.gl/layers`, which an import map points at the page's deck.gl. [examples/deckgl](../../examples/deckgl/index.html) does this with deck.gl's standalone bundle on a MapLibre map. For deck.gl's `JSONConverter`, as panel-deckgl uses it, register the class: `new JSONConverter({configuration: {classes: {DatashaderLayer}}})`; the columns can then come as binary attributes and an `aggregateSource` can be added with `layer.clone({aggregateSource})`.
+deck.gl tells layers apart with `instanceof`, so the layer has to extend the `CompositeLayer` of the deck.gl that renders it. `datashader-js/deckgl` imports deck.gl and builds the layer on that copy. A page or host with its own copy builds the class with `createDatashaderLayer`, which takes deck.gl's `CompositeLayer`, `BitmapLayer`, `PathLayer` and `SolidPolygonLayer` and returns the same class for the same deck.gl:
+
+```js
+import { createDatashaderLayer } from 'datashader-js/deckgl-layer';  // imports no deck.gl
+const DatashaderLayer = createDatashaderLayer({ ...deckCore, ...deckLayers });
+```
+
+`dist/datashader-deckgl.min.mjs` and `dist/datashader-deckgl-wasm.min.mjs` (with the WASM backend) bundle datashader-js and `createDatashaderLayer` and import nothing, so they load from a CDN next to any deck.gl. [examples/deckgl](../../examples/deckgl/index.html) builds the layer on deck.gl's standalone bundle (`createDatashaderLayer(deck)`) on a MapLibre map. A panel-deckgl layer module receives the pane's deck.gl and registers the class for deck.gl's `JSONConverter`:
+
+```js
+import { createDatashaderLayer } from './datashader-deckgl-wasm.min.mjs';
+export default (imports) => ({
+  classes: { DatashaderLayer: createDatashaderLayer({ ...imports['@deck.gl/core'], ...imports['@deck.gl/layers'] }) },
+});
+```
+
+Through the converter the columns can come as binary attributes, and an `aggregateSource` can be added with `layer.clone({aggregateSource})`.
 
 ## Browser requirements
 

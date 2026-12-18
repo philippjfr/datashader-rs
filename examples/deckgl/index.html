@@ -13,16 +13,8 @@
   -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
   <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
-  <!-- deck.gl's standalone bundle, so the map overlay and the layer share one deck.gl. -->
+  <!-- deck.gl's standalone bundle: the map overlay uses it and the layer is built on it. -->
   <script src="https://cdn.jsdelivr.net/npm/deck.gl@9.4.2/dist.min.js"></script>
-  <script type="importmap">
-    {
-      "imports": {
-        "@deck.gl/core": "data:text/javascript,export const {CompositeLayer} = globalThis.deck;",
-        "@deck.gl/layers": "data:text/javascript,export const {BitmapLayer, PathLayer, SolidPolygonLayer} = globalThis.deck;"
-      }
-    }
-  </script>
   <style>
     html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; }
     #map { position: absolute; inset: 0; }
@@ -66,7 +58,8 @@
     const n = Number(params.get("n") ?? 5e6);
     const backend = params.get("backend") ?? "auto";
     const dsUrl = params.get("ds") ?? "../../js/datashader-js/dist/datashader-deckgl-wasm.min.mjs";
-    const { DatashaderLayer } = await import(new URL(dsUrl, location.href).href);
+    const { createDatashaderLayer } = await import(new URL(dsUrl, location.href).href);
+    const DatashaderLayer = createDatashaderLayer(deck);
     const status = document.getElementById("status");
 
     // Cities of different sizes: dense centres ("commercial"), residential rings around them,

@@ -1,11 +1,14 @@
 // Helpers for the DatashaderLayer browser tests (test_deckgl.py): a Deck on #map, waits for
 // frames, pixel reads, a fake aggregate source and the wire encoding it answers with.
-import { Deck, MapView, OrthographicView } from '@deck.gl/core';
+import * as deckCore from '@deck.gl/core';
+import * as deckLayers from '@deck.gl/layers';
 
+const { Deck, MapView, OrthographicView } = deckCore;
 const params = new URLSearchParams(location.search);
 export const ds = await import(params.get('ds') ?? '/src/datashader.js');
 export const layerModule = await import(params.get('deckgl') ?? '/src/deckgl.js');
-export const { DatashaderLayer } = layerModule;
+// The bundles import no deck.gl and export only the factory.
+export const DatashaderLayer = layerModule.DatashaderLayer ?? layerModule.createDatashaderLayer({ ...deckCore, ...deckLayers });
 
 export async function fetchArray(url, Type = Float64Array) {
   return new Type(await (await fetch(url)).arrayBuffer());

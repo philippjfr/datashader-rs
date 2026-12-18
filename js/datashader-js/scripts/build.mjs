@@ -1,7 +1,9 @@
 // Bundles src/ into self-contained ES modules: dist/datashader.mjs (WebGPU + JS CPU) and
 // dist/datashader-wasm.mjs (also the WASM backend, with the .wasm embedded), each with a
-// minified copy, and the same two with DatashaderLayer (dist/datashader-deckgl.mjs and
-// dist/datashader-deckgl-wasm.mjs), which import deck.gl as a peer instead of bundling it.
+// minified copy, and the same two with createDatashaderLayer (dist/datashader-deckgl.mjs and
+// dist/datashader-deckgl-wasm.mjs), which import no deck.gl: the page passes its own in. deck.gl
+// is marked external there so that an import of it would show up (and fail the bundle test)
+// rather than be bundled.
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';

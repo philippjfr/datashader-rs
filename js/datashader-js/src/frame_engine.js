@@ -83,8 +83,8 @@ export function combineSelections(current, next, mode) {
 }
 
 /**
- * The rows of `x`, `y` inside `geometry`, in float64: boxes include their edges, polygons use
- * the even-odd rule. Edges are bucketed into horizontal bands, so each point tests only the
+ * The rows of `x`, `y` inside `geometry`, in float64, by datashader-core's rules: boxes include
+ * their edges, polygons use the even-odd rule with core's crossing test. Edges are bucketed into horizontal bands, so each point tests only the
  * edges that cross its band, and a lasso of hundreds of vertices costs about what a box does.
  * @param {ArrayLike<number>} x
  * @param {ArrayLike<number>} y
@@ -109,45 +109,47 @@ export function selectRows(x, y, geometry) {
   const poly = geometry.polygon;
   const m = poly.length;
   if (m < 3) return sel;
-  const vx = new Float64Array(m), vy = new Float64Array(m);
+  // Edges as [ax, ay, bx, by] with ay <= by, as datashader-core's Polygon holds them.
+  const e = new Float64Array(4 * m);
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (let k = 0; k < m; k++) {
-    vx[k] = +poly[k][0];
-    vy[k] = +poly[k][1];
-    x0 = Math.min(x0, vx[k]);
-    x1 = Math.max(x1, vx[k]);
-    y0 = Math.min(y0, vy[k]);
-    y1 = Math.max(y1, vy[k]);
+    const j = k === 0 ? m - 1 : k - 1;
+    let ax = +poly[j][0], ay = +poly[j][1], bx = +poly[k][0], by = +poly[k][1];
+    if (ay > by) [ax, ay, bx, by] = [bx, by, ax, ay];
+    e.set([ax, ay, bx, by], 4 * k);
+    x0 = Math.min(x0, ax, bx);
+    x1 = Math.max(x1, ax, bx);
+    y0 = Math.min(y0, ay);
+    y1 = Math.max(y1, by);
   }
   if (!(y1 > y0) || !(x1 > x0)) return sel;
   const bands = Math.max(1, Math.min(1024, m));
   const bh = (y1 - y0) / bands;
   const bandOf = (v) => Math.min(bands - 1, Math.max(0, Math.floor((v - y0) / bh)));
-  // Edges per band in CSR form: edge k joins vertex k - 1 and vertex k.
+  // Edges per band in CSR form.
   const counts = new Uint32Array(bands + 1);
   for (let k = 0; k < m; k++) {
-    const j = k === 0 ? m - 1 : k - 1;
-    const b0 = bandOf(Math.min(vy[j], vy[k])), b1 = bandOf(Math.max(vy[j], vy[k]));
+    const b0 = bandOf(e[4 * k + 1]), b1 = bandOf(e[4 * k + 3]);
     for (let b = b0; b <= b1; b++) counts[b + 1]++;
   }
   for (let b = 0; b < bands; b++) counts[b + 1] += counts[b];
   const edges = new Uint32Array(counts[bands]);
   const fill = counts.slice(0, bands);
   for (let k = 0; k < m; k++) {
-    const j = k === 0 ? m - 1 : k - 1;
-    const b0 = bandOf(Math.min(vy[j], vy[k])), b1 = bandOf(Math.max(vy[j], vy[k]));
-    for (let b = b0; b <= b1; b++) edges[fill[b]++] = k;
+    const b0 = bandOf(e[4 * k + 1]), b1 = bandOf(e[4 * k + 3]);
+    for (let b = b0; b <= b1; b++) edges[fill[b]++] = 4 * k;
   }
   for (let i = 0; i < n; i++) {
     const px = x[i], py = y[i];
     if (!(px >= x0 && px <= x1 && py >= y0 && py <= y1)) continue;
     const b = bandOf(py);
     let inside = false;
-    for (let e = counts[b], end = counts[b + 1]; e < end; e++) {
-      const k = edges[e];
-      const j = k === 0 ? m - 1 : k - 1;
-      const yk = vy[k], yj = vy[j];
-      if (yk > py !== yj > py && px < ((vx[j] - vx[k]) * (py - yk)) / (yj - yk) + vx[k]) inside = !inside;
+    for (let q = counts[b], end = counts[b + 1]; q < end; q++) {
+      const o = edges[q];
+      const ax = e[o], ay = e[o + 1], bx = e[o + 2], by = e[o + 3];
+      // datashader-core's `crosses`: half-open in y, and the side decided by the sign of one
+      // cross product, so this agrees with the server's index on points on an edge.
+      if (ay <= py && py < by && (bx - ax) * (py - ay) - (px - ax) * (by - ay) > 0) inside = !inside;
     }
     if (inside) w[i >>> 5] |= 1 << (i & 31);
   }
@@ -291,6 +293,8 @@ export class FrameEngine {
     this.selection = null;
     this.selectionSeq = 0;
     this.selectId = 0;
+    /** @type {{data: any, pts: any, dropped: boolean, ready: Promise<any>} | null} */
+    this.index = null;
     // Hover reads, coalesced: while one is in flight, later positions only replace `cellNext`.
     this.cells = new Map();
     this.cellsOf = null;
@@ -331,6 +335,7 @@ export class FrameEngine {
     this.dataGen++;
     this.epoch++;
     this.selectId++;
+    this.dropIndex();
     this.dropPoints();
     this.dropAggregate();
     if (this.selection != null && !this.server) this.selection = null;
@@ -358,6 +363,7 @@ export class FrameEngine {
     if (source === this.source) return;
     this.source = source ?? null;
     this.epoch++;
+    if (this.source != null) this.dropIndex();
     this.selectId++;
     this.cancelRequest();
     this.requestKey = null;
@@ -889,11 +895,54 @@ export class FrameEngine {
       return this.setSelection(id, serverSelection(answer));
     }
     if (this.data == null) return null;
-    const found = selectRows(this.data.x, this.data.y, geometry);
-    if (id !== this.selectId) return null;
+    const pts = await this.selectionIndex();
+    // setData and destroy bump selectId, so the index is still the current data's here.
+    if (id !== this.selectId || this.destroyed) return null;
+    const found = pts != null ? indexSelect(pts, this.data.x.length, geometry) : selectRows(this.data.x, this.data.y, geometry);
     this.stats.local_selections++;
     const sel = combineSelections(this.selection?.sel ?? null, found, mode);
     return this.setSelection(id, { sel, count: sel.count() });
+  }
+
+  /**
+   * datashader-core's index over the client rows (float64 copies, no origin shift), when
+   * datashader-wasm is loaded: the code the server selects with, so client and server
+   * selections agree on every row, and after the first query much faster than selectRows.
+   * Null without datashader-wasm (selectRows then applies the same rules) or in server mode.
+   * @param {{build?: boolean}} [options] build: also build the grid index now, ahead of the
+   *   first selection.
+   * @returns {Promise<any>}
+   */
+  selectionIndex({ build = false } = {}) {
+    const data = this.data;
+    if (data == null || this.server) return Promise.resolve(null);
+    if (this.index?.data !== data) {
+      this.dropIndex();
+      /** @type {{data: any, pts: any, dropped: boolean, ready: Promise<any>}} */
+      const entry = { data, pts: null, dropped: false, ready: Promise.resolve(null) };
+      entry.ready = ds.wasmModule().then((mod) => {
+        if (mod == null || entry.dropped) return null;
+        const pts = new mod.Points(data.x.length, 'float64');
+        pts.setX(data.x);
+        pts.setY(data.y);
+        entry.pts = pts;
+        return pts;
+      }).catch(() => null);
+      this.index = entry;
+    }
+    if (!build) return this.index.ready;
+    const entry = this.index;
+    return entry.ready.then((pts) => {
+      if (pts != null && !entry.dropped && pts.indexByteLength === 0) pts.buildIndex();
+      return pts;
+    });
+  }
+
+  dropIndex() {
+    if (this.index == null) return;
+    this.index.dropped = true;
+    this.index.pts?.free();
+    this.index = null;
   }
 
   /** Clears the selection; server answers still in flight are dropped. */
@@ -1119,12 +1168,30 @@ export class FrameEngine {
     this.dropAggregate();
     this.dropServerAggs();
     this.dropPoints();
+    this.dropIndex();
     this.data = null;
     this.source = null;
   }
 }
 
 class StaleError extends Error {}
+
+// The rows inside `geometry` by a datashader-wasm Points index.
+function indexSelect(pts, n, geometry) {
+  if (geometry.type === 'box') {
+    const [a, b] = geometry.x_range;
+    const [c, d] = geometry.y_range;
+    return Selection.fromWords(n, pts.selectBox(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d)));
+  }
+  if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
+  if (geometry.polygon.length < 3) return new Selection(n);
+  const coords = new Float64Array(2 * geometry.polygon.length);
+  geometry.polygon.forEach(([x, y], i) => {
+    coords[2 * i] = x;
+    coords[2 * i + 1] = y;
+  });
+  return Selection.fromWords(n, pts.selectPolygon(coords));
+}
 
 function readCpuCell(agg, col, row) {
   const i = row * agg.width + col;

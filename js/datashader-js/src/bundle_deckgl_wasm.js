@@ -2,4 +2,4 @@
 // registered from the inline build of datashader-wasm.
 export * from './datashader.js';
 export * from './wasm_inline.js';
-export * from './deckgl.js';
+export * from './deckgl_layer.js';

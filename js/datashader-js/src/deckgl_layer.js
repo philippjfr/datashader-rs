@@ -1,0 +1,930 @@
+// The DatashaderLayer class, built from the deck.gl classes a host passes in, so this module
+// imports no deck.gl at runtime. deck.gl checks layers with `instanceof`, so a host that bundles
+// its own deck.gl (panel-deckgl, a page with deck.gl's standalone bundle) builds the layer from
+// its copy: `createDatashaderLayer({...await import('@deck.gl/core'), ...await import('@deck.gl/layers')})`.
+// datashader-js/deckgl does this with the deck.gl it imports.
+//
+// On every view change the layer aggregates the resident points over the visible Web Mercator
+// bounds at the viewport's device-pixel size, shades them and draws the image as a BitmapLayer on
+// those bounds, so pitch, bearing and basemap interleaving behave like any other deck.gl layer.
+// The previous image stays up, on the ground where it was computed, until the next one is ready.
+
+import { FrameEngine, RENDER_DEFAULTS, StaleError, selectRows, combineSelections } from './frame_engine.js';
+
+export { RENDER_DEFAULTS, selectRows, combineSelections };
+
+const EARTH_RADIUS = 6378137;
+const ORIGIN_SHIFT = Math.PI * EARTH_RADIUS;
+// The latitude where Web Mercator is square; deck.gl's maps stop there.
+const MAX_LATITUDE = 85.051129;
+// A pitched view's ground footprint is larger than the screen; its grid keeps the resolution at
+// the view's centre but holds at most this many times the screen's device pixels.
+const MAX_GRID_FACTOR = 4;
+// Lasso points closer than this to the last one (CSS pixels) are dropped.
+const LASSO_STEP_PX = 2;
+const TEXTURE_USAGE = 0x04 | 0x02; // luma.gl Texture.SAMPLE | Texture.COPY_DST
+const GESTURE_FILL = [128, 128, 128, 64];
+const GESTURE_LINE = [32, 32, 32, 220];
+
+/**
+ * Web Mercator metres (EPSG:3857) of a longitude and latitude, by the formula of datashader's
+ * `datashader.utils.lnglat_to_meters`, with its operations in the same order.
+ * @param {number} lng
+ * @param {number} lat
+ * @returns {[number, number]}
+ */
+export function lngLatToMeters(lng, lat) {
+  return [(lng * ORIGIN_SHIFT) / 180, (Math.log(Math.tan(((90 + lat) * Math.PI) / 360)) * ORIGIN_SHIFT) / Math.PI];
+}
+
+/**
+ * Longitude and latitude of Web Mercator metres.
+ * @param {number} x
+ * @param {number} y
+ * @returns {[number, number]}
+ */
+export function metersToLngLat(x, y) {
+  return [(x / ORIGIN_SHIFT) * 180, ((2 * Math.atan(Math.exp(y / EARTH_RADIUS)) - Math.PI / 2) * 180) / Math.PI];
+}
+
+/**
+ * Projects longitude and latitude columns to Web Mercator metres.
+ * @param {ArrayLike<number>} lng
+ * @param {ArrayLike<number>} lat
+ * @returns {{x: Float64Array, y: Float64Array}}
+ */
+export function projectLngLat(lng, lat) {
+  const n = lng.length;
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    x[i] = (lng[i] * ORIGIN_SHIFT) / 180;
+    y[i] = (Math.log(Math.tan(((90 + lat[i]) * Math.PI) / 360)) * ORIGIN_SHIFT) / Math.PI;
+  }
+  return { x, y };
+}
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const INT_ARRAYS = [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array];
+
+// A column of `data`: a plain object of columns, or deck.gl's binary form `{length, attributes:
+// {name: {value}}}` (what panel-deckgl sends), with columns as typed arrays, arrays or `{value}`.
+function column(data, name) {
+  if (data == null || name == null) return null;
+  const src = data.attributes ?? data;
+  const col = src[name];
+  if (col == null) return null;
+  if (ArrayBuffer.isView(col) || Array.isArray(col)) return col;
+  return col.value ?? null;
+}
+
+// x and y from an interleaved `getPosition` attribute of `size` values per row.
+function positions(data) {
+  const attr = data?.attributes?.getPosition ?? data?.getPosition;
+  const value = attr?.value ?? (ArrayBuffer.isView(attr) ? attr : null);
+  if (value == null) return null;
+  const size = attr.size ?? 2;
+  const stride = attr.stride ? attr.stride / value.BYTES_PER_ELEMENT : size;
+  const offset = attr.offset ? attr.offset / value.BYTES_PER_ELEMENT : 0;
+  const n = data.length ?? Math.floor((value.length - offset) / stride);
+  const x = new Float64Array(n), y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    x[i] = value[offset + i * stride];
+    y[i] = value[offset + i * stride + 1];
+  }
+  return { x, y };
+}
+
+// Integer category codes and their names: integer arrays as they are, labels through
+// `names` (sorted labels without them), other numbers converted; unknown ones get -1.
+function categoryCodes(col, names) {
+  if (INT_ARRAYS.some((T) => col instanceof T)) {
+    let hi = -1;
+    for (let i = 0; i < col.length; i++) hi = Math.max(hi, col[i]);
+    return { codes: col, ncat: Math.max(names?.length ?? hi + 1, 1), names };
+  }
+  if (col.length > 0 && typeof col[0] === 'string') {
+    const labels = names ?? [...new Set(Array.from(col))].sort();
+    const index = new Map(labels.map((name, i) => [name, i]));
+    return { codes: Int32Array.from(col, (v) => index.get(v) ?? -1), ncat: Math.max(labels.length, 1), names: labels };
+  }
+  const codes = Int32Array.from(col, (v) => (Number.isFinite(Number(v)) ? Number(v) : -1));
+  let hi = -1;
+  for (let i = 0; i < codes.length; i++) hi = Math.max(hi, codes[i]);
+  return { codes, ncat: Math.max(names?.length ?? hi + 1, 1), names };
+}
+
+const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates'];
+const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'categories'];
+
+/** @typedef {import('./frame_engine.js').Geometry} Geometry */
+/** @typedef {import('./frame_engine.js').SelectMode} SelectMode */
+/** @typedef {import('./selection.js').Selection} Selection */
+
+/**
+ * What the layer asks an aggregate source for: the aggregate of a view, in the fields of
+ * datashader-bokeh's aggregate_request, which `datashader_rs.AggregationService.handle` takes.
+ * Ranges are Web Mercator metres (data units for 'cartesian'); `width` and `height` are device
+ * pixels. `selection` is set while a selection is drawn: the frame of the 'selected' rows or of
+ * the others ('unselected'), as of the source's selection `selection_id`.
+ * @typedef {object} AggregateRequest
+ * @property {number} id Echoed in the frame's header; answers to older requests are dropped.
+ * @property {[number, number]} x_range
+ * @property {[number, number]} y_range
+ * @property {number} width
+ * @property {number} height
+ * @property {string} agg
+ * @property {string | null} values
+ * @property {string | null} category
+ * @property {string[] | null} categories
+ * @property {'predominance' | 'entropy' | 'color_sum'} [summary]
+ * @property {[number, number, number][]} [color_key]
+ * @property {('zstd' | 'deflate')[]} codecs
+ * @property {'selected' | 'unselected'} [selection]
+ * @property {number} [selection_id]
+ */
+
+/**
+ * A selection request: the rows inside `geometry` (Web Mercator metres, the format
+ * `AggregationService.select` takes) combined with the source's current selection by `mode`.
+ * `geometry` null with mode 'replace' clears the selection; with mode 'invert' it inverts it.
+ * @typedef {object} SelectionRequest
+ * @property {number} id
+ * @property {Geometry | null} geometry
+ * @property {SelectMode | 'invert'} mode
+ */
+
+/**
+ * A host's connection to a server that holds the rows: `request` answers with an aggregate in
+ * the aggregate wire format, `select` with the selection's bitmask in the selection wire format,
+ * or `{count, selection?}`.
+ * @typedef {object} AggregateSource
+ * @property {(request: AggregateRequest) => Promise<ArrayBuffer | ArrayBufferView>} request
+ * @property {(request: SelectionRequest) => Promise<ArrayBuffer | ArrayBufferView |
+ *   {count: number, selection?: ArrayBuffer | ArrayBufferView | null}>} [select]
+ */
+
+/**
+ * What onSelect receives for each selection (null once it is cleared).
+ * @typedef {object} SelectionReport
+ * @property {number} id
+ * @property {number} count Rows selected.
+ * @property {Geometry | null} geometry In the layer's coordinates; null for an inversion.
+ * @property {SelectMode | 'invert'} mode
+ * @property {'client' | 'server'} source
+ * @property {Selection | null} selection The rows as a bitmask, when known here.
+ * @property {() => Uint32Array | null} indices The selected row numbers.
+ * @property {() => Uint8Array | null} encode The selection wire format, for a server.
+ */
+
+/**
+ * `info.object` of a hover or click on the layer: the cell under the pointer. `count` for count
+ * reductions, `counts` and `categories` per category for count_cat, `value` otherwise;
+ * `selected` and `unselected` hold the two frames' values while a server draws a selection.
+ * @typedef {object} HoverCell
+ * @property {number} col
+ * @property {number} row
+ * @property {number} x
+ * @property {number} y
+ * @property {string} agg
+ * @property {number} [count]
+ * @property {number[]} [counts]
+ * @property {Record<string, number>} [categories]
+ * @property {number | null} [value]
+ */
+
+/**
+ * @typedef {object} DatashaderLayerProps
+ * @property {any} [data] Columns: an object of arrays, or `{length, attributes: {name: {value}}}`.
+ * @property {string} [x='x']
+ * @property {string} [y='y']
+ * @property {string | null} [values=null] Values column for sum, mean, min and max.
+ * @property {string | null} [category=null] Category column (integer codes or labels).
+ * @property {string[] | null} [categories=null] Category names, in code order.
+ * @property {'lnglat' | 'mercator' | 'cartesian'} [coordinates='lnglat']
+ * @property {import('./datashader.js').Reduction} [agg='count']
+ * @property {import('./datashader.js').How} [how='eq_hist']
+ * @property {string | (string | number[])[]} [cmap='viridis']
+ * @property {(string | number[])[] | Record<string, string | number[]> | null} [color_key=null]
+ * @property {number | null} [color_baseline=null]
+ * @property {'mix' | 'predominance' | 'entropy'} [shading='mix']
+ * @property {[number, number]} [lightness=[0.35, 0.9]]
+ * @property {number} [alpha=255]
+ * @property {number} [min_alpha=40]
+ * @property {number} [spread=0]
+ * @property {'circle' | 'square'} [shape='circle']
+ * @property {boolean} [dynspread=true]
+ * @property {number} [threshold=0.5]
+ * @property {number} [max_px=3]
+ * @property {string | number[] | null} [background=null]
+ * @property {boolean} [show_selection=true]
+ * @property {string | number[] | null} [selection_color=null]
+ * @property {string | number[] | null} [nonselection_color=null]
+ * @property {number} [nonselection_alpha=0.2]
+ * @property {string} [backend='auto']
+ * @property {number | null} [max_client_bytes=null]
+ * @property {number | null} [max_server_pixels=4000000]
+ * @property {number | null} [max_server_bytes=67108864]
+ * @property {number | null} [server_color_sum_categories=8]
+ * @property {AggregateSource | null} [aggregateSource=null]
+ * @property {'box' | 'lasso' | null} [selectionTool=null]
+ * @property {SelectMode} [selectionMode='replace']
+ * @property {Geometry | null} [selectionGeometry] Selects these rows by `selectionMode` (null clears)
+ *   when it differs from the last value passed; undefined leaves the selection to the tools.
+ * @property {((selection: SelectionReport | null) => void) | null} [onSelect]
+ * @property {((frame: {n: number, bounds: number[], width: number, height: number, backend: string, ms: Record<string, number>}) => void) | null} [onFrame]
+ * @property {((error: unknown) => void) | null} [onError]
+ */
+
+/** @type {any} */
+const defaultProps = {
+  x: 'x',
+  y: 'y',
+  values: null,
+  category: null,
+  categories: null,
+  coordinates: 'lnglat',
+  ...RENDER_DEFAULTS,
+  aggregateSource: null,
+  selectionTool: null,
+  selectionMode: 'replace',
+  selectionGeometry: undefined,
+  onSelect: { type: 'function', value: null },
+  onFrame: { type: 'function', value: null },
+  onError: { type: 'function', value: null },
+};
+
+/**
+ * A DatashaderLayer instance: a deck.gl CompositeLayer with selection methods.
+ * @typedef {import('@deck.gl/core').CompositeLayer<DatashaderLayerProps> & {
+ *   select(geometry: Geometry, mode?: SelectMode): Promise<SelectionReport | null>,
+ *   clearSelection(): Promise<void>,
+ *   invertSelection(): Promise<SelectionReport | null>,
+ *   getSelection(): SelectionReport | null,
+ *   getStats(): Record<string, any>,
+ * }} DatashaderLayerInstance
+ */
+
+/**
+ * The DatashaderLayer class.
+ * @typedef {{
+ *   new (...props: Partial<DatashaderLayerProps & Required<import('@deck.gl/core').CompositeLayerProps>>[]): DatashaderLayerInstance,
+ *   layerName: string,
+ *   defaultProps: any,
+ * }} DatashaderLayerClass
+ */
+
+/**
+ * The deck.gl classes the layer builds on, from the host's copy of deck.gl.
+ * @typedef {object} DeckClasses
+ * @property {any} CompositeLayer From `@deck.gl/core`.
+ * @property {any} BitmapLayer From `@deck.gl/layers`.
+ * @property {any} PathLayer From `@deck.gl/layers`.
+ * @property {any} SolidPolygonLayer From `@deck.gl/layers`.
+ */
+
+const built = new WeakMap();
+
+/**
+ * DatashaderLayer, a deck.gl layer that aggregates and shades large point sets with
+ * datashader-js, built on the deck.gl classes passed in.
+ *
+ * Data comes as binary columns in `data` (a plain object of columns, or deck.gl's
+ * `{length, attributes: {name: {value}}}`), named by `x`, `y`, `values` and `category`;
+ * `coordinates` says whether x and y are longitude and latitude ('lnglat', projected to Web
+ * Mercator once at upload), Web Mercator metres ('mercator') or plain data units for an
+ * OrthographicView ('cartesian'). The shading options take the names and defaults of
+ * datashader-bokeh's DatashaderRenderer (agg, how, cmap, color_key, shading, ...).
+ *
+ * With `aggregateSource` the frames come from a server instead: the layer asks
+ * `aggregateSource.request(request)` for the aggregate of each view in the aggregate wire
+ * format, and `aggregateSource.select(request)` for selections. Every range and geometry sent
+ * to the source is in Web Mercator metres (plain units for 'cartesian').
+ *
+ * Built once per CompositeLayer class: calling this again with the same deck.gl returns the
+ * same class.
+ * @param {DeckClasses} deck
+ * @returns {DatashaderLayerClass}
+ */
+export function createDatashaderLayer(deck) {
+  const { CompositeLayer, BitmapLayer, PathLayer, SolidPolygonLayer } = deck ?? {};
+  for (const [name, cls] of Object.entries({ CompositeLayer, BitmapLayer, PathLayer, SolidPolygonLayer })) {
+    if (typeof cls !== 'function') throw new Error(`createDatashaderLayer: ${name} is missing from the deck.gl classes passed in`);
+  }
+  const cached = built.get(CompositeLayer);
+  if (cached != null) return cached;
+  class DatashaderLayer extends CompositeLayer {
+    static layerName = 'DatashaderLayer';
+    static defaultProps = defaultProps;
+
+    initializeState() {
+      const layer = () => /** @type {DatashaderLayer} */ (this.getCurrentLayer() ?? this);
+      this.state = {
+        frame: null,
+        retired: [],
+        textures: 0,
+        columns: null,
+        gesture: null,
+        gestures: null,
+        appliedGeometry: undefined,
+        engine: new FrameEngine({
+          present: (source, width, height) => layer()._present(source, width, height),
+          release: (texture) => layer()._release(texture),
+          onFrame: (frame) => layer()._onFrame(frame),
+          onError: (error) => layer()._onError(error),
+        }),
+      };
+    }
+
+    shouldUpdateState({ changeFlags }) {
+      return changeFlags.somethingChanged;
+    }
+
+    updateState({ props, oldProps, changeFlags }) {
+      const { engine } = this.state;
+      const hadSelection = engine.selection != null;
+      const source = props.aggregateSource ?? null;
+      const toClient = source == null && oldProps.aggregateSource != null;
+      engine.setSource(source);
+      if (source == null && (toClient || changeFlags.dataChanged || DATA_PROPS.some((k) => props[k] !== oldProps[k]))) {
+        this._loadData();
+      }
+      // New data or another source drop the selection.
+      if (hadSelection && engine.selection == null) this._selectionCleared();
+      const opts = {};
+      for (const k of OPTION_PROPS) opts[k] = props[k];
+      opts.hover_counts = !!props.pickable;
+      engine.setOptions(opts);
+      const view = this._view();
+      if (view != null) engine.setView(view);
+      this._updateGestures();
+      // A geometry or null applies when it differs from the last one passed; undefined leaves the
+      // selection to the tools and methods, so passing null again later clears again.
+      const geom = props.selectionGeometry;
+      if (geom === undefined) {
+        this.state.appliedGeometry = undefined;
+      } else if (JSON.stringify(geom) !== JSON.stringify(this.state.appliedGeometry)) {
+        this.state.appliedGeometry = geom;
+        if (geom == null) void this.clearSelection();
+        else void this.select(geom, props.selectionMode);
+      }
+    }
+
+    finalizeState(context) {
+      const { engine, frame, retired, gestures } = this.state;
+      gestures?.detach();
+      engine.destroy();
+      for (const l of frame?.layers ?? []) if (l.image != null) this._release(l.image);
+      for (const t of retired) this._release(t);
+      this.state.frame = null;
+      this.state.retired = [];
+      super.finalizeState(context);
+    }
+
+    // ---------------------------------------------------------------- data
+
+    /** @private */
+    _loadData() {
+      const { props } = this;
+      const { data } = props;
+      let x = column(data, props.x);
+      let y = column(data, props.y);
+      if (x == null || y == null) {
+        const p = positions(data);
+        if (p != null) ({ x, y } = p);
+      }
+      const values = column(data, props.values);
+      const cat = column(data, props.category);
+      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories)];
+      const prev = this.state.columns;
+      const same = prev != null && prev.length === signature.length && prev.every((v, i) => v === signature[i]);
+      if (x == null || y == null) {
+        // Also after server mode, whose last frame would otherwise stay up.
+        if (!same) this.state.engine.setData(null);
+        this.state.columns = signature;
+        this._clearFrame();
+        return;
+      }
+      if (same) return;
+      this.state.columns = signature;
+      if (x.length !== y.length) throw new Error(`DatashaderLayer: x has ${x.length} rows and y ${y.length}`);
+      let xs = x, ys = y;
+      if (props.coordinates === 'lnglat') ({ x: xs, y: ys } = projectLngLat(x, y));
+      else if (props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
+        throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
+      }
+      const cats = cat != null ? categoryCodes(cat, props.categories) : null;
+      this.state.engine.setData({
+        x: xs,
+        y: ys,
+        values: values ?? null,
+        categories: cats?.codes ?? null,
+        ncat: cats?.ncat ?? 0,
+        names: cats?.names ?? null,
+      });
+    }
+
+    // ---------------------------------------------------------------- view and frames
+
+    /** @private */
+    get _geospatial() {
+      return this.props.coordinates !== 'cartesian';
+    }
+
+    // The view to aggregate: the bounding box of the visible ground in the aggregation's units,
+    // and its size at the view's device-pixel resolution.
+    /** @private */
+    _view() {
+      const { viewport, device } = this.context;
+      if (viewport == null || !(viewport.width > 0 && viewport.height > 0)) return null;
+      const dpr = device?.canvasContext?.cssToDeviceRatio?.() ?? globalThis.devicePixelRatio ?? 1;
+      const screen = viewport.width * dpr * viewport.height * dpr;
+      const maxDim = Math.min(device?.limits?.maxTextureDimension2D ?? 8192, 16384);
+      let xRange, yRange, w, h;
+      if (viewport.isGeospatial) {
+        const [west, s, east, n] = viewport.getBounds();
+        const south = clamp(s, -MAX_LATITUDE, MAX_LATITUDE), north = clamp(n, -MAX_LATITUDE, MAX_LATITUDE);
+        const [x0, y0] = lngLatToMeters(west, south), [x1, y1] = lngLatToMeters(east, north);
+        xRange = [x0, x1];
+        yRange = [y0, y1];
+        const p0 = viewport.projectFlat([west, south]), p1 = viewport.projectFlat([east, north]);
+        w = Math.abs(p1[0] - p0[0]) * viewport.scale * dpr;
+        h = Math.abs(p1[1] - p0[1]) * viewport.scale * dpr;
+      } else {
+        const [x0, y0, x1, y1] = viewport.getBounds();
+        xRange = [x0, x1];
+        yRange = [y0, y1];
+        w = viewport.width * dpr;
+        h = viewport.height * dpr;
+      }
+      if (!(xRange[1] > xRange[0] && yRange[1] > yRange[0])) return null;
+      w = Math.round(w);
+      h = Math.round(h);
+      if (w * h > MAX_GRID_FACTOR * screen) {
+        const k = Math.sqrt((MAX_GRID_FACTOR * screen) / (w * h));
+        w = Math.floor(w * k);
+        h = Math.floor(h * k);
+      }
+      const width = clamp(w, 1, maxDim), height = clamp(h, 1, maxDim);
+      return { xRange, yRange, width, height };
+    }
+
+    /** @private */
+    _present(source, width, height) {
+      const texture = this.context.device.createTexture({
+        width,
+        height,
+        format: 'rgba8unorm',
+        mipLevels: 1,
+        usage: TEXTURE_USAGE,
+        sampler: { minFilter: 'nearest', magFilter: 'nearest', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' },
+      });
+      texture.copyExternalImage({ image: source, width, height });
+      this.state.textures++;
+      return texture;
+    }
+
+    /** @private */
+    _release(texture) {
+      if (texture.destroyed) return;
+      texture.destroy();
+      this.state.textures--;
+    }
+
+    /** @private */
+    _onFrame(frame) {
+      if (this.state.engine.destroyed) {
+        for (const l of frame.layers) if (l.image != null) this._release(l.image);
+        return;
+      }
+      const old = this.state.frame;
+      for (const l of old?.layers ?? []) if (l.image != null) this.state.retired.push(l.image);
+      this.setState({ frame });
+      this.props.onFrame?.({
+        n: frame.n,
+        bounds: this._bounds(frame),
+        width: frame.width,
+        height: frame.height,
+        backend: frame.backend,
+        ms: frame.ms,
+      });
+      if (this.props.pickable) this._refreshHover();
+    }
+
+    // Takes the image down: its textures go with the next update, like a replaced frame's.
+    /** @private */
+    _clearFrame() {
+      const { frame } = this.state;
+      if (frame == null) return;
+      for (const l of frame.layers) if (l.image != null) this.state.retired.push(l.image);
+      this.setState({ frame: null });
+    }
+
+    /** @private */
+    _onError(error) {
+      if (error instanceof StaleError) return;
+      if (this.props.onError) this.props.onError(error);
+      else console.error('DatashaderLayer:', error);
+    }
+
+    // [west, south, east, north] of a frame, in degrees (or data units for 'cartesian').
+    /** @private */
+    _bounds(frame) {
+      const [x0, x1] = frame.xRange, [y0, y1] = frame.yRange;
+      if (!this._geospatial) return [x0, y0, x1, y1];
+      const [w, s] = metersToLngLat(x0, y0), [e, n] = metersToLngLat(x1, y1);
+      return [w, s, e, n];
+    }
+
+    /** @returns {import('@deck.gl/core').Layer[]} */
+    renderLayers() {
+      const { frame, gesture, retired } = this.state;
+      if (retired.length > 0) {
+        // The sublayers drop the old textures in this update, before the frame is drawn.
+        this.state.retired = [];
+        setTimeout(() => {
+          for (const t of retired) this._release(t);
+        }, 0);
+      }
+      const layers = [];
+      if (frame != null) {
+        const bounds = this._bounds(frame);
+        const [w, s, e, n] = bounds;
+        frame.layers.forEach((l, i) => {
+          if (l.color != null) {
+            const hex = l.color;
+            const rgb = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+            layers.push(new SolidPolygonLayer(this.getSubLayerProps({
+              id: 'background',
+              data: [[[w, s], [e, s], [e, n], [w, n]]],
+              getPolygon: (d) => d,
+              getFillColor: rgb,
+              pickable: false,
+            })));
+          } else {
+            layers.push(new BitmapLayer(this.getSubLayerProps({
+              id: `image-${i}`,
+              image: l.image,
+              bounds,
+              opacity: this.props.opacity * l.alpha,
+            })));
+          }
+        });
+      }
+      if (gesture != null && gesture.length >= 2) {
+        layers.push(new SolidPolygonLayer(this.getSubLayerProps({
+          id: 'selection-fill',
+          data: [gesture],
+          getPolygon: (d) => d,
+          getFillColor: GESTURE_FILL,
+          pickable: false,
+        })));
+        layers.push(new PathLayer(this.getSubLayerProps({
+          id: 'selection-outline',
+          data: [[...gesture, gesture[0]]],
+          getPath: (d) => d,
+          getColor: GESTURE_LINE,
+          getWidth: 1,
+          widthUnits: 'pixels',
+          pickable: false,
+        })));
+      }
+      return layers;
+    }
+
+    // ---------------------------------------------------------------- hover
+
+    getPickingInfo({ info, mode }) {
+      const engine = this.state?.engine;
+      if (engine == null || info.coordinate == null) return info;
+      const [gx, gy] = info.coordinate;
+      // info.coordinate is longitude and latitude on a map, whatever the layer's coordinates.
+      const ground = this.props.coordinates === 'cartesian';
+      const [mx, my] = ground ? [gx, gy] : lngLatToMeters(gx, clamp(gy, -MAX_LATITUDE, MAX_LATITUDE));
+      const peek = engine.peekCell(mx, my);
+      let cell = null;
+      if (peek.ready) cell = peek.cell;
+      else if (mode === 'hover') engine.requestCell(mx, my, () => this.getCurrentLayer()?._refreshHover());
+      const [x, y] = this.props.coordinates === 'mercator' ? [mx, my] : [gx, gy];
+      info.object = cell == null ? null : { ...cell, x, y };
+      info.index = cell == null ? -1 : 0;
+      return info;
+    }
+
+    // deck.gl re-picks only when the pointer moves; a cell read back asynchronously or a new frame
+    // under a still pointer re-runs the hover pick, with the mock event @deck.gl/mapbox also uses.
+    /** @private */
+    _refreshHover() {
+      const deck = this.context.deck;
+      const pos = this.context.mousePosition;
+      if (deck == null || pos == null || !(pos.x >= 0 && pos.y >= 0) || this.state.gestures?.active) return;
+      /** @type {any} */ (deck)._onPointerMove?.({
+        type: 'pointermove',
+        offsetCenter: { x: pos.x, y: pos.y },
+        srcEvent: null,
+        leftButton: false,
+        rightButton: false,
+      });
+    }
+
+    // ---------------------------------------------------------------- selections
+
+    // Aggregation units (Web Mercator metres, or data units) of a point in layer coordinates.
+    /** @private */
+    _toAggregate(x, y) {
+      return this.props.coordinates === 'lnglat' ? lngLatToMeters(x, clamp(y, -MAX_LATITUDE, MAX_LATITUDE)) : [x, y];
+    }
+
+    /** @private */
+    _geometryToAggregate(geometry) {
+      if (geometry == null) return null;
+      if (geometry.type === 'box') {
+        const [x0, y0] = this._toAggregate(geometry.x_range[0], geometry.y_range[0]);
+        const [x1, y1] = this._toAggregate(geometry.x_range[1], geometry.y_range[1]);
+        return { type: 'box', x_range: [x0, x1], y_range: [y0, y1] };
+      }
+      if (geometry.type === 'polygon') {
+        return { type: 'polygon', polygon: geometry.polygon.map(([x, y]) => this._toAggregate(x, y)) };
+      }
+      throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}', expected 'box' or 'polygon'`);
+    }
+
+    /**
+     * Selects the rows inside `geometry`, in the layer's coordinates (`{type: 'box', x_range,
+     * y_range}` or `{type: 'polygon', polygon: [[x, y], ...]}`), combined with the current selection
+     * by `mode` ('replace', 'append', 'intersect', 'subtract' or 'xor'). Resolves to what onSelect
+     * receives, or null when a later selection replaced this one first.
+     * @param {Geometry} geometry
+     * @param {SelectMode} [mode]
+     * @returns {Promise<SelectionReport | null>}
+     */
+    async select(geometry, mode = 'replace') {
+      const { engine } = this.state;
+      const result = await engine.select(this._geometryToAggregate(geometry), mode);
+      if (result == null) return null;
+      return this._report(result, geometry, mode);
+    }
+
+    /**
+     * Clears the selection; onSelect receives null.
+     * @returns {Promise<void>}
+     */
+    async clearSelection() {
+      const { engine } = this.state;
+      const id = engine.selectId + 1;
+      await engine.clearSelection();
+      // A selection made while the server was told to clear reports itself.
+      if (engine.selectId === id) this._selectionCleared();
+    }
+
+    /**
+     * Selects the rows that were not selected.
+     * @returns {Promise<SelectionReport | null>}
+     */
+    async invertSelection() {
+      const result = await this.state.engine.invertSelection();
+      return result == null ? null : this._report(result, null, 'invert');
+    }
+
+    /**
+     * The current selection as onSelect last reported it, or null.
+     * @returns {SelectionReport | null}
+     */
+    getSelection() {
+      return this.state.selection ?? null;
+    }
+
+    /**
+     * Counters of the engine and live textures (for tests and leak checks).
+     * @returns {Record<string, any>}
+     */
+    getStats() {
+      return { ...this.state.engine.stats, textures: this.state.textures, idle: this.state.engine.idle };
+    }
+
+    /** @private */
+    _selectionCleared() {
+      const layer = /** @type {DatashaderLayer} */ (this.getCurrentLayer() ?? this);
+      layer.state.selection = null;
+      layer.props.onSelect?.(null);
+    }
+
+    /** @private */
+    _report(result, geometry, mode) {
+      const sel = result.sel;
+      const report = {
+        id: result.id,
+        count: result.count,
+        geometry,
+        mode,
+        source: this.state.engine.server ? 'server' : 'client',
+        selection: sel,
+        indices: () => (sel == null ? null : sel.toIndices()),
+        encode: () => (sel == null ? null : sel.encode()),
+      };
+      this.state.selection = report;
+      this.getCurrentLayer()?.props.onSelect?.(report);
+      return report;
+    }
+
+    // ---------------------------------------------------------------- gestures
+
+    /** @private */
+    _updateGestures() {
+      const tool = this.props.selectionTool;
+      if (tool != null && tool !== 'box' && tool !== 'lasso') {
+        throw new Error(`DatashaderLayer: unknown selectionTool '${tool}', expected 'box', 'lasso' or null`);
+      }
+      if (tool == null) {
+        this.state.gestures?.detach();
+        this.state.gestures = null;
+        return;
+      }
+      if (this.state.gestures == null && typeof window !== 'undefined') {
+        this.state.gestures = new SelectionGestures(() => /** @type {DatashaderLayer} */ (this.getCurrentLayer()));
+      }
+      // The first selection through datashader-wasm builds its index; with a tool set, build it
+      // ahead of the first drag.
+      const { engine } = this.state;
+      if (engine.data != null && !engine.server && engine.index?.data !== engine.data) {
+        void engine.selectionIndex();
+        const idle = globalThis.requestIdleCallback ?? ((/** @type {() => void} */ f) => setTimeout(f, 0));
+        idle(() => {
+          if (!engine.destroyed) void engine.selectionIndex({ build: true });
+        });
+      }
+    }
+
+    /** @private */
+    _canvas() {
+      const deck = /** @type {any} */ (this.context.deck);
+      return deck?.getCanvas?.() ?? this.context.device?.canvasContext?.canvas ?? null;
+    }
+
+    // Layer coordinates of a point on the canvas (CSS pixels from its top left).
+    /** @private */
+    _unproject(px, py) {
+      const { viewport } = this.context;
+      return viewport.unproject([px - (viewport.x ?? 0), py - (viewport.y ?? 0)]);
+    }
+
+    /** @private */
+    _gestureEnded(points, kind, mode) {
+      this.setState({ gesture: null });
+      if (points.length < 2) return;
+      const { viewport } = this.context;
+      const flat = !viewport.isGeospatial || (!(viewport.pitch > 0) && !viewport.bearing);
+      const corners = (a, b) => [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+      let ground;
+      let geometry;
+      if (kind === 'box') {
+        const a = points[0], b = points[points.length - 1];
+        if (a[0] === b[0] || a[1] === b[1]) return;
+        ground = corners(a, b).map(([x, y]) => this._unproject(x, y));
+        if (flat) {
+          const xs = ground.map((p) => p[0]), ys = ground.map((p) => p[1]);
+          const box = { type: 'box', x_range: [Math.min(...xs), Math.max(...xs)], y_range: [Math.min(...ys), Math.max(...ys)] };
+          geometry = this._fromGround(box);
+        }
+      } else {
+        if (points.length < 3) return;
+        ground = points.map(([x, y]) => this._unproject(x, y));
+      }
+      geometry ??= this._fromGround({ type: 'polygon', polygon: ground.map((p) => [p[0], p[1]]) });
+      void this.select(geometry, mode);
+    }
+
+    // A geometry in the viewport's coordinates (degrees on a map) in the layer's coordinates.
+    /** @private */
+    _fromGround(geometry) {
+      if (this.props.coordinates !== 'mercator') return geometry;
+      if (geometry.type === 'box') {
+        const [x0, y0] = lngLatToMeters(geometry.x_range[0], geometry.y_range[0]);
+        const [x1, y1] = lngLatToMeters(geometry.x_range[1], geometry.y_range[1]);
+        return { type: 'box', x_range: [x0, x1], y_range: [y0, y1] };
+      }
+      return { type: 'polygon', polygon: geometry.polygon.map(([x, y]) => lngLatToMeters(x, y)) };
+    }
+  }
+
+  built.set(CompositeLayer, DatashaderLayer);
+  return /** @type {any} */ (DatashaderLayer);
+}
+
+// Box and lasso gestures. They listen on the window in the capture phase, so a drag that starts
+// on the map's canvas reaches them before deck.gl's or MapLibre's controllers; while a tool is
+// set, the drag draws the selection and the map does not pan. preventDefault on pointerdown also
+// suppresses the mouse events MapLibre listens to.
+class SelectionGestures {
+  constructor(layer) {
+    this.layer = layer;
+    this.active = null;
+    this.onDown = this.onDown.bind(this);
+    this.onMove = this.onMove.bind(this);
+    this.onUp = this.onUp.bind(this);
+    this.onKey = this.onKey.bind(this);
+    this.onTouch = this.onTouch.bind(this);
+    window.addEventListener('pointerdown', this.onDown, true);
+    window.addEventListener('pointermove', this.onMove, true);
+    window.addEventListener('pointerup', this.onUp, true);
+    window.addEventListener('pointercancel', this.onUp, true);
+    window.addEventListener('keydown', this.onKey, true);
+    window.addEventListener('touchstart', this.onTouch, { capture: true, passive: false });
+    window.addEventListener('touchmove', this.onTouch, { capture: true, passive: false });
+  }
+
+  detach() {
+    window.removeEventListener('pointerdown', this.onDown, true);
+    window.removeEventListener('pointermove', this.onMove, true);
+    window.removeEventListener('pointerup', this.onUp, true);
+    window.removeEventListener('pointercancel', this.onUp, true);
+    window.removeEventListener('keydown', this.onKey, true);
+    window.removeEventListener('touchstart', this.onTouch, true);
+    window.removeEventListener('touchmove', this.onTouch, true);
+    this.active = null;
+  }
+
+  // The canvas the map is drawn on, or null when the event is not on it (controls, popups).
+  target(event) {
+    const layer = this.layer();
+    const canvas = layer?._canvas();
+    if (canvas == null || layer.props.selectionTool == null || !layer.props.visible) return null;
+    const t = event.target;
+    const onMap = t === canvas || (t instanceof HTMLCanvasElement && canvas.parentElement?.contains(t));
+    return onMap ? canvas : null;
+  }
+
+  point(event, canvas) {
+    const r = canvas.getBoundingClientRect();
+    return [event.clientX - r.left, event.clientY - r.top];
+  }
+
+  stop(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+  }
+
+  onDown(event) {
+    if (this.active != null || event.button !== 0 || event.isPrimary === false) return;
+    const canvas = this.target(event);
+    if (canvas == null) return;
+    this.stop(event);
+    const layer = this.layer();
+    const props = layer.props;
+    const mod = event.ctrlKey || event.metaKey;
+    // Bokeh's select tools: shift appends, ctrl intersects, both subtract.
+    const mode = event.shiftKey && mod ? 'subtract' : mod ? 'intersect' : event.shiftKey ? 'append' : props.selectionMode;
+    this.active = { id: event.pointerId, canvas, kind: props.selectionTool, mode, points: [this.point(event, canvas)] };
+    /** @type {Element} */ (event.target).setPointerCapture?.(event.pointerId);
+  }
+
+  onMove(event) {
+    const a = this.active;
+    if (a == null || event.pointerId !== a.id) return;
+    this.stop(event);
+    const p = this.point(event, a.canvas);
+    if (a.kind === 'box') {
+      a.points = [a.points[0], p];
+    } else {
+      const last = a.points[a.points.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) < LASSO_STEP_PX) return;
+      a.points.push(p);
+    }
+    const layer = this.layer();
+    if (layer == null) return;
+    const screen = a.kind === 'box'
+      ? [a.points[0], [p[0], a.points[0][1]], p, [a.points[0][0], p[1]]]
+      : a.points;
+    layer.setState({ gesture: screen.map(([x, y]) => layer._unproject(x, y).slice(0, 2)) });
+  }
+
+  onUp(event) {
+    const a = this.active;
+    if (a == null || event.pointerId !== a.id) return;
+    this.stop(event);
+    this.active = null;
+    /** @type {Element} */ (event.target).releasePointerCapture?.(event.pointerId);
+    if (event.type === 'pointercancel') {
+      this.layer()?.setState({ gesture: null });
+      return;
+    }
+    this.layer()?._gestureEnded(a.points, a.kind, a.mode);
+  }
+
+  onKey(event) {
+    if (event.key !== 'Escape' || this.layer()?.props.selectionTool == null) return;
+    const t = /** @type {HTMLElement | null} */ (event.target);
+    if (t != null && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+    if (this.active != null) {
+      this.active = null;
+      this.layer()?.setState({ gesture: null });
+      return;
+    }
+    void this.layer()?.clearSelection();
+  }
+
+  onTouch(event) {
+    if (this.active != null || (event.type === 'touchstart' && this.target(event) != null)) event.stopPropagation();
+  }
+}

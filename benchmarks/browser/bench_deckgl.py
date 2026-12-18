@@ -11,7 +11,8 @@ End to end: a Deck of 800x600 CSS pixels at device-pixel ratio 1 and 2 with one 
 each of FRAMES view changes (alternating pans and zooms) is timed from setProps to the deck.gl
 render that first draws the new frame, and split into the layer's aggregate, shade and present
 (texture upload) times. Then a few lasso selections (five-vertex polygons, select() in the page)
-are timed to the selection and to the first render of the frame that draws it.
+are timed to the selection and to the first render of the frame that draws it; the first one,
+which builds datashader-wasm's index when the WASM backend is loaded, is reported on its own.
 
 GPU hop: one WebGPU aggregate shaded FRAMES times into a deck.gl texture in four ways, each
 followed by a one-pixel readPixels of the texture so the GPU copy is included: shadeToCanvas
@@ -94,7 +95,7 @@ E2E_JS = """async ({backend, dpr, frames}) => {
     rows.total.push(drawn - t);
     for (const k of ['aggregate', 'shade', 'present']) rows[k].push(ft.ms[k] ?? 0);
   }
-  const sel = {select: [], frame: []};
+  const sel = {select: [], frame: [], first: null};
   for (let f = 0; f < 5; f++) {
     const d = 0.004 * f;
     const poly = {type: 'polygon', polygon: [[-74.02 + d, 40.68], [-73.9, 40.69 + d], [-73.88, 40.78], [-74.0, 40.77 - d], [-74.01, 40.73]]};
@@ -105,15 +106,18 @@ E2E_JS = """async ({backend, dpr, frames}) => {
     await until(() => frameTimes.length > n, tick);
     const ft = frameTimes.at(-1);
     await until(() => renders.some((r) => r >= ft.t), raf);
-    if (f < 1) continue;
+    if (f < 1) {
+      sel.first = s - t;
+      continue;
+    }
     sel.select.push(s - t);
     sel.frame.push(renders.find((r) => r >= ft.t) - t);
   }
   const stats = T.layerOf(dk).getStats();
   dk.finalize();
   return {first_frame_ms: first, view_to_frame_ms: med(rows.total), aggregate_ms: med(rows.aggregate),
-          shade_ms: med(rows.shade), present_ms: med(rows.present), select_ms: med(sel.select),
-          select_to_frame_ms: med(sel.frame), size: stats.size, backend: stats.backend};
+          shade_ms: med(rows.shade), present_ms: med(rows.present), first_select_ms: sel.first,
+          select_ms: med(sel.select), select_to_frame_ms: med(sel.frame), size: stats.size, backend: stats.backend};
 }"""
 
 HOP_JS = """async ({frames}) => {

@@ -33,6 +33,7 @@
     "./wasm-inline": "./src/wasm_inline.js",
     "./worker": "./src/worker.js",
     "./deckgl": "./src/deckgl.js",
+    "./deckgl-layer": "./src/deckgl_layer.js",
     "./bundle-wasm": "./dist/datashader-wasm.mjs",
     "./bundle-wasm.min": "./dist/datashader-wasm.min.mjs",
     "./bundle-deckgl": "./dist/datashader-deckgl.mjs",
@@ -60,6 +61,9 @@
       ],
       "deckgl": [
         "src/deckgl.d.ts"
+      ],
+      "deckgl-layer": [
+        "src/deckgl_layer.d.ts"
       ],
       "bundle-wasm": [
         "src/bundle_wasm.d.ts"

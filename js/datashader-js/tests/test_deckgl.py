@@ -42,7 +42,9 @@ def lnglat_to_meters(lng, lat):
 
 
 def inside(x, y, geometry):
-    """Rows inside a box (edges included) or polygon (even-odd rule), in float64."""
+    """Rows inside a box (edges included) or polygon, in float64, by datashader-core's rules:
+    the even-odd rule with core's crossing test (upward edges, half-open in y, the side decided
+    by the sign of one cross product)."""
     if geometry["type"] == "box":
         (a, b), (c, d) = geometry["x_range"], geometry["y_range"]
         return (x >= min(a, b)) & (x <= max(a, b)) & (y >= min(c, d)) & (y <= max(c, d))
@@ -50,13 +52,10 @@ def inside(x, y, geometry):
     out = np.zeros(len(x), dtype=bool)
     m = len(poly)
     for k in range(m):
-        j = m - 1 if k == 0 else k - 1
-        xk, yk = poly[k]
-        xj, yj = poly[j]
-        cross = (yk > y) != (yj > y)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            xint = (xj - xk) * (y - yk) / (yj - yk) + xk
-        out ^= cross & (x < xint)
+        (ax, ay), (bx, by) = poly[m - 1 if k == 0 else k - 1], poly[k]
+        if ay > by:
+            ax, ay, bx, by = bx, by, ax, ay
+        out ^= (ay <= y) & (y < by) & ((bx - ax) * (y - ay) - (x - ax) * (by - ay) > 0)
     return out
 
 
@@ -339,6 +338,60 @@ def test_keeps_previous_frame_until_next(page):
         }"""
     )
     assert all(drawn)
+
+
+def test_null_data_takes_image_down(page):
+    """data: null leaves nothing drawn and frees the frame's textures."""
+    make_deck(page, "{backend: 'cpu'}")
+    painted = "() => { const c = T.readCanvas(dk).data; let k = 0; for (let i = 3; i < c.length; i += 4) k += c[i] > 0; return k; }"
+    assert page.evaluate(painted) > 10000
+    page.evaluate(
+        """async () => {
+          dk.setProps({layers: [new T.DatashaderLayer({...layerProps, data: null})]});
+          for (let i = 0; i < 5; i++) await new Promise((r) => requestAnimationFrame(r));
+        }"""
+    )
+    assert page.evaluate("() => T.layerOf(dk).state.frame") is None
+    assert page.evaluate(painted) == 0
+    assert page.evaluate("() => T.layerOf(dk).getStats().textures") == 0
+    # Data again draws again.
+    set_layer(page, "{data: {lng: D.lng, lat: D.lat}}")
+    assert page.evaluate(painted) > 10000
+
+
+def test_factory_builds_on_host_deck(page):
+    """A host with its own deck.gl, such as a panel-deckgl layer module, builds the layer with
+    createDatashaderLayer from the deck.gl classes it passes in; datashader-js/deckgl-layer
+    imports no deck.gl."""
+    src = (ROOT / "src" / "deckgl_layer.js").read_text()
+    code = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S))
+    assert "@deck.gl" not in code and "@luma.gl" not in code
+    out = page.evaluate(
+        """async () => {
+          const core = await import('@deck.gl/core'), layers = await import('@deck.gl/layers');
+          const {JSONConverter} = await import('@deck.gl/json');
+          const {createDatashaderLayer} = await import('/src/deckgl_layer.js');
+          // panel-deckgl's layer module contract: a function of the pane's deck.gl modules.
+          const layerModule = (imports) => ({classes: {DatashaderLayer: createDatashaderLayer({
+            ...imports['@deck.gl/core'], ...imports['@deck.gl/layers']})}});
+          const config = layerModule({'@deck.gl/core': core, '@deck.gl/layers': layers});
+          const conv = new JSONConverter({configuration: config});
+          const props = conv.convert({layers: [{'@@type': 'DatashaderLayer', id: 'ds', backend: 'cpu', x: 'lng', y: 'lat'}]});
+          props.layers = props.layers.map((l) => l.clone({data: {lng: D.lng, lat: D.lat}}));
+          await T.createDeck({viewState: {longitude: -73.95, latitude: 40.72, zoom: 10}, layers: props.layers});
+          await T.settle(dk);
+          let missing = null;
+          try { createDatashaderLayer({CompositeLayer: core.CompositeLayer}); } catch (e) { missing = e.message; }
+          return {
+            same: config.classes.DatashaderLayer === T.DatashaderLayer,
+            composite: T.layerOf(dk) instanceof core.CompositeLayer,
+            frames: T.layerOf(dk).getStats().frames,
+            missing,
+          };
+        }"""
+    )
+    assert out["same"] and out["composite"] and out["frames"] >= 1
+    assert "BitmapLayer is missing" in out["missing"]
 
 
 def test_json_converter(page):
@@ -692,6 +745,55 @@ def test_mercator_coordinates_selection(page, points):
     np.testing.assert_array_equal(sel["indices"], np.flatnonzero(inside(x, y, sel["geometry"])))
 
 
+# A lasso in Web Mercator metres over the test view, with vertices off the float grid.
+EDGE_POLY = [
+    [-8237000.0, 4970000.0],
+    [-8226000.3, 4968000.7],
+    [-8221000.1, 4979000.9],
+    [-8233000.7, 4983000.2],
+    [-8240000.5, 4976000.4],
+]
+
+
+def edge_points(poly, n, seed=3):
+    """Points on the edges of `poly`, as float64 rounds them: on, or within an ulp of, an edge."""
+    rng = np.random.default_rng(seed)
+    poly = np.asarray(poly, dtype=np.float64)
+    k = rng.integers(0, len(poly), n)
+    a, b = poly[k - 1], poly[k]
+    p = a + rng.random(n)[:, None] * (b - a)
+    return np.ascontiguousarray(p[:, 0]), np.ascontiguousarray(p[:, 1])
+
+
+@pytest.mark.parametrize("index", ["js", "wasm"])
+def test_selection_on_edges_matches_core(page, index):
+    """Points on a lasso's edges are selected as datashader-core selects them, so as a server
+    does, both by the JS test and by datashader-wasm's index."""
+    if index == "wasm":
+        if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
+            pytest.skip("datashader-wasm is not built (npm run build)")
+        page.evaluate("async () => { await import('/src/wasm.js'); }")
+    x, y = edge_points(EDGE_POLY, 100_000)
+    page.route("**/_data/ex.bin", serve_bytes(x.tobytes()))
+    page.route("**/_data/ey.bin", serve_bytes(y.tobytes()))
+    page.evaluate(
+        "async () => { D.ex = await T.fetchArray('/_data/ex.bin'); D.ey = await T.fetchArray('/_data/ey.bin'); }"
+    )
+    make_deck(page, "{backend: 'cpu', data: {x: D.ex, y: D.ey}, coordinates: 'mercator', x: 'x', y: 'y'}")
+    geometry = {"type": "polygon", "polygon": EDGE_POLY}
+    got = page.evaluate(f"async () => Array.from((await T.layerOf(dk).select({json.dumps(geometry)})).indices())")
+    want = inside(x, y, geometry)
+    assert 0 < want.sum() < len(x)
+    np.testing.assert_array_equal(got, np.flatnonzero(want))
+    assert page.evaluate("() => T.layerOf(dk).state.engine.index?.pts != null") == (index == "wasm")
+    try:
+        from datashader_rs.server import AggregationService
+    except ImportError:
+        return
+    server = AggregationService(x, y, {}, origin="min").select(geometry).to_bools()
+    np.testing.assert_array_equal(np.flatnonzero(server), got)
+
+
 @pytest.mark.parametrize("tool", ["box", "lasso"])
 def test_server_selection(page, points, tool):
     """In server mode the geometry goes to the source in metres with the mode, and the frames
@@ -843,9 +945,12 @@ def test_device_loss_recovers(page):
     assert (img[..., 3] > 0).sum() > 10000
 
 
-@pytest.mark.parametrize("bundle", ["dist/datashader-deckgl.mjs", "dist/datashader-deckgl.min.mjs"])
+@pytest.mark.parametrize(
+    "bundle", ["dist/datashader-deckgl.mjs", "dist/datashader-deckgl.min.mjs", "dist/datashader-deckgl-wasm.min.mjs"]
+)
 def test_bundle(browser_gpu, static_server, deck_bundle, points, bundle):
-    """The deck.gl bundles carry datashader-js and import only deck.gl."""
+    """The deck.gl bundles carry datashader-js and createDatashaderLayer and import nothing, so a
+    page builds the layer on its own deck.gl."""
     path = ROOT / bundle
     if not path.exists():
         pytest.skip(f"{bundle} is not built (npm run build)")
@@ -853,13 +958,14 @@ def test_bundle(browser_gpu, static_server, deck_bundle, points, bundle):
     imports = {
         line.split("from")[-1].strip(" ;'\"") for line in text.splitlines() if line.lstrip().startswith("import ")
     }
-    assert imports <= {"@deck.gl/core", "@deck.gl/layers"}, imports
+    assert imports == set(), imports
     # Dynamic imports, not JSDoc types such as {import('@deck.gl/core').Layer}.
     assert not re.search(r"[^{\w]import\(", text)
     page = open_page(browser_gpu, static_server, points, f"?ds=/{bundle}&deckgl=/{bundle}")
     try:
         assert page.evaluate(
-            "() => typeof T.layerModule.Canvas === 'function' && T.layerModule.DatashaderLayer.layerName"
+            "() => typeof T.layerModule.Canvas === 'function' && !('DatashaderLayer' in T.layerModule)"
+            " && T.DatashaderLayer.layerName === 'DatashaderLayer'"
         )
         make_deck(page, "{backend: 'cpu'}")
         assert stats(page)["frames"] >= 1
