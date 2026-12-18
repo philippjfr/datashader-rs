@@ -1234,6 +1234,7 @@ class DatashaderHistogramPlot(ElementPlot):
             agg=self.agg,
             color_key=self.color_key,
             normalize=self.density,
+            ylim=self.ylim,
             backend=self.ds_backend,
             cmap=style.get("cmap", "viridis"),
         )

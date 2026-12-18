@@ -174,3 +174,32 @@ def test_empty_and_constant():
         p = figure()
         add_histogram(p, {"x": x}, "x")
         assert (p.x_range.start, p.x_range.end) == bounds
+
+
+def test_server_histograms_name_the_needed_datashader_rs(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "datashader_rs", types.ModuleType("datashader_rs"))
+    with pytest.raises(ImportError, match=r"datashader-rs > 0\.1\.0"):
+        add_histogram(figure(), dict(x=np.arange(4.0)), "x", server_threshold=0)
+
+
+def test_integer_columns_are_flagged_and_padded():
+    ints = add_histogram(figure(), dict(x=np.arange(100)), "x", server_threshold=None)
+    floats = add_histogram(figure(), dict(x=np.arange(100.0)), "x", server_threshold=None)
+    assert ints.integer_x is True and ints.data_bounds[:2] == (-0.5, 99.5)
+    assert floats.integer_x is False and floats.data_bounds[:2] == (0.0, 99.0)
+
+
+def test_holoviews_ylim_reaches_the_renderer():
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from datashader_bokeh.holoviews import histogram
+
+    h = histogram(hv.Dataset({"x": np.arange(10.0)}, kdims=["x"]), "x", datashade_threshold=0)
+    assert hv.render(h).renderers[0].y_limits is None
+    assert hv.render(h.opts(ylim=(0, 50))).renderers[0].y_limits == (0, 50)
+    assert hv.render(h.opts(ylim=(None, 7))).renderers[0].y_limits == (None, 7)
+    overlay = h.opts(ylim=(0, 50)) * hv.Curve(([0, 9], [0, 100000]))
+    assert hv.render(overlay).y_range.end == 50

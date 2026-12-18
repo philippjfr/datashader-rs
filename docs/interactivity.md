@@ -86,7 +86,10 @@ gain `previews` and per-request timings (request to first pixel, request to exac
 Histogram mode uses the point renderer's request schedule, latest-wins queue,
 codec negotiation and response IDs. Only the x range and the number of bins
 enter the view key. Changing the y range to fit the bars must not trigger a scan.
-While the next frame is pending, the previous bars stay at their data coordinates.
+While the next frame is pending, or new rows are being binned, the previous bars stay
+at their data coordinates. For integer columns the requested range is widened to
+half-integer edges and whole-number bin widths, so bars never alternate between one
+and two integer values.
 
 Requests have height 1 and y range [0, 1]. Counts and category counts are ordinary
 one-row v1 frames. For weighted data the renderer uses a v1 float64 frame of width

@@ -33,6 +33,77 @@ def test_histograms_share_a_stable_y_range(browser, server, pages_dir):
         page.close()
 
 
+def test_ylim_and_other_layers_set_the_y_range(browser, server, pages_dir):
+    fixed = figure(x_range=(0, 2))
+    add_histogram(fixed, dict(x=[0.0, 1.0, 2.0]), "x", bins=2, backend="wasm", ylim=(0, 50))
+    (pages_dir / "ylim.html").write_text(file_html(fixed, INLINE))
+    overlay = figure(x_range=(0, 2))
+    overlay.line([0, 2], [0, 1000])
+    add_histogram(overlay, dict(x=[0.0, 1.0, 2.0]), "x", bins=2, backend="wasm", ylim=(None, None))
+    (pages_dir / "curve.html").write_text(file_html(overlay, INLINE))
+    for name, expected in (("ylim", [0, 50]), ("curve", [0, 1050])):
+        page = open_page(browser, f"{server}/{name}.html")
+        try:
+            page.wait_for_function(WAIT_FRAME, arg=1)
+            page.wait_for_function(f"() => __ds().view.frame.y_range.end === {expected[1]}")
+            assert page.evaluate(FRAME_JS)["yr"] == pytest.approx(expected)
+            assert not page.errors
+        finally:
+            page.close()
+
+
+def test_data_update_keeps_the_bars_until_new_ones_arrive(browser, server, pages_dir):
+    p = figure(x_range=(0, 4))
+    add_histogram(p, dict(x=[0.0, 1.0, 4.0]), "x", bins=2, backend="wasm")
+    (pages_dir / "update.html").write_text(file_html(p, INLINE))
+    page = open_page(browser, f"{server}/update.html")
+    try:
+        page.wait_for_function(WAIT_FRAME, arg=1)
+        kept = page.evaluate("""() => {
+            const {r} = __ds()
+            r.model.source.data = {x: [0, 0, 1, 4]}
+            return r.bars != null && r.bars.data.length
+        }""")
+        assert kept == 2
+        page.wait_for_function("() => [...__ds().r.bars.data].join() == '3,1'")
+        assert not page.errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("server_mode", [False, pytest.param(True, marks=pytest.mark.datashader_rs)])
+def test_integer_columns_have_no_empty_interior_bins(browser, tmp_path, server_mode):
+    app = tmp_path / "integers"
+    app.mkdir()
+    (app / "main.py").write_text(f"""
+import numpy as np
+from bokeh.plotting import figure, curdoc
+from datashader_bokeh import add_histogram
+p = figure(width=500, height=300)
+add_histogram(p, dict(x=np.repeat(np.arange(100), 50)), 'x', server_threshold={0 if server_mode else None}, backend='wasm')
+curdoc().add_root(p)
+""")
+    with bokeh_serve(app) as (url, _):
+        page = open_raw(browser, url)
+        try:
+            page.wait_for_function("() => __ds().r.stats.drawn > 0", timeout=10000)
+            bars = page.evaluate("() => ({xr: __ds().r.bars.xr, data: [...__ds().r.bars.data]})")
+            assert bars["xr"] == [-0.5, 99.5]
+            assert bars["data"] == [50] * 100
+            page.evaluate("() => __ds().view.frame.x_range.setv({start: 9.2, end: 40.9})")
+            page.wait_for_function(
+                "() => __ds().r.bars.xr[0] == 8.5 && __ds().r.stats.drawn == __ds().r.stats.frames && __ds().r.has_finished()",
+                timeout=10000,
+            )
+            bars = page.evaluate("() => ({xr: __ds().r.bars.xr, data: [...__ds().r.bars.data]})")
+            width = (bars["xr"][1] - bars["xr"][0]) / len(bars["data"])
+            assert width == round(width) and bars["xr"][0] % 1 == 0.5
+            assert all(count % 50 == 0 and count > 0 for count in bars["data"])
+            assert not page.errors
+        finally:
+            page.close()
+
+
 @pytest.mark.gpu
 def test_histogram_gpu_buffers_and_recovery(browser, gpu_adapter, server, pages_dir):
     if gpu_adapter is None:

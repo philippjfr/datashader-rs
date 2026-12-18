@@ -6,7 +6,7 @@ import "datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
-import {GlyphRenderer} from "@bokehjs/models/renderers/glyph_renderer"
+import {GlyphRenderer, GlyphRendererView} from "@bokehjs/models/renderers/glyph_renderer"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
@@ -17,7 +17,7 @@ import {ColumnsStreamedEvent} from "@bokehjs/document/events"
 import type {DocumentEvent} from "@bokehjs/document/events"
 import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 
-import {bar_layout, bin_count, stale_response} from "./histogram"
+import {bar_layout, bin_plan, stale_response, y_extent} from "./histogram"
 import type {Bars} from "./histogram"
 import {LogScale} from "@bokehjs/models/scales/log_scale"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
@@ -562,9 +562,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private data_changed(): void {
     if (this.model.histogram) {
-      this.bars = null
-      this.bar_extent = null
-      // An in-flight answer can still have the previous frame's categories or weights.
+      // The old bars stay drawn until the new rows are binned. An in-flight answer can still have the previous frame's categories or weights.
       this.min_response_id = this.next_request_id
       this.request_key = null
       this.cancel_request()
@@ -916,14 +914,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {bbox, x_scale, y_scale, x_range, y_range} = this.plot_view.frame
     const {model, bars} = this
     const xr: [number, number] = [Math.min(x_range.start, x_range.end), Math.max(x_range.start, x_range.end)]
-    const w = bin_count(bbox.width, model.bin_px, model.bins)
+    const {range, bins: w} = bin_plan(xr, bbox.width, model.bin_px, model.bins, this.integer_x())
     if (this.server) {
-      this.paint_server({xr, yr: [0, 1], w, h: 1, dpr: 1})
+      this.paint_server({xr: range, yr: [0, 1], w, h: 1, dpr: 1})
     } else {
-      const key = JSON.stringify([xr, w])
+      const key = JSON.stringify([range, w])
       if (key != this.last_key || this.data_dirty) {
         this._has_finished = false
-        if (!this.busy) void this.rebin(xr, w, key)
+        if (!this.busy) void this.rebin(range, w, key, xr)
       } else {
         this.mark_finished()
       }
@@ -935,12 +933,17 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     let {start, end} = layout
     this.bar_extent = {start, end}
     // Every layer must set the same range, or each paint schedules another one.
+    const others: {y0: number, y1: number, padded?: boolean}[] = []
     for (const view of this.plot_view.renderer_views.values()) {
-      if (view instanceof DatashaderRendererView && view.model.visible && view.bar_extent != null) {
-        start = Math.min(start, view.bar_extent.start)
-        end = Math.max(end, view.bar_extent.end)
+      if (view === this || !view.model.visible) continue
+      if (view instanceof DatashaderRendererView) {
+        if (view.bar_extent != null) others.push({y0: view.bar_extent.start, y1: view.bar_extent.end, padded: true})
+      } else if (view instanceof GlyphRendererView) {
+        const {y0, y1} = view.glyph.bounds()
+        others.push({y0, y1})
       }
     }
+    ;[start, end] = y_extent({start, end}, others, log, model.y_limits)
     if (y_range.start != start || y_range.end != end) y_range.setv({start, end})
     const {bins, ncat} = bars
     const {cmap} = this.shade_options()
@@ -968,7 +971,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.stats.drawn = this.stats.frames
   }
 
-  private async rebin(xr: [number, number], bins: number, key: string): Promise<void> {
+  private integer_x(): boolean {
+    const {integer_x} = this.model
+    if (integer_x != null) return integer_x
+    const col = this.model.source.get_column(this.model.x)
+    return col != null && ArrayBuffer.isView(col) && !(col instanceof Float32Array || col instanceof Float64Array)
+  }
+
+  private async rebin(xr: [number, number], bins: number, key: string, view: [number, number]): Promise<void> {
     this.busy = true
     const {model} = this
     try {
@@ -989,7 +999,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       }
       const data = await this.histogram.rebin(bins, ...xr)
       const {x_range} = this.plot_view.frame
-      if (this.data_dirty || xr[0] != Math.min(x_range.start, x_range.end) || xr[1] != Math.max(x_range.start, x_range.end)) {
+      if (this.data_dirty || view[0] != Math.min(x_range.start, x_range.end) || view[1] != Math.max(x_range.start, x_range.end)) {
         this.stats.stale++
         return
       }
@@ -2481,6 +2491,8 @@ export namespace DatashaderRenderer {
     bins: p.Property<number | null>
     bin_px: p.Property<number>
     normalize: p.Property<boolean>
+    integer_x: p.Property<boolean | null>
+    y_limits: p.Property<[number | null, number | null] | null>
     source: p.Property<ColumnDataSource>
     x: p.Property<string>
     y: p.Property<string>
@@ -2560,6 +2572,8 @@ export class DatashaderRenderer extends Renderer {
       bins:           [ Nullable(Int), null ],
       bin_px:         [ Float, 4 ],
       normalize:      [ Bool, false ],
+      integer_x:      [ Nullable(Bool), null ],
+      y_limits:       [ Nullable(Tuple(Nullable(Float), Nullable(Float))), null ],
       source:         [ Ref(ColumnDataSource) ],
       x:              [ Str ],
       y:              [ Str ],

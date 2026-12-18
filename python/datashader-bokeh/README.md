@@ -76,7 +76,9 @@ At or below `datashade_threshold` (100,000 rows) this returns a normal `hv.Histo
 Above it, `AdaptiveHistogram` retains the input column. Category stacks and Parquet
 sources always use the adaptive plot. You can put it next to a points plot with
 `h + points` or add a reference line with `h * hv.VLine(0)`. Overlaid histograms
-share a y range that fits all visible bars. For a HoloMap or DynamicMap, set
+share a y range that fits all visible bars and the y extents of other layers such as a
+curve. Set `.opts(ylim=...)` on the histogram to fix the range; a `ylim` set on the
+overlay itself is not seen by the histogram layer. For a HoloMap or DynamicMap, set
 `datashade_threshold=0` to keep the adaptive element across nonempty frames.
 
 Use `histogram(..., normalize=True)` for density on either side of the threshold.
@@ -101,6 +103,10 @@ histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
 |---|---|---|
 | `source` | | `ColumnDataSource` with the point columns. Float32 columns are used as is, others are converted. |
 | `x`, `y` | | Coordinate column names. |
+| `histogram` | `False` | Draw bars that re-bin the visible x range instead of a shaded image. See `add_histogram`. |
+| `bins`, `bin_px` | `None`, `4` | Histogram bin count, overriding `bin_px`, the target bin width in CSS pixels. Integer columns get whole-number widths on half-integer edges unless `bins` is set. |
+| `normalize` | `False` | Scale the visible histogram bars to unit area. |
+| `integer_x`, `y_limits` | `None`, `None` | Histogram: treat x as integers (`None` detects integer typed arrays), and fix either end of the y range (`None` ends follow the bars and other layers). |
 | `values` | `None` | Column reduced by `sum`, `mean`, `min` and `max`. |
 | `category` | `None` | Column with each point's category, for `count_cat`. Integer codes are used as is; string and pandas categorical columns are replaced in the source by `int16` codes. |
 | `categories` | `None` | Category names in code order. Set from the labels when `category` is a string or categorical column; for integer codes it names them (needed for a dict `color_key`) and fixes their number. |

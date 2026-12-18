@@ -174,6 +174,15 @@ class DatashaderRenderer(Renderer):
     bins = Nullable(Int, help="Fixed histogram bin count, overriding bin_px.")
     bin_px = Float(default=4, help="Target histogram bin width in CSS pixels.")
     normalize = Bool(default=False, help="Scale visible histogram bars to unit area.")
+    integer_x = Nullable(
+        Bool,
+        help="Histogram x values are integers: bins get whole-number widths on half-integer edges. "
+        "None detects integer typed arrays in the browser.",
+    )
+    y_limits = Nullable(
+        Tuple(Nullable(Float), Nullable(Float)),
+        help="Fixed histogram y range ends; None for an end follows the visible bars and other layers.",
+    )
     x = String(help="Column with the x coordinates.")
     y = String(help="Column with the y coordinates.")
     values = Nullable(String, help="Column aggregated by sum, mean, min and max.")

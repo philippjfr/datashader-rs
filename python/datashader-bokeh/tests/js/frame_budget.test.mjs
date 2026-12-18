@@ -2,7 +2,7 @@
 // runner (Node strips the TypeScript types).
 import assert from "node:assert/strict"
 import {test} from "node:test"
-import {bar_layout, bin_count, stale_response} from "../../extension/histogram.ts"
+import {bar_layout, bin_count, bin_plan, stale_response, y_extent} from "../../extension/histogram.ts"
 
 test("histogram bins use CSS pixels, with explicit bins taking precedence", () => {
   assert.equal(bin_count(801, 4, null), 200)
@@ -258,4 +258,22 @@ test("the budget starts again when the aggregation changes", () => {
   assert.equal(cat, Math.floor(budget.link.rate*150/(0.25*20)))
   budget.wire.add("count_cat", "move", 0.05*20*MB, MB, 20)
   assert.equal(budget.cap("move", "count_cat", 20, 150), Math.floor(budget.link.rate*150/(0.05*20)))
+})
+
+test("integer columns bin on whole-number widths and half-integer edges", () => {
+  assert.deepEqual(bin_plan([-0.5, 99.5], 450, 4, null, true), {range: [-0.5, 99.5], bins: 100})
+  assert.deepEqual(bin_plan([0, 99], 800, 4, null, true), {range: [-0.5, 99.5], bins: 100})
+  assert.deepEqual(bin_plan([0, 1000], 400, 4, null, true), {range: [-0.5, 1009.5], bins: 101})
+  assert.deepEqual(bin_plan([9.2, 40.9], 400, 4, null, true), {range: [8.5, 41.5], bins: 33})
+  assert.deepEqual(bin_plan([0, 99], 800, 4, null, false), {range: [0, 99], bins: 200})
+  assert.deepEqual(bin_plan([0, 99], 800, 4, 7, true), {range: [0, 99], bins: 7})
+})
+
+test("y extent folds in other layers and honours fixed limits", () => {
+  const bars = {start: 0, end: 10.5}
+  assert.deepEqual(y_extent(bars, [], false, null), [0, 10.5])
+  assert.deepEqual(y_extent(bars, [{y0: -3, y1: 100}], false, null), [-3, 105])
+  assert.deepEqual(y_extent({start: 0.5, end: 10}, [{y0: -3, y1: 100}], true, null), [0.5, 105])
+  assert.deepEqual(y_extent(bars, [{y0: 0, y1: 100}], false, [null, 50]), [0, 50])
+  assert.deepEqual(y_extent(bars, [{y0: NaN, y1: NaN}], false, [1, null]), [1, 10.5])
 })
