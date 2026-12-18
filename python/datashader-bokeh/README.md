@@ -140,7 +140,7 @@ While there is a selection the renderer draws the selected rows over the others,
 
 #### Reporting a brush without a row mask
 
-To link plots by column values, set `selection_policy="geometry"` instead of the default `"mask"`. In both client and server mode the renderer draws the latest box or lasso in data coordinates. Moving the brush repaints the region over the existing image without aggregating again or sending selected rows. The Datashader tools use their `overlay` fill and line styles for the region. `show_selection=False` hides it.
+To link plots by column values, set `selection_policy="geometry"` instead of the default `"mask"`. In both client and server mode the renderer draws only the latest box or lasso in data coordinates, regardless of the reported selection mode. Moving the brush repaints the region over the existing image without aggregating again or sending selected rows. The Datashader tools use their `overlay` fill and line styles for the region. `show_selection=False` hides it.
 
 ```python
 from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool
@@ -169,7 +169,7 @@ Call `renderer.clear_selection_geometry()` from Python to remove the region and 
 
 Only an active `DatashaderTapTool` reports taps on its target renderers. Its default mode is `toggle` (reported as `xor`), and Shift appends. In server mode register `renderer.on_hover_request(service.nearest_rows)` for taps. A missing or timed-out reply leaves the current selection unchanged. Only expose columns that may leave the server. No `on_selection_request` callback is needed.
 
-The report describes one gesture, not a combination of regions: apply the mode in your callback if you support multiple brushes. Taps and legend clicks replace the region. Invert only applies to masks. See the [Bokeh server example](../../examples/bokeh/server_app/main.py) for all four gestures.
+Each report describes one gesture. To combine selections, apply `mode` in your callback. A reported tap or legend click removes the drawn region, even when the tap mode is `append` or `xor`. Invert only applies to masks. See the [Bokeh server example](../../examples/bokeh/server_app/main.py) for all four gestures.
 
 ### Zooming in to points
 
