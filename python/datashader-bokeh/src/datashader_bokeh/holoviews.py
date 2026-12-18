@@ -1223,6 +1223,12 @@ class DatashaderHistogramPlot(ElementPlot):
         super()._apply_plot_opts({**defaults, **plot_opts})
 
     def _histogram_options(self, element, style):
+        cmap = style.get("cmap", "viridis")
+        color_key = self.color_key
+        # A dict cmap maps categories to colours, as on DatashaderPointPlot.
+        if isinstance(cmap, dict):
+            color_key = color_key or {str(k): v for k, v in cmap.items()}
+            cmap = "viridis"
         return dict(
             source=element.data if self.source is None else self.source,
             x=element.kdims[0].name,
@@ -1232,11 +1238,11 @@ class DatashaderHistogramPlot(ElementPlot):
             category=self.category,
             weights=self.weights,
             agg=self.agg,
-            color_key=self.color_key,
+            color_key=color_key,
             normalize=self.density,
             ylim=self.ylim,
             backend=self.ds_backend,
-            cmap=style.get("cmap", "viridis"),
+            cmap=cmap,
         )
 
     def _init_glyphs(self, plot, element, ranges, source):

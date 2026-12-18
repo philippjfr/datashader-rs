@@ -203,3 +203,17 @@ def test_holoviews_ylim_reaches_the_renderer():
     assert hv.render(h.opts(ylim=(None, 7))).renderers[0].y_limits == (None, 7)
     overlay = h.opts(ylim=(0, 50)) * hv.Curve(([0, 9], [0, 100000]))
     assert hv.render(overlay).y_range.end == 50
+
+
+def test_holoviews_dict_cmap_is_the_color_key():
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from datashader_bokeh.holoviews import histogram
+
+    data = hv.Dataset({"x": np.arange(10.0), "c": np.array(list("ab") * 5)}, kdims=["x", "c"])
+    colors = {"a": "#ff0000", "b": "#00ff00"}
+    renderer = hv.render(histogram(data, "x", category="c").opts(cmap=colors)).renderers[0]
+    assert renderer.color_key == colors
+    explicit = {"a": "#0000ff", "b": "#ffff00"}
+    renderer = hv.render(histogram(data, "x", category="c", color_key=explicit).opts(cmap=colors)).renderers[0]
+    assert renderer.color_key == explicit
