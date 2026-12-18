@@ -19,7 +19,7 @@ from .hover import DatashaderHoverTool  # noqa: E402
 from .labels import DatashaderLabels  # noqa: E402
 from .progressive import ProgressiveStart  # noqa: E402
 from .renderer import DatashaderRenderer  # noqa: E402
-from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool  # noqa: E402
+from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool  # noqa: E402
 from .viewport import ViewportHybrid  # noqa: E402
 
 __all__ = [
@@ -29,6 +29,7 @@ __all__ = [
     "DatashaderLabels",
     "DatashaderLassoSelectTool",
     "DatashaderRenderer",
+    "DatashaderTapTool",
     "ProgressiveStart",
     "ViewportHybrid",
     "add_histogram",

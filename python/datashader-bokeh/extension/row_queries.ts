@@ -15,7 +15,7 @@ export type Geometry =
 // How a select tool combines its geometry with the current selection (Bokeh's SelectionMode).
 export type SelectMode = "replace" | "append" | "intersect" | "subtract" | "xor"
 export type SelectionRequest = {id: number, geometry: Geometry, mode: SelectMode}
-export type HoverRequest = {id: number, x: number, y: number, max_dist: number, k: number}
+export type HoverRequest = {id: number, x: number, y: number, max_dist: number, k: number, tap?: boolean}
 export type HoverRows = {rows: number[], data: Dict<unknown[]>}
 // The per-category counts of pixel (col, row) of a frame with these ranges and size.
 export type CellRequest = {id: number, cell: {x_range: [number, number], y_range: [number, number], width: number,
@@ -26,7 +26,8 @@ type WasmPoints = {
   setX(src: ArrayLike<number>): void
   setY(src: ArrayLike<number>): void
   selectBox(xMin: number, xMax: number, yMin: number, yMax: number): Uint32Array
-  selectPolygon(coords: ArrayLike<number>): Uint32Array
+  selectRadius(x: number, y: number, radius: number): Uint32Array
+  selectPolygon(coords: ArrayLike<number>, offsets?: number[], out?: Uint32Array, strict?: boolean): Uint32Array
   nearest(x: number, y: number, k: number, maxDist?: number): Uint32Array
 }
 type WasmModule = {Points: new (length: number, dtype: string) => WasmPoints}
@@ -44,6 +45,7 @@ function load_wasm(): Promise<WasmModule> {
 }
 
 export const MAX_HOVER_ROWS = 16
+export const DEFAULT_ROW_RADIUS = 5
 
 // The renderers a Datashader select tool is selecting on while its base tool runs; their
 // views skip the base tool's SelectionGeometry event, which the tool forwards with its mode.
@@ -123,6 +125,21 @@ export class LocalIndex {
       }
       words = pts.selectPolygon(coords)
     }
+    return Selection.fromWords(this.length, words)
+  }
+
+  async radius(x: number, y: number, radius: number): Promise<Selection> {
+    const pts = await this.ensure()
+    return Selection.fromWords(this.length, pts.selectRadius(x, y, radius))
+  }
+
+  async within(rings: number[][][]): Promise<Selection> {
+    const pts = await this.ensure()
+    const offsets = [0]
+    for (const ring of rings) {
+      offsets.push(offsets[offsets.length - 1] + ring.length)
+    }
+    const words = pts.selectPolygon(rings.flat(2), offsets, undefined, true)
     return Selection.fromWords(this.length, words)
   }
 

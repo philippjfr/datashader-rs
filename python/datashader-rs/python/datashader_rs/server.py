@@ -28,6 +28,7 @@ from ._native import (
     decode_aggregate,
     encode_aggregate,
     mixing,
+    query,
     server_aggregate,
     server_cell_counts,
     summary,
@@ -303,7 +304,7 @@ def _dispatch(
     if reduction == COLOR_SUM:
         if colors is None or ncat is None:
             raise ValueError("color_sum needs colors and a categorical column")
-        if backend in _COLOR_SUM_BACKENDS:
+        if backend in _COLOR_SUM_BACKENDS and not isinstance(mask, Selection):
             kw["colors"] = colors
         else:
             measure, reduction = COLOR_SUM, "count_cat"
@@ -313,7 +314,11 @@ def _dispatch(
         raise ValueError(f"unknown backend {backend!r}, registered: {backends()}") from None
     if codes is not None:
         codes = np.ascontiguousarray(codes, dtype=np.int32)
-    if mask is not None:
+    if isinstance(mask, Selection):
+        # The selected kernels iterate set bits directly, without gathering row arrays.
+        fn = server_aggregate
+        kw["selection"] = mask
+    elif mask is not None:
         mask = np.asarray(mask, dtype=bool)
         if mask.shape != x.shape:
             raise ValueError(f"mask has shape {mask.shape}, expected {x.shape}")
@@ -419,6 +424,12 @@ class AggregationService:
     arbitrarily large grid. ``value_dtype="float32"`` sends float aggregates as float32,
     half the bytes at float32 precision, which is what the browser shades in anyway.
 
+    ``predicate_columns`` holds additional numeric columns for ``select_predicates`` and
+    ``handle_overlay`` without casting them to the coordinate dtype. Use it for integer
+    identifiers such as MMSI numbers or float64 range columns on float32 plots.
+    For a field in both mappings, predicates use the original precision in
+    ``predicate_columns`` and aggregates use the converted values in ``columns``.
+
     ``origin`` makes the aggregates identical to the browser's: ``"min"`` (the data minimum,
     as datashader.js picks it) or an ``(x, y)`` pair. The float32 offsets of the coordinates
     from it are kept next to them (``x`` and ``y`` stay absolute), values are binned as
@@ -463,6 +474,7 @@ class AggregationService:
         index_share: float = 0.1,
         pyramid_budget: int = 256 << 20,
         spatial_index: str = "grid",
+        predicate_columns: Mapping[str, Any] | None = None,
     ):
         self.x = _float_column(x)
         self.y = _float_column(y, self.x.dtype)
@@ -478,7 +490,13 @@ class AggregationService:
             raise ValueError("x and y must have the same length")
         self._values: dict[str, np.ndarray] = {}
         self._categories: dict[str, tuple[np.ndarray, int]] = {}
+        self._category_labels: dict[str, list] = {}
         self.add_columns(columns or {})
+        # Entity ids must not pass through the coordinate dtype (often float32).
+        self._predicate_columns = {k: np.ascontiguousarray(v) for k, v in (predicate_columns or {}).items()}
+        for name, col in self._predicate_columns.items():
+            if col.shape != self.x.shape or col.dtype.kind not in "iuf":
+                raise ValueError(f"predicate column {name!r} must be a numeric array of length {len(self)}")
         self.backend = backend
         if codec not in CODECS:
             raise ValueError(f"unknown codec {codec!r}, expected one of {CODECS}")
@@ -518,12 +536,16 @@ class AggregationService:
     def add_columns(self, columns: Mapping[str, Any]) -> None:
         """Adds value or categorical columns, converted as the constructor's ``columns``. A
         column already there is not replaced: its aggregates may be cached in a pyramid."""
-        values, categories = {}, {}
+        values, categories, labels = {}, {}, {}
         for name, col in columns.items():
             if name in self._values or name in self._categories:
                 raise ValueError(f"column {name!r} is already there")
             if _is_categorical(col):
+                if hasattr(col, "combine_chunks"):
+                    col = col.combine_chunks()
                 categories[name] = _codes(col)
+                cat = getattr(col, "cat", col)
+                labels[name] = list(cat.categories) if hasattr(cat, "categories") else col.dictionary.to_pylist()
             else:
                 values[name] = _float_column(col, self.x.dtype)
         for name, arr in [*values.items(), *((k, c) for k, (c, _) in categories.items())]:
@@ -531,6 +553,7 @@ class AggregationService:
                 raise ValueError(f"column {name!r} has length {len(arr)}, expected {len(self.x)}")
         self._values.update(values)
         self._categories.update(categories)
+        self._category_labels.update(labels)
 
     def category_codes(self, name: str) -> tuple[np.ndarray, int]:
         """The int32 codes of a categorical column and its number of categories."""
@@ -569,7 +592,11 @@ class AggregationService:
         # Colour sums made from the points take 4 cells a pixel; other backends make them from
         # the counts. The counts a dense view falls back to hold at least ncat points a pixel,
         # so they are no larger than the columns.
-        sums = self._summary_reduction(req, ncat) == COLOR_SUM and backend in _COLOR_SUM_BACKENDS
+        sums = (
+            self._summary_reduction(req, ncat) == COLOR_SUM
+            and backend in _COLOR_SUM_BACKENDS
+            and not isinstance(mask, Selection)
+        )
         cells = req.width * req.height * (4 if sums else ncat or 1)
         if cells > self.max_cells:
             raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
@@ -870,6 +897,76 @@ class AggregationService:
         else:
             raise ValueError(f"unknown selection type {kind!r}, expected 'polygon' or 'box'")
         return Selection.from_words(len(self), words)
+
+    def select_predicates(self, predicates, *, x="x", y="y") -> Selection:
+        """Intersect range, membership and spatial predicates on resident columns.
+
+        Coordinate names refer to the index. Other fields name value, categorical or
+        predicate-only columns. Categorical members are labels, not dictionary indices.
+        """
+        if len(self.x) != len(self):
+            raise ValueError("highlight predicates require resident columns")
+        columns = {**self._values, **self._predicate_columns, x: self.x, y: self.y}
+        parts = []
+        spatial = None
+        box = {}
+        for p in predicates:
+            name, op, args = p["field"], p["op"], p["values"]
+            if op == "within":
+                (shape,) = args
+                if (name, p["y"]) != (x, y):
+                    raise ValueError("within needs the indexed coordinates")
+                kind, coords = shape["type"], shape["coordinates"]
+                if kind == "Box":
+                    (x0, y0), (x1, y1) = coords
+                    words = self.index.select_box((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
+                elif kind == "Circle":
+                    cx, cy = coords
+                    words = self.index.select_radius(cx, cy, shape["radius"])
+                elif kind in ("Polygon", "MultiPolygon"):
+                    words = self.index.select_polygon(coords, strict=True)
+                else:
+                    raise ValueError(f"unknown within shape {kind!r}")
+                region = Selection.from_words(len(self), words)
+                spatial = region if spatial is None else spatial & region
+            elif op == "range":
+                lo, hi = args
+                closed = p.get("closed", "both")
+                if closed not in ("both", "left", "right", "neither"):
+                    raise ValueError(f"unknown range closure {closed!r}")
+                if closed == "both" and lo is not None and hi is not None:
+                    if name in (x, y) and name not in box:
+                        box[name] = (lo, hi)
+                    else:
+                        parts.append(dict(where=name, op="between", args=[lo, hi]))
+                else:
+                    if lo is not None:
+                        parts.append(dict(where=name, op="ge" if closed in ("left", "both") else "gt", args=[lo]))
+                    if hi is not None:
+                        parts.append(dict(where=name, op="le" if closed in ("right", "both") else "lt", args=[hi]))
+            elif op == "in":
+                if name in self._categories:
+                    columns[name] = self.category_codes(name)[0]
+                    members = set(args)
+                    args = [i for i, label in enumerate(self._category_labels[name]) if label in members]
+                parts.append(dict(where=name, op="in", args=args))
+            else:
+                raise ValueError(f"unsupported highlight predicate {op!r}")
+        if x in box and y in box:
+            region = self.select(dict(type="box", x_range=box[x], y_range=box[y]))
+            spatial = region if spatial is None else spatial & region
+        else:
+            parts.extend(dict(where=name, op="between", args=bounds) for name, bounds in box.items())
+        if not parts:
+            return spatial if spatial is not None else Selection.full(len(self))
+        if spatial is not None:
+            parts.insert(0, {"rows": spatial})
+        return query({"and": parts}, columns)
+
+    def handle_overlay(self, request: Mapping[str, Any]) -> bytes:
+        """Encode only the rows matching every predicate, on the base frame's canvas."""
+        selected = self.select_predicates(request["predicates"], x=request.get("x", "x"), y=request.get("y", "y"))
+        return self.handle(request, mask=selected)
 
     def cell_counts(self, request: Mapping[str, Any]) -> list[int]:
         """The per-category counts of one pixel of a count_cat aggregate, the breakdown its

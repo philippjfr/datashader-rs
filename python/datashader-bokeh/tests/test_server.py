@@ -8,20 +8,18 @@ import pytest
 from conftest import EXAMPLES
 from helpers import FRAME_JS, WAIT_UPLOADS_GT, bokeh_serve, grab_frame, open_page
 
-# Not 5077/5078, which other demos on this machine use; DSB_TEST_PORT moves it.
-PORT = int(os.environ.get("DSB_TEST_PORT", "5081"))
-URL = f"http://localhost:{PORT}/server_app"
-
 
 @pytest.fixture(scope="module")
 def bokeh_server(tmp_path_factory):
     """Serves the example app; stops the server and checks its log afterwards."""
-    with bokeh_serve(EXAMPLES / "server_app", port=PORT, log=tmp_path_factory.mktemp("server") / "bokeh.log"):
-        yield
+    port = int(os.environ.get("DSB_TEST_PORT", "0"))
+    log = tmp_path_factory.mktemp("server") / "bokeh.log"
+    with bokeh_serve(EXAMPLES / "server_app", port=port, log=log) as (url, _):
+        yield url
 
 
 def test_server_app_renders_and_round_trips(bokeh_server, browser):
-    pg = open_page(browser, URL)
+    pg = open_page(browser, bokeh_server)
     try:
         ext = [
             u
@@ -70,6 +68,8 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
               && [...t.ttmodels.values()].some(tt => tt.position != null && tt.content.textContent.includes('mean(v)')))""",
             timeout=10000,
         )
+        pg.mouse.click(box["x"] + sx, box["y"] + sy)
+        pg.get_by_text("blob east").wait_for(timeout=5000)
         # Server-side streams reach the browser as ColumnsStreamed messages: the first one
         # re-uploads with room to grow, the second only writes the new rows.
         button = pg.get_by_text("Stream 100k points")

@@ -198,7 +198,40 @@ fig.add_tools(DatashaderBoxSelectTool(), DatashaderLassoSelectTool())
 renderer = DatashaderRenderer(..., selection_color=None, nonselection_alpha=0.2, nonselection_color="lightgray")
 ```
 
-While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike.
+While there is a selection the renderer draws the selected rows over the others, which are drawn at `nonselection_alpha` (default 0.2). `selection_color` and `nonselection_color` draw either set in one colour instead of the colormap, and `show_selection=False` draws all rows alike. Drawing the selection aggregates the selected and the other rows once more per view, and needs the rows in the browser (client mode) on WebGPU or WASM; in server mode and on the JS CPU backend all rows are drawn alike. To highlight rows in either mode without sending a bitmask, see [Highlighting linked selections](#highlighting-linked-selections).
+
+#### Reporting a brush without a row mask
+
+To link plots by column values, set `selection_policy="geometry"` instead of the default `"mask"`. In both client and server mode the renderer draws only the latest box or lasso in data coordinates, regardless of the reported selection mode. Moving the brush repaints the region over the existing image without aggregating again or sending selected rows. Set `selection_color` to colour the outline and translucent fill. By default the Datashader tools use their `overlay` fill and line styles. `show_selection=False` hides it.
+
+```python
+from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool
+
+renderer.selection_policy = "geometry"
+renderer.hover_columns = ["vessel_id"]
+fig.add_tools(DatashaderBoxSelectTool(), DatashaderLassoSelectTool(), DatashaderTapTool(mode="replace"))
+
+
+def on_brush(attr, old, new):
+    if new is not None:
+        print(new["mode"], new["geometry"])
+
+
+renderer.on_change("selection_geometry", on_brush)
+```
+
+Call `renderer.clear_selection_geometry()` from Python to remove the region and cancel a pending tap. This sets `selection_geometry` to `None`, as do Escape with a Datashader select tool and plot reset. Each gesture sets a new `id`, the tool's `mode` and a `geometry` dictionary:
+
+| `type` | Fields |
+| --- | --- |
+| `rect` | Bounds in data coordinates, ordered `x0 <= x1` and `y0 <= y1` regardless of drag direction. |
+| `poly` | `x` and `y` lists in data coordinates, implicitly closed. The browser simplifies the ring to one CSS pixel on release and keeps at most 1,024 vertices. A lasso with fewer than three vertices clears the brush in `replace` mode and leaves it unchanged in other modes. |
+| `tap` | `x`, `y`, the nearest `row` within the row hover radius (5 pixels), and its `hover_columns` values in `keys`. A miss gives `None` and `{}`. `bin` gives the tapped aggregate cell's bounds in the same format as a box, or `None` without a cell. |
+| `legend` | `column` (the renderer's `category`) and `category` (the clicked label). Call `renderer.link_legend(fig.legend[0])` on a Bokeh legend with one `legend_label` per category. |
+
+Only an active `DatashaderTapTool` reports taps on its target renderers. Its default mode is `toggle` (reported as `xor`), and Shift appends. In server mode register `renderer.on_hover_request(service.nearest_rows)` for taps. A missing or timed-out reply leaves the current selection unchanged. Only expose columns that may leave the server. No `on_selection_request` callback is needed.
+
+Each report describes one gesture. To combine selections, apply `mode` in your callback. A reported tap or legend click removes the drawn region, even when the tap mode is `append` or `xor`. Invert only applies to masks. See the [Bokeh server example](../../examples/bokeh/server_app/main.py) for all four gestures.
 
 ### Zooming in to points
 
@@ -334,6 +367,38 @@ Frames go out deflate-compressed, which every browser decodes natively. `Datasha
 
 `on_selection_request` gets `{"id", "type": "polygon", "polygon"}` (an `(n, 2)` vertex array) or `{"id", "type": "box", "x_range", "y_range"}` and returns a `Selection`, a boolean array or encoded bytes. `on_hover_request` gets `{"id", "x", "y", "max_dist", "k", "columns"}` and returns `{"rows": [...], "data": {column: [...]}}`; columns outside `hover_columns` are dropped before anything is sent.
 
+### Highlighting linked selections
+
+To keep the whole dataset visible, set `highlight_predicates=[]` when creating the renderer. Replace the list with all current brushes, including the plot's own. The renderer dims the base image and draws rows matching **every** predicate over it. Hover still reports the full bin. Clear the list to restore the original image, or use `None` for the bitmask behavior above.
+
+```python
+from datashader_rs import AggregationService
+
+service = AggregationService(df["lon"], df["lat"], {"kind": df["kind"]}, predicate_columns={"mmsi": df["mmsi"]})
+renderer = DatashaderRenderer(
+    aggregation="server",
+    x="lon",
+    y="lat",
+    agg="count_cat",
+    category="kind",
+    categories=list(df["kind"].cat.categories),
+)
+renderer.on_aggregate_request(service.handle, overlay=service.handle_overlay, background=True)
+renderer.highlight_predicates = [
+    {"field": "lon", "op": "range", "values": [-5, 2]},
+    {"field": "lat", "op": "range", "values": [48, 52]},
+    {"field": "kind", "op": "in", "values": ["Cargo", "Tanker"]},
+]
+```
+
+The server sends the base once per canvas and only the selected aggregate as brushes move. A pan, zoom or resize requests a new base and reapplies the predicates. In client mode, put the columns in `source` instead and set `highlight_predicates=[]` up front. The browser does both aggregations.
+
+- `range` includes both endpoints by default. Set `closed` to `"left"`, `"right"` or `"neither"` to exclude one or both. Use `None` for an open end. For float32 coordinates, pass float64 range columns in `predicate_columns` too, e.g. `predicate_columns={"speed": df["speed"]}`. Otherwise the server rounds value columns to float32 before comparing them to the endpoints.
+- `within` takes a shape in data coordinates, e.g. `{"field": "lon", "y": "lat", "op": "within", "values": [shape]}`. GeoJSON Polygon and MultiPolygon exclude points on edges. `{"type": "Box", "coordinates": [[x0, y0], [x1, y1]]}` and `{"type": "Circle", "coordinates": [x, y], "radius": r}` include their boundaries.
+- `in` accepts category labels or integer identifiers. Use `predicate_columns` to keep integer ids exact even with float32 coordinates. On the displayed category of a `count_cat` plot, membership only changes shading. This requires full per-category counts instead of summary planes, so the same byte budget may give a smaller image.
+
+Try [the speed and vessel type example](../../examples/bokeh/highlight.py) in either mode.
+
 ### Same picture in both modes
 
 A `ds.Canvas` aggregate follows datashader's float64 pixel rule, while the browser stores coordinates as float32 offsets from an origin and bins in float32, so a few points within float32 rounding of a pixel edge (3 to 5 in 1e5 on normally distributed data) land one pixel apart. For a plot that switches between server and client mode, aggregate with `AggregationService(..., origin="min")` and give the renderer the same origin; server-mode aggregates are then identical to the WASM and JS CPU backends' cell for cell, and the pixels with them:
@@ -418,7 +483,7 @@ If the GPU device is lost (a driver reset, a GPU crash), the renderer uploads th
 
 ## Limitations
 
-No selection, no hover over original rows and no legend; no colorbar for the aggregate. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
+The renderer has no built-in legend or colorbar. Use `link_legend` with a Bokeh legend made from empty glyphs. Patching re-uploads the whole source. `log_bounds()` returns the linear bounds. The extension is built for one Bokeh minor release, and importing it with another raises an `ImportError`.
 
 ## Development
 

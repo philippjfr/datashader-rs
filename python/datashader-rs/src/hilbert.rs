@@ -243,16 +243,18 @@ impl HilbertIndex {
 
     /// Rows inside a polygon (even-odd rule), as a uint64 bitmask; see
     /// ``SpatialIndex.select_polygon``.
-    #[pyo3(signature = (polygon, out=None))]
+    /// With ``strict=True`` points exactly on an edge are excluded.
+    #[pyo3(signature = (polygon, out=None, *, strict=false))]
     fn select_polygon<'py>(
         &self,
         py: Python<'py>,
         polygon: &Bound<'py, PyAny>,
         out: Option<Bound<'py, PyArray1<u64>>>,
+        strict: bool,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let mut rs = Vec::new();
         rings(polygon, 0, &mut rs)?;
-        let poly = Polygon::from_rings(rs).map_err(value_error)?;
+        let poly = Polygon::from_rings(rs).map_err(value_error)?.strict(strict);
         self.query(py, &poly, out)
     }
 
