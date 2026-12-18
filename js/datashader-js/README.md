@@ -16,7 +16,7 @@ Every release is also on cdn.holoviz.org, at `https://cdn.holoviz.org/datashader
 
 ```html
 <script type="module">
-  import { Canvas, shade } from 'https://cdn.holoviz.org/datashader-js/0.1.0/dist/datashader.min.mjs';
+  import { Canvas, shade } from 'https://cdn.holoviz.org/datashader-js/0.2.0/dist/datashader.min.mjs';
   // or dist/datashader-wasm.min.mjs for the bundle with the WASM backend and its .wasm embedded
 </script>
 ```

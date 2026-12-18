@@ -181,7 +181,7 @@ def test_server_histograms_name_the_needed_datashader_rs(monkeypatch):
     import types
 
     monkeypatch.setitem(sys.modules, "datashader_rs", types.ModuleType("datashader_rs"))
-    with pytest.raises(ImportError, match=r"datashader-rs > 0\.1\.0"):
+    with pytest.raises(ImportError, match=r"datashader-rs 0\.2\.0 or later"):
         add_histogram(figure(), dict(x=np.arange(4.0)), "x", server_threshold=0)
 
 

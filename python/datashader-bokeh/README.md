@@ -34,7 +34,7 @@ save(fig, "points.html")
 Each release's extension is also on cdn.holoviz.org, for pages that embed documents with `json_item` and load the scripts themselves (after BokehJS 3.10):
 
 ```html
-<script src="https://cdn.holoviz.org/datashader-bokeh/0.1.0/dist/datashader_bokeh.min.js"></script>
+<script src="https://cdn.holoviz.org/datashader-bokeh/0.2.0/dist/datashader_bokeh.min.js"></script>
 ```
 
 `dist/datashader_bokeh.js` is the unminified build and `dist/build-info.json` records the Bokeh version it was built against.

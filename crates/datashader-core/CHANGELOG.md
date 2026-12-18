@@ -1,6 +1,6 @@
 # Changelog
 
-## (unreleased)
+## 0.2.0 (2026-12-18)
 
 - `histogram_bins` returns per-bin counts and optional sums over a column or per category, without a selection mask.
 - `raster` module: `resample` regrids a regular `f32` or `f64` 2D grid onto a `Canvas` like datashader's `Canvas.raster`, with the `mean`, `min`, `max`, `first`, `last`, `mode`, `std` and `var` downsampling methods, `nearest` and `linear` upsampling, partial overlap, descending axes and an optional `nodata` value, serial or with rayon. `resample_f64_as_f32` computes on the float32-cast window, as datashader does for `var` and `std` of float64 grids.
