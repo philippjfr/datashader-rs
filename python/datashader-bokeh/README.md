@@ -140,7 +140,7 @@ While there is a selection the renderer draws the selected rows over the others,
 
 #### Reporting a brush without a row mask
 
-To link plots by column values, set `selection_policy="geometry"` instead of the default `"mask"`. In both client and server mode the renderer draws only the latest box or lasso in data coordinates, regardless of the reported selection mode. Moving the brush repaints the region over the existing image without aggregating again or sending selected rows. The Datashader tools use their `overlay` fill and line styles for the region. `show_selection=False` hides it.
+To link plots by column values, set `selection_policy="geometry"` instead of the default `"mask"`. In both client and server mode the renderer draws only the latest box or lasso in data coordinates, regardless of the reported selection mode. Moving the brush repaints the region over the existing image without aggregating again or sending selected rows. Set `selection_color` to colour the outline and translucent fill. By default the Datashader tools use their `overlay` fill and line styles. `show_selection=False` hides it.
 
 ```python
 from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool
@@ -163,7 +163,7 @@ Call `renderer.clear_selection_geometry()` from Python to remove the region and 
 | `type` | Fields |
 | --- | --- |
 | `rect` | Bounds in data coordinates, ordered `x0 <= x1` and `y0 <= y1` regardless of drag direction. |
-| `poly` | `x` and `y` lists in data coordinates, implicitly closed. The browser simplifies the ring to one CSS pixel on release and keeps at most 1,024 vertices. Fewer than three vertices leave the previous selection unchanged. |
+| `poly` | `x` and `y` lists in data coordinates, implicitly closed. The browser simplifies the ring to one CSS pixel on release and keeps at most 1,024 vertices. A lasso with fewer than three vertices clears the brush in `replace` mode and leaves it unchanged in other modes. |
 | `tap` | `x`, `y`, the nearest `row` within the row hover radius (5 pixels), and its `hover_columns` values in `keys`. A miss gives `None` and `{}`. `bin` gives the tapped aggregate cell's bounds in the same format as a box, or `None` without a cell. |
 | `legend` | `column` (the renderer's `category`) and `category` (the clicked label). Call `renderer.link_legend(fig.legend[0])` on a Bokeh legend with one `legend_label` per category. |
 

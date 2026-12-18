@@ -21,7 +21,8 @@ class DatashaderBoxSelectTool(BoxSelectTool):
     the renderer asks the server (``DatashaderRenderer.on_selection_request``).
 
     With ``selection_policy="geometry"`` the renderer reports only the finished gesture
-    and mode in ``selection_geometry``. Escape clears the region. Invert requires a mask.
+    and mode in ``selection_geometry``. The outline shows only the latest gesture, even in
+    append, intersect, subtract or xor mode. Escape clears the region. Invert requires a mask.
 
     Bokeh's own BoxSelectTool also selects on DatashaderRenderers, but always replaces the
     selection and cannot clear it.

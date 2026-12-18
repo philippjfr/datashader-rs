@@ -201,7 +201,7 @@ export class ServerQueries<T> {
 export function plain_geometry(geometry: Geometry): Geometry {
   if (geometry.type == "rect") {
     const {x0, x1, y0, y1} = geometry
-    return {type: "rect", x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0: Math.min(y0, y1), y1: Math.max(y0, y1)}
+    return {type: "rect", x0, x1, y0, y1}
   }
   return {type: "poly", x: Array.from(geometry.x), y: Array.from(geometry.y)}
 }

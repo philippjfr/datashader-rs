@@ -87,7 +87,12 @@ def describe_selection(attr, old, new):
     elif g["type"] == "poly":
         label = f"{len(g['x'])} vertices"
     elif g["type"] == "tap":
-        label = "No point nearby" if g["row"] is None else f"Row {g['row']}, blob {g['keys']['blob']}"
+        label = "No point nearby"
+        if g["row"] is not None:
+            label = f"Row {g['row']}"
+            code = g["keys"].get("blob")
+            if code is not None and 0 <= code < len(CATEGORIES):
+                label += f", blob {CATEGORIES[code]}"
     else:
         label = g["category"]
     selection.text = f"{g['type']} ({new['mode']})\n{label}"

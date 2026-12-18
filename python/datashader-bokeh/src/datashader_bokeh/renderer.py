@@ -454,7 +454,8 @@ class DatashaderRenderer(Renderer):
         "(client mode) on a backend that can mask them (WebGPU or WASM); otherwise all rows are drawn alike.",
     )
     selection_color = Nullable(
-        Color, help="Colour of the selected rows; None shades them with cmap (or color_key) as usual."
+        Color,
+        help="Colour of selected rows or brush. None uses the colormap for rows and the tool overlay for brushes.",
     )
     nonselection_color = Nullable(
         Color, help="Colour of the rows that are not selected; None shades them with cmap (or color_key)."
@@ -659,16 +660,16 @@ class DatashaderRenderer(Renderer):
         Use selection_policy='geometry' and legend_label matching each category name.
         A legend_field item shared by several labels cannot identify the clicked label.
         """
-        legend.js_on_event(
-            LegendItemClick,
-            CustomJS(
+        # Bokeh deduplicates callbacks by identity on each legend.
+        if not hasattr(self, "_legend_callback"):
+            self._legend_callback = CustomJS(
                 args={"renderer": self},
                 code="""
                 const labels = cb_obj.item.get_labels_list_from_label_prop()
                 if (labels.length == 1) renderer.select_category(labels[0])
                 """,
-            ),
-        )
+            )
+        legend.js_on_event(LegendItemClick, self._legend_callback)
 
     def on_selection_request(self, callback):
         """Answers the browser's selection requests (server mode) with ``callback(request)``.

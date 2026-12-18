@@ -16,6 +16,22 @@ test("tap bounds include the upper edge and require a cell in the displayed aggr
   assert.equal(tap_bin(agg, 0, 0), null)
 })
 
+test("tap bins order both axes and reject invalid bounds", () => {
+  const agg = {xRange: [3, -1], yRange: [1, -2], width: 2, height: 3, cellAt: () => ({col: 1, row: 0})}
+  assert.deepEqual(tap_bin(agg, 0, 0.5), {x0: -1, x1: 1, y0: 0, y1: 1})
+  agg.xRange[0] = Infinity
+  assert.equal(tap_bin(agg, 0, 0.5), null)
+})
+
+test("simplification rejects non-finite data and screen coordinates", () => {
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    const poly = {type: "poly", x: [0, 5, 10, 10, 0], y: [0, 0, 0, 10, 10]}
+    assert.equal(simplify_polygon(poly, x => x == 5 ? bad : x, identity), null)
+    poly.y[1] = bad
+    assert.equal(simplify_polygon(poly, identity, y => Number.isFinite(y) ? y : 0), null)
+  }
+})
+
 test("simplification measures distance in CSS pixels but keeps original coordinates", () => {
   const poly = {type: "poly", x: Float64Array.of(0, 5, 10, 10, 0, 0), y: [0, 0.9, 0, 10, 10, 0]}
   assert.deepEqual(simplify_polygon(poly, identity, identity), {type: "poly", x: [0, 10, 10, 0], y: [0, 0, 10, 10]})

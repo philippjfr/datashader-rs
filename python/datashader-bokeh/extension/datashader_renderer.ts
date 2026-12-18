@@ -10,7 +10,7 @@ import {GlyphRenderer} from "@bokehjs/models/renderers/glyph_renderer"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
-import {color2hexrgb, color2rgba} from "@bokehjs/core/util/color"
+import {color2css, color2hexrgb, color2rgba} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
@@ -19,7 +19,7 @@ import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 import type {PointGeometry} from "@bokehjs/core/geometry"
 import type {Fill, Line} from "@bokehjs/core/visuals"
 
-import {simplify_polygon, tap_bin} from "./selection_geometry"
+import {ordered_box, simplify_polygon, tap_bin} from "./selection_geometry"
 import type {SelectionReport} from "./selection_geometry"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
 import type {Stage} from "./frame_budget"
@@ -689,12 +689,21 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
                         visuals?: {fill: Fill, line: Line}): Promise<ds.Selection | null> {
     if (this.model.selection_policy == "geometry") {
       const {x_scale, y_scale} = this.coordinates
-      const region = geometry.type == "rect" ? plain_geometry(geometry) :
-        simplify_polygon(geometry, (x) => x_scale.compute(x), (y) => y_scale.compute(y))
-      if (region != null) {
-        this.region_visuals = visuals
-        this.model.report_geometry(region, mode)
+      let region: Geometry | null
+      if (geometry.type == "rect") {
+        const box = ordered_box(geometry)
+        if (box == null) {
+          return null
+        }
+        region = {type: "rect", ...box}
+      } else {
+        region = simplify_polygon(geometry, (x) => x_scale.compute(x), (y) => y_scale.compute(y))
+        if (region == null && mode != "replace") {
+          return null
+        }
       }
+      this.region_visuals = visuals
+      this.model.report_geometry(region, mode)
       return null
     }
     geometry = plain_geometry(geometry)
@@ -801,6 +810,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   async select_tap({sx, sy}: PointGeometry, mode: SelectMode): Promise<void> {
     const {x_scale, y_scale} = this.coordinates
     const x = x_scale.invert(sx), y = y_scale.invert(sy)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return
+    }
     const bin = tap_bin(this.aggregate ?? this.handoff, x, y)
     const id = ++this.model.geometry_id
     const hit = await this.nearest_rows(x, y, this.row_distance(sx, sy, DEFAULT_ROW_RADIUS), 1, "tap")
@@ -958,14 +970,15 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       }
       ctx.closePath()
     }
-    if (this.region_visuals != null) {
+    const {selection_color} = this.model
+    if (selection_color == null && this.region_visuals != null) {
       this.region_visuals.fill.apply(ctx, "evenodd")
       this.region_visuals.line.apply(ctx)
     } else {
-      // A plain Bokeh SelectionGeometry event doesn't identify the originating tool.
-      ctx.fillStyle = "rgba(51, 153, 255, 0.12)"
+      const color = selection_color ?? "#3399ff"
+      ctx.fillStyle = color2css(color, 0.12)
       ctx.fill("evenodd")
-      ctx.strokeStyle = "#3399ff"
+      ctx.strokeStyle = color2css(color)
       ctx.lineWidth = 2
       ctx.stroke()
     }

@@ -13,6 +13,13 @@ export type SelectionReport = {
     {type: "legend", column: string, category: string}
 }
 
+export function ordered_box({x0, x1, y0, y1}: Box): Box | null {
+  if (![x0, x1, y0, y1].every(Number.isFinite)) {
+    return null
+  }
+  return {x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0: Math.min(y0, y1), y1: Math.max(y0, y1)}
+}
+
 // Douglas-Peucker on the closed ring in CSS pixels. Split breadth first so that even a
 // pathological path hitting the vertex budget keeps detail around the whole ring.
 export function simplify_polygon(poly: Polygon, screen_x: Project, screen_y: Project): Polygon | null {
@@ -22,6 +29,11 @@ export function simplify_polygon(poly: Polygon, screen_x: Project, screen_y: Pro
     return null
   }
   const sx = Array.from(x, screen_x), sy = Array.from(y, screen_y)
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(x[i]) || !Number.isFinite(y[i]) || !Number.isFinite(sx[i]) || !Number.isFinite(sy[i])) {
+      return null
+    }
+  }
   sx.push(sx[0])
   sy.push(sy[0])
   const keep = [0]
@@ -64,5 +76,5 @@ export function tap_bin(aggregate: Aggregate | null, x: number, y: number): Box 
   const {col, row} = cell
   const {xRange: [l, r], yRange: [b, t], width, height} = aggregate
   const dx = (r - l)/width, dy = (t - b)/height
-  return {x0: l + col*dx, x1: l + (col + 1)*dx, y0: b + row*dy, y1: b + (row + 1)*dy}
+  return ordered_box({x0: l + col*dx, x1: l + (col + 1)*dx, y0: b + row*dy, y1: b + (row + 1)*dy})
 }
