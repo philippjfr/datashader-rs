@@ -17,7 +17,9 @@
     "visualization",
     "aggregation",
     "rasterization",
-    "big-data"
+    "big-data",
+    "deck.gl",
+    "maps"
   ],
   "type": "module",
   "main": "./src/datashader.js",
@@ -30,8 +32,14 @@
     "./wasm": "./src/wasm.js",
     "./wasm-inline": "./src/wasm_inline.js",
     "./worker": "./src/worker.js",
+    "./deckgl": "./src/deckgl.js",
+    "./deckgl-layer": "./src/deckgl_layer.js",
     "./bundle-wasm": "./dist/datashader-wasm.mjs",
     "./bundle-wasm.min": "./dist/datashader-wasm.min.mjs",
+    "./bundle-deckgl": "./dist/datashader-deckgl.mjs",
+    "./bundle-deckgl.min": "./dist/datashader-deckgl.min.mjs",
+    "./bundle-deckgl-wasm": "./dist/datashader-deckgl-wasm.mjs",
+    "./bundle-deckgl-wasm.min": "./dist/datashader-deckgl-wasm.min.mjs",
     "./package.json": "./package.json"
   },
   "typesVersions": {
@@ -51,11 +59,29 @@
       "worker": [
         "src/worker.d.ts"
       ],
+      "deckgl": [
+        "src/deckgl.d.ts"
+      ],
+      "deckgl-layer": [
+        "src/deckgl_layer.d.ts"
+      ],
       "bundle-wasm": [
         "src/bundle_wasm.d.ts"
       ],
       "bundle-wasm.min": [
         "src/bundle_wasm.d.ts"
+      ],
+      "bundle-deckgl": [
+        "src/bundle_deckgl.d.ts"
+      ],
+      "bundle-deckgl.min": [
+        "src/bundle_deckgl.d.ts"
+      ],
+      "bundle-deckgl-wasm": [
+        "src/bundle_deckgl_wasm.d.ts"
+      ],
+      "bundle-deckgl-wasm.min": [
+        "src/bundle_deckgl_wasm.d.ts"
       ]
     }
   },
@@ -66,20 +92,40 @@
   "dependencies": {
     "datashader-wasm": "0.1.0"
   },
+  "peerDependencies": {
+    "@deck.gl/core": "^9.4.0",
+    "@deck.gl/layers": "^9.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@deck.gl/core": {
+      "optional": true
+    },
+    "@deck.gl/layers": {
+      "optional": true
+    }
+  },
   "sideEffects": [
     "./src/wasm.js",
     "./src/wasm_inline.js",
     "./src/worker.js",
     "./src/bundle_wasm.js",
     "./dist/datashader-wasm.mjs",
-    "./dist/datashader-wasm.min.mjs"
+    "./dist/datashader-wasm.min.mjs",
+    "./src/bundle_deckgl_wasm.js",
+    "./dist/datashader-deckgl-wasm.mjs",
+    "./dist/datashader-deckgl-wasm.min.mjs"
   ],
   "scripts": {
     "build": "npm run build:types && npm run build:bundle",
     "build:types": "node scripts/clean-types.mjs && tsc -p tsconfig.json",
     "build:bundle": "node scripts/build.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tests/types/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tests/types/tsconfig.json && tsc -p tests/types/tsconfig.deckgl.json",
     "test": "node --test tests/node/*.test.mjs",
     "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@deck.gl/core": "9.4.2",
+    "@deck.gl/json": "9.4.2",
+    "@deck.gl/layers": "9.4.2"
   }
 }
