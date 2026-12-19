@@ -21,8 +21,8 @@ pixi run cargo publish --workspace --dry-run "${dirty[@]+"${dirty[@]}"}"
 
 step "npm: datashader-wasm, datashader-js (prepack builds them)"
 pixi run npm ci --no-audit --no-fund
-pixi run npm pack --dry-run --workspace datashader-wasm
-pixi run npm pack --dry-run --workspace datashader-js
+pixi run npm pack --dry-run --workspace @holoviz/datashader-wasm
+pixi run npm pack --dry-run --workspace @holoviz/datashader-js
 
 step "PyPI: datashader-rs wheel and sdist"
 rm -rf dist/datashader-rs
@@ -46,8 +46,8 @@ rm -rf dist/npm dist/cdn
 mkdir -p dist/npm
 for pkg in datashader-wasm datashader-js; do
   # Packs the files the npm pack --dry-run above built.
-  pixi run npm pack --ignore-scripts --workspace "$pkg" --pack-destination dist/npm
-  pixi run python scripts/cdn.py stage "$pkg" dist/npm/"$pkg"-*.tgz --out dist/cdn
+  pixi run npm pack --ignore-scripts --workspace "@holoviz/$pkg" --pack-destination dist/npm
+  pixi run python scripts/cdn.py stage "$pkg" dist/npm/holoviz-"$pkg"-*.tgz --out dist/cdn
 done
 pixi run python scripts/cdn.py stage datashader-bokeh dist/datashader-bokeh/datashader_bokeh-*.whl --out dist/cdn
 pixi run python scripts/cdn.py upload dist/cdn --dry-run

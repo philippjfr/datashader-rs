@@ -313,7 +313,7 @@ async function loadWasmZstd() {
  * sums of the category colours. The id is a BigInt.
  *
  * Codec `'zstd'` (codec 2) decodes through the datashader-wasm module (import
- * `datashader-js/wasm` or `datashader-js/wasm-inline`); if WASM is not available it rejects
+ * `@holoviz/datashader-js/wasm` or `@holoviz/datashader-js/wasm-inline`); if WASM is not available it rejects
  * with a clear error.
  *
  * With `worker: true` the payload is decompressed and unfiltered in a shared Web Worker, so

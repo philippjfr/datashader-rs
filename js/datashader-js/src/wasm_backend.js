@@ -230,8 +230,8 @@ function checkRange([lo, hi], n, name) {
 /**
  * @typedef {object} WasmBackendOptions
  * @property {() => Promise<any>} [module] Loads the datashader-wasm module namespace. The
- *   default depends on the entry: `import('datashader-wasm')` for datashader-js/wasm, and the
- *   build with the .wasm embedded, `import('datashader-wasm/inline')` (no separate fetch;
+ *   default depends on the entry: `import('@holoviz/datashader-wasm')` for datashader-js/wasm, and the
+ *   build with the .wasm embedded, `import('@holoviz/datashader-wasm/inline')` (no separate fetch;
  *   works in Node), for datashader-js/wasm-inline.
  * @property {any} [wasm] Where the .wasm comes from, passed to the module's `init` as
  *   `module_or_path`: a URL, Response, bytes or WebAssembly.Module. Defaults to the file next

@@ -1,4 +1,4 @@
-import type {Aggregate} from "datashader-js"
+import type {Aggregate} from "@holoviz/datashader-js"
 import type {Geometry, SelectMode} from "./row_queries"
 
 type Box = {x0: number, x1: number, y0: number, y1: number}

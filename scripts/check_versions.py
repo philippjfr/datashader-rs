@@ -85,13 +85,13 @@ def statements():
         ("crates/datashader-wasm/Cargo.toml", crate_version("crates/datashader-wasm")),
         *[("Cargo.lock", v) for v in (cargo_lock("datashader-wasm") or ["missing"])],
         ("package-lock.json", npm_lock["crates/datashader-wasm"]["version"]),
-        ("js/datashader-js/package.json dependency", pin(js["dependencies"]["datashader-wasm"])),
+        ("js/datashader-js/package.json dependency", pin(js["dependencies"]["@holoviz/datashader-wasm"])),
     ]
     ext = jsonf("python/datashader-bokeh/extension/package.json")
     out["npm datashader-js"] = [
         ("js/datashader-js/package.json", js["version"]),
         ("package-lock.json", npm_lock["js/datashader-js"]["version"]),
-        ("datashader-bokeh extension dependency", pin(ext["dependencies"]["datashader-js"])),
+        ("datashader-bokeh extension dependency", pin(ext["dependencies"]["@holoviz/datashader-js"])),
     ]
 
     # datashader-rs takes its version from the python/datashader-rs crate (maturin, dynamic version).

@@ -146,7 +146,7 @@ test('evaluateQuery composes leaves like the row-by-row rule', async () => {
 test('wasm backend: query matches the JS evaluation of the same leaves', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');
-  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
   const d = columns(5003);
   const pts = await ds.upload(d.x, d.y, d.v, { backend: 'wasm', categories: d.c, ncat: 5, capacity: 6000 });
   try {

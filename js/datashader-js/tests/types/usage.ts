@@ -28,12 +28,12 @@ import {
   type BandwidthEstimate,
   type Capabilities,
   type ShadeOptions,
-} from 'datashader-js';
-import * as bundle from 'datashader-js/bundle';
-import * as bundleWasm from 'datashader-js/bundle-wasm';
-import { WasmPoints, registerWasmBackend } from 'datashader-js/wasm';
-import * as wasmInline from 'datashader-js/wasm-inline';
-import { WorkerPoints, registerWorkerBackend, terminateWorkers, workerInfo, type WorkerInfo } from 'datashader-js/worker';
+} from '@holoviz/datashader-js';
+import * as bundle from '@holoviz/datashader-js/bundle';
+import * as bundleWasm from '@holoviz/datashader-js/bundle-wasm';
+import { WasmPoints, registerWasmBackend } from '@holoviz/datashader-js/wasm';
+import * as wasmInline from '@holoviz/datashader-js/wasm-inline';
+import { WorkerPoints, registerWorkerBackend, terminateWorkers, workerInfo, type WorkerInfo } from '@holoviz/datashader-js/worker';
 
 export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const x = new Float64Array([0, 1]);
@@ -72,7 +72,7 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const fire: [number, number, number][] = CMAPS.fire;
   const err = new DeviceLostError('unknown', 'reset');
   await new bundle.Canvas({ backend: 'cpu' }).points(x, y);
-  registerWasmBackend({ module: () => import('datashader-wasm/inline'), auto: true });
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline'), auto: true });
   const wpts = await upload(x, y, null, { backend: 'wasm' });
   const isWasm: boolean = wpts instanceof WasmPoints;
   wasmInline.registerWasmBackend({ auto: false });

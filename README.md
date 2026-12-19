@@ -27,7 +27,7 @@ let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
 JavaScript, with datashader-js:
 
 ```js
-import { Canvas, shade } from 'datashader-js';
+import { Canvas, shade } from '@holoviz/datashader-js';
 
 const cvs = new Canvas({ width: 600, height: 600, xRange: [-1, 1], yRange: [-1, 1] });
 const agg = await cvs.points(x, y, { agg: 'count' }); // WebGPU when available, else the CPU

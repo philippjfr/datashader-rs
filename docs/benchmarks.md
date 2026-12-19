@@ -20,7 +20,7 @@ The JS CPU backend is reported alongside, without goals. A target whose feature 
 exist yet is reported as `pending` with the task that adds it: WebGPU lasso (T07), label
 editing (T16) and selections reaching Python (T18, T23). `wasm` runs datashader-wasm on the
 page's main thread, `worker` the same code in a pool of Web Workers with the rows split
-between them (`datashader-js/worker`).
+between them (`@holoviz/datashader-js/worker`).
 
 ## What each scenario measures
 

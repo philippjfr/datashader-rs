@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.2.0 (2026-12-18)
+## 0.2.0 (2026-12-19)
 
+- Published as `@holoviz/datashader-js` and depends on `@holoviz/datashader-wasm`; import from `@holoviz/datashader-js`, `@holoviz/datashader-js/wasm` and so on. The unscoped `datashader-js` package on npm is deprecated and gets no further releases. The CDN keeps its paths (`cdn.holoviz.org/datashader-js/<version>/`).
 - `uploadHistogram` keeps a column resident for repeated range queries on WebGPU, WASM or the CPU.
 - `decodeAggregate` and `aggregateFromWire` read zstd frames (codec 2) with datashader-wasm's decoder, on the main thread or with `{worker: true}` in the decode Worker, and reject them with a clear error when `datashader-js/wasm` or `wasm-inline` is not imported. The header's `codec` can be `'zstd'`. If the decode Worker can't be sent the module or a message can't be deserialized, the job and later ones decode on the main thread.
 

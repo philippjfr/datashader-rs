@@ -16,7 +16,7 @@ import * as styles from "@bokehjs/styles/tooltips.css"
 
 import {DatashaderRenderer} from "./datashader_renderer"
 import type {DatashaderRendererView, HoverCell} from "./datashader_renderer"
-import type {Aggregate} from "datashader-js"
+import type {Aggregate} from "@holoviz/datashader-js"
 import {DEFAULT_ROW_RADIUS} from "./row_queries"
 import type {HoverRows} from "./row_queries"
 

@@ -4,7 +4,7 @@
 // from the same core index (datashader_rs.AggregationService). Either way the result is a
 // selection bitmask in the shared wire format, or row numbers.
 
-import {Selection} from "datashader-js"
+import {Selection} from "@holoviz/datashader-js"
 import type {Dict} from "@bokehjs/core/types"
 
 // A Bokeh select tool's geometry in data coordinates (SelectionGeometry.geometry).
@@ -37,7 +37,7 @@ let wasm_module: Promise<WasmModule> | null = null
 // The inline datashader-wasm build the extension bundles for the aggregation backend; init
 // runs once per page.
 function load_wasm(): Promise<WasmModule> {
-  wasm_module ??= import("datashader-wasm/inline").then(async (mod) => {
+  wasm_module ??= import("@holoviz/datashader-wasm/inline").then(async (mod) => {
     await mod.default()
     return mod as unknown as WasmModule
   })
