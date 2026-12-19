@@ -1,8 +1,8 @@
 # Publishes one npm package for a tag <package>-v<version>, with provenance. The npm names are
 # scoped (@holoviz/<package>); tags, environments and CDN directories use the unscoped name.
 # Order: datashader-wasm before datashader-js, which depends on the published version.
-# Authentication is npm trusted publishing (OIDC). The NPM_TOKEN secret is only needed for a
-# package's very first publish, before its trusted publisher can be configured on npmjs.com.
+# Authentication is npm trusted publishing (OIDC). A package's first version is published by
+# hand, after which its trusted publisher can be configured on npmjs.com.
 # After npm, release-cdn.yml uploads the package's files to cdn.holoviz.org/<package>/<version>/.
 name: Release npm
 
@@ -114,10 +114,22 @@ jobs:
         with:
           name: npm
           path: dist/npm
-      - name: Publish
+      # A package's first version is published by hand with 2FA (npm only adds trusted publishers
+      # to packages that exist), so its tag finds the version there already and goes on to the CDN.
+      - name: Check whether the version is already on npm
+        id: exists
         env:
           PACKAGE: ${{ needs.check.outputs.package }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME##*-v}"
+          if [ "$(npm view "@holoviz/$PACKAGE@$version" version 2>/dev/null)" = "$version" ]; then
+            echo "@holoviz/$PACKAGE $version is already published"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          PACKAGE: ${{ needs.check.outputs.package }}
         run: npm publish dist/npm/holoviz-"$PACKAGE"-*.tgz --provenance --access public
 
   cdn:
