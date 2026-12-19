@@ -41,7 +41,8 @@
     "pkg/datashader_wasm.js",
     "pkg/datashader_wasm.d.ts",
     "pkg/datashader_wasm_inline.js",
-    "pkg/datashader_wasm_inline.d.ts"
+    "pkg/datashader_wasm_inline.d.ts",
+    "inline/package.json"
   ],
   "sideEffects": false,
   "scripts": {

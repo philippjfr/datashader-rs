@@ -1,0 +1,4 @@
+{
+  "main": "../pkg/datashader_wasm_inline.js",
+  "types": "../pkg/datashader_wasm_inline.d.ts"
+}

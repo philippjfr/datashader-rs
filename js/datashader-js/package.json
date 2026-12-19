@@ -61,7 +61,8 @@
   },
   "files": [
     "src",
-    "dist"
+    "dist",
+    "wasm-inline/package.json"
   ],
   "dependencies": {
     "@holoviz/datashader-wasm": "0.2.0"
