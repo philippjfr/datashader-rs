@@ -99,11 +99,13 @@ histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
 
 ## Server-downsampled curves
 
-`datashader_bokeh.holoviews.register()` also registers `DatashaderCurvePlot` for `hv.Curve`.
-At or below `downsample_threshold` (100,000 rows by default), `hv.Curve` renders as a normal
-Bokeh curve. Above it, the server keeps the series in Python (or memory-mapped from a Parquet
-column pair via `source=`) and sends a downsampled line of `n_out` points (default: plot inner
-width in pixels) on every debounced x-range change, dropping stale responses:
+`datashader_bokeh.holoviews.register()` also registers `DatashaderCurvePlot` for `hv.Curve`
+when `datashader-rs` provides 1D downsampling (leaving the default `CurvePlot` in place
+otherwise). At or below `downsample_threshold` (100,000 rows by default), `hv.Curve` renders
+as a normal Bokeh curve. Above it, the server keeps the series in Python (or memory-mapped from
+a Parquet column pair via `source=`) and sends a downsampled line of `n_out` points
+(`2..16384`, default: plot inner pixel extent along the independent axis) on every debounced
+range change, dropping stale responses by request id and data generation:
 
 ~~~python
 import holoviews as hv

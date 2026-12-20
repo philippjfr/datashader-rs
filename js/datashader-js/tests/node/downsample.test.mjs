@@ -110,11 +110,90 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
     assert.equal(withoutN[0], 21);
     assert.equal(withoutN[withoutN.length - 1], 59);
 
-    // Unsorted x and invalid options reject.
+    // Unsorted x and invalid options reject, including out-of-window inversions (Finding 7).
     await assert.rejects(
       ds.downsample(Float64Array.of(0, 2, 1, 3), Float64Array.of(1, 2, 3, 4), 3, { backend }),
       /sorted/,
     );
+    const badX = Float64Array.from({ length: 20 }, (_, i) => i);
+    badX[2] = 15;
+    await assert.rejects(
+      ds.downsample(badX, badX, 10, { xRange: [14, 16], backend }),
+      /sorted/,
+    );
     await assert.rejects(ds.downsample(x, y, 0, { backend }), /positive/);
+
+    // Finding 3: rounded-tail interior NaN and inf/-inf without panicking.
+    const yTail = Float64Array.from({ length: 17 }, (_, i) => (i === 15 ? NaN : i));
+    const tailGot = Array.from(await ds.downsample(null, yTail, 13, { algorithm: 'lttb', backend }));
+    const tailRef = Array.from(await ds.downsample(null, yTail, 13, { algorithm: 'lttb', backend: 'cpu' }));
+    assert.ok(tailGot.includes(15), `${backend} must keep row 15 NaN break, got ${tailGot}`);
+    assert.deepEqual(tailGot, tailRef, `${backend} rounded-tail NaN matches cpu`);
+
+    const yInf = Float64Array.of(0, 1, 2, Infinity, -Infinity, 0);
+    assert.deepEqual(
+      Array.from(await ds.downsample(null, yInf, 4, { algorithm: 'lttb', backend })),
+      [0, 1, 3, 5],
+      `${backend} inf/-inf lttb`,
+    );
+
+    // Finding 5: cancellation and ties agree across CPU, WASM and worker.
+    const yCancel = Float64Array.of(0, 0, 0, 0, 0, 1e16, 1, -1e16, 1, 0);
+    assert.deepEqual(
+      Array.from(await ds.downsample(null, yCancel, 4, { algorithm: 'lttb', backend })),
+      [0, 1, 5, 9],
+      `${backend} cancellation parity`,
+    );
+    const yTie = Float64Array.of(0, 1, 1, 1, 1, 1, 0, 1, 1, 0);
+    const tieRef = Array.from(await ds.downsample(null, yTie, 5, { algorithm: 'lttb', backend: 'cpu' }));
+    assert.deepEqual(
+      Array.from(await ds.downsample(null, yTie, 5, { algorithm: 'lttb', backend })),
+      tieRef,
+      `${backend} tie parity`,
+    );
+
+    // Finding 6: boundary golden cases.
+    const sinN = (m) => ({
+      xs: Float64Array.from({ length: m }, (_, i) => i),
+      ys: Float64Array.from({ length: m }, (_, i) => Math.sin(i)),
+    });
+    const s40 = sinN(40);
+    assert.deepEqual(
+      Array.from(await ds.downsample(s40.xs, s40.ys, 8, { algorithm: 'minmax-lttb', minmaxRatio: 4, backend })),
+      [0, 2, 11, 14, 24, 27, 36, 39],
+      `${backend} minmax-lttb equality cutoff`,
+    );
+    const s10 = sinN(10);
+    assert.deepEqual(
+      Array.from(await ds.downsample(s10.xs, s10.ys, 8, { algorithm: 'lttb', backend })),
+      [0, 1, 2, 4, 5, 6, 8, 9],
+      `${backend} lttb (10, 8)`,
+    );
+    const s31 = sinN(31);
+    const mm31 = Array.from(await ds.downsample(null, s31.ys, 22, { algorithm: 'minmax', backend }));
+    assert.equal(mm31[mm31.length - 1], 30, `${backend} minmax (31, 22) keeps final sample`);
+    const s9 = sinN(9);
+    assert.deepEqual(
+      Array.from(await ds.downsample(null, s9.ys, 8, { algorithm: 'm4', backend })),
+      [0, 2, 4, 4, 5, 6, 7, 8],
+      `${backend} m4 (9, 8) keeps unique points in <=4-element bin`,
+    );
   });
 }
+
+test('downsample: 400k alternating value/NaN does not wrap in WASM/worker (Finding 4)', async () => {
+  const n = 400_000;
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) y[i] = i % 2 === 0 ? 1.0 : NaN;
+  const ref = await ds.downsample(null, y, 50_000, { algorithm: 'lttb', backend: 'cpu' });
+  assert.equal(ref[ref.length - 1], 399_998);
+  for (let i = 1; i < ref.length; i++) {
+    assert.ok(ref[i] > ref[i - 1], `cpu non-monotonic at ${i}: ${ref[i - 1]} -> ${ref[i]}`);
+  }
+  for (const backend of ['wasm', 'worker']) {
+    const got = await ds.downsample(null, y, 50_000, { algorithm: 'lttb', backend });
+    assert.equal(got.length, ref.length, `${backend} length`);
+    assert.equal(got[got.length - 1], 399_998, `${backend} final index`);
+    assert.deepEqual(Array.from(got), Array.from(ref), `${backend} exact parity with cpu`);
+  }
+});

@@ -197,3 +197,135 @@ def test_holoviews_downsample1d_register():
         assert not dshv.is_registered()
     finally:
         dshv.unregister()
+
+
+def test_rounded_tail_nan_infinities_and_ranged_unsorted():
+    # Finding 3: rounded-tail interior NaN must not be missed.
+    y = np.arange(17.0)
+    y[15] = np.nan
+    idx = dsr.lttb(None, y, 13)
+    assert 15 in idx
+    assert np.all(np.diff(idx) > 0)
+
+    # Finding 3: inf + (-inf) in LTTB must not panic.
+    y_inf = np.array([0.0, 1.0, 2.0, np.inf, -np.inf, 0.0])
+    np.testing.assert_array_equal(dsr.lttb(None, y_inf, 4), [0, 1, 3, 5])
+    for alg in ("minmax", "m4", "minmax-lttb"):
+        out = dsr.downsample(None, y_inf, 4, algorithm=alg)
+        assert 0 < len(out) <= 4 and np.all(np.diff(out) >= 0)
+
+    # Finding 7: ranged call validates full x, catching out-of-window inversions.
+    x = np.arange(20.0)
+    x[2] = 15.0
+    for alg in ("lttb", "minmax", "m4", "minmax-lttb"):
+        with pytest.raises(ValueError, match="sorted"):
+            dsr.downsample(x, x, 10, algorithm=alg, x_range=(14.0, 16.0))
+    with pytest.raises(ValueError, match="sorted"):
+        dsr.PreparedX(x)
+
+    # Finding 14: passthrough retains NaNs verbatim; downsampling strips/collapses; tight budget caps.
+    yg = np.array([np.nan, 1.0, np.nan, np.nan, 2.0, np.nan])
+    np.testing.assert_array_equal(dsr.lttb(None, yg, 6), [0, 1, 2, 3, 4, 5])
+    np.testing.assert_array_equal(dsr.lttb(None, yg, 5), [1, 2, 4])
+    y_alt = np.array([1.0, np.nan, 2.0, np.nan, 3.0, np.nan, 4.0])
+    np.testing.assert_array_equal(dsr.lttb(None, y_alt, 4), [0, 1, 6])
+
+
+def test_boundary_parity_and_documented_exceptions():
+    tsd = pytest.importorskip("tsdownsample")
+    # Finding 6: MinMaxLTTB equality cutoff n == n_out * (ratio + 1) matches tsdownsample.
+    x40 = np.arange(40.0)
+    y40 = np.sin(x40)
+    np.testing.assert_array_equal(
+        dsr.minmax_lttb(x40, y40, 8, minmax_ratio=4),
+        tsd.MinMaxLTTBDownsampler().downsample(x40, y40, n_out=8, minmax_ratio=4),
+    )
+    # LTTB (10, 8) matches tsdownsample.LTTB (portable 1 + i * block_size offsets).
+    x10 = np.arange(10.0)
+    y10 = np.sin(x10)
+    np.testing.assert_array_equal(
+        dsr.lttb(x10, y10, 8),
+        tsd.LTTBDownsampler().downsample(x10, y10, n_out=8),
+    )
+    # Documented intentional exceptions vs tsdownsample 0.1.5.1 quirks:
+    # 1. Implicit-x MinMax clamps last bin end to len (keeps final index 30).
+    y31 = np.sin(np.arange(31.0))
+    assert dsr.minmax(None, y31, 22)[-1] == 30
+    # 2. Implicit-x M4 emits all unique points in bins of size <= 4 (matching explicit-x M4).
+    y9 = np.sin(np.arange(9.0))
+    np.testing.assert_array_equal(dsr.m4(None, y9, 8), [0, 2, 4, 4, 5, 6, 7, 8])
+
+
+def test_large_int_bounds_and_prepared_x():
+    # Finding 12: large int64 bounds subtract origin in integer space before float conversion.
+    x = 10**18 + np.arange(12, dtype=np.int64)
+    y = np.sin(np.arange(12, dtype=np.float64))
+    idx = dsr.lttb(x, y, 10, x_range=(x[3], x[6]), neighbors=False)
+    np.testing.assert_array_equal(idx, [3, 4, 5, 6])
+    idx_py_int = dsr.lttb(x, y, 10, x_range=(int(x[3]), int(x[6])), neighbors=False)
+    np.testing.assert_array_equal(idx_py_int, [3, 4, 5, 6])
+
+    # Unsorted int64 / uint64 / NaT datetime64 are rejected.
+    with pytest.raises(ValueError, match="sorted"):
+        dsr.lttb(np.array([10, 5], dtype=np.uint64), np.ones(2), 2)
+    with pytest.raises(ValueError, match="sorted"):
+        dsr.lttb(np.array([10**18 + 2, 10**18 + 1], dtype=np.int64), np.ones(2), 2)
+    nat_x = np.array(["2025-01-01", "NaT", "2025-01-03"], dtype="datetime64[ns]")
+    with pytest.raises(ValueError, match="sorted"):
+        dsr.lttb(nat_x, np.ones(3), 2)
+
+    # PreparedX validates and shifts once, matching raw downsample across repeated zooms.
+    px = dsr.PreparedX(x)
+    np.testing.assert_array_equal(
+        px.downsample(y, 10, x_range=(x[3], x[6]), neighbors=False),
+        [3, 4, 5, 6],
+    )
+    t0 = np.datetime64("2025-01-01T00:00:00", "ns")
+    ts = t0 + np.arange(1000, dtype=np.int64) * np.timedelta64(1_000_000, "ns")
+    ys = np.sin(np.arange(1000, dtype=np.float64))
+    pt = dsr.PreparedX(ts)
+    np.testing.assert_array_equal(
+        pt.downsample(ys, 20, x_range=(ts[100], ts[300]), neighbors=True),
+        dsr.lttb(ts, ys, 20, x_range=(ts[100], ts[300]), neighbors=True),
+    )
+
+
+def test_parquet_take_batched_bounds_peak_rows(tmp_path):
+    # Finding 13: batched take and original_rows keep peak rows per read <= batch_rows.
+    n = 10_240
+    x = np.arange(n, dtype=np.float64)
+    y = np.sin(x)
+    extra = np.arange(n, dtype=np.int64) * 3
+    cats = pd.Categorical.from_codes(np.arange(n) % 4, ["a", "b", "c", "d"])
+    path = tmp_path / "batched_take.parquet"
+    dsr.write_parquet(
+        path,
+        x,
+        y,
+        columns={"extra": extra, "cat": cats},
+        row_group_rows=1024,
+        order="none",
+    )
+    pts = dsr.read_parquet(path)
+    # Pick 2 rows from every row group so all 10 groups are touched.
+    sel = np.concatenate([np.array([g * 1024 + 5, g * 1024 + 500]) for g in range(pts.row_groups)])
+
+    orig_read = pts.read
+    max_rows_seen = 0
+
+    def tracked_read(name, groups=None):
+        nonlocal max_rows_seen
+        if groups is not None and len(groups) > 0:
+            rows_in_call = int(pts.group_rows[np.asarray(groups, np.int64)].sum())
+            max_rows_seen = max(max_rows_seen, rows_in_call)
+        return orig_read(name, groups)
+
+    pts.read = tracked_read
+    got_extra = pts.take("extra", sel, batch_rows=2048)
+    got_cat = pts.take("cat", sel, batch_rows=2048)
+    got_orig = pts.original_rows(sel, batch_rows=2048)
+
+    np.testing.assert_array_equal(got_extra, extra[sel])
+    np.testing.assert_array_equal(got_cat, np.arange(n)[sel] % 4)
+    np.testing.assert_array_equal(got_orig, sel)
+    assert max_rows_seen <= 2048

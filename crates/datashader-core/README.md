@@ -17,7 +17,7 @@ let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
 
 The `shade` and `spread` modules turn aggregates into images like datashader's `tf.shade` (linear, log, cbrt and eq_hist with colormaps or alpha ramps, and categorical colour mixing), `tf.spread`, `tf.dynspread` and `tf.set_background`, following numpy's arithmetic so the pixels match datashader's.
 
-The `downsample` module provides 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax_lttb`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, with binary-search `x_range` slicing, NaN-gap preservation, strict sortedness checks and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
+The `downsample` module provides 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax_lttb`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, with binary-search `x_range` slicing, NaN-gap preservation, full-slice sortedness validation (`SortedSlice` to validate once across repeated zooms) and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
 
 ## Features
 

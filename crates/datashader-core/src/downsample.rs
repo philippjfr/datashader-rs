@@ -6,20 +6,32 @@
 //! and returns sorted row indices into the original arrays so that every other column (hover,
 //! colour) follows the selection.
 //!
-//! - [`lttb`]: Largest Triangle Three Buckets, matching HoloViews' numpy `_lttb` index for
-//!   index.
+//! - [`lttb`]: Largest Triangle Three Buckets with arithmetic-mean next-bucket `x` (like
+//!   HoloViews' numpy `_lttb`) and portable IEEE-754 `1.0 + i * block_size` bucket offsets
+//!   (avoiding `numpy.arange`'s `(1.0 + step) - 1.0` / platform-FMA rounding quirks).
 //! - [`minmax`]: minimum and maximum `y` per equal-width `x` bin (or equal-size index bin when
-//!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler`. Runs in parallel with rayon
-//!   when [`Options::parallel`] is set.
-//! - [`m4`]: first, min, max and last point per bin, matching `tsdownsample`'s `M4Downsampler`.
-//!   Runs in parallel with rayon.
+//!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler` except that the last implicit
+//!   bin always extends to `len` rather than dropping the final sample on float rounding. Runs in
+//!   parallel with rayon when [`Options::parallel`] is set.
+//! - [`m4`]: first, min, max and last point per bin, matching `tsdownsample`'s `M4Downsampler`
+//!   except that bins with `<= 4` points emit all unique indices for both explicit and implicit
+//!   `x` (avoiding duplicate endpoints on implicit `x`). Runs in parallel with rayon.
 //! - [`minmax_lttb`]: two-stage pre-selection with `minmax` followed by LTTB, matching
 //!   `tsdownsample`'s `MinMaxLTTBDownsampler`. Runs in parallel with rayon.
 //!
-//! `NaN` values in `y` are treated as line breaks (gaps): each contiguous non-NaN run is
-//! downsampled with the output budget split proportionally by run length, and one `NaN` row
-//! index is kept per interior gap so the line still breaks. Unsorted or `NaN`-containing `x`
-//! returns an error rather than sorting silently.
+//! `NaN` handling precedence:
+//! 1. **Passthrough (`n_out >= slice_len`)**: returns every row index in the selected window
+//!    verbatim, retaining any leading, interior or trailing `NaN`s.
+//! 2. **Downsampling (`n_out < slice_len`)**: all-`NaN` slices return empty indices; leading and
+//!    trailing `NaN`s are skipped; for `k` contiguous non-`NaN` runs separated by `k - 1`
+//!    interior gaps, when `2 * k - 1 <= n_out` each gap keeps its first `NaN` index and the
+//!    remaining budget is split proportionally across runs by largest-remainder apportionment;
+//!    when `2 * k - 1 > n_out`, `ceil(n_out / 2)` evenly spaced runs (one point each) and their
+//!    intervening `NaN` breaks are returned so the output stays within `n_out`.
+//!
+//! Unsorted or `NaN`-containing `x` returns an error rather than sorting silently. Public raw
+//! functions validate the full `x` slice before searching; use [`SortedSlice`] to validate once
+//! and reuse across repeated zooms.
 
 use std::fmt;
 use std::ops::Range;
@@ -169,7 +181,8 @@ fn check_sorted_slice<X: Float>(x: &[X]) -> bool {
     true
 }
 
-fn check_sorted<X: Float>(x: &[X], parallel: bool) -> Result<(), Error> {
+/// Validates that `x` has no `NaN` values and is non-decreasing (`x[i] <= x[i + 1]`).
+pub fn check_sorted<X: Float>(x: &[X], parallel: bool) -> Result<(), Error> {
     if x.is_empty() {
         return Ok(());
     }
@@ -191,46 +204,57 @@ fn check_sorted<X: Float>(x: &[X], parallel: bool) -> Result<(), Error> {
     }
 }
 
-/// Binary search on `x` verifying monotonicity along every probed interval.
+/// An `x` slice already verified to be sorted in ascending order without `NaN`s.
 ///
-/// Returns the first index `i` where `pred(x[i])` is `false` (same contract as
-/// `slice::partition_point`), or an unsorted error if any probed value is `NaN` or violates
-/// `x[lo] <= x[mid] <= x[hi]`.
-fn checked_partition_point<X: Float>(
-    x: &[X],
-    mut pred: impl FnMut(f64) -> bool,
-) -> Result<usize, Error> {
-    let mut lo = 0usize;
-    let mut hi = x.len();
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let v_lo = x[lo].to_f64();
-        let v_mid = x[mid].to_f64();
-        let v_hi = x[hi - 1].to_f64();
-        if !(v_lo <= v_mid && v_mid <= v_hi) {
-            return Err(unsorted_error());
-        }
-        if pred(v_mid) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+/// Construct once via [`SortedSlice::new`] and pass to [`downsample_sorted`] or
+/// [`visible_range_sorted`] so repeated zooms stay `O(log n + visible)` without re-scanning
+/// the full coordinate array.
+#[derive(Clone, Copy, Debug)]
+pub struct SortedSlice<'a, X: Float>(&'a [X]);
+
+impl<'a, X: Float> SortedSlice<'a, X> {
+    /// Validates `x` in full and wraps it as a [`SortedSlice`].
+    pub fn new(x: &'a [X], parallel: bool) -> Result<Self, Error> {
+        check_sorted(x, parallel)?;
+        Ok(Self(x))
     }
-    Ok(lo)
+
+    /// Wraps a slice that the caller has already validated via [`check_sorted`] (and guaranteed
+    /// immutable since validation).
+    #[doc(hidden)]
+    pub const fn from_validated_unchecked(x: &'a [X]) -> Self {
+        Self(x)
+    }
+
+    pub const fn as_slice(&self) -> &'a [X] {
+        self.0
+    }
 }
 
 /// Finds the row range covering `x_range = (lo, hi)` (plus one neighbour on each side when
 /// `neighbors` is `true`) by binary search on ascending `x` (or implicit `0..len`).
 ///
-/// Returns an empty range when `len == 0` or no samples overlap or straddle `x_range`. Fails
-/// on non-finite or inverted `x_range`, mismatched `x.len()`, or unsorted/`NaN` `x`.
+/// Validates the full `x` slice before searching. Returns an empty range when `len == 0` or
+/// no samples overlap or straddle `x_range`. Fails on non-finite or inverted `x_range`,
+/// mismatched `x.len()`, or unsorted/`NaN` `x`.
 pub fn visible_range<X: Float>(
     x: Option<&[X]>,
     len: usize,
     x_range: (f64, f64),
     neighbors: bool,
 ) -> Result<Range<usize>, Error> {
-    visible_range_inner(x, len, x_range, neighbors, false)
+    visible_range_inner(x, len, x_range, neighbors, false, false)
+}
+
+/// Like [`visible_range`], skipping the full-array sortedness check for a pre-validated
+/// [`SortedSlice`].
+pub fn visible_range_sorted<X: Float>(
+    x: Option<SortedSlice<'_, X>>,
+    len: usize,
+    x_range: (f64, f64),
+    neighbors: bool,
+) -> Result<Range<usize>, Error> {
+    visible_range_inner(x.map(|s| s.0), len, x_range, neighbors, false, true)
 }
 
 fn visible_range_inner<X: Float>(
@@ -239,6 +263,7 @@ fn visible_range_inner<X: Float>(
     x_range: (f64, f64),
     neighbors: bool,
     parallel: bool,
+    x_validated: bool,
 ) -> Result<Range<usize>, Error> {
     let (lo, hi) = x_range;
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
@@ -246,25 +271,24 @@ fn visible_range_inner<X: Float>(
     }
     if let Some(xs) = x {
         check_len("x", xs.len(), len)?;
+        if !x_validated {
+            check_sorted(xs, parallel)?;
+        }
         if len == 0 {
             return Ok(0..0);
         }
         let first = xs[0].to_f64();
         let last = xs[len - 1].to_f64();
-        if first.is_nan() || last.is_nan() || first > last {
-            return Err(unsorted_error());
-        }
         if last < lo || first > hi {
             return Ok(0..0);
         }
-        let left = checked_partition_point(xs, |v| v < lo)?;
-        let right = checked_partition_point(xs, |v| v <= hi)?;
+        let left = xs.partition_point(|v| v.to_f64() < lo);
+        let right = xs.partition_point(|v| v.to_f64() <= hi);
         let (start, end) = if neighbors {
             (left.saturating_sub(1), (right + 1).min(len))
         } else {
             (left, right)
         };
-        check_sorted(&xs[start..end], parallel)?;
         Ok(start..end)
     } else {
         if len == 0 {
@@ -297,15 +321,18 @@ fn resolve_range<X: Float>(
     x: Option<&[X]>,
     len: usize,
     options: &Options,
+    x_validated: bool,
 ) -> Result<Range<usize>, Error> {
     if let Some(xs) = x {
         check_len("y", len, xs.len())?;
     }
     if let Some(xr) = options.x_range {
-        visible_range_inner(x, len, xr, options.neighbors, options.parallel)
+        visible_range_inner(x, len, xr, options.neighbors, options.parallel, x_validated)
     } else {
         if let Some(xs) = x {
-            check_sorted(xs, options.parallel)?;
+            if !x_validated {
+                check_sorted(xs, options.parallel)?;
+            }
         }
         Ok(0..len)
     }
@@ -662,7 +689,9 @@ fn lttb_no_nan<X: Float, Y: Float>(
         let next_len = (o2 - o1) as f64;
 
         let sum_y = sum_f64(&ys[o1..o2]);
-        if sum_y.is_nan() {
+        // Only treat a NaN sum as an input NaN when the slice actually holds a NaN (inf + -inf
+        // also sums to NaN without any NaN input).
+        if sum_y.is_nan() && has_any_nan(&ys[o1..o2]) {
             return None;
         }
         let avg_next_y = sum_y / next_len;
@@ -681,15 +710,13 @@ fn lttb_no_nan<X: Float, Y: Float>(
 
     // Last interior bucket: HoloViews `_lttb` uses the final point directly, while
     // `tsdownsample` averages `o1..len` (which equals the final point unless float floor
-    // leaves `o1 < len - 1`).
+    // leaves `o1 < len - 1`). In both modes, check any unvisited tail `o1..len - 1` for NaN
+    // so an interior gap is never missed when `offset(n_out - 2)` rounds down below `len - 1`.
     let o0 = offset(n_out - 3);
     let o1 = offset(n_out - 2);
     let (next_x, next_y) = if mid_avg_x && o1 + 1 < len {
-        let mut sum_y = 0.0_f64;
-        for &v in &ys[o1..len] {
-            sum_y += v.to_f64();
-        }
-        if sum_y.is_nan() {
+        let sum_y = sum_f64(&ys[o1..len]);
+        if sum_y.is_nan() && has_any_nan(&ys[o1..len]) {
             return None;
         }
         let avg_x = match xs {
@@ -698,6 +725,9 @@ fn lttb_no_nan<X: Float, Y: Float>(
         };
         (avg_x, sum_y / (len - o1) as f64)
     } else {
+        if o1 + 1 < len && has_any_nan(&ys[o1..len - 1]) {
+            return None;
+        }
         (x_at(len - 1), y_last)
     };
     let best = argmax_area(xs, ys, o0..o1, prev_x, prev_y, next_x, next_y)?;
@@ -809,7 +839,7 @@ fn minmax_lttb_no_nan<X: Float, Y: Float>(
     if n_out >= len {
         return Some((base..base + len).collect());
     }
-    if n_out < 3 || minmax_ratio <= 1 || len <= n_out.saturating_mul(minmax_ratio + 1) {
+    if n_out < 3 || minmax_ratio <= 1 || len < n_out.saturating_mul(minmax_ratio + 1) {
         return lttb_no_nan(xs, ys, n_out, base, true);
     }
     if ys[0].to_f64().is_nan() || ys[len - 1].to_f64().is_nan() {
@@ -844,7 +874,7 @@ fn run_clean<X: Float, Y: Float>(
     n_out: usize,
     base: usize,
     options: &Options,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, Error> {
     let res = match algorithm {
         Algorithm::Lttb => lttb_no_nan(xs, ys, n_out, base, false),
         Algorithm::MinMax => minmax_no_nan(xs, ys, n_out, base, options.parallel),
@@ -853,7 +883,7 @@ fn run_clean<X: Float, Y: Float>(
             minmax_lttb_no_nan(xs, ys, n_out, options.minmax_ratio, base, options.parallel)
         }
     };
-    res.expect("run_clean called on NaN-free run")
+    res.ok_or_else(|| Error::Invalid("unexpected NaN encountered in non-NaN run".into()))
 }
 
 /// Splits `ys` into maximal non-NaN runs, apportions `n_out` by run length, downsamples each
@@ -865,7 +895,7 @@ fn downsample_with_gaps<X: Float, Y: Float>(
     n_out: usize,
     base: usize,
     options: &Options,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, Error> {
     let mut runs: Vec<Range<usize>> = Vec::new();
     let mut i = 0usize;
     let len = ys.len();
@@ -882,7 +912,7 @@ fn downsample_with_gaps<X: Float, Y: Float>(
         }
     }
     if runs.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if runs.len() == 1 {
         let r = &runs[0];
@@ -900,24 +930,26 @@ fn downsample_with_gaps<X: Float, Y: Float>(
     let gaps = k - 1;
 
     // Extreme gap density (e.g. alternating value/NaN): pick evenly spaced runs so the result
-    // never exceeds n_out while keeping interior NaN breaks.
-    if 2 * k - 1 > n_out {
+    // never exceeds n_out while keeping interior NaN breaks. Widen products to u128 so 32-bit
+    // wasm targets cannot overflow.
+    if k.saturating_mul(2).saturating_sub(1) > n_out {
         let max_runs = n_out.div_ceil(2);
         let mut out = Vec::with_capacity(n_out);
+        let mut prev_idx = 0usize;
         for j in 0..max_runs {
             let idx = if max_runs == 1 {
                 0
             } else {
-                j * (k - 1) / (max_runs - 1)
+                ((j as u128 * (k - 1) as u128) / (max_runs - 1) as u128) as usize
             };
             if j > 0 {
                 // First NaN after the previous kept run.
-                let prev_idx = (j - 1) * (k - 1) / (max_runs - 1);
                 out.push(base + runs[prev_idx].end);
             }
             out.push(base + runs[idx].start);
+            prev_idx = idx;
         }
-        return out;
+        return Ok(out);
     }
 
     let finite_budget = n_out - gaps;
@@ -930,7 +962,7 @@ fn downsample_with_gaps<X: Float, Y: Float>(
             }
             out.extend(base + r.start..base + r.end);
         }
-        return out;
+        return Ok(out);
     }
 
     // Proportional budget split by run length using largest-remainder apportionment.
@@ -987,22 +1019,19 @@ fn downsample_with_gaps<X: Float, Y: Float>(
             alloc[idx],
             base + r.start,
             options,
-        );
+        )?;
         out.extend_from_slice(&part);
     }
-    out
+    Ok(out)
 }
 
-/// Downsamples `(x, y)` to at most `n_out` row indices using `algorithm`.
-///
-/// See the module documentation for algorithm details, `x_range` slicing, `NaN` gap handling
-/// and error conditions.
-pub fn downsample<X: Float, Y: Float>(
+fn downsample_inner<X: Float, Y: Float>(
     algorithm: Algorithm,
     x: Option<&[X]>,
     y: &[Y],
     n_out: usize,
     options: &Options,
+    x_validated: bool,
 ) -> Result<Vec<usize>, Error> {
     if n_out == 0 {
         return Err(Error::Invalid("n_out must be positive".into()));
@@ -1010,7 +1039,7 @@ pub fn downsample<X: Float, Y: Float>(
     if algorithm == Algorithm::MinMaxLttb && options.minmax_ratio == 0 {
         return Err(Error::Invalid("minmax_ratio must be positive".into()));
     }
-    let range = resolve_range(x, y.len(), options)?;
+    let range = resolve_range(x, y.len(), options, x_validated)?;
     if range.is_empty() {
         return Ok(Vec::new());
     }
@@ -1037,10 +1066,34 @@ pub fn downsample<X: Float, Y: Float>(
     };
     match fast {
         Some(indices) => Ok(indices),
-        None => Ok(downsample_with_gaps(
-            algorithm, slice_x, slice_y, n_out, base, options,
-        )),
+        None => downsample_with_gaps(algorithm, slice_x, slice_y, n_out, base, options),
     }
+}
+
+/// Downsamples `(x, y)` to at most `n_out` row indices using `algorithm`.
+///
+/// Validates the full `x` slice before searching or downsampling. See the module documentation
+/// for algorithm details, `x_range` slicing, `NaN` gap handling and error conditions.
+pub fn downsample<X: Float, Y: Float>(
+    algorithm: Algorithm,
+    x: Option<&[X]>,
+    y: &[Y],
+    n_out: usize,
+    options: &Options,
+) -> Result<Vec<usize>, Error> {
+    downsample_inner(algorithm, x, y, n_out, options, false)
+}
+
+/// Like [`downsample`], skipping the full-array sortedness check for a pre-validated
+/// [`SortedSlice`].
+pub fn downsample_sorted<X: Float, Y: Float>(
+    algorithm: Algorithm,
+    x: Option<SortedSlice<'_, X>>,
+    y: &[Y],
+    n_out: usize,
+    options: &Options,
+) -> Result<Vec<usize>, Error> {
+    downsample_inner(algorithm, x.map(|s| s.0), y, n_out, options, true)
 }
 
 /// Largest Triangle Three Buckets downsampling, returning row indices.
@@ -1380,5 +1433,132 @@ mod tests {
             let idx = downsample(alg, Some(&xc), &yc, 12, &Options::serial()).unwrap();
             assert!(!idx.is_empty());
         }
+    }
+
+    #[test]
+    fn interior_nan_in_rounded_tail_and_infinities() {
+        // Finding 3: offset(n_out - 2) rounds down to 15 < len - 1 = 16; row 15 NaN must not be missed.
+        let mut y: Vec<f64> = (0..17).map(|i| i as f64).collect();
+        y[15] = f64::NAN;
+        let idx = lttb::<f64, f64>(None, &y, 13, &Options::serial()).unwrap();
+        assert!(
+            idx.contains(&15),
+            "expected NaN gap at row 15 to be retained, got {idx:?}"
+        );
+        assert!(idx.windows(2).all(|w| w[0] < w[1]));
+
+        // Finding 3: inf + (-inf) produces NaN in bucket mean without any NaN input; must not panic.
+        let y_inf = [0.0_f64, 1.0, 2.0, f64::INFINITY, f64::NEG_INFINITY, 0.0];
+        for alg in [
+            Algorithm::Lttb,
+            Algorithm::MinMax,
+            Algorithm::M4,
+            Algorithm::MinMaxLttb,
+        ] {
+            let out = downsample::<f64, f64>(alg, None, &y_inf, 4, &Options::serial()).unwrap();
+            assert!(!out.is_empty() && out.len() <= 4, "{alg}: {out:?}");
+            assert!(out.windows(2).all(|w| w[0] <= w[1]), "{alg}: {out:?}");
+        }
+        assert_eq!(
+            lttb::<f64, f64>(None, &y_inf, 4, &Options::serial()).unwrap(),
+            vec![0, 1, 3, 5]
+        );
+    }
+
+    #[test]
+    fn ranged_unsorted_x_rejected_and_sorted_slice() {
+        // Finding 7: out-of-order value outside the searched window must still be rejected.
+        let mut x: Vec<f64> = (0..20).map(|i| i as f64).collect();
+        x[2] = 15.0;
+        let opts = Options::serial().with_x_range((14.0, 16.0));
+        assert!(visible_range(Some(&x), x.len(), (14.0, 16.0), true).is_err());
+        assert!(SortedSlice::new(&x, false).is_err());
+        for alg in [
+            Algorithm::Lttb,
+            Algorithm::MinMax,
+            Algorithm::M4,
+            Algorithm::MinMaxLttb,
+        ] {
+            assert!(downsample(alg, Some(&x), &x, 10, &opts).is_err());
+        }
+
+        // Valid sorted slice works with downsample_sorted.
+        let xs: Vec<f64> = (0..20).map(|i| i as f64).collect();
+        let sorted = SortedSlice::new(&xs, false).unwrap();
+        let idx = downsample_sorted(Algorithm::Lttb, Some(sorted), &xs, 10, &opts).unwrap();
+        assert_eq!(idx, vec![13, 14, 15, 16, 17]);
+    }
+
+    #[test]
+    fn nan_precedence_passthrough_vs_gaps_vs_tight_budget() {
+        // Finding 14: passthrough (n_out >= len) retains all NaNs verbatim.
+        let y = [f64::NAN, 1.0, f64::NAN, f64::NAN, 2.0, f64::NAN];
+        assert_eq!(
+            lttb::<f64, f64>(None, &y, 6, &Options::serial()).unwrap(),
+            vec![0, 1, 2, 3, 4, 5]
+        );
+        // Normal downsampling (n_out < len) strips leading/trailing NaNs and collapses interior gap.
+        assert_eq!(
+            lttb::<f64, f64>(None, &y, 5, &Options::serial()).unwrap(),
+            vec![1, 2, 4]
+        );
+        // Tight budget (2*k - 1 > n_out): 4 runs need 7 slots; n_out=4 keeps 2 runs + 1 break.
+        let y_alt = [1.0, f64::NAN, 2.0, f64::NAN, 3.0, f64::NAN, 4.0];
+        let tight = lttb::<f64, f64>(None, &y_alt, 4, &Options::serial()).unwrap();
+        assert!(tight.len() <= 4);
+        assert_eq!(tight, vec![0, 1, 6]);
+    }
+
+    #[test]
+    fn high_gap_density_no_overflow_and_boundary_cases() {
+        // Finding 4: large alternating NaN series (tests u128 scaling).
+        let y_big: Vec<f64> = (0..40_000)
+            .map(|i| if i % 2 == 0 { 1.0 } else { f64::NAN })
+            .collect();
+        let idx = lttb::<f64, f64>(None, &y_big, 5_000, &Options::serial()).unwrap();
+        assert!(idx.len() <= 5_000);
+        assert!(idx.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(*idx.last().unwrap(), 39_998);
+
+        // Finding 5: 4-lane summation cancellation golden case (matches JS CPU).
+        let y_cancel = [0.0, 0.0, 0.0, 0.0, 0.0, 1e16, 1.0, -1e16, 1.0, 0.0];
+        assert_eq!(
+            lttb::<f64, f64>(None, &y_cancel, 4, &Options::serial()).unwrap(),
+            vec![0, 1, 5, 9]
+        );
+
+        // Finding 6: exact boundary cases.
+        let sin_n = |n: usize| -> (Vec<f64>, Vec<f64>) {
+            let x: Vec<f64> = (0..n).map(|i| i as f64).collect();
+            let y: Vec<f64> = x.iter().map(|v| v.sin()).collect();
+            (x, y)
+        };
+        // MinMaxLTTB equality cutoff n == n_out * (ratio + 1) matches tsdownsample.
+        let (x40, y40) = sin_n(40);
+        assert_eq!(
+            minmax_lttb(Some(&x40), &y40, 8, &Options::serial().with_minmax_ratio(4)).unwrap(),
+            vec![0, 2, 11, 14, 24, 27, 36, 39]
+        );
+        // LTTB (10, 8) uses portable 1 + i * block_size offsets (matches tsdownsample.LTTB).
+        let (x10, y10) = sin_n(10);
+        assert_eq!(
+            lttb(Some(&x10), &y10, 8, &Options::serial()).unwrap(),
+            vec![0, 1, 2, 4, 5, 6, 8, 9]
+        );
+        // MinMax implicit x clamps last bin end to len (keeps index 30 rather than dropping it).
+        let (_, y31) = sin_n(31);
+        assert_eq!(
+            *minmax::<f64, f64>(None, &y31, 22, &Options::serial())
+                .unwrap()
+                .last()
+                .unwrap(),
+            30
+        );
+        // M4 implicit x emits all unique indices for bins of size <= 4 (matching explicit x).
+        let (_, y9) = sin_n(9);
+        assert_eq!(
+            m4::<f64, f64>(None, &y9, 8, &Options::serial()).unwrap(),
+            vec![0, 2, 4, 4, 5, 6, 7, 8]
+        );
     }
 }

@@ -1,4 +1,4 @@
-"""Measure zoom-to-redraw latency of DatashaderCurvePlot in a live Bokeh server.
+"""Measure response and zoom-to-redraw latency of DatashaderCurvePlot in a live Bokeh server.
 
 Usage:
     scripts/browser-lock.sh --exclusive scripts/to.sh 180 pixi run python benchmarks/bokeh/bench_curve.py
@@ -11,7 +11,8 @@ import pathlib
 import sys
 import tempfile
 import textwrap
-import time
+
+import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python/datashader-bokeh/tests"))
 
@@ -21,10 +22,40 @@ from helpers import bokeh_serve  # noqa: E402
 from test_server_aggregation import open_raw  # noqa: E402
 
 
-def measure_curve(n: int, algorithm: str, n_out: int) -> list[dict]:
+def measure_curve(n: int, algorithm: str, n_out: int, axis: str = "float64") -> list[dict]:
     with tempfile.TemporaryDirectory() as tmp:
         app = pathlib.Path(tmp) / "curve_bench"
         app.mkdir()
+        if axis == "datetime64":
+            t0_ns = int(np.datetime64("2025-01-01T00:00:00", "ns").view(np.int64))
+            step_ns = 1_000_000  # 1 ms per sample
+            t0_ms = t0_ns / 1e6
+            t1_ms = (t0_ns + (n - 1) * step_ns) / 1e6
+            span_ms = t1_ms - t0_ms
+            mid_ms = t0_ms + 0.5 * span_ms
+            views = [
+                ("10x zoom", mid_ms - 0.05 * span_ms, mid_ms + 0.05 * span_ms),
+                ("100x zoom", mid_ms - 0.005 * span_ms, mid_ms + 0.005 * span_ms),
+                ("1000x zoom", mid_ms - 0.0005 * span_ms, mid_ms + 0.0005 * span_ms),
+                ("reset (1x)", t0_ms, t1_ms),
+            ]
+            data_code = (
+                f't0 = np.datetime64("2025-01-01T00:00:00", "ns")\n'
+                f'x = t0 + np.arange({n}, dtype=np.int64) * np.timedelta64({step_ns}, "ns")\n'
+                f"y = np.sin(np.linspace(0.0, 50.0, {n})) + 0.3 * rng.normal(size={n})\n"
+            )
+        else:
+            views = [
+                ("10x zoom", 450.0, 550.0),
+                ("100x zoom", 495.0, 505.0),
+                ("1000x zoom", 499.5, 500.5),
+                ("reset (1x)", 0.0, 1000.0),
+            ]
+            data_code = (
+                f"x = np.linspace(0.0, 1000.0, {n}, dtype=np.float64)\n"
+                f"y = np.sin(x * 0.05) + 0.3 * rng.normal(size={n})\n"
+            )
+
         (app / "main.py").write_text(
             textwrap.dedent(f"""
             import holoviews as hv
@@ -36,8 +67,7 @@ def measure_curve(n: int, algorithm: str, n_out: int) -> list[dict]:
             dsh.register()
 
             rng = np.random.default_rng(42)
-            x = np.linspace(0.0, 1000.0, {n}, dtype=np.float64)
-            y = np.sin(x * 0.05) + 0.3 * rng.normal(size={n})
+            {textwrap.indent(data_code, " " * 12).lstrip()}
             curve = hv.Curve((x, y), "x", "y").opts(
                 width=1000, height=400, downsample_threshold=0,
                 algorithm={algorithm!r}, n_out={n_out},
@@ -46,12 +76,6 @@ def measure_curve(n: int, algorithm: str, n_out: int) -> list[dict]:
             curdoc().add_root(p)
             """)
         )
-        views = [
-            ("10x zoom", 450.0, 550.0),
-            ("100x zoom", 495.0, 505.0),
-            ("1000x zoom", 499.5, 500.5),
-            ("reset (1x)", 0.0, 1000.0),
-        ]
         results = []
         with bokeh_serve(app) as (url, _):
             with sync_playwright() as pw:
@@ -69,38 +93,54 @@ def measure_curve(n: int, algorithm: str, n_out: int) -> list[dict]:
                         timeout=20000,
                     )
                     for label, lo, hi in views:
-                        prev_resp = page.evaluate("""() => {
-                            const pv = Object.values(window.Bokeh.index.roots)[0]
-                            const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
-                            return cv.stats.responses
-                        }""")
-                        t0 = time.perf_counter()
-                        page.evaluate(
-                            "([a, b]) => Object.values(window.Bokeh.index.roots)[0].model.x_range.setv({start: a, end: b})",
-                            [lo, hi],
-                        )
-                        page.wait_for_function(
-                            """(prev) => {
+                        # Measure inside the browser:
+                        # - rpc_ms: request sent -> response received (DatashaderCurveView.stats.last_ms)
+                        # - resp_ms: x_range.setv -> response received (includes 50 ms debounce)
+                        # - redraw_ms: x_range.setv -> matching rendered frame painted (2x rAF after data update)
+                        info = page.evaluate(
+                            """([a, b]) => new Promise((resolve, reject) => {
                                 const pv = Object.values(window.Bokeh.index.roots)[0]
                                 const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
-                                return cv.stats.responses > prev
-                            }""",
-                            arg=prev_resp,
-                            timeout=20000,
+                                const prev = cv.stats.responses
+                                const deadline = performance.now() + 20000
+                                const t0 = performance.now()
+                                pv.model.x_range.setv({start: a, end: b})
+                                function poll() {
+                                    if (cv.stats.responses > prev) {
+                                        const resp_ms = performance.now() - t0
+                                        const rpc_ms = cv.stats.last_ms
+                                        requestAnimationFrame(() => {
+                                            requestAnimationFrame(() => {
+                                                const redraw_ms = performance.now() - t0
+                                                resolve({
+                                                    rpc_ms,
+                                                    resp_ms,
+                                                    redraw_ms,
+                                                    pts: cv.model.source.data.x.length,
+                                                })
+                                            })
+                                        })
+                                        return
+                                    }
+                                    if (performance.now() > deadline) {
+                                        reject(new Error('timed out waiting for curve response'))
+                                        return
+                                    }
+                                    setTimeout(poll, 1)
+                                }
+                                poll()
+                            })""",
+                            [lo, hi],
                         )
-                        total_ms = (time.perf_counter() - t0) * 1000.0
-                        info = page.evaluate("""() => {
-                            const pv = Object.values(window.Bokeh.index.roots)[0]
-                            const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
-                            return {rpc_ms: cv.stats.last_ms, pts: cv.model.source.data.x.length}
-                        }""")
                         results.append(
                             {
                                 "n": n,
+                                "axis": axis,
                                 "algorithm": algorithm,
                                 "view": label,
                                 "rpc_ms": info["rpc_ms"],
-                                "total_ms": total_ms,
+                                "resp_ms": info["resp_ms"],
+                                "redraw_ms": info["redraw_ms"],
                                 "pts": info["pts"],
                             }
                         )
@@ -113,21 +153,26 @@ def measure_curve(n: int, algorithm: str, n_out: int) -> list[dict]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--points", nargs="+", type=float, default=[1e6, 5e6, 1e7])
+    parser.add_argument("--axes", nargs="+", choices=("float64", "datetime64"), default=["float64", "datetime64"])
     parser.add_argument("--n-out", type=int, default=1000)
     args = parser.parse_args()
 
     print(
-        f"{'points':>10} | {'algorithm':<12} | {'view':<12} | {'rpc ms':>8} | {'total ms (w/ 50ms debounce)':>27} | {'pts':>5}"
+        f"{'points':>10} | {'axis':<10} | {'algorithm':<11} | {'view':<10} | "
+        f"{'rpc ms':>7} | {'resp ms':>8} | {'redraw ms':>9} | {'pts':>5}"
     )
-    print("-" * 88)
+    print("-" * 89)
     for pts_f in args.points:
         n = int(pts_f)
-        for alg in ("lttb", "minmax-lttb"):
-            for r in measure_curve(n, alg, args.n_out):
-                print(
-                    f"{r['n']:>10,} | {r['algorithm']:<12} | {r['view']:<12} | "
-                    f"{r['rpc_ms']:>8.2f} | {r['total_ms']:>27.2f} | {r['pts']:>5}"
-                )
+        for axis in args.axes:
+            if axis == "datetime64" and n != int(args.points[-1]) and len(args.axes) > 1:
+                continue
+            for alg in ("lttb", "minmax-lttb"):
+                for r in measure_curve(n, alg, args.n_out, axis=axis):
+                    print(
+                        f"{r['n']:>10,} | {r['axis']:<10} | {r['algorithm']:<11} | {r['view']:<10} | "
+                        f"{r['rpc_ms']:>7.2f} | {r['resp_ms']:>8.2f} | {r['redraw_ms']:>9.2f} | {r['pts']:>5}"
+                    )
 
 
 if __name__ == "__main__":

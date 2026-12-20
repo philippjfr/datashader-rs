@@ -417,8 +417,13 @@ class ParquetPoints:
         """The row group of each file row."""
         return np.searchsorted(self.group_start, np.asarray(rows, np.int64), side="right") - 1
 
-    def take(self, name: str, rows) -> np.ndarray:
-        """The values of a column at file rows, reading only their row groups."""
+    def take(self, name: str, rows, *, batch_rows: int | None = None) -> np.ndarray:
+        """The values of a column at file rows, reading only their row groups.
+
+        When ``batch_rows`` is set, touched row groups are read in batches of at most
+        ``batch_rows`` rows (a single larger group on its own) into an output-sized array so
+        sparse selections across many groups never materialize the full column at once.
+        """
         rows = np.asarray(rows, np.int64)
         if len(rows) == 0:
             return self.read(name, [])[:0]
@@ -426,18 +431,31 @@ class ParquetPoints:
             raise IndexError(f"rows out of range for {self.num_rows} rows")
         group = self.group_of(rows)
         groups, inverse = np.unique(group, return_inverse=True)
-        data = self.read(name, groups)
-        # Position of each group's first row within the concatenation.
-        starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
-        return data[starts[inverse] + rows - self.group_start[group]]
+        if batch_rows is None or int(self.group_rows[groups].sum()) <= batch_rows:
+            data = self.read(name, groups)
+            # Position of each group's first row within the concatenation.
+            starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
+            return data[starts[inverse] + rows - self.group_start[group]]
+        f = self._field(name)
+        dtype = np.int32 if f["type"] == "dictionary" else np.dtype(_DTYPES[f["type"]])
+        out = np.empty(len(rows), dtype=dtype)
+        for batch in self.batches(groups, batch_rows):
+            mask = (group >= batch[0]) & (group <= batch[-1])
+            b_rows = rows[mask]
+            b_group = group[mask]
+            data = self.read(name, batch)
+            starts = np.concatenate([[0], np.cumsum(self.group_rows[batch])[:-1]])
+            pos = np.searchsorted(batch, b_group)
+            out[mask] = data[starts[pos] + b_rows - self.group_start[b_group]]
+        return out
 
-    def original_rows(self, rows) -> np.ndarray:
+    def original_rows(self, rows, *, batch_rows: int | None = None) -> np.ndarray:
         """The input rows (int64) of file rows: their ``row_ids`` values, or the file rows
         themselves when the file has none."""
         rows = np.asarray(rows, np.int64)
         if self.row_ids is None:
             return rows
-        return self.take(self.row_ids, rows).astype(np.int64)
+        return self.take(self.row_ids, rows, batch_rows=batch_rows).astype(np.int64)
 
     def batches(self, groups, max_rows: int) -> Iterator[np.ndarray]:
         """``groups`` in runs of at most ``max_rows`` rows (a larger group on its own)."""

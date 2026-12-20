@@ -61,22 +61,41 @@ def main():
 
     dtype = np.float64 if args.dtype == "float64" else np.float32
     print(f"dtype={args.dtype} n_out={args.n_out} reps={args.reps}")
-    print(f"{'points':>10} | {'case':<28} | {'ms':>8}")
-    print("-" * 54)
+    print(f"{'points':>10} | {'case':<34} | {'ms':>8}")
+    print("-" * 60)
 
     for pts_f in args.points:
         n = int(pts_f)
         rng = np.random.default_rng(42)
         x = np.linspace(0.0, 1000.0, n, dtype=dtype)
         y = rng.normal(size=n).astype(dtype)
+        # LTTB's bucket selection is inherently sequential (each bucket depends on the previous
+        # bucket's chosen point); parallel=True on lttb only parallelizes sortedness validation.
+        px_f64 = dsr.PreparedX(x, parallel=True)
+        t0 = np.datetime64("2025-01-01T00:00:00", "ns")
+        x_dt = t0 + np.arange(n, dtype=np.int64) * np.timedelta64(1_000_000, "ns")
+        px_dt = dsr.PreparedX(x_dt, parallel=True)
+        dt_range = (x_dt[int(n * 0.495)], x_dt[int(n * 0.505)])
         cases = [
-            ("dsr.lttb", lambda x=x, y=y: dsr.lttb(x, y, args.n_out)),
+            ("dsr.lttb (serial)", lambda x=x, y=y: dsr.lttb(x, y, args.n_out)),
+            (
+                "dsr.lttb (parallel validation)",
+                lambda x=x, y=y: dsr.downsample(x, y, args.n_out, algorithm="lttb", parallel=True),
+            ),
             ("dsr.minmax (serial)", lambda x=x, y=y: dsr.minmax(x, y, args.n_out, parallel=False)),
             ("dsr.minmax (parallel)", lambda x=x, y=y: dsr.minmax(x, y, args.n_out, parallel=True)),
             ("dsr.m4 (serial)", lambda x=x, y=y: dsr.m4(x, y, args.n_out, parallel=False)),
             ("dsr.m4 (parallel)", lambda x=x, y=y: dsr.m4(x, y, args.n_out, parallel=True)),
             ("dsr.minmax_lttb (serial)", lambda x=x, y=y: dsr.minmax_lttb(x, y, args.n_out, parallel=False)),
             ("dsr.minmax_lttb (parallel)", lambda x=x, y=y: dsr.minmax_lttb(x, y, args.n_out, parallel=True)),
+            (
+                "dsr.PreparedX lttb 100x zoom f64",
+                lambda px=px_f64, y=y: px.downsample(y, args.n_out, algorithm="lttb", x_range=(495.0, 505.0)),
+            ),
+            (
+                "dsr.PreparedX lttb 100x zoom dt64",
+                lambda px=px_dt, y=y, r=dt_range: px.downsample(y, args.n_out, algorithm="lttb", x_range=r),
+            ),
             ("hv numpy _lttb", lambda x=x, y=y: _hv_numpy_lttb(x, y, args.n_out)),
         ]
         if tsd is not None:
@@ -103,7 +122,7 @@ def main():
             )
         for name, fn in cases:
             ms = _best_ms(fn, reps=args.reps)
-            print(f"{n:>10,} | {name:<28} | {ms:>8.2f}")
+            print(f"{n:>10,} | {name:<34} | {ms:>8.2f}")
 
 
 if __name__ == "__main__":

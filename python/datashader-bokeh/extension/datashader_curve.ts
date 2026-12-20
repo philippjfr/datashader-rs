@@ -18,11 +18,13 @@ export type DownsampleRequest = {
   n_out: number
   algorithm: string
   minmax_ratio: number
+  generation: number
 }
 
 export type DownsampleResponse = {
   id: number
   data: Data
+  generation?: number
 }
 
 export type CurveStats = {
@@ -30,12 +32,13 @@ export type CurveStats = {
   responses: number
   stale: number
   last_ms: number | null
+  last_response_id: number
 }
 
 export class DatashaderCurveView extends RendererView {
   declare model: DatashaderCurve
 
-  readonly stats: CurveStats = {requests: 0, responses: 0, stale: 0, last_ms: null}
+  readonly stats: CurveStats = {requests: 0, responses: 0, stale: 0, last_ms: null, last_response_id: -1}
 
   private request_timer: ReturnType<typeof setTimeout> | null = null
   private request_key: string | null = null
@@ -48,10 +51,17 @@ export class DatashaderCurveView extends RendererView {
   override connect_signals(): void {
     super.connect_signals()
     const {properties: pr} = this.model
-    const x_range = this.x_range()
-    this.connect(x_range.change, () => this.on_view_change())
+    const {frame} = this.plot_view
+    const x_range = frame.x_ranges.get(this.model.x_range_name) ?? frame.x_range
+    const y_range = frame.y_ranges.get(this.model.y_range_name) ?? frame.y_range
+    this.connect(x_range.change, () => {
+      if (!this.model.invert_axes) this.on_view_change()
+    })
+    this.connect(y_range.change, () => {
+      if (this.model.invert_axes) this.on_view_change()
+    })
     const opts_changed = () => {
-      // Any in-flight response was for the previous algorithm or point budget.
+      // Any in-flight response was for the previous algorithm, point budget, axis or data generation.
       this.min_response_id = this.next_request_id
       this.request_key = null
       this.on_view_change()
@@ -59,6 +69,8 @@ export class DatashaderCurveView extends RendererView {
     this.connect(pr.algorithm.change, opts_changed)
     this.connect(pr.n_out.change, opts_changed)
     this.connect(pr.minmax_ratio.change, opts_changed)
+    this.connect(pr.invert_axes.change, opts_changed)
+    this.connect(pr.generation.change, opts_changed)
     this.connect(pr.downsample_response.change, () => this.on_response())
   }
 
@@ -72,25 +84,30 @@ export class DatashaderCurveView extends RendererView {
     this.on_view_change()
   }
 
-  private x_range() {
+  private independent_range() {
     const {frame} = this.plot_view
+    if (this.model.invert_axes) {
+      return frame.y_ranges.get(this.model.y_range_name) ?? frame.y_range
+    }
     return frame.x_ranges.get(this.model.x_range_name) ?? frame.x_range
   }
 
   private current_view(): {x_range: [number, number], n_out: number} | null {
-    const xr = this.x_range()
-    const start = xr.start
-    const end = xr.end
+    const r = this.independent_range()
+    const start = r.start
+    const end = r.end
     if (!(Number.isFinite(start) && Number.isFinite(end) && start != end)) {
       return null
     }
     const lo = Math.min(start, end)
     const hi = Math.max(start, end)
-    const width = Math.round(this.plot_view.frame.bbox.width)
-    if (!(width > 0)) {
+    const extent_px = Math.round(
+      this.model.invert_axes ? this.plot_view.frame.bbox.height : this.plot_view.frame.bbox.width,
+    )
+    if (!(extent_px > 0)) {
       return null
     }
-    const target = this.model.n_out ?? width
+    const target = this.model.n_out ?? extent_px
     const n_out = Math.min(MAX_REQUEST_PX, Math.max(2, Math.round(target)))
     return {x_range: [lo, hi], n_out}
   }
@@ -103,8 +120,8 @@ export class DatashaderCurveView extends RendererView {
     if (view == null) {
       return
     }
-    const {algorithm, minmax_ratio} = this.model
-    const key = `${view.x_range[0]}:${view.x_range[1]}:${view.n_out}:${algorithm}:${minmax_ratio}`
+    const {algorithm, minmax_ratio, generation, invert_axes} = this.model
+    const key = `${view.x_range[0]}:${view.x_range[1]}:${view.n_out}:${algorithm}:${minmax_ratio}:${generation}:${invert_axes}`
     if (key == this.request_key) {
       return
     }
@@ -115,6 +132,7 @@ export class DatashaderCurveView extends RendererView {
       n_out: view.n_out,
       algorithm,
       minmax_ratio,
+      generation,
     }, key)
   }
 
@@ -150,6 +168,10 @@ export class DatashaderCurveView extends RendererView {
     if (resp == null || this.torn_down) {
       return
     }
+    if (resp.generation != null && resp.generation !== this.model.generation) {
+      this.stats.stale++
+      return
+    }
     const push = resp.id < 0
     const id = push ? this.received_id : resp.id
     if (stale_response(id, this.received_id, this.min_response_id, push)) {
@@ -158,6 +180,7 @@ export class DatashaderCurveView extends RendererView {
     }
     this.received_id = id
     this.stats.responses++
+    this.stats.last_response_id = id
     const t0 = push ? undefined : this.sent.get(id)
     if (t0 !== undefined) {
       this.stats.last_ms = performance.now() - t0
@@ -180,6 +203,8 @@ export namespace DatashaderCurve {
     algorithm: p.Property<string>
     n_out: p.Property<number | null>
     minmax_ratio: p.Property<number>
+    invert_axes: p.Property<boolean>
+    generation: p.Property<number>
     downsample_request: p.Property<DownsampleRequest | null>
     downsample_response: p.Property<DownsampleResponse | null>
   }
@@ -205,6 +230,8 @@ export class DatashaderCurve extends Renderer {
       algorithm: [Str, "lttb"],
       n_out: [Nullable(Int), null],
       minmax_ratio: [Int, 4],
+      invert_axes: [Bool, false],
+      generation: [Int, 0],
       downsample_request: [Nullable(Any), null],
       downsample_response: [Nullable(Any), null],
     }))

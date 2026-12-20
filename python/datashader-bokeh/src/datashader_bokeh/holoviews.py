@@ -30,12 +30,18 @@ from holoviews.util.transform import dim
 
 from ._unlocked import _panel_unlocked
 from ._unlocked import _PanelUnlocked as _PanelUnlocked
+from .curve import _NEEDS_RS as _NEEDS_CURVE_RS
 from .curve import ALGORITHMS as _CURVE_ALGORITHMS
 from .curve import (
+    MAX_CURVE_POINTS,
+    MIN_CURVE_POINTS,
     CurveDataSource,
     DatashaderCurve,
     ParquetCurveSource,
+    _has_downsample_rs,
+    _is_temporal_value,
     _resolve_parquet_source,
+    _validate_n_out,
 )
 from .histogram import _update_histogram, add_histogram
 from .hover import DatashaderHoverTool
@@ -1325,9 +1331,9 @@ class DatashaderCurvePlot(CurvePlot):
 
     n_out = param.Integer(
         default=None,
-        bounds=(1, None),
+        bounds=(MIN_CURVE_POINTS, MAX_CURVE_POINTS),
         allow_None=True,
-        doc="Target output point count; None uses the plot's inner width in pixels.",
+        doc="Target output point count (2..16384); None uses the plot's inner pixel extent.",
     )
 
     minmax_ratio = param.Integer(
@@ -1349,24 +1355,53 @@ class DatashaderCurvePlot(CurvePlot):
         self._curve_backend = None
         self._curve_controller = None
         self._curve_parquet = None
+        self._curve_parquet_source = None
+        self._curve_generation = 0
         self._undecided = False
         self._session_watched = None
         self._comm_pushing = None
         super().__init__(element, plot=plot, **params)
 
+    def _source_for_element(self, element=None):
+        if element is not None:
+            opts = self.lookup_options(element, "plot").kwargs
+            if "source" in opts:
+                return opts["source"]
+        return self.source
+
+    @staticmethod
+    def _parquet_cache_key(source, x_hint, y_hint):
+        if isinstance(source, tuple) and len(source) == 3:
+            target, x_col, y_col = source
+            xh, yh = str(x_col), str(y_col)
+        else:
+            target, xh, yh = source, x_hint, y_hint
+        if isinstance(target, (str, os.PathLike)):
+            return ("path", os.fspath(target), xh, yh), None
+        return ("obj", id(target), xh, yh), target
+
     def _parquet(self, element=None):
-        if self.source is None:
+        src = self._source_for_element(element)
+        if src is None:
+            self._curve_parquet = None
+            self._curve_parquet_source = None
             return None
-        if self._curve_parquet is None:
-            x_hint = element.kdims[0].name if element is not None and element.kdims else None
-            y_hint = element.vdims[0].name if element is not None and element.vdims else None
-            resolved = _resolve_parquet_source(self.source, x_hint, y_hint)
-            if resolved is None:
-                raise ValueError(
-                    "source must be a Parquet file path, ParquetPoints, or (path_or_points, x_col, y_col) tuple"
-                )
-            self._curve_parquet = resolved
-        return self._curve_parquet
+        x_hint = element.kdims[0].name if element is not None and element.kdims else None
+        y_hint = element.vdims[0].name if element is not None and element.vdims else None
+        key, ref = self._parquet_cache_key(src, x_hint, y_hint)
+        cached = self._curve_parquet
+        if cached is not None and cached[0] == key and (ref is None or cached[1] is ref):
+            return cached[2]
+        if not _has_downsample_rs():
+            raise ImportError(_NEEDS_CURVE_RS)
+        resolved = _resolve_parquet_source(src, x_hint, y_hint)
+        if resolved is None:
+            raise ValueError(
+                "source must be a Parquet file path, ParquetPoints, or (path_or_points, x_col, y_col) tuple"
+            )
+        self._curve_parquet = (key, ref, resolved)
+        self._curve_parquet_source = None
+        return resolved
 
     def _element_rows(self, element):
         pq = self._parquet(element)
@@ -1378,7 +1413,13 @@ class DatashaderCurvePlot(CurvePlot):
         pq = self._parquet(element)
         if pq is not None and element is not None:
             pts, x_col, y_col = pq
-            src = ParquetCurveSource(pts, x_col, y_col)
+            pq_key = (id(pts), x_col, y_col)
+            cached_src = self._curve_parquet_source
+            if cached_src is not None and cached_src[0] == pq_key:
+                src = cached_src[1]
+            else:
+                src = ParquetCurveSource(pts, x_col, y_col)
+                self._curve_parquet_source = (pq_key, src)
             x0, x1, y0, y1 = src.extent
             ranges = dict(ranges or {})
             for d, span in zip((element.kdims[0], element.vdims[0]), ((x0, x1), (y0, y1)), strict=False):
@@ -1400,8 +1441,11 @@ class DatashaderCurvePlot(CurvePlot):
     def _above_threshold(self, element):
         if element is None or self.batched:
             return False
-        if self.source is not None:
+        src = self._source_for_element(element)
+        if src is not None:
             return True
+        if "steps" in self.interpolation:
+            return False
         threshold = self.downsample_threshold
         if threshold is None:
             return False
@@ -1412,10 +1456,12 @@ class DatashaderCurvePlot(CurvePlot):
         """'curve' (normal Bokeh line), 'server' (live server downsampling), 'pending', or 'static'."""
         if not self._above_threshold(element):
             return "curve"
-        if not _has_datashader_rs():
+        if not _has_downsample_rs():
+            if self._source_for_element(element) is not None:
+                raise ImportError(_NEEDS_CURVE_RS)
             self._warn_once(
                 "datashader_rs",
-                "Server-side curve downsampling needs datashader-rs; sending all rows to the browser instead.",
+                "Server-side curve downsampling needs a newer datashader-rs; sending all rows to the browser instead.",
             )
             return "curve"
         if self._live():
@@ -1467,7 +1513,63 @@ class DatashaderCurvePlot(CurvePlot):
         return CurveDataSource(cols, dims[0], dims[1])
 
     def _initial_n_out(self):
-        return self.n_out or self.frame_width or self.width or 800
+        fallback = ((self.frame_height or self.height) if self.invert_axes else (self.frame_width or self.width)) or 800
+        return _validate_n_out(self.n_out, fallback=fallback)
+
+    def _active_x_range(self):
+        r = self.handles.get("y_range" if self.invert_axes else "x_range")
+        if r is None:
+            return None
+        start, end = r.start, r.end
+        if start is None or end is None:
+            return None
+        if _is_temporal_value(start) or _is_temporal_value(end):
+            return None if start == end else (start, end)
+        try:
+            lo, hi = float(start), float(end)
+        except (TypeError, ValueError):
+            return None
+        if not (np.isfinite(lo) and np.isfinite(hi) and lo != hi):
+            return None
+        return (lo, hi) if lo <= hi else (hi, lo)
+
+    @staticmethod
+    def _apply_step_interpolation(data, x_key, y_key, interpolation):
+        if "steps" not in interpolation or len(data.get(x_key, ())) < 2:
+            return data
+        xs = np.asarray(data[x_key])
+        n = len(xs)
+        if interpolation == "steps-pre":
+            ix = np.empty(2 * n - 1, dtype=np.int64)
+            iy = np.empty(2 * n - 1, dtype=np.int64)
+            ix[0::2] = np.arange(n)
+            ix[1::2] = np.arange(n - 1)
+            iy[0::2] = np.arange(n)
+            iy[1::2] = np.arange(1, n)
+            out = {k: np.asarray(v)[iy] for k, v in data.items()}
+            out[x_key] = xs[ix]
+            return out
+        if interpolation == "steps-post":
+            ix = np.empty(2 * n - 1, dtype=np.int64)
+            iy = np.empty(2 * n - 1, dtype=np.int64)
+            ix[0::2] = np.arange(n)
+            ix[1::2] = np.arange(1, n)
+            iy[0::2] = np.arange(n)
+            iy[1::2] = np.arange(n - 1)
+            out = {k: np.asarray(v)[iy] for k, v in data.items()}
+            out[x_key] = xs[ix]
+            return out
+        # steps-mid
+        mids = xs[:-1] + (xs[1:] - xs[:-1]) / 2
+        new_x = np.empty(2 * n, dtype=xs.dtype)
+        new_x[0] = xs[0]
+        new_x[1:-1:2] = mids
+        new_x[2:-1:2] = mids
+        new_x[-1] = xs[-1]
+        iy = np.repeat(np.arange(n, dtype=np.int64), 2)
+        out = {k: np.asarray(v)[iy] for k, v in data.items()}
+        out[x_key] = new_x
+        return out
 
     def get_data(self, element, ranges, style):
         mode = self._mode(element)
@@ -1479,14 +1581,17 @@ class DatashaderCurvePlot(CurvePlot):
         mapping = {"x": dims[xidx], "y": dims[yidx]}
         backend = self._build_backend(element)
         self._curve_backend = backend
+        self._curve_generation += 1
         if mode == "static" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
             self._warn_no_server(element)
+        active_range = self._active_x_range()
         data = backend.downsample(
-            x_range=None,
+            x_range=active_range,
             n_out=self._initial_n_out(),
             algorithm=self.algorithm,
             minmax_ratio=self.minmax_ratio,
         )
+        data = self._apply_step_interpolation(data, dims[0], dims[1], self.interpolation)
         return data, mapping, style
 
     def _init_glyph(self, plot, mapping, properties):
@@ -1503,7 +1608,9 @@ class DatashaderCurvePlot(CurvePlot):
         plot = self.handles["plot"]
         source = self.handles["source"]
         xr = self.handles["x_range"]
+        yr = self.handles["y_range"]
         xr_name = xr.name if xr.name in getattr(plot, "extra_x_ranges", {}) else "default"
+        yr_name = yr.name if yr.name in getattr(plot, "extra_y_ranges", {}) else "default"
         controller = self._curve_controller
         if controller is None:
             controller = DatashaderCurve(
@@ -1512,7 +1619,10 @@ class DatashaderCurvePlot(CurvePlot):
                 algorithm=self.algorithm,
                 n_out=self.n_out,
                 minmax_ratio=self.minmax_ratio,
+                invert_axes=bool(self.invert_axes),
+                generation=self._curve_generation,
                 x_range_name=xr_name,
+                y_range_name=yr_name,
             )
             plot.renderers.append(controller)
             self._curve_controller = controller
@@ -1524,18 +1634,28 @@ class DatashaderCurvePlot(CurvePlot):
                 algorithm=self.algorithm,
                 n_out=self.n_out,
                 minmax_ratio=self.minmax_ratio,
+                invert_axes=bool(self.invert_axes),
+                generation=self._curve_generation,
                 x_range_name=xr_name,
+                y_range_name=yr_name,
             )
 
         backend = self._curve_backend
+        interpolation = self.interpolation
+        dims = self.current_frame.dimensions(label=True) if self.current_frame is not None else None
+        x_key = dims[0] if dims else None
+        y_key = dims[1] if dims else None
 
         def answer(req):
-            return backend.downsample(
+            data = backend.downsample(
                 x_range=req["x_range"],
                 n_out=req["n_out"],
                 algorithm=req["algorithm"],
                 minmax_ratio=req["minmax_ratio"],
             )
+            if x_key is not None and "steps" in interpolation:
+                data = DatashaderCurvePlot._apply_step_interpolation(data, x_key, y_key, interpolation)
+            return data
 
         controller.on_downsample_request(answer, background=True, unlocked=_panel_unlocked())
         self._watch_session()
@@ -1627,19 +1747,23 @@ _previous = {}
 
 
 def register(backend="bokeh"):
-    """Registers ``DatashaderPointPlot`` for ``hv.Points`` and ``DatashaderCurvePlot`` for ``hv.Curve``.
+    """Registers ``DatashaderPointPlot`` for ``hv.Points`` and (when ``datashader-rs`` provides
+    callable 1D downsampling) ``DatashaderCurvePlot`` for ``hv.Curve``.
 
-    The previous classes are kept and restored by ``unregister()``. The new plot options
-    (``datashade_threshold``, ``downsample_threshold``, ``algorithm``, ``n_out``, ...) become
-    valid in ``.opts``.
+    The previous classes are kept and restored by ``unregister()``. When ``datashader-rs`` is
+    absent or older than 1D downsampling, the existing ``CurvePlot`` is left in place so
+    existing curve code keeps working unchanged.
     """
     reg = Store.registry.get(backend, {})
     prev = _previous.setdefault(backend, {})
-    for element, cls in ((Points, DatashaderPointPlot), (Curve, DatashaderCurvePlot)):
+    to_register = {Points: DatashaderPointPlot}
+    if _has_downsample_rs():
+        to_register[Curve] = DatashaderCurvePlot
+    for element, cls in to_register.items():
         current = reg.get(element)
         if current is not cls and element not in prev:
             prev[element] = current
-    Store.register({Points: DatashaderPointPlot, Curve: DatashaderCurvePlot}, backend)
+    Store.register(to_register, backend)
 
 
 def unregister(backend="bokeh"):

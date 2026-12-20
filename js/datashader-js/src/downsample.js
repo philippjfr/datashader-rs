@@ -81,29 +81,23 @@ function checkSorted(x, start, end) {
 }
 
 /**
- * Binary search on `x` verifying monotonicity on probed intervals.
+ * Binary search on a validated ascending `x`.
  * @param {ArrayLike<number>} x
  * @param {(v: number) => boolean} pred
  */
-function checkedPartitionPoint(x, pred) {
+function partitionPoint(x, pred) {
   let lo = 0;
   let hi = x.length;
   while (lo < hi) {
     const mid = lo + ((hi - lo) >>> 1);
-    const vLo = x[lo];
-    const vMid = x[mid];
-    const vHi = x[hi - 1];
-    if (!(vLo <= vMid && vMid <= vHi)) {
-      throw new Error('x must be sorted in ascending order without NaN');
-    }
-    if (pred(vMid)) lo = mid + 1;
+    if (pred(x[mid])) lo = mid + 1;
     else hi = mid;
   }
   return lo;
 }
 
 /**
- * Resolve `[start, end)` row range, validating sortedness.
+ * Resolve `[start, end)` row range, validating full sortedness of `x`.
  * @param {ArrayLike<number> | null | undefined} x
  * @param {number} len
  * @param {[number, number] | null} xRange
@@ -112,21 +106,15 @@ function checkedPartitionPoint(x, pred) {
  */
 function resolveRange(x, len, xRange, neighbors) {
   if (len === 0) return [0, 0];
-  if (xRange == null) {
-    if (x != null) checkSorted(x, 0, len);
-    return [0, len];
-  }
+  if (x != null) checkSorted(x, 0, len);
+  if (xRange == null) return [0, len];
   const [lo, hi] = xRange;
   if (x != null) {
-    const first = x[0];
-    const last = x[len - 1];
-    if (!(first <= last)) throw new Error('x must be sorted in ascending order without NaN');
-    if (last < lo || first > hi) return [0, 0];
-    const left = checkedPartitionPoint(x, (v) => v < lo);
-    const right = checkedPartitionPoint(x, (v) => v <= hi);
+    if (x[len - 1] < lo || x[0] > hi) return [0, 0];
+    const left = partitionPoint(x, (v) => v < lo);
+    const right = partitionPoint(x, (v) => v <= hi);
     const start = neighbors ? Math.max(0, left - 1) : left;
     const end = neighbors ? Math.min(len, right + 1) : right;
-    checkSorted(x, start, end);
     return [start, end];
   }
   const last = len - 1;
@@ -300,6 +288,30 @@ function m4NoNaN(x, y, base, len, nOut) {
   return out;
 }
 
+/**
+ * 4-lane summation matching `datashader-core`'s `sum_f64` reduction order bit for bit.
+ * @param {ArrayLike<number>} arr
+ * @param {number} start
+ * @param {number} end
+ */
+function sumF64(arr, start, end) {
+  let s0 = 0;
+  let s1 = 0;
+  let s2 = 0;
+  let s3 = 0;
+  let i = start;
+  const limit = end - 3;
+  for (; i < limit; i += 4) {
+    s0 += arr[i];
+    s1 += arr[i + 1];
+    s2 += arr[i + 2];
+    s3 += arr[i + 3];
+  }
+  let tail = 0;
+  for (; i < end; i++) tail += arr[i];
+  return (s0 + s1) + (s2 + s3) + tail;
+}
+
 /** @returns {number[] | null} */
 function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   if (len === 0) return [];
@@ -329,9 +341,8 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
     const o1 = offset(i + 1);
     const o2 = offset(i + 2);
     const nextLen = o2 - o1;
-    let sumY = 0;
-    for (let j = o1; j < o2; j++) sumY += y[base + j];
-    if (sumY !== sumY) return null;
+    const sumY = sumF64(y, base + o1, base + o2);
+    if (sumY !== sumY && hasAnyNaN(y, base + o1, base + o2)) return null;
     const avgNextY = sumY / nextLen;
 
     let avgNextX;
@@ -340,9 +351,7 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
     } else if (midAvgX) {
       avgNextX = 0.5 * (x[base + o1] + x[base + o2 - 1]);
     } else {
-      let sumX = 0;
-      for (let j = o1; j < o2; j++) sumX += x[base + j];
-      avgNextX = sumX / nextLen;
+      avgNextX = sumF64(x, base + o1, base + o2) / nextLen;
     }
 
     const dy = prevY - avgNextY;
@@ -369,11 +378,12 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   let lastX = xAt(len - 1);
   let lastY = yLast;
   if (midAvgX && o1 + 1 < len) {
-    let sumY = 0;
-    for (let j = o1; j < len; j++) sumY += y[base + j];
-    if (sumY !== sumY) return null;
+    const sumY = sumF64(y, base + o1, base + len);
+    if (sumY !== sumY && hasAnyNaN(y, base + o1, base + len)) return null;
     lastY = sumY / (len - o1);
     lastX = x == null ? 0.5 * (o1 + len - 1) : 0.5 * (x[base + o1] + x[base + len - 1]);
+  } else if (o1 + 1 < len && hasAnyNaN(y, base + o1, base + len - 1)) {
+    return null;
   }
   const dy = prevY - lastY;
   const dx = lastX - prevX;
@@ -402,7 +412,7 @@ function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio) {
     for (let i = 0; i < len; i++) out[i] = base + i;
     return out;
   }
-  if (nOut < 3 || minmaxRatio <= 1 || len <= nOut * (minmaxRatio + 1)) {
+  if (nOut < 3 || minmaxRatio <= 1 || len < nOut * (minmaxRatio + 1)) {
     return lttbNoNaN(x, y, base, len, nOut, true);
   }
   if (y[base] !== y[base] || y[base + len - 1] !== y[base + len - 1]) return null;
@@ -460,13 +470,20 @@ function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio) {
   if (2 * k - 1 > nOut) {
     const maxRuns = Math.ceil(nOut / 2);
     const out = [];
+    let prevIdx = 0;
+    const useBig = (maxRuns - 1) * (k - 1) > Number.MAX_SAFE_INTEGER;
     for (let j = 0; j < maxRuns; j++) {
-      const idx = maxRuns === 1 ? 0 : Math.floor((j * (k - 1)) / (maxRuns - 1));
+      const idx =
+        maxRuns === 1
+          ? 0
+          : useBig
+            ? Number((BigInt(j) * BigInt(k - 1)) / BigInt(maxRuns - 1))
+            : Math.floor((j * (k - 1)) / (maxRuns - 1));
       if (j > 0) {
-        const prevIdx = Math.floor(((j - 1) * (k - 1)) / (maxRuns - 1));
         out.push(base + runs[prevIdx][1]);
       }
       out.push(base + runs[idx][0]);
+      prevIdx = idx;
     }
     return out;
   }
