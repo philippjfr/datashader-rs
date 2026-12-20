@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `DatashaderCurvePlot` for `hv.Curve` (registered by `datashader_bokeh.holoviews.register()` alongside `DatashaderPointPlot`), plus `DatashaderCurve` and `add_curve`: draws a plain Bokeh line below `downsample_threshold` (100,000 rows by default) and re-runs `datashader_rs` downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) on the server on every debounced x-range change above it, dropping stale responses. `source=` accepts a Parquet column pair (path, `ParquetPoints`, or `(source, x_col, y_col)`) so large series stay memory-mapped on disk and never load fully into memory or the browser.
+
 ## 0.2.0 (2026-12-19)
 
 - `add_histogram` and `datashader_bokeh.holoviews.histogram` re-bin a column as you zoom, in the browser or on a server. HoloMaps share the x range across frames by default. Overlays fit the y range to all visible bars. Server sessions share projected Parquet columns within a process. Integer columns get whole-number bin widths on half-integer edges, an explicit `ylim` is honoured and other layers' y extents are included, and the bars stay drawn while new rows are binned. Server-mode histograms need datashader-rs newer than 0.1.0 and raise an `ImportError` saying so.

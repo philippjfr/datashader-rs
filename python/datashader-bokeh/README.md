@@ -97,6 +97,29 @@ from datashader_rs import read_parquet
 histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
 ~~~
 
+## Server-downsampled curves
+
+`datashader_bokeh.holoviews.register()` also registers `DatashaderCurvePlot` for `hv.Curve`.
+At or below `downsample_threshold` (100,000 rows by default), `hv.Curve` renders as a normal
+Bokeh curve. Above it, the server keeps the series in Python (or memory-mapped from a Parquet
+column pair via `source=`) and sends a downsampled line of `n_out` points (default: plot inner
+width in pixels) on every debounced x-range change, dropping stale responses:
+
+~~~python
+import holoviews as hv
+import datashader_bokeh.holoviews as dsh
+
+hv.extension("bokeh")
+dsh.register()
+
+hv.Curve((x, y), "time", "signal").opts(algorithm="minmax-lttb", minmax_ratio=4)
+# Or backed by an ascending-x Parquet file (never loaded in full into memory or the browser):
+hv.Curve(([], []), "time", "signal").opts(source=("series.parquet", "time", "signal"))
+~~~
+
+For plain Bokeh figures, `add_curve(plot, source, "x", "y", algorithm="lttb")` wires a
+`Line` glyph to a `DatashaderCurve` controller directly.
+
 ## Properties
 
 | property | default | |
