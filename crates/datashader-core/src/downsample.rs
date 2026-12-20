@@ -10,17 +10,17 @@
 //!   HoloViews' numpy `_lttb`) and portable IEEE-754 `1.0 + i * block_size` bucket offsets
 //!   (avoiding `numpy.arange`'s `(1.0 + step) - 1.0` / platform-FMA rounding quirks).
 //! - [`minmax`]: minimum and maximum `y` per equal-width `x` bin (or equal-size index bin when
-//!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler` except that the last bin
-//!   always extends to `len` rather than dropping the final sample on float rounding (both
-//!   implicit-`x` float floor and explicit-`x` `x_max + 1e-12` when `x_max >= 16384`). Runs in
-//!   parallel with rayon when [`Options::parallel`] is set.
+//!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler` bin for bin except that the
+//!   last bin always extends to `len`, where `tsdownsample`'s float rounding (the implicit-`x`
+//!   floor, or an explicit-`x` search value rounding below `x_max`) drops the trailing rows.
+//!   Runs in parallel with rayon when [`Options::parallel`] is set.
 //! - [`m4`]: first, min, max and last point per bin, matching `tsdownsample`'s `M4Downsampler`
 //!   except that bins with `<= 4` points emit all unique indices for both explicit and implicit
 //!   `x` (avoiding duplicate endpoints on implicit `x`) and the final bin always extends to `len`.
 //!   Runs in parallel with rayon.
 //! - [`minmax_lttb`]: two-stage pre-selection with `minmax` followed by LTTB, matching
-//!   `tsdownsample`'s `MinMaxLTTBDownsampler` (retaining the final pre-selection bin when
-//!   `tsdownsample` drops it on `x_max >= 16384`). Runs in parallel with rayon.
+//!   `tsdownsample`'s `MinMaxLTTBDownsampler` except where its pre-selection drops trailing rows
+//!   as above. Runs in parallel with rayon.
 //!
 //! `NaN` handling precedence:
 //! 1. **Passthrough (`n_out >= slice_len`)**: returns every row index in the selected window
@@ -426,8 +426,16 @@ fn index_bins(len: usize, nb_bins: usize) -> Vec<Range<usize>> {
     bins
 }
 
-/// Equal-width `x` bin boundaries matching `tsdownsample`'s `searchsorted` binning
-/// (`x <= x_min + (b + 1) * step`). Falls back to [`index_bins`] when `x` is constant.
+/// Offset `tsdownsample` adds to each bin's search value.
+const TSD_BIN_EPSILON: f64 = 1e-12;
+
+/// Equal-width `x` bins reproducing `tsdownsample`'s sequential binning: the step is
+/// `x1 / nb - x0 / nb`, bin `b`'s search value is `x0 + step * h + step * h + 1e-12` with
+/// `h = (b + 1) / 2`, rounded to `X`, a bin whose first row is already `>=` that value is empty,
+/// and a bin ends at the lower bound of the search value plus one row when that row equals it.
+/// The one deliberate difference: the last bin always runs to `len`, where `tsdownsample`'s
+/// search value can round below `x1` and silently drop the trailing rows.
+/// Falls back to [`index_bins`] when `x` is constant or its span is not finite.
 fn x_bins<X: Float>(xs: Option<&[X]>, len: usize, nb_bins: usize) -> Vec<Range<usize>> {
     let Some(xs) = xs else {
         return index_bins(len, nb_bins);
@@ -441,18 +449,23 @@ fn x_bins<X: Float>(xs: Option<&[X]>, len: usize, nb_bins: usize) -> Vec<Range<u
     if !(span > 0.0 && span.is_finite()) {
         return index_bins(len, nb_bins);
     }
-    let step = span / nb_bins as f64;
+    let nb = nb_bins as f64;
+    let step = x1 / nb - x0 / nb;
     let mut bins = Vec::with_capacity(nb_bins);
     let mut start = 0usize;
     for b in 0..nb_bins {
-        let end = if b + 1 == nb_bins {
-            len
-        } else {
-            // Round the bin edge to `X`'s precision before partitioning, matching `tsdownsample`'s
-            // typed `searchsorted` bins on float32 coordinates.
-            let edge = X::from_f64(x0 + (b + 1) as f64 * step).to_f64();
-            start + xs[start..].partition_point(|v| v.to_f64() <= edge)
-        };
+        if b + 1 == nb_bins {
+            bins.push(start..len);
+            break;
+        }
+        let half = (b + 1) as f64 / 2.0;
+        let sv = X::from_f64(x0 + step * half + step * half + TSD_BIN_EPSILON).to_f64();
+        if start >= len || xs[start].to_f64() >= sv {
+            bins.push(start..start);
+            continue;
+        }
+        let lb = start + xs[start..len - 1].partition_point(|v| v.to_f64() < sv);
+        let end = if xs[lb].to_f64() <= sv { lb + 1 } else { lb };
         bins.push(start..end);
         start = end;
     }
@@ -1565,6 +1578,40 @@ mod tests {
         assert_eq!(
             m4::<f64, f64>(None, &y9, 8, &Options::serial()).unwrap(),
             vec![0, 2, 4, 4, 5, 6, 7, 8]
+        );
+    }
+
+    #[test]
+    fn x_bins_follow_tsdownsample_edges_and_ties() {
+        // Golden outputs from tsdownsample 0.1.5.1, which an `x0 + (b + 1) * span / nb` edge misses.
+        let x16: Vec<f64> = (0..16).map(|i| i as f64 * 0.1).collect();
+        let y16: Vec<f64> = (0..16).map(|i| (i as f64 * 1.7).sin()).collect();
+        assert_eq!(
+            minmax(Some(&x16), &y16, 10, &Options::serial()).unwrap(),
+            vec![1, 3, 5, 6, 7, 8, 10, 12, 14, 15]
+        );
+        // A float32 search value landing exactly on duplicated x keeps only the first duplicate.
+        let x_tie: [f32; 10] = [0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0];
+        let y_tie = [3.0, -1.0, 2.0, 0.0, 5.0, -2.0, 1.0, 4.0, -3.0, 0.5];
+        assert_eq!(
+            minmax(Some(&x_tie), &y_tie, 8, &Options::serial()).unwrap(),
+            vec![0, 1, 3, 4, 5, 6, 7, 8]
+        );
+        let x_m4: [f32; 17] = [
+            0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0, 5.0, 5.0, 5.0, 6.0,
+        ];
+        let y_m4: Vec<f64> = (0..17).map(|i| (i as f64 * 1.3).sin()).collect();
+        assert_eq!(
+            m4(Some(&x_m4), &y_m4, 12, &Options::serial()).unwrap(),
+            vec![0, 1, 4, 4, 5, 6, 8, 10, 11, 11, 13, 16]
+        );
+        // Deliberate difference: where tsdownsample's last search value rounds below x_max and
+        // drops row 39 from the pre-selection, the last bin here runs to the end.
+        let x41: Vec<f64> = (0..41).map(|i| (i as f64).powi(4)).collect();
+        let y41: Vec<f64> = (0..41).map(|i| (i as f64).sin()).collect();
+        assert_eq!(
+            minmax_lttb(Some(&x41), &y41, 8, &Options::serial()).unwrap(),
+            vec![0, 20, 23, 27, 30, 33, 36, 40]
         );
     }
 }

@@ -186,7 +186,9 @@ function indexBins(base, len, nbBins) {
 }
 
 /**
- * Equal-width x bin splits `[start, end)` relative to `[base, base + len)`.
+ * Equal-width x bin splits `[start, end)` relative to `[base, base + len)`, reproducing
+ * tsdownsample's sequential binning (see `x_bins` in datashader-core) except that the last
+ * bin always runs to the end of the slice.
  * @param {ArrayLike<number> | null | undefined} x
  * @param {number} base
  * @param {number} len
@@ -200,27 +202,31 @@ function xBins(x, base, len, nbBins, f32X) {
   const x1 = x[base + len - 1];
   const span = x1 - x0;
   if (!(span > 0 && Number.isFinite(span))) return indexBins(base, len, nbBins);
-  const step = span / nbBins;
+  const step = x1 / nbBins - x0 / nbBins;
   const out = new Array(nbBins * 2);
   let start = base;
   const limit = base + len;
   for (let b = 0; b < nbBins; b++) {
-    let end;
-    if (b + 1 === nbBins) {
-      end = limit;
-    } else {
-      const rawEdge = x0 + (b + 1) * step;
-      const edge = f32X ? Math.fround(rawEdge) : rawEdge;
-      let lo = start;
-      let hi = limit;
-      while (lo < hi) {
-        const mid = lo + ((hi - lo) >>> 1);
-        if (x[mid] <= edge) lo = mid + 1;
-        else hi = mid;
-      }
-      end = lo;
-    }
     out[2 * b] = start;
+    if (b + 1 === nbBins) {
+      out[2 * b + 1] = limit;
+      break;
+    }
+    const half = (b + 1) / 2;
+    const raw = x0 + step * half + step * half + 1e-12;
+    const sv = f32X ? Math.fround(raw) : raw;
+    if (start >= limit || x[start] >= sv) {
+      out[2 * b + 1] = start;
+      continue;
+    }
+    let lo = start;
+    let hi = limit - 1;
+    while (lo < hi) {
+      const mid = lo + ((hi - lo) >>> 1);
+      if (x[mid] < sv) lo = mid + 1;
+      else hi = mid;
+    }
+    const end = x[lo] <= sv ? lo + 1 : lo;
     out[2 * b + 1] = end;
     start = end;
   }

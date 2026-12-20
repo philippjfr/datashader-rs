@@ -261,12 +261,70 @@ def test_boundary_parity_and_documented_exceptions(monkeypatch):
     assert dsr.minmax(None, y31, 22)[-1] == 30
     # 2. Implicit-x M4 emits all unique points in bins of size <= 4 (matching explicit-x M4).
     np.testing.assert_array_equal(dsr.m4(None, y9, 8), [0, 2, 4, 4, 5, 6, 7, 8])
-    # 3. Explicit-x MinMax/MinMaxLTTB retains the final bin instead of replicating tsdownsample
-    # 0.1.5.1's `x_max + 1e-12` drop when `x_max >= 16384`.
+    # 3. Explicit-x bins end at the last row; tsdownsample's last search value
+    # `x0 + step * h + step * h + 1e-12` can round below x_max and drop the trailing rows (here
+    # row 39 from the MinMaxLTTB pre-selection).
     i41 = np.arange(41.0)
     x41 = i41**4
     y41 = np.sin(i41)
     np.testing.assert_array_equal(dsr.minmax_lttb(x41, y41, 8), [0, 20, 23, 27, 30, 33, 36, 40])
+
+
+def _tsd_keeps_last_row(x, nb_bins):
+    """Whether tsdownsample's sequential x bins reach the final row (see `x_bins` in core)."""
+    T = x.dtype.type
+    n = len(x)
+    x0, x1 = float(x[0]), float(x[-1])
+    step = x1 / nb_bins - x0 / nb_bins
+    idx = 0
+    for b in range(nb_bins):
+        half = (b + 1) / 2.0
+        sv = T(x0 + step * half + step * half + 1e-12)
+        if idx >= n or x[idx] >= sv:
+            continue
+        lb = idx + int(np.searchsorted(x[idx : n - 1], sv, side="left"))
+        idx = lb + 1 if x[lb] <= sv else lb
+    return idx == n
+
+
+def test_x_bins_match_tsdownsample_edges_and_ties():
+    tsd = pytest.importorskip("tsdownsample")
+    i16 = np.arange(16.0)
+    np.testing.assert_array_equal(dsr.minmax(i16 * 0.1, np.sin(i16 * 1.7), 10), [1, 3, 5, 6, 7, 8, 10, 12, 14, 15])
+    x_tie = np.array([0, 1, 1, 2, 2, 3, 3, 4, 4, 5], dtype=np.float32)
+    y_tie = np.array([3.0, -1, 2, 0, 5, -2, 1, 4, -3, 0.5])
+    np.testing.assert_array_equal(dsr.minmax(x_tie, y_tie, 8), [0, 1, 3, 4, 5, 6, 7, 8])
+    x_m4 = np.array([0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6], dtype=np.float32)
+    np.testing.assert_array_equal(
+        dsr.m4(x_m4, np.sin(np.arange(17.0) * 1.3), 12), [0, 1, 4, 4, 5, 6, 8, 10, 11, 11, 13, 16]
+    )
+
+    rng = np.random.default_rng(7)
+    checked = 0
+    for _ in range(150):
+        n = int(rng.integers(10, 300))
+        i = np.arange(n, dtype=np.float64)
+        y = rng.normal(size=n)
+        for x in (
+            i * 0.1,
+            (i * 0.1).astype(np.float32),
+            5.0 + i * 1e-3,
+            1e9 + i,
+            np.sort(rng.integers(0, n // 2, size=n)).astype(np.float64),
+            np.cumsum(rng.exponential(size=n)).astype(np.float32),
+        ):
+            for alg, tsd_cls, q in (
+                ("minmax", tsd.MinMaxDownsampler, 2),
+                ("m4", tsd.M4Downsampler, 4),
+            ):
+                n_out = int(rng.integers(2, max(3, n // q))) * q
+                if n_out >= n or not _tsd_keeps_last_row(x, n_out // q):
+                    continue
+                for parallel in (False, True):
+                    got = getattr(dsr, alg)(x, y, n_out, parallel=parallel)
+                    np.testing.assert_array_equal(got, tsd_cls().downsample(x, y, n_out=n_out))
+                checked += 1
+    assert checked > 1000
 
 
 def test_integer_precision_temporal_fractional_bounds_and_validation():

@@ -232,6 +232,23 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
   });
 }
 
+test('downsample: x bins follow tsdownsample edges and ties on every backend', async () => {
+  const x16 = Float64Array.from({ length: 16 }, (_, i) => i * 0.1);
+  const y16 = Float64Array.from({ length: 16 }, (_, i) => Math.sin(i * 1.7));
+  // Ties need float32 on both sides; mixed inputs are promoted to float64, where the 1e-12 offset survives.
+  const xTie = Float32Array.from([0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
+  const yTie = Float32Array.from([3, -1, 2, 0, 5, -2, 1, 4, -3, 0.5]);
+  const xM4 = Float32Array.from([0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6]);
+  const yM4 = Float32Array.from({ length: 17 }, (_, i) => Math.sin(i * 1.3));
+  for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
+    const run = async (x, y, nOut, algorithm) =>
+      Array.from(await ds.downsample(x, y, nOut, { algorithm, backend }));
+    assert.deepEqual(await run(x16, y16, 10, 'minmax'), [1, 3, 5, 6, 7, 8, 10, 12, 14, 15], backend);
+    assert.deepEqual(await run(xTie, yTie, 8, 'minmax'), [0, 1, 3, 4, 5, 6, 7, 8], backend);
+    assert.deepEqual(await run(xM4, yM4, 12, 'm4'), [0, 1, 4, 4, 5, 6, 8, 10, 11, 11, 13, 16], backend);
+  }
+});
+
 test('downsample: 400k alternating value/NaN does not wrap in WASM/worker (Finding 4)', async () => {
   const n = 400_000;
   const y = new Float64Array(n);

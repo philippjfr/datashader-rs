@@ -557,6 +557,11 @@ class _BinScanTask:
         "nb_bins",
         "is_x_bins",
         "edges",
+        "x0",
+        "x_step",
+        "f32_x",
+        "cur_bin",
+        "cur_started",
         "counts",
         "first4",
         "last_idx",
@@ -594,11 +599,16 @@ class _BinScanTask:
         self.lttb_budget = lttb_budget
         m = end - start
         span = x1 - x0
+        self.cur_bin = 0
+        self.cur_started = False
         if self.nb_bins > 1 and m > 0 and span > 0.0 and math.isfinite(span):
+            # Mirrors `x_bins` in datashader-core (tsdownsample's sequential binning), carrying
+            # the current bin across batches since its rules depend on row order, not just value.
             self.is_x_bins = True
-            step = span / self.nb_bins
-            edge_dtype = np.float32 if x_dtype == np.float32 else np.float64
-            self.edges = np.array([x0 + (b + 1) * step for b in range(self.nb_bins - 1)], dtype=edge_dtype)
+            self.x0 = float(x0)
+            self.x_step = float(x1) / self.nb_bins - float(x0) / self.nb_bins
+            self.f32_x = x_dtype == np.float32
+            self.edges = None
         else:
             self.is_x_bins = False
             if self.nb_bins <= 1:
@@ -627,53 +637,85 @@ class _BinScanTask:
         ls = ov_s - b_start
         le = ov_e - b_start
         sub_n = le - ls
+        if self.nb_bins > 1 and self.is_x_bins:
+            self._feed_x_bins(ov_s, bx[ls:le], by[ls:le])
+            return
         if self.nb_bins == 1:
             b_lo = b_hi = 0
             cuts = ()
-        elif self.is_x_bins:
-            b_lo = int(np.searchsorted(self.edges, bx[ls], side="left"))
-            b_hi = int(np.searchsorted(self.edges, bx[le - 1], side="left"))
-            cuts = np.searchsorted(bx[ls:le], self.edges[b_lo:b_hi], side="right") if b_hi > b_lo else ()
         else:
             b_lo = int(np.searchsorted(self.edges, ov_s, side="right"))
             b_hi = int(np.searchsorted(self.edges, ov_e - 1, side="right"))
             cuts = [int(e) - ov_s for e in self.edges[b_lo:b_hi]] if b_hi > b_lo else ()
 
-        width = self.first4.shape[1]
         pos = 0
         for offset_b in range(b_hi - b_lo + 1):
             b = b_lo + offset_b
             nxt = int(cuts[offset_b]) if offset_b < len(cuts) else sub_n
             if nxt <= pos:
                 continue
-            ys_b = by[ls + pos : ls + nxt]
-            seg_len = nxt - pos
-            abs_pos = ov_s + pos
-            prev_c = int(self.counts[b])
-            if prev_c < width:
-                take = min(width - prev_c, seg_len)
-                for k in range(take):
-                    self.first4[b, prev_c + k] = abs_pos + k
-            self.counts[b] = prev_c + seg_len
-            self.last_idx[b] = abs_pos + seg_len - 1
+            self._accumulate(b, ov_s + pos, by[ls + pos : ls + nxt])
+            pos = nxt
 
-            mn_rel = int(np.argmin(ys_b))
-            mn_v = float(ys_b[mn_rel])
-            mx_rel = int(np.argmax(ys_b))
-            mx_v = float(ys_b[mx_rel])
-            if prev_c == 0:
+    def _search_value(self, b: int) -> float:
+        half = (b + 1) / 2.0
+        sv = self.x0 + self.x_step * half + self.x_step * half + 1e-12
+        return float(np.float32(sv)) if self.f32_x else sv
+
+    def _feed_x_bins(self, abs_start: int, xs: np.ndarray, ys: np.ndarray) -> None:
+        n = len(xs)
+        pos = 0
+        last = self.nb_bins - 1
+        while pos < n:
+            b = self.cur_bin
+            if b == last:
+                self._accumulate(b, abs_start + pos, ys[pos:])
+                return
+            sv = self._search_value(b)
+            if not self.cur_started:
+                if xs[pos] >= sv:
+                    self.cur_bin += 1
+                    continue
+                self.cur_started = True
+            lb = pos + int(np.searchsorted(xs[pos:], sv, side="left"))
+            if lb == n:
+                self._accumulate(b, abs_start + pos, ys[pos:])
+                return
+            end = lb + 1 if xs[lb] <= sv else lb
+            self._accumulate(b, abs_start + pos, ys[pos:end])
+            pos = end
+            self.cur_bin += 1
+            self.cur_started = False
+
+    def _accumulate(self, b: int, abs_pos: int, ys_b: np.ndarray) -> None:
+        seg_len = len(ys_b)
+        if seg_len == 0:
+            return
+        width = self.first4.shape[1]
+        prev_c = int(self.counts[b])
+        if prev_c < width:
+            take = min(width - prev_c, seg_len)
+            for k in range(take):
+                self.first4[b, prev_c + k] = abs_pos + k
+        self.counts[b] = prev_c + seg_len
+        self.last_idx[b] = abs_pos + seg_len - 1
+
+        mn_rel = int(np.argmin(ys_b))
+        mn_v = float(ys_b[mn_rel])
+        mx_rel = int(np.argmax(ys_b))
+        mx_v = float(ys_b[mx_rel])
+        if prev_c == 0:
+            self.min_val[b] = mn_v
+            self.min_idx[b] = abs_pos + mn_rel
+            self.max_val[b] = mx_v
+            self.max_idx[b] = abs_pos + mx_rel
+        else:
+            if mn_v < self.min_val[b]:
                 self.min_val[b] = mn_v
                 self.min_idx[b] = abs_pos + mn_rel
+            if mx_v > self.max_val[b]:
                 self.max_val[b] = mx_v
                 self.max_idx[b] = abs_pos + mx_rel
-            else:
-                if mn_v < self.min_val[b]:
-                    self.min_val[b] = mn_v
-                    self.min_idx[b] = abs_pos + mn_rel
-                if mx_v > self.max_val[b]:
-                    self.max_val[b] = mx_v
-                    self.max_idx[b] = abs_pos + mx_rel
-            pos = nxt
 
     def finalize_indices(self) -> list[int]:
         out: list[int] = []
