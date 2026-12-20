@@ -2,6 +2,12 @@
 
 datashader-rs on PyPI.
 
+## Unreleased
+
+- 1D time-series downsampling: `lttb`, `minmax`, `m4`, `minmax_lttb` and `downsample` accept numpy arrays (float32, float64, integers, datetime64/timedelta64, or `x=None` for implicit `0..n`) and return `int64` row indices, with binary-search `x_range` slicing, boundary neighbours, NaN-gap preservation and multi-threaded `parallel=True` for `minmax`, `m4` and `minmax_lttb`.
+- `datashader_rs.holoviews.register()` (and `unregister()`, `is_registered()`, `accelerated()`) routes HoloViews' `downsample1d` (`lttb`, `minmax`, `m4`, `minmax-lttb`) through the Rust kernels, falling back to HoloViews' original implementations for unsupported inputs.
+- `write_parquet(..., order="none")` preserves input row order (for ascending time-series Parquet files) alongside the default `"hilbert"` ordering.
+
 ## 0.2.0 (2026-12-19)
 
 - `ParquetPoints.file_id` identifies the mapped file for sharing columns between open plots.

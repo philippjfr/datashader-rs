@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+
+import * as ds from '../../src/datashader.js';
+import '../../src/wasm_inline.js';
+import { registerWorkerBackend, terminateWorkers } from '../../src/worker.js';
+
+registerWorkerBackend({ workers: 2 });
+after(() => terminateWorkers());
+
+function baseSeries() {
+  const n = 500;
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    acc += 0.5 + ((i * 7919) % 100) * 0.01;
+    x[i] = acc;
+    y[i] = Math.sin(i * 0.037) + 0.5 * Math.cos(i * 0.213) + ((i * 37) % 97) * 0.01;
+  }
+  return { x, y };
+}
+
+function skewedSeries() {
+  const n = 300;
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    x[i] = i < 200 ? i * 0.05 : 10.0 + (i - 199) * 1.9;
+    y[i] = Math.sin(i * 0.13) + 0.4 * Math.cos(i * 0.47);
+  }
+  return { x, y };
+}
+
+const GOLDEN = [
+  ['lttb', 20, [0, 26, 42, 60, 105, 115, 139, 178, 194, 233, 252, 278, 312, 351, 385, 396, 416, 459, 485, 499]],
+  ['minmax', 20, [16, 31, 55, 97, 134, 149, 160, 199, 207, 247, 262, 278, 312, 348, 385, 396, 414, 430, 459, 498]],
+  ['m4', 24, [0, 31, 74, 82, 83, 89, 134, 166, 167, 168, 207, 249, 250, 262, 312, 332, 333, 336, 385, 416, 417, 419, 459, 499]],
+  ['minmax-lttb', 20, [0, 16, 31, 55, 105, 115, 139, 178, 207, 223, 262, 278, 325, 336, 359, 411, 430, 459, 469, 499]],
+];
+
+const SKEWED_GOLDEN = [
+  ['lttb', 16, [0, 13, 34, 54, 85, 106, 127, 148, 160, 181, 201, 233, 254, 274, 294, 299]],
+  ['minmax', 16, [13, 181, 213, 220, 227, 233, 234, 242, 247, 254, 260, 272, 275, 281, 286, 295]],
+  ['m4', 20, [0, 13, 181, 214, 215, 215, 233, 235, 236, 236, 254, 256, 257, 257, 275, 277, 278, 278, 295, 299]],
+  ['minmax-lttb', 16, [0, 181, 201, 214, 220, 227, 233, 240, 252, 255, 262, 275, 281, 288, 294, 299]],
+];
+
+for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
+  test(`downsample (${backend}): golden parity, f32/f64, implicit x`, async () => {
+    const { x, y } = baseSeries();
+    const x32 = Float32Array.from(x);
+    const y32 = Float32Array.from(y);
+    for (const [algorithm, nOut, expected] of GOLDEN) {
+      const got = await ds.downsample(x, y, nOut, { algorithm, backend });
+      assert.ok(got instanceof Uint32Array);
+      assert.deepEqual(Array.from(got), expected, `${backend} ${algorithm} f64`);
+
+      const got32 = await ds.downsample(x32, y32, nOut, { algorithm, backend });
+      assert.deepEqual(Array.from(got32), expected, `${backend} ${algorithm} f32`);
+    }
+
+    const sk = skewedSeries();
+    for (const [algorithm, nOut, expected] of SKEWED_GOLDEN) {
+      const got = await ds.downsample(sk.x, sk.y, nOut, { algorithm, backend });
+      assert.deepEqual(Array.from(got), expected, `${backend} skewed ${algorithm}`);
+    }
+
+    // Implicit x = null agrees across all backends.
+    const refImp = await ds.downsample(null, y, 20, { algorithm: 'minmax-lttb', backend: 'cpu' });
+    const gotImp = await ds.downsample(null, y, 20, { algorithm: 'minmax-lttb', backend });
+    assert.deepEqual(Array.from(gotImp), Array.from(refImp), `${backend} implicit x`);
+  });
+
+  test(`downsample (${backend}): edge cases, gaps, xRange and errors`, async () => {
+    const n = 200;
+    const x = Float64Array.from({ length: n }, (_, i) => i * 10);
+    const y = Float64Array.from({ length: n }, (_, i) => Math.sin(i * 0.1));
+
+    // Empty, nOut >= n, nOut < 3
+    assert.equal((await ds.downsample(new Float64Array(0), new Float64Array(0), 10, { backend })).length, 0);
+    assert.deepEqual(
+      Array.from(await ds.downsample(x.subarray(0, 5), y.subarray(0, 5), 10, { backend })),
+      [0, 1, 2, 3, 4],
+    );
+    assert.deepEqual(Array.from(await ds.downsample(x, y, 1, { backend })), [0]);
+    assert.deepEqual(Array.from(await ds.downsample(x, y, 2, { backend })), [0, n - 1]);
+
+    // All NaN
+    assert.equal((await ds.downsample(x, new Float64Array(n).fill(NaN), 20, { backend })).length, 0);
+
+    // Interior gaps: CPU, WASM and worker agree exactly.
+    const yg = y.slice();
+    yg.fill(NaN, 0, 5);
+    yg.fill(NaN, 70, 90);
+    yg.fill(NaN, 195, 200);
+    for (const algorithm of ['lttb', 'minmax', 'm4', 'minmax-lttb']) {
+      const ref = await ds.downsample(x, yg, 30, { algorithm, backend: 'cpu' });
+      const got = await ds.downsample(x, yg, 30, { algorithm, backend });
+      assert.deepEqual(Array.from(got), Array.from(ref), `${backend} gaps ${algorithm}`);
+      const nans = Array.from(got).filter((i) => Number.isNaN(yg[i]));
+      assert.deepEqual(nans, [70], `${backend} gap separator ${algorithm}`);
+    }
+
+    // xRange with and without neighbors
+    const withN = Array.from(await ds.downsample(x, y, 15, { xRange: [205, 595], neighbors: true, backend }));
+    assert.equal(withN[0], 20);
+    assert.equal(withN[withN.length - 1], 60);
+    const withoutN = Array.from(await ds.downsample(x, y, 15, { xRange: [205, 595], neighbors: false, backend }));
+    assert.equal(withoutN[0], 21);
+    assert.equal(withoutN[withoutN.length - 1], 59);
+
+    // Unsorted x and invalid options reject.
+    await assert.rejects(
+      ds.downsample(Float64Array.of(0, 2, 1, 3), Float64Array.of(1, 2, 3, 4), 3, { backend }),
+      /sorted/,
+    );
+    await assert.rejects(ds.downsample(x, y, 0, { backend }), /positive/);
+  });
+}

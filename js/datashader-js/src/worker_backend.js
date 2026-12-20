@@ -14,6 +14,7 @@
 // pass in the last float32 bit.
 
 import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './datashader.js';
+import { prepareTypedArrays } from './downsample.js';
 
 /** Rows per shard below which a dataset is not split further. */
 export const MIN_SHARD_ROWS = 1 << 18;
@@ -412,6 +413,26 @@ class Pool {
   }
 
   /**
+   * Run 1D downsampling in a worker thread without detaching the caller's buffers.
+   * @param {string} algorithm
+   * @param {ArrayLike<number> | null | undefined} x
+   * @param {ArrayLike<number>} y
+   * @param {number} nOut
+   * @param {{xRange?: [number, number] | null, neighbors?: boolean, minmaxRatio?: number}} opts
+   * @returns {Promise<Uint32Array>}
+   */
+  downsample(algorithm, x, y, nOut, { xRange = null, neighbors = true, minmaxRatio = 4 } = {}) {
+    const ch = this.channels[this.nextRequest++ % this.channels.length];
+    const { f32, x: xt, y: yt } = prepareTypedArrays(x, y);
+    const xCopy = xt ? xt.slice() : null;
+    const yCopy = yt.slice();
+    const transfer = xCopy ? [xCopy.buffer, yCopy.buffer] : [yCopy.buffer];
+    const xMin = xRange ? xRange[0] : undefined;
+    const xMax = xRange ? xRange[1] : undefined;
+    return ch.call('downsample', { algorithm, f32, x: xCopy, y: yCopy, nOut, xMin, xMax, neighbors, minmaxRatio }, transfer);
+  }
+
+  /**
    * @param {number} [shards] Shards of a dataset, for its mode; defaults to the pool's.
    * @returns {WorkerInfo}
    */
@@ -538,6 +559,7 @@ export function registerWorkerBackend({ auto = true, ...options } = {}) {
             pts.ready.catch(() => {});
             return pts;
           },
+          downsample: (algorithm, x, y, nOut, opts) => p.downsample(algorithm, x, y, nOut, opts),
         };
       } catch (e) {
         // A failed start stays failed; 'auto' moves on to the next backend.

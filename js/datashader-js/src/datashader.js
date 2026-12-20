@@ -16,6 +16,7 @@
 // The WGSL lives in crates/datashader-wgsl and is imported through the generated wgsl.js.
 
 import { CMAP_TABLES } from './cmaps.js';
+import { downsampleBackend } from './downsample.js';
 import { histogramBackend } from './histogram.js';
 import { GpuShader } from './gpu_shade.js';
 import { DEFAULT_LIGHTNESS, ENTROPY_SCALE, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
@@ -1697,6 +1698,38 @@ export async function wasmModule() {
 }
 
 setWireWasmLoader(wasmModule);
+
+/** @typedef {import('./downsample.js').DownsampleAlgorithm} DownsampleAlgorithm */
+/** @typedef {import('./downsample.js').DownsampleBackend} DownsampleBackend */
+/** @typedef {import('./downsample.js').DownsampleOptions} DownsampleOptions */
+
+/**
+ * 1D time-series downsampling (`'lttb'`, `'minmax'`, `'m4'`, `'minmax-lttb'`), returning row
+ * indices as a `Uint32Array`. Pass `null` for `x` to use implicit `0..y.length`. Uses the
+ * `'worker'`, `'wasm'` or `'cpu'` backend (no WebGPU backend).
+ * @param {ArrayLike<number> | null | undefined} x
+ * @param {ArrayLike<number>} y
+ * @param {number} nOut
+ * @param {DownsampleOptions} [options]
+ * @returns {Promise<Uint32Array>}
+ */
+export async function downsample(x, y, nOut, options = {}) {
+  return downsampleBackend(
+    x,
+    y,
+    nOut,
+    options,
+    async (name, explicit) => {
+      const loader = backendLoaders.get(name);
+      if (!loader) {
+        if (explicit) throw new Error(`unknown backend '${name}'`);
+        return null;
+      }
+      return loader({ explicit });
+    },
+    () => autoOrder,
+  );
+}
 
 /** Upload a column once. rebin returns bin-major counts then, if weighted, sums.
  * @param {ArrayLike<number>} values

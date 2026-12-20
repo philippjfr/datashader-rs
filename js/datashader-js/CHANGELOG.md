@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `downsample(x, y, nOut, options)`: 1D time-series downsampling (`'lttb'`, `'minmax'`, `'m4'`, `'minmax-lttb'`) returning `Uint32Array` row indices across `'worker'`, `'wasm'` and `'cpu'` backends, with optional `xRange` binary-search windowing, boundary neighbours, `minmaxRatio` and NaN-gap preservation.
+
 ## 0.2.0 (2026-12-19)
 
 - Published as `@holoviz/datashader-js` and depends on `@holoviz/datashader-wasm`; import from `@holoviz/datashader-js`, `@holoviz/datashader-js/wasm` and so on. The unscoped `datashader-js` package on npm is deprecated and gets no further releases. The CDN keeps its paths (`cdn.holoviz.org/datashader-js/<version>/`).

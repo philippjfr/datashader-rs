@@ -98,6 +98,12 @@ const ops = {
     return { version: mod.version() };
   },
 
+  downsample({ algorithm, f32, x, y, nOut, xMin, xMax, neighbors, minmaxRatio }) {
+    return f32
+      ? wasm.downsampleF32(algorithm, x ?? undefined, y, nOut, xMin, xMax, neighbors, minmaxRatio)
+      : wasm.downsampleF64(algorithm, x ?? undefined, y, nOut, xMin, xMax, neighbors, minmaxRatio);
+  },
+
   upload({ h, capacity, hasValues, ncat, ox, oy, cols }) {
     const pts = new wasm.Points(capacity, 'float32', hasValues, ncat);
     pts.originX = ox;

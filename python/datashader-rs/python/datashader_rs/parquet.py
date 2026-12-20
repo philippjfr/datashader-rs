@@ -130,6 +130,7 @@ def write_parquet(
     names: tuple[str, str] = ("x", "y"),
     row_ids: str | None = "row",
     row_group_rows: int = DEFAULT_GROUP_ROWS,
+    order: str = "hilbert",
 ) -> None:
     """Writes points to ``path`` as Parquet sorted along a Hilbert curve (see the module).
 
@@ -148,6 +149,8 @@ def write_parquet(
     """
     if row_group_rows < 1:
         raise ValueError(f"row_group_rows must be positive, got {row_group_rows}")
+    if order not in ("hilbert", "none"):
+        raise ValueError(f"order must be 'hilbert' or 'none', got {order!r}")
     x = _float_column(x)
     y = _float_column(y, x.dtype)
     n = len(x)
@@ -170,26 +173,41 @@ def write_parquet(
     if row_ids:
         fields.append((row_ids, "uint32", None))
         getters.append(lambda idx: idx)
-    finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
-    order = RowOrder.hilbert(x, y)
-    # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
-    # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
-    # have bounds that span both and are read for views of either.
-    spans, _ = partitions(order.apply(x), order.apply(y), row_group_rows, aligned=True)
-    order = np.asarray(order.order)
-    meta = {
-        "version": FORMAT_VERSION,
-        "x": names[0],
-        "y": names[1],
-        "row_ids": row_ids,
-        "order": "hilbert",
-        "row_group_rows": int(row_group_rows),
-        "finite_rows": finite_rows,
-    }
+    if order == "hilbert":
+        finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
+        hilb = RowOrder.hilbert(x, y)
+        # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
+        # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
+        # have bounds that span both and are read for views of either.
+        spans, _ = partitions(hilb.apply(x), hilb.apply(y), row_group_rows, aligned=True)
+        row_order = np.asarray(hilb.order)
+        meta = {
+            "version": FORMAT_VERSION,
+            "x": names[0],
+            "y": names[1],
+            "row_ids": row_ids,
+            "order": "hilbert",
+            "row_group_rows": int(row_group_rows),
+            "finite_rows": finite_rows,
+        }
+    else:
+        spans = [(s, min(s + row_group_rows, n)) for s in range(0, n, row_group_rows)]
+        row_order = None
+        meta = {
+            "version": FORMAT_VERSION,
+            "x": names[0],
+            "y": names[1],
+            "row_ids": row_ids,
+            "order": "none",
+            "row_group_rows": int(row_group_rows),
+        }
     writer = ParquetWriter(os.fspath(path), fields, [(METADATA_KEY, json.dumps(meta))])
     try:
         for start, end in spans:
-            idx = order[int(start) : int(end)]
+            if row_order is not None:
+                idx = row_order[int(start) : int(end)]
+            else:
+                idx = np.arange(int(start), int(end), dtype=np.uint32)
             writer.write_row_group([get(idx) for get in getters])
     finally:
         writer.close()

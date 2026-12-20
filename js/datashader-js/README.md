@@ -73,6 +73,15 @@ categories contiguous within each bin, followed by sums in the same order if
 weighted. Divide by the corresponding count for means. WebGPU handles counts;
 weighted histograms use WASM when registered, otherwise JS.
 
+### 1D downsampling
+
+`await downsample(x, y, nOut, {algorithm, xRange, neighbors, minmaxRatio, backend})`
+downsamples an ascending 1D series (`x` may be `null` for implicit `0..y.length`) with
+`'lttb'`, `'minmax'`, `'m4'` or `'minmax-lttb'`, returning a `Uint32Array` of row indices.
+Runs on `'worker'`, `'wasm'` or `'cpu'` (`'auto'` picks the first registered non-GPU backend,
+then CPU; there is no WebGPU backend for this O(n) scan). NaN values in `y` split the
+series into runs with one NaN index kept per interior gap, and unsorted `x` rejects.
+
 ## Backends
 
 `backend` is `'auto'` (default), `'webgpu'`, `'wasm'`, `'worker'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM or the worker pool when their entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`, so one large outlier costs precision in every cell), the CPU backends in float64.

@@ -72,6 +72,10 @@ const img = setBackground(data, 'black');
 - `shade`, `shadeCategorical`, `spreadImage`, `spreadAggregate`, `dynspreadImage`, `dynspreadAggregate` and `setBackground` produce the same pixels as datashader's `tf.shade`, `tf.spread`, `tf.dynspread` and `tf.set_background`.
 - Images are `Uint32Array`s of packed straight-alpha RGBA (the byte order of `ImageData`), with row 0 at the bottom of the y range like the aggregates.
 
+### 1D downsampling
+
+`downsampleF64(algorithm, x, y, nOut, xMin?, xMax?, neighbors?, minmaxRatio?)` and `downsampleF32(...)` run `lttb`, `minmax`, `m4` or `minmax-lttb` over ascending `x` (pass `undefined`/`null` for implicit `0..n`) and `y`, returning a `Uint32Array` of sorted row indices. NaN values in `y` act as line breaks, keeping one NaN index per interior gap.
+
 Invalid input throws an `Error` with a message saying what is wrong.
 
 ### Loading
