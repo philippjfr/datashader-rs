@@ -35,7 +35,7 @@ from browser_utils import GPU_ARGS, js_static_server  # noqa: E402
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
-    b'{"imports": {"datashader-wasm": "/_wasm/datashader_wasm.js",'
+    b'{"imports": {"@holoviz/datashader-wasm": "/_wasm/datashader_wasm.js",'
     b' "@deck.gl/core": "/tests/.deck/core.js", "@deck.gl/layers": "/tests/.deck/layers.js",'
     b' "@deck.gl/json": "/tests/.deck/json.js"}}'
     b"</script><style>body{margin:0} #map{position:absolute;left:0;top:0}</style>"

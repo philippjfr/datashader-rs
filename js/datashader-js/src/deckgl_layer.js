@@ -2,7 +2,7 @@
 // imports no deck.gl at runtime. deck.gl checks layers with `instanceof`, so a host that bundles
 // its own deck.gl (panel-deckgl, a page with deck.gl's standalone bundle) builds the layer from
 // its copy: `createDatashaderLayer({...await import('@deck.gl/core'), ...await import('@deck.gl/layers')})`.
-// datashader-js/deckgl does this with the deck.gl it imports.
+// @holoviz/datashader-js/deckgl does this with the deck.gl it imports.
 //
 // On every view change the layer aggregates the resident points over the visible Web Mercator
 // bounds at the viewport's device-pixel size, shades them and draws the image as a BitmapLayer on

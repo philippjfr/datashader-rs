@@ -1,6 +1,6 @@
-// Compile-only check of the datashader-js/deckgl declarations against deck.gl's. deck.gl's own
+// Compile-only check of the @holoviz/datashader-js/deckgl declarations against deck.gl's. deck.gl's own
 // declarations are not checked (skipLibCheck): they need its transitive type packages.
-import { DatashaderLayer, lngLatToMeters, type AggregateSource, type HoverCell, type SelectionReport } from 'datashader-js/deckgl';
+import { DatashaderLayer, lngLatToMeters, type AggregateSource, type HoverCell, type SelectionReport } from '@holoviz/datashader-js/deckgl';
 export function deckLayer(source: AggregateSource | null): DatashaderLayer {
   const [x, y] = lngLatToMeters(-74, 40.7);
   const layer = new DatashaderLayer({
@@ -26,7 +26,7 @@ export function tooltip(cell: HoverCell | null): string | null {
 }
 
 // A host's own deck.gl classes, as panel-deckgl passes them to a layer module.
-import { createDatashaderLayer, type DatashaderLayerInstance } from 'datashader-js/deckgl-layer';
+import { createDatashaderLayer, type DatashaderLayerInstance } from '@holoviz/datashader-js/deckgl-layer';
 import { CompositeLayer } from '@deck.gl/core';
 import { BitmapLayer, PathLayer, SolidPolygonLayer } from '@deck.gl/layers';
 export function hostLayer(): Promise<SelectionReport | null> {

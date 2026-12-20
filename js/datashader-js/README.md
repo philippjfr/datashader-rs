@@ -141,11 +141,11 @@ Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The lo
 
 ## deck.gl layer
 
-`datashader-js/deckgl` exports `DatashaderLayer`, a deck.gl 9 layer that datashades millions of points on a map. It uploads the points once; on every view change it aggregates the visible part of them at the screen's device-pixel size, shades the grid and draws it as a bitmap on the ground, so it stays put when the map pitches or rotates. The previous image stays up until the next one is ready. deck.gl is a peer dependency (`@deck.gl/core` and `@deck.gl/layers` 9.4 or later), not bundled.
+`@holoviz/datashader-js/deckgl` exports `DatashaderLayer`, a deck.gl 9 layer that datashades millions of points on a map. It uploads the points once; on every view change it aggregates the visible part of them at the screen's device-pixel size, shades the grid and draws it as a bitmap on the ground, so it stays put when the map pitches or rotates. The previous image stays up until the next one is ready. deck.gl is a peer dependency (`@deck.gl/core` and `@deck.gl/layers` 9.4 or later), not bundled.
 
 ```js
 import { Deck } from '@deck.gl/core';
-import { DatashaderLayer } from 'datashader-js/deckgl';
+import { DatashaderLayer } from '@holoviz/datashader-js/deckgl';
 
 new Deck({
   initialViewState: { longitude: -74, latitude: 40.7, zoom: 9 },
@@ -196,10 +196,10 @@ Requests carry the view's ranges in Web Mercator metres, its size in device pixe
 
 ### With your own deck.gl: CDN bundles and layer modules
 
-deck.gl tells layers apart with `instanceof`, so the layer has to extend the `CompositeLayer` of the deck.gl that renders it. `datashader-js/deckgl` imports deck.gl and builds the layer on that copy. A page or host with its own copy builds the class with `createDatashaderLayer`, which takes deck.gl's `CompositeLayer`, `BitmapLayer`, `PathLayer` and `SolidPolygonLayer` and returns the same class for the same deck.gl:
+deck.gl tells layers apart with `instanceof`, so the layer has to extend the `CompositeLayer` of the deck.gl that renders it. `@holoviz/datashader-js/deckgl` imports deck.gl and builds the layer on that copy. A page or host with its own copy builds the class with `createDatashaderLayer`, which takes deck.gl's `CompositeLayer`, `BitmapLayer`, `PathLayer` and `SolidPolygonLayer` and returns the same class for the same deck.gl:
 
 ```js
-import { createDatashaderLayer } from 'datashader-js/deckgl-layer';  // imports no deck.gl
+import { createDatashaderLayer } from '@holoviz/datashader-js/deckgl-layer';  // imports no deck.gl
 const DatashaderLayer = createDatashaderLayer({ ...deckCore, ...deckLayers });
 ```
 
@@ -211,6 +211,8 @@ export default (imports) => ({
   classes: { DatashaderLayer: createDatashaderLayer({ ...imports['@deck.gl/core'], ...imports['@deck.gl/layers'] }) },
 });
 ```
+
+The relative import works only when the bundle is served from the module's directory, such as a directory registered as a Bokeh extension. Otherwise import the bundle from its CDN URL, or bundle it into the module, which panel-deckgl needs when it inlines the module (`save(..., resources="inline")`, and Jupyter outside the conventional extension layout).
 
 Through the converter the columns can come as binary attributes, and an `aggregateSource` can be added with `layer.clone({aggregateSource})`.
 

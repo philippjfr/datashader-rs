@@ -1,4 +1,4 @@
-"""DatashaderLayer (datashader-js/deckgl) in a real deck.gl Deck in headless Chromium.
+"""DatashaderLayer (@holoviz/datashader-js/deckgl) in a real deck.gl Deck in headless Chromium.
 
 deck.gl comes from the npm devDependencies, bundled once per session into tests/.deck/ (one
 module per package, shared chunks) and mapped with an import map, as a page would load it from
@@ -24,8 +24,8 @@ VIEW = {"longitude": -73.95, "latitude": 40.72, "zoom": 10}
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"
-    b'{"imports": {"datashader-wasm": "/_wasm/datashader_wasm.js",'
-    b' "datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js",'
+    b'{"imports": {"@holoviz/datashader-wasm": "/_wasm/datashader_wasm.js",'
+    b' "@holoviz/datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js",'
     b' "@deck.gl/core": "/tests/.deck/core.js", "@deck.gl/layers": "/tests/.deck/layers.js",'
     b' "@deck.gl/json": "/tests/.deck/json.js"}}'
     b"</script><style>body{margin:0} #map{position:absolute;left:0;top:0}</style>"
@@ -361,7 +361,7 @@ def test_null_data_takes_image_down(page):
 
 def test_factory_builds_on_host_deck(page):
     """A host with its own deck.gl, such as a panel-deckgl layer module, builds the layer with
-    createDatashaderLayer from the deck.gl classes it passes in; datashader-js/deckgl-layer
+    createDatashaderLayer from the deck.gl classes it passes in; @holoviz/datashader-js/deckgl-layer
     imports no deck.gl."""
     src = (ROOT / "src" / "deckgl_layer.js").read_text()
     code = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S))
