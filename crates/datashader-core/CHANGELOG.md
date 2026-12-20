@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `downsample` module: 1D time-series downsampling with `lttb`, `minmax`, `m4` and `minmax_lttb` (and generic `downsample`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, returning sorted row indices. Supports binary-search `x_range` slicing with optional boundary neighbours (`visible_range`), proportional NaN-gap splitting keeping one NaN row per interior gap, strict sortedness checks on `x`, and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
+
 ## 0.2.0 (2026-12-18)
 
 - `histogram_bins` returns per-bin counts and optional sums over a column or per category, without a selection mask.
