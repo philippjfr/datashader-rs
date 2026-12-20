@@ -1,6 +1,6 @@
 {
-  "name": "datashader-wasm",
-  "version": "0.1.0",
+  "name": "@holoviz/datashader-wasm",
+  "version": "0.2.0",
   "description": "Datashader's 2D point aggregation compiled to WebAssembly, for browsers and Node",
   "license": "BSD-3-Clause",
   "repository": {
@@ -41,7 +41,8 @@
     "pkg/datashader_wasm.js",
     "pkg/datashader_wasm.d.ts",
     "pkg/datashader_wasm_inline.js",
-    "pkg/datashader_wasm_inline.d.ts"
+    "pkg/datashader_wasm_inline.d.ts",
+    "inline/package.json"
   ],
   "sideEffects": false,
   "scripts": {

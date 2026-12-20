@@ -16,6 +16,7 @@
 // The WGSL lives in crates/datashader-wgsl and is imported through the generated wgsl.js.
 
 import { CMAP_TABLES } from './cmaps.js';
+import { histogramBackend } from './histogram.js';
 import { GpuShader } from './gpu_shade.js';
 import { DEFAULT_LIGHTNESS, ENTROPY_SCALE, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
 import { GpuSpread } from './gpu_spread.js';
@@ -1696,6 +1697,14 @@ export async function wasmModule() {
 }
 
 setWireWasmLoader(wasmModule);
+
+/** Upload a column once. rebin returns bin-major counts then, if weighted, sums.
+ * @param {ArrayLike<number>} values
+ * @param {{backend?: string, categories?: Int32Array | null, ncat?: number, weights?: Float64Array | null}} [options]
+ */
+export async function uploadHistogram(values, options = {}) {
+  return histogramBackend(values, options, getGpuContext, wasmModule, dispatch1d);
+}
 
 /** @param {BackendName} name */
 async function resolveBackend(name) {

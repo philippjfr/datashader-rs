@@ -88,8 +88,8 @@ def stage_npm(package, tarball, out):
     with tarfile.open(tarball) as tar:
         members = [m for m in tar.getmembers() if m.isfile()]
         manifest = json.load(tar.extractfile("package/package.json"))
-        if manifest["name"] != package:
-            fail(f"{tarball} is {manifest['name']}, not {package}")
+        if manifest["name"] != f"@holoviz/{package}":
+            fail(f"{tarball} is {manifest['name']}, not @holoviz/{package}")
         dest = out / package / manifest["version"]
         for m in members:
             rel = safe_relpath(m.name)

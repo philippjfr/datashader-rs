@@ -15,7 +15,7 @@ export { WasmPoints };
  * with the embedded .wasm.
  * @param {import('./wasm_backend.js').WasmBackendOptions} [options]
  */
-export function registerWasmBackend({ module = () => import('datashader-wasm/inline'), ...options } = {}) {
+export function registerWasmBackend({ module = () => import('@holoviz/datashader-wasm/inline'), ...options } = {}) {
   registerWasm({ module, ...options });
 }
 

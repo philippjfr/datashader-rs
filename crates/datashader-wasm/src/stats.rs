@@ -10,6 +10,52 @@ use crate::{
     DEFAULT_MEMORY_LIMIT,
 };
 
+/// Resident absolute values, uploaded once for repeated range queries.
+#[wasm_bindgen]
+pub struct Histogram {
+    values: Vec<f64>,
+    categories: Option<Vec<i32>>,
+    weights: Option<Vec<f64>>,
+    ncat: usize,
+}
+
+#[wasm_bindgen]
+impl Histogram {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        values: Vec<f64>,
+        categories: Option<Vec<i32>>,
+        ncat: usize,
+        weights: Option<Vec<f64>>,
+    ) -> Self {
+        Self {
+            values,
+            categories,
+            ncat,
+            weights,
+        }
+    }
+
+    /// Bin-major counts followed, for weighted data, by bin-major sums.
+    pub fn rebin(&self, bins: f64, lo: f64, hi: f64) -> Result<Vec<f64>, JsError> {
+        let bins = to_usize("bins", bins)?;
+        let h = core::histogram_bins(
+            &self.values,
+            bins,
+            (lo, hi),
+            self.categories.as_deref().map(|c| (c, self.ncat)),
+            self.weights.as_deref(),
+            false,
+        )
+        .map_err(|e| js_err(core_err(e)))?;
+        Ok(h.counts
+            .into_iter()
+            .map(f64::from)
+            .chain(h.sums.into_iter().flatten())
+            .collect())
+    }
+}
+
 /// One stored column, borrowed with its type.
 enum Col<'a> {
     F32(&'a [f32]),

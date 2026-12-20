@@ -12,7 +12,7 @@ pixi run playwright install chromium
 pixi run npm-install           # npm ci for every npm workspace
 ```
 
-The `default` pixi environment carries the full stack (editable `datashader-bokeh`, `datashader-rs` built into the same environment with `pixi run build`, Panel, Node and Playwright), so local tasks run without `-e`. Two smaller environments (`rust` for Rust crates, `datashader-rs` and `datashader-wasm`; `js` for Node, Playwright, `datashader-js` and benchmarks) exist mainly for lighter CI jobs. `pixi task list` shows all tasks. The lockfile covers linux-64, osx-arm64 and win-64.
+The `default` pixi environment carries the full stack (editable `datashader-bokeh`, `datashader-rs` built into the same environment with `pixi run build`, Panel, Node and Playwright), so local tasks run without `-e`. Two smaller environments (`rust` for Rust crates, `datashader-rs` and `@holoviz/datashader-wasm`; `js` for Node, Playwright, `@holoviz/datashader-js` and benchmarks) exist mainly for lighter CI jobs. `pixi task list` shows all tasks. The lockfile covers linux-64, osx-arm64 and win-64.
 
 ## Safety rules
 
@@ -64,7 +64,7 @@ The other crates are `publish = false`: datashader-wasm is released on npm only 
 Dependents resolve their siblings from the registry, so release in this order:
 
 1. `datashader-core` on crates.io.
-2. `datashader-wasm` on npm before `datashader-js`, which depends on it.
+2. `@holoviz/datashader-wasm` on npm before `@holoviz/datashader-js`, which depends on it.
 3. `datashader-rs` and `datashader-bokeh` build from the sources in the repository and do not need the others on a registry, but release them after the packages they wrap so the versions line up.
 
 ### Steps
@@ -101,9 +101,11 @@ The first tagged release then creates the project.
 3. Under the crate's Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-rs`, workflow `release-crates.yml` and the environment named after the crate.
 4. Revoke the token. A tag for a version already on crates.io skips the publish step; from the next version on, the tags publish.
 
-**npm** also needs the package to exist before a trusted publisher can be added. 0.1.0 of both packages was published by hand from a clean checkout (`npm publish --workspace datashader-wasm --access public`, then the same for `datashader-js`); a later first publish can instead go through `release-npm.yml` with a granular token stored as `NPM_TOKEN`.
+**npm** packages live in the `@holoviz` scope. npm can only add a trusted publisher to a package that exists, and it refuses tokens that bypass two-factor authentication for publishing. So the first version of each package is published by hand, from the tarball the `release-npm.yml` dry run (workflow_dispatch) uploads as its `npm` artifact: `npm publish holoviz-datashader-wasm-<version>.tgz --access public`, then the same for datashader-js. The tag for that version then finds it on npm, skips the publish and uploads to the CDN.
 
-1. For each package, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the package. Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
-2. Later versions publish through OIDC with provenance; the repository needs no `NPM_TOKEN`.
+1. For each of `@holoviz/datashader-wasm` and `@holoviz/datashader-js`, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the unscoped package (`datashader-wasm` or `datashader-js`). Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
+2. Later versions publish through OIDC with provenance; the repository needs no npm token.
+
+The unscoped `datashader-wasm` and `datashader-js` 0.1.0 packages are deprecated in favour of the scoped names.
 
 **cdn.holoviz.org** uses the HoloViz AWS credentials, the one exception to OIDC. Create an environment `cdn` with a required reviewer, restricted to tags matching `datashader-wasm-v*`, `datashader-js-v*` and `datashader-bokeh-v*`, and add the secrets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to it. The key needs `s3:ListBucket` and `s3:PutObject` on the `cdn.holoviz.org` bucket.

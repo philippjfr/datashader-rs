@@ -23,6 +23,7 @@ pub struct Polygon {
     bounds: Rect,
     strips: Buckets,
     grid: Buckets,
+    strict: bool,
 }
 
 /// Bounds the bucket lists to a few times the edge count, since edges spanning several
@@ -225,7 +226,14 @@ impl Polygon {
             bounds,
             strips,
             grid,
+            strict: false,
         })
+    }
+
+    /// Exclude points on any edge, as in SQL ST_Contains, instead of using half-open edges.
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
     }
 
     /// Number of edges, the closing edge of every ring included.
@@ -244,6 +252,9 @@ impl Polygon {
     pub fn contains_scan(&self, x: f64, y: f64) -> bool {
         let mut inside = false;
         for e in &self.edges {
+            if self.strict && on_edge(e, x, y) {
+                return false;
+            }
             inside ^= crosses(e, x, y);
         }
         inside
@@ -267,6 +278,15 @@ fn edge(a: [f64; 2], b: [f64; 2]) -> [f64; 4] {
 fn crosses(e: &[f64; 4], x: f64, y: f64) -> bool {
     let [ax, ay, bx, by] = *e;
     ay <= y && y < by && (bx - ax) * (y - ay) - (x - ax) * (by - ay) > 0.0
+}
+
+#[inline]
+fn on_edge(&[ax, ay, bx, by]: &[f64; 4], x: f64, y: f64) -> bool {
+    ay <= y
+        && y <= by
+        && ax.min(bx) <= x
+        && x <= ax.max(bx)
+        && (bx - ax) * (y - ay) == (x - ax) * (by - ay)
 }
 
 /// Whether segment `e` may touch `rect`. Never misses a contact; may report one that the
@@ -326,7 +346,11 @@ impl Region for Polygon {
         }
         let mut inside = false;
         for &i in self.strips.bucket(0, self.strips.y.of(y)) {
-            inside ^= crosses(&self.edges[i as usize], x, y);
+            let edge = &self.edges[i as usize];
+            if self.strict && on_edge(edge, x, y) {
+                return false;
+            }
+            inside ^= crosses(edge, x, y);
         }
         inside
     }

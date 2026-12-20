@@ -87,7 +87,7 @@ test('src: wasm entry registers a lazy backend between webgpu and cpu', async ()
   wasm.registerWasmBackend({
     module: () => {
       loads++;
-      return import('datashader-wasm/inline');
+      return import('@holoviz/datashader-wasm/inline');
     },
   });
   assert.equal(loads, 0, 'nothing is loaded at registration');
@@ -103,7 +103,7 @@ test('src: wasm entry registers a lazy backend between webgpu and cpu', async ()
 test('src: errors match the cpu backend', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');
-  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
   const x = new Float64Array([0, 1]);
   for (const [opts, pattern] of [
     [{ xRange: [1, 1], yRange: [0, 1] }, /invalid x range \(1, 1\)/],
@@ -136,7 +136,7 @@ test('src: a wasm module that fails to load is skipped by auto and reported when
   } finally {
     console.warn = warn;
   }
-  registerWasmBackend({ auto: false, module: () => import('datashader-wasm/inline') });
+  registerWasmBackend({ auto: false, module: () => import('@holoviz/datashader-wasm/inline') });
   assert.equal((await ds.upload([0], [0])).backend, 'cpu');
   assert.equal((await ds.upload([0], [0], null, { backend: 'wasm' })).backend, 'wasm');
 });
@@ -154,7 +154,7 @@ for (const entry of ['../../dist/datashader-wasm.mjs', '../../dist/datashader-wa
 test('src: wasm write appends and overwrites rows in reserved capacity', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');
-  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
   const pts = await ds.upload(new Float64Array([0.1, 0.9]), new Float64Array([0.1, 0.1]), new Float64Array([1, 2]), {
     backend: 'wasm',
     categories: Uint8Array.from([0, 1]),
@@ -188,7 +188,7 @@ test('src: wasm write appends and overwrites rows in reserved capacity', async (
 test('src: wasm streamed appends and ring-buffer rollover match the cpu backend', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');
-  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
   const { x, y, v, c } = data(12_000, 7);
   const rollover = 8_000;
   const first = 2_000;
@@ -230,7 +230,7 @@ test('src: wasm streamed appends and ring-buffer rollover match the cpu backend'
 test('src: wasm aggregates a selection like the gathered rows', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');
-  registerWasmBackend({ module: () => import('datashader-wasm/inline') });
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
   const { x, y, v, c } = data(5_001, 7);
   const n = x.length;
   const flags = Array.from({ length: n }, (_, i) => (i * 2654435761) % 7 < 3);

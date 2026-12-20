@@ -16,7 +16,8 @@ import * as styles from "@bokehjs/styles/tooltips.css"
 
 import {DatashaderRenderer} from "./datashader_renderer"
 import type {DatashaderRendererView, HoverCell} from "./datashader_renderer"
-import type {Aggregate} from "datashader-js"
+import type {Aggregate} from "@holoviz/datashader-js"
+import {DEFAULT_ROW_RADIUS} from "./row_queries"
 import type {HoverRows} from "./row_queries"
 
 type Row = {label: string, value: string, color?: string | null}
@@ -176,6 +177,19 @@ export class DatashaderHoverToolView extends InspectToolView {
           }
           continue
         }
+        if (renderer.histogram && view != null) {
+          const hit = renderer.visible ? view.histogram_hover(sx) : null
+          if (hit == null) {
+            tooltip.clear()
+            continue
+          }
+          const {x, i, counts, interval} = hit
+          const rows = [{label: renderer.x, value: interval}, {label: "count", value: String(counts.reduce((a, b) => a+b, 0))}]
+          renderer.categories?.forEach((label, j) => rows.push({label, value: String(counts[j])}))
+          this.stats.last_cell = [i, 0]
+          this.fill(tooltip, rows, {x, sx, sy, index: i}, sx, sy)
+          continue
+        }
         const cell = view?.hover_cell(sx, sy) ?? null
         if (view == null || cell == null || !renderer.visible) {
           tooltip.clear()
@@ -218,7 +232,7 @@ export class DatashaderHoverToolView extends InspectToolView {
         }
         let found: HoverRows | null = null
         if (this.model.rows) {
-          found = await view.nearest_rows(cell.x, cell.y, this.max_dist(sx, sy))
+          found = await view.nearest_rows(cell.x, cell.y, view.row_distance(sx, sy, this.model.row_radius))
         }
         // The cursor left while the value was read.
         if (this.current == null) {
@@ -301,16 +315,6 @@ export class DatashaderHoverToolView extends InspectToolView {
     const x = x0 + (col + 0.5)*(x1 - x0)/width
     const y = y0 + (row + 0.5)*(y1 - y0)/height
     return {target: {aggregate, col, row, x, y}, value: await value_at(col, row)}
-  }
-
-  // row_radius in data units: the larger of the two axes' extents of that many screen pixels,
-  // since the index measures Euclidean distance in data coordinates.
-  private max_dist(sx: number, sy: number): number {
-    const {x_scale, y_scale} = this.plot_view.frame
-    const r = this.model.row_radius
-    const dx = Math.abs(x_scale.invert(sx + r) - x_scale.invert(sx))
-    const dy = Math.abs(y_scale.invert(sy + r) - y_scale.invert(sy))
-    return Math.max(dx, dy)
   }
 
   // (tx, ty) is where the tooltip points: the cursor, or the centre of the cell it snapped to.
@@ -491,7 +495,7 @@ export class DatashaderHoverTool extends InspectTool {
       show_arrow: [ Bool, true ],
       attachment: [ TooltipAttachment, "horizontal" ],
       rows:       [ Bool, false ],
-      row_radius: [ Int, 5 ],
+      row_radius: [ Int, DEFAULT_ROW_RADIUS ],
       radius:     [ NonNegative(Int), 5 ],
     }))
   }

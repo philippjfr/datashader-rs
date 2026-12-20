@@ -1,6 +1,6 @@
 # datashader-rs: rules for agents
 
-See [docs/architecture.md](docs/architecture.md) for the layout and backends, and [CONTRIBUTING.md](CONTRIBUTING.md) for tests and releases. Published packages: crates.io `datashader-core`; npm `datashader-wasm`, `datashader-js`; PyPI `datashader-rs`, `datashader-bokeh`.
+See [docs/architecture.md](docs/architecture.md) for the layout and backends, and [CONTRIBUTING.md](CONTRIBUTING.md) for tests and releases. Published packages: crates.io `datashader-core`; npm `@holoviz/datashader-wasm`, `@holoviz/datashader-js`; PyPI `datashader-rs`, `datashader-bokeh`.
 
 ## Safety (an earlier CPU/GPU experiment crashed this machine; cause unknown)
 - Run every browser test, Playwright script or server through `scripts/browser-lock.sh`, so only a few Chromium and server runs share the machine (3 slots on Linux, 1 on macOS; `DSW_LOCK_SLOTS` overrides). Use `scripts/browser-lock.sh --exclusive` for benchmarks and anything timing- or GPU-sensitive. Servers in tests bind free ports, never fixed ones. Wrap anything that could hang in `scripts/to.sh SECS cmd...` (macOS has no `timeout`), e.g. `scripts/browser-lock.sh scripts/to.sh 600 pixi run pytest tests -v`.

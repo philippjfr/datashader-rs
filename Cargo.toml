@@ -9,7 +9,7 @@ license = "BSD-3-Clause"
 repository = "https://github.com/philippjfr/datashader-rs"
 
 [workspace.dependencies]
-datashader-core = { path = "crates/datashader-core", version = "0.1.1", default-features = false }
+datashader-core = { path = "crates/datashader-core", version = "0.2.0", default-features = false }
 datashader-cuda = { path = "crates/datashader-cuda" }
 datashader-wgpu = { path = "crates/datashader-wgpu" }
 datashader-wgsl = { path = "crates/datashader-wgsl", version = "0.1.0" }

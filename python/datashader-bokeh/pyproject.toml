@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "datashader-bokeh"
-version = "0.1.0"
+version = "0.2.0"
 description = "A Bokeh renderer that aggregates and shades millions of points in the browser with datashader-js (WebGPU, CPU fallback)."
 readme = "README.md"
 license = "BSD-3-Clause"

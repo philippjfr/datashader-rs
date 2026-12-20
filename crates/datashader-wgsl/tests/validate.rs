@@ -22,6 +22,7 @@ fn entries(src: &str) -> Vec<String> {
 
 #[test]
 fn shaders_validate() {
+    validate("histogram.wgsl", datashader_wgsl::HISTOGRAM);
     validate("aggregate.wgsl", datashader_wgsl::AGGREGATE);
     validate("resolve.wgsl", datashader_wgsl::RESOLVE);
     validate("mixing.wgsl", datashader_wgsl::MIXING);

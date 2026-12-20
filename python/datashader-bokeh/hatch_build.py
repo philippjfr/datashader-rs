@@ -40,6 +40,7 @@ EXT_INPUTS = [
     "datashader_labels.ts",
     "datashader_select_tools.ts",
     "row_queries.ts",
+    "selection_geometry.ts",
     "frame_budget.ts",
     "package.json",
     "tsconfig.json",
@@ -104,13 +105,13 @@ def build(force: bool = False) -> bool:
         raise RuntimeError(f"the extension targets Bokeh {BOKEH_MINOR}.x, found Bokeh {bokeh.__version__}")
     if not force and not stale(bokeh.__version__):
         return False
-    if not all((EXT / "node_modules" / dep).exists() for dep in ("datashader-js", "datashader-wasm")):
+    if not all((EXT / "node_modules" / "@holoviz" / dep).exists() for dep in ("datashader-js", "datashader-wasm")):
         _npm("ci")
     if wasm_stale():
         # Needs the Rust toolchain with the wasm32-unknown-unknown target and wasm-pack.
-        _npm("run", "build", "--workspace", "datashader-wasm")
+        _npm("run", "build", "--workspace", "@holoviz/datashader-wasm")
     # The view is type-checked against datashader-js's generated declarations.
-    _npm("run", "build:types", "--workspace", "datashader-js")
+    _npm("run", "build:types", "--workspace", "@holoviz/datashader-js")
     if not bokeh_build(EXT, rebuild=force):
         raise RuntimeError("bokeh build failed")
     OUT.mkdir(exist_ok=True)

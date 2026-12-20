@@ -4,6 +4,10 @@
 
 - `datashader-js/deckgl`: `DatashaderLayer`, a deck.gl 9 layer that aggregates the visible points at the screen's device-pixel size on every view change and draws the shaded image on the ground, keeping the previous one until the next is ready. Options take the names and defaults of datashader-bokeh's `DatashaderRenderer`; columns are longitude and latitude, Web Mercator metres or plain units for an `OrthographicView`. Hover reports the pixel's count, per-category counts or value; box and lasso selections work alongside the map's pan and zoom with Bokeh's modifier keys, plus `select`, `clearSelection`, `invertSelection`, the `selectionGeometry` prop and `onSelect`. Client selections follow datashader-core's rules, through its WASM index when datashader-wasm is loaded, so they match a server's row for row. `aggregateSource` takes frames in the aggregate wire format from a server, selections included. deck.gl is a peer dependency; `createDatashaderLayer` (also in `datashader-js/deckgl-layer`, which imports no deck.gl) builds the layer on a host's own deck.gl, and `dist/datashader-deckgl[-wasm][.min].mjs` bundle it with the rest of datashader-js and import nothing.
 
+## 0.2.0 (2026-12-19)
+
+- Published as `@holoviz/datashader-js` and depends on `@holoviz/datashader-wasm`; import from `@holoviz/datashader-js`, `@holoviz/datashader-js/wasm` and so on. The unscoped `datashader-js` package on npm is deprecated and gets no further releases. The CDN keeps its paths (`cdn.holoviz.org/datashader-js/<version>/`).
+- `uploadHistogram` keeps a column resident for repeated range queries on WebGPU, WASM or the CPU.
 - `decodeAggregate` and `aggregateFromWire` read zstd frames (codec 2) with datashader-wasm's decoder, on the main thread or with `{worker: true}` in the decode Worker, and reject them with a clear error when `datashader-js/wasm` or `wasm-inline` is not imported. The header's `codec` can be `'zstd'`. If the decode Worker can't be sent the module or a message can't be deserialized, the job and later ones decode on the main thread.
 
 ## 0.1.0 (2026-12-09)

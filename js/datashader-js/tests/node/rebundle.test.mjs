@@ -10,8 +10,8 @@ import { build } from 'esbuild';
 
 const pkgDir = fileURLToPath(new URL('../..', import.meta.url));
 
-for (const specifier of ['datashader-js', 'datashader-js/bundle']) {
-  const target = specifier === 'datashader-js' ? 'src/datashader.js' : 'dist/datashader.mjs';
+for (const specifier of ['@holoviz/datashader-js', '@holoviz/datashader-js/bundle']) {
+  const target = specifier === '@holoviz/datashader-js' ? 'src/datashader.js' : 'dist/datashader.mjs';
   test(`rebundle ${specifier}`, { skip: !existsSync(join(pkgDir, target)) && 'not built' }, async () => {
     const out = await build({
       stdin: {
@@ -52,7 +52,7 @@ const inlineBuilt = existsSync(join(pkgDir, '../../crates/datashader-wasm/pkg/da
 test('rebundle datashader-js/wasm-inline', { skip: !inlineBuilt && 'datashader-wasm not built' }, async () => {
   const out = await build({
     stdin: {
-      contents: `export * from 'datashader-js'; export * from 'datashader-js/wasm-inline';`,
+      contents: `export * from '@holoviz/datashader-js'; export * from '@holoviz/datashader-js/wasm-inline';`,
       resolveDir: pkgDir,
       loader: 'js',
     },

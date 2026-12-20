@@ -1,0 +1,4 @@
+{
+  "main": "../src/wasm_inline.js",
+  "types": "../src/wasm_inline.d.ts"
+}

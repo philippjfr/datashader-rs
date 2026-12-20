@@ -12,6 +12,7 @@ import textwrap
 
 import numpy as np
 import pytest
+from bokeh.document import Document
 from bokeh.embed import file_html
 from bokeh.plotting import figure
 from bokeh.resources import INLINE
@@ -289,6 +290,126 @@ class TickDoc:
 
     def run_next(self):
         self.ticks.get(timeout=10)()
+
+
+def test_legend_and_overlay_changes_reuse_the_base():
+    r = DatashaderRenderer(
+        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"]
+    )
+    calls = []
+    grid = np.ones((6, 8, 2), dtype=np.uint32)
+    r.on_aggregate_request(
+        lambda q: calls.append("base") or grid, overlay=lambda q: calls.append(q["predicates"]) or grid
+    )
+    r._answer(request())
+    base = r.aggregate_response
+    legend = dict(field="cat", op="in", values=["a"])
+    brush = dict(field="v", op="range", values=[1, 2])
+    r.highlight_predicates = [legend]
+    r.highlight_predicates = [brush, legend]
+    r.highlight_predicates = [brush]
+    assert calls == ["base", [brush]]
+    assert r.aggregate_response is base
+    assert decode_aggregate(r.overlay_response)[0]["id"] == 3
+    r._answer(request(id=4, x_range=[1, 3]))
+    assert calls == ["base", [brush], "base", [brush]]
+    assert decode_aggregate(r.overlay_response)[0]["id"] == 4
+    r.highlight_predicates = []
+    assert r.overlay_response is None
+    assert len(calls) == 4
+
+
+def test_sync_overlay_failure_clears_previous_brush_and_allows_retry(caplog):
+    r = DatashaderRenderer(
+        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"]
+    )
+    grid = np.ones((6, 8, 2), dtype=np.uint32)
+    calls = []
+
+    def overlay(q):
+        calls.append(q["predicates"])
+        if len(calls) == 2:
+            raise ValueError("bad brush")
+        return grid
+
+    r.on_aggregate_request(lambda q: grid, overlay=overlay)
+    r._answer(request())
+    r.highlight_predicates = [dict(field="v", op="in", values=[1])]
+    assert r.overlay_response is not None
+    brush = dict(field="v", op="in", values=[2])
+    r.highlight_predicates = [brush]
+    assert "bad brush" in caplog.text
+    assert r.overlay_response is None
+    r.highlight_predicates = [brush]
+    assert calls[1:] == [[brush], [brush]]
+    assert r.overlay_response is not None
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        dict(op="in", values=[1]),
+        dict(field="v", op="other", values=[]),
+        dict(field="v", op="range", values=[1]),
+        dict(field="v", op="range", closed="bad", values=[0, 1]),
+        dict(field="x", y="y", op="within", values=[dict(type="Box", coordinates=[[0, 1]])]),
+        dict(field="x", y="y", op="within", values=[dict(type="Circle", coordinates=[0, 1], radius=-1)]),
+        dict(field="x", y="y", op="within", values=[dict(type="Polygon", coordinates=[[[0, 1]] * 65537])]),
+    ],
+    ids=["field", "op", "bounds", "closure", "box", "radius", "vertices"],
+)
+def test_invalid_highlight_predicate_rejected_before_assignment(predicate):
+    r = DatashaderRenderer(highlight_predicates=[])
+    with pytest.raises(ValueError, match="highlight"):
+        r.highlight_predicates = [predicate]
+    assert r.highlight_predicates == []
+
+
+def test_overlay_joins_latest_wins_queue():
+    import threading
+
+    r = DatashaderRenderer(
+        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"]
+    )
+    ticks = TickDoc()
+    doc = Document()
+    doc._session_context = lambda: ticks
+    doc.add_next_tick_callback = ticks.add_next_tick_callback
+    doc.add_root(r)
+    release = threading.Event()
+    calls = []
+
+    def aggregate(q):
+        value = q["predicates"][0]["values"][0]
+        calls.append(value)
+        release.wait(10)
+        return np.full((6, 8, 2), value, np.uint32)
+
+    def brush(value):
+        r.highlight_predicates = [dict(field="v", op="in", values=[value])]
+
+    r.on_aggregate_request(lambda q: np.ones((6, 8, 2), np.uint32), overlay=aggregate, background=True)
+    r._answer(request())
+    brush(0)
+    brush(1)
+    ticks.run_next()
+    ticks.run_next()
+    base = r.aggregate_response
+    assert base is not None
+    brush(2)
+    brush(3)
+    release.set()
+    ticks.run_next()
+    assert r.overlay_response is None
+    ticks.run_next()
+    assert calls == [1, 3]
+    assert r.stage_counts == {"answers": 1, "previews": 0, "dropped": 0}
+    assert (decode_aggregate(r.overlay_response)[1] == 3).all()
+    assert r.aggregate_response is base
+    brush(4)
+    r.highlight_predicates = []
+    ticks.run_next()
+    assert r.overlay_response is None
 
 
 def test_background_answers_drop_overtaken_requests():
@@ -1021,6 +1142,196 @@ def test_style_changes_wait_for_the_counts_of_a_color_sum_frame(browser, agg_ser
         assert not srv.errors, srv.errors
     finally:
         srv.close()
+
+
+@pytest.fixture(scope="module")
+def highlight_server(tmp_path_factory):
+    app = tmp_path_factory.mktemp("highlight")
+    (app / "main.py").write_text(
+        textwrap.dedent("""
+        from threading import Event
+
+        import pandas as pd
+        from bokeh.io import curdoc
+        from bokeh.layouts import column, row
+        from bokeh.models import Button, ColumnDataSource
+        from bokeh.plotting import figure
+        from datashader_bokeh import DatashaderRenderer
+        from datashader_rs import AggregationService
+
+        args = curdoc().session_context.request.arguments
+        mode, backend, shading = [args[k][0].decode() for k in ("mode", "backend", "shading")]
+        data = dict(x=[1, 2, 3, 4], y=[1, 1, 1, 1], kind=["a", "b", "a", "b"], vessel=[7, 7, 8, 7])
+        fig = figure(x_range=(0, 5), y_range=(0, 2), width=400, height=200, tools="")
+        r = DatashaderRenderer(x="x", y="y", category="kind", categories=["a", "b"], agg="count_cat",
+            backend=backend, aggregation=mode, highlight_predicates=[], shading=shading, spread=2,
+            color_key=["red", "blue"], min_alpha=255, nonselection_alpha=0.2)
+        if mode == "server":
+            service = AggregationService(data["x"], data["y"], {"kind": pd.Categorical(data["kind"])},
+                                         predicate_columns={"vessel": data["vessel"]})
+            release = Event()
+            def overlay(q):
+                if "hold" in args and q["x_range"][0] > 0:
+                    release.wait(10)
+                return service.handle_overlay(q)
+            r.on_aggregate_request(service.handle, overlay=overlay, background=True)
+        else:
+            r.source = ColumnDataSource(data)
+        fig.renderers.append(r)
+        lasso = dict(field="x", y="y", op="within", values=[dict(type="Polygon",
+            coordinates=[[[0, 0], [4, 0], [4, 2], [0, 2], [0, 0]]])])
+        brush = [lasso, dict(field="vessel", op="in", values=[7]), dict(field="x", op="range", values=[1, 4])]
+        legend = [dict(field="kind", op="in", values=["b"])]
+        empty = [dict(field="vessel", op="in", values=[])]
+        def button(label, predicates):
+            b = Button(label=label, width=80)
+            b.on_click(lambda: setattr(r, "highlight_predicates", predicates))
+            return b
+        box = dict(type="Box", coordinates=[[2, 1], [3, 2]])
+        circle = dict(type="Circle", coordinates=[2, 1], radius=1)
+        shapes = [button(s["type"], [dict(lasso, values=[s])]) for s in (box, circle)]
+        dim = Button(label="Dim")
+        dim.on_click(lambda: setattr(r, "nonselection_alpha", 0.1))
+        shapes.append(dim)
+        if "hold" in args:
+            resume = Button(label="Release")
+            resume.on_click(release.set)
+            shapes.append(resume)
+        curdoc().add_root(column(fig, row(button("Brush", brush), button("Both", brush + legend),
+                                         button("Legend", legend), button("Empty", empty), button("Clear", [])),
+                                 row(*shapes)))
+    """)
+    )
+    with bokeh_serve(app, "?mode=client&backend=cpu&shading=mix") as (url, _):
+        yield url
+
+
+# Read the transparent renderer bitmap, before Bokeh draws it over the plot background.
+HIGHLIGHT_PIXELS = """({bitmap, xr}) => {
+    const {width:w, height:h} = bitmap
+    const ctx = new OffscreenCanvas(w, h).getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    return [1, 2, 3, 4].map(v => {
+        const x = Math.floor(w*(v-xr[0])/(xr[1]-xr[0]))
+        return ctx.getImageData(x, Math.floor(h/2), 1, 1).data[3]
+    })
+}"""
+HIGHLIGHT_ALPHA = (
+    """(expected) => {
+    const {r} = window.__ds()
+    if (!r.result || r.busy || r.stats.drawn != r.stats.frames) return false
+    const pixels = ("""
+    + HIGHLIGHT_PIXELS
+    + """)(r.result)
+    return expected.every((alpha, i) => Math.abs(pixels[i] - alpha) <= 1)
+}"""
+)
+
+
+@pytest.mark.datashader_rs
+@pytest.mark.parametrize(
+    "mode,backend",
+    [
+        ("server", "cpu"),
+        ("client", "wasm"),
+        ("client", "cpu"),
+        pytest.param("client", "webgpu", marks=pytest.mark.gpu),
+        pytest.param("server", "webgpu", marks=pytest.mark.gpu),
+    ],
+)
+@pytest.mark.parametrize("shading", ["mix", "predominance"])
+def test_highlight_pixels_and_base_reuse(browser, highlight_server, mode, backend, shading):
+    pg = open_raw(browser, f"{highlight_server}?mode={mode}&backend={backend}&shading={shading}")
+    try:
+
+        def check(alpha):
+            pg.wait_for_function(HIGHLIGHT_ALPHA, arg=alpha, timeout=8000)
+            return pg.evaluate(STATE_JS)["stats"]
+
+        before = check([255] * 4)
+        pg.get_by_role("button", name="Brush").click()
+        brush = check([255, 255, 51, 51])
+        pg.get_by_role("button", name="Both").click()
+        both = check([51, 255, 51, 51])
+        assert both["aggregations"] == brush["aggregations"] == before["aggregations"] + (mode == "client")
+        assert both["requests"] == before["requests"]
+        assert both["uploads"] == before["uploads"]
+        set_view(pg, (0.5, 4.5), (0, 2))
+        zoomed = check([51, 255, 51, 51])
+        pg.get_by_role("button", name="Legend").click()
+        check([51, 255, 51, 255])
+        pg.get_by_role("button", name="Clear").click()
+        cleared = check([255] * 4)
+        assert cleared["aggregations"] == zoomed["aggregations"]
+        assert cleared["requests"] == zoomed["requests"]
+        pg.get_by_role("button", name="Box").click()
+        check([51, 255, 255, 51])
+        pg.get_by_role("button", name="Circle").click()
+        check([255, 255, 255, 51])
+        pg.get_by_role("button", name="Empty").click()
+        check([51] * 4)
+        pg.get_by_role("button", name="Clear").click()
+        check([255] * 4)
+        assert not pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.mark.datashader_rs
+def test_highlight_reuses_legend_counts_on_style_change(browser, highlight_server):
+    pg = open_raw(browser, f"{highlight_server}?mode=client&backend=cpu&shading=mix")
+    try:
+        pg.wait_for_function(HIGHLIGHT_ALPHA, arg=[255] * 4)
+        pg.evaluate("""() => {
+            const {aggregate} = window.__ds().r
+            const read = aggregate.read.bind(aggregate)
+            window.reads = 0
+            aggregate.read = () => { window.reads++; return read() }
+        }""")
+        pg.get_by_role("button", name="Legend").click()
+        pg.wait_for_function(HIGHLIGHT_ALPHA, arg=[51, 255, 51, 255])
+        pg.get_by_role("button", name="Dim").click()
+        pg.wait_for_function(HIGHLIGHT_ALPHA, arg=[26, 255, 26, 255])
+        assert pg.evaluate("window.reads") == 1
+        assert not pg.errors
+    finally:
+        pg.close()
+
+
+@pytest.mark.datashader_rs
+def test_highlight_stays_dimmed_while_zoom_overlay_is_pending(browser, highlight_server):
+    pg = open_raw(browser, f"{highlight_server}?mode=server&backend=cpu&shading=mix&hold=1")
+    try:
+        pg.wait_for_function(HIGHLIGHT_ALPHA, arg=[255] * 4)
+        pg.get_by_role("button", name="Brush").click()
+        pg.wait_for_function(HIGHLIGHT_ALPHA, arg=[255, 255, 51, 51])
+        pg.evaluate(
+            """() => {
+            window.alphas = []
+            let last = null
+            function record() {
+                const {result} = window.__ds().r
+                if (result && result !== last) {
+                    last = result
+                    window.alphas.push(("""
+            + HIGHLIGHT_PIXELS
+            + """)(result)[3])
+                }
+                requestAnimationFrame(record)
+            }
+            record()
+        }"""
+        )
+        set_view(pg, (0.5, 4.5), (0, 2))
+        pg.wait_for_function("window.alphas.length >= 2")
+        pending = pg.evaluate(HIGHLIGHT_ALPHA, [51] * 4)
+        pg.get_by_role("button", name="Release").click()
+        pg.wait_for_function(HIGHLIGHT_ALPHA, arg=[255, 255, 51, 51])
+        alphas = pg.evaluate("window.alphas")
+        assert pending and max(alphas) <= 52, alphas
+        assert not pg.errors
+    finally:
+        pg.close()
 
 
 def test_server_codec_zstd_negotiation(browser, agg_server):

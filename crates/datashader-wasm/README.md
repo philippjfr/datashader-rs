@@ -11,7 +11,7 @@ npm install datashader-wasm
 ## Usage
 
 ```js
-import init, { Points } from 'datashader-wasm';
+import init, { Points } from '@holoviz/datashader-wasm';
 
 await init(); // fetches datashader_wasm_bg.wasm next to the module
 
@@ -62,7 +62,7 @@ for (let i = 0; i < n; i++) xs[i] = x[i] - pts.originX;
 ### Shading and spreading
 
 ```js
-import init, { shade, dynspreadImage, setBackground } from 'datashader-wasm';
+import init, { shade, dynspreadImage, setBackground } from '@holoviz/datashader-wasm';
 
 const rgba = shade(counts, width, height, cmap, 'eq_hist'); // cmap: Uint8Array of r, g, b bytes
 const { data, px } = dynspreadImage(rgba, width, height, 0.5, 3);
@@ -78,16 +78,16 @@ Invalid input throws an `Error` with a message saying what is wrong.
 
 The main entry is a `--target web` wasm-bindgen module: `await init()` fetches `datashader_wasm_bg.wasm` relative to the module through `new URL(..., import.meta.url)`, which plain browser ESM understands, as do bundlers that treat that pattern as an asset reference, such as Vite, webpack 5 and Parcel. `init({ module_or_path })` takes a URL, a `Response`, bytes or a compiled `WebAssembly.Module` instead, and `initSync({ module })` instantiates synchronously from bytes or a module.
 
-`datashader-wasm/inline` is the same module with the `.wasm` embedded as base64 (about 140 KB of JavaScript, 50 KB gzipped): `await init()` needs no file, for single-file HTML output and bundlers that cannot load binary assets.
+`@holoviz/datashader-wasm/inline` is the same module with the `.wasm` embedded as base64 (about 140 KB of JavaScript, 50 KB gzipped): `await init()` needs no file, for single-file HTML output and bundlers that cannot load binary assets.
 
 In Node:
 
 ```js
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { initSync, Points } from 'datashader-wasm';
+import { initSync, Points } from '@holoviz/datashader-wasm';
 
-const wasm = createRequire(import.meta.url).resolve('datashader-wasm/datashader_wasm_bg.wasm');
+const wasm = createRequire(import.meta.url).resolve('@holoviz/datashader-wasm/datashader_wasm_bg.wasm');
 initSync({ module: readFileSync(wasm) });
 ```
 

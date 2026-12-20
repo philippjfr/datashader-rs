@@ -27,7 +27,7 @@ let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
 JavaScript, with datashader-js:
 
 ```js
-import { Canvas, shade } from 'datashader-js';
+import { Canvas, shade } from '@holoviz/datashader-js';
 
 const cvs = new Canvas({ width: 600, height: 600, xRange: [-1, 1], yRange: [-1, 1] });
 const agg = await cvs.points(x, y, { agg: 'count' }); // WebGPU when available, else the CPU
@@ -62,6 +62,10 @@ means = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", v
 ```
 
 Each package's README has the full API.
+
+For a single large column, [zoomable histograms](python/datashader-bokeh/README.md#zoomable-histograms)
+recompute the bars over the visible x range. Try the [Panel example](examples/holoviews/histogram.py)
+with `pixi run panel serve examples/holoviews/histogram.py`.
 
 ## Browser requirements
 

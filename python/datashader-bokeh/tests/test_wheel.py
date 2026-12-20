@@ -40,7 +40,7 @@ def dists(tmp_path_factory):
 
 def test_wheel_contains_the_extension(dists):
     _, wheel = dists
-    assert wheel.name == "datashader_bokeh-0.1.0-py3-none-any.whl"
+    assert wheel.name == "datashader_bokeh-0.2.0-py3-none-any.whl"
     names = set(zipfile.ZipFile(wheel).namelist())
     assert WHEEL_FILES <= names, WHEEL_FILES - names
     # A package.json next to the module would make Bokeh's CDN mode point at unpkg.

@@ -8,7 +8,7 @@ Datashader-style aggregation and shading of millions of 2D points in the browser
 npm install datashader-js
 ```
 
-The package is plain ES modules with TypeScript declarations. Bundlers pick up `src/`; for a page without a build step, `datashader-js/bundle` is a single self-contained file (`dist/datashader.mjs`, or `dist/datashader.min.mjs` minified).
+The package is plain ES modules with TypeScript declarations. Bundlers pick up `src/`; for a page without a build step, `@holoviz/datashader-js/bundle` is a single self-contained file (`dist/datashader.mjs`, or `dist/datashader.min.mjs` minified).
 
 ### From the CDN
 
@@ -16,17 +16,17 @@ Every release is also on cdn.holoviz.org, at `https://cdn.holoviz.org/datashader
 
 ```html
 <script type="module">
-  import { Canvas, shade } from 'https://cdn.holoviz.org/datashader-js/0.1.0/dist/datashader.min.mjs';
+  import { Canvas, shade } from 'https://cdn.holoviz.org/datashader-js/0.2.0/dist/datashader.min.mjs';
   // or dist/datashader-wasm.min.mjs for the bundle with the WASM backend and its .wasm embedded
 </script>
 ```
 
-The bundles need nothing else from the CDN. The versioned URLs never change, so browsers cache them for a year. datashader-wasm is at `https://cdn.holoviz.org/datashader-wasm/<version>/` in the same way, for an import map that points the `datashader-wasm` specifier of the unbundled `src/` modules there.
+The bundles need nothing else from the CDN. The versioned URLs never change, so browsers cache them for a year. datashader-wasm is at `https://cdn.holoviz.org/datashader-wasm/<version>/` in the same way, for an import map that points the `@holoviz/datashader-wasm` specifier of the unbundled `src/` modules there.
 
 ## Example
 
 ```js
-import { Canvas, upload, shade, shadeToCanvas } from 'datashader-js';
+import { Canvas, upload, shade, shadeToCanvas } from '@holoviz/datashader-js';
 
 const n = 1_000_000;
 const x = Float64Array.from({ length: n }, () => Math.random() * 2 - 1);
@@ -63,21 +63,31 @@ gpuAgg.destroy();
 
 The generated declarations (`src/*.d.ts`) document every option.
 
+### Zoomable histograms
+
+Upload a numeric column once with `const h = await uploadHistogram(x)`. Call
+`await h.rebin(bins, lo, hi)` for each new view and `h.destroy()` when done.
+The optional second argument takes `backend`, `categories` (Int32Array codes) with
+`ncat`, and `weights` (Float64Array). The result holds counts in bin order, with
+categories contiguous within each bin, followed by sums in the same order if
+weighted. Divide by the corresponding count for means. WebGPU handles counts;
+weighted histograms use WASM when registered, otherwise JS.
+
 ## Backends
 
 `backend` is `'auto'` (default), `'webgpu'`, `'wasm'`, `'worker'` or `'cpu'`. `'auto'` uses WebGPU when an adapter is available, then WASM or the worker pool when their entry is imported, then the JS CPU loop; an explicit backend throws when it is not available. WebGPU and the JS CPU loop map points to pixels with the same float32 arithmetic. WebGPU accumulates `sum` and `mean` exactly in 64-bit fixed point scaled to the largest `|value|` (each value is quantized to `max|value| / 2^30`, so one large outlier costs precision in every cell), the CPU backends in float64.
 
 ### JS CPU fallback
 
-The `'cpu'` backend is a plain typed-array loop with no WASM and no WebGPU, for pages whose Content Security Policy blocks WebAssembly (no `'wasm-unsafe-eval'`) and browsers without either. It is frozen at the 0.1 feature set: `count`, `sum`, `mean`, `min`, `max`, `count_cat`, `color_sum`, `predominance` and `entropy_count` (listed in `CPU_REDUCTIONS`), resident points and `Points.write`. Features added later go into datashader-core, and so the WASM backend, and into WebGPU; on `'cpu'` they throw `NotSupportedError` (with `feature` and `backend` fields) instead of computing something different. Pages that can load WASM should import `datashader-js/wasm` so `'auto'` and `fallbackBackend()` prefer it.
+The `'cpu'` backend is a plain typed-array loop with no WASM and no WebGPU, for pages whose Content Security Policy blocks WebAssembly (no `'wasm-unsafe-eval'`) and browsers without either. It is frozen at the 0.1 feature set: `count`, `sum`, `mean`, `min`, `max`, `count_cat`, `color_sum`, `predominance` and `entropy_count` (listed in `CPU_REDUCTIONS`), resident points and `Points.write`. Features added later go into datashader-core, and so the WASM backend, and into WebGPU; on `'cpu'` they throw `NotSupportedError` (with `feature` and `backend` fields) instead of computing something different. Pages that can load WASM should import `@holoviz/datashader-js/wasm` so `'auto'` and `fallbackBackend()` prefer it.
 
 ### WASM
 
 The WASM backend runs [datashader-wasm](https://www.npmjs.com/package/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
 
 ```js
-import { Canvas, upload } from 'datashader-js';
-import 'datashader-js/wasm'; // registers backend 'wasm'
+import { Canvas, upload } from '@holoviz/datashader-js';
+import '@holoviz/datashader-js/wasm'; // registers backend 'wasm'
 
 const pts = await upload(x, y, values); // webgpu, else wasm, else cpu
 ```
@@ -85,15 +95,15 @@ const pts = await upload(x, y, values); // webgpu, else wasm, else cpu
 Nothing is fetched at import: the `.wasm` is loaded and instantiated on first use. By default it comes from next to the datashader-wasm module, which bundlers that handle `new URL(..., import.meta.url)` (Vite, webpack 5, Parcel) copy as an asset. Otherwise point it elsewhere or use the build with the `.wasm` embedded:
 
 ```js
-import { registerWasmBackend } from 'datashader-js/wasm';
+import { registerWasmBackend } from '@holoviz/datashader-js/wasm';
 
 registerWasmBackend({ wasm: '/static/datashader_wasm_bg.wasm' }); // URL, Response, bytes or Module
 ```
 
-`datashader-js/wasm-inline` registers the same backend from the build with the `.wasm` embedded, for single-file pages, Node, and bundlers that cannot resolve the `.wasm` URL or that link dynamic imports statically (`bokeh build`). Nothing in it refers to the separate `.wasm` file:
+`@holoviz/datashader-js/wasm-inline` registers the same backend from the build with the `.wasm` embedded, for single-file pages, Node, and bundlers that cannot resolve the `.wasm` URL or that link dynamic imports statically (`bokeh build`). Nothing in it refers to the separate `.wasm` file:
 
 ```js
-import 'datashader-js/wasm-inline'; // registers backend 'wasm', no separate file
+import '@holoviz/datashader-js/wasm-inline'; // registers backend 'wasm', no separate file
 ```
 
 If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM keeps the same float32 offset columns as the other backends and includes exactly the same points, but bins them in float64, so a point within float32 rounding of an interior pixel edge can land one pixel away from the WebGPU and JS CPU result. Resident WASM points hold WASM memory until `pts.destroy()`; the memory grows to the largest set held at once and is not returned to the browser.
@@ -102,18 +112,18 @@ If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM k
 
 ### Worker
 
-`datashader-js/worker` registers backend `'worker'`: datashader-wasm in a pool of Web Workers, so uploads, aggregation, the spatial index and selections run off the main thread and only the finished aggregate or bitmask comes back. The rows are split into one shard per worker, and the workers merge their partial grids pairwise among themselves, so every core is used without SharedArrayBuffer, WASM threads or cross-origin isolation. `'auto'` tries it after WebGPU.
+`@holoviz/datashader-js/worker` registers backend `'worker'`: datashader-wasm in a pool of Web Workers, so uploads, aggregation, the spatial index and selections run off the main thread and only the finished aggregate or bitmask comes back. The rows are split into one shard per worker, and the workers merge their partial grids pairwise among themselves, so every core is used without SharedArrayBuffer, WASM threads or cross-origin isolation. `'auto'` tries it after WebGPU.
 
 ```js
-import { upload } from 'datashader-js';
-import { registerWorkerBackend, workerInfo } from 'datashader-js/worker'; // registers 'worker'
+import { upload } from '@holoviz/datashader-js';
+import { registerWorkerBackend, workerInfo } from '@holoviz/datashader-js/worker'; // registers 'worker'
 
 registerWorkerBackend({ workers: 4 }); // optional: defaults to the core count, at most 8
 const pts = await upload(x, y, values, { backend: 'worker' });
 (await workerInfo()).capability; // 'worker: datashader-wasm 0.1.0, 4 workers, sharded'
 ```
 
-Workers do not see the page's import map, so the backend resolves `datashader-wasm` on the page (`import.meta.resolve`) and hands the URL to the workers; pass `module` (the datashader-wasm JS) and `wasm` (URL, bytes or `WebAssembly.Module`) to load them from elsewhere. The `.wasm` is compiled once and shared with every worker. The worker script, `wasm_worker.js` next to the module, has to be served as a module script; bundlers that handle `new Worker(new URL(..., import.meta.url))` copy it, others can pass `workerUrl`. The bundles do not include this backend.
+Workers do not see the page's import map, so the backend resolves `@holoviz/datashader-wasm` on the page (`import.meta.resolve`) and hands the URL to the workers; pass `module` (the datashader-wasm JS) and `wasm` (URL, bytes or `WebAssembly.Module`) to load them from elsewhere. The `.wasm` is compiled once and shared with every worker. The worker script, `wasm_worker.js` next to the module, has to be served as a module script; bundlers that handle `new Worker(new URL(..., import.meta.url))` copy it, others can pass `workerUrl`. The bundles do not include this backend.
 
 Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker and give exactly the `'wasm'` backend's aggregates. Split datasets give the same `count`, `count_cat`, `min`, `max` and selections; `sum` and `mean` add float64 partial sums pairwise, which can change the float32 result in the last bit. `Points.write` posts the rows to the workers and returns at once; later requests see them. The columns passed to `upload` and `write` are copied, so the caller keeps them; that copy, `upload`'s pass for the data minimum and a copy of each finished aggregate (so the workers can reuse their buffers) are the only work left on the main thread.
 
@@ -123,7 +133,7 @@ Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker a
 
 ### Bundles
 
-`datashader-js/bundle` (`dist/datashader.mjs`) has WebGPU and the JS CPU loop. `datashader-js/bundle-wasm` (`dist/datashader-wasm.mjs`, 85 KB gzipped against 36 KB) also has the WASM backend registered, with the `.wasm` embedded, so one file gives WebGPU, WASM and the JS fallback without another request. Both have a `.min` variant.
+`@holoviz/datashader-js/bundle` (`dist/datashader.mjs`) has WebGPU and the JS CPU loop. `@holoviz/datashader-js/bundle-wasm` (`dist/datashader-wasm.mjs`, 85 KB gzipped against 36 KB) also has the WASM backend registered, with the `.wasm` embedded, so one file gives WebGPU, WASM and the JS fallback without another request. Both have a `.min` variant.
 
 ### Custom backends
 
