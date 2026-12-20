@@ -22,9 +22,10 @@
 
 const ALGORITHMS = new Set(['lttb', 'minmax', 'm4', 'minmax-lttb', 'minmax_lttb']);
 const BACKENDS = new Set(['auto', 'worker', 'wasm', 'cpu']);
+const MAX_U32 = 0xffffffff;
 
 /**
- * Normalize algorithm alias and validate common options.
+ * Normalize algorithm alias and validate common options consistently across all backends.
  * @param {ArrayLike<number> | null | undefined} x
  * @param {ArrayLike<number>} y
  * @param {number} nOut
@@ -39,11 +40,11 @@ function validateArgs(x, y, nOut, options) {
   if (!BACKENDS.has(backend)) {
     throw new Error(`unknown downsample backend '${backend}', expected auto, worker, wasm or cpu`);
   }
-  if (!Number.isInteger(nOut) || nOut <= 0) {
-    throw new RangeError(`nOut must be a positive integer, got ${nOut}`);
+  if (!Number.isInteger(nOut) || nOut <= 0 || nOut > MAX_U32) {
+    throw new RangeError(`nOut must be an integer between 1 and ${MAX_U32}, got ${nOut}`);
   }
-  if (alg === 'minmax-lttb' && (!Number.isInteger(minmaxRatio) || minmaxRatio <= 0)) {
-    throw new RangeError(`minmaxRatio must be a positive integer, got ${minmaxRatio}`);
+  if (!Number.isInteger(minmaxRatio) || minmaxRatio <= 0 || minmaxRatio > MAX_U32) {
+    throw new RangeError(`minmaxRatio must be an integer between 1 and ${MAX_U32}, got ${minmaxRatio}`);
   }
   if (x != null && x.length !== y.length) {
     throw new RangeError(`y has length ${y.length}, expected ${x.length}`);
@@ -190,9 +191,10 @@ function indexBins(base, len, nbBins) {
  * @param {number} base
  * @param {number} len
  * @param {number} nbBins
+ * @param {boolean} f32X
  * @returns {number[]}
  */
-function xBins(x, base, len, nbBins) {
+function xBins(x, base, len, nbBins, f32X) {
   if (x == null || nbBins <= 1 || len === 0) return indexBins(base, len, nbBins);
   const x0 = x[base];
   const x1 = x[base + len - 1];
@@ -207,7 +209,8 @@ function xBins(x, base, len, nbBins) {
     if (b + 1 === nbBins) {
       end = limit;
     } else {
-      const edge = x0 + (b + 1) * step;
+      const rawEdge = x0 + (b + 1) * step;
+      const edge = f32X ? Math.fround(rawEdge) : rawEdge;
       let lo = start;
       let hi = limit;
       while (lo < hi) {
@@ -225,7 +228,7 @@ function xBins(x, base, len, nbBins) {
 }
 
 /** @returns {number[] | null} */
-function minmaxNoNaN(x, y, base, len, nOut) {
+function minmaxNoNaN(x, y, base, len, nOut, f32X) {
   if (len === 0) return [];
   if (nOut >= len) {
     const out = new Array(len);
@@ -233,7 +236,7 @@ function minmaxNoNaN(x, y, base, len, nOut) {
     return out;
   }
   if (nOut === 1) return hasAnyNaN(y, base, base + len) ? null : [base];
-  const bins = xBins(x, base, len, Math.floor(nOut / 2));
+  const bins = xBins(x, base, len, Math.floor(nOut / 2), f32X);
   const out = [];
   for (let i = 0; i < bins.length; i += 2) {
     const s = bins[i];
@@ -255,7 +258,7 @@ function minmaxNoNaN(x, y, base, len, nOut) {
 }
 
 /** @returns {number[] | null} */
-function m4NoNaN(x, y, base, len, nOut) {
+function m4NoNaN(x, y, base, len, nOut, f32X) {
   if (len === 0) return [];
   if (nOut >= len) {
     const out = new Array(len);
@@ -267,7 +270,7 @@ function m4NoNaN(x, y, base, len, nOut) {
     if (nOut === 2) return hasAnyNaN(y, base, base + len) ? null : [base, base + len - 1];
     return lttbNoNaN(x, y, base, len, 3, false);
   }
-  const bins = xBins(x, base, len, Math.floor(nOut / 4));
+  const bins = xBins(x, base, len, Math.floor(nOut / 4), f32X);
   const out = [];
   for (let i = 0; i < bins.length; i += 2) {
     const s = bins[i];
@@ -356,13 +359,14 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
 
     const dy = prevY - avgNextY;
     const dx = avgNextX - prevX;
+    const c = prevX * avgNextY - avgNextX * prevY;
     let best = o0;
     let bestArea = -1;
     for (let j = o0; j < o1; j++) {
       const yb = y[base + j];
       if (yb !== yb) return null;
       const xb = xAt(j);
-      const area = Math.abs((xb - prevX) * dy + (yb - prevY) * dx);
+      const area = Math.abs(xb * dy + yb * dx + c);
       if (area > bestArea) {
         bestArea = area;
         best = j;
@@ -387,13 +391,14 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   }
   const dy = prevY - lastY;
   const dx = lastX - prevX;
+  const c = prevX * lastY - lastX * prevY;
   let best = o0;
   let bestArea = -1;
   for (let j = o0; j < o1; j++) {
     const yb = y[base + j];
     if (yb !== yb) return null;
     const xb = xAt(j);
-    const area = Math.abs((xb - prevX) * dy + (yb - prevY) * dx);
+    const area = Math.abs(xb * dy + yb * dx + c);
     if (area > bestArea) {
       bestArea = area;
       best = j;
@@ -405,7 +410,7 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
 }
 
 /** @returns {number[] | null} */
-function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio) {
+function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio, f32X) {
   if (len === 0) return [];
   if (nOut >= len) {
     const out = new Array(len);
@@ -418,7 +423,7 @@ function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio) {
   if (y[base] !== y[base] || y[base + len - 1] !== y[base + len - 1]) return null;
 
   const mmOut = (nOut * minmaxRatio) & ~1;
-  const inner = minmaxNoNaN(x, y, base + 1, len - 2, mmOut);
+  const inner = minmaxNoNaN(x, y, base + 1, len - 2, mmOut, f32X);
   if (inner === null) return null;
 
   const m = inner.length + 2;
@@ -441,16 +446,16 @@ function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio) {
   return out;
 }
 
-function runClean(algorithm, x, y, base, len, nOut, minmaxRatio) {
+function runClean(algorithm, x, y, base, len, nOut, minmaxRatio, f32X) {
   let res;
   if (algorithm === 'lttb') res = lttbNoNaN(x, y, base, len, nOut, false);
-  else if (algorithm === 'minmax') res = minmaxNoNaN(x, y, base, len, nOut);
-  else if (algorithm === 'm4') res = m4NoNaN(x, y, base, len, nOut);
-  else res = minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio);
+  else if (algorithm === 'minmax') res = minmaxNoNaN(x, y, base, len, nOut, f32X);
+  else if (algorithm === 'm4') res = m4NoNaN(x, y, base, len, nOut, f32X);
+  else res = minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio, f32X);
   return res;
 }
 
-function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio) {
+function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio, f32X) {
   /** @type {[number, number][]} */
   const runs = [];
   let i = 0;
@@ -463,7 +468,7 @@ function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio) {
   if (runs.length === 0) return [];
   if (runs.length === 1) {
     const [rs, re] = runs[0];
-    return runClean(algorithm, x, y, base + rs, re - rs, nOut, minmaxRatio);
+    return runClean(algorithm, x, y, base + rs, re - rs, nOut, minmaxRatio, f32X);
   }
   const k = runs.length;
   const gaps = k - 1;
@@ -547,7 +552,7 @@ function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio) {
   for (let idx = 0; idx < k; idx++) {
     if (idx > 0) out.push(base + runs[idx - 1][1]);
     const [rs, re] = runs[idx];
-    const part = runClean(algorithm, x, y, base + rs, re - rs, alloc[idx], minmaxRatio);
+    const part = runClean(algorithm, x, y, base + rs, re - rs, alloc[idx], minmaxRatio, f32X);
     for (let j = 0; j < part.length; j++) out.push(part[j]);
   }
   return out;
@@ -570,8 +575,9 @@ export function downsampleCpu(x, y, nOut, { algorithm, xRange, neighbors, minmax
     for (let i = 0; i < len; i++) out[i] = start + i;
     return out;
   }
-  const fast = runClean(algorithm, x, y, start, len, nOut, minmaxRatio);
-  const indices = fast ?? downsampleWithGaps(algorithm, x, y, start, len, nOut, minmaxRatio);
+  const f32X = x instanceof Float32Array && y instanceof Float32Array;
+  const fast = runClean(algorithm, x, y, start, len, nOut, minmaxRatio, f32X);
+  const indices = fast ?? downsampleWithGaps(algorithm, x, y, start, len, nOut, minmaxRatio, f32X);
   return Uint32Array.from(indices);
 }
 

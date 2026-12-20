@@ -10,14 +10,17 @@
 //!   HoloViews' numpy `_lttb`) and portable IEEE-754 `1.0 + i * block_size` bucket offsets
 //!   (avoiding `numpy.arange`'s `(1.0 + step) - 1.0` / platform-FMA rounding quirks).
 //! - [`minmax`]: minimum and maximum `y` per equal-width `x` bin (or equal-size index bin when
-//!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler` except that the last implicit
-//!   bin always extends to `len` rather than dropping the final sample on float rounding. Runs in
+//!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler` except that the last bin
+//!   always extends to `len` rather than dropping the final sample on float rounding (both
+//!   implicit-`x` float floor and explicit-`x` `x_max + 1e-12` when `x_max >= 16384`). Runs in
 //!   parallel with rayon when [`Options::parallel`] is set.
 //! - [`m4`]: first, min, max and last point per bin, matching `tsdownsample`'s `M4Downsampler`
 //!   except that bins with `<= 4` points emit all unique indices for both explicit and implicit
-//!   `x` (avoiding duplicate endpoints on implicit `x`). Runs in parallel with rayon.
+//!   `x` (avoiding duplicate endpoints on implicit `x`) and the final bin always extends to `len`.
+//!   Runs in parallel with rayon.
 //! - [`minmax_lttb`]: two-stage pre-selection with `minmax` followed by LTTB, matching
-//!   `tsdownsample`'s `MinMaxLTTBDownsampler`. Runs in parallel with rayon.
+//!   `tsdownsample`'s `MinMaxLTTBDownsampler` (retaining the final pre-selection bin when
+//!   `tsdownsample` drops it on `x_max >= 16384`). Runs in parallel with rayon.
 //!
 //! `NaN` handling precedence:
 //! 1. **Passthrough (`n_out >= slice_len`)**: returns every row index in the selected window
@@ -445,7 +448,9 @@ fn x_bins<X: Float>(xs: Option<&[X]>, len: usize, nb_bins: usize) -> Vec<Range<u
         let end = if b + 1 == nb_bins {
             len
         } else {
-            let edge = x0 + (b + 1) as f64 * step;
+            // Round the bin edge to `X`'s precision before partitioning, matching `tsdownsample`'s
+            // typed `searchsorted` bins on float32 coordinates.
+            let edge = X::from_f64(x0 + (b + 1) as f64 * step).to_f64();
             start + xs[start..].partition_point(|v| v.to_f64() <= edge)
         };
         bins.push(start..end);
@@ -749,6 +754,7 @@ fn argmax_area<X: Float, Y: Float>(
     const CHUNK: usize = 64;
     let dy = prev_y - avg_next_y;
     let dx = avg_next_x - prev_x;
+    let c = prev_x * avg_next_y - avg_next_x * prev_y;
     let mut best_idx = bucket.start;
     let mut best_area = -1.0_f64;
 
@@ -764,7 +770,7 @@ fn argmax_area<X: Float, Y: Float>(
                     let yb = ys[j].to_f64();
                     any_nan |= yb.is_nan();
                     let xb = s[j].to_f64();
-                    let area = ((xb - prev_x) * dy + (yb - prev_y) * dx).abs();
+                    let area = (xb * dy + yb * dx + c).abs();
                     if area > cmax {
                         cmax = area;
                     }
@@ -776,7 +782,7 @@ fn argmax_area<X: Float, Y: Float>(
                     for j in off..hi {
                         let xb = s[j].to_f64();
                         let yb = ys[j].to_f64();
-                        let area = ((xb - prev_x) * dy + (yb - prev_y) * dx).abs();
+                        let area = (xb * dy + yb * dx + c).abs();
                         if area > best_area {
                             best_area = area;
                             best_idx = j;
@@ -797,7 +803,7 @@ fn argmax_area<X: Float, Y: Float>(
                     let yb = v.to_f64();
                     any_nan |= yb.is_nan();
                     let xb = (off + k) as f64;
-                    let area = ((xb - prev_x) * dy + (yb - prev_y) * dx).abs();
+                    let area = (xb * dy + yb * dx + c).abs();
                     if area > cmax {
                         cmax = area;
                     }
@@ -809,7 +815,7 @@ fn argmax_area<X: Float, Y: Float>(
                     for (k, &v) in ys[off..hi].iter().enumerate() {
                         let xb = (off + k) as f64;
                         let yb = v.to_f64();
-                        let area = ((xb - prev_x) * dy + (yb - prev_y) * dx).abs();
+                        let area = (xb * dy + yb * dx + c).abs();
                         if area > best_area {
                             best_area = area;
                             best_idx = off + k;
@@ -1036,7 +1042,7 @@ fn downsample_inner<X: Float, Y: Float>(
     if n_out == 0 {
         return Err(Error::Invalid("n_out must be positive".into()));
     }
-    if algorithm == Algorithm::MinMaxLttb && options.minmax_ratio == 0 {
+    if options.minmax_ratio == 0 {
         return Err(Error::Invalid("minmax_ratio must be positive".into()));
     }
     let range = resolve_range(x, y.len(), options, x_validated)?;

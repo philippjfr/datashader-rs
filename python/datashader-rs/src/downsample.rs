@@ -201,3 +201,39 @@ pub fn _downsample<'py>(
 
     Ok(to_i64_array(py, indices))
 }
+
+/// Accumulate 4-lane sequential float64 sums matching `datashader_core::downsample::sum_f64`.
+#[pyfunction]
+pub fn _sum4_lanes(
+    arr: &Bound<'_, PyAny>,
+    s0: f64,
+    s1: f64,
+    s2: f64,
+    s3: f64,
+) -> PyResult<(f64, f64, f64, f64)> {
+    let mut a0 = s0;
+    let mut a1 = s1;
+    let mut a2 = s2;
+    let mut a3 = s3;
+    match FloatSlice::extract("arr", arr)? {
+        FloatSlice::F64(xa) => {
+            let xs = xa.as_slice()?;
+            for c in xs.chunks_exact(4) {
+                a0 += c[0];
+                a1 += c[1];
+                a2 += c[2];
+                a3 += c[3];
+            }
+        }
+        FloatSlice::F32(xa) => {
+            let xs = xa.as_slice()?;
+            for c in xs.chunks_exact(4) {
+                a0 += c[0] as f64;
+                a1 += c[1] as f64;
+                a2 += c[2] as f64;
+                a3 += c[3] as f64;
+            }
+        }
+    }
+    Ok((a0, a1, a2, a3))
+}

@@ -20,6 +20,7 @@ from bokeh.io import curdoc
 from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
+from holoviews.core.util import dimension_sanitizer
 from holoviews.element import Curve, Distribution, Points
 from holoviews.plotting.bokeh.chart import CurvePlot, PointPlot
 from holoviews.plotting.bokeh.element import ElementPlot
@@ -1360,14 +1361,45 @@ class DatashaderCurvePlot(CurvePlot):
         self._undecided = False
         self._session_watched = None
         self._comm_pushing = None
+        # Distinguish a genuine plot-wide source default (passed directly via params or assigned
+        # on the plot) from a per-frame option HoloViews copied from hmap.last into params.
+        if "source" in params:
+            last_el = getattr(element, "last", element)
+            last_opts = self.lookup_options(last_el, "plot").kwargs if last_el is not None else {}
+            same_as_last = False
+            if "source" in last_opts:
+                try:
+                    same_as_last = last_opts["source"] is params["source"] or bool(
+                        last_opts["source"] == params["source"]
+                    )
+                except (TypeError, ValueError):
+                    same_as_last = False
+            self._plot_default_source = None if same_as_last else params["source"]
+        else:
+            self._plot_default_source = None
+        self._applying_frame_opts = False
         super().__init__(element, plot=plot, **params)
+        self.param.watch(self._on_source_param, "source")
+
+    def _on_source_param(self, event):
+        if not self._applying_frame_opts:
+            self._plot_default_source = event.new
+
+    def _apply_plot_opts(self, plot_opts):
+        self._applying_frame_opts = True
+        try:
+            super()._apply_plot_opts(plot_opts)
+            if "source" not in plot_opts and self.source is not self._plot_default_source:
+                self.source = self._plot_default_source
+        finally:
+            self._applying_frame_opts = False
 
     def _source_for_element(self, element=None):
         if element is not None:
             opts = self.lookup_options(element, "plot").kwargs
             if "source" in opts:
                 return opts["source"]
-        return self.source
+        return self._plot_default_source
 
     @staticmethod
     def _parquet_cache_key(source, x_hint, y_hint):
@@ -1444,8 +1476,6 @@ class DatashaderCurvePlot(CurvePlot):
         src = self._source_for_element(element)
         if src is not None:
             return True
-        if "steps" in self.interpolation:
-            return False
         threshold = self.downsample_threshold
         if threshold is None:
             return False
@@ -1487,10 +1517,10 @@ class DatashaderCurvePlot(CurvePlot):
             return
         if self._undecided:
             self._undecided = False
-            mode = self._mode(frame)
+            mode = "curve" if self._curve_backend is None else self._mode(frame)
             if mode == "server":
                 self._attach_controller()
-            else:
+            elif mode != "curve":
                 self._warn_no_server(frame)
 
     def _warn_no_server(self, element):
@@ -1502,15 +1532,25 @@ class DatashaderCurvePlot(CurvePlot):
             )
 
     def _build_backend(self, element):
-        dims = element.dimensions(label=True)
+        dims = element.dimensions()
+        x_name = dims[0].name
+        y_name = dims[1].name
         pq = self._parquet(element)
         if pq is not None:
             pts, x_col, y_col = pq
-            aliases = {dims[0]: x_col, dims[1]: y_col}
-            extra = {d.label: d.name for d in element.vdims[1:] if d.name in pts.names}
+            aliases = {x_name: x_col, y_name: y_col}
+            extra = {}
+            for d in dims[2:]:
+                if d.name in aliases:
+                    continue
+                sanitized = dimension_sanitizer(d.name)
+                if d.name in pts.names:
+                    extra[d.name] = d.name
+                elif sanitized in pts.names:
+                    extra[d.name] = sanitized
             return ParquetCurveSource(pts, x_col, y_col, aliases=aliases, extra_columns=extra)
-        cols = {dim_label: _column_values(element, i) for i, dim_label in enumerate(dims)}
-        return CurveDataSource(cols, dims[0], dims[1])
+        cols = {d.name: _column_values(element, i) for i, d in enumerate(dims)}
+        return CurveDataSource(cols, x_name, y_name)
 
     def _initial_n_out(self):
         fallback = ((self.frame_height or self.height) if self.invert_axes else (self.frame_width or self.width)) or 800
@@ -1524,7 +1564,20 @@ class DatashaderCurvePlot(CurvePlot):
         if start is None or end is None:
             return None
         if _is_temporal_value(start) or _is_temporal_value(end):
-            return None if start == end else (start, end)
+            if (isinstance(start, (np.datetime64, np.timedelta64)) and bool(np.isnat(start))) or (
+                isinstance(end, (np.datetime64, np.timedelta64)) and bool(np.isnat(end))
+            ):
+                return None
+            try:
+                if start == end:
+                    return None
+                return (start, end) if start <= end else (end, start)
+            except TypeError:
+                a = np.datetime64(start) if not isinstance(start, np.timedelta64) else start
+                b = np.datetime64(end) if not isinstance(end, np.timedelta64) else end
+                if bool(np.isnat(a)) or bool(np.isnat(b)) or a == b:
+                    return None
+                return (a, b) if a <= b else (b, a)
         try:
             lo, hi = float(start), float(end)
         except (TypeError, ValueError):
@@ -1559,27 +1612,93 @@ class DatashaderCurvePlot(CurvePlot):
             out = {k: np.asarray(v)[iy] for k, v in data.items()}
             out[x_key] = xs[ix]
             return out
-        # steps-mid
-        mids = xs[:-1] + (xs[1:] - xs[:-1]) / 2
-        new_x = np.empty(2 * n, dtype=xs.dtype)
-        new_x[0] = xs[0]
-        new_x[1:-1:2] = mids
-        new_x[2:-1:2] = mids
-        new_x[-1] = xs[-1]
+        # steps-mid: preserve sub-unit midpoints for integers (float64) and datetimes (ns).
+        if xs.dtype.kind == "M":
+            xs_mid = xs.astype("datetime64[ns]")
+            mids = xs_mid[:-1] + (xs_mid[1:] - xs_mid[:-1]) // 2
+            new_x = np.empty(2 * n, dtype=xs_mid.dtype)
+            new_x[0] = xs_mid[0]
+            new_x[1:-1:2] = mids
+            new_x[2:-1:2] = mids
+            new_x[-1] = xs_mid[-1]
+        elif xs.dtype.kind in "iu":
+            xs_f = xs.astype(np.float64)
+            mids = xs_f[:-1] + (xs_f[1:] - xs_f[:-1]) / 2.0
+            new_x = np.empty(2 * n, dtype=np.float64)
+            new_x[0] = xs_f[0]
+            new_x[1:-1:2] = mids
+            new_x[2:-1:2] = mids
+            new_x[-1] = xs_f[-1]
+        else:
+            mids = xs[:-1] + (xs[1:] - xs[:-1]) / 2
+            new_x = np.empty(2 * n, dtype=mids.dtype)
+            new_x[0] = xs[0]
+            new_x[1:-1:2] = mids
+            new_x[2:-1:2] = mids
+            new_x[-1] = xs[-1]
         iy = np.repeat(np.arange(n, dtype=np.int64), 2)
         out = {k: np.asarray(v)[iy] for k, v in data.items()}
         out[x_key] = new_x
         return out
 
+    def _finalize_curve_data(
+        self, data, x_name, y_name, dim_names, interpolation, *, has_hover=None, overlay_dims=None
+    ):
+        """Apply step interpolation and add HoloViews hover aliases and overlay_dims."""
+        data = self._apply_step_interpolation(data, x_name, y_name, interpolation)
+        out = {x_name: data[x_name], y_name: data[y_name]}
+        if has_hover is None:
+            has_hover = "hover" in self.handles
+        if overlay_dims is None:
+            overlay_dims = self.overlay_dims
+        if has_hover:
+            for d_name in dim_names:
+                if d_name not in data:
+                    continue
+                sanitized = dimension_sanitizer(d_name)
+                if sanitized not in out:
+                    out[sanitized] = data[d_name]
+        else:
+            for d_name in dim_names[2:]:
+                if d_name in data and d_name not in out:
+                    out[d_name] = data[d_name]
+        if overlay_dims and x_name in out:
+            n_rows = len(out[x_name])
+            for k, v in overlay_dims.items():
+                sanitized = dimension_sanitizer(k.name)
+                if sanitized not in out:
+                    out[sanitized] = [v] * n_rows
+        return self._postprocess_data(out)
+
     def get_data(self, element, ranges, style):
         mode = self._mode(element)
         if mode == "curve":
             self._curve_backend = None
+            self._curve_parquet = None
+            self._curve_parquet_source = None
+            self._undecided = False
+            self._curve_generation += 1
             return super().get_data(element, ranges, style)
-        dims = element.dimensions(label=True)
+        dims = element.dimensions()
+        dim_names = [d.name for d in dims]
         xidx, yidx = (1, 0) if self.invert_axes else (0, 1)
-        mapping = {"x": dims[xidx], "y": dims[yidx]}
-        backend = self._build_backend(element)
+        mapping = {"x": dim_names[xidx], "y": dim_names[yidx]}
+        is_parquet = self._source_for_element(element) is not None
+        try:
+            backend = self._build_backend(element)
+        except (ValueError, TypeError) as err:
+            if is_parquet:
+                raise
+            # Keep automatically intercepted in-memory curves (e.g. descending/unsorted x or
+            # categorical axes) working by falling back to standard CurvePlot.
+            self._warn_once(
+                "curve_fallback",
+                f"Falling back to standard CurvePlot for this curve ({err}).",
+            )
+            self._curve_backend = None
+            self._undecided = False
+            self._curve_generation += 1
+            return super().get_data(element, ranges, style)
         self._curve_backend = backend
         self._curve_generation += 1
         if mode == "static" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
@@ -1591,12 +1710,12 @@ class DatashaderCurvePlot(CurvePlot):
             algorithm=self.algorithm,
             minmax_ratio=self.minmax_ratio,
         )
-        data = self._apply_step_interpolation(data, dims[0], dims[1], self.interpolation)
+        data = self._finalize_curve_data(data, dim_names[0], dim_names[1], dim_names, self.interpolation)
         return data, mapping, style
 
     def _init_glyph(self, plot, mapping, properties):
         renderer, glyph = super()._init_glyph(plot, mapping, properties)
-        mode = self._mode(self.current_frame)
+        mode = "curve" if self._curve_backend is None else self._mode(self.current_frame)
         self._undecided = mode == "pending"
         if mode == "server":
             self._attach_controller()
@@ -1642,9 +1761,13 @@ class DatashaderCurvePlot(CurvePlot):
 
         backend = self._curve_backend
         interpolation = self.interpolation
-        dims = self.current_frame.dimensions(label=True) if self.current_frame is not None else None
-        x_key = dims[0] if dims else None
-        y_key = dims[1] if dims else None
+        dims = self.current_frame.dimensions() if self.current_frame is not None else ()
+        dim_names = [d.name for d in dims]
+        x_key = dim_names[0] if len(dim_names) >= 2 else None
+        y_key = dim_names[1] if len(dim_names) >= 2 else None
+        has_hover = "hover" in self.handles
+        overlay_dims = dict(self.overlay_dims)
+        plot_ref = weakref.ref(self)
 
         def answer(req):
             data = backend.downsample(
@@ -1653,8 +1776,19 @@ class DatashaderCurvePlot(CurvePlot):
                 algorithm=req["algorithm"],
                 minmax_ratio=req["minmax_ratio"],
             )
+            p_obj = plot_ref()
+            if p_obj is not None and x_key is not None:
+                return p_obj._finalize_curve_data(
+                    data,
+                    x_key,
+                    y_key,
+                    dim_names,
+                    interpolation,
+                    has_hover=has_hover,
+                    overlay_dims=overlay_dims,
+                )
             if x_key is not None and "steps" in interpolation:
-                data = DatashaderCurvePlot._apply_step_interpolation(data, x_key, y_key, interpolation)
+                return DatashaderCurvePlot._apply_step_interpolation(data, x_key, y_key, interpolation)
             return data
 
         controller.on_downsample_request(answer, background=True, unlocked=_panel_unlocked())
@@ -1673,7 +1807,8 @@ class DatashaderCurvePlot(CurvePlot):
 
     def _update_glyph(self, renderer, properties, mapping, glyph, source, data):
         super()._update_glyph(renderer, properties, mapping, glyph, source, data)
-        mode = self._mode(self.current_frame)
+        mode = "curve" if self._curve_backend is None else self._mode(self.current_frame)
+        self._undecided = mode == "pending"
         if mode == "server":
             self._attach_controller()
         elif mode != "pending":

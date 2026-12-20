@@ -95,40 +95,59 @@ def measure_curve(n: int, algorithm: str, n_out: int, axis: str = "float64") -> 
                     for label, lo, hi in views:
                         # Measure inside the browser:
                         # - rpc_ms: request sent -> response received (DatashaderCurveView.stats.last_ms)
-                        # - resp_ms: x_range.setv -> response received (includes 50 ms debounce)
-                        # - redraw_ms: x_range.setv -> matching rendered frame painted (2x rAF after data update)
+                        # - resp_ms: x_range.setv -> matching response received (includes 50 ms debounce)
+                        # - redraw_ms: x_range.setv -> Bokeh PlotView.repainted after source.data updates + rAF
                         info = page.evaluate(
                             """([a, b]) => new Promise((resolve, reject) => {
                                 const pv = Object.values(window.Bokeh.index.roots)[0]
                                 const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
-                                const prev = cv.stats.responses
-                                const deadline = performance.now() + 20000
+                                const gen = cv.model.generation
+                                let target_id = null
+                                let settled = false
+                                const deadline = setTimeout(() => {
+                                    if (!settled) {
+                                        settled = true
+                                        reject(new Error('timed out waiting for matching curve repaint'))
+                                    }
+                                }, 20000)
+                                const on_req = () => {
+                                    const req = cv.model.downsample_request
+                                    if (req != null && req.generation === gen
+                                        && Math.abs(req.x_range[0] - Math.min(a, b)) <= 1e-6 * Math.max(1, Math.abs(a))
+                                        && Math.abs(req.x_range[1] - Math.max(a, b)) <= 1e-6 * Math.max(1, Math.abs(b))) {
+                                        target_id = req.id
+                                    }
+                                }
+                                let resp_ms = null
+                                let rpc_ms = null
+                                const on_repaint = () => {
+                                    if (settled || resp_ms == null) return
+                                    settled = true
+                                    clearTimeout(deadline)
+                                    pv.repainted.disconnect(on_repaint)
+                                    cv.model.properties.downsample_request.change.disconnect(on_req)
+                                    cv.model.properties.downsample_response.change.disconnect(on_resp)
+                                    requestAnimationFrame(() => {
+                                        resolve({
+                                            rpc_ms,
+                                            resp_ms,
+                                            redraw_ms: performance.now() - t0,
+                                            pts: cv.model.source.data.x.length,
+                                        })
+                                    })
+                                }
+                                const on_resp = () => {
+                                    if (settled || target_id == null) return
+                                    if (cv.stats.last_response_id === target_id) {
+                                        resp_ms = performance.now() - t0
+                                        rpc_ms = cv.stats.last_ms
+                                        pv.repainted.connect(on_repaint)
+                                    }
+                                }
+                                cv.model.properties.downsample_request.change.connect(on_req)
+                                cv.model.properties.downsample_response.change.connect(on_resp)
                                 const t0 = performance.now()
                                 pv.model.x_range.setv({start: a, end: b})
-                                function poll() {
-                                    if (cv.stats.responses > prev) {
-                                        const resp_ms = performance.now() - t0
-                                        const rpc_ms = cv.stats.last_ms
-                                        requestAnimationFrame(() => {
-                                            requestAnimationFrame(() => {
-                                                const redraw_ms = performance.now() - t0
-                                                resolve({
-                                                    rpc_ms,
-                                                    resp_ms,
-                                                    redraw_ms,
-                                                    pts: cv.model.source.data.x.length,
-                                                })
-                                            })
-                                        })
-                                        return
-                                    }
-                                    if (performance.now() > deadline) {
-                                        reject(new Error('timed out waiting for curve response'))
-                                        return
-                                    }
-                                    setTimeout(poll, 1)
-                                }
-                                poll()
                             })""",
                             [lo, hi],
                         )

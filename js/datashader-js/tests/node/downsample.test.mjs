@@ -121,7 +121,58 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
       ds.downsample(badX, badX, 10, { xRange: [14, 16], backend }),
       /sorted/,
     );
-    await assert.rejects(ds.downsample(x, y, 0, { backend }), /positive/);
+    await assert.rejects(ds.downsample(x, y, 0, { backend }), /integer|positive/);
+    // Finding 12: consistent option validation across CPU, WASM and worker.
+    await assert.rejects(
+      ds.downsample(Float64Array.of(0, 1, 2), Float64Array.of(0, 1, 2), 2 ** 32, { backend }),
+      /integer/,
+    );
+    await assert.rejects(
+      ds.downsample(Float64Array.of(0, 1, 2, 3), Float64Array.of(0, 1, 2, 3), 3, {
+        algorithm: 'lttb',
+        minmaxRatio: 1.5,
+        backend,
+      }),
+      /integer/,
+    );
+    await assert.rejects(
+      ds.downsample(Float64Array.of(0, 1, 2, 3), Float64Array.of(0, 1, 2, 3), 3, {
+        algorithm: 'lttb',
+        minmaxRatio: 0,
+        backend,
+      }),
+      /integer|positive/,
+    );
+
+    // Finding 11: collinear LTTB, f32 bin precision, and x=i**4 MinMaxLTTB golden parity.
+    const x8 = Float64Array.from({ length: 8 }, (_, i) => i);
+    const y8 = Float64Array.from({ length: 8 }, (_, i) => i * 0.1);
+    assert.deepEqual(
+      Array.from(await ds.downsample(x8, y8, 4, { algorithm: 'lttb', backend })),
+      [0, 3, 4, 7],
+      `${backend} collinear lttb`,
+    );
+    const x9f = Float32Array.from({ length: 9 }, (_, i) => i * 0.1);
+    const y9f = Float32Array.from({ length: 9 }, (_, i) => Math.sin(i));
+    assert.deepEqual(
+      Array.from(await ds.downsample(x9f, y9f, 8, { algorithm: 'minmax', backend })),
+      [0, 2, 3, 4, 5, 6, 7, 8],
+      `${backend} f32 minmax (9, 8)`,
+    );
+    const x17f = Float32Array.from({ length: 17 }, (_, i) => i * 0.1);
+    const y17f = Float32Array.from({ length: 17 }, (_, i) => Math.sin(i));
+    assert.deepEqual(
+      Array.from(await ds.downsample(x17f, y17f, 16, { algorithm: 'm4', backend })),
+      [0, 2, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      `${backend} f32 m4 (17, 16)`,
+    );
+    const x41 = Float64Array.from({ length: 41 }, (_, i) => i ** 4);
+    const y41 = Float64Array.from({ length: 41 }, (_, i) => Math.sin(i));
+    assert.deepEqual(
+      Array.from(await ds.downsample(x41, y41, 8, { algorithm: 'minmax-lttb', backend })),
+      [0, 20, 23, 27, 30, 33, 36, 40],
+      `${backend} minmax-lttb i**4`,
+    );
 
     // Finding 3: rounded-tail interior NaN and inf/-inf without panicking.
     const yTail = Float64Array.from({ length: 17 }, (_, i) => (i === 15 ? NaN : i));

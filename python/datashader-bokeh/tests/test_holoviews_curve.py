@@ -524,11 +524,21 @@ def test_invert_axes_steps_and_holomap_zoomed_frame_change(session_doc):
     assert ctrl_inv.invert_axes is True
     assert plot_inv.handles["source"].data["x"][-1] == pytest.approx(9999.0)
 
-    # 2. steps-post above threshold falls back to CurvePlot so step vertices are preserved (2*n - 1).
-    steps = hv.Curve((x[:500], y[:500]), "x", "y").opts(downsample_threshold=100, interpolation="steps-post")
+    # 2. steps-post / steps-mid above threshold stay on the server, downsample first, and step-expand.
+    steps = hv.Curve((x[:500], y[:500]), "x", "y").opts(downsample_threshold=100, n_out=50, interpolation="steps-post")
     plot_steps = served_plot(steps, session_doc)
-    assert curve_controllers(plot_steps) == []
-    assert len(plot_steps.handles["source"].data["x"]) == 2 * 500 - 1
+    (ctrl_steps,) = curve_controllers(plot_steps)
+    ctrl_steps._downsample_background = False
+    assert len(plot_steps.handles["source"].data["x"]) == 2 * 50 - 1
+    ctrl_steps._answer(dict(id=1, generation=ctrl_steps.generation, x_range=[100.0, 200.0], n_out=20, algorithm="lttb"))
+    assert len(ctrl_steps.downsample_response["data"]["x"]) == 2 * 20 - 1
+
+    steps_mid = hv.Curve((x[:500], y[:500]), "x", "y").opts(
+        downsample_threshold=100, n_out=50, interpolation="steps-mid"
+    )
+    plot_mid = served_plot(steps_mid, session_doc)
+    assert len(curve_controllers(plot_mid)) == 1
+    assert len(plot_mid.handles["source"].data["x"]) == 2 * 50
 
     # 3. HoloMap frame change while zoomed to (100, 120) samples (100, 120) and bumps generation.
     hmap = hv.HoloMap(
@@ -745,6 +755,425 @@ def test_browser_invert_axes_queries_y_range(browser, tmp_path):
                 }""",
                 timeout=15000,
             )
+            assert not page.errors
+        finally:
+            page.close()
+
+
+@needs_rs
+def test_mixed_holomap_inmemory_and_parquet_both_orders(session_doc, tmp_path):
+    # Finding 1: mixed HoloMap (small in-memory frame + Parquet frame) must not inherit
+    # the other frame's Parquet source in either frame order, without needing source=None.
+    rs = pytest.importorskip("datashader_rs")
+    x = np.arange(100.0, dtype=np.float64)
+    p = tmp_path / "mixed.parquet"
+    rs.write_parquet(p, x, x + 101.0, names=("x", "y"), order="none")
+
+    # Order A: frame 0 in-memory (y = x + 1), frame 1 Parquet (y = x + 101).
+    hm_a = hv.HoloMap(
+        {
+            0: hv.Curve((x, x + 1.0), "x", "y"),
+            1: hv.Curve((np.empty(0), np.empty(0)), "x", "y").opts(source=(str(p), "x", "y"), n_out=50),
+        },
+        kdims="i",
+    )
+    plot_a = served_plot(hm_a, session_doc)
+    assert plot_a.handles["source"].data["y"][0] == pytest.approx(1.0)
+    assert curve_controllers(plot_a) == []
+    assert plot_a._curve_parquet is None
+
+    plot_a.update((1,))
+    assert plot_a.handles["source"].data["y"][0] == pytest.approx(101.0)
+    assert len(curve_controllers(plot_a)) == 1
+
+    plot_a.update((0,))
+    assert plot_a.handles["source"].data["y"][0] == pytest.approx(1.0)
+    assert curve_controllers(plot_a) == []
+    assert plot_a._curve_parquet is None
+    assert plot_a._curve_backend is None
+
+    # Order B: frame 0 Parquet (y = x + 101), frame 1 in-memory (y = x + 1).
+    hm_b = hv.HoloMap(
+        {
+            0: hv.Curve((np.empty(0), np.empty(0)), "x", "y").opts(source=(str(p), "x", "y"), n_out=50),
+            1: hv.Curve((x, x + 1.0), "x", "y"),
+        },
+        kdims="i",
+    )
+    plot_b = served_plot(hm_b, session_doc)
+    assert plot_b.handles["source"].data["y"][0] == pytest.approx(101.0)
+    assert len(curve_controllers(plot_b)) == 1
+
+    plot_b.update((1,))
+    assert plot_b.handles["source"].data["y"][0] == pytest.approx(1.0)
+    assert curve_controllers(plot_b) == []
+    assert plot_b._curve_parquet is None
+
+    plot_b.update((0,))
+    assert plot_b.handles["source"].data["y"][0] == pytest.approx(101.0)
+    assert len(curve_controllers(plot_b)) == 1
+
+    # Genuine plot-wide default via HoloMap .opts(source=...) still applies to all frames.
+    hm_wide = hv.HoloMap(
+        {0: hv.Curve((np.empty(0), np.empty(0)), "x", "y"), 1: hv.Curve((np.empty(0), np.empty(0)), "x", "y")},
+        kdims="i",
+    ).opts(source=(str(p), "x", "y"), n_out=50)
+    plot_w = served_plot(hm_wide, session_doc)
+    assert plot_w.handles["source"].data["y"][0] == pytest.approx(101.0)
+    plot_w.update((1,))
+    assert plot_w.handles["source"].data["y"][0] == pytest.approx(101.0)
+
+
+@needs_rs
+def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
+    # Finding 2: MinMax edge-preserving adapter must never connect finite points across a NaN.
+    from datashader_bokeh.curve import CurveDataSource
+
+    rs = pytest.importorskip("datashader_rs")
+    x = np.arange(5.0, dtype=np.float64)
+    y = np.array([0.0, 1.0, np.nan, 3.0, 4.0], dtype=np.float64)
+    mem = CurveDataSource({"x": x, "y": y}, "x", "y")
+
+    p = tmp_path / "mm_gap.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=2, order="none")
+    pq_unsplit = ParquetCurveSource(rs.read_parquet(p), "x", "y", batch_rows=1024)
+
+    # Also test a large enough file to exercise the streamed (> batch_rows) Parquet path.
+    n_big = 2048
+    xb = np.arange(n_big, dtype=np.float64)
+    yb = np.arange(n_big, dtype=np.float64)
+    yb[1024] = np.nan
+    pb = tmp_path / "mm_gap_big.parquet"
+    rs.write_parquet(pb, xb, yb, names=("x", "y"), row_group_rows=512, order="none")
+    pq_streamed = ParquetCurveSource(rs.read_parquet(pb), "x", "y", batch_rows=1024)
+    mem_big = CurveDataSource({"x": xb, "y": yb}, "x", "y")
+
+    for src in (mem, pq_unsplit):
+        for n_out in (2, 3, 4, 5):
+            out = src.downsample(x_range=None, n_out=n_out, algorithm="minmax")
+            xs, ys = out["x"], out["y"]
+            assert len(xs) <= n_out
+            assert np.all(np.diff(xs) > 0)
+            has_left = bool(np.any((xs < 2.0) & ~np.isnan(ys)))
+            has_right = bool(np.any((xs > 2.0) & ~np.isnan(ys)))
+            has_break = bool(np.any(np.isnan(ys)))
+            if has_left and has_right:
+                assert has_break, f"n_out={n_out} bridged across NaN: xs={xs}, ys={ys}"
+            if n_out == 2:
+                assert not (has_left and has_right), f"n_out=2 must omit one side, got xs={xs}"
+            else:
+                assert has_left and has_right and has_break, f"n_out={n_out} lost a side or break: xs={xs}"
+
+    for n_out in (2, 3, 4, 5):
+        out_m = mem_big.downsample(x_range=None, n_out=n_out, algorithm="minmax")
+        out_s = pq_streamed.downsample(x_range=None, n_out=n_out, algorithm="minmax")
+        np.testing.assert_array_equal(out_s["x"], out_m["x"])
+        np.testing.assert_array_equal(np.isnan(out_s["y"]), np.isnan(out_m["y"]))
+
+
+@needs_rs
+def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
+    # Findings 3 & 4: boundary NaNs must not retain batch arrays; streamed Parquet must match
+    # unsplit exactly across concentrated gaps, uneven row groups, and all 4 algorithms.
+    import gc
+
+    rs = pytest.importorskip("datashader_rs")
+    n = 10_240
+    x = np.arange(n, dtype=np.float64)
+
+    # 1. Finding 3: boundary NaNs at every batch edge must keep peak live read buffers bounded.
+    y_bnd = np.sin(x)
+    y_bnd[1023::1024] = np.nan
+    p_bnd = tmp_path / "bnd_nan.parquet"
+    rs.write_parquet(p_bnd, x, y_bnd, names=("x", "y"), row_group_rows=512, order="none")
+    pts_bnd = rs.read_parquet(p_bnd)
+
+    live_refs = []
+    peak_live = 0
+    orig_read = pts_bnd.read
+
+    def tracked_read(name, groups=None):
+        nonlocal peak_live
+        arr = orig_read(name, groups)
+
+        # Wrap returned array in a trackable subclass or track base array via weakref.
+        # numpy.ndarray doesn't support weakrefs directly; track a tiny wrapper referencing arr
+        # only through a sidecar or check gc.get_referrers? Even simpler: subclass ndarray!
+        class _TrackedArray(np.ndarray):
+            pass
+
+        tracked = arr.view(_TrackedArray)
+        live_refs.append(weakref.ref(tracked))
+        gc.collect()
+        alive = sum(1 for r in live_refs if r() is not None)
+        peak_live = max(peak_live, alive)
+        return tracked
+
+    pts_bnd.read = tracked_read
+    split_bnd = ParquetCurveSource(pts_bnd, "x", "y", batch_rows=1024)
+    out_bnd = split_bnd.downsample(x_range=None, n_out=1000, algorithm="lttb", minmax_ratio=20)
+    assert len(out_bnd["x"]) == 1000
+    # 10 batches = 20 x/y reads per pass; peak live read buffers must stay <= 4 (never 20).
+    assert peak_live <= 4, f"boundary NaNs retained {peak_live} batch buffers simultaneously"
+
+    # 2. Finding 4: concentrated gaps (300 breaks in first 600 rows) retain all 300 breaks and
+    # match unsplit output index-for-index across all four algorithms.
+    y_conc = np.sin(x)
+    y_conc[1:601:2] = np.nan
+    p_conc = tmp_path / "conc_gaps.parquet"
+    rs.write_parquet(p_conc, x, y_conc, names=("x", "y"), row_group_rows=512, order="none")
+    pts_conc = rs.read_parquet(p_conc)
+    split_conc = ParquetCurveSource(pts_conc, "x", "y", batch_rows=1024)
+    unsplit_conc = ParquetCurveSource(pts_conc, "x", "y", batch_rows=11_000)
+
+    for alg in ("lttb", "minmax", "m4", "minmax-lttb"):
+        got = split_conc.downsample(x_range=None, n_out=1000, algorithm=alg)
+        want = unsplit_conc.downsample(x_range=None, n_out=1000, algorithm=alg)
+        assert np.count_nonzero(np.isnan(got["y"])) == 300, f"{alg} lost interior breaks"
+        np.testing.assert_array_equal(got["x"], want["x"])
+        np.testing.assert_array_equal(np.isnan(got["y"]), np.isnan(want["y"]))
+
+    # 3. Finding 4: gap-free series with uneven row groups matches unsplit exactly for all 4 algorithms.
+    y_clean = np.sin(x * 0.03) + 0.4 * np.cos(x * 0.17)
+    p_clean = tmp_path / "clean_uneven.parquet"
+    rs.write_parquet(p_clean, x, y_clean, names=("x", "y"), row_group_rows=700, order="none")
+    pts_clean = rs.read_parquet(p_clean)
+    split_clean = ParquetCurveSource(pts_clean, "x", "y", batch_rows=1024)
+    unsplit_clean = ParquetCurveSource(pts_clean, "x", "y", batch_rows=11_000)
+    for alg in ("lttb", "minmax", "m4", "minmax-lttb"):
+        got = split_clean.downsample(x_range=None, n_out=1000, algorithm=alg)
+        want = unsplit_clean.downsample(x_range=None, n_out=1000, algorithm=alg)
+        np.testing.assert_array_equal(got["x"], want["x"], err_msg=f"{alg} split vs unsplit mismatch")
+
+
+@needs_rs
+def test_descending_curve_falls_back_cleanly_after_register(session_doc, tmp_path):
+    # Finding 7: registering DatashaderCurvePlot must not break existing large descending/unsorted
+    # in-memory curves; raw kernels and explicit unsorted Parquet remain strict.
+    rs = pytest.importorskip("datashader_rs")
+    n = 100_001
+    x_desc = np.arange(n, 0, -1, dtype=np.float64)
+    y = np.sin(x_desc * 0.01)
+
+    curve = hv.Curve((x_desc, y), "x", "y")
+    plot = served_plot(curve, session_doc)
+    assert curve_controllers(plot) == []
+    assert len(plot.handles["source"].data["x"]) == n
+    assert plot.handles["source"].data["x"][0] == pytest.approx(float(n))
+
+    # Raw kernel remains strict.
+    with pytest.raises(ValueError, match="sorted"):
+        rs.lttb(x_desc, y, 100)
+
+    # Explicit unsorted Parquet source remains strict.
+    p = tmp_path / "unsorted.parquet"
+    rs.write_parquet(p, x_desc[:2000], y[:2000], names=("x", "y"), row_group_rows=500, order="none")
+    with pytest.raises(ValueError, match="sorted"):
+        served_plot(hv.Curve((np.empty(0), np.empty(0)), "x", "y").opts(source=(str(p), "x", "y")), session_doc)
+
+
+@needs_rs
+def test_hover_sanitized_fields_and_overlay_dims(session_doc):
+    # Finding 8: tooltip fields needing sanitization and NdOverlay dims must exist in CDS on
+    # both initial render and live zoom responses.
+    import re
+
+    n = 10_000
+    x = np.arange(n, dtype=np.float64)
+    y = np.sin(x * 0.05)
+    hover_id = 2.0 * x
+    curve = hv.Curve((x, y, hover_id), "Elapsed time", ["Signal", "Hover ID"]).opts(
+        tools=["hover"], downsample_threshold=100, n_out=50
+    )
+    plot = served_plot(curve, session_doc)
+    (ctrl,) = curve_controllers(plot)
+    ctrl._downsample_background = False
+
+    tooltips = plot.handles["hover"].tooltips
+    requested_fields = {m.group(1) for _, spec in tooltips for m in re.finditer(r"@\{([^}]+)\}", spec)}
+    assert {"Elapsed_time", "Signal", "Hover_ID"}.issubset(requested_fields)
+
+    # Initial render supplies all sanitized tooltip fields aligned to selected rows.
+    init_data = plot.handles["source"].data
+    assert requested_fields.issubset(init_data.keys())
+    np.testing.assert_array_equal(init_data["Elapsed_time"], init_data["Elapsed time"])
+    np.testing.assert_array_equal(init_data["Hover_ID"], 2.0 * init_data["Elapsed time"])
+
+    # Live zoom response also supplies all sanitized tooltip fields.
+    ctrl._answer(dict(id=1, generation=ctrl.generation, x_range=[1000.0, 2000.0], n_out=40, algorithm="lttb"))
+    live_data = ctrl.downsample_response["data"]
+    assert requested_fields.issubset(live_data.keys())
+    np.testing.assert_array_equal(live_data["Elapsed_time"], live_data["Elapsed time"])
+    np.testing.assert_array_equal(live_data["Hover_ID"], 2.0 * live_data["Elapsed time"])
+
+    # NdOverlay with spaced kdim supplies overlay_dims column on initial and live responses.
+    ov = hv.NdOverlay(
+        {
+            "Series A": hv.Curve((x, y), "Elapsed time", "Signal").opts(
+                tools=["hover"], downsample_threshold=100, n_out=40
+            )
+        },
+        kdims=["Group name"],
+    )
+    ov_plot = served_plot(ov, session_doc)
+    sub = next(iter(ov_plot.subplots.values()))
+    (ov_ctrl,) = curve_controllers(sub)
+    ov_ctrl._downsample_background = False
+    assert "Group_name" in sub.handles["source"].data
+    assert sub.handles["source"].data["Group_name"][0] == "Series A"
+    ov_ctrl._answer(dict(id=1, generation=ov_ctrl.generation, x_range=[100.0, 500.0], n_out=25, algorithm="lttb"))
+    assert "Group_name" in ov_ctrl.downsample_response["data"]
+    assert len(ov_ctrl.downsample_response["data"]["Group_name"]) == len(ov_ctrl.downsample_response["data"]["Signal"])
+
+
+@needs_rs
+def test_temporal_bounds_precision_and_inverted_holomap_switch(session_doc):
+    # Finding 9:
+    # 1. 1 ms datetime64[ns] samples starting at 2025-01-01 preserve both neighbours from Bokeh ms floats.
+    from datashader_bokeh.curve import CurveDataSource, _convert_x_range
+
+    t0 = np.datetime64("2025-01-01T00:00:00", "ns")
+    ts_ns = t0 + np.arange(30, dtype=np.int64) * np.timedelta64(1, "ms")
+    y_ns = np.arange(30, dtype=np.float64)
+    cds_ns = CurveDataSource({"t": ts_ns, "y": y_ns}, "t", "y")
+    out_ns = cds_ns.downsample(x_range=(1735689600003.0, 1735689600013.0), n_out=30, algorithm="lttb")
+    np.testing.assert_array_equal(out_ns["y"], np.arange(2.0, 15.0))
+
+    # 2. datetime64[s] bounds 1500..2500 ms with neighbors=False return only [2], not [1, 2].
+    ts_s = np.arange(0, 5, dtype="datetime64[s]")
+    cds_s = CurveDataSource({"t": ts_s, "y": np.arange(5.0)}, "t", "y")
+    xr_s = _convert_x_range(ts_s.dtype, (1500.0, 2500.0))
+    assert cds_s._prepared_x.visible_range(xr_s, neighbors=False) == (2, 3)
+
+    # 3. Two-frame datetime64[ms] HoloMap with invert_xaxis=True switches frames cleanly.
+    t_ms = np.datetime64("2025-01-01T00:00:00", "ms") + np.arange(1000, dtype=np.int64) * np.timedelta64(100, "ms")
+    hm = hv.HoloMap(
+        {
+            i: hv.Curve((t_ms, np.sin(np.arange(1000.0)) + i * 5.0), "t", "y").opts(
+                downsample_threshold=100, n_out=50, invert_xaxis=True
+            )
+            for i in range(2)
+        },
+        kdims="i",
+    )
+    plot = served_plot(hm, session_doc)
+    plot.update((1,))
+    assert len(plot.handles["source"].data["y"]) == 50
+
+
+@needs_rs
+def test_browser_late_response_dropped_and_no_cds_upload(browser, tmp_path):
+    # Findings 5 & 6:
+    # - A late response for [10000, 20000] arriving during the debounce of a pan to [90000, 100000]
+    #   must be dropped as stale without blanking the new viewport.
+    # - Accepted responses must repaint the line without uploading source.data back to Python.
+    app = tmp_path / "stale_ws_app"
+    app.mkdir()
+    (app / "main.py").write_text(
+        textwrap.dedent("""
+        import time
+        import numpy as np
+        from bokeh.plotting import curdoc, figure
+        from datashader_bokeh.curve import CurveDataSource, add_curve
+
+        n = 100_000
+        x = np.arange(n, dtype=np.float64)
+        y = np.sin(x * 0.001)
+        p = figure(width=600, height=300, x_range=(0, n - 1))
+        line, ctrl = add_curve(p, {"x": x, "y": y}, "x", "y", server_threshold=100, n_out=200)
+        src = CurveDataSource({"x": x, "y": y}, "x", "y")
+
+        def delayed_answer(req):
+            # Delay responses for the [10000, 20000] range so a pan to [90000, 100000] overtakes it.
+            lo, hi = req["x_range"]
+            if 9000.0 <= lo <= 11000.0 and 19000.0 <= hi <= 21000.0:
+                time.sleep(0.25)
+            return src.downsample(
+                x_range=req["x_range"],
+                n_out=req["n_out"],
+                algorithm=req["algorithm"],
+                minmax_ratio=req["minmax_ratio"],
+            )
+
+        ctrl.on_downsample_request(delayed_answer, background=True)
+        curdoc().add_root(p)
+        """)
+    )
+    with bokeh_serve(app) as (url, _):
+        page = open_raw(browser, url)
+        outbound_frames = []
+
+        def on_ws(ws):
+            ws.on("framesent", lambda payload: outbound_frames.append(payload))
+
+        page.on("websocket", on_ws)
+        try:
+            page.goto(url, wait_until="domcontentloaded")
+            page.wait_for_function(
+                """() => {
+                    const pv = Object.values(window.Bokeh?.index?.roots ?? {})[0]
+                    if (!pv?.renderer_views) return false
+                    const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
+                    return cv != null && cv.stats.responses >= 1
+                }""",
+                timeout=15000,
+            )
+            outbound_frames.clear()
+
+            # Pan to [10000, 20000] (server delays 250ms), wait until request is sent, then pan to
+            # [90000, 100000] ~200ms after sending so response 1 arrives during the new 50ms debounce.
+            result = page.evaluate("""() => new Promise((resolve) => {
+                const pv = Object.values(window.Bokeh.index.roots)[0]
+                const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
+                const saw_wrong = []
+                const check_data = () => {
+                    const xs = cv.model.source.data.x
+                    if (xs && xs.length > 0 && xs[0] >= 9900 && xs[0] <= 10100) {
+                        saw_wrong.push(xs[0])
+                    }
+                }
+                cv.model.source.properties.data.change.connect(check_data)
+                const req0 = cv.stats.requests
+                pv.model.x_range.setv({start: 10000, end: 20000})
+                const waitSent = () => {
+                    if (cv.stats.requests > req0) {
+                        setTimeout(() => {
+                            const respBefore = cv.stats.responses
+                            pv.model.x_range.setv({start: 90000, end: 100000})
+                            const waitDone = () => {
+                                const xs = cv.model.source.data.x
+                                if (cv.stats.responses > respBefore && xs && xs[0] >= 89990 && xs[xs.length - 1] <= 100010) {
+                                    resolve({
+                                        stale: cv.stats.stale,
+                                        saw_wrong,
+                                        first_x: xs[0],
+                                        last_x: xs[xs.length - 1],
+                                        len: xs.length,
+                                    })
+                                    return
+                                }
+                                setTimeout(waitDone, 10)
+                            }
+                            waitDone()
+                        }, 200)
+                        return
+                    }
+                    setTimeout(waitSent, 5)
+                }
+                waitSent()
+            })""")
+            assert result["saw_wrong"] == [], f"Late response overwrote viewport: {result}"
+            assert result["stale"] >= 1, f"Late response was not counted as stale: {result}"
+            assert result["first_x"] == pytest.approx(89999.0)
+            assert result["last_x"] == pytest.approx(100000.0) or result["last_x"] == pytest.approx(99999.0)
+            assert result["len"] == 200
+
+            # Finding 6: verify no outbound PATCH-DOC uploaded ColumnDataSource.data back to Python.
+            text_frames = [f for f in outbound_frames if isinstance(f, str)]
+            binary_frames = [f for f in outbound_frames if isinstance(f, (bytes, bytearray))]
+            cds_uploads = [f for f in text_frames if '"attr":"data"' in f or '"attr": "data"' in f]
+            assert cds_uploads == [], f"Browser uploaded source.data back to Python: {cds_uploads}"
+            assert binary_frames == [], f"Unexpected binary WebSocket upload frames: {len(binary_frames)}"
             assert not page.errors
         finally:
             page.close()

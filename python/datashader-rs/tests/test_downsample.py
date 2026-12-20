@@ -1,5 +1,7 @@
 """Parity, edge-case and HoloViews integration tests for 1D downsampling."""
 
+import sys
+
 import datashader_rs as dsr
 import datashader_rs.holoviews as dshv
 import numpy as np
@@ -7,46 +9,29 @@ import pandas as pd
 import pytest
 
 
-def _hv_numpy_lttb(x, y, n_out):
-    """HoloViews' pure-numpy LTTB reference implementation."""
-    n = len(y)
-    block_size = (n - 2) / (n_out - 2)
-    offset = np.arange(start=1, stop=n, step=block_size).astype(np.int64)
-    out = np.empty(n_out, dtype=np.int64)
-    out[0] = 0
-    out[-1] = n - 1
-    a = 0
-    for i in range(n_out - 3):
-        o0, o1, o2 = offset[i], offset[i + 1], offset[i + 2]
-        avg_x = x[o1:o2].mean()
-        avg_y = y[o1:o2].mean()
-        px, py = x[a], y[a]
-        area = np.abs(x[o0:o1] * (py - avg_y) + y[o0:o1] * (avg_x - px) + (px * avg_y - avg_x * py))
-        a = int(area.argmax()) + o0
-        out[i + 1] = a
-    o0, o1 = offset[-2], offset[-1]
-    px, py = x[a], y[a]
-    area = np.abs(x[o0:o1] * (py - y[-1]) + y[o0:o1] * (x[-1] - px) + (px * y[-1] - x[-1] * py))
-    out[-2] = int(area.argmax()) + o0
-    return out
+def _call_real_hv_numpy_lttb(monkeypatch, x, y, n_out):
+    """Invoke HoloViews' actual pure-numpy `_lttb` path with `tsdownsample` disabled."""
+    hv_ds = pytest.importorskip("holoviews.operation.downsample")
+    monkeypatch.setitem(sys.modules, "tsdownsample", None)
+    return hv_ds._lttb(x, y, n_out)
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("n_out", [3, 10, 50, 200])
-def test_lttb_matches_holoviews_numpy(dtype, n_out):
+def test_lttb_matches_holoviews_numpy(monkeypatch, dtype, n_out):
     rng = np.random.default_rng(42)
     n = 10_000
     x = np.cumsum(rng.exponential(size=n)).astype(dtype)
     y = rng.normal(size=n).astype(dtype)
 
     got = dsr.lttb(x, y, n_out)
-    want = _hv_numpy_lttb(x.astype(np.float64), y.astype(np.float64), n_out)
+    want = _call_real_hv_numpy_lttb(monkeypatch, x.astype(np.float64), y.astype(np.float64), n_out)
     assert got.dtype == np.int64
     np.testing.assert_array_equal(got, want)
 
-    # Implicit x matches explicit 0..n.
+    # Implicit x matches explicit 0..n against real HoloViews numpy _lttb.
     got_imp = dsr.lttb(None, y, n_out)
-    want_imp = _hv_numpy_lttb(np.arange(n, dtype=np.float64), y.astype(np.float64), n_out)
+    want_imp = _call_real_hv_numpy_lttb(monkeypatch, np.arange(n, dtype=np.float64), y.astype(np.float64), n_out)
     np.testing.assert_array_equal(got_imp, want_imp)
 
 
@@ -231,7 +216,7 @@ def test_rounded_tail_nan_infinities_and_ranged_unsorted():
     np.testing.assert_array_equal(dsr.lttb(None, y_alt, 4), [0, 1, 6])
 
 
-def test_boundary_parity_and_documented_exceptions():
+def test_boundary_parity_and_documented_exceptions(monkeypatch):
     tsd = pytest.importorskip("tsdownsample")
     # Finding 6: MinMaxLTTB equality cutoff n == n_out * (ratio + 1) matches tsdownsample.
     x40 = np.arange(40.0)
@@ -247,13 +232,116 @@ def test_boundary_parity_and_documented_exceptions():
         dsr.lttb(x10, y10, 8),
         tsd.LTTBDownsampler().downsample(x10, y10, n_out=8),
     )
+    # Finding 11: collinear LTTB matches real HoloViews numpy `_lttb` (with tsdownsample disabled).
+    x8 = np.arange(8.0)
+    y8 = x8 * 0.1
+    want_hv8 = _call_real_hv_numpy_lttb(monkeypatch, x8, y8, 4)
+    np.testing.assert_array_equal(dsr.lttb(x8, y8, 4), want_hv8)
+    np.testing.assert_array_equal(dsr.lttb(x8, y8, 4), [0, 3, 4, 7])
+
+    # Finding 11: float32 x binning matches tsdownsample directly (no f64 promotion).
+    i9 = np.arange(9.0)
+    x9_f32 = (i9 * 0.1).astype(np.float32)
+    y9 = np.sin(i9)
+    np.testing.assert_array_equal(
+        dsr.minmax(x9_f32, y9, 8),
+        tsd.MinMaxDownsampler().downsample(x9_f32, y9, n_out=8),
+    )
+    i17 = np.arange(17.0)
+    x17_f32 = (i17 * 0.1).astype(np.float32)
+    y17 = np.sin(i17)
+    np.testing.assert_array_equal(
+        dsr.m4(x17_f32, y17, 16),
+        tsd.M4Downsampler().downsample(x17_f32, y17, n_out=16),
+    )
+
     # Documented intentional exceptions vs tsdownsample 0.1.5.1 quirks:
     # 1. Implicit-x MinMax clamps last bin end to len (keeps final index 30).
     y31 = np.sin(np.arange(31.0))
     assert dsr.minmax(None, y31, 22)[-1] == 30
     # 2. Implicit-x M4 emits all unique points in bins of size <= 4 (matching explicit-x M4).
-    y9 = np.sin(np.arange(9.0))
     np.testing.assert_array_equal(dsr.m4(None, y9, 8), [0, 2, 4, 4, 5, 6, 7, 8])
+    # 3. Explicit-x MinMax/MinMaxLTTB retains the final bin instead of replicating tsdownsample
+    # 0.1.5.1's `x_max + 1e-12` drop when `x_max >= 16384`.
+    i41 = np.arange(41.0)
+    x41 = i41**4
+    y41 = np.sin(i41)
+    np.testing.assert_array_equal(dsr.minmax_lttb(x41, y41, 8), [0, 20, 23, 27, 30, 33, 36, 40])
+
+
+def test_integer_precision_temporal_fractional_bounds_and_validation():
+    tsd = pytest.importorskip("tsdownsample")
+
+    # Finding 10: exact integer x search when full span > 2**53 (raw and PreparedX).
+    x_wide = np.array([0, 2**53, 2**53 + 1, 2**53 + 2], dtype=np.int64)
+    y_wide = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64)
+    np.testing.assert_array_equal(
+        dsr.lttb(x_wide, y_wide, 4, x_range=(int(x_wide[2]), int(x_wide[2])), neighbors=False),
+        [2],
+    )
+    px_wide = dsr.PreparedX(x_wide)
+    np.testing.assert_array_equal(
+        px_wide.downsample(y_wide, 4, x_range=(int(x_wide[2]), int(x_wide[2])), neighbors=False),
+        [2],
+    )
+    np.testing.assert_array_equal(
+        px_wide.downsample(y_wide, 4, x_range=(int(x_wide[1]), int(x_wide[3])), neighbors=False),
+        [1, 2, 3],
+    )
+
+    # Finding 10: shifted 64-bit integer y preserves differences (matching tsdownsample).
+    y_big_i8 = 10**18 + np.array([3, 5, 0, 1], dtype=np.int64)
+    want_big = tsd.MinMaxDownsampler().downsample(y_big_i8, n_out=2)
+    np.testing.assert_array_equal(dsr.minmax(None, y_big_i8, 2), want_big)
+    np.testing.assert_array_equal(dsr.minmax(None, y_big_i8, 2), [1, 2])
+    px_none = dsr.PreparedX(None)
+    np.testing.assert_array_equal(px_none.downsample(y_big_i8, 2, algorithm="minmax"), [1, 2])
+
+    # Finding 10: 64-bit integer y with span > 2**53 rejects rather than silently losing extrema.
+    y_unrep = np.array([0, 2**53, 2**53 + 1, 2**53 + 2], dtype=np.int64)
+    with pytest.raises(ValueError, match="precision"):
+        dsr.minmax(None, y_unrep, 2)
+    with pytest.raises(ValueError, match="precision"):
+        px_none.downsample(y_unrep, 2, algorithm="minmax")
+
+    # Finding 13: PreparedX.downsample slices y before conversion, so out-of-window unrepresentable
+    # int64 y values do not break a zoomed-in window whose local span fits in float64.
+    x_seq = np.arange(8, dtype=np.int64)
+    y_local_ok = np.array([0, 2**53 + 10, 10**18 + 3, 10**18 + 5, 10**18 + 0, 10**18 + 1, 0, 0], dtype=np.int64)
+    px_seq = dsr.PreparedX(x_seq)
+    np.testing.assert_array_equal(
+        px_seq.downsample(y_local_ok, 2, algorithm="minmax", x_range=(2, 5), neighbors=False),
+        [3, 4],
+    )
+
+    # Finding 9: datetime64[s] fractional bounds do not truncate to seconds.
+    ts_s = np.arange(0, 5, dtype="datetime64[s]")
+    ys_s = np.arange(5, dtype=np.float64)
+    lo_ms = np.datetime64(1500, "ms")
+    hi_ms = np.datetime64(2500, "ms")
+    np.testing.assert_array_equal(dsr.lttb(ts_s, ys_s, 5, x_range=(lo_ms, hi_ms), neighbors=False), [2])
+    np.testing.assert_array_equal(dsr.lttb(ts_s, ys_s, 5, x_range=(1.5, 2.5), neighbors=False), [2])
+    pt_s = dsr.PreparedX(ts_s)
+    np.testing.assert_array_equal(pt_s.downsample(ys_s, 5, x_range=(lo_ms, hi_ms), neighbors=False), [2])
+
+    # Finding 12: strict integer validation for n_out and minmax_ratio across all algorithms.
+    xf = np.arange(10.0)
+    yf = np.sin(xf)
+    pxf = dsr.PreparedX(xf)
+    for bad in (3.7, True, False):
+        with pytest.raises(TypeError):
+            dsr.downsample(xf, yf, bad)
+        with pytest.raises(TypeError):
+            pxf.downsample(yf, bad)
+    for alg in ("lttb", "minmax", "m4", "minmax-lttb"):
+        with pytest.raises(TypeError):
+            dsr.downsample(xf, yf, 4, algorithm=alg, minmax_ratio=1.5)
+        with pytest.raises(ValueError):
+            dsr.downsample(xf, yf, 4, algorithm=alg, minmax_ratio=0)
+        with pytest.raises(TypeError):
+            pxf.downsample(yf, 4, algorithm=alg, minmax_ratio=1.5)
+        with pytest.raises(ValueError):
+            pxf.downsample(yf, 4, algorithm=alg, minmax_ratio=0)
 
 
 def test_large_int_bounds_and_prepared_x():

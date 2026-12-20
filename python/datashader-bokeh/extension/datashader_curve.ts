@@ -125,6 +125,9 @@ export class DatashaderCurveView extends RendererView {
     if (key == this.request_key) {
       return
     }
+    // Invalidate any in-flight response for the previous viewport immediately, before the
+    // debounce timer fires, so a late reply cannot overwrite or blank the new viewport.
+    this.min_response_id = this.next_request_id
     this.request_key = key
     this._has_finished = false
     this.schedule_request({
@@ -186,7 +189,7 @@ export class DatashaderCurveView extends RendererView {
       this.stats.last_ms = performance.now() - t0
       this.sent.delete(id)
     }
-    this.model.source.data = resp.data
+    this.model.source.setv({data: resp.data}, {sync: false})
     if (this.request_timer == null && id >= this.next_request_id - 1) {
       this._has_finished = true
       this.notify_finished()

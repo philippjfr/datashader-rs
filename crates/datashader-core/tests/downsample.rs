@@ -166,4 +166,50 @@ fn algorithm_parse_and_display() {
         downsample(Algorithm::Lttb, Some(&x), &y, 20, &Options::default()).unwrap(),
         lttb(Some(&x), &y, 20, &Options::default()).unwrap()
     );
+
+    // minmax_ratio == 0 is rejected consistently across all algorithms.
+    let zero_ratio = Options::default().with_minmax_ratio(0);
+    for alg in [
+        Algorithm::Lttb,
+        Algorithm::MinMax,
+        Algorithm::M4,
+        Algorithm::MinMaxLttb,
+    ] {
+        assert!(downsample(alg, Some(&x), &y, 10, &zero_ratio).is_err());
+    }
+}
+
+#[test]
+fn golden_reference_precision_and_documented_exceptions() {
+    // 1. Collinear LTTB matches HoloViews' numpy `_lttb` area expression: [0, 3, 4, 7].
+    let x8: Vec<f64> = (0..8).map(|i| i as f64).collect();
+    let y8: Vec<f64> = x8.iter().map(|&v| v * 0.1).collect();
+    assert_eq!(
+        lttb(Some(&x8), &y8, 4, &Options::serial()).unwrap(),
+        [0, 3, 4, 7]
+    );
+
+    // 2. Float32 x_bins round bin edges to f32, matching tsdownsample on MinMax (9, 8) and M4 (17, 16).
+    let x9: Vec<f32> = (0..9).map(|i| (i as f64 * 0.1) as f32).collect();
+    let y9: Vec<f64> = (0..9).map(|i| (i as f64).sin()).collect();
+    assert_eq!(
+        minmax(Some(&x9), &y9, 8, &Options::serial()).unwrap(),
+        [0, 2, 3, 4, 5, 6, 7, 8]
+    );
+
+    let x17: Vec<f32> = (0..17).map(|i| (i as f64 * 0.1) as f32).collect();
+    let y17: Vec<f64> = (0..17).map(|i| (i as f64).sin()).collect();
+    assert_eq!(
+        m4(Some(&x17), &y17, 16, &Options::serial()).unwrap(),
+        [0, 2, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    );
+
+    // 3. Explicit-x MinMaxLTTB retains the final pre-selection bin (row 39) rather than
+    // replicating tsdownsample 0.1.5.1's `x_max + 1e-12` drop when `x_max >= 16384`.
+    let x41: Vec<f64> = (0..41).map(|i| (i as f64).powi(4)).collect();
+    let y41: Vec<f64> = (0..41).map(|i| (i as f64).sin()).collect();
+    assert_eq!(
+        minmax_lttb(Some(&x41), &y41, 8, &Options::serial()).unwrap(),
+        [0, 20, 23, 27, 30, 33, 36, 40]
+    );
 }
