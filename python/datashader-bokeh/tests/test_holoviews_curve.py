@@ -1376,6 +1376,49 @@ def test_sampled_curves_keep_their_own_source_in_shared_layouts(session_doc):
 
 
 @needs_rs
+def test_dynamic_curves_crossing_the_threshold_keep_their_own_source(session_doc):
+    from datashader_bokeh.holoviews import DatashaderCurvePlot
+
+    def frame(n):
+        x = np.arange(float(n))
+        return pd.DataFrame({"x": x, "y": np.sin(x), "z": np.cos(x)})
+
+    frames = {0: frame(50), 1: frame(1000), 2: frame(60)}
+    opts = dict(downsample_threshold=100, n_out=20)
+    dmaps = [
+        hv.DynamicMap(lambda i, col=col: hv.Curve(frames[i], "x", col).opts(**opts), kdims="i").redim.values(
+            i=[0, 1, 2]
+        )
+        for col in ("y", "z")
+    ]
+    layout = (dmaps[0] + dmaps[1]).opts(shared_datasource=True)
+    plot = served_plot(layout, session_doc)
+    subplots = plot.traverse(lambda p: p, [DatashaderCurvePlot])
+    assert len(subplots) == 2
+
+    def check(n_rows):
+        sources = [p.handles["source"] for p in subplots]
+        assert sources[0] is not sources[1]
+        for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+            data = p.handles["source"].data
+            assert len(data["x"]) == len(data[col]) == n_rows
+            np.testing.assert_allclose(data[col], fn(np.asarray(data["x"], dtype=float)))
+
+    check(50)
+    plot.update((1,))
+    check(20)
+    for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+        (ctrl,) = [c for c in curve_controllers(p) if c.source is p.handles["source"]]
+        ctrl._downsample_background = False
+        ctrl._answer(dict(id=1, generation=ctrl.generation, x_range=[100.0, 300.0], n_out=30, algorithm="lttb"))
+        resp = ctrl.downsample_response["data"]
+        assert set(resp) == {"x", col}
+        np.testing.assert_allclose(resp[col], fn(np.asarray(resp["x"])))
+    plot.update((2,))
+    check(60)
+
+
+@needs_rs
 def test_overlay_without_legend_downsamples_each_curve(session_doc, tmp_path):
     import datashader_rs as rs
 

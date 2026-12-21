@@ -1387,9 +1387,16 @@ class DatashaderCurvePlot(CurvePlot):
         super().__init__(element, plot=plot, **params)
         self.param.watch(self._on_source_param, "source")
         # A sampled curve owns its ColumnDataSource: HoloViews' sync_sources would merge it with
-        # other plots of the same data, pairing one curve's y with another's sampled x.
-        if self.shared_datasource and not isinstance(self.hmap, DynamicMap):
-            if any(self._may_sample(el) for el in self.hmap.values()):
+        # other plots of the same data, pairing one curve's y with another's sampled x. Sources
+        # are merged once, before later frames are known, so a DynamicMap that could cross the
+        # threshold or name a Parquet source on any frame opts out up front.
+        if self.shared_datasource:
+            if isinstance(self.hmap, DynamicMap):
+                may_sample = self.downsample_threshold is not None or self._plot_default_source is not None
+                may_sample = may_sample or any(self._may_sample(el) for el in self.hmap.values())
+            else:
+                may_sample = any(self._may_sample(el) for el in self.hmap.values())
+            if may_sample:
                 self.shared_datasource = False
 
     def _may_sample(self, element):

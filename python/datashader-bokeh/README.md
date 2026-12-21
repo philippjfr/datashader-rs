@@ -140,7 +140,8 @@ views are streamed `batch_rows` rows at a time; a single row group larger than t
 whole, so keep `row_group_rows` well below it.
 
 Each sampled curve owns its `ColumnDataSource`, so it is left out of HoloViews'
-`shared_datasource` merging, and the curves of an `NdOverlay` are drawn as separate lines
+`shared_datasource` merging (as is a `DynamicMap` curve with a `downsample_threshold` or
+`source`, since any later frame may be sampled), and the curves of an `NdOverlay` are drawn as separate lines
 rather than one batched `MultiLine`. `steps-*` interpolation is applied after sampling, within
 each run of finite values, so a step never spans a gap. The server caps MinMaxLTTB at
 `n_out * minmax_ratio <= 262,144` candidates by lowering `minmax_ratio`.
