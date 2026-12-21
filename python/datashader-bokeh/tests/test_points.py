@@ -1,6 +1,9 @@
 """Zoom-to-points: points_renderer draws the rows in view as markers when there are few of them."""
 
 import math
+import shutil
+import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,6 +25,7 @@ from helpers import (
     zoom,
 )
 
+HERE = Path(__file__).resolve().parent
 N = 1_000_000
 SPARSE = 20_000
 NAMES = ["a", "b", "c", "d"]
@@ -131,13 +135,16 @@ def test_switches_to_markers_and_back(page, data):
     # Nothing was aggregated or shaded for the zoomed view.
     assert state["stats"]["frames"] == frames
     assert state["stats"]["aggregations"] == state["before"]["aggregations"]
-    # Each marker has its category's colour from color_key, at full opacity.
+    # Each marker has its category's colour from color_key, at the density alpha: the background
+    # is sparse, so it is near 1.
+    alpha = wait_alpha(page)["alpha"]
+    assert 0.8 <= alpha <= 1
     rows = np.intersect1d(isolated_rows(data, expected, 0.12), in_view(data["x"], data["y"], SMALL))
     assert len(rows) >= 10
     for row in rows[:10]:
         rgba = pixel(page, data["x"][row], data["y"][row])
-        want = hex_rgb(COLORS[data["cat"][row]])
-        assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 3, (row, rgba, want)
+        want = [alpha * c + (1 - alpha) * 255 for c in hex_rgb(COLORS[data["cat"][row]])]
+        assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 4, (row, rgba, want)
 
     state = zoom(page, FULL, switches=2)
     assert not state["points_mode"]
@@ -307,3 +314,184 @@ def test_failed_frame_leaves_the_markers(page, data):
     rgba = pixel(page, 0.3, 0.3)
     assert max(rgba[:3]) < 200, rgba
     assert len(page.errors) == 1 and "forced aggregation failure" in page.errors[0], page.errors
+
+
+# Density alpha: the markers fade by how much they overlap in the view.
+
+BLOB = 3000
+DENSE = ((-1, 1), (-1, 1))
+INSIDE_BLOB = ((-0.05, 0.05), (-0.05, 0.05))
+NAVY = [0, 0, 128]
+ALPHAS_JS = """() => {
+  const {view, r} = window.__ds()
+  const gv = view.views.find_one(r.model.points_renderer)
+  const a = (g) => [g.model.fill_alpha.value, g.model.line_alpha.value]
+  return {
+    alpha: r.stats.points_alpha, overlap: r.stats.points_overlap, ms: r.stats.points_alpha_ms,
+    fills: r.stats.points_fills, glyph: a(gv.glyph), selection: a(gv.selection_glyph),
+    nonselection: a(gv.nonselection_glyph), muted: a(gv.muted_glyph),
+  }
+}"""
+
+
+ANY = object()
+
+
+def wait_alpha(page, alpha=ANY):
+    """Waits until the markers have the density alpha `alpha` (None when it is off; by default
+    whatever the view has) and returns the alphas."""
+    page.wait_for_function(
+        """([any, alpha]) => {
+      const {r} = window.__ds()
+      return !r.busy && (any || r.stats.points_alpha === alpha)
+    }""",
+        arg=[alpha is ANY, None if alpha is ANY else alpha],
+        timeout=30000,
+    )
+    # The glyphs' visuals are updated, and then repainted, after the alpha is set.
+    page.wait_for_timeout(150)
+    return page.evaluate(ALPHAS_JS)
+
+
+def test_points_alpha_units():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs Node.js")
+    out = subprocess.run(
+        [node, "--test", str(HERE / "js" / "points_alpha.test.mjs")], capture_output=True, text=True, timeout=120
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+@pytest.fixture(scope="module")
+def dense():
+    """A tight blob of BLOB rows at the origin over a sparse uniform background on FULL."""
+    rng = np.random.default_rng(7)
+    xy = np.concatenate([rng.normal(0, 0.02, (BLOB, 2)), rng.uniform(-10, 10, (20_000, 2))])
+    return {"x": xy[:, 0].copy(), "y": xy[:, 1].copy()}
+
+
+@pytest.fixture(scope="module")
+def dense_pages(server, pages_dir, dense):
+    urls = {}
+    for name, kwargs in {"default": {}, "alpha": {"alpha": 0.5}}.items():
+        source = ColumnDataSource(dense)
+        fig = figure(width=800, height=600, x_range=FULL[0], y_range=FULL[1])
+        renderer = DatashaderRenderer(source=source, x="x", y="y", backend="cpu")
+        fig.renderers.append(renderer)
+        renderer.add_points(fig, threshold=6000, size=6, color="navy", **kwargs)
+        # An explicit alpha is the user's: the density alpha is off.
+        assert renderer.points_density_alpha == (not kwargs)
+        (pages_dir / f"dense_{name}.html").write_text(file_html(fig, INLINE, "test"))
+        urls[name] = f"{server}/dense_{name}.html"
+    return urls
+
+
+@pytest.fixture
+def dense_page(browser, dense_pages):
+    pg = open_page(browser, dense_pages["default"])
+    yield pg
+    pg.close()
+
+
+def blend(alpha):
+    return [alpha * c + (1 - alpha) * 255 for c in NAVY]
+
+
+def test_density_alpha_follows_the_view(dense_page, dense):
+    page = dense_page
+    zoom(page, DENSE, switches=1)
+    state = wait_alpha(page)
+    # The blob piles up hundreds of markers per cell: the floor.
+    dense_alpha = state["alpha"]
+    assert dense_alpha == pytest.approx(0.15) and state["overlap"] > 50
+    assert state["ms"] is not None and state["ms"] < 50
+    # Fill and line alike; Bokeh's nonselection (0.1) and muted (0.2) alphas are faded with them.
+    assert state["glyph"] == [dense_alpha, dense_alpha]
+    assert state["nonselection"] == pytest.approx([0.1 * dense_alpha] * 2)
+    assert state["muted"] == pytest.approx([0.2 * dense_alpha] * 2)
+    # The blob is dark and an isolated marker of the background light.
+    assert max(abs(a - b) for a, b in zip(pixel(page, 0, 0)[:3], NAVY, strict=True)) <= 8
+    rows = np.flatnonzero(
+        (np.abs(dense["x"]) < 1) & (np.abs(dense["y"]) < 1) & (np.hypot(dense["x"], dense["y"]) > 0.3)
+    )
+    row = int(isolated_rows(dense, rows, 0.05)[0])
+    rgba = pixel(page, dense["x"][row], dense["y"][row])
+    assert max(abs(a - b) for a, b in zip(rgba[:3], blend(dense_alpha), strict=True)) <= 4, rgba
+    fills = state["fills"]
+
+    # Zoomed into the blob, inside the box of the shown rows: no new rows, but they spread out
+    # and overlap less, so the alpha rises.
+    zoom(page, INSIDE_BLOB)
+    state = wait_alpha(page)
+    assert state["fills"] == fills
+    assert state["alpha"] > dense_alpha + 0.3
+    assert state["glyph"] == [state["alpha"]] * 2
+    # And falls again on the way out.
+    zoom(page, DENSE)
+    state = wait_alpha(page, dense_alpha)
+    assert state["glyph"] == [dense_alpha, dense_alpha] and state["fills"] == fills
+    # Small changes of the view keep the quantised alpha.
+    zoom(page, ((-1.02, 1.0), (-1, 1.02)))
+    assert wait_alpha(page)["alpha"] == dense_alpha
+
+    # Back on the image the glyph has its own alpha again.
+    state = zoom(page, FULL, switches=2)
+    assert not state["points_mode"]
+    assert page.evaluate(ALPHAS_JS)["glyph"] == [1, 1]
+    assert not page.errors, page.errors
+
+
+def test_selected_markers_stay_emphasised(dense_page):
+    page = dense_page
+    zoom(page, DENSE, switches=1)
+    dense_alpha = wait_alpha(page)["alpha"]
+    # Half the blob and some of the background.
+    page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: 0, x1: 1, y0: -1, y1: 1})")
+    page.wait_for_function(
+        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
+        timeout=30000,
+    )
+    state = wait_alpha(page)
+    assert state["alpha"] == dense_alpha
+    # The selected markers get the alpha of their own overlap, never lower than all markers'; the
+    # others are faded further by Bokeh's nonselection alpha.
+    assert state["selection"][0] >= dense_alpha
+    assert state["nonselection"] == pytest.approx([0.1 * dense_alpha] * 2)
+    assert state["selection"][0] > 5 * state["nonselection"][0]
+    assert not page.errors, page.errors
+
+
+def test_turning_density_alpha_off_keeps_the_glyph_alpha(dense_page):
+    page = dense_page
+    zoom(page, DENSE, switches=1)
+    dense_alpha = wait_alpha(page)["alpha"]
+    assert dense_alpha < 1
+    page.evaluate("() => { window.__ds().r.model.points_density_alpha = false }")
+    state = wait_alpha(page, None)
+    assert state["alpha"] is None
+    assert state["glyph"] == [1, 1] and state["nonselection"] == pytest.approx([0.1, 0.1])
+    assert pixel(page, 0, 0)[:3] == NAVY
+    page.evaluate("() => { window.__ds().r.model.points_density_alpha = true }")
+    state = wait_alpha(page, dense_alpha)
+    assert state["glyph"] == [dense_alpha, dense_alpha]
+
+    # An alpha set on the glyph meanwhile (by Python, say) becomes the one the density alpha scales.
+    page.evaluate("() => { window.__ds().r.model.points_renderer.glyph.fill_alpha = 0.5 }")
+    zoom(page, ((-1.01, 1.0), (-1, 1.01)))
+    state = wait_alpha(page)
+    assert state["glyph"] == pytest.approx([0.5 * dense_alpha, dense_alpha])
+    page.evaluate("() => { window.__ds().r.model.points_density_alpha = false }")
+    assert wait_alpha(page, None)["glyph"] == [0.5, 1]
+    assert not page.errors, page.errors
+
+
+def test_an_explicit_alpha_is_kept(browser, dense_pages):
+    page = open_page(browser, dense_pages["alpha"])
+    try:
+        zoom(page, DENSE, switches=1)
+        state = wait_alpha(page, None)
+        assert state["alpha"] is None and state["glyph"] == [0.5, 0.5]
+        assert not page.errors, page.errors
+    finally:
+        page.close()

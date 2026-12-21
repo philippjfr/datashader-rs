@@ -823,7 +823,8 @@ ROWS_IN_VIEW = """([x0, x1, y0, y1]) => {
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_markers_inside_the_resident_region(browser, app_url, backend):
-    pg = open_raw(browser, f"{app_url}?agg=count_cat&backend={backend}&points=500")
+    sent = []
+    pg = open_raw(browser, f"{app_url}?agg=count_cat&backend={backend}&points=500", sent=sent)
     try:
         pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         set_view(pg, (1.5, 3.0), (1.5, 2.6))
@@ -839,6 +840,17 @@ def test_markers_inside_the_resident_region(browser, app_url, backend):
         # The rows of a box around the view, all from the region's source.
         assert state["points_mode"] and set(rows) <= set(state["shown"])
         assert state["drawn_rows"] == len(state["shown"]) <= 500
+        # The markers are faded by their overlap in the browser only: no change of the glyphs'
+        # alphas (or the markers' rows) goes back to the server.
+        zoom(pg, ((1.6, 1.9), (1.6, 1.9)))
+        alphas = pg.evaluate(
+            "() => { const {r} = window.__ds(); return [r.stats.points_alpha, r.model.points_renderer.glyph.fill_alpha.value] }"
+        )
+        assert alphas[0] is not None and alphas[0] < 1 and alphas[1] == alphas[0]
+        texts = [f for f in sent if isinstance(f, str)]
+        assert any("PATCH-DOC" in f for f in texts)
+        for attr in ("fill_alpha", "line_alpha", "data"):
+            assert not [f for f in texts if f'"attr":"{attr}"' in f], attr
         requests = state["stats"]["requests"]
         # Out of the region the server aggregates again and the markers go.
         set_view(pg, (-4, 4), (-3, 4))

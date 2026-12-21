@@ -564,6 +564,14 @@ class DatashaderRenderer(Renderer):
         help="Most rows in view that points_renderer draws instead of the image; 0 turns it off. Once the "
         "markers are shown they stay until the view holds more than 1.25 times this many rows.",
     )
+    points_density_alpha = Bool(
+        default=True,
+        help="Fade the markers of points_renderer by how much they overlap in the view, so that dense areas "
+        "read darker than sparse ones as on the image: the alpha at which the markers piling up in the "
+        "densest cells reach 90% opacity, between 0.15 and 1, times the glyph's own fill and line alpha. "
+        "Updated in the browser as the view changes and never sent back to Python. False keeps the "
+        "glyph's alpha.",
+    )
     row_column = Nullable(
         String,
         help="Column of ``source`` with each row's position in the whole dataset, for a source that holds "
@@ -627,8 +635,12 @@ class DatashaderRenderer(Renderer):
 
         ``kwargs`` go to ``plot.scatter`` (size, marker, alpha, ...). Without a ``color``,
         the markers are coloured as the aggregate is: by ``color_key`` for ``count_cat``,
-        otherwise with the last colour of ``cmap``.
+        otherwise with the last colour of ``cmap``. Without an ``alpha`` (or ``fill_alpha`` or
+        ``line_alpha``), they are faded by how much they overlap (``points_density_alpha``); with
+        one, they keep it.
         """
+        if any(k in kwargs for k in ("alpha", "fill_alpha", "line_alpha")):
+            self.points_density_alpha = False
         kwargs.setdefault("color", self.points_color())
         kwargs.setdefault("x_range_name", self.x_range_name)
         kwargs.setdefault("y_range_name", self.y_range_name)

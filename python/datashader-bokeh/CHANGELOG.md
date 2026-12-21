@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Zoom-to-points markers show the density the image showed before the switch: they are faded by how much they overlap in the view, recomputed in the browser as you pan and zoom (about 1-2 ms for 50,000 rows), so dense areas read dark and sparse ones light instead of one flat colour. The alpha is the one at which the markers piled up in the densest cells reach 90% opacity, between 0.15 and 1, times the glyph's own; selected markers keep the alpha of their own overlap, so they stay emphasised. It is never sent back to Python. `DatashaderRenderer.points_density_alpha = False` turns it off, as do an `alpha`, `fill_alpha` or `line_alpha` passed to `add_points` and an explicit `alpha` style option on a HoloViews element.
+- Building the extension notices changes to every TypeScript file in it, not only those it listed (an editable install did not rebuild after a change to `histogram.ts` or `highlight.ts`).
+
 ## 0.2.0 (2026-12-19)
 
 - `add_histogram` and `datashader_bokeh.holoviews.histogram` re-bin a column as you zoom, in the browser or on a server. HoloMaps share the x range across frames by default. Overlays fit the y range to all visible bars. Server sessions share projected Parquet columns within a process. Integer columns get whole-number bin widths on half-integer edges, an explicit `ylim` is honoured and other layers' y extents are included, and the bars stay drawn while new rows are binned. Server-mode histograms need datashader-rs newer than 0.1.0 and raise an `ImportError` saying so.

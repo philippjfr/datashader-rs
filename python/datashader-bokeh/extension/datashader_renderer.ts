@@ -7,6 +7,7 @@ import "@holoviz/datashader-js/wasm-inline"
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {GlyphRenderer, GlyphRendererView} from "@bokehjs/models/renderers/glyph_renderer"
+import type {Glyph} from "@bokehjs/models/glyphs/glyph"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
@@ -25,6 +26,7 @@ import {LogScale} from "@bokehjs/models/scales/log_scale"
 import {ordered_box, simplify_polygon, tap_bin} from "./selection_geometry"
 import type {SelectionReport} from "./selection_geometry"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
+import {density_alpha, overlap, quantise_alpha} from "./points_alpha"
 import type {Stage} from "./frame_budget"
 import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
@@ -122,7 +124,16 @@ export type RenderStats = {
   points_rows: number
   points_pass_ms: number | null
   points_switch_ms: number | null
+  // The markers' density alpha for the last view (a factor on the glyph's own, null when off),
+  // the overlap it came from, and the ms of the pass that found it.
+  points_alpha: number | null
+  points_overlap: number | null
+  points_alpha_ms: number | null
 }
+
+// The user's alpha of one property of a glyph and the one this view set on it last.
+type AlphaBase = {base: number, set: number}
+const ALPHA_PROPS = ["fill_alpha", "line_alpha"] as const
 
 type StageTrace = {id: number, first_ms: number | null, exact_ms: number | null}
 
@@ -140,6 +151,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     link_mbps: null, frame_caps: {move: null, rest: null},
     client_size: null, client_limit: null,
     points_switches: 0, points_fills: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
+    points_alpha: null, points_overlap: null, points_alpha_ms: null,
   }
 
   busy = false
@@ -272,6 +284,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private points_fill_key: string | null = null
   // The box the shown rows cover: it holds no other rows.
   private points_box: Region | null = null
+  // The glyphs of points_renderer whose alphas the density alpha changed, to restore them.
+  private readonly alpha_bases = new Map<Glyph, Map<string, AlphaBase>>()
   private switch_t0: number | null = null
 
   override connect_signals(): void {
@@ -294,7 +308,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
-    for (const prop of [pr.points_renderer, pr.points_threshold]) {
+    for (const prop of [pr.points_renderer, pr.points_threshold, pr.points_density_alpha]) {
       this.connect(prop.change, () => {
         this.last_key = null
         this.points_box = null
@@ -2226,7 +2240,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return found
   }
 
-  private show_points(rows: Int32Array, box: Region, started: number): void {
+  private show_points(rows: Int32Array, box: Region, view: View, started: number): void {
     const target = this.points_source()!
     if (this.points_filled != null && this.points_filled !== target) {
       this.fill_points(this.points_filled, null)
@@ -2237,14 +2251,113 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.switch_t0 = started
     }
     const fill_key = JSON.stringify([target.id, this.selection_style_key()])
-    if (this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows)) {
+    if (!(this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows))) {
+      this.points_shown = rows
+      this.points_box = box
+      this.points_fill_key = fill_key
+      this.stats.points_rows = rows.length
+      this.fill_points(target, rows)
+    }
+    // For every view, not once per fill: the shown rows are kept while zooming inside their box,
+    // and how much the markers overlap changes with the zoom.
+    this.update_points_alpha(rows, view)
+  }
+
+  // Fades the markers by how much they overlap in the dense parts of the view (points_alpha.ts),
+  // so that they show the density the image showed. The selected markers get the alpha of their
+  // own overlap, at least that of all, so they stay emphasised over the others; the hover glyph
+  // keeps the user's alpha. The glyphs' alphas are changed silently and only their visuals are
+  // updated: a change event would send the browser's value to the server and make Bokeh set the
+  // glyphs' data again.
+  private update_points_alpha(rows: Int32Array, view: View): void {
+    const renderer = this.model.points_renderer
+    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    if (gv == null || !this.model.points_density_alpha) {
+      this.stats.points_alpha = this.stats.points_overlap = null
+      this.restore_points_alpha()
       return
     }
-    this.points_shown = rows
-    this.points_box = box
-    this.points_fill_key = fill_key
-    this.stats.points_rows = rows.length
-    this.fill_points(target, rows)
+    const t0 = performance.now()
+    const {bbox} = this.plot_view.frame
+    const {x_scale, y_scale} = this.coordinates
+    const grid = {
+      width: bbox.width, height: bbox.height, marker: marker_size(gv), xr: view.xr, yr: view.yr,
+      log_x: x_scale instanceof LogScale, log_y: y_scale instanceof LogScale,
+    }
+    const x = this.column(this.model.x), y = this.column(this.model.y)
+    const {k} = overlap(x, y, rows, grid)
+    const alpha = quantise_alpha(density_alpha(k))
+    const selected = gv.model.data_source.selected.indices
+    const selected_alpha = selected.length == 0 ? alpha :
+      Math.max(alpha, quantise_alpha(density_alpha(overlap(x, y, rows, grid, selected).k)))
+    this.stats.points_alpha = alpha
+    this.stats.points_overlap = k
+    this.stats.points_alpha_ms = performance.now() - t0
+    let changed = false
+    for (const [glyph, factor] of [
+      [gv.glyph, alpha], [gv.nonselection_glyph, alpha], [gv.muted_glyph, alpha], [gv.selection_glyph, selected_alpha],
+    ] as const) {
+      changed = this.scale_alpha(glyph.model, factor) || changed
+    }
+    if (changed) {
+      void gv.set_visuals().then(() => gv.request_paint())
+    }
+  }
+
+  // Sets the fill and line alphas of `glyph` to the user's times `factor`, or back to the user's
+  // with null, and says whether any changed. A numeric alpha other than the one set here last
+  // was set by the user (or Python) since, and becomes the user's.
+  private scale_alpha(glyph: Glyph, factor: number | null): boolean {
+    let bases = this.alpha_bases.get(glyph)
+    const attrs: Dict<number> = {}
+    for (const attr of ALPHA_PROPS) {
+      // A field, an expression or a transform is the user's alpha per marker: left alone.
+      const current = spec_number(glyph, attr)
+      if (current == null) {
+        bases?.delete(attr)
+        continue
+      }
+      let entry = bases?.get(attr)
+      if (entry == null || entry.set != current) {
+        entry = {base: current, set: current}
+      }
+      const want = factor == null ? entry.base : entry.base*factor
+      if (want != current) {
+        attrs[attr] = want
+        entry.set = want
+      }
+      if (factor == null) {
+        bases?.delete(attr)
+      } else {
+        bases ??= new Map()
+        bases.set(attr, entry)
+        this.alpha_bases.set(glyph, bases)
+      }
+    }
+    if (bases != null && bases.size == 0) {
+      this.alpha_bases.delete(glyph)
+    }
+    if (Object.keys(attrs).length == 0) {
+      return false
+    }
+    glyph.setv(attrs, {silent: true})
+    return true
+  }
+
+  // Gives the glyphs the density alpha changed their user's alphas back.
+  private restore_points_alpha(): void {
+    if (this.alpha_bases.size == 0) {
+      return
+    }
+    for (const glyph of [...this.alpha_bases.keys()]) {
+      this.scale_alpha(glyph, null)
+    }
+    this.alpha_bases.clear()
+    const renderer = this.model.points_renderer
+    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    if (gv != null) {
+      void gv.set_visuals().then(() => gv.request_paint())
+    }
   }
 
   // Back to the image once the frame that replaces the markers is ready (`started` is when its
@@ -2259,6 +2372,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.points_mode = false
     this.points_shown = null
     this.points_box = null
+    this.restore_points_alpha()
     this.stats.points_switches++
     this.stats.points_rows = 0
     this.switch_t0 = started
@@ -2380,7 +2494,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         if (model.show_selection && model.highlight_predicates?.length) {
           await this.matching(model.highlight_predicates)
         }
-        this.show_points(shown.rows, shown.box, started)
+        this.show_points(shown.rows, shown.box, view, started)
         // The markers need no aggregate, and DatashaderHoverTool reads their rows instead.
         if (this.agg_key != agg_key) {
           this.drop_aggregate()
@@ -2519,6 +2633,32 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 }
 
 const MAX_LOSSES = 3
+// Bokeh's default marker size, for a glyph whose size is not a single number of pixels.
+const DEFAULT_MARKER_SIZE = 4
+
+// The number a glyph's property holds, or null for a field, an expression, a transform or none.
+function spec_number(glyph: Glyph, attr: string): number | null {
+  if (!(attr in glyph.properties)) {
+    return null
+  }
+  const prop = glyph.property(attr)
+  if (prop.is_unset) {
+    return null
+  }
+  const value = prop.get_value() as {value?: unknown, transform?: unknown} | null
+  return value != null && typeof value.value == "number" && value.transform == null ? value.value : null
+}
+
+// The markers' diameter in CSS pixels: the glyph's size, the largest of a size per marker, or
+// Bokeh's default.
+function marker_size(gv: GlyphRendererView): number {
+  const size = spec_number(gv.model.glyph, "size")
+  if (size != null) {
+    return size
+  }
+  const max = (gv.glyph as {max_size?: number}).max_size
+  return max != null && Number.isFinite(max) && max > 0 ? max : DEFAULT_MARKER_SIZE
+}
 const POINTS_HYSTERESIS = 1.25
 // How far the box of rows drawn as markers reaches past each side of the view, as a share of
 // the view's size: the first that holds at most points_threshold rows is used, else the view.
@@ -2813,6 +2953,7 @@ export namespace DatashaderRenderer {
     hover_columns: p.Property<string[] | null>
     points_renderer: p.Property<GlyphRenderer | null>
     points_threshold: p.Property<number>
+    points_density_alpha: p.Property<boolean>
     row_column: p.Property<string | null>
   }
 }
@@ -2913,6 +3054,7 @@ export class DatashaderRenderer extends Renderer {
       hover_columns:  [ Nullable(List(Str)), null ],
       points_renderer: [ Nullable(Ref(GlyphRenderer)), null ],
       points_threshold: [ Int, 0 ],
+      points_density_alpha: [ Bool, true ],
       row_column:     [ Nullable(Str), null ],
     }))
 
