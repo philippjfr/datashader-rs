@@ -72,21 +72,21 @@ macro_rules! downsample_export {
     };
 }
 
-downsample_export!(
+downsample_export! {
     /// 1D downsampling over float64 slices (`lttb`, `minmax`, `m4`, `minmax-lttb`), returning
     /// row indices as a `Uint32Array`. Pass `undefined`/`null` for `x` to use implicit `0..n`.
     "downsampleF64", downsample_f64, f64, f64
-);
-downsample_export!(
+}
+downsample_export! {
     /// 1D downsampling over float32 slices; see `downsampleF64`.
     "downsampleF32", downsample_f32, f32, f32
-);
-downsample_export!(
+}
+downsample_export! {
     /// 1D downsampling over float32 `x` and float64 `y`; see `downsampleF64`. Bin edges and LTTB
     /// means follow the precision of each array, as in `datashader-core` and NumPy.
     "downsampleX32Y64", downsample_x32_y64, f32, f64
-);
-downsample_export!(
+}
+downsample_export! {
     /// 1D downsampling over float64 `x` and float32 `y`; see `downsampleX32Y64`.
     "downsampleX64Y32", downsample_x64_y32, f64, f32
-);
+}
