@@ -101,10 +101,10 @@ The first tagged release then creates the project.
 3. Under the crate's Settings > Trusted Publishing, add GitHub with owner `philippjfr`, repository `datashader-rs`, workflow `release-crates.yml` and the environment named after the crate.
 4. Revoke the token. A tag for a version already on crates.io skips the publish step; from the next version on, the tags publish.
 
-**npm** packages live in the `@holoviz` scope. npm can only add a trusted publisher to a package that exists, so the first version of each goes through `release-npm.yml` with a granular access token stored as the repository secret `NPM_TOKEN` (read and write on the `@holoviz` packages, allowed to bypass two-factor authentication). The publish job passes the secret to npm, which falls back to it when no trusted publisher is configured.
+**npm** packages live in the `@holoviz` scope. npm can only add a trusted publisher to a package that exists, and it refuses tokens that bypass two-factor authentication for publishing. So the first version of each package is published by hand, from the tarball the `release-npm.yml` dry run (workflow_dispatch) uploads as its `npm` artifact: `npm publish holoviz-datashader-wasm-<version>.tgz --access public`, then the same for datashader-js. The tag for that version then finds it on npm, skips the publish and uploads to the CDN.
 
-1. After the first publish, for each of `@holoviz/datashader-wasm` and `@holoviz/datashader-js`, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the unscoped package (`datashader-wasm` or `datashader-js`). Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
-2. Delete the `NPM_TOKEN` secret and revoke the token. Later versions publish through OIDC with provenance.
+1. For each of `@holoviz/datashader-wasm` and `@holoviz/datashader-js`, under Settings > Trusted Publisher, add GitHub Actions with user `philippjfr`, repository `datashader-rs`, workflow `release-npm.yml` and the environment named after the unscoped package (`datashader-wasm` or `datashader-js`). Then, under Settings > Publishing access, require two-factor authentication and disallow tokens.
+2. Later versions publish through OIDC with provenance; the repository needs no npm token.
 
 The unscoped `datashader-wasm` and `datashader-js` 0.1.0 packages are deprecated in favour of the scoped names.
 

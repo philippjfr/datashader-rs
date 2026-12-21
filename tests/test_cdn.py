@@ -24,6 +24,10 @@ JS_FILES = {
     "package/dist/datashader.d.mts": "export * from '../src/datashader.js';\n",
     "package/dist/datashader-wasm.mjs": "export const b = 1;\n",
     "package/dist/datashader-wasm.min.mjs": "export const b=1;\n",
+    "package/dist/datashader-deckgl.mjs": "export const c = 1;\n",
+    "package/dist/datashader-deckgl.min.mjs": "export const c=1;\n",
+    "package/dist/datashader-deckgl-wasm.mjs": "export const d = 1;\n",
+    "package/dist/datashader-deckgl-wasm.min.mjs": "export const d=1;\n",
     "package/src/datashader.d.ts": "export declare const a: number;\n",
 }
 

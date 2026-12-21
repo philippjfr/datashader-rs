@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## (unreleased)
 
+- `@holoviz/datashader-js/deckgl`: `DatashaderLayer`, a deck.gl 9 layer that aggregates the visible points at the screen's device-pixel size on every view change and draws the shaded image on the ground, keeping the previous one until the next is ready. Options take the names and defaults of datashader-bokeh's `DatashaderRenderer`; columns are longitude and latitude, Web Mercator metres or plain units for an `OrthographicView`. Hover reports the pixel's count, per-category counts or value; box and lasso selections work alongside the map's pan and zoom with Bokeh's modifier keys, plus `select`, `clearSelection`, `invertSelection`, the `selectionGeometry` prop and `onSelect`. Client selections follow datashader-core's rules, through its WASM index when datashader-wasm is loaded, so they match a server's row for row. `aggregateSource` takes frames in the aggregate wire format from a server, selections included. deck.gl is a peer dependency; `createDatashaderLayer` (also in `@holoviz/datashader-js/deckgl-layer`, which imports no deck.gl) builds the layer on a host's own deck.gl, and `dist/datashader-deckgl[-wasm][.min].mjs` bundle it with the rest of datashader-js and import nothing.
 - `downsample(x, y, nOut, options)`: 1D time-series downsampling (`'lttb'`, `'minmax'`, `'m4'`, `'minmax-lttb'`) returning `Uint32Array` row indices across `'worker'`, `'wasm'` and `'cpu'` backends, with optional `xRange` binary-search windowing, boundary neighbours, `minmaxRatio` and NaN-gap preservation. Results match datashader-rs on every backend, including mixed Float32Array/Float64Array inputs.
 
 ## 0.2.0 (2026-12-19)

@@ -1,6 +1,9 @@
 // Bundles src/ into self-contained ES modules: dist/datashader.mjs (WebGPU + JS CPU) and
 // dist/datashader-wasm.mjs (also the WASM backend, with the .wasm embedded), each with a
-// minified copy.
+// minified copy, and the same two with createDatashaderLayer (dist/datashader-deckgl.mjs and
+// dist/datashader-deckgl-wasm.mjs), which import no deck.gl: the page passes its own in. deck.gl
+// is marked external there so that an import of it would show up (and fail the bundle test)
+// rather than be bundled.
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
@@ -27,9 +30,11 @@ const entries = [
   // dynamic import lazy: the WASM glue and bytes are only evaluated when the backend is
   // first used.
   { entry: 'bundle_wasm.js', name: 'datashader-wasm' },
+  { entry: 'bundle_deckgl.js', name: 'datashader-deckgl', external: ['@deck.gl/core', '@deck.gl/layers'] },
+  { entry: 'bundle_deckgl_wasm.js', name: 'datashader-deckgl-wasm', external: ['@deck.gl/core', '@deck.gl/layers'] },
 ];
 
-for (const { entry, name } of entries) {
+for (const { entry, name, external = [] } of entries) {
   const outputs = [
     { outfile: `dist/${name}.mjs` },
     // The map points at src/, which ships in the package, so it needs no embedded sources.
@@ -37,7 +42,7 @@ for (const { entry, name } of entries) {
   ];
   for (const out of outputs) {
     const outfile = new URL(`../${out.outfile}`, import.meta.url).pathname;
-    await build({ ...common, ...out, entryPoints: [src(entry)], outfile });
+    await build({ ...common, ...out, entryPoints: [src(entry)], outfile, external });
     // TypeScript looks for the declarations of an exported .mjs next to it; they are the ones
     // generated for the entry in src/.
     const types = `export * from '../src/${entry}';\n`;

@@ -62,6 +62,10 @@ REQUIRED = {
         "dist/datashader.min.mjs",
         "dist/datashader-wasm.mjs",
         "dist/datashader-wasm.min.mjs",
+        "dist/datashader-deckgl.mjs",
+        "dist/datashader-deckgl.min.mjs",
+        "dist/datashader-deckgl-wasm.mjs",
+        "dist/datashader-deckgl-wasm.min.mjs",
     ],
     "datashader-bokeh": ["dist/datashader_bokeh.js", "dist/datashader_bokeh.min.js", "dist/build-info.json"],
 }
