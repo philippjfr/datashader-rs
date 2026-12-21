@@ -310,6 +310,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
     for (const prop of [pr.points_renderer, pr.points_threshold, pr.points_density_alpha]) {
       this.connect(prop.change, () => {
+        if (prop === pr.points_renderer) {
+          this.restore_points_alpha()
+        }
         this.last_key = null
         this.points_box = null
         this.request_paint()
@@ -2354,7 +2357,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.alpha_bases.clear()
     const renderer = this.model.points_renderer
-    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    const gv = renderer != null && !this.torn_down ? this.plot_view.views.find_one(renderer) : null
     if (gv != null) {
       void gv.set_visuals().then(() => gv.request_paint())
     }
