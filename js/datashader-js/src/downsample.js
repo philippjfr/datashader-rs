@@ -321,6 +321,105 @@ function sumF64(arr, start, end) {
   return (s0 + s1) + (s2 + s3) + tail;
 }
 
+/** @param {boolean} toF32 @param {number} v */
+const roundIf = (toF32, v) => (toF32 ? Math.fround(v) : v);
+
+/**
+ * NumPy's pairwise summation over `arr[start..end)`, accumulating in float32 when `f32`, so
+ * bucket means match `ndarray.mean()` (and `datashader-core`'s `pairwise_sum`) bit for bit.
+ * @param {ArrayLike<number>} arr
+ * @param {number} start
+ * @param {number} end
+ * @param {boolean} f32
+ * @returns {number}
+ */
+function pairwiseSum(arr, start, end, f32) {
+  const n = end - start;
+  if (n < 8) {
+    let res = -0;
+    for (let i = start; i < end; i++) res = roundIf(f32, res + arr[i]);
+    return res;
+  }
+  if (n <= 128) {
+    const r = [arr[start], arr[start + 1], arr[start + 2], arr[start + 3], arr[start + 4], arr[start + 5], arr[start + 6], arr[start + 7]];
+    const blocks = start + n - (n % 8);
+    let i = start + 8;
+    for (; i < blocks; i += 8) {
+      for (let j = 0; j < 8; j++) r[j] = roundIf(f32, r[j] + arr[i + j]);
+    }
+    const add = (a, b) => roundIf(f32, a + b);
+    let res = add(add(add(r[0], r[1]), add(r[2], r[3])), add(add(r[4], r[5]), add(r[6], r[7])));
+    for (; i < end; i++) res = add(res, arr[i]);
+    return res;
+  }
+  let n2 = Math.floor(n / 2);
+  n2 -= n2 % 8;
+  return roundIf(f32, pairwiseSum(arr, start, start + n2, f32) + pairwiseSum(arr, start + n2, end, f32));
+}
+
+/**
+ * LTTB reproducing HoloViews' NumPy `_lttb` (see `lttb_numpy` in datashader-core): `np.arange`
+ * bucket offsets, pairwise-summed means and float32 intermediates where NumPy computes in
+ * float32.
+ * @returns {number[] | null}
+ */
+function lttbNumpy(x, y, base, len, nOut) {
+  const x32 = x instanceof Float32Array;
+  const y32 = y instanceof Float32Array;
+  const p32 = x32 && y32;
+  const blockSize = (len - 2) / (nOut - 2);
+  const delta = 1 + blockSize - 1;
+  const offset = (i) => Math.min(len - 1, Math.floor(1 + i * delta));
+  const xAt = (i) => (x != null ? x[base + i] : i);
+
+  const out = new Array(nOut);
+  out[0] = base;
+  let prevX = xAt(0);
+  let prevY = y[base];
+  for (let i = 0; i < nOut - 2; i++) {
+    const o0 = offset(i);
+    const o1 = offset(i + 1);
+    let nextX;
+    let nextY;
+    if (i + 3 < nOut) {
+      const o2 = offset(i + 2);
+      const sumY = pairwiseSum(y, base + o1, base + o2, y32);
+      if (sumY !== sumY && hasAnyNaN(y, base + o1, base + o2)) return null;
+      nextY = roundIf(y32, sumY / (o2 - o1));
+      nextX = x == null ? 0.5 * (o1 + o2 - 1) : roundIf(x32, pairwiseSum(x, base + o1, base + o2, x32) / (o2 - o1));
+    } else {
+      if (o1 + 1 < len && hasAnyNaN(y, base + o1, base + len - 1)) return null;
+      nextX = xAt(len - 1);
+      nextY = y[base + len - 1];
+    }
+    const dy = roundIf(y32, prevY - nextY);
+    const dx = roundIf(x32, nextX - prevX);
+    const c = roundIf(p32, roundIf(p32, prevX * nextY) - roundIf(p32, nextX * prevY));
+    let best = o0;
+    let bestArea = -1;
+    for (let j = o0; j < o1; j++) {
+      const yb = y[base + j];
+      if (yb !== yb) return null;
+      const area = Math.abs(roundIf(p32, roundIf(p32, roundIf(p32, xAt(j) * dy) + roundIf(p32, yb * dx)) + c));
+      if (area !== area) {
+        // NumPy's argmax returns the first NaN (from inf - inf); later NaN y still bails out.
+        for (let k = j + 1; k < o1; k++) if (y[base + k] !== y[base + k]) return null;
+        best = j;
+        break;
+      }
+      if (area > bestArea) {
+        bestArea = area;
+        best = j;
+      }
+    }
+    prevX = xAt(best);
+    prevY = y[base + best];
+    out[i + 1] = base + best;
+  }
+  out[nOut - 1] = base + len - 1;
+  return out;
+}
+
 /** @returns {number[] | null} */
 function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   if (len === 0) return [];
@@ -335,6 +434,7 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   const yFirst = y[base];
   const yLast = y[base + len - 1];
   if (yFirst !== yFirst || yLast !== yLast) return null;
+  if (!midAvgX) return lttbNumpy(x, y, base, len, nOut);
 
   const blockSize = (len - 2) / (nOut - 2);
   const offset = (i) => Math.min(len - 1, Math.floor(1 + i * blockSize));
@@ -354,14 +454,7 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
     if (sumY !== sumY && hasAnyNaN(y, base + o1, base + o2)) return null;
     const avgNextY = sumY / nextLen;
 
-    let avgNextX;
-    if (x == null) {
-      avgNextX = 0.5 * (o1 + o2 - 1);
-    } else if (midAvgX) {
-      avgNextX = 0.5 * (x[base + o1] + x[base + o2 - 1]);
-    } else {
-      avgNextX = sumF64(x, base + o1, base + o2) / nextLen;
-    }
+    const avgNextX = x == null ? 0.5 * (o1 + o2 - 1) : 0.5 * (x[base + o1] + x[base + o2 - 1]);
 
     const dy = prevY - avgNextY;
     const dx = avgNextX - prevX;
@@ -387,13 +480,11 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   const o1 = offset(nOut - 2);
   let lastX = xAt(len - 1);
   let lastY = yLast;
-  if (midAvgX && o1 + 1 < len) {
+  if (o1 + 1 < len) {
     const sumY = sumF64(y, base + o1, base + len);
     if (sumY !== sumY && hasAnyNaN(y, base + o1, base + len)) return null;
     lastY = sumY / (len - o1);
     lastX = x == null ? 0.5 * (o1 + len - 1) : 0.5 * (x[base + o1] + x[base + len - 1]);
-  } else if (o1 + 1 < len && hasAnyNaN(y, base + o1, base + len - 1)) {
-    return null;
   }
   const dy = prevY - lastY;
   const dx = lastX - prevX;
@@ -476,37 +567,62 @@ function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio, f32X)
     const [rs, re] = runs[0];
     return runClean(algorithm, x, y, base + rs, re - rs, nOut, minmaxRatio, f32X);
   }
-  const k = runs.length;
-  const gaps = k - 1;
-  if (2 * k - 1 > nOut) {
-    const maxRuns = Math.ceil(nOut / 2);
-    const out = [];
-    let prevIdx = 0;
-    const useBig = (maxRuns - 1) * (k - 1) > Number.MAX_SAFE_INTEGER;
-    for (let j = 0; j < maxRuns; j++) {
-      const idx =
-        maxRuns === 1
-          ? 0
-          : useBig
-            ? Number((BigInt(j) * BigInt(k - 1)) / BigInt(maxRuns - 1))
-            : Math.floor((j * (k - 1)) / (maxRuns - 1));
-      if (j > 0) {
-        out.push(base + runs[prevIdx][1]);
-      }
-      out.push(base + runs[idx][0]);
-      prevIdx = idx;
-    }
-    return out;
+  const kept = selectRuns(runs, nOut);
+  if (kept.length === 1) {
+    const [rs, re] = kept[0];
+    return runClean(algorithm, x, y, base + rs, re - rs, nOut, minmaxRatio, f32X);
   }
+  return allocateRuns(algorithm, x, y, base, kept, nOut, minmaxRatio, f32X);
+}
 
-  const finiteBudget = nOut - gaps;
-  let totalFinite = 0;
-  let minTwoSum = 0;
-  for (const [rs, re] of runs) {
-    const rl = re - rs;
-    totalFinite += rl;
-    minTwoSum += Math.min(rl, 2);
+/**
+ * Port of `select_runs` in datashader-core: keep every run when each can have `min(len, 2)`
+ * points plus a NaN break between runs; otherwise drop single-sample runs (a line cannot draw
+ * them) and keep evenly spaced multi-sample runs at two points each.
+ * @param {[number, number][]} runs
+ * @param {number} nOut
+ */
+function selectRuns(runs, nOut) {
+  const k = runs.length;
+  let minCost = k - 1;
+  for (const [rs, re] of runs) minCost += Math.min(re - rs, 2);
+  if (minCost <= nOut) return runs;
+  const multi = runs.filter(([rs, re]) => re - rs >= 2);
+  if (multi.length === 0) return evenlySpaced(runs, Math.ceil(nOut / 2));
+  if (3 * multi.length - 1 <= nOut) return multi;
+  return evenlySpaced(multi, Math.max(1, Math.floor((nOut + 1) / 3)));
+}
+
+/**
+ * @param {[number, number][]} runs
+ * @param {number} m
+ */
+function evenlySpaced(runs, m) {
+  const k = runs.length;
+  if (m >= k) return runs;
+  const useBig = (m - 1) * (k - 1) > Number.MAX_SAFE_INTEGER;
+  const out = [];
+  for (let j = 0; j < m; j++) {
+    const idx =
+      m === 1
+        ? 0
+        : useBig
+          ? Number((BigInt(j) * BigInt(k - 1)) / BigInt(m - 1))
+          : Math.floor((j * (k - 1)) / (m - 1));
+    out.push(runs[idx]);
   }
+  return out;
+}
+
+/**
+ * Largest-remainder budget split across kept runs, with one NaN break between runs.
+ * @param {[number, number][]} runs
+ */
+function allocateRuns(algorithm, x, y, base, runs, nOut, minmaxRatio, f32X) {
+  const k = runs.length;
+  const finiteBudget = nOut - (k - 1);
+  let totalFinite = 0;
+  for (const [rs, re] of runs) totalFinite += re - rs;
   if (finiteBudget >= totalFinite) {
     const out = [];
     for (let idx = 0; idx < k; idx++) {
@@ -519,8 +635,7 @@ function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio, f32X)
   const alloc = new Array(k);
   let used = 0;
   for (let idx = 0; idx < k; idx++) {
-    const rl = runs[idx][1] - runs[idx][0];
-    alloc[idx] = minTwoSum <= finiteBudget ? Math.min(rl, 2) : 1;
+    alloc[idx] = Math.min(runs[idx][1] - runs[idx][0], 2);
     used += alloc[idx];
   }
   const remBudget = finiteBudget - used;
@@ -581,32 +696,35 @@ export function downsampleCpu(x, y, nOut, { algorithm, xRange, neighbors, minmax
     for (let i = 0; i < len; i++) out[i] = start + i;
     return out;
   }
-  const f32X = x instanceof Float32Array && y instanceof Float32Array;
+  const f32X = x instanceof Float32Array;
   const fast = runClean(algorithm, x, y, start, len, nOut, minmaxRatio, f32X);
   const indices = fast ?? downsampleWithGaps(algorithm, x, y, start, len, nOut, minmaxRatio, f32X);
   return Uint32Array.from(indices);
 }
 
 /**
- * Prepare typed arrays for WASM / worker dispatch: keep float32 when both inputs are Float32Array,
- * otherwise convert to Float64Array.
+ * Prepare typed arrays for WASM / worker dispatch. Each array keeps float32 when it is a
+ * Float32Array and is otherwise converted to Float64Array, so bin edges and LTTB arithmetic
+ * follow each array's own precision on every backend. With implicit `x`, `xF32` follows `y`.
  * @param {ArrayLike<number> | null | undefined} x
  * @param {ArrayLike<number>} y
  */
 export function prepareTypedArrays(x, y) {
-  const useF32 = y instanceof Float32Array && (x == null || x instanceof Float32Array);
-  if (useF32) {
-    return {
-      f32: true,
-      x: x == null ? null : /** @type {Float32Array} */ (x),
-      y: /** @type {Float32Array} */ (y),
-    };
-  }
-  return {
-    f32: false,
-    x: x == null ? null : x instanceof Float64Array ? x : Float64Array.from(x),
-    y: y instanceof Float64Array ? y : Float64Array.from(y),
-  };
+  const yF32 = y instanceof Float32Array;
+  const xF32 = x == null ? yF32 : x instanceof Float32Array;
+  /** @param {ArrayLike<number>} a */
+  const typed = (a) => (a instanceof Float32Array || a instanceof Float64Array ? a : Float64Array.from(a));
+  return { xF32, yF32, x: x == null ? null : typed(x), y: typed(y) };
+}
+
+/**
+ * Name of the datashader-wasm export for the given precisions.
+ * @param {boolean} xF32
+ * @param {boolean} yF32
+ */
+export function wasmDownsampleName(xF32, yF32) {
+  if (xF32 === yF32) return xF32 ? 'downsampleF32' : 'downsampleF64';
+  return xF32 ? 'downsampleX32Y64' : 'downsampleX64Y32';
 }
 
 /**
@@ -623,13 +741,13 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
   const opts = validateArgs(x, y, nOut, options);
   const { algorithm, xRange, neighbors, minmaxRatio, backend } = opts;
 
+  const prepared = prepareTypedArrays(x, y);
+  const wasmName = wasmDownsampleName(prepared.xF32, prepared.yF32);
   const runWasm = (mod) => {
-    const { f32, x: xt, y: yt } = prepareTypedArrays(x, y);
     const xMin = xRange ? xRange[0] : undefined;
     const xMax = xRange ? xRange[1] : undefined;
-    return f32
-      ? mod.downsampleF32(algorithm, xt ?? undefined, yt, nOut, xMin, xMax, neighbors, minmaxRatio)
-      : mod.downsampleF64(algorithm, xt ?? undefined, yt, nOut, xMin, xMax, neighbors, minmaxRatio);
+    const { x: xt, y: yt } = prepared;
+    return mod[wasmName](algorithm, xt ?? undefined, yt, nOut, xMin, xMax, neighbors, minmaxRatio);
   };
 
   if (backend === 'cpu') {
@@ -637,7 +755,7 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
   }
   if (backend === 'wasm') {
     const b = await getBackend('wasm', true);
-    if (!b?.module?.downsampleF64) throw new Error("backend 'wasm' is not available");
+    if (!b?.module?.[wasmName]) throw new Error("backend 'wasm' is not available");
     return runWasm(b.module);
   }
   if (backend === 'worker') {
@@ -655,7 +773,7 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
       }
     } else if (name === 'wasm') {
       const b = await getBackend('wasm', false);
-      if (b?.module?.downsampleF64) return runWasm(b.module);
+      if (b?.module?.[wasmName]) return runWasm(b.module);
     }
   }
   return downsampleCpu(x, y, nOut, opts);

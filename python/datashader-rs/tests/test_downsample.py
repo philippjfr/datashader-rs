@@ -1,5 +1,7 @@
 """Parity, edge-case and HoloViews integration tests for 1D downsampling."""
 
+import importlib
+import os
 import sys
 
 import datashader_rs as dsr
@@ -9,36 +11,115 @@ import pandas as pd
 import pytest
 
 
+def _reference(module: str):
+    """Import a reference implementation; CI sets DATASHADER_RS_REQUIRE_REFERENCES so they never skip."""
+    if os.environ.get("DATASHADER_RS_REQUIRE_REFERENCES"):
+        return importlib.import_module(module)
+    return pytest.importorskip(module)
+
+
 def _call_real_hv_numpy_lttb(monkeypatch, x, y, n_out):
     """Invoke HoloViews' actual pure-numpy `_lttb` path with `tsdownsample` disabled."""
-    hv_ds = pytest.importorskip("holoviews.operation.downsample")
+    hv_ds = _reference("holoviews.operation.downsample")
     monkeypatch.setitem(sys.modules, "tsdownsample", None)
     return hv_ds._lttb(x, y, n_out)
 
 
-@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+DTYPE_PAIRS = [
+    (np.float64, np.float64),
+    (np.float32, np.float32),
+    (np.float32, np.float64),
+    (np.float64, np.float32),
+]
+
+
+@pytest.mark.parametrize(("x_dtype", "y_dtype"), DTYPE_PAIRS)
 @pytest.mark.parametrize("n_out", [3, 10, 50, 200])
-def test_lttb_matches_holoviews_numpy(monkeypatch, dtype, n_out):
+def test_lttb_matches_holoviews_numpy(monkeypatch, x_dtype, y_dtype, n_out):
     rng = np.random.default_rng(42)
     n = 10_000
-    x = np.cumsum(rng.exponential(size=n)).astype(dtype)
-    y = rng.normal(size=n).astype(dtype)
+    # Offset x so float32 bucket means and areas round differently from float64.
+    x = (1e6 + np.cumsum(rng.exponential(size=n))).astype(x_dtype)
+    y = rng.normal(size=n).astype(y_dtype)
 
     got = dsr.lttb(x, y, n_out)
-    want = _call_real_hv_numpy_lttb(monkeypatch, x.astype(np.float64), y.astype(np.float64), n_out)
+    want = _call_real_hv_numpy_lttb(monkeypatch, x, y, n_out)
     assert got.dtype == np.int64
     np.testing.assert_array_equal(got, want)
 
-    # Implicit x matches explicit 0..n against real HoloViews numpy _lttb.
+    # Implicit x matches HoloViews with a float64 arange.
     got_imp = dsr.lttb(None, y, n_out)
-    want_imp = _call_real_hv_numpy_lttb(monkeypatch, np.arange(n, dtype=np.float64), y.astype(np.float64), n_out)
+    want_imp = _call_real_hv_numpy_lttb(monkeypatch, np.arange(n, dtype=np.float64), y, n_out)
     np.testing.assert_array_equal(got_imp, want_imp)
+
+
+LTTB_PRECISION_CASES = [
+    (np.arange(10.0), np.arange(10.0) * 0.1, 4, [0, 4, 6, 9]),
+    (
+        (1e7 + np.arange(6)).astype(np.float32),
+        np.sin(np.arange(6)).astype(np.float32),
+        4,
+        [0, 2, 3, 5],
+    ),
+    (
+        np.float32([22000004, 22000004, 22000004, 22000008, 22000012, 22000012, 22000012, 22000016, 22000018]),
+        np.float32([-0.537, 0.581, 0.365, 0.294, 0.028, 0.547, -0.736, -0.163, -0.482]),
+        5,
+        [0, 1, 3, 6, 8],
+    ),
+    (
+        np.float32([4000001, 4000003, 4000006, 4000009, 4000012, 4000014, 4000017, 4000018, 4000021, 4000023]),
+        np.array([0.438, 0.199, -0.675, -1.392, -0.226, -0.875, 1.001, 0.144, 0.782, 0.135]),
+        5,
+        [0, 2, 3, 6, 9],
+    ),
+    (
+        np.arange(4000002.0, 4000008.0),
+        np.float32([-1.436, -1.777, -1.621, -0.551, 1.03, 0.174]),
+        5,
+        [0, 1, 2, 3, 5],
+    ),
+    (np.arange(10.0), np.array([0.0, 0, 0, 0, 0, 1e16, 1, -1e16, 1, 0]), 4, [0, 4, 5, 9]),
+    (np.arange(10.0), np.sin(np.arange(10.0)), 8, [0, 1, 2, 3, 5, 6, 7, 9]),
+]
+
+
+@pytest.mark.parametrize(("x", "y", "n_out", "expected"), LTTB_PRECISION_CASES)
+def test_lttb_precision_goldens(monkeypatch, x, y, n_out, expected):
+    # The same fixtures are goldens in datashader-core and the JS and WASM Node tests.
+    np.testing.assert_array_equal(dsr.lttb(x, y, n_out), expected)
+    np.testing.assert_array_equal(_call_real_hv_numpy_lttb(monkeypatch, x, y, n_out), expected)
+
+
+def test_mixed_precision_bins_follow_x_dtype():
+    tsd = _reference("tsdownsample")
+    # Same fixture as the JS and WASM suites: promoting x to float64 would give [0, 1, 2, 4].
+    x = np.float32([1, 1.1, 1.2, 1.3, 1.4])
+    y = np.arange(5.0)
+    np.testing.assert_array_equal(dsr.minmax(x, y, 4), [0, 2, 3, 4])
+    np.testing.assert_array_equal(tsd.MinMaxDownsampler().downsample(x, y, n_out=4), [0, 2, 3, 4])
+    np.testing.assert_array_equal(dsr.PreparedX(x).downsample(y, 4, algorithm="minmax"), [0, 2, 3, 4])
+
+
+@pytest.mark.parametrize("algorithm", ["lttb", "minmax", "m4", "minmax-lttb"])
+def test_tight_gap_budget_keeps_drawable_segments(algorithm):
+    x = np.arange(1200.0)
+    y = np.sin(x)
+    y[99::100] = np.nan
+    for n_out in (3, 5, 20, 40, 100):
+        idx = dsr.downsample(x, y, n_out, algorithm=algorithm)
+        assert len(idx) <= n_out
+        finite = ~np.isnan(y[idx])
+        pairs = np.flatnonzero(finite[:-1] & finite[1:])
+        for p in pairs:
+            assert not np.isnan(y[idx[p] : idx[p + 1] + 1]).any(), "segment bridges a gap"
+        assert len(pairs) >= min((n_out + 1) // 3, 12)
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("parallel", [False, True])
 def test_minmax_m4_minmax_lttb_match_tsdownsample(dtype, parallel):
-    tsd = pytest.importorskip("tsdownsample")
+    tsd = _reference("tsdownsample")
     rng = np.random.default_rng(123)
     n = 80_000
     # Skewed x so x-based binning differs from equal-index binning.
@@ -150,7 +231,7 @@ def test_x_range_and_datetime_x():
 
 
 def test_holoviews_downsample1d_register():
-    hv = pytest.importorskip("holoviews")
+    hv = _reference("holoviews")
     from holoviews.operation.downsample import downsample1d
 
     rng = np.random.default_rng(0)
@@ -217,7 +298,7 @@ def test_rounded_tail_nan_infinities_and_ranged_unsorted():
 
 
 def test_boundary_parity_and_documented_exceptions(monkeypatch):
-    tsd = pytest.importorskip("tsdownsample")
+    tsd = _reference("tsdownsample")
     # Finding 6: MinMaxLTTB equality cutoff n == n_out * (ratio + 1) matches tsdownsample.
     x40 = np.arange(40.0)
     y40 = np.sin(x40)
@@ -225,14 +306,7 @@ def test_boundary_parity_and_documented_exceptions(monkeypatch):
         dsr.minmax_lttb(x40, y40, 8, minmax_ratio=4),
         tsd.MinMaxLTTBDownsampler().downsample(x40, y40, n_out=8, minmax_ratio=4),
     )
-    # LTTB (10, 8) matches tsdownsample.LTTB (portable 1 + i * block_size offsets).
-    x10 = np.arange(10.0)
-    y10 = np.sin(x10)
-    np.testing.assert_array_equal(
-        dsr.lttb(x10, y10, 8),
-        tsd.LTTBDownsampler().downsample(x10, y10, n_out=8),
-    )
-    # Finding 11: collinear LTTB matches real HoloViews numpy `_lttb` (with tsdownsample disabled).
+    # Collinear LTTB matches real HoloViews numpy `_lttb` (with tsdownsample disabled).
     x8 = np.arange(8.0)
     y8 = x8 * 0.1
     want_hv8 = _call_real_hv_numpy_lttb(monkeypatch, x8, y8, 4)
@@ -288,7 +362,7 @@ def _tsd_keeps_last_row(x, nb_bins):
 
 
 def test_x_bins_match_tsdownsample_edges_and_ties():
-    tsd = pytest.importorskip("tsdownsample")
+    tsd = _reference("tsdownsample")
     i16 = np.arange(16.0)
     np.testing.assert_array_equal(dsr.minmax(i16 * 0.1, np.sin(i16 * 1.7), 10), [1, 3, 5, 6, 7, 8, 10, 12, 14, 15])
     x_tie = np.array([0, 1, 1, 2, 2, 3, 3, 4, 4, 5], dtype=np.float32)
@@ -328,7 +402,7 @@ def test_x_bins_match_tsdownsample_edges_and_ties():
 
 
 def test_integer_precision_temporal_fractional_bounds_and_validation():
-    tsd = pytest.importorskip("tsdownsample")
+    tsd = _reference("tsdownsample")
 
     # Finding 10: exact integer x search when full span > 2**53 (raw and PreparedX).
     x_wide = np.array([0, 2**53, 2**53 + 1, 2**53 + 2], dtype=np.int64)
@@ -475,3 +549,37 @@ def test_parquet_take_batched_bounds_peak_rows(tmp_path):
     np.testing.assert_array_equal(got_cat, np.arange(n)[sel] % 4)
     np.testing.assert_array_equal(got_orig, sel)
     assert max_rows_seen <= 2048
+
+
+@pytest.mark.parametrize("algorithm", ["lttb", "minmax", "m4", "minmax-lttb"])
+def test_prepared_and_raw_rebase_integer_windows_alike(algorithm):
+    b = 2**52
+    x = np.r_[0, b + np.arange(7)].astype(np.int64)
+    y = np.arange(8.0)
+    xr = (b + 1, b + 5)
+    raw = dsr.downsample(x, y, 4, algorithm=algorithm, x_range=xr)
+    np.testing.assert_array_equal(dsr.PreparedX(x).downsample(y, 4, algorithm=algorithm, x_range=xr), raw)
+    if algorithm == "minmax":
+        np.testing.assert_array_equal(raw, [1, 4, 5, 7])
+
+    # Nanosecond axis far from its start: the window is rebased to its own first tick.
+    t0 = np.datetime64("2025-01-01", "ns")
+    ts = np.r_[t0, t0 + np.timedelta64(b, "ns") + np.arange(4000) * np.timedelta64(3, "ns")]
+    ys = np.sin(np.arange(len(ts), dtype=np.float64))
+    xr_t = (ts[100], ts[3000])
+    np.testing.assert_array_equal(
+        dsr.PreparedX(ts).downsample(ys, 50, algorithm=algorithm, x_range=xr_t),
+        dsr.downsample(ts, ys, 50, algorithm=algorithm, x_range=xr_t),
+    )
+
+
+def test_pandas_bounds_keep_nanoseconds():
+    x = np.datetime64("2025-01-01", "ns") + np.arange(6)
+    y = np.arange(6.0)
+    for t in (pd.Timestamp(x[3]), x[3]):
+        np.testing.assert_array_equal(dsr.lttb(x, y, 4, x_range=(t, t), neighbors=False), [3])
+        np.testing.assert_array_equal(dsr.PreparedX(x).downsample(y, 4, x_range=(t, t), neighbors=False), [3])
+    d = x - x[0]
+    for t in (pd.Timedelta(d[3]), d[3]):
+        np.testing.assert_array_equal(dsr.lttb(d, y, 4, x_range=(t, t), neighbors=False), [3])
+        np.testing.assert_array_equal(dsr.PreparedX(d).downsample(y, 4, x_range=(t, t), neighbors=False), [3])

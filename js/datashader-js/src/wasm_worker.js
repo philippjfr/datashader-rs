@@ -98,10 +98,9 @@ const ops = {
     return { version: mod.version() };
   },
 
-  downsample({ algorithm, f32, x, y, nOut, xMin, xMax, neighbors, minmaxRatio }) {
-    return f32
-      ? wasm.downsampleF32(algorithm, x ?? undefined, y, nOut, xMin, xMax, neighbors, minmaxRatio)
-      : wasm.downsampleF64(algorithm, x ?? undefined, y, nOut, xMin, xMax, neighbors, minmaxRatio);
+  downsample({ algorithm, xF32, yF32, x, y, nOut, xMin, xMax, neighbors, minmaxRatio }) {
+    const name = xF32 === yF32 ? (xF32 ? 'downsampleF32' : 'downsampleF64') : xF32 ? 'downsampleX32Y64' : 'downsampleX64Y32';
+    return wasm[name](algorithm, x ?? undefined, y, nOut, xMin, xMax, neighbors, minmaxRatio);
   },
 
   upload({ h, capacity, hasValues, ncat, ox, oy, cols }) {

@@ -648,9 +648,9 @@ fn sum_f64<T: Float>(slice: &[T]) -> f64 {
 
 /// LTTB over a slice assumed NaN-free. Returns `None` if any `NaN` is found in `ys`.
 ///
-/// When `mid_avg_x` is `false`, `avg_next_x` is the arithmetic mean of `x` in the next bucket,
-/// matching HoloViews' numpy `_lttb`. When `true`, `avg_next_x` is `0.5 * (x[o1] + x[o2 - 1])`,
-/// matching `tsdownsample`'s LTTB stage in `MinMaxLTTBDownsampler`.
+/// When `mid_avg_x` is `false` this reproduces HoloViews' NumPy `_lttb` (see [`lttb_numpy`]).
+/// When `true`, `avg_next_x` is `0.5 * (x[o1] + x[o2 - 1])`, matching `tsdownsample`'s LTTB
+/// stage in `MinMaxLTTBDownsampler`.
 fn lttb_no_nan<X: Float, Y: Float>(
     xs: Option<&[X]>,
     ys: &[Y],
@@ -682,6 +682,9 @@ fn lttb_no_nan<X: Float, Y: Float>(
     let y_last = ys[len - 1].to_f64();
     if y_first.is_nan() || y_last.is_nan() {
         return None;
+    }
+    if !mid_avg_x {
+        return lttb_numpy(xs, ys, n_out, base);
     }
 
     let block_size = (len - 2) as f64 / (n_out - 2) as f64;
@@ -716,8 +719,7 @@ fn lttb_no_nan<X: Float, Y: Float>(
 
         let avg_next_x = match xs {
             None => 0.5 * ((o1 + o2 - 1) as f64),
-            Some(s) if mid_avg_x => 0.5 * (s[o1].to_f64() + s[o2 - 1].to_f64()),
-            Some(s) => sum_f64(&s[o1..o2]) / next_len,
+            Some(s) => 0.5 * (s[o1].to_f64() + s[o2 - 1].to_f64()),
         };
 
         let a = argmax_area(xs, ys, o0..o1, prev_x, prev_y, avg_next_x, avg_next_y)?;
@@ -726,13 +728,11 @@ fn lttb_no_nan<X: Float, Y: Float>(
         out.push(base + a);
     }
 
-    // Last interior bucket: HoloViews `_lttb` uses the final point directly, while
-    // `tsdownsample` averages `o1..len` (which equals the final point unless float floor
-    // leaves `o1 < len - 1`). In both modes, check any unvisited tail `o1..len - 1` for NaN
-    // so an interior gap is never missed when `offset(n_out - 2)` rounds down below `len - 1`.
+    // Last interior bucket: `tsdownsample` averages `o1..len`, which equals the final point
+    // unless float floor leaves `o1 < len - 1`.
     let o0 = offset(n_out - 3);
     let o1 = offset(n_out - 2);
-    let (next_x, next_y) = if mid_avg_x && o1 + 1 < len {
+    let (next_x, next_y) = if o1 + 1 < len {
         let sum_y = sum_f64(&ys[o1..len]);
         if sum_y.is_nan() && has_any_nan(&ys[o1..len]) {
             return None;
@@ -743,15 +743,199 @@ fn lttb_no_nan<X: Float, Y: Float>(
         };
         (avg_x, sum_y / (len - o1) as f64)
     } else {
-        if o1 + 1 < len && has_any_nan(&ys[o1..len - 1]) {
-            return None;
-        }
         (x_at(len - 1), y_last)
     };
     let best = argmax_area(xs, ys, o0..o1, prev_x, prev_y, next_x, next_y)?;
     out.push(base + best);
     out.push(base + len - 1);
     Some(out)
+}
+
+/// Rounds an `f64` intermediate to `f32` when `to_f32` is set. NumPy computes `float32 op
+/// float32` in `float32`; doing it in `f64` and rounding once gives the same result for `+`, `-`,
+/// `*` and `/`, because `f64` has more than twice the precision of `f32`.
+#[inline(always)]
+fn round_if(to_f32: bool, v: f64) -> f64 {
+    if to_f32 {
+        v as f32 as f64
+    } else {
+        v
+    }
+}
+
+#[inline(always)]
+fn is_f32<T: Float>() -> bool {
+    std::mem::size_of::<T>() == 4
+}
+
+/// NumPy's pairwise summation (`np.add.reduce` over a contiguous `float32`/`float64` array),
+/// accumulating in `T`'s precision so bucket means match `ndarray.mean()` bit for bit.
+fn pairwise_sum<T: Float>(a: &[T]) -> f64 {
+    let f32_acc = is_f32::<T>();
+    let add = |p: f64, q: f64| round_if(f32_acc, p + q);
+    let n = a.len();
+    if n < 8 {
+        let mut res = -0.0_f64;
+        for &v in a {
+            res = add(res, v.to_f64());
+        }
+        res
+    } else if n <= 128 {
+        let mut r = [0.0_f64; 8];
+        for (rj, v) in r.iter_mut().zip(&a[..8]) {
+            *rj = v.to_f64();
+        }
+        let blocks = n - n % 8;
+        let mut i = 8;
+        while i < blocks {
+            for (j, rj) in r.iter_mut().enumerate() {
+                *rj = add(*rj, a[i + j].to_f64());
+            }
+            i += 8;
+        }
+        let mut res = add(
+            add(add(r[0], r[1]), add(r[2], r[3])),
+            add(add(r[4], r[5]), add(r[6], r[7])),
+        );
+        for v in &a[blocks..] {
+            res = add(res, v.to_f64());
+        }
+        res
+    } else {
+        let mut n2 = n / 2;
+        n2 -= n2 % 8;
+        add(pairwise_sum(&a[..n2]), pairwise_sum(&a[n2..]))
+    }
+}
+
+/// LTTB reproducing HoloViews' NumPy `_lttb` index for index: `np.arange(1, len, block_size)`
+/// bucket offsets (`1 + i * ((1 + block_size) - 1)`), NumPy's pairwise-summed bucket means and
+/// every intermediate rounded to the dtype NumPy would produce (`float32` only when both operands
+/// are `float32`). Implicit `x` behaves like a `float64` `arange`.
+fn lttb_numpy<X: Float, Y: Float>(
+    xs: Option<&[X]>,
+    ys: &[Y],
+    n_out: usize,
+    base: usize,
+) -> Option<Vec<usize>> {
+    let len = ys.len();
+    let x32 = xs.is_some() && is_f32::<X>();
+    let y32 = is_f32::<Y>();
+    let p32 = x32 && y32;
+
+    let block_size = (len - 2) as f64 / (n_out - 2) as f64;
+    let delta = (1.0 + block_size) - 1.0;
+    let offset = |i: usize| -> usize { ((1.0 + i as f64 * delta) as usize).min(len - 1) };
+    let x_at = |i: usize| -> f64 {
+        match xs {
+            Some(s) => s[i].to_f64(),
+            None => i as f64,
+        }
+    };
+    let mean_x = |o1: usize, o2: usize| -> f64 {
+        match xs {
+            Some(s) => round_if(x32, pairwise_sum(&s[o1..o2]) / (o2 - o1) as f64),
+            None => 0.5 * ((o1 + o2 - 1) as f64),
+        }
+    };
+
+    let mut out = Vec::with_capacity(n_out);
+    out.push(base);
+    let mut prev_x = x_at(0);
+    let mut prev_y = ys[0].to_f64();
+    for i in 0..n_out - 2 {
+        let o0 = offset(i);
+        let o1 = offset(i + 1);
+        let (next_x, next_y) = if i + 3 < n_out {
+            let o2 = offset(i + 2);
+            let sum_y = pairwise_sum(&ys[o1..o2]);
+            if sum_y.is_nan() && has_any_nan(&ys[o1..o2]) {
+                return None;
+            }
+            (mean_x(o1, o2), round_if(y32, sum_y / (o2 - o1) as f64))
+        } else {
+            // Last interior bucket: the reference uses the final point as the next average.
+            if o1 + 1 < len && has_any_nan(&ys[o1..len - 1]) {
+                return None;
+            }
+            (x_at(len - 1), ys[len - 1].to_f64())
+        };
+        let dy = round_if(y32, prev_y - next_y);
+        let dx = round_if(x32, next_x - prev_x);
+        let c = round_if(
+            p32,
+            round_if(p32, prev_x * next_y) - round_if(p32, next_x * prev_y),
+        );
+        let a = argmax_area_numpy(xs, ys, o0..o1, dy, dx, c, p32)?;
+        prev_x = x_at(a);
+        prev_y = ys[a].to_f64();
+        out.push(base + a);
+    }
+    out.push(base + len - 1);
+    Some(out)
+}
+
+/// `np.abs(x * dy + y * dx + c).argmax()` over `bucket`, in the reference's precision. Like
+/// NumPy's `argmax`, the first `NaN` area (from `inf - inf`) wins. Returns `None` on a `NaN` `y`.
+#[inline]
+fn argmax_area_numpy<X: Float, Y: Float>(
+    xs: Option<&[X]>,
+    ys: &[Y],
+    bucket: Range<usize>,
+    dy: f64,
+    dx: f64,
+    c: f64,
+    p32: bool,
+) -> Option<usize> {
+    const CHUNK: usize = 64;
+    let area = |xb: f64, yb: f64| -> f64 {
+        round_if(
+            p32,
+            round_if(p32, round_if(p32, xb * dy) + round_if(p32, yb * dx)) + c,
+        )
+        .abs()
+    };
+    let x_at = |j: usize| -> f64 {
+        match xs {
+            Some(s) => s[j].to_f64(),
+            None => j as f64,
+        }
+    };
+    let mut best_idx = bucket.start;
+    let mut best_area = -1.0_f64;
+    let mut off = bucket.start;
+    while off < bucket.end {
+        let hi = (off + CHUNK).min(bucket.end);
+        let mut cmax = best_area;
+        let mut any_nan_y = false;
+        let mut any_nan_area = false;
+        for (j, yv) in (off..hi).zip(&ys[off..hi]) {
+            let yb = yv.to_f64();
+            any_nan_y |= yb.is_nan();
+            let a = area(x_at(j), yb);
+            any_nan_area |= a.is_nan();
+            if a > cmax {
+                cmax = a;
+            }
+        }
+        if any_nan_y {
+            return None;
+        }
+        if cmax > best_area || any_nan_area {
+            for (j, yv) in (off..hi).zip(&ys[off..hi]) {
+                let a = area(x_at(j), yv.to_f64());
+                if a.is_nan() {
+                    return (!has_any_nan(&ys[hi..bucket.end])).then_some(j);
+                }
+                if a > best_area {
+                    best_area = a;
+                    best_idx = j;
+                }
+            }
+        }
+        off = hi;
+    }
+    Some(best_idx)
 }
 
 #[inline]
@@ -905,6 +1089,46 @@ fn run_clean<X: Float, Y: Float>(
     res.ok_or_else(|| Error::Invalid("unexpected NaN encountered in non-NaN run".into()))
 }
 
+/// Chooses which non-`NaN` runs fit in `n_out`. A run drawn as a line needs two points and
+/// consecutive kept runs need one `NaN` break between them. All runs are kept when each can have
+/// `min(len, 2)` points. Otherwise single-sample runs, which a line cannot draw, are dropped and
+/// evenly spaced multi-sample runs are kept at two points each. Only when no run has two samples
+/// are evenly spaced singletons returned.
+fn select_runs(runs: &[Range<usize>], n_out: usize) -> Vec<Range<usize>> {
+    let k = runs.len();
+    let min_cost = runs.iter().map(|r| r.len().min(2)).sum::<usize>() + k - 1;
+    if min_cost <= n_out {
+        return runs.to_vec();
+    }
+    let multi: Vec<Range<usize>> = runs.iter().filter(|r| r.len() >= 2).cloned().collect();
+    if multi.is_empty() {
+        return evenly_spaced(runs, n_out.div_ceil(2));
+    }
+    if multi.len().saturating_mul(3) - 1 <= n_out {
+        return multi;
+    }
+    evenly_spaced(&multi, (n_out.saturating_add(1) / 3).max(1))
+}
+
+/// `m` evenly spaced entries of `runs` including the first and last. Products are widened to
+/// `u128` so 32-bit wasm targets cannot overflow.
+fn evenly_spaced(runs: &[Range<usize>], m: usize) -> Vec<Range<usize>> {
+    let k = runs.len();
+    if m >= k {
+        return runs.to_vec();
+    }
+    (0..m)
+        .map(|j| {
+            let idx = if m == 1 {
+                0
+            } else {
+                ((j as u128 * (k - 1) as u128) / (m - 1) as u128) as usize
+            };
+            runs[idx].clone()
+        })
+        .collect()
+}
+
 /// Splits `ys` into maximal non-NaN runs, apportions `n_out` by run length, downsamples each
 /// run, and inserts one `NaN` row index per interior gap so the line still breaks.
 fn downsample_with_gaps<X: Float, Y: Float>(
@@ -933,6 +1157,8 @@ fn downsample_with_gaps<X: Float, Y: Float>(
     if runs.is_empty() {
         return Ok(Vec::new());
     }
+
+    let runs = select_runs(&runs, n_out);
     if runs.len() == 1 {
         let r = &runs[0];
         return run_clean(
@@ -946,35 +1172,10 @@ fn downsample_with_gaps<X: Float, Y: Float>(
     }
 
     let k = runs.len();
-    let gaps = k - 1;
-
-    // Extreme gap density (e.g. alternating value/NaN): pick evenly spaced runs so the result
-    // never exceeds n_out while keeping interior NaN breaks. Widen products to u128 so 32-bit
-    // wasm targets cannot overflow.
-    if k.saturating_mul(2).saturating_sub(1) > n_out {
-        let max_runs = n_out.div_ceil(2);
-        let mut out = Vec::with_capacity(n_out);
-        let mut prev_idx = 0usize;
-        for j in 0..max_runs {
-            let idx = if max_runs == 1 {
-                0
-            } else {
-                ((j as u128 * (k - 1) as u128) / (max_runs - 1) as u128) as usize
-            };
-            if j > 0 {
-                // First NaN after the previous kept run.
-                out.push(base + runs[prev_idx].end);
-            }
-            out.push(base + runs[idx].start);
-            prev_idx = idx;
-        }
-        return Ok(out);
-    }
-
-    let finite_budget = n_out - gaps;
+    let finite_budget = n_out - (k - 1);
     let total_finite: usize = runs.iter().map(|r| r.len()).sum();
     if finite_budget >= total_finite {
-        let mut out = Vec::with_capacity(total_finite + gaps);
+        let mut out = Vec::with_capacity(total_finite + k - 1);
         for (idx, r) in runs.iter().enumerate() {
             if idx > 0 {
                 out.push(base + runs[idx - 1].end);
@@ -984,14 +1185,9 @@ fn downsample_with_gaps<X: Float, Y: Float>(
         return Ok(out);
     }
 
-    // Proportional budget split by run length using largest-remainder apportionment.
-    // Give each run at least min(len, 2) when the budget allows so short segments stay lines.
-    let min_two_sum: usize = runs.iter().map(|r| r.len().min(2)).sum();
-    let mut alloc: Vec<usize> = if min_two_sum <= finite_budget {
-        runs.iter().map(|r| r.len().min(2)).collect()
-    } else {
-        vec![1usize; k]
-    };
+    // `select_runs` guarantees every kept run can have min(len, 2) points; the remaining budget
+    // is split by run length using largest-remainder apportionment.
+    let mut alloc: Vec<usize> = runs.iter().map(|r| r.len().min(2)).collect();
     let used: usize = alloc.iter().sum();
     let rem_budget = finite_budget - used;
     let caps: Vec<usize> = runs.iter().zip(&alloc).map(|(r, &a)| r.len() - a).collect();
@@ -1175,72 +1371,81 @@ mod tests {
         (x, y)
     }
 
-    /// Reference implementation of HoloViews' numpy `_lttb` for direct Rust verification.
-    fn ref_hv_lttb(x: &[f64], y: &[f64], n_out: usize) -> Vec<usize> {
-        let n = y.len();
-        let block_size = (n - 2) as f64 / (n_out - 2) as f64;
-        let offset: Vec<usize> = (0..n_out - 1)
-            .map(|i| {
-                if i == n_out - 2 {
-                    n - 1
-                } else {
-                    (1.0 + i as f64 * block_size) as usize
-                }
-            })
-            .collect();
-        let mut out = vec![0usize; n_out];
-        out[0] = 0;
-        out[n_out - 1] = n - 1;
-        let mut a = 0usize;
-        for i in 0..n_out - 3 {
-            let (o0, o1, o2) = (offset[i], offset[i + 1], offset[i + 2]);
-            let avg_x = x[o1..o2].iter().sum::<f64>() / (o2 - o1) as f64;
-            let avg_y = y[o1..o2].iter().sum::<f64>() / (o2 - o1) as f64;
-            let (px, py) = (x[a], y[a]);
-            let mut best = o0;
-            let mut best_a = -1.0_f64;
-            for j in o0..o1 {
-                let area =
-                    (x[j] * (py - avg_y) + y[j] * (avg_x - px) + (px * avg_y - avg_x * py)).abs();
-                if area > best_a {
-                    best_a = area;
-                    best = j;
-                }
-            }
-            a = best;
-            out[i + 1] = a;
+    /// 600 samples built only from exactly rounded `+` and `*`, so the goldens below (from
+    /// HoloViews' NumPy `_lttb` with tsdownsample disabled) are reproducible bit for bit.
+    fn exact_series() -> (Vec<f64>, Vec<f64>) {
+        let mut x = Vec::with_capacity(600);
+        let mut y = Vec::with_capacity(600);
+        let mut t = 0.0_f64;
+        for i in 0..600usize {
+            t += 0.5 + ((i * 7919) % 100) as f64 * 0.01;
+            x.push(t);
+            y.push(((i * 2654435761) % 1009) as f64 * 0.01 - (i % 37) as f64 * 0.25);
         }
-        let (o0, o1) = (offset[n_out - 3], offset[n_out - 2]);
-        let (px, py) = (x[a], y[a]);
-        let (lx, ly) = (x[n - 1], y[n - 1]);
-        let mut best = o0;
-        let mut best_a = -1.0_f64;
-        for j in o0..o1 {
-            let area = (x[j] * (py - ly) + y[j] * (lx - px) + (px * ly - lx * py)).abs();
-            if area > best_a {
-                best_a = area;
-                best = j;
-            }
-        }
-        out[n_out - 2] = best;
-        out
+        (x, y)
     }
 
     #[test]
     fn lttb_matches_holoviews_reference() {
-        let (x, y) = synthetic(5_000);
-        for n_out in [3, 5, 10, 50, 200, 999] {
-            let got = lttb(Some(&x), &y, n_out, &Options::serial()).unwrap();
-            let want = ref_hv_lttb(&x, &y, n_out);
-            assert_eq!(got, want, "n_out={n_out}");
-        }
-        // Implicit x = 0..n matches explicit 0..n.
-        let xi: Vec<f64> = (0..y.len()).map(|i| i as f64).collect();
-        for n_out in [3, 17, 100] {
-            let got = lttb::<f64, f64>(None, &y, n_out, &Options::serial()).unwrap();
-            let want = lttb(Some(&xi), &y, n_out, &Options::serial()).unwrap();
-            assert_eq!(got, want, "implicit x n_out={n_out}");
-        }
+        let opts = Options::serial();
+        let (x, y) = exact_series();
+        let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+        let y32: Vec<f32> = y.iter().map(|&v| v as f32).collect();
+        let want20 = vec![
+            0, 1, 36, 74, 100, 148, 184, 202, 258, 274, 331, 333, 369, 407, 432, 481, 517, 534,
+            590, 599,
+        ];
+        assert_eq!(lttb(Some(&x), &y, 3, &opts).unwrap(), vec![0, 590, 599]);
+        assert_eq!(
+            lttb(Some(&x), &y, 7, &opts).unwrap(),
+            vec![0, 1, 144, 260, 403, 519, 599]
+        );
+        assert_eq!(lttb(Some(&x), &y, 20, &opts).unwrap(), want20);
+        assert_eq!(lttb(Some(&x32), &y32, 20, &opts).unwrap(), want20);
+        assert_eq!(lttb(Some(&x32), &y, 20, &opts).unwrap(), want20);
+        assert_eq!(lttb(Some(&x), &y32, 20, &opts).unwrap(), want20);
+        assert_eq!(
+            lttb::<f64, f64>(None, &y, 7, &opts).unwrap(),
+            vec![0, 1, 144, 260, 360, 590, 599]
+        );
+
+        // Collinear points: the choice depends only on rounding of NumPy's sequential sums.
+        let xa: Vec<f64> = (0..10).map(|i| i as f64).collect();
+        let ya: Vec<f64> = xa.iter().map(|v| v * 0.1).collect();
+        assert_eq!(lttb(Some(&xa), &ya, 4, &opts).unwrap(), vec![0, 4, 6, 9]);
+        let y_cancel = [0.0, 0.0, 0.0, 0.0, 0.0, 1e16, 1.0, -1e16, 1.0, 0.0];
+        assert_eq!(
+            lttb::<f64, f64>(None, &y_cancel, 4, &opts).unwrap(),
+            vec![0, 4, 5, 9]
+        );
+
+        // float32 arithmetic where NumPy computes in float32 (both operands float32).
+        let xf: Vec<f32> = (0..6).map(|i| 1e7 + i as f32).collect();
+        let yf: Vec<f32> = (0..6).map(|i| (i as f32).sin()).collect();
+        assert_eq!(lttb(Some(&xf), &yf, 4, &opts).unwrap(), vec![0, 2, 3, 5]);
+        let x1: [f32; 9] = [
+            22000004.0, 22000004.0, 22000004.0, 22000008.0, 22000012.0, 22000012.0, 22000012.0,
+            22000016.0, 22000018.0,
+        ];
+        let y1: [f32; 9] = [
+            -0.537, 0.581, 0.365, 0.294, 0.028, 0.547, -0.736, -0.163, -0.482,
+        ];
+        assert_eq!(lttb(Some(&x1), &y1, 5, &opts).unwrap(), vec![0, 1, 3, 6, 8]);
+        // Mixed: float32 x means, float64 areas.
+        let x2: [f32; 10] = [
+            4000001.0, 4000003.0, 4000006.0, 4000009.0, 4000012.0, 4000014.0, 4000017.0, 4000018.0,
+            4000021.0, 4000023.0,
+        ];
+        let y2 = [
+            0.438, 0.199, -0.675, -1.392, -0.226, -0.875, 1.001, 0.144, 0.782, 0.135,
+        ];
+        assert_eq!(lttb(Some(&x2), &y2, 5, &opts).unwrap(), vec![0, 2, 3, 6, 9]);
+        // Mixed: float32 y means and slopes.
+        let x3 = [
+            4000002.0, 4000003.0, 4000004.0, 4000005.0, 4000006.0, 4000007.0,
+        ];
+        let y3: [f32; 6] = [-1.436, -1.777, -1.621, -0.551, 1.03, 0.174];
+        assert_eq!(lttb(Some(&x3), &y3, 5, &opts).unwrap(), vec![0, 1, 2, 3, 5]);
     }
 
     #[test]
@@ -1528,6 +1733,60 @@ mod tests {
         assert_eq!(tight, vec![0, 1, 6]);
     }
 
+    /// Count of consecutive output pairs that draw a segment, asserting none bridges a `NaN`.
+    fn drawn_segments(y: &[f64], idx: &[usize]) -> usize {
+        let mut segs = 0;
+        for w in idx.windows(2) {
+            if !y[w[0]].is_nan() && !y[w[1]].is_nan() {
+                assert!(
+                    y[w[0]..=w[1]].iter().all(|v| !v.is_nan()),
+                    "segment {w:?} bridges a gap"
+                );
+                segs += 1;
+            }
+        }
+        segs
+    }
+
+    #[test]
+    fn tight_gap_budget_keeps_drawable_segments() {
+        let opts = Options::serial();
+        let x: Vec<f64> = (0..1200).map(|i| i as f64).collect();
+        let mut y: Vec<f64> = x.iter().map(|v| v.sin()).collect();
+        for i in (99..1200).step_by(100) {
+            y[i] = f64::NAN;
+        }
+        // Mixed with real singletons, which a line cannot draw and are dropped first.
+        let mut y_single = y.clone();
+        for i in (1101..1199).step_by(2) {
+            y_single[i] = f64::NAN;
+        }
+        for alg in [
+            Algorithm::Lttb,
+            Algorithm::MinMax,
+            Algorithm::M4,
+            Algorithm::MinMaxLttb,
+        ] {
+            for n_out in [2, 3, 5, 20, 34, 40] {
+                for (ys, drawable) in [(&y, 12), (&y_single, 11)] {
+                    let idx = downsample(alg, Some(&x), ys, n_out, &opts).unwrap();
+                    assert!(idx.len() <= n_out, "{alg} n_out={n_out}");
+                    assert!(idx.windows(2).all(|w| w[0] < w[1]));
+                    let segs = drawn_segments(ys, &idx);
+                    let runs = (n_out + 1) / 3;
+                    assert!(
+                        segs >= runs.min(drawable),
+                        "{alg} n_out={n_out}: {segs} segments"
+                    );
+                }
+            }
+        }
+        // Twelve 99-sample runs at n_out=20: seven runs of two points with six breaks.
+        let idx = lttb(Some(&x), &y, 20, &opts).unwrap();
+        assert_eq!(idx.len(), 20);
+        assert_eq!(drawn_segments(&y, &idx), 7);
+    }
+
     #[test]
     fn high_gap_density_no_overflow_and_boundary_cases() {
         // Finding 4: large alternating NaN series (tests u128 scaling).
@@ -1538,13 +1797,6 @@ mod tests {
         assert!(idx.len() <= 5_000);
         assert!(idx.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(*idx.last().unwrap(), 39_998);
-
-        // Finding 5: 4-lane summation cancellation golden case (matches JS CPU).
-        let y_cancel = [0.0, 0.0, 0.0, 0.0, 0.0, 1e16, 1.0, -1e16, 1.0, 0.0];
-        assert_eq!(
-            lttb::<f64, f64>(None, &y_cancel, 4, &Options::serial()).unwrap(),
-            vec![0, 1, 5, 9]
-        );
 
         // Finding 6: exact boundary cases.
         let sin_n = |n: usize| -> (Vec<f64>, Vec<f64>) {
@@ -1558,11 +1810,11 @@ mod tests {
             minmax_lttb(Some(&x40), &y40, 8, &Options::serial().with_minmax_ratio(4)).unwrap(),
             vec![0, 2, 11, 14, 24, 27, 36, 39]
         );
-        // LTTB (10, 8) uses portable 1 + i * block_size offsets (matches tsdownsample.LTTB).
+        // LTTB (10, 8) follows `np.arange`'s `1 + i * ((1 + step) - 1)` offsets like HoloViews.
         let (x10, y10) = sin_n(10);
         assert_eq!(
             lttb(Some(&x10), &y10, 8, &Options::serial()).unwrap(),
-            vec![0, 1, 2, 4, 5, 6, 8, 9]
+            vec![0, 1, 2, 3, 5, 6, 7, 9]
         );
         // MinMax implicit x clamps last bin end to len (keeps index 30 rather than dropping it).
         let (_, y31) = sin_n(31);

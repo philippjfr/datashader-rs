@@ -188,11 +188,11 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
       `${backend} inf/-inf lttb`,
     );
 
-    // Finding 5: cancellation and ties agree across CPU, WASM and worker.
+    // Cancellation and ties agree across CPU, WASM and worker (HoloViews' NumPy `_lttb` gives [0, 4, 5, 9]).
     const yCancel = Float64Array.of(0, 0, 0, 0, 0, 1e16, 1, -1e16, 1, 0);
     assert.deepEqual(
       Array.from(await ds.downsample(null, yCancel, 4, { algorithm: 'lttb', backend })),
-      [0, 1, 5, 9],
+      [0, 4, 5, 9],
       `${backend} cancellation parity`,
     );
     const yTie = Float64Array.of(0, 1, 1, 1, 1, 1, 0, 1, 1, 0);
@@ -217,7 +217,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
     const s10 = sinN(10);
     assert.deepEqual(
       Array.from(await ds.downsample(s10.xs, s10.ys, 8, { algorithm: 'lttb', backend })),
-      [0, 1, 2, 4, 5, 6, 8, 9],
+      [0, 1, 2, 3, 5, 6, 7, 9],
       `${backend} lttb (10, 8)`,
     );
     const s31 = sinN(31);
@@ -235,7 +235,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
 test('downsample: x bins follow tsdownsample edges and ties on every backend', async () => {
   const x16 = Float64Array.from({ length: 16 }, (_, i) => i * 0.1);
   const y16 = Float64Array.from({ length: 16 }, (_, i) => Math.sin(i * 1.7));
-  // Ties need float32 on both sides; mixed inputs are promoted to float64, where the 1e-12 offset survives.
+  // Ties need float32 x; the search value is rounded to the x dtype whatever the y dtype.
   const xTie = Float32Array.from([0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
   const yTie = Float32Array.from([3, -1, 2, 0, 5, -2, 1, 4, -3, 0.5]);
   const xM4 = Float32Array.from([0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6]);
@@ -263,5 +263,77 @@ test('downsample: 400k alternating value/NaN does not wrap in WASM/worker (Findi
     assert.equal(got.length, ref.length, `${backend} length`);
     assert.equal(got[got.length - 1], 399_998, `${backend} final index`);
     assert.deepEqual(Array.from(got), Array.from(ref), `${backend} exact parity with cpu`);
+  }
+});
+
+// Goldens from HoloViews' NumPy `_lttb` (tsdownsample disabled), with the original dtypes. The
+// same fixtures are in datashader-core and the datashader-rs Python tests.
+const LTTB_PRECISION_CASES = [
+  ['collinear f64', Float64Array.from({ length: 10 }, (_, i) => i), Float64Array.from({ length: 10 }, (_, i) => i * 0.1), 4, [0, 4, 6, 9]],
+  ['f32', Float32Array.from({ length: 6 }, (_, i) => 1e7 + i), Float32Array.from({ length: 6 }, (_, i) => Math.sin(i)), 4, [0, 2, 3, 5]],
+  [
+    'f32 duplicates',
+    Float32Array.of(22000004, 22000004, 22000004, 22000008, 22000012, 22000012, 22000012, 22000016, 22000018),
+    Float32Array.of(-0.537, 0.581, 0.365, 0.294, 0.028, 0.547, -0.736, -0.163, -0.482),
+    5,
+    [0, 1, 3, 6, 8],
+  ],
+  [
+    'x32 y64',
+    Float32Array.of(4000001, 4000003, 4000006, 4000009, 4000012, 4000014, 4000017, 4000018, 4000021, 4000023),
+    Float64Array.of(0.438, 0.199, -0.675, -1.392, -0.226, -0.875, 1.001, 0.144, 0.782, 0.135),
+    5,
+    [0, 2, 3, 6, 9],
+  ],
+  [
+    'x64 y32',
+    Float64Array.of(4000002, 4000003, 4000004, 4000005, 4000006, 4000007),
+    Float32Array.of(-1.436, -1.777, -1.621, -0.551, 1.03, 0.174),
+    5,
+    [0, 1, 2, 3, 5],
+  ],
+];
+
+test('downsample: lttb matches HoloViews NumPy arithmetic per dtype on every backend', async () => {
+  for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
+    for (const [name, x, y, nOut, expected] of LTTB_PRECISION_CASES) {
+      const got = Array.from(await ds.downsample(x, y, nOut, { algorithm: 'lttb', backend }));
+      assert.deepEqual(got, expected, `${backend} ${name}`);
+    }
+  }
+});
+
+test('downsample: float32 x with float64 y bins in x precision on every backend', async () => {
+  // Python and tsdownsample select [0, 2, 3, 4]; promoting x to float64 gives [0, 1, 2, 4].
+  const x = Float32Array.of(1, 1.1, 1.2, 1.3, 1.4);
+  const y = Float64Array.of(0, 1, 2, 3, 4);
+  for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
+    const got = Array.from(await ds.downsample(x, y, 4, { algorithm: 'minmax', backend }));
+    assert.deepEqual(got, [0, 2, 3, 4], backend);
+  }
+});
+
+test('downsample: tight gap budgets keep drawable segments without bridging gaps', async () => {
+  const n = 1200;
+  const x = Float64Array.from({ length: n }, (_, i) => i);
+  const y = Float64Array.from({ length: n }, (_, i) => (i % 100 === 99 ? NaN : Math.sin(i)));
+  const segments = (idx) => {
+    let segs = 0;
+    for (let k = 1; k < idx.length; k++) {
+      const [a, b] = [idx[k - 1], idx[k]];
+      if (Number.isNaN(y[a]) || Number.isNaN(y[b])) continue;
+      for (let j = a; j <= b; j++) assert.ok(!Number.isNaN(y[j]), `segment ${a}-${b} bridges a gap`);
+      segs++;
+    }
+    return segs;
+  };
+  for (const algorithm of ['lttb', 'minmax', 'm4', 'minmax-lttb']) {
+    const ref = Array.from(await ds.downsample(x, y, 20, { algorithm, backend: 'cpu' }));
+    assert.ok(ref.length <= 20);
+    assert.equal(segments(ref), 7, `${algorithm} segments`);
+    for (const backend of ['wasm', 'worker']) {
+      const got = Array.from(await ds.downsample(x, y, 20, { algorithm, backend }));
+      assert.deepEqual(got, ref, `${backend} ${algorithm}`);
+    }
   }
 });

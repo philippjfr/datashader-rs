@@ -48,44 +48,45 @@ fn to_u32_array(indices: Vec<usize>) -> Uint32Array {
     out
 }
 
-/// 1D downsampling over float64 slices (`lttb`, `minmax`, `m4`, `minmax-lttb`), returning
-/// row indices as a `Uint32Array`. Pass `undefined`/`null` for `x` to use implicit `0..n`.
-#[allow(clippy::too_many_arguments)]
-#[wasm_bindgen(js_name = downsampleF64)]
-pub fn downsample_f64(
-    algorithm: &str,
-    x: Option<Vec<f64>>,
-    y: &[f64],
-    #[wasm_bindgen(js_name = nOut)] n_out: f64,
-    #[wasm_bindgen(js_name = xMin)] x_min: Option<f64>,
-    #[wasm_bindgen(js_name = xMax)] x_max: Option<f64>,
-    neighbors: Option<bool>,
-    #[wasm_bindgen(js_name = minmaxRatio)] minmax_ratio: Option<f64>,
-) -> Result<Uint32Array, JsError> {
-    let (alg, n_out, opts) =
-        parse_options(algorithm, n_out, x_min, x_max, neighbors, minmax_ratio)?;
-    let indices =
-        core::downsample(alg, x.as_deref(), y, n_out, &opts).map_err(|e| js_err(core_err(e)))?;
-    Ok(to_u32_array(indices))
+macro_rules! downsample_export {
+    ($(#[$doc:meta])* $js:literal, $name:ident, $x:ty, $y:ty) => {
+        $(#[$doc])*
+        #[allow(clippy::too_many_arguments)]
+        #[wasm_bindgen(js_name = $js)]
+        pub fn $name(
+            algorithm: &str,
+            x: Option<Vec<$x>>,
+            y: &[$y],
+            #[wasm_bindgen(js_name = nOut)] n_out: f64,
+            #[wasm_bindgen(js_name = xMin)] x_min: Option<f64>,
+            #[wasm_bindgen(js_name = xMax)] x_max: Option<f64>,
+            neighbors: Option<bool>,
+            #[wasm_bindgen(js_name = minmaxRatio)] minmax_ratio: Option<f64>,
+        ) -> Result<Uint32Array, JsError> {
+            let (alg, n_out, opts) =
+                parse_options(algorithm, n_out, x_min, x_max, neighbors, minmax_ratio)?;
+            let indices = core::downsample(alg, x.as_deref(), y, n_out, &opts)
+                .map_err(|e| js_err(core_err(e)))?;
+            Ok(to_u32_array(indices))
+        }
+    };
 }
 
-/// 1D downsampling over float32 slices (`lttb`, `minmax`, `m4`, `minmax-lttb`), returning
-/// row indices as a `Uint32Array`. Pass `undefined`/`null` for `x` to use implicit `0..n`.
-#[allow(clippy::too_many_arguments)]
-#[wasm_bindgen(js_name = downsampleF32)]
-pub fn downsample_f32(
-    algorithm: &str,
-    x: Option<Vec<f32>>,
-    y: &[f32],
-    #[wasm_bindgen(js_name = nOut)] n_out: f64,
-    #[wasm_bindgen(js_name = xMin)] x_min: Option<f64>,
-    #[wasm_bindgen(js_name = xMax)] x_max: Option<f64>,
-    neighbors: Option<bool>,
-    #[wasm_bindgen(js_name = minmaxRatio)] minmax_ratio: Option<f64>,
-) -> Result<Uint32Array, JsError> {
-    let (alg, n_out, opts) =
-        parse_options(algorithm, n_out, x_min, x_max, neighbors, minmax_ratio)?;
-    let indices =
-        core::downsample(alg, x.as_deref(), y, n_out, &opts).map_err(|e| js_err(core_err(e)))?;
-    Ok(to_u32_array(indices))
-}
+downsample_export!(
+    /// 1D downsampling over float64 slices (`lttb`, `minmax`, `m4`, `minmax-lttb`), returning
+    /// row indices as a `Uint32Array`. Pass `undefined`/`null` for `x` to use implicit `0..n`.
+    "downsampleF64", downsample_f64, f64, f64
+);
+downsample_export!(
+    /// 1D downsampling over float32 slices; see `downsampleF64`.
+    "downsampleF32", downsample_f32, f32, f32
+);
+downsample_export!(
+    /// 1D downsampling over float32 `x` and float64 `y`; see `downsampleF64`. Bin edges and LTTB
+    /// means follow the precision of each array, as in `datashader-core` and NumPy.
+    "downsampleX32Y64", downsample_x32_y64, f32, f64
+);
+downsample_export!(
+    /// 1D downsampling over float64 `x` and float32 `y`; see `downsampleX32Y64`.
+    "downsampleX64Y32", downsample_x64_y32, f64, f32
+);

@@ -62,16 +62,18 @@ def _temporal_bound_to_ticks(val, target_dtype: np.dtype) -> Fraction:
         if conv == _INT64_MIN:
             raise ValueError("invalid range: NaT bound")
         return Fraction(conv)
+    # pandas Timestamp/Timedelta subclass datetime/timedelta but carry nanoseconds, so their
+    # exact NumPy conversions must win over the microsecond standard-library path.
+    if target_dtype.kind == "M" and hasattr(val, "to_datetime64"):
+        return _temporal_bound_to_ticks(val.to_datetime64(), target_dtype)
+    if target_dtype.kind == "m" and hasattr(val, "to_timedelta64"):
+        return _temporal_bound_to_ticks(val.to_timedelta64(), target_dtype)
     if target_dtype.kind == "M" and isinstance(val, _dt.datetime):
         return _temporal_bound_to_ticks(np.datetime64(val, "us"), target_dtype)
     if target_dtype.kind == "M" and isinstance(val, _dt.date):
         return _temporal_bound_to_ticks(np.datetime64(val, "D"), target_dtype)
     if target_dtype.kind == "m" and isinstance(val, _dt.timedelta):
         return _temporal_bound_to_ticks(np.timedelta64(val, "us"), target_dtype)
-    if target_dtype.kind == "M" and hasattr(val, "to_datetime64"):
-        return _temporal_bound_to_ticks(val.to_datetime64(), target_dtype)
-    if target_dtype.kind == "m" and hasattr(val, "to_timedelta64"):
-        return _temporal_bound_to_ticks(val.to_timedelta64(), target_dtype)
     return _int_bound_to_fraction(val)
 
 
@@ -237,16 +239,11 @@ class PreparedX:
             self._x = view
             return
         if arr.dtype.kind in "Mm" or (arr.dtype.kind in "iu" and arr.dtype.itemsize >= 8):
-            raw, origin, lossless = _validate_int_x(arr)
+            raw, origin, _ = _validate_int_x(arr)
             raw_view = raw.view()
             raw_view.flags.writeable = False
             self._raw_int = raw_view
             self.origin = origin
-            if lossless:
-                shifted = _shift_int_to_f64(raw_view, strict_precision=False)
-                shifted_view = shifted.view()
-                shifted_view.flags.writeable = False
-                self._x = shifted_view
             return
         if arr.dtype.kind in "iu":
             xs = np.ascontiguousarray(arr, dtype=np.float64)
@@ -268,7 +265,11 @@ class PreparedX:
         return _visible_range(self._x, n, xr, bool(neighbors), True)
 
     def slice_float(self, start: int, end: int) -> np.ndarray | None:
-        """Return contiguous float32/float64 x coordinates for ``[start, end)``, or None."""
+        """Return contiguous float32/float64 x coordinates for ``[start, end)``, or None.
+
+        64-bit integer and temporal ticks are converted relative to the slice's first tick,
+        exactly as :func:`downsample` does, so prepared and raw calls select the same rows.
+        """
         if self._x is not None:
             return self._x[start:end]
         if self._raw_int is not None:
