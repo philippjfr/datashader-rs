@@ -1030,6 +1030,59 @@ def test_hover_sanitized_fields_and_overlay_dims(session_doc):
 
 
 @needs_rs
+def test_parquet_categorical_hover_shows_labels(session_doc, tmp_path):
+    import datashader_rs as rs
+
+    n = 4096
+    x = np.arange(float(n))
+    y = np.sin(x / 50)
+    labels = np.array(["even", "odd", "third"], dtype=object)
+    codes = np.arange(n) % 3
+    codes[::7] = -1
+    cat = pd.Categorical.from_codes(codes, labels)
+    want = np.where(codes >= 0, labels[np.maximum(codes, 0)], None)
+    p = tmp_path / "cat.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), columns={"category": cat}, row_group_rows=256, order="none")
+    pts = rs.read_parquet(p)
+
+    def check(data):
+        rows = np.asarray(data["x"], dtype=np.int64)
+        assert len(rows) > 2
+        got = np.asarray(data["category"], dtype=object)
+        missing = codes[rows] < 0
+        assert all(isinstance(v, float) and np.isnan(v) for v in got[missing])
+        assert list(got[~missing]) == list(want[rows][~missing])
+
+    # Batches smaller than the view stream; larger ones gather once.
+    for batch_rows in (512, 2 * n):
+        src = ParquetCurveSource(pts, "x", "y", extra_columns={"category": "category"}, batch_rows=batch_rows)
+        for algorithm in ("lttb", "minmax", "m4", "minmax-lttb"):
+            check(src.downsample(x_range=None, n_out=200, algorithm=algorithm))
+            check(src.downsample(x_range=(1000.0, 1500.0), n_out=200, algorithm=algorithm))
+
+    # The served Parquet line carries the same labels and missing values as the in-memory one.
+    empty = pd.DataFrame({"x": np.empty(0), "y": np.empty(0), "category": pd.Categorical([], labels)})
+    df = pd.DataFrame({"x": x, "y": y, "category": cat})
+    opts = dict(tools=["hover"], n_out=200, downsample_threshold=100)
+    initial, zoomed = [], []
+    for curve in (
+        hv.Curve(empty, "x", ["y", "category"]).opts(source=str(p), **opts),
+        hv.Curve(df, "x", ["y", "category"]).opts(**opts),
+    ):
+        plot = served_plot(curve, session_doc)
+        initial.append(plot.handles["source"].data)
+        (ctrl,) = curve_controllers(plot)
+        ctrl._downsample_background = False
+        ctrl._answer(dict(id=1, generation=ctrl.generation, x_range=[1000.0, 1500.0], n_out=200, algorithm="lttb"))
+        zoomed.append(ctrl.downsample_response["data"])
+    for pq_data, mem_data in (initial, zoomed):
+        np.testing.assert_array_equal(pq_data["x"], mem_data["x"])
+        assert [str(v) for v in pq_data["category"]] == [str(v) for v in mem_data["category"]]
+        rows = np.asarray(pq_data["x"], dtype=np.int64)
+        assert [str(v) for v in pq_data["category"]] == [str(v) if v is not None else "nan" for v in want[rows]]
+
+
+@needs_rs
 def test_temporal_bounds_precision_and_inverted_holomap_switch(session_doc):
     # Finding 9:
     # 1. 1 ms datetime64[ns] samples starting at 2025-01-01 preserve both neighbours from Bokeh ms floats.

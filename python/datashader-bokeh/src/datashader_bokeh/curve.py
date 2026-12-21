@@ -1069,6 +1069,22 @@ class _LttbTask:
         return self.picked
 
 
+def _take_labels(points, col_name: str, file_rows: np.ndarray, batch_rows: int) -> np.ndarray:
+    """Gather ``file_rows`` of a Parquet column, decoding dictionary codes to their labels.
+
+    Missing categories (code -1) become NaN, as they do for an in-memory ``pd.Categorical``.
+    """
+    values = points.take(col_name, file_rows, batch_rows=batch_rows)
+    if points.dtype(col_name) != "dictionary":
+        return values
+    cats = np.asarray(points.categories(col_name), dtype=object)
+    codes = np.asarray(values, dtype=np.int64)
+    out = np.full(len(codes), np.nan, dtype=object)
+    valid = codes >= 0
+    out[valid] = cats[codes[valid]]
+    return out
+
+
 class ParquetCurveSource:
     """Memory-mapped Parquet column pair served to a :class:`DatashaderCurve`.
 
@@ -1325,7 +1341,7 @@ class ParquetCurveSource:
 
     def _gather_file_rows(self, file_rows: np.ndarray) -> dict[str, np.ndarray]:
         return {
-            out_name: self.points.take(col_name, file_rows, batch_rows=self.batch_rows)
+            out_name: _take_labels(self.points, col_name, file_rows, self.batch_rows)
             for out_name, col_name in self.out_columns.items()
         }
 
@@ -1670,7 +1686,7 @@ class ParquetCurveSource:
             elif col_name == self.y_col:
                 out[out_name] = ys[local]
             else:
-                out[out_name] = self.points.take(col_name, file_rows, batch_rows=self.batch_rows)
+                out[out_name] = _take_labels(self.points, col_name, file_rows, self.batch_rows)
         return out
 
 
