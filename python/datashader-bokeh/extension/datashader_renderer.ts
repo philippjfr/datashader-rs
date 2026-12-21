@@ -1851,10 +1851,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // nonselection_color if set). The background is filled once, under both.
   private async shade_selection(selected: Aggregate | null, unselected: Aggregate, opts: ShadeOptions): Promise<ImageBitmap> {
     const {model} = this
-    // The unselected layer is shaded at full alpha, so nonselection_alpha alone sets how faint it is;
-    // otherwise sparse pixels (shaded near min_alpha) are dimmed twice and vanish.
+    // As with Bokeh glyphs, nonselection_alpha replaces the layer's alpha rather than scaling it: the
+    // unselected rows are shaded opaque and drawn at nonselection_alpha. Scaling it would dim a layer
+    // that is already faint (a linked selection's base layer, sparse pixels near min_alpha) to nothing.
     const layer = async (aggregate: Aggregate, color: Color | null, solid: boolean = false): Promise<ImageBitmap> => {
-      let layer_opts: ShadeOptions = {...opts, background: null, ...(solid ? {minAlpha: opts.alpha ?? 255} : {})}
+      let layer_opts: ShadeOptions = {...opts, background: null, ...(solid ? {alpha: 255, minAlpha: 255} : {})}
       if (color != null) {
         const [r, g, b] = color2rgba(color)
         const rgb: [number, number, number] = [r, g, b]
