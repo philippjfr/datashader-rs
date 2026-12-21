@@ -139,6 +139,83 @@ Datasets under two shards of `MIN_SHARD_ROWS` (262144) rows stay in one worker a
 
 Other backends plug in with `registerBackend(name, loader, {auto, gpu})`. The loader runs on first use, so it can load its code lazily, and returns an object whose `upload` builds a `Points` subclass implementing `aggregate`. `gpu: true` keeps a backend out of `fallbackBackend()`. A subclass that implements only some reductions overrides the `reductions` getter, and `Canvas.points` throws `NotSupportedError` for the rest.
 
+## deck.gl layer
+
+`@holoviz/datashader-js/deckgl` exports `DatashaderLayer`, a deck.gl 9 layer that datashades millions of points on a map. It uploads the points once; on every view change it aggregates the visible part of them at the screen's device-pixel size, shades the grid and draws it as a bitmap on the ground, so it stays put when the map pitches or rotates. The previous image stays up until the next one is ready. deck.gl is a peer dependency (`@deck.gl/core` and `@deck.gl/layers` 9.4 or later), not bundled.
+
+```js
+import { Deck } from '@deck.gl/core';
+import { DatashaderLayer } from '@holoviz/datashader-js/deckgl';
+
+new Deck({
+  initialViewState: { longitude: -74, latitude: 40.7, zoom: 9 },
+  controller: true,
+  layers: [
+    new DatashaderLayer({
+      id: 'trips',
+      data: { lng, lat, fare, kind },  // typed arrays, one value per point
+      x: 'lng', y: 'lat',
+      agg: 'mean', values: 'fare',      // or agg: 'count_cat', category: 'kind', categories: [...]
+      cmap: 'fire',
+      pickable: true,
+    }),
+  ],
+  getTooltip: ({ object }) => object && `${object.count ?? object.value}`,
+});
+```
+
+`data` is an object of columns or deck.gl's binary form `{length, attributes: {name: {value}}}` (an interleaved `getPosition` attribute works too); columns are only uploaded again when a different array is passed. `coordinates` says what x and y are: `'lnglat'` (the default, projected to Web Mercator once on upload), `'mercator'` (Web Mercator metres) or `'cartesian'` for an `OrthographicView`. `category` takes integer codes or labels. The shading options have the names and defaults of datashader-bokeh's `DatashaderRenderer`: `agg`, `how`, `cmap`, `color_key`, `shading`, `lightness`, `alpha`, `min_alpha`, `spread`, `dynspread` (on by default), `threshold`, `max_px` and `background`, plus `backend` and `max_client_bytes`. A style change shades the same aggregate again without aggregating.
+
+With `pickable: true`, `info.object` of a hover or click is the pixel under the pointer: `count` for counts, `counts` and `categories` (name to count) for `count_cat`, `value` for the other reductions.
+
+`onFrame` receives each frame's bounds, grid size, backend and timings, and `onError` any error.
+
+### Selections
+
+`selectionTool: 'box'` or `'lasso'` turns drags on the map into selections, while the map keeps its own pan and zoom for everything else (scroll, drag with the tool off). As with Bokeh's select tools, shift adds to the selection, ctrl (or cmd) intersects, both subtract, and Escape clears; `selectionMode` sets the mode of a plain drag. Selected points are drawn as usual and the others at `nonselection_alpha` (0.2), or in `selection_color` and `nonselection_color` when given; `show_selection: false` keeps the image as it is. `onSelect` receives `{count, geometry, mode, indices(), encode(), ...}`, or null when the selection is cleared.
+
+Selections can also be made from code: `layer.select(geometry, mode)`, `layer.clearSelection()` and `layer.invertSelection()` on the layer instance, or the `selectionGeometry` prop. Geometries are `{type: 'box', x_range, y_range}` or `{type: 'polygon', polygon: [[x, y], ...]}` in the layer's coordinates (longitude and latitude by default). `selectionGeometry` applies when it differs from the last value passed, and null clears; set it back to undefined to leave the selection to the tools again.
+
+### Server aggregates
+
+Data that stays on a server comes through `aggregateSource` instead of `data`:
+
+```js
+new DatashaderLayer({
+  id: 'remote',
+  aggregateSource: {
+    // The aggregate of one view, in the aggregate wire format (docs/aggregate-wire-format.md).
+    request: async (req) => (await fetch('/aggregate', { method: 'POST', body: JSON.stringify(req) })).arrayBuffer(),
+    // Optional: selections, answered with {count, selection?} or the selection's bitmask.
+    select: async (req) => (await fetch('/select', { method: 'POST', body: JSON.stringify(req) })).json(),
+  },
+});
+```
+
+Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms, answers to older requests are dropped, and a frame's header id must match its request. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`.
+
+### With your own deck.gl: CDN bundles and layer modules
+
+deck.gl tells layers apart with `instanceof`, so the layer has to extend the `CompositeLayer` of the deck.gl that renders it. `@holoviz/datashader-js/deckgl` imports deck.gl and builds the layer on that copy. A page or host with its own copy builds the class with `createDatashaderLayer`, which takes deck.gl's `CompositeLayer`, `BitmapLayer`, `PathLayer` and `SolidPolygonLayer` and returns the same class for the same deck.gl:
+
+```js
+import { createDatashaderLayer } from '@holoviz/datashader-js/deckgl-layer';  // imports no deck.gl
+const DatashaderLayer = createDatashaderLayer({ ...deckCore, ...deckLayers });
+```
+
+`dist/datashader-deckgl.min.mjs` and `dist/datashader-deckgl-wasm.min.mjs` (with the WASM backend) bundle datashader-js and `createDatashaderLayer` and import nothing, so they load from a CDN next to any deck.gl. [examples/deckgl](../../examples/deckgl/index.html) builds the layer on deck.gl's standalone bundle (`createDatashaderLayer(deck)`) on a MapLibre map. A panel-deckgl layer module receives the pane's deck.gl and registers the class for deck.gl's `JSONConverter`:
+
+```js
+import { createDatashaderLayer } from './datashader-deckgl-wasm.min.mjs';
+export default (imports) => ({
+  classes: { DatashaderLayer: createDatashaderLayer({ ...imports['@deck.gl/core'], ...imports['@deck.gl/layers'] }) },
+});
+```
+
+The relative import works only when the bundle is served from the module's directory, such as a directory registered as a Bokeh extension. Otherwise import the bundle from its CDN URL, or bundle it into the module, which panel-deckgl needs when it inlines the module (`save(..., resources="inline")`, and Jupyter outside the conventional extension layout).
+
+Through the converter the columns can come as binary attributes, and an `aggregateSource` can be added with `layer.clone({aggregateSource})`.
+
 ## Browser requirements
 
 WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows (other platforms behind a flag). Without WebGPU everything runs on the CPU backends; the JS loop needs only ES2022 and the WASM backend any browser with WebAssembly. `shadeToCanvas` needs WebGPU; `shade` works everywhere.
