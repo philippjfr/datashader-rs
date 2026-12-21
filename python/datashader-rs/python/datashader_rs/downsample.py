@@ -39,6 +39,14 @@ _UNIT_SECONDS: dict[str, Fraction] = {
 }
 
 
+def _asarray_native(a) -> np.ndarray:
+    """``np.asarray`` in native byte order, so integer and temporal views read the right ticks."""
+    arr = np.asarray(a)
+    if not arr.dtype.isnative:
+        arr = arr.astype(arr.dtype.newbyteorder("="))
+    return arr
+
+
 def _validate_positive_int(name: str, val) -> int:
     if isinstance(val, bool) or not isinstance(val, int | np.integer):
         raise TypeError(f"{name} must be a positive integer, got {val!r}")
@@ -177,7 +185,7 @@ def _check_y_dtype(arr: np.ndarray) -> None:
 
 def _prepare_y(y) -> np.ndarray:
     """Convert y to a contiguous float32 or float64 array, preserving 64-bit integer differences."""
-    arr = np.asarray(y)
+    arr = _asarray_native(y)
     if arr.ndim != 1:
         raise ValueError("y must be a 1D array")
     _check_y_dtype(arr)
@@ -226,7 +234,7 @@ class PreparedX:
         self.length: int = 0
         if x is None:
             return
-        arr = np.asarray(x)
+        arr = _asarray_native(x)
         if arr.ndim != 1:
             raise ValueError("x must be a 1D array")
         self.dtype = arr.dtype
@@ -290,7 +298,7 @@ class PreparedX:
     ) -> np.ndarray:
         n_out = _validate_positive_int("n_out", n_out)
         minmax_ratio = _validate_positive_int("minmax_ratio", minmax_ratio)
-        y_arr = np.asarray(y)
+        y_arr = _asarray_native(y)
         if y_arr.ndim != 1:
             raise ValueError("y must be a 1D array")
         _check_y_dtype(y_arr)
@@ -347,7 +355,7 @@ def downsample(
     """
     n_out = _validate_positive_int("n_out", n_out)
     minmax_ratio = _validate_positive_int("minmax_ratio", minmax_ratio)
-    y_arr = np.asarray(y)
+    y_arr = _asarray_native(y)
     if y_arr.ndim != 1:
         raise ValueError("y must be a 1D array")
     _check_y_dtype(y_arr)
@@ -375,7 +383,7 @@ def downsample(
         rel = _downsample(algorithm, None, sub_y, n_out, None, True, minmax_ratio, bool(parallel), True)
         return rel + win_start
 
-    x_arr = np.asarray(x)
+    x_arr = _asarray_native(x)
     if x_arr.ndim != 1:
         raise ValueError("x must be a 1D array")
     if len(x_arr) != len(y_arr):

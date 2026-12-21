@@ -621,3 +621,27 @@ def test_pandas_bounds_keep_nanoseconds():
     for t in (pd.Timedelta(d[3]), d[3]):
         np.testing.assert_array_equal(dsr.lttb(d, y, 4, x_range=(t, t), neighbors=False), [3])
         np.testing.assert_array_equal(dsr.PreparedX(d).downsample(y, 4, x_range=(t, t), neighbors=False), [3])
+
+
+@pytest.mark.parametrize("algorithm", ["lttb", "minmax", "m4", "minmax-lttb"])
+@pytest.mark.parametrize("dtype", ["i8", "u8", "f4", "f8", "M8[s]", "m8[ms]"])
+def test_non_native_byte_order_matches_native(algorithm, dtype):
+    swapped = (">" if sys.byteorder == "little" else "<") + dtype
+    rng = np.random.default_rng(3)
+    ticks = np.cumsum(rng.integers(1, 5, 1024)) + 1_000
+    vals = rng.integers(0, 10_000, 1024)
+    x, y = ticks.astype(dtype), vals.astype(dtype)
+    xs, ys = x.astype(swapped), y.astype(swapped)
+    assert not xs.dtype.isnative
+    lo, hi = x[100], x[900]
+    for xa, ya in ((xs, y), (x, ys), (xs, ys), (None, ys)):
+        xn = None if xa is None else x
+        want = dsr.downsample(xn, y, 50, algorithm=algorithm)
+        np.testing.assert_array_equal(dsr.downsample(xa, ya, 50, algorithm=algorithm), want)
+        np.testing.assert_array_equal(dsr.PreparedX(xa).downsample(ya, 50, algorithm=algorithm), want)
+        if xa is not None:
+            want_r = dsr.downsample(xn, y, 50, algorithm=algorithm, x_range=(lo, hi))
+            np.testing.assert_array_equal(dsr.downsample(xa, ya, 50, algorithm=algorithm, x_range=(lo, hi)), want_r)
+            np.testing.assert_array_equal(
+                dsr.PreparedX(xa).downsample(ya, 50, algorithm=algorithm, x_range=(lo, hi)), want_r
+            )
