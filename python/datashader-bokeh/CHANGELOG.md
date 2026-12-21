@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Zoom-to-points markers show the density the image showed before the switch: they are faded by how much they overlap in the view, recomputed in the browser as you pan and zoom (about 1-2 ms for 50,000 rows), so dense areas read dark and sparse ones light instead of one flat colour. The alpha is the one at which the markers piled up in the densest cells reach 90% opacity, between 0.15 and 1, times the glyph's own; selected markers keep the alpha of their own overlap, so they stay emphasised. It is never sent back to Python. `DatashaderRenderer.points_density_alpha = False` turns it off, as do an `alpha`, `fill_alpha` or `line_alpha` passed to `add_points` and an explicit `alpha` style option on a HoloViews element.
+- Zoom-to-points markers show the density the image showed before the switch instead of one flat colour, recomputed in the browser as you pan and zoom and never sent back to Python:
+  - They are faded by how much they overlap in the view: the alpha at which the markers piled up in the densest cells reach 90% opacity, between 0.15 and 1, times the glyph's own. Selected markers keep the alpha of their own overlap, so they stay emphasised. `DatashaderRenderer.points_density_alpha = False` turns it off, as do an `alpha`, `fill_alpha` or `line_alpha` passed to `add_points` and an explicit `alpha` style option on a HoloViews element.
+  - For `count`, each marker takes the colour the image has around it (the rows in view counted per pixel and normalised with `how`, as the image is), so sparse markers have the colour of single-count pixels and dense clusters that of dense pixels (before, every marker had the colormap's last colour, or the element's colour in HoloViews). `DatashaderRenderer.points_density_color = False` turns it off, as do a `color`, `fill_color` or `line_color` passed to `add_points` and an explicit `color` style option on a HoloViews element. `count_cat` markers keep their category colours.
 - Building the extension notices changes to every TypeScript file in it, not only those it listed (an editable install did not rebuild after a change to `histogram.ts` or `highlight.ts`).
 
 ## 0.2.0 (2026-12-19)

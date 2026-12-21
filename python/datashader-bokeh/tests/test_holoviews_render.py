@@ -126,7 +126,9 @@ def test_zoomed_in_rows_are_drawn_as_markers(browser, built):
                 want = color.transform.palette[r.source.data[r.category][row]]
                 assert want == r.color_key[r.source.data[r.category][row]]
             else:
-                want = color
+                # The colour of single-count pixels, the colormap's first.
+                assert r.points_density_color
+                want = r.cmap[0]
             rgba = pixel(page, x[row], y[row])
             want = ImageColor.getrgb(want)[:3]
             assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 3, (row, rgba, want)

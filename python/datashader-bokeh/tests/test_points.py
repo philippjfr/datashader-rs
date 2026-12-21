@@ -16,6 +16,7 @@ from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 from helpers import (
     BACKENDS,
     POINTS_STATE_JS,
+    ds_cmap,
     hex_rgb,
     in_view,
     isolated_rows,
@@ -327,7 +328,7 @@ ALPHAS_JS = """() => {
   const gv = view.views.find_one(r.model.points_renderer)
   const a = (g) => [g.model.fill_alpha.value, g.model.line_alpha.value]
   return {
-    alpha: r.stats.points_alpha, overlap: r.stats.points_overlap, ms: r.stats.points_alpha_ms,
+    alpha: r.stats.points_alpha, overlap: r.stats.points_overlap, ms: r.stats.points_density_ms,
     fills: r.stats.points_fills, glyph: a(gv.glyph), selection: a(gv.selection_glyph),
     nonselection: a(gv.nonselection_glyph), muted: a(gv.muted_glyph),
   }
@@ -353,12 +354,12 @@ def wait_alpha(page, alpha=ANY):
     return page.evaluate(ALPHAS_JS)
 
 
-def test_points_alpha_units():
+def test_points_density_units():
     node = shutil.which("node")
     if node is None:
         pytest.skip("needs Node.js")
     out = subprocess.run(
-        [node, "--test", str(HERE / "js" / "points_alpha.test.mjs")], capture_output=True, text=True, timeout=120
+        [node, "--test", str(HERE / "js" / "points_density.test.mjs")], capture_output=True, text=True, timeout=120
     )
     assert out.returncode == 0, out.stdout + out.stderr
 
@@ -374,14 +375,16 @@ def dense():
 @pytest.fixture(scope="module")
 def dense_pages(server, pages_dir, dense):
     urls = {}
-    for name, kwargs in {"default": {}, "alpha": {"alpha": 0.5}}.items():
+    pages = {"default": {"color": "navy"}, "alpha": {"color": "navy", "alpha": 0.5}, "count": {}}
+    for name, kwargs in pages.items():
         source = ColumnDataSource(dense)
         fig = figure(width=800, height=600, x_range=FULL[0], y_range=FULL[1])
-        renderer = DatashaderRenderer(source=source, x="x", y="y", backend="cpu")
+        renderer = DatashaderRenderer(source=source, x="x", y="y", backend="cpu", cmap="viridis")
         fig.renderers.append(renderer)
-        renderer.add_points(fig, threshold=6000, size=6, color="navy", **kwargs)
-        # An explicit alpha is the user's: the density alpha is off.
-        assert renderer.points_density_alpha == (not kwargs)
+        renderer.add_points(fig, threshold=6000, size=6, **kwargs)
+        # An explicit alpha or colour is the user's: the density alpha or colour is off.
+        assert renderer.points_density_alpha == ("alpha" not in kwargs)
+        assert renderer.points_density_color == ("color" not in kwargs)
         (pages_dir / f"dense_{name}.html").write_text(file_html(fig, INLINE, "test"))
         urls[name] = f"{server}/dense_{name}.html"
     return urls
@@ -410,6 +413,9 @@ def test_density_alpha_follows_the_view(dense_page, dense):
     assert state["glyph"] == [dense_alpha, dense_alpha]
     assert state["nonselection"] == pytest.approx([0.1 * dense_alpha] * 2)
     assert state["muted"] == pytest.approx([0.2 * dense_alpha] * 2)
+    # An explicit colour is kept.
+    colors = page.evaluate(COLORS_JS)
+    assert colors["glyph"] == [{"value": "navy"}] * 2 and colors["column"] is None, colors
     # The blob is dark and an isolated marker of the background light.
     assert max(abs(a - b) for a, b in zip(pixel(page, 0, 0)[:3], NAVY, strict=True)) <= 8
     rows = np.flatnonzero(
@@ -495,3 +501,106 @@ def test_an_explicit_alpha_is_kept(browser, dense_pages):
         assert not page.errors, page.errors
     finally:
         page.close()
+
+
+# Density colour: for count, each marker takes the colormap's colour for its local count.
+
+VIRIDIS = np.array(ds_cmap("viridis"))
+COLORS_JS = """() => {
+  const {view, r} = window.__ds()
+  const gv = view.views.find_one(r.model.points_renderer)
+  const src = r.model.points_renderer.data_source
+  // Specs without their type, which Python's have and the browser's own do not, and unset keys.
+  const spec = ({type, ...rest}) => Object.fromEntries(Object.entries(rest).filter(([, v]) => v != null))
+  const c = (g) => [spec(g.model.fill_color), spec(g.model.line_color)]
+  const col = src.get_column("__ds_density_color")
+  return {
+    glyph: c(gv.glyph), selection: c(gv.selection_glyph), nonselection: c(gv.nonselection_glyph),
+    muted: c(gv.muted_glyph), fills: r.stats.points_fills,
+    column: col == null ? null : Array.from(col), x: Array.from(src.get_column("x")), y: Array.from(src.get_column("y")),
+  }
+}"""
+DENSITY_FIELD = {"field": "__ds_density_color"}
+
+
+def levels(colors):
+    """The viridis level of each marker's packed colour (0xRRGGBBAA)."""
+    packed = np.asarray(colors, dtype=np.uint64)
+    rgb = np.stack([(packed >> 24) & 0xFF, (packed >> 16) & 0xFF, (packed >> 8) & 0xFF], axis=1).astype(int)
+    dist = np.abs(rgb[:, None, :] - VIRIDIS[None, :, :]).sum(axis=2)
+    assert (dist.min(axis=1) <= 3).all()
+    return dist.argmin(axis=1)
+
+
+@pytest.fixture
+def count_page(browser, dense_pages):
+    pg = open_page(browser, dense_pages["count"])
+    yield pg
+    pg.close()
+
+
+def test_density_colors_follow_the_view(count_page, dense):
+    page = count_page
+    zoom(page, DENSE, switches=1)
+    alpha = wait_alpha(page)["alpha"]
+    state = page.evaluate(COLORS_JS)
+    # The glyphs' own colour (viridis's last, from points_color) points at the colour column.
+    for kind in ("glyph", "selection", "nonselection", "muted"):
+        assert state[kind] == [DENSITY_FIELD] * 2, (kind, state[kind])
+    x, y = np.array(state["x"]), np.array(state["y"])
+    level = levels(state["column"])
+    assert len(level) == len(x)
+    r = np.hypot(x, y)
+    # An isolated marker has the colour of a single-count pixel, the colormap's first; the
+    # blob's core is at the top.
+    rows = np.flatnonzero((np.abs(x) < 1) & (np.abs(y) < 1) & (r > 0.3))
+    isolated = isolated_rows({"x": x, "y": y}, rows, 0.05)
+    assert len(isolated) >= 10 and (level[isolated] == 0).all()
+    assert level[r < 0.005].min() >= 200
+    want = [alpha * c + (1 - alpha) * 255 for c in VIRIDIS[0]]
+    rgba = pixel(page, x[isolated[0]], y[isolated[0]])
+    assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 4, (rgba, want)
+    rim = (r > 0.03) & (r < 0.045)
+    rim_level = level[rim].mean()
+    assert rim_level > 100
+
+    # Zoomed into the blob, inside the box of the shown rows: the same rows, but spread over
+    # many more pixels, so that most have one row as on the image of that view, and the colours
+    # fall.
+    zoom(page, INSIDE_BLOB)
+    wait_alpha(page)
+    zoomed = page.evaluate(COLORS_JS)
+    assert zoomed["fills"] == state["fills"] and zoomed["x"] == state["x"]
+    assert levels(zoomed["column"])[rim].mean() < rim_level - 50
+    assert levels(zoomed["column"])[r < 0.005].mean() < level[r < 0.005].mean() - 50
+
+    # Back on the image the glyph has its own colour again.
+    zoom(page, FULL, switches=2)
+    own = {"value": DatashaderRenderer(cmap="viridis").points_color()}
+    assert page.evaluate(COLORS_JS)["glyph"] == [own] * 2
+    assert not page.errors, page.errors
+
+
+def test_turning_density_color_off_keeps_the_glyph_color(count_page, dense):
+    page = count_page
+    zoom(page, DENSE, switches=1)
+    wait_alpha(page)
+    assert page.evaluate(COLORS_JS)["glyph"] == [DENSITY_FIELD] * 2
+    page.evaluate("() => { window.__ds().r.model.points_density_color = false }")
+    page.wait_for_timeout(300)
+    state = page.evaluate(COLORS_JS)
+    assert all("value" in g for g in state["glyph"] + state["nonselection"]), state
+    page.evaluate("() => { window.__ds().r.model.points_density_color = true }")
+    page.wait_for_timeout(300)
+    assert page.evaluate(COLORS_JS)["glyph"] == [DENSITY_FIELD] * 2
+
+    # A colour set on the glyph meanwhile (by Python, say) becomes its own: still coloured by
+    # density while it is a single colour, and back to it when turned off.
+    page.evaluate("() => { window.__ds().r.model.points_renderer.glyph.fill_color = 'red' }")
+    zoom(page, ((-1.01, 1.0), (-1, 1.01)))
+    wait_alpha(page)
+    assert page.evaluate(COLORS_JS)["glyph"][0] == DENSITY_FIELD
+    page.evaluate("() => { window.__ds().r.model.points_density_color = false }")
+    page.wait_for_timeout(300)
+    assert page.evaluate(COLORS_JS)["glyph"][0] == {"value": "red"}
+    assert not page.errors, page.errors

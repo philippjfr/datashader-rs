@@ -569,6 +569,28 @@ def test_density_alpha_follows_alpha_updates():
     assert not renderer.points_density_alpha
 
 
+def test_an_explicit_color_turns_the_density_color_off():
+    renderer, _ = points_renderer(hv.render(points(2000, datashade_threshold=0)))
+    assert renderer.agg == "count" and renderer.points_density_color
+    for opts in ({"color": "red"}, {"fill_color": "red"}, {"line_color": "black"}):
+        renderer, glyph = points_renderer(hv.render(points(2000, datashade_threshold=0, **opts)))
+        assert not renderer.points_density_color, opts
+    # The user's colour is the markers'.
+    assert glyph.glyph.line_color == "black"
+
+
+def test_density_color_follows_color_updates():
+    def make(n):
+        el = hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0)
+        return el.opts(color="red") if n > 3000 else el
+
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 4000]))
+    renderer, _ = points_renderer(plot.state)
+    assert renderer.points_density_color
+    plot.update((4000,))
+    assert not renderer.points_density_color
+
+
 def test_points_threshold_option():
     fig = hv.render(points(2000, datashade_threshold=0, points_threshold=500))
     renderer, _ = points_renderer(fig)

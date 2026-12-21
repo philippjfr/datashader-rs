@@ -822,9 +822,10 @@ ROWS_IN_VIEW = """([x0, x1, y0, y1]) => {
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_markers_inside_the_resident_region(browser, app_url, backend):
+@pytest.mark.parametrize("agg", ["count_cat", "count"])
+def test_markers_inside_the_resident_region(browser, app_url, agg, backend):
     sent = []
-    pg = open_raw(browser, f"{app_url}?agg=count_cat&backend={backend}&points=500", sent=sent)
+    pg = open_raw(browser, f"{app_url}?agg={agg}&backend={backend}&points=500", sent=sent)
     try:
         pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         set_view(pg, (1.5, 3.0), (1.5, 2.6))
@@ -840,16 +841,19 @@ def test_markers_inside_the_resident_region(browser, app_url, backend):
         # The rows of a box around the view, all from the region's source.
         assert state["points_mode"] and set(rows) <= set(state["shown"])
         assert state["drawn_rows"] == len(state["shown"]) <= 500
-        # The markers are faded by their overlap in the browser only: no change of the glyphs'
-        # alphas (or the markers' rows) goes back to the server.
+        # The markers are faded by their overlap, and for count coloured by it, in the browser
+        # only: no change of the glyphs' alphas or colours (or the markers' rows and colour
+        # column) goes back to the server.
         zoom(pg, ((1.6, 1.9), (1.6, 1.9)))
-        alphas = pg.evaluate(
-            "() => { const {r} = window.__ds(); return [r.stats.points_alpha, r.model.points_renderer.glyph.fill_alpha.value] }"
+        glyph = pg.evaluate(
+            """() => { const {r} = window.__ds(); const g = r.model.points_renderer.glyph
+            return {alpha: r.stats.points_alpha, fill_alpha: g.fill_alpha.value, field: g.fill_color.field ?? null} }"""
         )
-        assert alphas[0] is not None and alphas[0] < 1 and alphas[1] == alphas[0]
+        assert glyph["alpha"] is not None and glyph["alpha"] < 1 and glyph["fill_alpha"] == glyph["alpha"]
+        assert glyph["field"] == ("__ds_density_color" if agg == "count" else "cat"), glyph
         texts = [f for f in sent if isinstance(f, str)]
         assert any("PATCH-DOC" in f for f in texts)
-        for attr in ("fill_alpha", "line_alpha", "data"):
+        for attr in ("fill_alpha", "line_alpha", "fill_color", "line_color", "data"):
             assert not [f for f in texts if f'"attr":"{attr}"' in f], attr
         requests = state["stats"]["requests"]
         # Out of the region the server aggregates again and the markers go.

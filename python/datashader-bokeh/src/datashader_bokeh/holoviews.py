@@ -70,8 +70,10 @@ _DATASHADER_STYLE = {
 #: Style options of the scatter glyph that no longer apply to the markers drawn when zoomed in:
 #: the colour comes from the aggregate's colour mapping instead.
 _NOT_FOR_MARKERS = {"cmap", "palette", "color", "radius", "radius_dimension"}
-# Style options that give the markers an alpha of the user's, which the density alpha then keeps.
+# Style options that give the markers an alpha or a colour of the user's, which they then keep
+# instead of the density alpha or colour.
 _MARKER_ALPHA = ("alpha", "fill_alpha", "line_alpha")
+_MARKER_COLOR = ("color", "fill_color", "line_color")
 
 
 class DatashaderPointPlot(PointPlot):
@@ -164,8 +166,9 @@ class DatashaderPointPlot(PointPlot):
         doc="""
         Most rows in view that are drawn as scatter markers instead of the aggregate, with the
         element's style (size, marker, alpha, ...) and the aggregate's colours. Without an
-        explicit alpha the markers are faded by how much they overlap in the view, so they show
-        the density the aggregate did. Zooming out to more than 1.25 times as many rows brings
+        explicit alpha the markers are faded by how much they overlap in the view, and without a
+        colour dimension or an explicit colour they take the colour the aggregate has around
+        each, so they show the density the aggregate did. Zooming out to more than 1.25 times as many rows brings
         the aggregate back. 0 always aggregates.""",
     )
 
@@ -837,6 +840,7 @@ class DatashaderPointPlot(PointPlot):
             points_renderer=glyph,
             points_threshold=self.points_threshold,
             points_density_alpha=self._points_density_alpha(),
+            points_density_color=self._points_density_color(),
         )
         self.handles["points_renderer"] = glyph
 
@@ -844,6 +848,12 @@ class DatashaderPointPlot(PointPlot):
         """Whether the markers are faded by their overlap: not when the element sets an alpha."""
         user = self._user_style(self.current_frame)
         return not any(k in user for k in _MARKER_ALPHA)
+
+    def _points_density_color(self):
+        """Whether the markers of a count are coloured by how many are around each: not when the
+        element sets a colour."""
+        user = self._user_style(self.current_frame)
+        return not any(k in user for k in _MARKER_COLOR)
 
     def _points_color(self, renderer):
         """The markers' colour: the aggregate's colour per category, the colormap over the
@@ -887,6 +897,7 @@ class DatashaderPointPlot(PointPlot):
             return
         renderer.points_threshold = self.points_threshold
         renderer.points_density_alpha = self._points_density_alpha()
+        renderer.points_density_color = self._points_density_color()
         color = self._points_color(renderer)
         old = _color_spec(glyph.glyph.fill_color)
         if old == _color_spec(color):

@@ -572,6 +572,16 @@ class DatashaderRenderer(Renderer):
         "Updated in the browser as the view changes and never sent back to Python. False keeps the "
         "glyph's alpha.",
     )
+    points_density_color = Bool(
+        default=True,
+        help="For a count aggregate, colour each marker of points_renderer as the image of the view would "
+        "colour the pixels around it: the rows in view are counted per pixel and normalised with how, as the "
+        "image is, and each marker takes the cmap colour of the mean pixel count of the rows within about one "
+        "and a half marker widths. An isolated marker gets the colour of a single-count pixel, a dense "
+        "cluster that of the dense pixels. Only while the glyph's fill has a single colour, which it gets "
+        "back otherwise. Updated in the browser as the view changes and never sent back to Python. False "
+        "keeps the glyph's colours.",
+    )
     row_column = Nullable(
         String,
         help="Column of ``source`` with each row's position in the whole dataset, for a source that holds "
@@ -634,13 +644,17 @@ class DatashaderRenderer(Renderer):
         ``threshold`` of them, and returns its GlyphRenderer.
 
         ``kwargs`` go to ``plot.scatter`` (size, marker, alpha, ...). Without a ``color``,
-        the markers are coloured as the aggregate is: by ``color_key`` for ``count_cat``,
+        the markers are coloured as the aggregate is: by ``color_key`` for ``count_cat``, for
+        ``count`` with the colour the image has around each (``points_density_color``),
         otherwise with the last colour of ``cmap``. Without an ``alpha`` (or ``fill_alpha`` or
-        ``line_alpha``), they are faded by how much they overlap (``points_density_alpha``); with
-        one, they keep it.
+        ``line_alpha``), they are faded by how much they overlap (``points_density_alpha``). An
+        explicit colour (``color``, ``fill_color`` or ``line_color``) or alpha turns the matching
+        option off, and the markers keep it.
         """
         if any(k in kwargs for k in ("alpha", "fill_alpha", "line_alpha")):
             self.points_density_alpha = False
+        if any(k in kwargs for k in ("color", "fill_color", "line_color")):
+            self.points_density_color = False
         kwargs.setdefault("color", self.points_color())
         kwargs.setdefault("x_range_name", self.x_range_name)
         kwargs.setdefault("y_range_name", self.y_range_name)
