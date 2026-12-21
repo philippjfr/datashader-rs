@@ -20,6 +20,7 @@ from bokeh.io import curdoc
 from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
+from holoviews.core.spaces import DynamicMap
 from holoviews.core.util import dimension_sanitizer
 from holoviews.element import Curve, Distribution, Points
 from holoviews.plotting.bokeh.chart import CurvePlot, PointPlot
@@ -1351,6 +1352,11 @@ class DatashaderCurvePlot(CurvePlot):
         tuple. Only row groups overlapping each x range are read.""",
     )
 
+    # HoloViews picks batched MultiLine rendering for an NdOverlay from the plot class before it
+    # looks at any element, and one MultiLine cannot be downsampled per curve, so each curve
+    # gets its own line (and its own controller when it is large).
+    _plot_methods = dict(single="line")
+
     def __init__(self, element, plot=None, **params):
         self._warned = set()
         self._curve_backend = None
@@ -1380,6 +1386,20 @@ class DatashaderCurvePlot(CurvePlot):
         self._applying_frame_opts = False
         super().__init__(element, plot=plot, **params)
         self.param.watch(self._on_source_param, "source")
+        # A sampled curve owns its ColumnDataSource: HoloViews' sync_sources would merge it with
+        # other plots of the same data, pairing one curve's y with another's sampled x.
+        if self.shared_datasource and not isinstance(self.hmap, DynamicMap):
+            if any(self._may_sample(el) for el in self.hmap.values()):
+                self.shared_datasource = False
+
+    def _may_sample(self, element):
+        """Whether ``element`` would leave the plain CurvePlot path (without side effects)."""
+        if element is None:
+            return False
+        if self._source_for_element(element) is not None:
+            return True
+        threshold = self.downsample_threshold
+        return threshold is not None and (threshold == 0 or len(element) > threshold)
 
     def _on_source_param(self, event):
         if not self._applying_frame_opts:
@@ -1588,7 +1608,40 @@ class DatashaderCurvePlot(CurvePlot):
 
     @staticmethod
     def _apply_step_interpolation(data, x_key, y_key, interpolation):
+        """Expand steps within each finite run and keep the gap rows between runs as breaks.
+
+        A sampled gap is a single NaN row, so expanding across it would draw a step from the
+        gap's first missing sample to the next observation.
+        """
         if "steps" not in interpolation or len(data.get(x_key, ())) < 2:
+            return data
+        ys = np.asarray(data[y_key])
+        if ys.dtype.kind == "f":
+            missing = np.isnan(ys)
+        elif ys.dtype.kind in "Mm":
+            missing = np.isnat(ys)
+        else:
+            missing = None
+        if missing is None or not bool(missing.any()):
+            return DatashaderCurvePlot._expand_steps(data, x_key, interpolation)
+        cols = {k: np.asarray(v) for k, v in data.items()}
+        padded = np.concatenate([[True], missing, [True]])
+        edges = np.flatnonzero(padded[1:] != padded[:-1])
+        pieces = []
+        pos = 0
+        for rs, re in zip(edges[0::2], edges[1::2], strict=True):
+            if rs > pos:
+                pieces.append({k: v[pos:rs] for k, v in cols.items()})
+            run = {k: v[rs:re] for k, v in cols.items()}
+            pieces.append(DatashaderCurvePlot._expand_steps(run, x_key, interpolation))
+            pos = re
+        if pos < len(ys):
+            pieces.append({k: v[pos:] for k, v in cols.items()})
+        return {k: np.concatenate([np.asarray(p[k]) for p in pieces]) for k in cols}
+
+    @staticmethod
+    def _expand_steps(data, x_key, interpolation):
+        if len(data.get(x_key, ())) < 2:
             return data
         xs = np.asarray(data[x_key])
         n = len(xs)
@@ -1684,6 +1737,8 @@ class DatashaderCurvePlot(CurvePlot):
         xidx, yidx = (1, 0) if self.invert_axes else (0, 1)
         mapping = {"x": dim_names[xidx], "y": dim_names[yidx]}
         is_parquet = self._source_for_element(element) is not None
+        # DynamicMap frames are only known now; this still runs before the layout syncs sources.
+        self.shared_datasource = False
         try:
             backend = self._build_backend(element)
         except (ValueError, TypeError) as err:

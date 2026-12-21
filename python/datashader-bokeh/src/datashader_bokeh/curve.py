@@ -482,6 +482,14 @@ class CurveDataSource:
             self._prepared_y: np.ndarray | None = np.ascontiguousarray(y_col)
         else:
             self._prepared_y = None
+        if y_col.dtype.kind in "iu" and y_col.dtype.itemsize >= 8 and len(y_col):
+            # Checked once here so a curve that cannot be served exactly fails on construction
+            # (where DatashaderCurvePlot falls back to a plain CurvePlot) rather than on a zoom.
+            span = int(y_col.max()) - int(y_col.min())
+            if span > 1 << 53:
+                raise ValueError(
+                    "64-bit integer y span exceeds float64 exact precision (2**53); cast y to float64 to downsample it"
+                )
 
     @property
     def extent(self) -> tuple[float, float, float, float]:

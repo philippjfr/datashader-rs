@@ -1187,6 +1187,7 @@ def test_streamed_lttb_non_finite_areas_independent_of_batch_size(tmp_path):
     # An inf makes every area in the first bucket NaN; the chosen row and its coordinates must
     # not depend on where batches split.
     import datashader_rs as rs
+
     from datashader_bokeh.curve import CurveDataSource
 
     x = np.arange(1026.0)
@@ -1229,6 +1230,7 @@ def test_streamed_lttb_matches_native_in_column_precision(tmp_path, dtype):
 @pytest.mark.parametrize("algorithm", ["lttb", "minmax", "m4", "minmax-lttb"])
 def test_tight_gap_budget_draws_segments_on_every_path(tmp_path, algorithm):
     import datashader_rs as rs
+
     from datashader_bokeh.curve import CurveDataSource
 
     x = np.arange(1200.0)
@@ -1259,8 +1261,9 @@ def test_tight_gap_budget_draws_segments_on_every_path(tmp_path, algorithm):
 
 @needs_rs
 def test_minmax_lttb_candidates_capped_on_server(tmp_path, monkeypatch):
-    import datashader_bokeh.curve as curve
     import datashader_rs as rs
+
+    import datashader_bokeh.curve as curve
 
     monkeypatch.setattr(curve, "MAX_MINMAX_CANDIDATES", 1000)
     n = 10_240
@@ -1297,3 +1300,127 @@ def test_minmax_lttb_candidates_capped_on_server(tmp_path, monkeypatch):
     )
     np.testing.assert_array_equal(out["x"], want["x"])
     np.testing.assert_array_equal(out["x"], x[rs.minmax_lttb(x, y, 100, minmax_ratio=10)])
+
+
+def _assert_no_line_through_gap(xs, ys, gap):
+    """No finite vertex inside ``gap`` and no finite segment spanning it."""
+    xs = np.asarray(xs, dtype=np.float64)
+    ys = np.asarray(ys, dtype=np.float64)
+    finite = ~np.isnan(ys)
+    lo_gap, hi_gap = gap
+    assert not np.any(finite & (xs >= lo_gap) & (xs < hi_gap)), xs[finite & (xs >= lo_gap) & (xs < hi_gap)]
+    seg = np.flatnonzero(finite[:-1] & finite[1:])
+    a, b = np.minimum(xs[seg], xs[seg + 1]), np.maximum(xs[seg], xs[seg + 1])
+    bridging = (a < hi_gap) & (b > lo_gap)
+    assert not np.any(bridging), list(zip(a[bridging], b[bridging], strict=True))
+
+
+@needs_rs
+@pytest.mark.parametrize("interpolation", ["steps-pre", "steps-post", "steps-mid"])
+def test_steps_never_draw_through_gaps(session_doc, tmp_path, interpolation):
+    import datashader_rs as rs
+
+    x = np.arange(1000.0)
+    y = np.sin(x)
+    y[110:890] = np.nan
+    gap = (109.5, 890.0) if interpolation == "steps-mid" else (110.0, 890.0)
+    path = tmp_path / "gap.parquet"
+    rs.write_parquet(path, x, y, names=("x", "y"), row_group_rows=64, order="none")
+    opts = dict(downsample_threshold=100, n_out=20, interpolation=interpolation)
+    for curve in (
+        hv.Curve((x, y), "x", "y").opts(**opts),
+        hv.Curve((np.empty(0), np.empty(0)), "x", "y").opts(source=str(path), **opts),
+    ):
+        plot = served_plot(curve, session_doc)
+        (ctrl,) = curve_controllers(plot)
+        ctrl._downsample_background = False
+        data = plot.handles["source"].data
+        _assert_no_line_through_gap(data["x"], data["y"], gap)
+        assert np.count_nonzero(~np.isnan(np.asarray(data["y"], dtype=float))) > 10
+        for req_id, xr in enumerate(([0.0, 999.0], [50.0, 950.0], [100.0, 900.0]), start=1):
+            ctrl._answer(dict(id=req_id, generation=ctrl.generation, x_range=xr, n_out=20, algorithm="lttb"))
+            resp = ctrl.downsample_response["data"]
+            _assert_no_line_through_gap(resp["x"], resp["y"], gap)
+
+
+@needs_rs
+def test_sampled_curves_keep_their_own_source_in_shared_layouts(session_doc):
+    from datashader_bokeh.holoviews import DatashaderCurvePlot
+
+    x = np.arange(1000.0)
+    df = pd.DataFrame({"x": x, "y": np.sin(x), "z": np.cos(x)})
+    opts = dict(downsample_threshold=100, n_out=20)
+    layout = (hv.Curve(df, "x", "y").opts(**opts) + hv.Curve(df, "x", "z").opts(**opts)).opts(shared_datasource=True)
+    plot = served_plot(layout, session_doc)
+    subplots = plot.traverse(lambda p: p, [DatashaderCurvePlot])
+    assert len(subplots) == 2
+    sources = [p.handles["source"] for p in subplots]
+    assert sources[0] is not sources[1]
+    for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+        data = p.handles["source"].data
+        assert len(data["x"]) == len(data[col]) == 20
+        np.testing.assert_allclose(data[col], fn(np.asarray(data["x"])))
+        (ctrl,) = curve_controllers(p)
+        assert ctrl.source is p.handles["source"]
+        ctrl._downsample_background = False
+        ctrl._answer(dict(id=1, generation=ctrl.generation, x_range=[100.0, 300.0], n_out=30, algorithm="lttb"))
+        resp = ctrl.downsample_response["data"]
+        assert set(resp) == {"x", col}
+        np.testing.assert_allclose(resp[col], fn(np.asarray(resp["x"])))
+
+    # Below the threshold, HoloViews' normal source sharing is unchanged.
+    small = (hv.Curve(df, "x", "y") + hv.Curve(df, "x", "z")).opts(shared_datasource=True)
+    small_plot = served_plot(small, session_doc)
+    small_sources = [p.handles["source"] for p in small_plot.traverse(lambda p: p, [DatashaderCurvePlot])]
+    assert small_sources[0] is small_sources[1]
+
+
+@needs_rs
+def test_overlay_without_legend_downsamples_each_curve(session_doc, tmp_path):
+    import datashader_rs as rs
+
+    from datashader_bokeh.holoviews import DatashaderCurvePlot
+
+    x = np.arange(1000.0)
+    opts = dict(downsample_threshold=100, n_out=20)
+    overlay = hv.NdOverlay({i: hv.Curve((x, np.sin(x) + i), "x", "y").opts(**opts) for i in range(2)}).opts(
+        show_legend=False
+    )
+    paths = []
+    for i in range(2):
+        path = tmp_path / f"c{i}.parquet"
+        rs.write_parquet(path, x, np.sin(x) + i, names=("x", "y"), row_group_rows=128, order="none")
+        paths.append(str(path))
+    pq_overlay = hv.NdOverlay(
+        {i: hv.Curve((np.empty(0), np.empty(0)), "x", "y").opts(source=paths[i], **opts) for i in range(2)}
+    ).opts(show_legend=False)
+    for obj in (overlay, pq_overlay):
+        plot = served_plot(obj, session_doc)
+        assert not plot.batched
+        subplots = plot.traverse(lambda p: p, [DatashaderCurvePlot])
+        assert len(subplots) == 2
+        for i, p in enumerate(subplots):
+            data = p.handles["source"].data
+            assert len(data["x"]) == 20
+            np.testing.assert_allclose(data["y"], np.sin(np.asarray(data["x"])) + i)
+            assert p.handles["curve_controller"].source is p.handles["source"]
+        assert len(curve_controllers(plot)) == 2
+
+
+@needs_rs
+def test_unsupported_int64_y_falls_back_after_register(session_doc):
+    import datashader_rs as rs
+
+    from datashader_bokeh.holoviews import DatashaderCurvePlot
+
+    n = 100_001
+    x = np.linspace(0.0, 1.0, n)
+    y = np.arange(n, dtype=np.int64)
+    y[-1] = 2**54
+    plot = served_plot(hv.Curve((x, y), "x", "y"), session_doc)
+    assert isinstance(plot, DatashaderCurvePlot)
+    assert curve_controllers(plot) == []
+    assert len(plot.handles["source"].data["x"]) == n
+    # Raw kernels keep the strict precision error.
+    with pytest.raises(ValueError, match="2\\*\\*53"):
+        rs.lttb(x, y, 100)
