@@ -1851,8 +1851,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // nonselection_color if set). The background is filled once, under both.
   private async shade_selection(selected: Aggregate | null, unselected: Aggregate, opts: ShadeOptions): Promise<ImageBitmap> {
     const {model} = this
-    const layer = async (aggregate: Aggregate, color: Color | null): Promise<ImageBitmap> => {
-      let layer_opts: ShadeOptions = {...opts, background: null}
+    // The unselected layer is shaded at full alpha, so nonselection_alpha alone sets how faint it is;
+    // otherwise sparse pixels (shaded near min_alpha) are dimmed twice and vanish.
+    const layer = async (aggregate: Aggregate, color: Color | null, solid: boolean = false): Promise<ImageBitmap> => {
+      let layer_opts: ShadeOptions = {...opts, background: null, ...(solid ? {minAlpha: opts.alpha ?? 255} : {})}
       if (color != null) {
         const [r, g, b] = color2rgba(color)
         const rgb: [number, number, number] = [r, g, b]
@@ -1870,7 +1872,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const key = JSON.stringify([opts, model.nonselection_color])
     const cached = this.base_layer
     const below = cache && cached?.grid === unselected && cached.key == key
-      ? cached.bitmap : await layer(unselected, model.nonselection_color)
+      ? cached.bitmap : await layer(unselected, model.nonselection_color, true)
     if (cache && below !== cached?.bitmap) {
       cached?.bitmap.close()
       this.base_layer = {grid: unselected, key, bitmap: below}
