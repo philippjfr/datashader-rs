@@ -4,7 +4,7 @@ Released on npm only (the Rust crate has `publish = false`; Rust users depend on
 
 ## Unreleased
 
-- `downsampleF64` and `downsampleF32`: 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) returning `Uint32Array` row indices, with optional `x` (implicit `0..n`), `xMin`/`xMax` binary-search slicing with boundary neighbours, `minmaxRatio` and NaN-gap preservation.
+- `downsampleF64`, `downsampleF32`, `downsampleX32Y64` and `downsampleX64Y32`: 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) returning `Uint32Array` row indices, with optional `x` (implicit `0..n`), `xMin`/`xMax` binary-search slicing with boundary neighbours, `minmaxRatio` and NaN-gap preservation.
 
 ## 0.2.0 (2026-12-19)
 

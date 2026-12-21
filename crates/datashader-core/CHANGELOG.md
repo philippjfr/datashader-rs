@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `downsample` module: 1D time-series downsampling with `lttb`, `minmax`, `m4` and `minmax_lttb` (and generic `downsample`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, returning sorted row indices. Supports binary-search `x_range` slicing with optional boundary neighbours (`visible_range`), proportional NaN-gap splitting keeping one NaN row per interior gap, strict sortedness checks on `x`, and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
+- `downsample` module: 1D time-series downsampling with `lttb`, `minmax`, `m4` and `minmax_lttb` (and generic `downsample`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, returning sorted row indices. `lttb` matches HoloViews' NumPy `_lttb` index for index (float32 inputs use float32 arithmetic, as NumPy does), and `minmax`, `m4` and `minmax_lttb` match tsdownsample. Supports binary-search `x_range` slicing with optional boundary neighbours (`visible_range`), NaN gaps (one NaN row per kept gap, with every kept run drawn as a line when the budget allows), strict sortedness checks on `x`, and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
 
 ## 0.2.0 (2026-12-18)
 

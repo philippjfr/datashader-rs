@@ -80,7 +80,9 @@ downsamples an ascending 1D series (`x` may be `null` for implicit `0..y.length`
 `'lttb'`, `'minmax'`, `'m4'` or `'minmax-lttb'`, returning a `Uint32Array` of row indices.
 Runs on `'worker'`, `'wasm'` or `'cpu'` (`'auto'` picks the first registered non-GPU backend,
 then CPU; there is no WebGPU backend for this O(n) scan). NaN values in `y` split the
-series into runs with one NaN index kept per interior gap, and unsorted `x` rejects.
+series into runs with one NaN index kept per interior gap, and unsorted `x` rejects. Float32Array
+inputs stay float32 per array, so every backend bins and averages in the same precision as
+datashader-rs.
 
 ## Backends
 

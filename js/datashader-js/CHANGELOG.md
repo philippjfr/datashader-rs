@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `downsample(x, y, nOut, options)`: 1D time-series downsampling (`'lttb'`, `'minmax'`, `'m4'`, `'minmax-lttb'`) returning `Uint32Array` row indices across `'worker'`, `'wasm'` and `'cpu'` backends, with optional `xRange` binary-search windowing, boundary neighbours, `minmaxRatio` and NaN-gap preservation.
+- `downsample(x, y, nOut, options)`: 1D time-series downsampling (`'lttb'`, `'minmax'`, `'m4'`, `'minmax-lttb'`) returning `Uint32Array` row indices across `'worker'`, `'wasm'` and `'cpu'` backends, with optional `xRange` binary-search windowing, boundary neighbours, `minmaxRatio` and NaN-gap preservation. Results match datashader-rs on every backend, including mixed Float32Array/Float64Array inputs.
 
 ## 0.2.0 (2026-12-19)
 

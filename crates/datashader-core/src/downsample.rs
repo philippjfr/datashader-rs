@@ -6,9 +6,10 @@
 //! and returns sorted row indices into the original arrays so that every other column (hover,
 //! colour) follows the selection.
 //!
-//! - [`lttb`]: Largest Triangle Three Buckets with arithmetic-mean next-bucket `x` (like
-//!   HoloViews' numpy `_lttb`) and portable IEEE-754 `1.0 + i * block_size` bucket offsets
-//!   (avoiding `numpy.arange`'s `(1.0 + step) - 1.0` / platform-FMA rounding quirks).
+//! - [`lttb`]: Largest Triangle Three Buckets, matching HoloViews' NumPy `_lttb` index for index
+//!   for `f32` and `f64` inputs (including mixed): `np.arange` bucket offsets, NumPy's
+//!   pairwise-summed bucket means and each intermediate rounded to the dtype NumPy computes in,
+//!   so all-`f32` inputs use `f32` arithmetic. Implicit `x` behaves like a `float64` `arange`.
 //! - [`minmax`]: minimum and maximum `y` per equal-width `x` bin (or equal-size index bin when
 //!   `x` is `None`), matching `tsdownsample`'s `MinMaxDownsampler` bin for bin except that the
 //!   last bin always extends to `len`, where `tsdownsample`'s float rounding (the implicit-`x`
@@ -26,11 +27,13 @@
 //! 1. **Passthrough (`n_out >= slice_len`)**: returns every row index in the selected window
 //!    verbatim, retaining any leading, interior or trailing `NaN`s.
 //! 2. **Downsampling (`n_out < slice_len`)**: all-`NaN` slices return empty indices; leading and
-//!    trailing `NaN`s are skipped; for `k` contiguous non-`NaN` runs separated by `k - 1`
-//!    interior gaps, when `2 * k - 1 <= n_out` each gap keeps its first `NaN` index and the
-//!    remaining budget is split proportionally across runs by largest-remainder apportionment;
-//!    when `2 * k - 1 > n_out`, `ceil(n_out / 2)` evenly spaced runs (one point each) and their
-//!    intervening `NaN` breaks are returned so the output stays within `n_out`.
+//!    trailing `NaN`s are skipped; consecutive kept non-`NaN` runs are separated by the index of
+//!    the first `NaN` after the earlier run, so the line breaks. Every run is kept when each can
+//!    have `min(len, 2)` points plus the breaks; the remaining budget is then split by run
+//!    length with largest-remainder apportionment. Otherwise single-sample runs (which a line
+//!    cannot draw) are dropped first, and if the multi-sample runs still do not fit at two points
+//!    each, `(n_out + 1) / 3` evenly spaced ones are kept, so every kept run draws a segment.
+//!    Only when no run has two samples are `ceil(n_out / 2)` evenly spaced single points kept.
 //!
 //! Unsorted or `NaN`-containing `x` returns an error rather than sorting silently. Public raw
 //! functions validate the full `x` slice before searching; use [`SortedSlice`] to validate once
@@ -785,19 +788,17 @@ fn pairwise_sum<T: Float>(a: &[T]) -> f64 {
         for (rj, v) in r.iter_mut().zip(&a[..8]) {
             *rj = v.to_f64();
         }
-        let blocks = n - n % 8;
-        let mut i = 8;
-        while i < blocks {
-            for (j, rj) in r.iter_mut().enumerate() {
-                *rj = add(*rj, a[i + j].to_f64());
+        let mut chunks = a[8..].chunks_exact(8);
+        for c in &mut chunks {
+            for (rj, v) in r.iter_mut().zip(c) {
+                *rj = add(*rj, v.to_f64());
             }
-            i += 8;
         }
         let mut res = add(
             add(add(r[0], r[1]), add(r[2], r[3])),
             add(add(r[4], r[5]), add(r[6], r[7])),
         );
-        for v in &a[blocks..] {
+        for v in chunks.remainder() {
             res = add(res, v.to_f64());
         }
         res
@@ -887,6 +888,22 @@ fn argmax_area_numpy<X: Float, Y: Float>(
     c: f64,
     p32: bool,
 ) -> Option<usize> {
+    match xs {
+        Some(s) => argmax_area_numpy_by(|j| s[j].to_f64(), ys, bucket, dy, dx, c, p32),
+        None => argmax_area_numpy_by(|j| j as f64, ys, bucket, dy, dx, c, p32),
+    }
+}
+
+#[inline(always)]
+fn argmax_area_numpy_by<Y: Float, FX: Fn(usize) -> f64>(
+    x_at: FX,
+    ys: &[Y],
+    bucket: Range<usize>,
+    dy: f64,
+    dx: f64,
+    c: f64,
+    p32: bool,
+) -> Option<usize> {
     const CHUNK: usize = 64;
     let area = |xb: f64, yb: f64| -> f64 {
         round_if(
@@ -894,12 +911,6 @@ fn argmax_area_numpy<X: Float, Y: Float>(
             round_if(p32, round_if(p32, xb * dy) + round_if(p32, yb * dx)) + c,
         )
         .abs()
-    };
-    let x_at = |j: usize| -> f64 {
-        match xs {
-            Some(s) => s[j].to_f64(),
-            None => j as f64,
-        }
     };
     let mut best_idx = bucket.start;
     let mut best_area = -1.0_f64;
@@ -914,9 +925,7 @@ fn argmax_area_numpy<X: Float, Y: Float>(
             any_nan_y |= yb.is_nan();
             let a = area(x_at(j), yb);
             any_nan_area |= a.is_nan();
-            if a > cmax {
-                cmax = a;
-            }
+            cmax = if a > cmax { a } else { cmax };
         }
         if any_nan_y {
             return None;

@@ -1,4 +1,7 @@
-"""Benchmark 1D downsampling kernels against HoloViews' numpy _lttb and tsdownsample.
+"""Benchmark 1D downsampling kernels against HoloViews' NumPy _lttb and tsdownsample.
+
+The NumPy baseline is a transcription of HoloViews' `_lttb` fallback (the code it runs when
+tsdownsample is not installed), so it can be timed without HoloViews.
 
 Usage:
     pixi run python benchmarks/cpu/bench_downsample.py --points 1e6 1e7
@@ -96,7 +99,7 @@ def main():
                 "dsr.PreparedX lttb 100x zoom dt64",
                 lambda px=px_dt, y=y, r=dt_range: px.downsample(y, args.n_out, algorithm="lttb", x_range=r),
             ),
-            ("hv numpy _lttb", lambda x=x, y=y: _hv_numpy_lttb(x, y, args.n_out)),
+            ("numpy _lttb (HoloViews transcription)", lambda x=x, y=y: _hv_numpy_lttb(x, y, args.n_out)),
         ]
         if tsd is not None:
             cases.extend(

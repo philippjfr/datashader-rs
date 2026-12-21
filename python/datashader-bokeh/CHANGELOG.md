@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `DatashaderCurvePlot` for `hv.Curve` (registered by `datashader_bokeh.holoviews.register()` alongside `DatashaderPointPlot`), plus `DatashaderCurve` and `add_curve`: draws a plain Bokeh line below `downsample_threshold` (100,000 rows by default) and re-runs `datashader_rs` downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) on the server on every debounced x-range change above it, dropping stale responses. `source=` accepts a Parquet column pair (path, `ParquetPoints`, or `(source, x_col, y_col)`) so large series stay memory-mapped on disk and never load fully into memory or the browser.
+- `DatashaderCurvePlot` for `hv.Curve` (registered by `datashader_bokeh.holoviews.register()` alongside `DatashaderPointPlot`), plus `DatashaderCurve` and `add_curve`: draws a plain Bokeh line below `downsample_threshold` (100,000 rows by default) and re-runs `datashader_rs` downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) on the server on every debounced x-range change above it, dropping stale responses. `source=` accepts a Parquet column pair (path, `ParquetPoints`, or `(source, x_col, y_col)`) so large series stay memory-mapped on disk and never load fully into memory or the browser. Sampled curves keep their own `ColumnDataSource` in shared layouts, NdOverlay curves are drawn as separate lines, and `steps-*` lines never span a gap.
 
 ## 0.2.0 (2026-12-19)
 

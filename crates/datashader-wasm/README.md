@@ -74,7 +74,7 @@ const img = setBackground(data, 'black');
 
 ### 1D downsampling
 
-`downsampleF64(algorithm, x, y, nOut, xMin?, xMax?, neighbors?, minmaxRatio?)` and `downsampleF32(...)` run `lttb`, `minmax`, `m4` or `minmax-lttb` over ascending `x` (pass `undefined`/`null` for implicit `0..n`) and `y`, returning a `Uint32Array` of sorted row indices. NaN values in `y` act as line breaks, keeping one NaN index per interior gap.
+`downsampleF64(algorithm, x, y, nOut, xMin?, xMax?, neighbors?, minmaxRatio?)` and `downsampleF32(...)` (or `downsampleX32Y64` and `downsampleX64Y32` for mixed precision; bins and LTTB arithmetic follow each array's dtype) run `lttb`, `minmax`, `m4` or `minmax-lttb` over ascending `x` (pass `undefined`/`null` for implicit `0..n`) and `y`, returning a `Uint32Array` of sorted row indices. NaN values in `y` act as line breaks, keeping one NaN index per interior gap.
 
 Invalid input throws an `Error` with a message saying what is wrong.
 

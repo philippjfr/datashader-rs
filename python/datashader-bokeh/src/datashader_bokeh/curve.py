@@ -1068,11 +1068,17 @@ class _LttbTask:
 class ParquetCurveSource:
     """Memory-mapped Parquet column pair served to a :class:`DatashaderCurve`.
 
-    Cross-group x order is validated once on construction. Only row groups overlapping the
-    requested x range (plus one neighbour group on each side for boundary lines) are read. Wide
-    views exceeding ``batch_rows`` scan global non-NaN runs in a bounded first pass and stream
-    exact bucket/bin state across batches without retaining batch buffers, matching unsplit
-    downsampling across all four algorithms.
+    ``points`` is a :class:`datashader_rs.ParquetPoints` over a file whose x column ascends
+    through the whole file, such as one written with ``write_parquet(..., order="none")`` from
+    sorted x (the default Hilbert order scrambles a time series). x and y are float32 or
+    float64 columns of that file; other columns can be gathered for hover. Cross-group x order
+    is validated once on construction and each batch as it is read.
+
+    Only row groups overlapping the requested x range (plus one neighbour group on each side for
+    boundary lines) are read. Views wider than ``batch_rows`` are streamed a batch of row groups
+    at a time with the same result as downsampling the window in one array; a single row group
+    larger than ``batch_rows`` is read whole. MinMaxLTTB candidates are capped at
+    ``MAX_MINMAX_CANDIDATES`` by lowering ``minmax_ratio``.
     """
 
     def __init__(

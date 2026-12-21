@@ -132,20 +132,25 @@ def write_parquet(
     row_group_rows: int = DEFAULT_GROUP_ROWS,
     order: str = "hilbert",
 ) -> None:
-    """Writes points to ``path`` as Parquet sorted along a Hilbert curve (see the module).
+    """Writes points to ``path`` as Parquet, by default sorted along a Hilbert curve (see the module).
 
-    ``x`` and ``y`` are read into memory for the sort (float32 stays float32, anything else
-    becomes float64); ``columns`` maps further names to columns of the same length: numbers,
+    ``order="hilbert"`` reorders the rows for 2D views. ``order="none"`` keeps the input order
+    and cuts row groups of ``row_group_rows`` consecutive rows, which is what a 1D series for
+    datashader-bokeh's curve ``source=`` needs: pass ``x`` already sorted ascending.
+
+    ``x`` and ``y`` are read into memory (float32 stays float32, anything else becomes float64,
+    and ``y`` is stored in ``x``'s dtype); ``columns`` maps further names to columns of the same length: numbers,
     or categories as pandas Categoricals, Arrow dictionary arrays or ``(codes, categories)``
     pairs (codes -1 for missing). They are gathered a row group at a time, so they can be
     memory-mapped arrays (``numpy.load(mmap_mode="r")``, `read_ipc` columns) larger than
     memory. ``names`` names the coordinate columns; ``row_ids`` names the column of each
-    point's row in the input (None leaves it out). Points with a NaN or infinite coordinate
-    go last.
+    point's row in the input (None leaves it out). With the Hilbert order, points with a NaN or
+    infinite coordinate go last; ``order="none"`` writes them where they are.
 
-    Row groups hold at most ``row_group_rows`` rows: a quadtree cell of the curve with more
-    points is split among its four children, and consecutive children are merged while they
-    fit (`partitions` with ``aligned=True``), so sparse areas get smaller row groups.
+    Row groups hold at most ``row_group_rows`` rows. With the Hilbert order a quadtree cell of
+    the curve with more points is split among its four children, and consecutive children are
+    merged while they fit (`partitions` with ``aligned=True``), so sparse areas get smaller row
+    groups.
     """
     if row_group_rows < 1:
         raise ValueError(f"row_group_rows must be positive, got {row_group_rows}")
