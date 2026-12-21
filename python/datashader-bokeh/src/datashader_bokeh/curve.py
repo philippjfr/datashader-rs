@@ -40,6 +40,9 @@ _NEEDS_RS = (
 )
 #: Maximum rows read at once from a Parquet source before streaming in row-group batches.
 DEFAULT_PARQUET_BATCH_ROWS = 4_000_000
+# Server-side cap on MinMaxLTTB pre-selection candidates (``n_out * minmax_ratio``), so the
+# per-bin state and candidate gathers stay bounded whatever ratio a client requests.
+MAX_MINMAX_CANDIDATES = 1 << 18
 
 
 def _has_downsample_rs() -> bool:
@@ -67,6 +70,11 @@ def _validate_n_out(n_out: int | None, fallback: int = 800) -> int:
     if not isinstance(n_out, int) or isinstance(n_out, bool) or not MIN_CURVE_POINTS <= n_out <= MAX_CURVE_POINTS:
         raise ValueError(f"n_out must be an integer between {MIN_CURVE_POINTS} and {MAX_CURVE_POINTS}, got {n_out!r}")
     return n_out
+
+
+def _effective_minmax_ratio(n_out: int, minmax_ratio: int) -> int:
+    """Clamp ``minmax_ratio`` so ``n_out * minmax_ratio <= MAX_MINMAX_CANDIDATES``."""
+    return max(1, min(int(minmax_ratio), MAX_MINMAX_CANDIDATES // max(1, int(n_out))))
 
 
 def _finite_number(v) -> bool:
@@ -232,16 +240,51 @@ def _run_native_slice(
     )
 
 
+def _evenly_spaced(k: int, m: int) -> list[int]:
+    """``m`` evenly spaced indices into ``range(k)`` including both ends (``evenly_spaced`` in core)."""
+    if m >= k:
+        return list(range(k))
+    if m == 1:
+        return [0]
+    return [(j * (k - 1)) // (m - 1) for j in range(m)]
+
+
+def _select_runs(k: int, n_multi: int, sum_min2: int, n_out: int) -> tuple[str, list[int] | None]:
+    """Mirror ``select_runs`` in ``datashader-core`` from run counts alone.
+
+    Returns ``("all", None)`` to keep every run, ``("multi", None)`` to keep every run of two or
+    more samples, or ``("multi", idx)`` / ``("single", idx)`` with evenly spaced indices into the
+    multi-sample runs or (when there are none) into all runs.
+    """
+    if sum_min2 + k - 1 <= n_out:
+        return "all", None
+    if n_multi == 0:
+        return "single", _evenly_spaced(k, (n_out + 1) // 2)
+    if 3 * n_multi - 1 <= n_out:
+        return "multi", None
+    return "multi", _evenly_spaced(n_multi, max(1, (n_out + 1) // 3))
+
+
+def _kept_run_indices(run_lens: list[int], n_out: int) -> list[int]:
+    lens = np.asarray(run_lens, dtype=np.int64)
+    multi = np.flatnonzero(lens >= 2)
+    mode, idx = _select_runs(len(lens), len(multi), int(np.minimum(lens, 2).sum()), n_out)
+    if mode == "all":
+        return list(range(len(lens)))
+    if mode == "single":
+        return idx
+    return [int(i) for i in (multi if idx is None else multi[idx])]
+
+
 def _allocate_run_budgets(run_lens: list[int], n_out: int) -> list[int]:
-    """Largest-remainder budget allocation across ``k >= 2`` non-NaN runs matching ``datashader-core``."""
+    """Largest-remainder budget allocation across runs kept by :func:`_select_runs`, matching core."""
     k = len(run_lens)
     gaps = k - 1
     finite_budget = n_out - gaps
     total_finite = sum(run_lens)
     if finite_budget >= total_finite:
         return list(run_lens)
-    min_two_sum = sum(min(r, 2) for r in run_lens)
-    alloc = [min(r, 2) for r in run_lens] if min_two_sum <= finite_budget else [1] * k
+    alloc = [min(r, 2) for r in run_lens]
     rem_budget = finite_budget - sum(alloc)
     caps = [r - a for r, a in zip(run_lens, alloc, strict=True)]
     total_cap = sum(caps)
@@ -376,29 +419,20 @@ def _downsample_slice_preserving_edges(
             x_validated=x_validated,
         )
 
-    if 2 * k - 1 > n_out:
-        max_runs = (n_out + 1) // 2
-        if max_runs == 1:
-            # Budget cannot fit two runs plus a break: keep only the first run, never bridge NaNs.
-            rs, re = int(starts[0]), int(ends[0])
-            return _minmax_clean_preserving_edges(
-                xs[rs:re],
-                ys[rs:re],
-                min(n_out, re - rs),
-                rs,
-                minmax_ratio=minmax_ratio,
-                parallel=parallel,
-                x_validated=x_validated,
-            )
-        out: list[int] = []
-        prev_idx = 0
-        for j in range(max_runs):
-            idx = (j * (k - 1)) // (max_runs - 1)
-            if j > 0:
-                out.append(int(ends[prev_idx]))
-            out.append(int(starts[idx]))
-            prev_idx = idx
-        return np.array(out, dtype=np.int64)
+    kept = _kept_run_indices([int(ends[i] - starts[i]) for i in range(k)], n_out)
+    starts, ends = starts[kept], ends[kept]
+    k = len(kept)
+    if k == 1:
+        rs, re = int(starts[0]), int(ends[0])
+        return _minmax_clean_preserving_edges(
+            xs[rs:re],
+            ys[rs:re],
+            min(n_out, re - rs),
+            rs,
+            minmax_ratio=minmax_ratio,
+            parallel=parallel,
+            x_validated=x_validated,
+        )
 
     run_lens = [int(ends[i] - starts[i]) for i in range(k)]
     alloc = _allocate_run_budgets(run_lens, n_out)
@@ -464,6 +498,7 @@ class CurveDataSource:
         minmax_ratio: int = 4,
     ) -> dict[str, np.ndarray]:
         n_out = _validate_n_out(n_out)
+        minmax_ratio = _effective_minmax_ratio(n_out, minmax_ratio)
         xr = _convert_x_range(self._x_dtype, x_range)
         win_start, win_end = self._prepared_x.visible_range(xr, neighbors=True)
         if win_start >= win_end:
@@ -751,8 +786,66 @@ class _BinScanTask:
         return out
 
 
+class _PairwiseSum:
+    """NumPy's pairwise sum over rows ``[start, start + n)`` fed in order across batches.
+
+    ``ndarray.mean`` sums with a fixed recursion (halves rounded to multiples of 8, leaves of at
+    most 128 values), so a node that lies inside one batch is summed by NumPy itself; only nodes
+    straddling a batch boundary are split, and straddling leaves buffer at most 128 values. The
+    result is bit-identical to summing the rows in one array, in the column's own dtype.
+    """
+
+    __slots__ = ("start", "n", "value", "children", "buf")
+
+    def __init__(self, start: int, n: int) -> None:
+        self.start = start
+        self.n = n
+        self.value = None
+        self.children: tuple[_PairwiseSum, _PairwiseSum] | None = None
+        self.buf: np.ndarray | None = None
+
+    def feed(self, b_start: int, arr: np.ndarray) -> None:
+        if self.value is not None:
+            return
+        s, e = self.start, self.start + self.n
+        b_end = b_start + len(arr)
+        if e <= b_start or s >= b_end:
+            return
+        # Base ndarray, so reductions of memory-mapped batches return NumPy scalars.
+        arr = np.asarray(arr)
+        if self.children is None:
+            if s >= b_start and e <= b_end:
+                self.value = arr[s - b_start : e - b_start].sum()
+                return
+            if self.n <= 128:
+                part = arr[max(s, b_start) - b_start : min(e, b_end) - b_start]
+                self.buf = part.copy() if self.buf is None else np.concatenate([self.buf, part])
+                if e <= b_end:
+                    self.value = self.buf.sum()
+                    self.buf = None
+                return
+            n2 = self.n // 2
+            n2 -= n2 % 8
+            self.children = (_PairwiseSum(s, n2), _PairwiseSum(s + n2, self.n - n2))
+        left, right = self.children
+        left.feed(b_start, arr)
+        right.feed(b_start, arr)
+        if left.value is not None and right.value is not None:
+            self.value = left.value + right.value
+            self.children = None
+
+    def mean(self):
+        """``ndarray.mean``: divide in float64 and round back to the column dtype."""
+        return type(self.value)(np.float64(self.value) / self.n)
+
+
 class _LttbTask:
-    """Streaming two-pass (bucket averages, then argmax area) LTTB state for one non-NaN run."""
+    """Streaming two-pass (bucket averages, then argmax area) LTTB state for one non-NaN run.
+
+    With ``mid_avg_x=False`` this reproduces HoloViews' NumPy ``_lttb`` like ``lttb_numpy`` in
+    ``datashader-core``: ``np.arange`` offsets, pairwise-summed means and areas computed with
+    NumPy scalars of the column dtypes. ``mid_avg_x=True`` is tsdownsample's LTTB stage.
+    """
 
     __slots__ = (
         "run_idx",
@@ -760,8 +853,8 @@ class _LttbTask:
         "re",
         "budget",
         "mid_avg_x",
-        "x_first",
-        "y_first",
+        "x_type",
+        "y_type",
         "x_last",
         "y_last",
         "offsets",
@@ -780,6 +873,7 @@ class _LttbTask:
         "best_idx",
         "best_x",
         "best_y",
+        "best_nan",
         "picked",
     )
 
@@ -795,38 +889,48 @@ class _LttbTask:
         y_last: float,
         *,
         mid_avg_x: bool,
+        x_dtype: np.dtype | type = np.float64,
+        y_dtype: np.dtype | type = np.float64,
     ) -> None:
         self.run_idx = run_idx
         self.rs = rs
         self.re = re
         self.budget = budget
         self.mid_avg_x = mid_avg_x
-        self.x_first = x_first
-        self.y_first = y_first
-        self.x_last = x_last
-        self.y_last = y_last
+        # The tsdownsample stage works in float64; the NumPy reference in each column's dtype.
+        self.x_type = np.float64 if mid_avg_x else np.dtype(x_dtype).type
+        self.y_type = np.float64 if mid_avg_x else np.dtype(y_dtype).type
+        self.x_last = self.x_type(x_last)
+        self.y_last = self.y_type(y_last)
         m = re - rs
         block_size = (m - 2) / (budget - 2)
+        step = block_size if mid_avg_x else (1.0 + block_size) - 1.0
         self.offsets = np.array(
-            [rs + min(m - 1, int(1.0 + i * block_size)) for i in range(budget - 1)],
+            [rs + min(m - 1, int(1.0 + i * step)) for i in range(budget - 1)],
             dtype=np.int64,
         )
         n_avg = max(0, budget - 3)
-        self.sum_y = [_Sum4() for _ in range(n_avg)]
-        self.sum_x = None if mid_avg_x else [_Sum4() for _ in range(n_avg)]
+        if mid_avg_x:
+            self.sum_y = [_Sum4() for _ in range(n_avg)]
+            self.sum_x = None
+        else:
+            edges = self.offsets[1:]
+            self.sum_y = [_PairwiseSum(int(edges[k]), int(edges[k + 1] - edges[k])) for k in range(n_avg)]
+            self.sum_x = [_PairwiseSum(int(edges[k]), int(edges[k + 1] - edges[k])) for k in range(n_avg)]
         self.first_x = [None] * n_avg if mid_avg_x else None
         self.last_x = [0.0] * n_avg if mid_avg_x else None
         self.tail_y = _Sum4() if (mid_avg_x and int(self.offsets[-1]) + 1 < re) else None
         self.tail_first_x: float | None = None
-        self.avg_next_x: np.ndarray | None = None
-        self.avg_next_y: np.ndarray | None = None
+        self.avg_next_x: list | None = None
+        self.avg_next_y: list | None = None
         self.cur_bucket = 0
-        self.prev_x = x_first
-        self.prev_y = y_first
+        self.prev_x = self.x_type(x_first)
+        self.prev_y = self.y_type(y_first)
         self.best_area = -1.0
         self.best_idx = int(self.offsets[0])
-        self.best_x = 0.0
-        self.best_y = 0.0
+        self.best_x = self.prev_x
+        self.best_y = self.prev_y
+        self.best_nan = False
         self.picked: list[int] = [rs]
 
     def feed_averages(self, b_start: int, bx: np.ndarray, by: np.ndarray, native_sum4) -> None:
@@ -842,18 +946,19 @@ class _LttbTask:
                 k_lo = max(0, int(np.searchsorted(avg_edges, s0, side="right")) - 1)
                 k_hi = min(n_avg - 1, int(np.searchsorted(avg_edges, e0 - 1, side="right")) - 1)
                 for k in range(k_lo, k_hi + 1):
+                    if not self.mid_avg_x:
+                        self.sum_y[k].feed(b_start, by)
+                        self.sum_x[k].feed(b_start, bx)
+                        continue
                     os_ = max(b_start, int(avg_edges[k]))
                     oe_ = min(b_end, int(avg_edges[k + 1]))
                     if os_ >= oe_:
                         continue
                     ls, le = os_ - b_start, oe_ - b_start
                     self.sum_y[k].add(by[ls:le], native_sum4)
-                    if self.sum_x is not None:
-                        self.sum_x[k].add(bx[ls:le], native_sum4)
-                    else:
-                        if self.first_x[k] is None:
-                            self.first_x[k] = float(bx[ls])
-                        self.last_x[k] = float(bx[le - 1])
+                    if self.first_x[k] is None:
+                        self.first_x[k] = float(bx[ls])
+                    self.last_x[k] = float(bx[le - 1])
         if self.tail_y is not None:
             ts = max(b_start, int(self.offsets[-1]))
             te = min(b_end, self.re)
@@ -865,19 +970,20 @@ class _LttbTask:
 
     def finalize_averages(self) -> None:
         n_buckets = self.budget - 2
-        ax = np.empty(n_buckets, dtype=np.float64)
-        ay = np.empty(n_buckets, dtype=np.float64)
+        ax: list = [None] * n_buckets
+        ay: list = [None] * n_buckets
         for k in range(n_buckets - 1):
-            cnt = int(self.offsets[k + 2] - self.offsets[k + 1])
-            ay[k] = self.sum_y[k].total() / cnt
-            if self.sum_x is not None:
-                ax[k] = self.sum_x[k].total() / cnt
-            else:
+            if self.mid_avg_x:
+                cnt = int(self.offsets[k + 2] - self.offsets[k + 1])
+                ay[k] = self.sum_y[k].total() / cnt
                 ax[k] = 0.5 * (self.first_x[k] + self.last_x[k])
+            else:
+                ay[k] = self.sum_y[k].mean()
+                ax[k] = self.sum_x[k].mean()
         if self.tail_y is not None:
             cnt = self.re - int(self.offsets[-1])
             ay[-1] = self.tail_y.total() / cnt
-            ax[-1] = 0.5 * (self.tail_first_x + self.x_last)
+            ax[-1] = 0.5 * (self.tail_first_x + float(self.x_last))
         else:
             ax[-1] = self.x_last
             ay[-1] = self.y_last
@@ -890,8 +996,6 @@ class _LttbTask:
     def feed_argmax(self, b_start: int, bx: np.ndarray, by: np.ndarray) -> None:
         b_end = b_start + len(by)
         n_buckets = self.budget - 2
-        ax = self.avg_next_x
-        ay = self.avg_next_y
         while self.cur_bucket < n_buckets:
             o0 = int(self.offsets[self.cur_bucket])
             o1 = int(self.offsets[self.cur_bucket + 1])
@@ -901,36 +1005,52 @@ class _LttbTask:
             ov_e = min(o1, b_end)
             if ov_s < ov_e:
                 ls, le = ov_s - b_start, ov_e - b_start
-                xb = np.asarray(bx[ls:le], dtype=np.float64)
-                yb = np.asarray(by[ls:le], dtype=np.float64)
-                nx = float(ax[self.cur_bucket])
-                ny = float(ay[self.cur_bucket])
-                dy = self.prev_y - ny
-                dx = nx - self.prev_x
-                c = self.prev_x * ny - nx * self.prev_y
-                areas = np.abs(xb * dy + yb * dx + c)
-                pos = int(np.argmax(areas))
-                cand = float(areas[pos])
-                if math.isnan(cand):
-                    valid = ~np.isnan(areas)
-                    if bool(valid.any()):
-                        pos = int(np.nanargmax(areas))
-                        cand = float(areas[pos])
-                if cand > self.best_area:
-                    self.best_area = cand
-                    self.best_idx = ov_s + pos
-                    self.best_x = float(xb[pos])
-                    self.best_y = float(yb[pos])
+                if ov_s == o0:
+                    # Default to the bucket's first row (and its coordinates) as core does.
+                    self.best_area = -1.0
+                    self.best_idx = o0
+                    self.best_x = self.x_type(bx[ls])
+                    self.best_y = self.y_type(by[ls])
+                    self.best_nan = False
+                if not self.best_nan:
+                    self._scan(ov_s, bx[ls:le], by[ls:le])
             if b_end >= o1:
                 self.picked.append(self.best_idx)
                 self.prev_x = self.best_x
                 self.prev_y = self.best_y
                 self.cur_bucket += 1
-                if self.cur_bucket < n_buckets:
-                    self.best_area = -1.0
-                    self.best_idx = int(self.offsets[self.cur_bucket])
             else:
                 break
+
+    def _scan(self, abs_start: int, xb: np.ndarray, yb: np.ndarray) -> None:
+        nx = self.avg_next_x[self.cur_bucket]
+        ny = self.avg_next_y[self.cur_bucket]
+        px, py = self.prev_x, self.prev_y
+        if self.mid_avg_x:
+            xb = np.asarray(xb, dtype=np.float64)
+            yb = np.asarray(yb, dtype=np.float64)
+        with np.errstate(invalid="ignore", over="ignore"):
+            areas = np.abs(xb * (py - ny) + yb * (nx - px) + (px * ny - nx * py))
+        pos = int(np.argmax(areas))
+        cand = float(areas[pos])
+        if math.isnan(cand):
+            if not self.mid_avg_x:
+                # NumPy's argmax returns the first NaN area (from inf - inf).
+                self.best_nan = True
+                self.best_idx = abs_start + pos
+                self.best_x = self.x_type(xb[pos])
+                self.best_y = self.y_type(yb[pos])
+                return
+            valid = ~np.isnan(areas)
+            if not bool(valid.any()):
+                return
+            pos = int(np.nanargmax(areas))
+            cand = float(areas[pos])
+        if cand > self.best_area:
+            self.best_area = cand
+            self.best_idx = abs_start + pos
+            self.best_x = self.x_type(xb[pos])
+            self.best_y = self.y_type(yb[pos])
 
     def finalize_indices(self) -> list[int]:
         self.picked.append(self.re - 1)
@@ -1205,6 +1325,7 @@ class ParquetCurveSource:
             raise ValueError(f"unknown downsampling algorithm {algorithm!r}")
         if not isinstance(minmax_ratio, int) or isinstance(minmax_ratio, bool) or minmax_ratio < 1:
             raise ValueError(f"minmax_ratio must be a positive integer, got {minmax_ratio!r}")
+        minmax_ratio = _effective_minmax_ratio(n_out, minmax_ratio)
         p = self.points
         groups = self._groups_for_x(x_range)
         if len(groups) == 0:
@@ -1241,144 +1362,50 @@ class ParquetCurveSource:
             rel = np.arange(win_len, dtype=np.int64)
             return self._gather_file_rows(self._window_offsets_to_file_rows(groups, group_offsets, win_start, rel))
 
-        # Pass 1: validate x order across all batches and find global non-NaN runs using only
-        # scalar descriptors (never retaining NumPy batch views). Once runs exceed (n_out+1)//2
-        # we switch to O(1) run counting because dense-gap mode picks evenly spaced runs.
-        max_fit_runs = (n_out + 1) // 2
-        # Each run entry: [rs, re, x_first, x_second, x_penult, x_last, y_first, y_last]
-        runs: list[list] = []
-        too_many_runs = False
-        total_runs = 0
-        in_run = False
-        first_run_bounds: list[int] | None = None
-        x_dtype = np.dtype(np.float64)
+        # Pass 1: validate x order across all batches and count the global non-NaN runs, keeping
+        # scalar descriptors only for as many runs as could be kept (bounded by n_out).
+        cap_all = (n_out + 1) // 2
+        cap_multi = (n_out + 1) // 3
+        all_runs: list[list] = []
+        multi_runs: list[list] = []
+        k_total = n_multi = sum_min2 = 0
+        dtypes = [np.dtype(np.float64), np.dtype(np.float64)]
+        iter_args = (groups, group_offsets, active_groups, win_start, win_end)
+        for r in self._iter_runs(*iter_args, validate_x=True, dtypes=dtypes):
+            ln = r[1] - r[0]
+            k_total += 1
+            sum_min2 += min(ln, 2)
+            if k_total <= cap_all:
+                all_runs.append(r)
+            if ln >= 2:
+                n_multi += 1
+                if n_multi <= cap_multi:
+                    multi_runs.append(r)
+        x_dtype, y_dtype = dtypes
 
-        for win_off, bx, by in self._iter_window_batches(
-            groups, group_offsets, active_groups, win_start, win_end, validate_x=True
-        ):
-            x_dtype = bx.dtype
-            sub_n = len(by)
-            finite = ~np.isnan(by)
-            if not bool(finite.any()):
-                in_run = False
-                del bx, by
-                continue
-            padded = np.empty(sub_n + 2, dtype=np.bool_)
-            padded[0] = False
-            padded[1:-1] = finite
-            padded[-1] = False
-            edges = np.flatnonzero(padded[1:] != padded[:-1])
-            starts = edges[0::2]
-            ends = edges[1::2]
-            for j in range(len(starts)):
-                a = int(starts[j])
-                b = int(ends[j])
-                abs_a = win_off + a
-                abs_b = win_off + b
-                if j == 0 and a == 0 and in_run:
-                    # Merge with the run that ended at the previous batch boundary.
-                    if first_run_bounds is not None and total_runs == 1:
-                        first_run_bounds[1] = abs_b
-                    if not too_many_runs and runs:
-                        cur = runs[-1]
-                        prev_x_last = cur[5]
-                        cur[1] = abs_b
-                        if cur[3] is None:
-                            cur[3] = float(bx[0])
-                        if b >= 2:
-                            cur[4] = float(bx[b - 2])
-                            cur[5] = float(bx[b - 1])
-                        else:
-                            cur[4] = prev_x_last
-                            cur[5] = float(bx[0])
-                        cur[7] = float(by[b - 1])
-                else:
-                    total_runs += 1
-                    if first_run_bounds is None:
-                        first_run_bounds = [abs_a, abs_b]
-                    if not too_many_runs:
-                        if total_runs > max_fit_runs:
-                            too_many_runs = True
-                            runs.clear()
-                        else:
-                            runs.append(
-                                [
-                                    abs_a,
-                                    abs_b,
-                                    float(bx[a]),
-                                    float(bx[a + 1]) if b - a >= 2 else None,
-                                    float(bx[b - 2]) if b - a >= 2 else None,
-                                    float(bx[b - 1]),
-                                    float(by[a]),
-                                    float(by[b - 1]),
-                                ]
-                            )
-            in_run = int(ends[-1]) == sub_n
-            del bx, by
-
-        if total_runs == 0:
+        if k_total == 0:
             return {out_name: np.empty(0, dtype=np.float64) for out_name in self.out_columns}
 
-        if too_many_runs:
-            max_runs = (n_out + 1) // 2
-            if max_runs == 1:
-                # Budget < 3 cannot represent two runs plus a break: keep only run 0 (never bridge NaNs).
-                rs0, re0 = first_run_bounds[0], first_run_bounds[1]
-                if algorithm == "minmax":
-                    rel_list = [rs0] if re0 - rs0 == 1 or n_out == 1 else [rs0, re0 - 1]
-                else:
-                    rel_list = [rs0]
-                rel = np.array(rel_list, dtype=np.int64)
-                return self._gather_file_rows(self._window_offsets_to_file_rows(groups, group_offsets, win_start, rel))
-            target_runs = [(j * (total_runs - 1)) // (max_runs - 1) for j in range(max_runs)]
-            selected_rel: list[int] = []
-            t_ptr = 0
-            need_gap_after: int | None = None
-            cur_run_idx = -1
-            in_run = False
-            for win_off, bx, by in self._iter_window_batches(
-                groups, group_offsets, active_groups, win_start, win_end, validate_x=False
-            ):
-                sub_n = len(by)
-                finite = ~np.isnan(by)
-                if not bool(finite.any()):
-                    if in_run and need_gap_after is not None:
-                        selected_rel.append(win_off)
-                        need_gap_after = None
-                    in_run = False
-                    del bx, by
+        mode, targets = _select_runs(k_total, n_multi, sum_min2, n_out)
+        if mode == "all":
+            runs = all_runs
+        elif targets is None:
+            runs = multi_runs
+        else:
+            # Evenly spaced runs: a second scan collects the chosen runs' descriptors.
+            wanted = set(targets)
+            runs = []
+            pos = 0
+            for r in self._iter_runs(*iter_args, validate_x=False):
+                if mode == "multi" and r[1] - r[0] < 2:
                     continue
-                padded = np.empty(sub_n + 2, dtype=np.bool_)
-                padded[0] = False
-                padded[1:-1] = finite
-                padded[-1] = False
-                edges = np.flatnonzero(padded[1:] != padded[:-1])
-                starts = edges[0::2]
-                ends = edges[1::2]
-                if int(starts[0]) > 0 and in_run and need_gap_after is not None:
-                    selected_rel.append(win_off)
-                    need_gap_after = None
-                for j in range(len(starts)):
-                    a = int(starts[j])
-                    b = int(ends[j])
-                    if not (j == 0 and a == 0 and in_run):
-                        cur_run_idx += 1
-                        if t_ptr < max_runs and cur_run_idx == target_runs[t_ptr]:
-                            selected_rel.append(win_off + a)
-                            t_ptr += 1
-                            if t_ptr < max_runs:
-                                need_gap_after = cur_run_idx
-                    if need_gap_after == cur_run_idx and b < sub_n:
-                        selected_rel.append(win_off + b)
-                        need_gap_after = None
-                in_run = int(ends[-1]) == sub_n
-                del bx, by
-                if t_ptr >= max_runs and need_gap_after is None:
-                    break
-            rel = np.array(selected_rel, dtype=np.int64)
-            return self._gather_file_rows(self._window_offsets_to_file_rows(groups, group_offsets, win_start, rel))
+                if pos in wanted:
+                    runs.append(r)
+                    if len(runs) == len(wanted):
+                        break
+                pos += 1
 
-        # All k <= (n_out + 1) // 2 runs fit: compute exact global budget allocation matching core.
+        # Budget allocation across the kept runs, matching core.
         k = len(runs)
         run_lens = [r[1] - r[0] for r in runs]
         alloc = [n_out] if k == 1 else _allocate_run_budgets(run_lens, n_out)
@@ -1418,7 +1445,21 @@ class ParquetCurveSource:
                     )
             elif algorithm == "m4":
                 if b == 3:
-                    lttb_tasks.append(_LttbTask(i, rs, re, 3, x_first, y_first, x_last, y_last, mid_avg_x=False))
+                    lttb_tasks.append(
+                        _LttbTask(
+                            i,
+                            rs,
+                            re,
+                            3,
+                            x_first,
+                            y_first,
+                            x_last,
+                            y_last,
+                            mid_avg_x=False,
+                            x_dtype=x_dtype,
+                            y_dtype=y_dtype,
+                        )
+                    )
                 else:
                     bin_tasks.append(_BinScanTask(i, "m4", rs, re, b // 4, x_first, x_last, x_dtype))
             elif algorithm == "minmax-lttb":
@@ -1442,7 +1483,21 @@ class ParquetCurveSource:
                         )
                     )
             else:
-                lttb_tasks.append(_LttbTask(i, rs, re, b, x_first, y_first, x_last, y_last, mid_avg_x=False))
+                lttb_tasks.append(
+                    _LttbTask(
+                        i,
+                        rs,
+                        re,
+                        b,
+                        x_first,
+                        y_first,
+                        x_last,
+                        y_last,
+                        mid_avg_x=False,
+                        x_dtype=x_dtype,
+                        y_dtype=y_dtype,
+                    )
+                )
 
         # Pass 2: run all bin scans (MinMax, M4, MinMaxLTTB pre-selection) and LTTB bucket averages.
         if bin_tasks or lttb_tasks:
@@ -1507,6 +1562,77 @@ class ParquetCurveSource:
             final_rel.extend(per_run_indices[i])
         rel = np.array(final_rel, dtype=np.int64)
         return self._gather_file_rows(self._window_offsets_to_file_rows(groups, group_offsets, win_start, rel))
+
+    def _iter_runs(
+        self,
+        groups: np.ndarray,
+        group_offsets: np.ndarray,
+        active_groups: np.ndarray,
+        win_start: int,
+        win_end: int,
+        *,
+        validate_x: bool,
+        dtypes: list | None = None,
+    ):
+        """Yield maximal non-NaN runs of the window in order, merged across batch boundaries.
+
+        Each run is ``[rs, re, x_first, x_second, x_penult, x_last, y_first, y_last]`` in window
+        offsets, holding scalar copies only so no batch outlives its iteration.
+        """
+        cur: list | None = None
+        for win_off, bx, by in self._iter_window_batches(
+            groups, group_offsets, active_groups, win_start, win_end, validate_x=validate_x
+        ):
+            if dtypes is not None:
+                dtypes[0], dtypes[1] = bx.dtype, by.dtype
+            sub_n = len(by)
+            finite = ~np.isnan(by)
+            if not bool(finite.any()):
+                if cur is not None:
+                    yield cur
+                    cur = None
+                continue
+            padded = np.empty(sub_n + 2, dtype=np.bool_)
+            padded[0] = False
+            padded[1:-1] = finite
+            padded[-1] = False
+            edges = np.flatnonzero(padded[1:] != padded[:-1])
+            starts = edges[0::2]
+            ends = edges[1::2]
+            for j in range(len(starts)):
+                a = int(starts[j])
+                b = int(ends[j])
+                if j == 0 and a == 0 and cur is not None:
+                    prev_x_last = cur[5]
+                    cur[1] = win_off + b
+                    if cur[3] is None:
+                        cur[3] = float(bx[0])
+                    if b >= 2:
+                        cur[4] = float(bx[b - 2])
+                        cur[5] = float(bx[b - 1])
+                    else:
+                        cur[4] = prev_x_last
+                        cur[5] = float(bx[0])
+                    cur[7] = float(by[b - 1])
+                else:
+                    if cur is not None:
+                        yield cur
+                    cur = [
+                        win_off + a,
+                        win_off + b,
+                        float(bx[a]),
+                        float(bx[a + 1]) if b - a >= 2 else None,
+                        float(bx[b - 2]) if b - a >= 2 else None,
+                        float(bx[b - 1]),
+                        float(by[a]),
+                        float(by[b - 1]),
+                    ]
+                if b < sub_n:
+                    yield cur
+                    cur = None
+            del bx, by
+        if cur is not None:
+            yield cur
 
     def _to_file_rows(self, groups: np.ndarray, local: np.ndarray) -> np.ndarray:
         p = self.points

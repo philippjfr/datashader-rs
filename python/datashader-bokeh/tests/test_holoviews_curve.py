@@ -826,7 +826,7 @@ def test_mixed_holomap_inmemory_and_parquet_both_orders(session_doc, tmp_path):
 
 @needs_rs
 def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
-    # Finding 2: MinMax edge-preserving adapter must never connect finite points across a NaN.
+    # The MinMax edge-preserving adapter never connects finite points across a NaN.
     from datashader_bokeh.curve import CurveDataSource
 
     rs = pytest.importorskip("datashader_rs")
@@ -859,8 +859,11 @@ def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
             has_break = bool(np.any(np.isnan(ys)))
             if has_left and has_right:
                 assert has_break, f"n_out={n_out} bridged across NaN: xs={xs}, ys={ys}"
-            if n_out == 2:
-                assert not (has_left and has_right), f"n_out=2 must omit one side, got xs={xs}"
+            finite = ~np.isnan(ys)
+            assert np.any(finite[:-1] & finite[1:]), f"n_out={n_out} draws no segment: xs={xs}"
+            if n_out < 5:
+                # Two runs need 2 + 1 + 2 slots to both draw as lines, so only one is kept.
+                assert not (has_left and has_right), f"n_out={n_out} must keep one run, got xs={xs}"
             else:
                 assert has_left and has_right and has_break, f"n_out={n_out} lost a side or break: xs={xs}"
 
@@ -911,7 +914,7 @@ def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
 
     pts_bnd.read = tracked_read
     split_bnd = ParquetCurveSource(pts_bnd, "x", "y", batch_rows=1024)
-    out_bnd = split_bnd.downsample(x_range=None, n_out=1000, algorithm="lttb", minmax_ratio=20)
+    out_bnd = split_bnd.downsample(x_range=None, n_out=1000, algorithm="lttb")
     assert len(out_bnd["x"]) == 1000
     # 10 batches = 20 x/y reads per pass; peak live read buffers must stay <= 4 (never 20).
     assert peak_live <= 4, f"boundary NaNs retained {peak_live} batch buffers simultaneously"
@@ -1177,3 +1180,120 @@ def test_browser_late_response_dropped_and_no_cds_upload(browser, tmp_path):
             assert not page.errors
         finally:
             page.close()
+
+
+@needs_rs
+def test_streamed_lttb_non_finite_areas_independent_of_batch_size(tmp_path):
+    # An inf makes every area in the first bucket NaN; the chosen row and its coordinates must
+    # not depend on where batches split.
+    import datashader_rs as rs
+    from datashader_bokeh.curve import CurveDataSource
+
+    x = np.arange(1026.0)
+    y = np.sin(x)
+    y[0] = np.inf
+    p = tmp_path / "inf.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=512, order="none")
+    pts = rs.read_parquet(p)
+    want = rs.lttb(x, y, 4)
+    for n_out in (4, 7, 30):
+        ref = CurveDataSource({"x": x, "y": y}, "x", "y").downsample(x_range=None, n_out=n_out)["x"]
+        np.testing.assert_array_equal(ref, x[rs.lttb(x, y, n_out)])
+        for batch_rows in (512, 1024, 2000):
+            got = ParquetCurveSource(pts, "x", "y", batch_rows=batch_rows).downsample(x_range=None, n_out=n_out)
+            np.testing.assert_array_equal(got["x"], ref, err_msg=f"n_out={n_out} batch_rows={batch_rows}")
+    np.testing.assert_array_equal(
+        ParquetCurveSource(pts, "x", "y", batch_rows=1024).downsample(x_range=None, n_out=4)["x"], x[want]
+    )
+
+
+@needs_rs
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_streamed_lttb_matches_native_in_column_precision(tmp_path, dtype):
+    import datashader_rs as rs
+
+    n = 6000
+    x = (1e6 + np.arange(n) * 0.37).astype(dtype)
+    y = (np.sin(np.arange(n) * 0.01) * 1e3 + np.cos(np.arange(n) * 0.7)).astype(dtype)
+    p = tmp_path / "prec.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=300, order="none")
+    pts = rs.read_parquet(p)
+    for n_out in (3, 25, 400):
+        want = x[rs.lttb(x, y, n_out)]
+        for batch_rows in (700, 10_000):
+            got = ParquetCurveSource(pts, "x", "y", batch_rows=batch_rows).downsample(x_range=None, n_out=n_out)
+            np.testing.assert_array_equal(got["x"], want, err_msg=f"n_out={n_out} batch_rows={batch_rows}")
+
+
+@needs_rs
+@pytest.mark.parametrize("algorithm", ["lttb", "minmax", "m4", "minmax-lttb"])
+def test_tight_gap_budget_draws_segments_on_every_path(tmp_path, algorithm):
+    import datashader_rs as rs
+    from datashader_bokeh.curve import CurveDataSource
+
+    x = np.arange(1200.0)
+    y = np.sin(x)
+    y[99::100] = np.nan
+    p = tmp_path / "gaps.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=128, order="none")
+    pts = rs.read_parquet(p)
+    sources = [
+        CurveDataSource({"x": x, "y": y}, "x", "y"),
+        ParquetCurveSource(pts, "x", "y", batch_rows=4096),
+        ParquetCurveSource(pts, "x", "y", batch_rows=256),
+    ]
+    for n_out in (20, 40):
+        outs = [src.downsample(x_range=None, n_out=n_out, algorithm=algorithm) for src in sources]
+        for out in outs:
+            xs, ys = out["x"], out["y"]
+            assert len(xs) <= n_out
+            finite = ~np.isnan(ys)
+            pairs = np.flatnonzero(finite[:-1] & finite[1:])
+            assert len(pairs) >= min((n_out + 1) // 3, 12), f"{algorithm} n_out={n_out}: {len(pairs)} segments"
+            for i in pairs:
+                lo, hi = int(xs[i]), int(xs[i + 1])
+                assert not np.isnan(y[lo : hi + 1]).any(), "segment bridges a gap"
+        for out in outs[1:]:
+            np.testing.assert_array_equal(out["x"], outs[0]["x"])
+
+
+@needs_rs
+def test_minmax_lttb_candidates_capped_on_server(tmp_path, monkeypatch):
+    import datashader_bokeh.curve as curve
+    import datashader_rs as rs
+
+    monkeypatch.setattr(curve, "MAX_MINMAX_CANDIDATES", 1000)
+    n = 10_240
+    x = np.arange(n, dtype=np.float64)
+    y = np.sin(x * 0.01) + np.cos(x * 0.37)
+    p = tmp_path / "cand.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=512, order="none")
+    pts = rs.read_parquet(p)
+
+    taken: list[int] = []
+    orig_take = pts.take
+
+    def take(name, rows, **kw):
+        taken.append(len(rows))
+        return orig_take(name, rows, **kw)
+
+    pts.take = take
+    bins: list[int] = []
+    orig_init = curve._BinScanTask.__init__
+
+    def init(self, *args, **kw):
+        orig_init(self, *args, **kw)
+        bins.append(self.nb_bins)
+
+    monkeypatch.setattr(curve._BinScanTask, "__init__", init)
+    src = ParquetCurveSource(pts, "x", "y", batch_rows=1024)
+    out = src.downsample(x_range=None, n_out=100, algorithm="minmax-lttb", minmax_ratio=99)
+    assert len(out["x"]) == 100
+    # Ratio 99 asks for 9,900 candidates; the cap of 1,000 allows ratio 10 at n_out=100.
+    assert bins and max(bins) <= 500
+    assert taken and max(taken) <= 1002
+    want = curve.CurveDataSource({"x": x, "y": y}, "x", "y").downsample(
+        x_range=None, n_out=100, algorithm="minmax-lttb", minmax_ratio=99
+    )
+    np.testing.assert_array_equal(out["x"], want["x"])
+    np.testing.assert_array_equal(out["x"], x[rs.minmax_lttb(x, y, 100, minmax_ratio=10)])
