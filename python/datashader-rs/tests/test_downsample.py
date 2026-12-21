@@ -154,6 +154,44 @@ def test_minmax_m4_minmax_lttb_match_tsdownsample(dtype, parallel):
             np.testing.assert_array_equal(got_mml_imp, want_mml_imp)
 
 
+def _offset_series(n, f):
+    i = np.arange(float(n))
+    return 1.7e12 + i, f(i)
+
+
+OFFSET_GOLDENS = [
+    # tsdownsample 0.1.5.1 MinMaxLTTBDownsampler, minmax_ratio=4. Epoch-scale x and offset y,
+    # where an expanded triangle area cancels and picks other rows.
+    (13, lambda i: 1e5 + np.sin(i), 4, [0, 5, 8, 12]),
+    (
+        400,
+        lambda i: 1e5 + np.sin(0.37 * i) + 0.5 * np.sin(0.051 * i),
+        20,
+        [0, 4, 38, 47, 72, 98, 123, 131, 157, 183, 208, 233, 242, 267, 293, 318, 329, 369, 378, 399],
+    ),
+]
+
+
+@pytest.mark.parametrize(("n", "f", "n_out", "expected"), OFFSET_GOLDENS)
+@pytest.mark.parametrize("parallel", [False, True])
+def test_minmax_lttb_offset_goldens(n, f, n_out, expected, parallel):
+    x, y = _offset_series(n, f)
+    np.testing.assert_array_equal(dsr.minmax_lttb(x, y, n_out, minmax_ratio=4, parallel=parallel), expected)
+    np.testing.assert_array_equal(dsr.minmax_lttb(None, y, n_out, minmax_ratio=4, parallel=parallel), expected)
+    np.testing.assert_array_equal(dsr.PreparedX(x).downsample(y, n_out, algorithm="minmax-lttb", minmax_ratio=4), expected)
+
+
+def test_minmax_lttb_matches_tsdownsample_on_offset_data():
+    tsd = _reference("tsdownsample")
+    rng = np.random.default_rng(5)
+    n = 10_000
+    x = 1.7e12 + np.cumsum(rng.uniform(0.5, 1.5, n))
+    y = 1e5 + np.cumsum(rng.normal(size=n))
+    for n_out in (20, 100):
+        want = tsd.MinMaxLTTBDownsampler().downsample(x, y, n_out=n_out)
+        np.testing.assert_array_equal(dsr.minmax_lttb(x, y, n_out), want)
+
+
 def test_serial_parallel_agreement():
     rng = np.random.default_rng(7)
     n = 150_000

@@ -958,9 +958,11 @@ fn argmax_area<X: Float, Y: Float>(
     avg_next_y: f64,
 ) -> Option<usize> {
     const CHUNK: usize = 64;
-    let dy = prev_y - avg_next_y;
-    let dx = avg_next_x - prev_x;
-    let c = prev_x * avg_next_y - avg_next_x * prev_y;
+    // tsdownsample's form, relative to the previous pick: expanding it into
+    // `x * dy + y * dx + c` cancels badly for epoch-scale x and picks different rows.
+    let d1 = prev_x - avg_next_x;
+    let d2 = avg_next_y - prev_y;
+    let area_at = |xb: f64, yb: f64| (d1 * (yb - prev_y) - (prev_x - xb) * d2).abs();
     let mut best_idx = bucket.start;
     let mut best_area = -1.0_f64;
 
@@ -976,7 +978,7 @@ fn argmax_area<X: Float, Y: Float>(
                     let yb = ys[j].to_f64();
                     any_nan |= yb.is_nan();
                     let xb = s[j].to_f64();
-                    let area = (xb * dy + yb * dx + c).abs();
+                    let area = area_at(xb, yb);
                     if area > cmax {
                         cmax = area;
                     }
@@ -988,7 +990,7 @@ fn argmax_area<X: Float, Y: Float>(
                     for j in off..hi {
                         let xb = s[j].to_f64();
                         let yb = ys[j].to_f64();
-                        let area = (xb * dy + yb * dx + c).abs();
+                        let area = area_at(xb, yb);
                         if area > best_area {
                             best_area = area;
                             best_idx = j;
@@ -1009,7 +1011,7 @@ fn argmax_area<X: Float, Y: Float>(
                     let yb = v.to_f64();
                     any_nan |= yb.is_nan();
                     let xb = (off + k) as f64;
-                    let area = (xb * dy + yb * dx + c).abs();
+                    let area = area_at(xb, yb);
                     if area > cmax {
                         cmax = area;
                     }
@@ -1021,7 +1023,7 @@ fn argmax_area<X: Float, Y: Float>(
                     for (k, &v) in ys[off..hi].iter().enumerate() {
                         let xb = (off + k) as f64;
                         let yb = v.to_f64();
-                        let area = (xb * dy + yb * dx + c).abs();
+                        let area = area_at(xb, yb);
                         if area > best_area {
                             best_area = area;
                             best_idx = off + k;

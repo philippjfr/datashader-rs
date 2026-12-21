@@ -456,16 +456,17 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
 
     const avgNextX = x == null ? 0.5 * (o1 + o2 - 1) : 0.5 * (x[base + o1] + x[base + o2 - 1]);
 
-    const dy = prevY - avgNextY;
-    const dx = avgNextX - prevX;
-    const c = prevX * avgNextY - avgNextX * prevY;
+    // tsdownsample's form, relative to the previous pick: the expanded
+    // `x * dy + y * dx + c` cancels badly for epoch-scale x.
+    const d1 = prevX - avgNextX;
+    const d2 = avgNextY - prevY;
     let best = o0;
     let bestArea = -1;
     for (let j = o0; j < o1; j++) {
       const yb = y[base + j];
       if (yb !== yb) return null;
       const xb = xAt(j);
-      const area = Math.abs(xb * dy + yb * dx + c);
+      const area = Math.abs(d1 * (yb - prevY) - (prevX - xb) * d2);
       if (area > bestArea) {
         bestArea = area;
         best = j;
@@ -486,16 +487,15 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
     lastY = sumY / (len - o1);
     lastX = x == null ? 0.5 * (o1 + len - 1) : 0.5 * (x[base + o1] + x[base + len - 1]);
   }
-  const dy = prevY - lastY;
-  const dx = lastX - prevX;
-  const c = prevX * lastY - lastX * prevY;
+  const d1 = prevX - lastX;
+  const d2 = lastY - prevY;
   let best = o0;
   let bestArea = -1;
   for (let j = o0; j < o1; j++) {
     const yb = y[base + j];
     if (yb !== yb) return null;
     const xb = xAt(j);
-    const area = Math.abs(xb * dy + yb * dx + c);
+    const area = Math.abs(d1 * (yb - prevY) - (prevX - xb) * d2);
     if (area > bestArea) {
       bestArea = area;
       best = j;
@@ -750,8 +750,10 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
     return mod[wasmName](algorithm, xt ?? undefined, yt, nOut, xMin, xMax, neighbors, minmaxRatio);
   };
 
+  // The CPU paths take the prepared arrays too, so holes in sparse arrays read as NaN gaps
+  // the same way on every backend.
   if (backend === 'cpu') {
-    return downsampleCpu(x, y, nOut, opts);
+    return downsampleCpu(prepared.x, prepared.y, nOut, opts);
   }
   if (backend === 'wasm') {
     const b = await getBackend('wasm', true);
@@ -776,5 +778,5 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
       if (b?.module?.[wasmName]) return runWasm(b.module);
     }
   }
-  return downsampleCpu(x, y, nOut, opts);
+  return downsampleCpu(prepared.x, prepared.y, nOut, opts);
 }

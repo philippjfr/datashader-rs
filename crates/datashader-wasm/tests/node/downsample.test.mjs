@@ -76,6 +76,33 @@ test('downsampleF64 and downsampleF32 match HoloViews and tsdownsample golden ou
   );
 });
 
+test('downsampleF64 minmax-lttb matches tsdownsample on offset data', () => {
+  // tsdownsample 0.1.5.1 goldens; an expanded triangle area cancels for epoch-scale x.
+  const cases = [
+    [13, (i) => 1e5 + Math.sin(i), 4, [0, 5, 8, 12]],
+    [
+      400,
+      (i) => 1e5 + Math.sin(0.37 * i) + 0.5 * Math.sin(0.051 * i),
+      20,
+      [0, 4, 38, 47, 72, 98, 123, 131, 157, 183, 208, 233, 242, 267, 293, 318, 329, 369, 378, 399],
+    ],
+  ];
+  for (const [n, f, nOut, expected] of cases) {
+    const x = Float64Array.from({ length: n }, (_, i) => 1.7e12 + i);
+    const y = Float64Array.from({ length: n }, (_, i) => f(i));
+    for (const parallel of [false, true]) {
+      assert.deepEqual(
+        Array.from(ds.downsampleF64('minmax-lttb', x, y, nOut, undefined, undefined, parallel, 4)),
+        expected,
+      );
+      assert.deepEqual(
+        Array.from(ds.downsampleF64('minmax-lttb', undefined, y, nOut, undefined, undefined, parallel, 4)),
+        expected,
+      );
+    }
+  }
+});
+
 test('downsample edge cases, gaps, xRange and errors', () => {
   const n = 200;
   const x = Float64Array.from({ length: n }, (_, i) => i * 10);

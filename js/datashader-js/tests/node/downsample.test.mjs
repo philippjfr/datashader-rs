@@ -46,6 +46,43 @@ const SKEWED_GOLDEN = [
   ['minmax-lttb', 16, [0, 181, 201, 214, 220, 227, 233, 240, 252, 255, 262, 275, 281, 288, 294, 299]],
 ];
 
+// tsdownsample 0.1.5.1 MinMaxLTTB (minmaxRatio 4) on epoch-scale x and offset y, where an
+// expanded triangle area cancels and picks other rows.
+const OFFSET_GOLDEN = [
+  [13, (i) => 1e5 + Math.sin(i), 4, [0, 5, 8, 12]],
+  [
+    400,
+    (i) => 1e5 + Math.sin(0.37 * i) + 0.5 * Math.sin(0.051 * i),
+    20,
+    [0, 4, 38, 47, 72, 98, 123, 131, 157, 183, 208, 233, 242, 267, 293, 318, 329, 369, 378, 399],
+  ],
+];
+
+test('downsample: holes in sparse arrays are NaN gaps on every backend', async () => {
+  const y = [0, 1, 2, , 4, 5, 6];
+  const yNaN = [0, 1, 2, NaN, 4, 5, 6];
+  for (const algorithm of ['lttb', 'minmax', 'm4', 'minmax-lttb']) {
+    const want = Array.from(await ds.downsample(null, yNaN, 5, { algorithm, backend: 'wasm' }));
+    for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
+      const got = Array.from(await ds.downsample(null, y, 5, { algorithm, backend }));
+      assert.deepEqual(got, want, `${backend} ${algorithm}`);
+    }
+  }
+  assert.deepEqual(Array.from(await ds.downsample(null, y, 5, { algorithm: 'minmax', backend: 'cpu' })), [0, 2, 3, 4, 6]);
+});
+
+for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
+  test(`downsample (${backend}): minmax-lttb offset-data goldens`, async () => {
+    for (const [n, f, nOut, expected] of OFFSET_GOLDEN) {
+      const x = Float64Array.from({ length: n }, (_, i) => 1.7e12 + i);
+      const y = Float64Array.from({ length: n }, (_, i) => f(i));
+      const opts = { algorithm: 'minmax-lttb', minmaxRatio: 4, backend };
+      assert.deepEqual(Array.from(await ds.downsample(x, y, nOut, opts)), expected, `${backend} n=${n}`);
+      assert.deepEqual(Array.from(await ds.downsample(null, y, nOut, opts)), expected, `${backend} n=${n} implicit`);
+    }
+  });
+}
+
 for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
   test(`downsample (${backend}): golden parity, f32/f64, implicit x`, async () => {
     const { x, y } = baseSeries();

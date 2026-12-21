@@ -147,6 +147,35 @@ fn golden_parity_skewed_x() {
     }
 }
 
+/// Epoch-scale x and offset y, where an expanded triangle area cancels and picks other rows.
+fn offset_series(n: usize, f: fn(f64) -> f64) -> (Vec<f64>, Vec<f64>) {
+    let x = (0..n).map(|i| 1.7e12 + i as f64).collect();
+    let y = (0..n).map(|i| f(i as f64)).collect();
+    (x, y)
+}
+
+#[test]
+fn golden_minmax_lttb_offset_data() {
+    // Golden outputs from tsdownsample 0.1.5.1 `MinMaxLTTBDownsampler` (minmax_ratio=4).
+    let (x, y) = offset_series(13, |i| 1e5 + i.sin());
+    let (x2, y2) = offset_series(400, |i| 1e5 + (0.37 * i).sin() + 0.5 * (0.051 * i).sin());
+    let want2 = [
+        0, 4, 38, 47, 72, 98, 123, 131, 157, 183, 208, 233, 242, 267, 293, 318, 329, 369, 378, 399,
+    ];
+    for opts in [Options::serial(), Options::parallel()] {
+        let opts = Options {
+            minmax_ratio: 4,
+            ..opts
+        };
+        assert_eq!(minmax_lttb(Some(&x), &y, 4, &opts).unwrap(), [0, 5, 8, 12]);
+        assert_eq!(minmax_lttb(Some(&x2), &y2, 20, &opts).unwrap(), want2);
+        assert_eq!(
+            minmax_lttb::<f64, f64>(None, &y2, 20, &opts).unwrap(),
+            want2
+        );
+    }
+}
+
 #[test]
 fn algorithm_parse_and_display() {
     for (s, alg) in [

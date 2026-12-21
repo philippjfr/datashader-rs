@@ -1038,7 +1038,11 @@ class _LttbTask:
             xb = np.asarray(xb, dtype=np.float64)
             yb = np.asarray(yb, dtype=np.float64)
         with np.errstate(invalid="ignore", over="ignore"):
-            areas = np.abs(xb * (py - ny) + yb * (nx - px) + (px * ny - nx * py))
+            if self.mid_avg_x:
+                # tsdownsample's form; HoloViews' expanded one cancels badly for epoch-scale x.
+                areas = np.abs((px - nx) * (yb - py) - (px - xb) * (ny - py))
+            else:
+                areas = np.abs(xb * (py - ny) + yb * (nx - px) + (px * ny - nx * py))
         pos = int(np.argmax(areas))
         cand = float(areas[pos])
         if math.isnan(cand):

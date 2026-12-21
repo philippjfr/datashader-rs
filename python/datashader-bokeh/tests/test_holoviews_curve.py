@@ -1209,6 +1209,27 @@ def test_streamed_lttb_non_finite_areas_independent_of_batch_size(tmp_path):
 
 
 @needs_rs
+def test_streamed_minmax_lttb_offset_golden(tmp_path):
+    # tsdownsample 0.1.5.1 golden on epoch-scale x, where an expanded triangle area cancels.
+    import datashader_rs as rs
+
+    from datashader_bokeh.curve import CurveDataSource
+
+    i = np.arange(400.0)
+    x = 1.7e12 + i
+    y = 1e5 + np.sin(0.37 * i) + 0.5 * np.sin(0.051 * i)
+    want = [0, 4, 38, 47, 72, 98, 123, 131, 157, 183, 208, 233, 242, 267, 293, 318, 329, 369, 378, 399]
+    p = tmp_path / "offset.parquet"
+    rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=64, order="none")
+    pts = rs.read_parquet(p)
+    kw = dict(x_range=None, n_out=20, algorithm="minmax-lttb", minmax_ratio=4)
+    np.testing.assert_array_equal(CurveDataSource({"x": x, "y": y}, "x", "y").downsample(**kw)["x"], x[want])
+    for batch_rows in (64, 128, 1000):
+        got = ParquetCurveSource(pts, "x", "y", batch_rows=batch_rows).downsample(**kw)
+        np.testing.assert_array_equal(got["x"], x[want], err_msg=f"batch_rows={batch_rows}")
+
+
+@needs_rs
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_streamed_lttb_matches_native_in_column_precision(tmp_path, dtype):
     import datashader_rs as rs
