@@ -516,6 +516,8 @@ class DatashaderPointPlot(PointPlot):
             props["nonselection_alpha"] = float(style["nonselection_alpha"])
         if "alpha" in user and isinstance(style.get("alpha"), int | float):
             props["alpha"] = round(255 * float(style["alpha"]))
+            # Below min_alpha the density ramp would run backwards: shade such a layer flat.
+            props["min_alpha"] = min(props["alpha"], 40)
         if "visible" in style:
             props["visible"] = bool(style["visible"])
         return props

@@ -1851,8 +1851,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // nonselection_color if set). The background is filled once, under both.
   private async shade_selection(selected: Aggregate | null, unselected: Aggregate, opts: ShadeOptions): Promise<ImageBitmap> {
     const {model} = this
-    const layer = async (aggregate: Aggregate, color: Color | null): Promise<ImageBitmap> => {
-      let layer_opts: ShadeOptions = {...opts, background: null}
+    // As with Bokeh glyphs, nonselection_alpha replaces the layer's alpha rather than scaling it: the
+    // unselected rows are shaded opaque and drawn at nonselection_alpha. Scaling it would dim a layer
+    // that is already faint (a linked selection's base layer, sparse pixels near min_alpha) to nothing.
+    const layer = async (aggregate: Aggregate, color: Color | null, solid: boolean = false): Promise<ImageBitmap> => {
+      let layer_opts: ShadeOptions = {...opts, background: null, ...(solid ? {alpha: 255, minAlpha: 255} : {})}
       if (color != null) {
         const [r, g, b] = color2rgba(color)
         const rgb: [number, number, number] = [r, g, b]
@@ -1870,7 +1873,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const key = JSON.stringify([opts, model.nonselection_color])
     const cached = this.base_layer
     const below = cache && cached?.grid === unselected && cached.key == key
-      ? cached.bitmap : await layer(unselected, model.nonselection_color)
+      ? cached.bitmap : await layer(unselected, model.nonselection_color, true)
     if (cache && below !== cached?.bitmap) {
       cached?.bitmap.close()
       this.base_layer = {grid: unselected, key, bitmap: below}
