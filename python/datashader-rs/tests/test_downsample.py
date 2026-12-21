@@ -178,7 +178,9 @@ def test_minmax_lttb_offset_goldens(n, f, n_out, expected, parallel):
     x, y = _offset_series(n, f)
     np.testing.assert_array_equal(dsr.minmax_lttb(x, y, n_out, minmax_ratio=4, parallel=parallel), expected)
     np.testing.assert_array_equal(dsr.minmax_lttb(None, y, n_out, minmax_ratio=4, parallel=parallel), expected)
-    np.testing.assert_array_equal(dsr.PreparedX(x).downsample(y, n_out, algorithm="minmax-lttb", minmax_ratio=4), expected)
+    np.testing.assert_array_equal(
+        dsr.PreparedX(x).downsample(y, n_out, algorithm="minmax-lttb", minmax_ratio=4), expected
+    )
 
 
 def test_minmax_lttb_matches_tsdownsample_on_offset_data():
