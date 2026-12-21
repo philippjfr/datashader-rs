@@ -160,11 +160,12 @@ def _finite_span(arr: np.ndarray) -> tuple[float, float]:
     if len(arr) == 0:
         return (0.0, 1.0)
     if arr.dtype.kind in "Mm":
-        raw = arr.view(np.int64)
+        dtype = arr.dtype.newbyteorder("=")
+        raw = arr.astype(dtype, copy=False).view(np.int64)
         valid = raw[raw != np.iinfo(np.int64).min]
         if len(valid) == 0:
             return (0.0, 1.0)
-        return (arr[0], arr[-1])
+        return (valid.min().view(dtype), valid.max().view(dtype))
     lo = float(np.fmin.reduce(arr, initial=np.inf, dtype=np.float64))
     hi = float(np.fmax.reduce(arr, initial=-np.inf, dtype=np.float64))
     if not (math.isfinite(lo) and math.isfinite(hi)):
@@ -173,6 +174,23 @@ def _finite_span(arr: np.ndarray) -> tuple[float, float]:
             return (0.0, 1.0)
         lo, hi = float(finite.min()), float(finite.max())
     return (lo, hi)
+
+
+def _padded_bounds(lo, hi) -> tuple[float, float]:
+    """Pad ``(lo, hi)`` by 5% for a Bokeh range, in milliseconds for temporal bounds."""
+    if isinstance(lo, np.datetime64 | np.timedelta64):
+        unit = "M8[ms]" if isinstance(lo, np.datetime64) else "m8[ms]"
+        tick_unit = np.datetime_data(lo.dtype)[0]
+        # Years and months have no fixed length; a month is close enough for padding.
+        tick_ms = 2.6e9 if tick_unit in ("Y", "M") else float(np.timedelta64(1, tick_unit) / np.timedelta64(1, "ms"))
+        lo, hi = float(lo.astype(unit).astype(np.int64)), float(hi.astype(unit).astype(np.int64))
+        # A constant series still gets a visible span: half a tick, at least half a second.
+        empty_pad = 0.5 * max(tick_ms, 1000.0)
+    else:
+        lo, hi = float(lo), float(hi)
+        empty_pad = 0.5
+    pad = 0.05 * (hi - lo) if hi > lo else empty_pad
+    return (lo - pad, hi + pad)
 
 
 def _resolve_parquet_source(source, x_name: str | None = None, y_name: str | None = None):
@@ -1956,24 +1974,48 @@ def add_curve(
             return line, None
 
     x0, x1, y0, y1 = backend_source.extent
-    indep_range = plot.y_range if invert_axes else plot.x_range
-    dep_range = plot.x_range if invert_axes else plot.y_range
+    x_range_name = line_kwargs.get("x_range_name", "default")
+    y_range_name = line_kwargs.get("y_range_name", "default")
+
+    def get_range(dim, name):
+        extra = plot.extra_x_ranges if dim == "x" else plot.extra_y_ranges
+        if name != "default":
+            if name not in extra:
+                raise ValueError(f"plot has no {dim} range named {name!r}")
+            return extra[name]
+        return plot.x_range if dim == "x" else plot.y_range
+
+    def set_range(dim, name, rng):
+        if name != "default":
+            extra = dict(plot.extra_x_ranges if dim == "x" else plot.extra_y_ranges)
+            extra[name] = rng
+            if dim == "x":
+                plot.extra_x_ranges = extra
+            else:
+                plot.extra_y_ranges = extra
+        elif dim == "x":
+            plot.x_range = rng
+        else:
+            plot.y_range = rng
+
+    # The line, and so the controller, follows the named ranges given in ``line_kwargs``.
+    indep_dim, dep_dim = ("y", "x") if invert_axes else ("x", "y")
+    indep_name = y_range_name if invert_axes else x_range_name
+    dep_name = x_range_name if invert_axes else y_range_name
+    indep_range = get_range(indep_dim, indep_name)
+    initial_window = None
     if isinstance(indep_range, DataRange1d):
-        if invert_axes:
-            plot.y_range = Range1d(x0, x1)
-        else:
-            plot.x_range = Range1d(x0, x1)
-    if isinstance(dep_range, DataRange1d):
-        pad = 0.05 * (y1 - y0) if y1 > y0 else 0.5
-        if invert_axes:
-            plot.x_range = Range1d(y0 - pad, y1 + pad)
-        else:
-            plot.y_range = Range1d(y0 - pad, y1 + pad)
+        set_range(indep_dim, indep_name, Range1d(x0, x1))
+    elif isinstance(indep_range, Range1d) and indep_range.start is not None and indep_range.end is not None:
+        initial_window = tuple(sorted((indep_range.start, indep_range.end)))
+    if isinstance(get_range(dep_dim, dep_name), DataRange1d):
+        y0, y1 = _padded_bounds(y0, y1)
+        set_range(dep_dim, dep_name, Range1d(y0, y1))
 
     fallback_px = (getattr(plot, "height", None) if invert_axes else getattr(plot, "width", None)) or 800
     init_n = _validate_n_out(n_out, fallback=fallback_px)
     init_data = backend_source.downsample(
-        x_range=None,
+        x_range=initial_window,
         n_out=init_n,
         algorithm=algorithm,
         minmax_ratio=minmax_ratio,
@@ -1987,6 +2029,8 @@ def add_curve(
         n_out=n_out,
         minmax_ratio=minmax_ratio,
         invert_axes=invert_axes,
+        x_range_name=x_range_name,
+        y_range_name=y_range_name,
     )
     plot.renderers.append(controller)
 

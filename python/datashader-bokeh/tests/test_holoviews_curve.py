@@ -1541,3 +1541,64 @@ def test_unsupported_int64_y_falls_back_after_register(session_doc):
     # Raw kernels keep the strict precision error.
     with pytest.raises(ValueError, match="2\\*\\*53"):
         rs.lttb(x, y, 100)
+
+
+@needs_rs
+@pytest.mark.parametrize("invert_axes", [False, True])
+def test_add_curve_follows_named_ranges(invert_axes):
+    from bokeh.models import DataRange1d, Range1d
+    from bokeh.plotting import figure
+
+    from datashader_bokeh.curve import add_curve
+
+    x = np.arange(1000.0)
+    y = np.sin(x)
+    p = figure(x_range=(0, 1), y_range=(0, 1))
+    dim = "y" if invert_axes else "x"
+    setattr(p, f"extra_{dim}_ranges", {"ticks": Range1d(450, 480)})
+    kw = {f"{dim}_range_name": "ticks"}
+    line, ctrl = add_curve(
+        p, {"x": x, "y": y}, "x", "y", server_threshold=100, n_out=200, invert_axes=invert_axes, **kw
+    )
+    assert getattr(ctrl, f"{dim}_range_name") == "ticks"
+    assert getattr(line, f"{dim}_range_name") == "ticks"
+    # The initial line covers the visible named range plus one neighbour on each side.
+    np.testing.assert_array_equal(line.data_source.data["x"], np.arange(449.0, 482.0))
+
+    # A named DataRange1d is replaced by the data extent; the default ranges are untouched.
+    p2 = figure(x_range=(0, 1), y_range=(0, 1))
+    setattr(p2, f"extra_{dim}_ranges", {"ticks": DataRange1d()})
+    add_curve(p2, {"x": x, "y": y}, "x", "y", server_threshold=100, n_out=200, invert_axes=invert_axes, **kw)
+    named = getattr(p2, f"extra_{dim}_ranges")["ticks"]
+    assert (named.start, named.end) == (0.0, 999.0)
+    assert (p2.x_range.start, p2.x_range.end) == (0, 1)
+
+    with pytest.raises(ValueError, match="no x range named 'missing'"):
+        add_curve(figure(), {"x": x, "y": y}, "x", "y", server_threshold=100, x_range_name="missing")
+
+
+@needs_rs
+@pytest.mark.parametrize(
+    ("values", "lo", "hi"),
+    [
+        (["2024-01-05", "2024-01-01", "2024-01-09", "2024-01-03"], "2024-01-01", "2024-01-09"),
+        (["2024-01-09", "2024-01-07", "2024-01-05", "2024-01-03"], "2024-01-03", "2024-01-09"),
+        (["NaT", "2024-01-05", "2024-01-02", "NaT"], "2024-01-02", "2024-01-05"),
+        (["2024-01-04"] * 4, "2024-01-04", "2024-01-04"),
+    ],
+)
+def test_add_curve_temporal_y_autorange(values, lo, hi):
+    from bokeh.plotting import figure
+
+    from datashader_bokeh.curve import add_curve
+
+    y = np.resize(np.array(values, dtype="datetime64[D]"), 400)
+    x = np.arange(400.0)
+    p = figure()
+    add_curve(p, {"x": x, "y": y}, "x", "y", server_threshold=100, n_out=50)
+    ms = lambda d: float(np.datetime64(d, "ms").astype(np.int64))  # noqa: E731
+    assert p.y_range.start < ms(lo) <= ms(hi) < p.y_range.end
+    if lo == hi:
+        assert p.y_range.end - p.y_range.start == 86_400_000.0
+    else:
+        np.testing.assert_allclose(p.y_range.start, ms(lo) - 0.05 * (ms(hi) - ms(lo)))

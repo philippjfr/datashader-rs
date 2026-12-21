@@ -147,7 +147,8 @@ each run of finite values, so a step never spans a gap. The server caps MinMaxLT
 `n_out * minmax_ratio <= 262,144` candidates by lowering `minmax_ratio`.
 
 For plain Bokeh figures, `add_curve(plot, source, "x", "y", algorithm="lttb")` wires a
-`Line` glyph to a `DatashaderCurve` controller directly.
+`Line` glyph to a `DatashaderCurve` controller directly. Extra keywords go to `plot.line`;
+with `x_range_name` or `y_range_name`, the controller follows the same named ranges.
 
 ## Properties
 
