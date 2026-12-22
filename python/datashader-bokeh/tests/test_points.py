@@ -468,6 +468,24 @@ def test_selected_markers_stay_emphasised(dense_page):
     assert not page.errors, page.errors
 
 
+def test_a_new_selection_gets_its_own_alpha_at_once(dense_page):
+    page = dense_page
+    zoom(page, DENSE, switches=1)
+    dense_alpha = wait_alpha(page)["alpha"]
+    assert dense_alpha < 1
+    # Only background rows, which barely overlap: the selected markers are opaque as soon as the
+    # selection is shown, without a view change to recompute the alpha.
+    page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: 0.4, x1: 1, y0: 0.4, y1: 1})")
+    page.wait_for_function(
+        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
+        timeout=30000,
+    )
+    state = page.evaluate(ALPHAS_JS)
+    assert state["alpha"] == dense_alpha
+    assert state["selection"] == [1, 1]
+    assert not page.errors, page.errors
+
+
 def test_turning_density_alpha_off_keeps_the_glyph_alpha(dense_page):
     page = dense_page
     zoom(page, DENSE, switches=1)

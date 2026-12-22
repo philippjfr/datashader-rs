@@ -2254,7 +2254,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return found
   }
 
-  private show_points(rows: Int32Array, box: Region, view: View, started: number): void {
+  private show_points(rows: Int32Array, box: Region, view: View, size: [number, number], started: number): void {
     const target = this.points_source()!
     if (this.points_filled != null && this.points_filled !== target) {
       this.fill_points(this.points_filled, null)
@@ -2264,17 +2264,21 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.points_switches++
       this.switch_t0 = started
     }
-    // For every view, not once per fill: the shown rows are kept while zooming inside their box,
-    // and how much the markers overlap changes with the zoom.
-    const density = this.points_density(rows, view)
     const fill_key = JSON.stringify([target.id, this.selection_style_key()])
     const refill = !(this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows))
+    // The selected positions among `rows`: a refill selects them anew, otherwise the markers
+    // hold them (without the sentinel past the rows).
+    const selected = refill ? this.points_selection(rows) :
+      Array.from(target.selected.indices).filter((j) => j < rows.length)
+    // For every view, not once per fill: the shown rows are kept while zooming inside their box,
+    // and how much the markers overlap changes with the zoom.
+    const density = this.points_density(rows, view, size, selected)
     if (refill) {
       this.points_shown = rows
       this.points_box = box
       this.points_fill_key = fill_key
       this.stats.points_rows = rows.length
-      this.fill_points(target, rows, density?.colors ?? null)
+      this.fill_points(target, rows, density?.colors ?? null, selected)
     }
     this.apply_points_density(target, density, refill)
   }
@@ -2284,7 +2288,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // selected markers' own overlap (at least that of all, so they stay emphasised), and for a
   // count aggregate a colour per marker, the one the image would have around it. Null when
   // neither is on.
-  private points_density(rows: Int32Array, view: View): PointsDensity | null {
+  private points_density(rows: Int32Array, view: View, size: [number, number],
+                         selected: ArrayLike<number> | null): PointsDensity | null {
     const renderer = this.model.points_renderer
     const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
     const {model} = this
@@ -2299,7 +2304,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const grid = {
       width: bbox.width, height: bbox.height, marker: marker_size(gv), xr: view.xr, yr: view.yr,
       log_x: x_scale instanceof LogScale, log_y: y_scale instanceof LogScale,
-      pixels: stops != null ? [view.w, view.h] as [number, number] : undefined,
+      pixels: stops != null ? size : undefined,
     }
     const x = this.column(model.x), y = this.column(model.y)
     const binned = bin_rows(x, y, rows, grid)
@@ -2307,8 +2312,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (model.points_density_alpha) {
       k = overlap_of(binned)
       alpha = quantise_alpha(density_alpha(k))
-      const selected = gv.model.data_source.selected.indices
-      selected_alpha = selected.length == 0 ? alpha :
+      selected_alpha = selected == null || selected.length == 0 ? alpha :
         Math.max(alpha, quantise_alpha(density_alpha(overlap(x, y, rows, grid, selected).k)))
     }
     let colors: Uint32Array | null = null
@@ -2539,9 +2543,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // Copies `rows` of every column of the source into `target`, with the selected ones as its
   // selection and `colors` as the density colours; null empties it. Not synced: the rows follow
   // the view, and Python has them.
-  private fill_points(target: ColumnDataSource, rows: Int32Array | null, colors: Uint32Array | null = null): void {
+  private fill_points(target: ColumnDataSource, rows: Int32Array | null, colors: Uint32Array | null = null,
+                      selected: number[] | null = this.points_selection(rows)): void {
     const {source} = this.model
-    const selected = this.points_selection(rows)
     // Bokeh draws an empty selection as no selection. When none of the markers is selected, one
     // more row with NaN coordinates, which is never drawn, is selected so that every marker is
     // drawn as not selected.
@@ -2660,7 +2664,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         if (model.show_selection && model.highlight_predicates?.length) {
           await this.matching(model.highlight_predicates)
         }
-        this.show_points(shown.rows, shown.box, view, started)
+        this.show_points(shown.rows, shown.box, view, size!, started)
         // The markers need no aggregate, and DatashaderHoverTool reads their rows instead.
         if (this.agg_key != agg_key) {
           this.drop_aggregate()
