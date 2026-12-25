@@ -8,6 +8,7 @@ mod gpu;
 mod shade;
 
 mod columns;
+mod downsample;
 mod hilbert;
 mod index;
 mod labels;
@@ -379,6 +380,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pyramid::Pyramid>()?;
     m.add_class::<quant::Quantized>()?;
     m.add_function(wrap_pyfunction!(quant::quantize, m)?)?;
+    m.add_function(wrap_pyfunction!(downsample::_downsample, m)?)?;
+    m.add_function(wrap_pyfunction!(downsample::_validate_sorted, m)?)?;
+    m.add_function(wrap_pyfunction!(downsample::_visible_range, m)?)?;
+    m.add_function(wrap_pyfunction!(downsample::_sum4_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(raster::_raster, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;

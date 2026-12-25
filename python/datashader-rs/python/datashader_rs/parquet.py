@@ -130,24 +130,32 @@ def write_parquet(
     names: tuple[str, str] = ("x", "y"),
     row_ids: str | None = "row",
     row_group_rows: int = DEFAULT_GROUP_ROWS,
+    order: str = "hilbert",
 ) -> None:
-    """Writes points to ``path`` as Parquet sorted along a Hilbert curve (see the module).
+    """Writes points to ``path`` as Parquet, by default sorted along a Hilbert curve (see the module).
 
-    ``x`` and ``y`` are read into memory for the sort (float32 stays float32, anything else
-    becomes float64); ``columns`` maps further names to columns of the same length: numbers,
+    ``order="hilbert"`` reorders the rows for 2D views. ``order="none"`` keeps the input order
+    and cuts row groups of ``row_group_rows`` consecutive rows, which is what a 1D series for
+    datashader-bokeh's curve ``source=`` needs: pass ``x`` already sorted ascending.
+
+    ``x`` and ``y`` are read into memory (float32 stays float32, anything else becomes float64,
+    and ``y`` is stored in ``x``'s dtype); ``columns`` maps further names to columns of the same length: numbers,
     or categories as pandas Categoricals, Arrow dictionary arrays or ``(codes, categories)``
     pairs (codes -1 for missing). They are gathered a row group at a time, so they can be
     memory-mapped arrays (``numpy.load(mmap_mode="r")``, `read_ipc` columns) larger than
     memory. ``names`` names the coordinate columns; ``row_ids`` names the column of each
-    point's row in the input (None leaves it out). Points with a NaN or infinite coordinate
-    go last.
+    point's row in the input (None leaves it out). With the Hilbert order, points with a NaN or
+    infinite coordinate go last; ``order="none"`` writes them where they are.
 
-    Row groups hold at most ``row_group_rows`` rows: a quadtree cell of the curve with more
-    points is split among its four children, and consecutive children are merged while they
-    fit (`partitions` with ``aligned=True``), so sparse areas get smaller row groups.
+    Row groups hold at most ``row_group_rows`` rows. With the Hilbert order a quadtree cell of
+    the curve with more points is split among its four children, and consecutive children are
+    merged while they fit (`partitions` with ``aligned=True``), so sparse areas get smaller row
+    groups.
     """
     if row_group_rows < 1:
         raise ValueError(f"row_group_rows must be positive, got {row_group_rows}")
+    if order not in ("hilbert", "none"):
+        raise ValueError(f"order must be 'hilbert' or 'none', got {order!r}")
     x = _float_column(x)
     y = _float_column(y, x.dtype)
     n = len(x)
@@ -170,26 +178,41 @@ def write_parquet(
     if row_ids:
         fields.append((row_ids, "uint32", None))
         getters.append(lambda idx: idx)
-    finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
-    order = RowOrder.hilbert(x, y)
-    # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
-    # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
-    # have bounds that span both and are read for views of either.
-    spans, _ = partitions(order.apply(x), order.apply(y), row_group_rows, aligned=True)
-    order = np.asarray(order.order)
-    meta = {
-        "version": FORMAT_VERSION,
-        "x": names[0],
-        "y": names[1],
-        "row_ids": row_ids,
-        "order": "hilbert",
-        "row_group_rows": int(row_group_rows),
-        "finite_rows": finite_rows,
-    }
+    if order == "hilbert":
+        finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
+        hilb = RowOrder.hilbert(x, y)
+        # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
+        # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
+        # have bounds that span both and are read for views of either.
+        spans, _ = partitions(hilb.apply(x), hilb.apply(y), row_group_rows, aligned=True)
+        row_order = np.asarray(hilb.order)
+        meta = {
+            "version": FORMAT_VERSION,
+            "x": names[0],
+            "y": names[1],
+            "row_ids": row_ids,
+            "order": "hilbert",
+            "row_group_rows": int(row_group_rows),
+            "finite_rows": finite_rows,
+        }
+    else:
+        spans = [(s, min(s + row_group_rows, n)) for s in range(0, n, row_group_rows)]
+        row_order = None
+        meta = {
+            "version": FORMAT_VERSION,
+            "x": names[0],
+            "y": names[1],
+            "row_ids": row_ids,
+            "order": "none",
+            "row_group_rows": int(row_group_rows),
+        }
     writer = ParquetWriter(os.fspath(path), fields, [(METADATA_KEY, json.dumps(meta))])
     try:
         for start, end in spans:
-            idx = order[int(start) : int(end)]
+            if row_order is not None:
+                idx = row_order[int(start) : int(end)]
+            else:
+                idx = np.arange(int(start), int(end), dtype=np.uint32)
             writer.write_row_group([get(idx) for get in getters])
     finally:
         writer.close()
@@ -399,8 +422,13 @@ class ParquetPoints:
         """The row group of each file row."""
         return np.searchsorted(self.group_start, np.asarray(rows, np.int64), side="right") - 1
 
-    def take(self, name: str, rows) -> np.ndarray:
-        """The values of a column at file rows, reading only their row groups."""
+    def take(self, name: str, rows, *, batch_rows: int | None = None) -> np.ndarray:
+        """The values of a column at file rows, reading only their row groups.
+
+        When ``batch_rows`` is set, touched row groups are read in batches of at most
+        ``batch_rows`` rows (a single larger group on its own) into an output-sized array so
+        sparse selections across many groups never materialize the full column at once.
+        """
         rows = np.asarray(rows, np.int64)
         if len(rows) == 0:
             return self.read(name, [])[:0]
@@ -408,18 +436,31 @@ class ParquetPoints:
             raise IndexError(f"rows out of range for {self.num_rows} rows")
         group = self.group_of(rows)
         groups, inverse = np.unique(group, return_inverse=True)
-        data = self.read(name, groups)
-        # Position of each group's first row within the concatenation.
-        starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
-        return data[starts[inverse] + rows - self.group_start[group]]
+        if batch_rows is None or int(self.group_rows[groups].sum()) <= batch_rows:
+            data = self.read(name, groups)
+            # Position of each group's first row within the concatenation.
+            starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
+            return data[starts[inverse] + rows - self.group_start[group]]
+        f = self._field(name)
+        dtype = np.int32 if f["type"] == "dictionary" else np.dtype(_DTYPES[f["type"]])
+        out = np.empty(len(rows), dtype=dtype)
+        for batch in self.batches(groups, batch_rows):
+            mask = (group >= batch[0]) & (group <= batch[-1])
+            b_rows = rows[mask]
+            b_group = group[mask]
+            data = self.read(name, batch)
+            starts = np.concatenate([[0], np.cumsum(self.group_rows[batch])[:-1]])
+            pos = np.searchsorted(batch, b_group)
+            out[mask] = data[starts[pos] + b_rows - self.group_start[b_group]]
+        return out
 
-    def original_rows(self, rows) -> np.ndarray:
+    def original_rows(self, rows, *, batch_rows: int | None = None) -> np.ndarray:
         """The input rows (int64) of file rows: their ``row_ids`` values, or the file rows
         themselves when the file has none."""
         rows = np.asarray(rows, np.int64)
         if self.row_ids is None:
             return rows
-        return self.take(self.row_ids, rows).astype(np.int64)
+        return self.take(self.row_ids, rows, batch_rows=batch_rows).astype(np.int64)
 
     def batches(self, groups, max_rows: int) -> Iterator[np.ndarray]:
         """``groups`` in runs of at most ``max_rows`` rows (a larger group on its own)."""

@@ -54,6 +54,7 @@ pub mod category_passes;
 pub mod cluster_labels;
 mod color_names;
 pub mod color_sum;
+pub mod downsample;
 mod error;
 pub mod index;
 mod kernels;

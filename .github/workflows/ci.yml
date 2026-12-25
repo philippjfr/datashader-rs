@@ -202,6 +202,12 @@ jobs:
       # The server/client parity tests aggregate on the server with datashader_rs.
       - name: datashader-rs build
         run: pixi run build
+      # The Rust job's environment has no HoloViews, so the downsampling parity tests against
+      # HoloViews' NumPy `_lttb`, tsdownsample and `downsample1d` registration run here.
+      - name: datashader-rs downsampling parity (HoloViews and tsdownsample required)
+        run: pixi run pytest python/datashader-rs/tests/test_downsample.py -v -rs
+        env:
+          DATASHADER_RS_REQUIRE_REFERENCES: "1"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright

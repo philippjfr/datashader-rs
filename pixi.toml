@@ -41,6 +41,7 @@ npm-install = "npm ci"
 maturin = ">=1.9,<2"
 pip = "*"
 twine = "*"
+tsdownsample = "*"
 
 [feature.rust.tasks]
 build = { cmd = "maturin develop --release", cwd = "python/datashader-rs" }

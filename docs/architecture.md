@@ -1,6 +1,6 @@
 # Architecture
 
-`datashader-rs` is a monorepo implementing Datashader's 2D point aggregation, regular-grid raster resampling, shading, spreading, spatial indexing, selection, and cluster labeling for native Rust, Python, WebAssembly, and WebGPU browsers.
+`datashader-rs` is a monorepo implementing Datashader's 2D point aggregation, regular-grid raster resampling, 1D time-series downsampling, shading, spreading, spatial indexing, selection, and cluster labeling for native Rust, Python, WebAssembly, and WebGPU browsers.
 
 ## Packages
 
@@ -8,11 +8,11 @@ Five packages are versioned and released independently:
 
 | Package | Path | Registry | Role |
 |---|---|---|---|
-| `datashader-core` | `crates/datashader-core` | crates.io | Pure Rust CPU kernels (points and regular-grid rasters), optional `parallel` (rayon), `wire`, `arrow`, and `parquet` features |
+| `datashader-core` | `crates/datashader-core` | crates.io | Pure Rust CPU kernels (points, regular-grid rasters, 1D downsampling), optional `parallel` (rayon), `wire`, `arrow`, and `parquet` features |
 | `@holoviz/datashader-wasm` | `crates/datashader-wasm` | npm | `wasm-bindgen` wrapper over `datashader-core` (`publish = false` on crates.io) |
-| `@holoviz/datashader-js` | `js/datashader-js` | npm | Browser/Node aggregation, shading, spreading, selection, and labeling (WebGPU, Worker/WASM, JS CPU); `@holoviz/datashader-js/deckgl` is a deck.gl layer (deck.gl as a peer dependency) |
-| `datashader-rs` | `python/datashader-rs` | PyPI | PyO3 bindings to `datashader-core` (points and `raster`) and `datashader-wgpu`, plus server/wire helpers |
-| `datashader-bokeh` | `python/datashader-bokeh` | PyPI | Bokeh extension (`DatashaderRenderer`, `DatashaderLabels`, hybrid server/client viewport, HoloViews bridge) |
+| `@holoviz/datashader-js` | `js/datashader-js` | npm | Browser/Node aggregation, 1D downsampling, shading, spreading, selection, and labeling (WebGPU, Worker/WASM, JS CPU); `@holoviz/datashader-js/deckgl` is a deck.gl layer (deck.gl as a peer dependency) |
+| `datashader-rs` | `python/datashader-rs` | PyPI | PyO3 bindings to `datashader-core` (points, `raster`, 1D downsampling) and `datashader-wgpu`, plus server/wire helpers and HoloViews `downsample1d` acceleration |
+| `datashader-bokeh` | `python/datashader-bokeh` | PyPI | Bokeh extension (`DatashaderRenderer`, `DatashaderCurve`, `DatashaderLabels`, hybrid server/client viewport, HoloViews bridge) |
 
 Internal workspace crates (`publish = false`):
 
