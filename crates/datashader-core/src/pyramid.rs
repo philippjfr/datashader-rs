@@ -390,6 +390,135 @@ fn pool(kind: PyramidKind, child: &Cells, n: usize) -> Cells {
     }
 }
 
+/// Builds a [`Pyramid`] from points that arrive in chunks, such as the row groups of a file
+/// larger than memory: each chunk is binned into the base grid as it comes, and
+/// [`finish`](Self::finish) pools the coarser levels. Bins follow the same rule as
+/// [`Pyramid::build`], so counts, min and max are bit for bit the same; sums and means equal
+/// up to float64 summation order.
+#[derive(Clone, Debug)]
+pub struct PyramidBuilder {
+    kind: PyramidKind,
+    square: (f64, f64, f64),
+    bits: u32,
+    canvas: Canvas,
+    base: Cells,
+}
+
+impl PyramidBuilder {
+    /// An empty base of `2^bits` cells a side over `square`; fails like [`Pyramid::build`].
+    pub fn new(kind: PyramidKind, square: (f64, f64, f64), bits: u32) -> Result<Self, Error> {
+        if bits > MAX_BITS {
+            return Err(Error::Invalid(format!(
+                "pyramid bits must be at most {MAX_BITS}, got {bits}"
+            )));
+        }
+        let n = 1usize << bits;
+        let (x0, y0, side) = square;
+        let canvas = Canvas::new((x0, x0 + side), (y0, y0 + side), n, n)?;
+        let cells = n * n;
+        let base = match kind {
+            PyramidKind::CountCat(0) => {
+                return Err(Error::Invalid("count_cat needs ncat > 0".into()))
+            }
+            PyramidKind::CountCat(ncat) => Cells::U32(vec![0; cells * ncat]),
+            PyramidKind::Reduction(Reduction::Count) => Cells::U32(vec![0; cells]),
+            PyramidKind::Reduction(Reduction::Mean) => {
+                Cells::Mean(vec![f64::NAN; cells], vec![0; cells])
+            }
+            PyramidKind::Reduction(_) => Cells::F64(vec![f64::NAN; cells]),
+        };
+        Ok(Self {
+            kind,
+            square,
+            bits,
+            canvas,
+            base,
+        })
+    }
+
+    /// Bins one chunk of points into the base, with the same `values` and `codes` rules as
+    /// [`Pyramid::build`].
+    pub fn add<T: Float>(
+        &mut self,
+        x: &[T],
+        y: &[T],
+        values: Option<&[T]>,
+        codes: Option<&[i32]>,
+    ) -> Result<(), Error> {
+        crate::check_len("y", y.len(), x.len())?;
+        if let Some(v) = values {
+            crate::check_len("values", v.len(), x.len())?;
+        }
+        if let Some(c) = codes {
+            crate::check_len("codes", c.len(), x.len())?;
+        }
+        let canvas = &self.canvas;
+        let cells = x
+            .iter()
+            .zip(y)
+            .map(|(&a, &b)| canvas.cell(a.to_f64(), b.to_f64()));
+        match (self.kind, &mut self.base) {
+            (PyramidKind::CountCat(ncat), Cells::U32(base)) => {
+                let codes = codes
+                    .ok_or_else(|| Error::Invalid("a count_cat pyramid needs codes".into()))?;
+                for (cell, &c) in cells.zip(codes) {
+                    if let (Some(cell), Ok(c)) = (cell, usize::try_from(c)) {
+                        if c < ncat {
+                            base[cell * ncat + c] += 1;
+                        }
+                    }
+                }
+            }
+            (PyramidKind::Reduction(Reduction::Count), Cells::U32(base)) => match values {
+                Some(v) => {
+                    for (cell, &v) in cells.zip(v) {
+                        if let Some(cell) = cell.filter(|_| !v.to_f64().is_nan()) {
+                            base[cell] += 1;
+                        }
+                    }
+                }
+                None => {
+                    for cell in cells.flatten() {
+                        base[cell] += 1;
+                    }
+                }
+            },
+            (PyramidKind::CountCat(_), _) => unreachable!("count_cat bases are counts"),
+            (PyramidKind::Reduction(r), base) => {
+                let v = values.ok_or(Error::MissingValues(r))?;
+                for (cell, &v) in cells.zip(v) {
+                    let v = v.to_f64();
+                    let Some(cell) = cell.filter(|_| !v.is_nan()) else {
+                        continue;
+                    };
+                    match base {
+                        Cells::F64(b) => {
+                            let o = &mut b[cell];
+                            *o = match r {
+                                _ if o.is_nan() => v,
+                                Reduction::Sum => *o + v,
+                                Reduction::Min => o.min(v),
+                                _ => o.max(v),
+                            };
+                        }
+                        Cells::Mean(s, c) => {
+                            s[cell] = if s[cell].is_nan() { v } else { s[cell] + v };
+                            c[cell] += 1;
+                        }
+                        Cells::U32(_) => unreachable!("counts are handled above"),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The pyramid of every chunk added.
+    pub fn finish(self) -> Pyramid {
+        Pyramid::from_base(self.kind, self.square, self.bits, self.base)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,134 +763,5 @@ mod tests {
         let square = Pyramid::extent(&x, &y).unwrap();
         let p = Pyramid::build(k, &x, &y, None, Some(&c), square, 6, &Options::serial()).unwrap();
         assert_eq!(p.bytes(), Pyramid::bytes_for(k, 6));
-    }
-}
-
-/// Builds a [`Pyramid`] from points that arrive in chunks, such as the row groups of a file
-/// larger than memory: each chunk is binned into the base grid as it comes, and
-/// [`finish`](Self::finish) pools the coarser levels. Bins follow the same rule as
-/// [`Pyramid::build`], so counts, min and max are bit for bit the same; sums and means equal
-/// up to float64 summation order.
-#[derive(Clone, Debug)]
-pub struct PyramidBuilder {
-    kind: PyramidKind,
-    square: (f64, f64, f64),
-    bits: u32,
-    canvas: Canvas,
-    base: Cells,
-}
-
-impl PyramidBuilder {
-    /// An empty base of `2^bits` cells a side over `square`; fails like [`Pyramid::build`].
-    pub fn new(kind: PyramidKind, square: (f64, f64, f64), bits: u32) -> Result<Self, Error> {
-        if bits > MAX_BITS {
-            return Err(Error::Invalid(format!(
-                "pyramid bits must be at most {MAX_BITS}, got {bits}"
-            )));
-        }
-        let n = 1usize << bits;
-        let (x0, y0, side) = square;
-        let canvas = Canvas::new((x0, x0 + side), (y0, y0 + side), n, n)?;
-        let cells = n * n;
-        let base = match kind {
-            PyramidKind::CountCat(0) => {
-                return Err(Error::Invalid("count_cat needs ncat > 0".into()))
-            }
-            PyramidKind::CountCat(ncat) => Cells::U32(vec![0; cells * ncat]),
-            PyramidKind::Reduction(Reduction::Count) => Cells::U32(vec![0; cells]),
-            PyramidKind::Reduction(Reduction::Mean) => {
-                Cells::Mean(vec![f64::NAN; cells], vec![0; cells])
-            }
-            PyramidKind::Reduction(_) => Cells::F64(vec![f64::NAN; cells]),
-        };
-        Ok(Self {
-            kind,
-            square,
-            bits,
-            canvas,
-            base,
-        })
-    }
-
-    /// Bins one chunk of points into the base, with the same `values` and `codes` rules as
-    /// [`Pyramid::build`].
-    pub fn add<T: Float>(
-        &mut self,
-        x: &[T],
-        y: &[T],
-        values: Option<&[T]>,
-        codes: Option<&[i32]>,
-    ) -> Result<(), Error> {
-        crate::check_len("y", y.len(), x.len())?;
-        if let Some(v) = values {
-            crate::check_len("values", v.len(), x.len())?;
-        }
-        if let Some(c) = codes {
-            crate::check_len("codes", c.len(), x.len())?;
-        }
-        let canvas = &self.canvas;
-        let cells = x
-            .iter()
-            .zip(y)
-            .map(|(&a, &b)| canvas.cell(a.to_f64(), b.to_f64()));
-        match (self.kind, &mut self.base) {
-            (PyramidKind::CountCat(ncat), Cells::U32(base)) => {
-                let codes = codes
-                    .ok_or_else(|| Error::Invalid("a count_cat pyramid needs codes".into()))?;
-                for (cell, &c) in cells.zip(codes) {
-                    if let (Some(cell), Ok(c)) = (cell, usize::try_from(c)) {
-                        if c < ncat {
-                            base[cell * ncat + c] += 1;
-                        }
-                    }
-                }
-            }
-            (PyramidKind::Reduction(Reduction::Count), Cells::U32(base)) => match values {
-                Some(v) => {
-                    for (cell, &v) in cells.zip(v) {
-                        if let Some(cell) = cell.filter(|_| !v.to_f64().is_nan()) {
-                            base[cell] += 1;
-                        }
-                    }
-                }
-                None => {
-                    for cell in cells.flatten() {
-                        base[cell] += 1;
-                    }
-                }
-            },
-            (PyramidKind::CountCat(_), _) => unreachable!("count_cat bases are counts"),
-            (PyramidKind::Reduction(r), base) => {
-                let v = values.ok_or(Error::MissingValues(r))?;
-                for (cell, &v) in cells.zip(v) {
-                    let v = v.to_f64();
-                    let Some(cell) = cell.filter(|_| !v.is_nan()) else {
-                        continue;
-                    };
-                    match base {
-                        Cells::F64(b) => {
-                            let o = &mut b[cell];
-                            *o = match r {
-                                _ if o.is_nan() => v,
-                                Reduction::Sum => *o + v,
-                                Reduction::Min => o.min(v),
-                                _ => o.max(v),
-                            };
-                        }
-                        Cells::Mean(s, c) => {
-                            s[cell] = if s[cell].is_nan() { v } else { s[cell] + v };
-                            c[cell] += 1;
-                        }
-                        Cells::U32(_) => unreachable!("counts are handled above"),
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The pyramid of every chunk added.
-    pub fn finish(self) -> Pyramid {
-        Pyramid::from_base(self.kind, self.square, self.bits, self.base)
     }
 }
