@@ -14,6 +14,7 @@ if ".".join(bokeh.__version__.split(".")[:2]) != BOKEH_MINOR:
     )
 
 from .capabilities import ClientCapabilities  # noqa: E402
+from .curve import DatashaderCurve, add_curve  # noqa: E402
 from .histogram import add_histogram  # noqa: E402
 from .hover import DatashaderHoverTool  # noqa: E402
 from .labels import DatashaderLabels  # noqa: E402
@@ -25,6 +26,7 @@ from .viewport import ViewportHybrid  # noqa: E402
 __all__ = [
     "ClientCapabilities",
     "DatashaderBoxSelectTool",
+    "DatashaderCurve",
     "DatashaderHoverTool",
     "DatashaderLabels",
     "DatashaderLassoSelectTool",
@@ -32,5 +34,6 @@ __all__ = [
     "DatashaderTapTool",
     "ProgressiveStart",
     "ViewportHybrid",
+    "add_curve",
     "add_histogram",
 ]

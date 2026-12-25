@@ -35,6 +35,7 @@ BOKEH_MINOR = "3.10"
 
 EXT_INPUTS = [
     "index.ts",
+    "datashader_curve.ts",
     "datashader_renderer.ts",
     "datashader_hover_tool.ts",
     "datashader_labels.ts",

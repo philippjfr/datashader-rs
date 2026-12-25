@@ -104,6 +104,19 @@ as ordered pairs of unsigned integers. This keeps points on the same side of eac
 edge as the Rust kernel, even at zoom levels where adjacent edges would round to
 the same float32 value. Weighted data uses WASM or the JS fallback.
 
+## 1D downsampled curves
+
+`DatashaderCurvePlot` (and `DatashaderCurve`) keeps large `hv.Curve` series as a
+real Bokeh `Line` glyph. Below `downsample_threshold` all rows go to the browser.
+Above it (or with a memory-mapped Parquet `source=`), `DatashaderCurve` debounces
+independent-axis range and frame-extent changes (`y_range`/height when `invert_axes=True`)
+by 50 ms and sends a `downsample_request` (`n_out` in `2..16384`) to the server.
+The server runs `datashader_rs.downsample` (`lttb`, `minmax`, `m4`, or `minmax-lttb`)
+on a latest-wins worker thread over the visible window plus one boundary neighbour on
+each side (preserving boundary rows for `minmax`), and replies via `downsample_response`;
+stale responses are dropped by request id and data generation with the same
+`stale_response` check as histograms.
+
 ## Frame size and the link
 
 A frame holds the session's websocket until it has arrived, and whatever the browser sends

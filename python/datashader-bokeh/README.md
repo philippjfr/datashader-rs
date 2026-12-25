@@ -97,6 +97,59 @@ from datashader_rs import read_parquet
 histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
 ~~~
 
+## Server-downsampled curves
+
+`datashader_bokeh.holoviews.register()` also registers `DatashaderCurvePlot` for `hv.Curve`
+when `datashader-rs` provides 1D downsampling (leaving the default `CurvePlot` in place
+otherwise). At or below `downsample_threshold` (100,000 rows by default), `hv.Curve` renders
+as a normal Bokeh curve; automatically intercepted in-memory curves with unsorted, NaN or
+non-numeric `x`, or 64-bit integer `y` spanning more than 2**53, also fall back to `CurvePlot`
+with a warning (explicit Parquet sources and raw kernels remain strict). Above the threshold,
+the server keeps the series in Python (or memory-mapped from a Parquet column pair via
+`source=`), downsamples the visible window to `n_out` points (`2..16384`, default: plot inner
+pixel extent along the independent axis), and pushes browser-only updates on every debounced
+range change while dropping stale responses by request id and data generation:
+
+~~~python
+import holoviews as hv
+import datashader_bokeh.holoviews as dsh
+
+hv.extension("bokeh")
+dsh.register()
+
+hv.Curve((x, y), "time", "signal").opts(algorithm="minmax-lttb", minmax_ratio=4)
+# Or backed by an ascending-x Parquet file (never loaded in full into memory or the browser):
+hv.Curve(([], []), "time", "signal").opts(source=("series.parquet", "time", "signal"))
+~~~
+
+A Parquet `source` must have its `x` column ascending through the whole file, with `x` and
+`y` as float32 or float64 columns (`y` is stored in `x`'s dtype); other columns in the file
+can be shown in hover. `write_parquet` sorts rows along a Hilbert curve by default, which
+scrambles a time series, so write the file with `order="none"` from sorted `x`:
+
+~~~python
+import numpy as np
+from datashader_rs import write_parquet
+
+order = np.argsort(t, kind="stable")
+write_parquet("series.parquet", t[order], v[order], names=("time", "signal"), order="none")
+~~~
+
+Only row groups overlapping the view (plus one neighbour on each side) are read, and wide
+views are streamed `batch_rows` rows at a time; a single row group larger than that is read
+whole, so keep `row_group_rows` well below it.
+
+Each sampled curve owns its `ColumnDataSource`, so it is left out of HoloViews'
+`shared_datasource` merging (as is a `DynamicMap` curve with a `downsample_threshold` or
+`source`, since any later frame may be sampled), and the curves of an `NdOverlay` are drawn as separate lines
+rather than one batched `MultiLine`. `steps-*` interpolation is applied after sampling, within
+each run of finite values, so a step never spans a gap. The server caps MinMaxLTTB at
+`n_out * minmax_ratio <= 262,144` candidates by lowering `minmax_ratio`.
+
+For plain Bokeh figures, `add_curve(plot, source, "x", "y", algorithm="lttb")` wires a
+`Line` glyph to a `DatashaderCurve` controller directly. Extra keywords go to `plot.line`;
+with `x_range_name` or `y_range_name`, the controller follows the same named ranges.
+
 ## Properties
 
 | property | default | |
