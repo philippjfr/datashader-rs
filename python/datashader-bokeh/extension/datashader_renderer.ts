@@ -7,10 +7,12 @@ import "@holoviz/datashader-js/wasm-inline"
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {GlyphRenderer, GlyphRendererView} from "@bokehjs/models/renderers/glyph_renderer"
+import type {Glyph} from "@bokehjs/models/glyphs/glyph"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
 import {color2css, color2hexrgb, color2rgba} from "@bokehjs/core/util/color"
+import {ndarray} from "@bokehjs/core/util/ndarray"
 import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
@@ -25,6 +27,7 @@ import {LogScale} from "@bokehjs/models/scales/log_scale"
 import {ordered_box, simplify_polygon, tap_bin} from "./selection_geometry"
 import type {SelectionReport} from "./selection_geometry"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
+import {bin_rows, colormap_lut, density_alpha, density_levels, overlap, overlap_of, quantise_alpha} from "./points_density"
 import type {Stage} from "./frame_budget"
 import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
@@ -122,7 +125,23 @@ export type RenderStats = {
   points_rows: number
   points_pass_ms: number | null
   points_switch_ms: number | null
+  // The markers' density alpha for the last view (a factor on the glyph's own, null when off),
+  // the overlap it came from, and the ms of the pass that found it and the density colours.
+  points_alpha: number | null
+  points_overlap: number | null
+  points_density_ms: number | null
 }
+
+// The user's alpha of one property of a glyph and the one this view set on it last.
+type AlphaBase = {base: number, set: number}
+const ALPHA_PROPS = ["fill_alpha", "line_alpha"] as const
+// The column of the markers' density colours in the source of points_renderer, which the
+// browser fills; the glyph's colours point at it while they are on.
+const DENSITY_COLOR = "__ds_density_color"
+const COLOR_PROPS = ["fill_color", "line_color"] as const
+// A colour property's spec, as the glyph holds it.
+type ColorValue = {value?: unknown, field?: string, transform?: unknown}
+type PointsDensity = {alpha: number | null, selected_alpha: number | null, colors: Uint32Array | null}
 
 type StageTrace = {id: number, first_ms: number | null, exact_ms: number | null}
 
@@ -140,6 +159,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     link_mbps: null, frame_caps: {move: null, rest: null},
     client_size: null, client_limit: null,
     points_switches: 0, points_fills: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
+    points_alpha: null, points_overlap: null, points_density_ms: null,
   }
 
   busy = false
@@ -272,6 +292,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private points_fill_key: string | null = null
   // The box the shown rows cover: it holds no other rows.
   private points_box: Region | null = null
+  // The glyphs of points_renderer whose alphas the density alpha changed, to restore them.
+  private readonly alpha_bases = new Map<Glyph, Map<string, AlphaBase>>()
+  // The colours the density colours replaced, per glyph of points_renderer, to restore them.
+  private readonly color_bases = new Map<Glyph, Map<string, ColorValue>>()
+  private lut_cache: {key: string, lut: Uint32Array} | null = null
   private switch_t0: number | null = null
 
   override connect_signals(): void {
@@ -294,8 +319,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
-    for (const prop of [pr.points_renderer, pr.points_threshold]) {
+    for (const prop of [pr.points_renderer, pr.points_threshold, pr.points_density_alpha, pr.points_density_color]) {
       this.connect(prop.change, () => {
+        if (prop === pr.points_renderer) {
+          this.restore_points_density()
+        }
         this.last_key = null
         this.points_box = null
         this.request_paint()
@@ -2226,7 +2254,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return found
   }
 
-  private show_points(rows: Int32Array, box: Region, started: number): void {
+  private show_points(rows: Int32Array, box: Region, view: View, size: [number, number], started: number): void {
     const target = this.points_source()!
     if (this.points_filled != null && this.points_filled !== target) {
       this.fill_points(this.points_filled, null)
@@ -2237,14 +2265,261 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.switch_t0 = started
     }
     const fill_key = JSON.stringify([target.id, this.selection_style_key()])
-    if (this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows)) {
+    const refill = !(this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows))
+    // The selected positions among `rows`: a refill selects them anew, otherwise the markers
+    // hold them (without the sentinel past the rows).
+    const selected = refill ? this.points_selection(rows) :
+      Array.from(target.selected.indices).filter((j) => j < rows.length)
+    // For every view, not once per fill: the shown rows are kept while zooming inside their box,
+    // and how much the markers overlap changes with the zoom.
+    const density = this.points_density(rows, view, size, selected)
+    if (refill) {
+      this.points_shown = rows
+      this.points_box = box
+      this.points_fill_key = fill_key
+      this.stats.points_rows = rows.length
+      this.fill_points(target, rows, density?.colors ?? null, selected)
+    }
+    this.apply_points_density(target, density, refill)
+  }
+
+  // How the markers show the density the image showed (points_density.ts), for the view: an
+  // alpha that fades them by how much they overlap in its dense parts, the alpha of the
+  // selected markers' own overlap (at least that of all, so they stay emphasised), and for a
+  // count aggregate a colour per marker, the one the image would have around it. Null when
+  // neither is on.
+  private points_density(rows: Int32Array, view: View, size: [number, number],
+                         selected: ArrayLike<number> | null): PointsDensity | null {
+    const renderer = this.model.points_renderer
+    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    const {model} = this
+    const stops = this.density_stops(gv)
+    if (gv == null || (!model.points_density_alpha && stops == null)) {
+      this.stats.points_alpha = this.stats.points_overlap = this.stats.points_density_ms = null
+      return null
+    }
+    const t0 = performance.now()
+    const {bbox} = this.plot_view.frame
+    const {x_scale, y_scale} = this.coordinates
+    const grid = {
+      width: bbox.width, height: bbox.height, marker: marker_size(gv), xr: view.xr, yr: view.yr,
+      log_x: x_scale instanceof LogScale, log_y: y_scale instanceof LogScale,
+      pixels: stops != null ? size : undefined,
+    }
+    const x = this.column(model.x), y = this.column(model.y)
+    const binned = bin_rows(x, y, rows, grid)
+    let alpha: number | null = null, selected_alpha: number | null = null, k: number | null = null
+    if (model.points_density_alpha) {
+      k = overlap_of(binned)
+      alpha = quantise_alpha(density_alpha(k))
+      selected_alpha = selected == null || selected.length == 0 ? alpha :
+        Math.max(alpha, quantise_alpha(density_alpha(overlap(x, y, rows, grid, selected).k)))
+    }
+    let colors: Uint32Array | null = null
+    if (stops != null) {
+      const how = model.how
+      const levels = density_levels(binned, (agg) => ds.normalize(agg, how))
+      const lut = this.density_lut(stops)
+      colors = new Uint32Array(levels.length)
+      for (let j = 0; j < levels.length; j++) {
+        colors[j] = lut[levels[j]]
+      }
+    }
+    this.stats.points_alpha = alpha
+    this.stats.points_overlap = k
+    this.stats.points_density_ms = performance.now() - t0
+    return {alpha, selected_alpha, colors}
+  }
+
+  // The colormap stops the markers are coloured with by their local count, or null to keep the
+  // glyph's colours: only for a count aggregate, and only while the glyph has one colour of its
+  // own (the default one; a colour the user picked turns points_density_color off in Python).
+  private density_stops(gv: GlyphRendererView | null): ArrayLike<ArrayLike<number>> | null {
+    const {model} = this
+    if (gv == null || !model.points_density_color || model.agg != "count") {
+      return null
+    }
+    if (this.base_color(gv.model.glyph) == null) {
+      return null
+    }
+    const {cmap} = model
+    return typeof cmap == "string" ? ds.CMAPS[cmap] ?? null :
+      cmap.length == 0 ? null : cmap.map((c) => color2rgba(c).slice(0, 3))
+  }
+
+  private density_lut(stops: ArrayLike<ArrayLike<number>>): Uint32Array {
+    const key = JSON.stringify(Array.from(stops, (s) => Array.from(s)))
+    if (this.lut_cache?.key != key) {
+      this.lut_cache = {key, lut: colormap_lut(stops)}
+    }
+    return this.lut_cache.lut
+  }
+
+  // Sets what points_density found on the glyphs of points_renderer, silently, and updates only
+  // their visuals: a change event would send the browser's values to the server and make Bokeh
+  // set the glyphs' data again. The hover glyph keeps the user's alpha and colour. `filled` says
+  // the colours came with new rows.
+  private apply_points_density(target: ColumnDataSource, density: PointsDensity | null, filled: boolean): void {
+    const renderer = this.model.points_renderer
+    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    if (gv == null) {
+      this.restore_points_density()
       return
     }
-    this.points_shown = rows
-    this.points_box = box
-    this.points_fill_key = fill_key
-    this.stats.points_rows = rows.length
-    this.fill_points(target, rows)
+    const alpha = density?.alpha ?? null
+    const selected_alpha = density?.selected_alpha ?? null
+    let changed = false
+    for (const [glyph, factor] of [
+      [gv.glyph, alpha], [gv.nonselection_glyph, alpha], [gv.muted_glyph, alpha], [gv.selection_glyph, selected_alpha],
+    ] as const) {
+      changed = this.scale_alpha(glyph.model, factor) || changed
+    }
+    const colors = density?.colors ?? null
+    if (colors != null && !filled) {
+      changed = this.set_density_colors(target, colors) || changed
+    }
+    changed = this.swap_colors(gv, colors != null) || changed
+    if (changed) {
+      void gv.set_visuals().then(() => gv.request_paint())
+    }
+  }
+
+  // Replaces the markers' colour column with `colors` (one per shown row) unless it holds them
+  // already, without a change event, and says whether it did.
+  private set_density_colors(target: ColumnDataSource, colors: Uint32Array): boolean {
+    const n = target.get_length() ?? 0
+    const current = target.get_column(DENSITY_COLOR) as ArrayLike<number> | null
+    if (current != null && current.length == n && colors.every((c, j) => current[j] == c)) {
+      return false
+    }
+    target.set(DENSITY_COLOR, color_column(colors, n))
+    return true
+  }
+
+  // Points the colours of the glyphs of points_renderer that are the glyph's own colour at the
+  // markers' colour column (`on`), or back to that colour, and says whether any changed. A
+  // colour other than the column was set by the user (or Python) since, and becomes the user's.
+  private swap_colors(gv: GlyphRendererView, on: boolean): boolean {
+    const own = on ? this.base_color(gv.model.glyph) : null
+    let changed = false
+    for (const view of [gv.glyph, gv.nonselection_glyph, gv.muted_glyph, gv.selection_glyph]) {
+      const glyph = view.model
+      let bases = this.color_bases.get(glyph)
+      const attrs: Dict<unknown> = {}
+      for (const attr of COLOR_PROPS) {
+        if (!(attr in glyph.properties)) {
+          continue
+        }
+        const current = glyph.property(attr).get_value() as ColorValue | null
+        const density = is_density_color(current)
+        if (!density) {
+          bases?.delete(attr)
+        }
+        const base = density ? bases?.get(attr) : current
+        const want = own != null && base != null && same_color(base, own)
+        if (want && !density) {
+          bases ??= new Map()
+          bases.set(attr, current!)
+          this.color_bases.set(glyph, bases)
+          attrs[attr] = {field: DENSITY_COLOR}
+        } else if (!want && density && base !== undefined) {
+          bases?.delete(attr)
+          attrs[attr] = base
+        }
+      }
+      if (bases != null && bases.size == 0) {
+        this.color_bases.delete(glyph)
+      }
+      if (Object.keys(attrs).length > 0) {
+        glyph.setv(attrs, {silent: true})
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  // The single colour of `glyph`'s fill, the user's, or null for colours per marker.
+  private base_color(glyph: Glyph): ColorValue | null {
+    if (!("fill_color" in glyph.properties)) {
+      return null
+    }
+    const current = glyph.property("fill_color").get_value() as ColorValue | null
+    const base = is_density_color(current) ? this.color_bases.get(glyph)?.get("fill_color") ?? null : current
+    return base != null && "value" in base && base.transform == null ? base : null
+  }
+
+  // Sets the fill and line alphas of `glyph` to the user's times `factor`, or back to the user's
+  // with null, and says whether any changed. A numeric alpha other than the one set here last
+  // was set by the user (or Python) since, and becomes the user's.
+  private scale_alpha(glyph: Glyph, factor: number | null): boolean {
+    let bases = this.alpha_bases.get(glyph)
+    const attrs: Dict<number> = {}
+    for (const attr of ALPHA_PROPS) {
+      // A field, an expression or a transform is the user's alpha per marker: left alone.
+      const current = spec_number(glyph, attr)
+      if (current == null) {
+        bases?.delete(attr)
+        continue
+      }
+      let entry = bases?.get(attr)
+      if (entry == null || entry.set != current) {
+        entry = {base: current, set: current}
+      }
+      const want = factor == null ? entry.base : entry.base*factor
+      if (want != current) {
+        attrs[attr] = want
+        entry.set = want
+      }
+      if (factor == null) {
+        bases?.delete(attr)
+      } else {
+        bases ??= new Map()
+        bases.set(attr, entry)
+        this.alpha_bases.set(glyph, bases)
+      }
+    }
+    if (bases != null && bases.size == 0) {
+      this.alpha_bases.delete(glyph)
+    }
+    if (Object.keys(attrs).length == 0) {
+      return false
+    }
+    glyph.setv(attrs, {silent: true})
+    return true
+  }
+
+  // Gives the glyphs of points_renderer their user's colours back, without updating their
+  // visuals, and says whether any changed.
+  private restore_colors(): boolean {
+    let changed = false
+    for (const [glyph, bases] of this.color_bases) {
+      const attrs: Dict<unknown> = {}
+      for (const [attr, base] of bases) {
+        if (is_density_color(glyph.property(attr).get_value() as ColorValue | null)) {
+          attrs[attr] = base
+        }
+      }
+      if (Object.keys(attrs).length > 0) {
+        glyph.setv(attrs, {silent: true})
+        changed = true
+      }
+    }
+    this.color_bases.clear()
+    return changed
+  }
+
+  // Gives the glyphs the density alpha and colour changed their user's alphas and colours back.
+  private restore_points_density(): void {
+    let changed = this.restore_colors()
+    for (const glyph of [...this.alpha_bases.keys()]) {
+      changed = this.scale_alpha(glyph, null) || changed
+    }
+    this.alpha_bases.clear()
+    const renderer = this.model.points_renderer
+    const gv = changed && renderer != null && !this.torn_down ? this.plot_view.views.find_one(renderer) : null
+    if (gv != null) {
+      void gv.set_visuals().then(() => gv.request_paint())
+    }
   }
 
   // Back to the image once the frame that replaces the markers is ready (`started` is when its
@@ -2259,16 +2534,18 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.points_mode = false
     this.points_shown = null
     this.points_box = null
+    this.restore_points_density()
     this.stats.points_switches++
     this.stats.points_rows = 0
     this.switch_t0 = started
   }
 
   // Copies `rows` of every column of the source into `target`, with the selected ones as its
-  // selection; null empties it. Not synced: the rows follow the view, and Python has them.
-  private fill_points(target: ColumnDataSource, rows: Int32Array | null): void {
+  // selection and `colors` as the density colours; null empties it. Not synced: the rows follow
+  // the view, and Python has them.
+  private fill_points(target: ColumnDataSource, rows: Int32Array | null, colors: Uint32Array | null = null,
+                      selected: number[] | null = this.points_selection(rows)): void {
     const {source} = this.model
-    const selected = this.points_selection(rows)
     // Bokeh draws an empty selection as no selection. When none of the markers is selected, one
     // more row with NaN coordinates, which is never drawn, is selected so that every marker is
     // drawn as not selected.
@@ -2295,6 +2572,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           data[name] = coords
         }
       }
+    }
+    if (colors != null && rows != null) {
+      data[DENSITY_COLOR] = color_column(colors, taken.length)
+    } else {
+      // Before the glyphs read the new data, which has no colour column (the data change
+      // updates their visuals).
+      this.restore_colors()
     }
     this.points_filled = rows == null ? null : target
     if (rows != null) {
@@ -2380,7 +2664,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         if (model.show_selection && model.highlight_predicates?.length) {
           await this.matching(model.highlight_predicates)
         }
-        this.show_points(shown.rows, shown.box, started)
+        this.show_points(shown.rows, shown.box, view, size!, started)
         // The markers need no aggregate, and DatashaderHoverTool reads their rows instead.
         if (this.agg_key != agg_key) {
           this.drop_aggregate()
@@ -2519,6 +2803,52 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 }
 
 const MAX_LOSSES = 3
+// Bokeh's default marker size, for a glyph whose size is not a single number of pixels.
+const DEFAULT_MARKER_SIZE = 4
+
+// The number a glyph's property holds, or null for a field, an expression, a transform or none.
+function is_density_color(spec: ColorValue | null): boolean {
+  return spec != null && spec.field == DENSITY_COLOR
+}
+
+function same_color(a: ColorValue, b: ColorValue): boolean {
+  return a.transform == null && b.transform == null && "value" in a && "value" in b &&
+    JSON.stringify(a.value) == JSON.stringify(b.value)
+}
+
+// The packed colours `colors` as a column of `n` rows (a fill's never drawn sentinel row past
+// them takes the first colour), in the form Bokeh reads without converting each colour.
+function color_column(colors: Uint32Array, n: number): Arrayable<number> {
+  const column = new Uint32Array(n)
+  column.set(colors.subarray(0, n))
+  if (n > colors.length && colors.length > 0) {
+    column.fill(colors[0], colors.length)
+  }
+  return ndarray(column, {dtype: "uint32", shape: [n]})
+}
+
+function spec_number(glyph: Glyph, attr: string): number | null {
+  if (!(attr in glyph.properties)) {
+    return null
+  }
+  const prop = glyph.property(attr)
+  if (prop.is_unset) {
+    return null
+  }
+  const value = prop.get_value() as {value?: unknown, transform?: unknown} | null
+  return value != null && typeof value.value == "number" && value.transform == null ? value.value : null
+}
+
+// The markers' diameter in CSS pixels: the glyph's size, the largest of a size per marker, or
+// Bokeh's default.
+function marker_size(gv: GlyphRendererView): number {
+  const size = spec_number(gv.model.glyph, "size")
+  if (size != null) {
+    return size
+  }
+  const max = (gv.glyph as {max_size?: number}).max_size
+  return max != null && Number.isFinite(max) && max > 0 ? max : DEFAULT_MARKER_SIZE
+}
 const POINTS_HYSTERESIS = 1.25
 // How far the box of rows drawn as markers reaches past each side of the view, as a share of
 // the view's size: the first that holds at most points_threshold rows is used, else the view.
@@ -2813,6 +3143,8 @@ export namespace DatashaderRenderer {
     hover_columns: p.Property<string[] | null>
     points_renderer: p.Property<GlyphRenderer | null>
     points_threshold: p.Property<number>
+    points_density_alpha: p.Property<boolean>
+    points_density_color: p.Property<boolean>
     row_column: p.Property<string | null>
   }
 }
@@ -2913,6 +3245,8 @@ export class DatashaderRenderer extends Renderer {
       hover_columns:  [ Nullable(List(Str)), null ],
       points_renderer: [ Nullable(Ref(GlyphRenderer)), null ],
       points_threshold: [ Int, 0 ],
+      points_density_alpha: [ Bool, true ],
+      points_density_color: [ Bool, true ],
       row_column:     [ Nullable(Str), null ],
     }))
 

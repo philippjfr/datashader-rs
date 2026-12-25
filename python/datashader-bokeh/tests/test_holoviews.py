@@ -543,6 +543,54 @@ def test_points_renderer_shares_the_source_and_style():
     assert not [item for legend in fig.legend for item in legend.items if glyph in item.renderers]
 
 
+def test_an_explicit_alpha_turns_the_density_alpha_off():
+    renderer, glyph = points_renderer(hv.render(points(2000, datashade_threshold=0)))
+    assert renderer.points_density_alpha
+    assert glyph.glyph.fill_alpha == 1.0
+    for opts in ({"alpha": 0.6}, {"fill_alpha": 0.3}, {"line_alpha": 0.5}):
+        renderer, glyph = points_renderer(hv.render(points(2000, datashade_threshold=0, **opts)))
+        assert not renderer.points_density_alpha, opts
+    # muted_alpha and the selection alphas are not the markers' own.
+    renderer, _ = points_renderer(
+        hv.render(points(2000, datashade_threshold=0, muted_alpha=0.1, nonselection_alpha=0.05))
+    )
+    assert renderer.points_density_alpha
+
+
+def test_density_alpha_follows_alpha_updates():
+    def make(n):
+        el = hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0)
+        return el.opts(alpha=0.5) if n > 3000 else el
+
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 4000]))
+    renderer, _ = points_renderer(plot.state)
+    assert renderer.points_density_alpha
+    plot.update((4000,))
+    assert not renderer.points_density_alpha
+
+
+def test_an_explicit_color_turns_the_density_color_off():
+    renderer, _ = points_renderer(hv.render(points(2000, datashade_threshold=0)))
+    assert renderer.agg == "count" and renderer.points_density_color
+    for opts in ({"color": "red"}, {"fill_color": "red"}, {"line_color": "black"}):
+        renderer, glyph = points_renderer(hv.render(points(2000, datashade_threshold=0, **opts)))
+        assert not renderer.points_density_color, opts
+    # The user's colour is the markers'.
+    assert glyph.glyph.line_color == "black"
+
+
+def test_density_color_follows_color_updates():
+    def make(n):
+        el = hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0)
+        return el.opts(color="red") if n > 3000 else el
+
+    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 4000]))
+    renderer, _ = points_renderer(plot.state)
+    assert renderer.points_density_color
+    plot.update((4000,))
+    assert not renderer.points_density_color
+
+
 def test_points_threshold_option():
     fig = hv.render(points(2000, datashade_threshold=0, points_threshold=500))
     renderer, _ = points_renderer(fig)

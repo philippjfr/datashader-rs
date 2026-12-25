@@ -59,8 +59,12 @@ AGG_JS = (
 )
 
 
-def open_raw(browser, url, dpr=1):
+def open_raw(browser, url, dpr=1, sent=None):
+    """Opens `url` without waiting for a frame; with a list `sent`, every websocket frame the page
+    sends is appended to it."""
     pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
+    if sent is not None:
+        pg.on("websocket", lambda ws: ws.on("framesent", sent.append))
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)

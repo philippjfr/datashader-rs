@@ -33,16 +33,8 @@ NAME = "datashader_bokeh"
 BOKEH_REQUIREMENT = "bokeh>=3.10,<3.11"
 BOKEH_MINOR = "3.10"
 
+# Besides every .ts file in the extension directory.
 EXT_INPUTS = [
-    "index.ts",
-    "datashader_curve.ts",
-    "datashader_renderer.ts",
-    "datashader_hover_tool.ts",
-    "datashader_labels.ts",
-    "datashader_select_tools.ts",
-    "row_queries.ts",
-    "selection_geometry.ts",
-    "frame_budget.ts",
     "package.json",
     "tsconfig.json",
     "bokeh.ext.json",
@@ -63,7 +55,7 @@ def built() -> bool:
 
 def input_hash(bokeh_version: str) -> str:
     h = hashlib.sha256(bokeh_version.encode())
-    files = [EXT / f for f in EXT_INPUTS] + [HERE / "LICENSE"]
+    files = sorted(EXT.glob("*.ts")) + [EXT / f for f in EXT_INPUTS] + [HERE / "LICENSE"]
     files += sorted((DATASHADER_JS / "src").glob("*.js"))
     files += [DATASHADER_JS / "package.json", DATASHADER_WASM / "package.json", WASM_INLINE]
     for f in files:
