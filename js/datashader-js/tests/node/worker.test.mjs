@@ -289,3 +289,37 @@ test('missing .wasm URL reports HTTP status and fetches only once', { skip }, as
     w.registerWorkerBackend({ workers: 4, minShardRows: MIN_SHARD });
   }
 });
+
+test('HTTP .wasm with parameterized or non-wasm Content-Type compiles in a single fetch', { skip }, async () => {
+  const { createServer } = await import('node:http');
+  const { readFileSync } = await import('node:fs');
+  const wasmBytes = readFileSync(new URL('../../../../crates/datashader-wasm/pkg/datashader_wasm_bg.wasm', import.meta.url));
+  let hits = 0;
+  let contentType = 'application/wasm';
+  const server = createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'content-type': contentType });
+    res.end(wasmBytes);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = /** @type {any} */ (server.address());
+  const url = `http://127.0.0.1:${port}/datashader_wasm_bg.wasm`;
+  try {
+    for (const ct of ['application/wasm; charset=utf-8', 'application/wasm', 'application/octet-stream']) {
+      hits = 0;
+      contentType = ct;
+      w.registerWorkerBackend({ workers: 1, wasm: url });
+      const pts = await ds.upload([0, 1], [0, 1], null, { backend: 'worker' });
+      try {
+        same((await new ds.Canvas({ width: 2, height: 1 }).points(pts)).data, [1, 1], ct);
+      } finally {
+        pts.destroy();
+      }
+      assert.equal(hits, 1, `expected 1 fetch for Content-Type '${ct}', got ${hits}`);
+    }
+  } finally {
+    await w.terminateWorkers();
+    server.close();
+    w.registerWorkerBackend({ workers: 4, minShardRows: MIN_SHARD });
+  }
+});

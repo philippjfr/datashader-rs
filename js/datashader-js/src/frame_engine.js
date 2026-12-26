@@ -205,25 +205,31 @@ function frameBytesPerPixel(agg, ncat, summary) {
 
 const COUNTED = new Set(['count', 'count_cat', 'color_sum', 'predominance', 'entropy_count']);
 
-/** A '#rrggbb' colour from a CSS colour string or an [r, g, b(, a)] array of 0-255 values, or null when transparent. */
-export function hexColor(color) {
+function rgbToHex(r, g, b) {
+  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function parseColor(color) {
   if (color == null) return null;
   if (Array.isArray(color) || ArrayBuffer.isView(color)) {
     const c = /** @type {ArrayLike<number>} */ (color);
-    if (c.length >= 4 && Number(c[3]) === 0) return null;
-    return `#${[c[0], c[1], c[2]].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+    return { hex: rgbToHex(c[0], c[1], c[2]), transparent: c.length >= 4 && Number(c[3]) === 0 };
   }
   const s = String(color).trim();
-  if (s.toLowerCase() === 'transparent') return null;
+  if (s.toLowerCase() === 'transparent') return { hex: '#000000', transparent: true };
   let m = /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])?$/i.exec(s);
   if (m) {
-    if (m[4] != null && parseInt(m[4], 16) === 0) return null;
-    return `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase();
+    return {
+      hex: `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase(),
+      transparent: m[4] != null && parseInt(m[4], 16) === 0,
+    };
   }
   m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s);
   if (m) {
-    if (m[2] != null && parseInt(m[2], 16) === 0) return null;
-    return `#${m[1]}`.toLowerCase();
+    return {
+      hex: `#${m[1]}`.toLowerCase(),
+      transparent: m[2] != null && parseInt(m[2], 16) === 0,
+    };
   }
   if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
     // Named colours and rgb() through the browser's own parser.
@@ -232,14 +238,26 @@ export function hexColor(color) {
     ctx.fillStyle = '#000000';
     ctx.fillStyle = s;
     const v = String(ctx.fillStyle);
-    if (v.startsWith('#')) return v.toLowerCase();
+    if (v.startsWith('#')) return { hex: v.toLowerCase(), transparent: false };
     const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(v);
     if (rgb) {
-      if (rgb[4] != null && Number(rgb[4]) === 0) return null;
-      return hexColor([+rgb[1], +rgb[2], +rgb[3]]);
+      return {
+        hex: rgbToHex(+rgb[1], +rgb[2], +rgb[3]),
+        transparent: rgb[4] != null && Number(rgb[4]) === 0,
+      };
     }
   }
   throw new Error(`unknown colour '${s}'`);
+}
+
+/** A '#rrggbb' colour from a CSS colour string or an [r, g, b(, a)] array of 0-255 values. */
+export function hexColor(color) {
+  return parseColor(color)?.hex ?? null;
+}
+
+function backgroundColor(color) {
+  const parsed = parseColor(color);
+  return parsed == null || parsed.transparent ? null : parsed.hex;
 }
 
 /**
@@ -412,8 +430,7 @@ export class FrameEngine {
     if (Array.isArray(key)) colorKey = key.map((c) => hexColor(c));
     else if (key != null) colorKey = Object.fromEntries(Object.entries(key).map(([k, c]) => [k, hexColor(c)]));
     const cmap = typeof o.cmap === 'string' ? o.cmap : o.cmap.map((c) => {
-      const h = hexColor(c);
-      if (h == null) throw new Error(`transparent colour '${c}' is not supported in cmap`);
+      const h = /** @type {string} */ (hexColor(c));
       return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
     });
     let spread = null;
@@ -422,7 +439,7 @@ export class FrameEngine {
     return {
       cmap,
       how: o.how,
-      background: hexColor(o.background),
+      background: backgroundColor(o.background),
       colorKey,
       categoryNames: this.categoryNames(),
       alpha: o.alpha,
@@ -619,13 +636,11 @@ export class FrameEngine {
     const layerOpts = (agg, color) => {
       let lo = { ...opts, background: null };
       if (color != null) {
-        const hex = hexColor(color);
-        if (hex != null) {
-          const rgb = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
-          lo = agg.agg === 'count_cat' || agg.agg === 'color_sum' || agg.agg in SUMMARY_PLANES
-            ? { ...lo, colorKey: this.uniformKey(agg.ncat, hex) }
-            : { ...lo, cmap: [rgb, rgb] };
-        }
+        const hex = /** @type {string} */ (hexColor(color));
+        const rgb = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+        lo = agg.agg === 'count_cat' || agg.agg === 'color_sum' || agg.agg in SUMMARY_PLANES
+          ? { ...lo, colorKey: this.uniformKey(agg.ncat, hex) }
+          : { ...lo, cmap: [rgb, rgb] };
       }
       return lo;
     };
@@ -782,10 +797,8 @@ export class FrameEngine {
     const layer = (which, color) => {
       const r = { ...base, selection: which, selection_id: this.selection?.id };
       if (sums && color != null) {
-        const hex = hexColor(color);
-        if (hex != null) {
-          r.color_key = new Array(ncat).fill([parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]);
-        }
+        const hex = /** @type {string} */ (hexColor(color));
+        r.color_key = new Array(ncat).fill([parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]);
       }
       return r;
     };

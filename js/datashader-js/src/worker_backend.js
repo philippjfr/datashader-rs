@@ -470,7 +470,8 @@ async function compileWasm(source, moduleUrl) {
   }
   const res = await fetch(url);
   if (!res.ok) throw new Error(`failed to fetch ${url}: ${res.status} ${res.statusText}`);
-  const ct = (res.headers?.get?.('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+  // WebAssembly.compileStreaming rejects parameterized MIME types like 'application/wasm; charset=utf-8'.
+  const ct = (res.headers?.get?.('content-type') ?? '').trim().toLowerCase();
   if (WebAssembly.compileStreaming && ct === 'application/wasm') {
     return WebAssembly.compileStreaming(res);
   }
