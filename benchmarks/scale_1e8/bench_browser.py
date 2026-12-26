@@ -16,6 +16,7 @@ output shows where each path stops. Results go to results/browser.json next to t
 import argparse
 import http.server
 import json
+import math
 import os
 import re
 import subprocess
@@ -199,8 +200,17 @@ def gpu_used_mb():
             check=False,
         )
     except OSError:
-        return float("nan")
-    return float(out.stdout.split()[0]) if out.returncode == 0 else float("nan")
+        return None
+    if out.returncode != 0:
+        return None
+    parts = out.stdout.split()
+    if not parts:
+        return None
+    try:
+        val = float(parts[0])
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
 
 
 def main():
@@ -242,7 +252,7 @@ def main():
                     row["gpu_used_mb_before_run"] = gpu0
                 except PlaywrightError as e:
                     row["error"] = str(e).splitlines()[0]
-                print(json.dumps(row), flush=True)
+                print(json.dumps(row, allow_nan=False), flush=True)
                 results.append(row)
                 try:
                     page.close()
@@ -252,7 +262,7 @@ def main():
     srv.shutdown()
     out = DATA / "results" / "browser.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"chromium": version, "results": results}, indent=1))
+    out.write_text(json.dumps({"chromium": version, "results": results}, indent=1, allow_nan=False))
     print(f"wrote {out}")
 
 

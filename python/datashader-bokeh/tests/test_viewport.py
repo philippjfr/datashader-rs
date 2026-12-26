@@ -894,6 +894,12 @@ def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
             self.row_groups = inner.row_groups
             self.extent = inner.extent
             self._inner = inner
+            self._cached_x = np.array(
+                inner.read_offsets("x", np.arange(inner.row_groups), origin=None),
+                copy=True,
+                order="C",
+            )
+            assert self._cached_x.flags.writeable
 
         def __len__(self):
             return len(self._inner)
@@ -914,6 +920,8 @@ def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
             return self._inner.read(name, groups)
 
         def read_offsets(self, name, groups, origin=None):
+            if name == "x" and origin is None and len(groups) == self.row_groups:
+                return self._cached_x
             return self._inner.read_offsets(name, groups, origin=origin)
 
         def take(self, name, rows):
@@ -931,11 +939,15 @@ def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
     for reader in (SubclassReader(path), InterfaceReader(rs.read_parquet(path))):
         assert _parquet_points(reader) is reader
         r = DatashaderRenderer(x="lon", y="lat")
-        hybrid = ViewportHybrid(r, reader, aliases={"lon": "x", "lat": "y"}, preview_frames=False)
+        h_vp = ViewportHybrid(r, reader, aliases={"lon": "x", "lat": "y"}, preview_frames=False)
         try:
-            assert hybrid.points is reader and hybrid.rows == 128
+            assert h_vp.points is reader and h_vp.rows == 128
+            ask(r, (0, 1), (0, 1), rid=1)
+            _, vp_counts = decode_aggregate(r.aggregate_response)
+            assert int(vp_counts.sum()) == 128
+            assert h_vp.shipped_rows == 128
         finally:
-            hybrid.close()
+            h_vp.close()
 
         before_keys = set(_projections.keys())
         direct = add_histogram(figure(), reader, "x")
@@ -955,6 +967,8 @@ def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
 
         if not hasattr(reader, "file_id"):
             assert set(_projections.keys()) == before_keys
+            assert reader._cached_x.flags.writeable
+            reader._cached_x[0] = reader._cached_x[0]
 
     # A ParquetPoints instance without file_id still triggers the datashader-rs version guard.
     stale = SubclassReader(path)
@@ -968,7 +982,7 @@ def test_dataframe_with_reader_like_columns_stays_in_memory():
     from bokeh.plotting import figure
 
     from datashader_bokeh.histogram import add_histogram
-    from datashader_bokeh.viewport import ViewportHybrid, _parquet_points
+    from datashader_bokeh.viewport import _parquet_points
 
     n = 100
     vals = np.linspace(0.0, 1.0, n)
@@ -986,12 +1000,12 @@ def test_dataframe_with_reader_like_columns_stays_in_memory():
     assert _parquet_points(df) is None
 
     r = DatashaderRenderer(x="x", y="y")
-    hybrid = ViewportHybrid(r, df, preview_frames=False)
+    h, _, _ = hybrid(r, data=df, preview_frames=False)
     try:
-        assert hybrid.points is None
-        assert hybrid.rows == n
+        assert h.points is None
+        assert h.rows == n
     finally:
-        hybrid.close()
+        h.close()
 
     hist_renderer = add_histogram(figure(), df, "x")
     assert hist_renderer is not None

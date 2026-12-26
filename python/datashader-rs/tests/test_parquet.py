@@ -500,10 +500,24 @@ def test_parquet_service_zstd_codec(path):
         np.testing.assert_array_equal(agg, agg2)
 
 
-def test_nearest_k_zero_returns_empty(path):
-    svc = ParquetAggregationService(path)
-    x0, x1, y0, y1 = svc.points.extent
+def test_nearest_k_zero_returns_empty(data, path):
+    x, y, v, cat = data
+    pq = ParquetAggregationService(path)
+    mem = AggregationService(x, y, {"v": v, "cat": cat})
+    x0, x1, y0, y1 = pq.points.extent
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    assert len(svc._index.nearest(cx, cy, k=0)) == 0
-    assert svc.nearest_rows({"x": cx, "y": cy, "k": 0}) == {"rows": [], "data": {}}
-    assert len(svc._index.nearest(cx, cy, k=-1)) == 0
+
+    assert len(pq._index.nearest(cx, cy, k=0)) == 0
+    assert len(mem.index.nearest(cx, cy, k=0)) == 0
+    for req in (
+        {"x": cx, "y": cy, "k": 0},
+        {"x": cx, "y": cy, "k": 0, "columns": ["x", "v"]},
+    ):
+        assert pq.nearest_rows(req) == mem.nearest_rows(req)
+        assert pq.nearest_rows(req)["rows"] == []
+
+    for svc, idx in ((pq, pq._index), (mem, mem.index)):
+        with pytest.raises(OverflowError):
+            idx.nearest(cx, cy, k=-1)
+        with pytest.raises(OverflowError):
+            svc.nearest_rows({"x": cx, "y": cy, "k": -1, "columns": ["x", "v"]})

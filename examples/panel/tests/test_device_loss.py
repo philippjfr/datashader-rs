@@ -14,7 +14,7 @@ import panel as pn
 import pytest
 from PIL import Image
 
-from conftest import EXAMPLE, free_port
+from conftest import EXAMPLE, free_port, serve_dist
 from datashader_panel import DatashaderPoints
 
 pytestmark = pytest.mark.gpu
@@ -217,14 +217,12 @@ def test_repeated_losses_fall_back_off_the_gpu(served):
 @pytest.mark.slow
 def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
     """The built dist/ recovers from a forced loss and keeps responding to controls."""
-    from browser_utils import static_server as serve_dir
-
     if not webgpu_available:
         pytest.skip("no WebGPU adapter")
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
+    url, _, srv = serve_dist(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
     errors = []
     page.on("console", lambda m: m.type == "error" and errors.append(m.text[:400]))

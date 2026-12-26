@@ -90,16 +90,26 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         pg.close()
 
 
-def _load_bench_transport():
+def _load_bench_transport(name="bench_transport_test"):
     import importlib.util
 
     from conftest import REPO
 
     path = REPO / "benchmarks" / "bokeh" / "bench_transport.py"
-    spec = importlib.util.spec_from_file_location("bench_transport_test", path)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_bench_transport_imports_without_posix_ioctl_modules(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setitem(sys.modules, "termios", None)
+    mod = _load_bench_transport("bench_transport_win_test")
+    assert mod.fcntl is None
+    assert mod.termios is None
 
 
 def test_bench_transport_times_property_set_on_both_send_paths():

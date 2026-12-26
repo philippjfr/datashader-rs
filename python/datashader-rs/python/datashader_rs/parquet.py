@@ -596,7 +596,9 @@ class RowGroupIndex:
         """The file rows of the ``k`` points nearest to ``(x, y)`` within ``max_dist``,
         nearest first, reading row groups from the nearest bounds out until no farther group
         can hold a nearer point."""
-        if k <= 0:
+        if k < 0:
+            raise OverflowError("can't convert negative int to unsigned")
+        if k == 0:
             return np.empty(0, np.int64)
         p = self.points
         d = _distance_to_boxes(p.bounds, float(x), float(y))

@@ -39,6 +39,8 @@ def _project(points, name, dtype):
     def read_column():
         values = points.read_offsets(name, np.arange(points.row_groups), origin=None)
         column = np.ascontiguousarray(values, dtype=dtype)
+        if column is values:
+            column = column.view()
         column.flags.writeable = False
         return column
 

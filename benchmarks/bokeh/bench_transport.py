@@ -56,7 +56,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import fcntl
 import gc
 import itertools
 import json
@@ -70,7 +69,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
 import time
 import tracemalloc
@@ -83,6 +81,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+    import termios
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
 
 import numpy as np
 import pandas as pd
@@ -922,15 +927,17 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         receive queue, the chunk the proxy is pacing and what it passed on to Chromium during
         the write. The rest can only be in the server socket's send buffer. The server
         socket's unacknowledged byte count is recorded too."""
+        out: dict[str, int] = {}
         if sys.platform == "darwin":
-            unsent = sock.getsockopt(socket.SOL_SOCKET, 0x1024)  # SO_NWRITE: unacknowledged bytes
-        else:
-            unsent = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
-        out = {"server_nwrite_bytes": unsent}
+            out["server_nwrite_bytes"] = sock.getsockopt(socket.SOL_SOCKET, 0x1024)  # SO_NWRITE: unacknowledged bytes
+        elif fcntl is not None and termios is not None and hasattr(termios, "TIOCOUTQ"):
+            out["server_nwrite_bytes"] = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
         if hop is not None:
-            queued = struct.unpack("i", fcntl.ioctl(hop["sock"].fileno(), termios.FIONREAD, b"\0" * 4))[0]
+            if fcntl is not None and termios is not None and hasattr(termios, "FIONREAD"):
+                out["proxy_queued_bytes"] = struct.unpack(
+                    "i", fcntl.ioctl(hop["sock"].fileno(), termios.FIONREAD, b"\0" * 4)
+                )[0]
             out.update(
-                proxy_queued_bytes=queued,
                 proxy_in_hand_bytes=hop["in_hand"],
                 proxy_forwarded_bytes=hop["forwarded"] - forwarded0,
             )

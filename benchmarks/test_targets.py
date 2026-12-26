@@ -77,20 +77,45 @@ def test_js_static_server_stays_inside_its_roots():
 
 
 def test_fold_runs_handles_subaggregate_error():
-    runs = [
-        {
-            "ncat": 10,
-            "width": 6000,
-            "height": 6000,
-            "predominance:predominance": {"error": "aggregate exceeds memory limit"},
-            "summary_frame_ms": None,
-            "correct": False,
-        }
-    ]
-    r = targets.fold_runs("summaries", "wasm", 1_000_000, "summary_frame_ms", "ms", runs)
+    from types import SimpleNamespace
+
+    failed = {
+        "ncat": 10,
+        "width": 6000,
+        "height": 6000,
+        "summary_frame_ms": None,
+    }
+    for s, a in targets.SUMMARIES:
+        failed[f"{s}:{a}"] = {"error": "aggregate exceeds memory limit"}
+        failed[f"{s}:count_cat"] = {"error": "aggregate exceeds memory limit"}
+
+    class FakePage:
+        def set_default_timeout(self, _ms):
+            pass
+
+        def on(self, _event, _cb):
+            pass
+
+        def goto(self, _url):
+            pass
+
+        def evaluate(self, script, _arg=None):
+            return dict(failed) if "bench.summaries" in script else None
+
+        def close(self):
+            pass
+
+    class FakeBrowser:
+        def new_page(self):
+            return FakePage()
+
+    args = SimpleNamespace(runs=1, page_timeout=10, workers=1, width=6000, height=6000, frames=1, repeats=1)
+    ctx = {"ncat": 10, "extent": [0.0, 1.0, 0.0, 1.0]}
+    r = targets.run_scenario(FakeBrowser(), "http://127.0.0.1:1", "summaries", "wasm", 1_000_000, args, ctx)
     assert r["status"] == "error"
     assert "memory limit" in r["error"]
-    assert r["runs"] == runs
+    assert len(r["runs"]) == 1
+    assert r["runs"][0]["summary_frame_ms"] is None
 
 
 def test_synthetic_matches_gen_data(tmp_path):
