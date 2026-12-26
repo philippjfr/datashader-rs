@@ -536,3 +536,12 @@ def test_unanswered_hover_request_times_out(browser, static_url):
         assert not errors, errors
     finally:
         pg.close()
+
+
+def test_local_index_concurrent_invalidation():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node is not None
+    subprocess.run([node, "--test", TESTS / "js" / "row_queries.test.mjs"], check=True, timeout=30)

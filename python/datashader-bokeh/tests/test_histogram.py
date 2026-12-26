@@ -206,3 +206,42 @@ curdoc().add_root(p)
             assert not page.errors
         finally:
             page.close()
+
+
+def test_histogram_derives_ncat_when_categories_is_none(browser, server, pages_dir):
+    from bokeh.models import ColumnDataSource
+
+    from datashader_bokeh import DatashaderRenderer
+
+    p = figure(x_range=(0, 3), y_range=(0, 5))
+    r = DatashaderRenderer(
+        histogram=True,
+        x="v",
+        y="v",
+        category="c",
+        source=ColumnDataSource({"v": [0.5, 1.5, 2.5], "c": [0, 1, 1]}),
+        bins=3,
+        backend="cpu",
+    )
+    p.renderers.append(r)
+    assert r.categories is None
+    (pages_dir / "hist_derived_ncat.html").write_text(file_html(p, INLINE))
+    page = open_page(browser, f"{server}/hist_derived_ncat.html")
+    try:
+        page.wait_for_function(WAIT_FRAME, arg=1)
+        out = page.evaluate("() => ({ncat: __ds().r.bars.ncat, data: [...__ds().r.bars.data]})")
+        assert out == {"ncat": 2, "data": [1, 0, 0, 1, 0, 1]}
+        # Also verify JS-side string category labels with categories left null.
+        n = page.evaluate("() => __ds().r.stats.frames")
+        page.evaluate(
+            """() => {
+               const {r} = __ds()
+               r.model.source.data = {v: [0.5, 1.5, 2.5], c: ["a", "b", "c"]}
+            }"""
+        )
+        page.wait_for_function(WAIT_FRAME, arg=n + 1)
+        out2 = page.evaluate("() => ({ncat: __ds().r.bars.ncat, data: [...__ds().r.bars.data]})")
+        assert out2 == {"ncat": 3, "data": [1, 0, 0, 0, 1, 0, 0, 0, 1]}
+        assert not page.errors
+    finally:
+        page.close()

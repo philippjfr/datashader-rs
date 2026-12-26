@@ -186,6 +186,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // The last aggregate is kept so that style changes re-shade it without aggregating again.
   private aggregate: Aggregate | null = null
   private histogram: Awaited<ReturnType<typeof ds.uploadHistogram>> | null = null
+  private histogram_ncat = 1
   private bars: Bars | null = null
   private bar_extent: {start: number, end: number} | null = null
   private agg_key: string | null = null
@@ -1099,17 +1100,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.busy = true
     const {model} = this
     try {
-      const ncat = model.categories?.length ?? 1
       if (this.data_dirty || this.histogram == null) {
         this.histogram?.destroy()
         this.histogram = null
         this.data_dirty = false
-        const categories = model.category == null ? null : Int32Array.from(this.category_codes().codes)
+        const cat = model.category == null ? null : this.category_codes()
+        const ncat = cat?.ncat ?? 1
+        const categories = cat == null ? null : Int32Array.from(cat.codes)
         const weights = model.values == null ? null : Float64Array.from(this.column(model.values))
         const backend = this.fallback_pending ? "wasm" : this.backend
         const h = await ds.uploadHistogram(this.column(model.x), {backend, categories, ncat, weights})
         if (this.torn_down || this.server) { h.destroy(); return }
         this.histogram = h
+        this.histogram_ncat = ncat
         this.gpu = h.backend == "webgpu"
         model.active_backend = h.backend
         this.stats.uploads++
@@ -1120,7 +1123,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.stale++
         return
       }
-      this.bars = {xr, bins, data, ncat}
+      this.bars = {xr, bins, data, ncat: this.histogram_ncat}
       this.stats.aggregations++
       this.stats.frames++
       this.last_key = key
@@ -1615,7 +1618,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.responses++
       if (this.model.histogram && aggregate.data != null) {
         const {width: bins, xRange: xr, yRange: yr, data} = aggregate
-        this.bars = {xr, bins, data, ncat: this.model.categories?.length ?? 1}
+        const ncat = aggregate.ncat > 0 ? aggregate.ncat : Math.max(1, Math.floor(aggregate.height / 2))
+        this.bars = {xr, bins, data, ncat}
         this.stats.frames++
         this.note_drawn({xr, yr}, id)
       }

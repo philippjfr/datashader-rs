@@ -73,10 +73,13 @@ export function combine(current: Selection | null, next: Selection, mode: Select
 // The index over the resident rows: float64 copies of the source's coordinates without an
 // origin shift, so a query sees exactly the numbers the server's index sees.
 export class LocalIndex {
+  private readonly columns: () => [ArrayLike<number>, ArrayLike<number>]
   private points: WasmPoints | null = null
-  private building: Promise<WasmPoints> | null = null
+  private building: Promise<WasmPoints | null> | null = null
 
-  constructor(private readonly columns: () => [ArrayLike<number>, ArrayLike<number>]) {}
+  constructor(columns: () => [ArrayLike<number>, ArrayLike<number>]) {
+    this.columns = columns
+  }
 
   get length(): number {
     return this.columns()[0].length
@@ -92,21 +95,41 @@ export class LocalIndex {
     if (this.points != null) {
       return this.points
     }
-    const building = this.building ??= (async () => {
-      const mod = await load_wasm()
-      const [x, y] = this.columns()
-      const pts = new mod.Points(x.length, "float64")
-      pts.setX(x)
-      pts.setY(y)
-      return pts
-    })()
+    let building = this.building
+    if (building == null) {
+      let promise: Promise<WasmPoints | null> | null = null
+      promise = (async () => {
+        let pts: WasmPoints | null = null
+        try {
+          const mod = await load_wasm()
+          if (this.building !== promise) {
+            return null
+          }
+          const [x, y] = this.columns()
+          pts = new mod.Points(x.length, "float64")
+          pts.setX(x)
+          pts.setY(y)
+          if (this.building !== promise) {
+            pts.free()
+            return null
+          }
+          this.points = pts
+          return pts
+        } catch (error) {
+          pts?.free()
+          if (this.building === promise) {
+            this.building = null
+          }
+          throw error
+        }
+      })()
+      this.building = building = promise
+    }
     const pts = await building
-    if (this.building !== building) {
+    if (pts == null || this.building !== building) {
       // Invalidated while building: the data changed, build again.
-      pts.free()
       return this.ensure()
     }
-    this.points = pts
     return pts
   }
 
