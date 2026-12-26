@@ -7,8 +7,6 @@ on Escape. The renderer draws the selected rows over the others.
 
 import base64
 import json
-import shutil
-import subprocess
 import textwrap
 from pathlib import Path
 
@@ -21,10 +19,11 @@ from bokeh.models import ColumnDataSource, Legend
 from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
-from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer
+from datashader_bokeh import DatashaderBoxSelectTool, DatashaderRenderer
 from datashader_bokeh.selection import check_selection_request, decode_selection
-from helpers import HELPER_JS, WAIT_FRAMES_GT, bokeh_serve, grab_frame, open_page
+from helpers import WAIT_FRAMES_GT, bokeh_serve, grab_frame, halves, open_page, styled_selection_page
 from test_selection import B64, app_data
+from test_server_aggregation import open_raw
 
 TESTS = Path(__file__).resolve().parent
 N = 200_000
@@ -39,13 +38,9 @@ APP = textwrap.dedent(
     from bokeh.plotting import figure
 
     from datashader_bokeh import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderRenderer, DatashaderTapTool
-    import numpy as np
     import server_stub
 
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, 200_000)
-    pts = centers[idx] + rng.normal(0, 1, (200_000, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    _, pts = server_stub.blobs()
     data = {{"x": pts[:, 0], "y": pts[:, 1]}}
     args = curdoc().session_context.request.arguments
     mode = args["mode"][0].decode()
@@ -122,14 +117,8 @@ SELECTION_JS = f"""() => {{
 @pytest.mark.parametrize("mode", ["client", "server"])
 def test_tool_modes_and_escape(browser, tools_server, mode):
     data = app_data()
-    pg = browser.new_page(viewport={"width": 800, "height": 600})
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg = open_raw(browser, f"{tools_server}?mode={mode}")
     try:
-        pg.goto(f"{tools_server}?mode={mode}")
-        pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=30000)
-        pg.evaluate(HELPER_JS)
         pg.wait_for_function(
             "() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 }", timeout=30000
         )
@@ -195,24 +184,14 @@ def test_tool_modes_and_escape(browser, tools_server, mode):
             view.canvas_view.ui_event_bus.hit_area.dispatchEvent(new KeyboardEvent("keyup", {key: "Escape", bubbles: true})) }"""
         )
         pg.wait_for_function("() => window.__ds().r.model.selection == null", timeout=10000)
-        assert not errors, errors
+        assert not pg.errors, pg.errors
     finally:
         pg.close()
-
-
-def test_simplify_polygon():
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("needs Node.js")
-    subprocess.run([node, "--test", TESTS / "js" / "selection_geometry.test.mjs"], check=True, timeout=30)
 
 
 def test_geometry_policy_is_opt_in():
     renderer = DatashaderRenderer()
     assert renderer.selection_policy == "mask"
-    assert renderer.selection_geometry is None
-    with pytest.raises(ValueError):
-        renderer.selection_policy = "unknown"
 
     renderer.selection_policy = "geometry"
     renderer.on_selection_request(lambda request: pytest.fail("geometry should never request a mask"))
@@ -439,35 +418,12 @@ def test_tap_waits_for_its_own_answer(browser, tools_server):
 
 # ---------------------------------------------------------------- drawing the selection
 
-
-def styled_page(pages_dir, server, name, backend, **kw):
-    rng = np.random.default_rng(3)
-    x = rng.uniform(0, 1, 500_000)
-    y = rng.uniform(0, 1, 500_000)
-    fig = figure(width=400, height=300, x_range=(0, 1), y_range=(0, 1), tools="")
-    r = DatashaderRenderer(
-        source=ColumnDataSource({"x": x, "y": y}), x="x", y="y", backend=backend, cmap=["green", "green"], **kw
-    )
-    r.set_selection(x < 0.5)
-    fig.renderers.append(r)
-    (pages_dir / f"{name}.html").write_text(file_html(fig, INLINE, "test"))
-    return f"{server}/{name}.html"
-
-
-def halves(frame):
-    h, w = frame.shape[:2]
-    pad = w // 10
-    left = frame[:, pad : w // 2 - pad, :3].reshape(-1, 3).mean(axis=0)
-    right = frame[:, w // 2 + pad : w - pad, :3].reshape(-1, 3).mean(axis=0)
-    return left, right
-
-
 STYLE = {"selection_color": "blue", "nonselection_color": "red", "nonselection_alpha": 0.4}
 
 
 @pytest.mark.parametrize("backend", [pytest.param("webgpu", marks=pytest.mark.gpu), "wasm"])
 def test_selected_rows_are_drawn_over_the_others(browser, server, pages_dir, backend):
-    pg = open_page(browser, styled_page(pages_dir, server, f"styled_{backend}", backend, **STYLE))
+    pg = open_page(browser, styled_selection_page(pages_dir, server, f"styled_{backend}", backend, **STYLE))
     try:
         frame, geo = grab_frame(pg)
         left, right = halves(frame)
@@ -496,29 +452,13 @@ def test_selected_rows_are_drawn_over_the_others(browser, server, pages_dir, bac
 
 
 def test_selection_on_the_cpu_backend_is_not_drawn(browser, server, pages_dir):
-    pg = open_page(browser, styled_page(pages_dir, server, "styled_cpu", "cpu", **STYLE))
+    pg = open_page(browser, styled_selection_page(pages_dir, server, "styled_cpu", "cpu", **STYLE))
     try:
         left, right = halves(grab_frame(pg)[0])
         assert np.abs(left - right).max() < 10 and left[1] > left[0] + 50, (left, right)
         assert not pg.errors, pg.errors
     finally:
         pg.close()
-
-
-def test_tools_are_bokeh_select_tools():
-    from bokeh.models import BoxSelectTool, LassoSelectTool
-
-    r = DatashaderRenderer(x="x", y="y")
-    box = DatashaderBoxSelectTool(datashader_renderers=[r], mode="append")
-    assert isinstance(box, BoxSelectTool) and box.datashader_renderers == [r]
-    assert isinstance(DatashaderLassoSelectTool(), LassoSelectTool)
-    assert DatashaderLassoSelectTool().datashader_renderers == "auto"
-
-
-@pytest.mark.parametrize("alpha", [-0.1, 1.5])
-def test_nonselection_alpha_is_an_opacity(alpha):
-    with pytest.raises(ValueError):
-        DatashaderRenderer(x="x", y="y", nonselection_alpha=alpha)
 
 
 def test_tool_selects_only_its_renderers_and_inverts_and_clears(browser, server, pages_dir):

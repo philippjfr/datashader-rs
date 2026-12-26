@@ -2,8 +2,8 @@
 
 In client mode a lasso or box runs in the browser on datashader-core's index (datashader-wasm);
 in server mode the geometry goes to the server. Both must give the same bitmask, byte for byte,
-and the same hover rows. The server answers with datashader_rs.AggregationService when the
-wheel is installed, and with the numpy stand-in in server_stub otherwise.
+and the same hover rows. Server aggregation uses server_stub; selection and hover are tested
+against both server_stub and (when datashader_rs is installed) datashader_rs.AggregationService.
 """
 
 import base64
@@ -253,10 +253,7 @@ APP = textwrap.dedent(
     import server_stub
 
     N = 200_000
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     data = {{"x": pts[:, 0], "y": pts[:, 1], "v": (pts[:, 0] * pts[:, 1]).astype(np.float32), "cat": idx.astype(np.int16)}}
 
     args = curdoc().session_context.request.arguments
@@ -288,10 +285,7 @@ N = 200_000
 
 
 def app_data():
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     return {"x": pts[:, 0], "y": pts[:, 1], "v": (pts[:, 0] * pts[:, 1]).astype(np.float32), "cat": idx}
 
 

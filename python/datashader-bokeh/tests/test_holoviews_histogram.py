@@ -6,11 +6,21 @@ from datashader_bokeh import DatashaderRenderer, add_histogram
 from datashader_bokeh.wire import decode_aggregate
 
 
-def test_holoviews_threshold():
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
+@pytest.fixture(scope="module")
+def hv():
+    mod = pytest.importorskip("holoviews")
+    mod.extension("bokeh")
+    return mod
+
+
+@pytest.fixture(scope="module")
+def histogram(hv):
     from datashader_bokeh.holoviews import histogram
 
+    return histogram
+
+
+def test_holoviews_threshold(hv, histogram):
     ds = hv.Dataset({"x": np.arange(10.0)}, kdims=["x"])
     fixed = histogram(ds, "x", datashade_threshold=10, normalize=True)
     assert isinstance(fixed, hv.Histogram)
@@ -22,11 +32,7 @@ def test_holoviews_threshold():
     assert hv.render(h.opts(density=True, normalize=False)).renderers[0].normalize
 
 
-def test_histogram_composes_with_shared_x():
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
-
+def test_histogram_composes_with_shared_x(hv, histogram):
     points = hv.Points((np.arange(12.0), np.arange(12.0)), ["x", "y"])
     h = histogram(points, "x", datashade_threshold=10)
     for other in (points, h):
@@ -39,11 +45,8 @@ def test_histogram_composes_with_shared_x():
 
 
 @pytest.mark.parametrize("framewise", [False, True], ids=["holomap", "framewise_dynamic_map"])
-def test_histogram_x_range_across_disjoint_frames(framewise):
+def test_histogram_x_range_across_disjoint_frames(hv, histogram, framewise):
     """Count histograms share the full x range unless each frame requests its own."""
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
 
     def frame(offset):
         data = hv.Dataset({"x": np.linspace(offset, offset + 1, 50)}, kdims=["x"])
@@ -62,11 +65,7 @@ def test_histogram_x_range_across_disjoint_frames(framewise):
         assert not plot.state.renderers[0].normalize
 
 
-def test_histogram_holomap_updates_in_place():
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
-
+def test_histogram_holomap_updates_in_place(hv, histogram):
     def frame(n):
         data = hv.Dataset(dict(x=np.arange(n), group=list("abc")[:n], w=np.ones(n)), kdims=["x", "group", "w"])
         opts = dict(normalize=True, weights="w", agg="mean") if n == 3 else {}
@@ -86,11 +85,7 @@ def test_histogram_holomap_updates_in_place():
 
 
 @pytest.mark.datashader_rs
-def test_histogram_dynamic_map_refreshes_server_rows():
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
-
+def test_histogram_dynamic_map_refreshes_server_rows(hv, histogram):
     def frame(n):
         data = hv.Dataset(dict(x=np.arange(n, dtype=float)), kdims=["x"])
         return histogram(data, "x", datashade_threshold=0, server_threshold=2, bins=2)
@@ -143,11 +138,8 @@ def test_parquet_sessions_share_projected_columns(tmp_path):
     assert new.data_bounds[:2] == (1, 12)
 
 
-def test_parquet_histogram(tmp_path):
+def test_parquet_histogram(tmp_path, hv, histogram):
     rs = pytest.importorskip("datashader_rs")
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
 
     path = tmp_path / "sample.parquet"
     x = np.arange(6, dtype="float32")
@@ -192,11 +184,7 @@ def test_integer_columns_are_flagged_and_padded():
     assert floats.integer_x is False and floats.data_bounds[:2] == (0.0, 99.0)
 
 
-def test_holoviews_ylim_reaches_the_renderer():
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
-
+def test_holoviews_ylim_reaches_the_renderer(hv, histogram):
     h = histogram(hv.Dataset({"x": np.arange(10.0)}, kdims=["x"]), "x", datashade_threshold=0)
     assert hv.render(h).renderers[0].y_limits is None
     assert hv.render(h.opts(ylim=(0, 50))).renderers[0].y_limits == (0, 50)
@@ -205,11 +193,7 @@ def test_holoviews_ylim_reaches_the_renderer():
     assert hv.render(overlay).y_range.end == 50
 
 
-def test_holoviews_dict_cmap_is_the_color_key():
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import histogram
-
+def test_holoviews_dict_cmap_is_the_color_key(hv, histogram):
     data = hv.Dataset({"x": np.arange(10.0), "c": np.array(list("ab") * 5)}, kdims=["x", "c"])
     colors = {"a": "#ff0000", "b": "#00ff00"}
     renderer = hv.render(histogram(data, "x", category="c").opts(cmap=colors)).renderers[0]

@@ -9,7 +9,7 @@ from bokeh.embed import file_html
 from bokeh.resources import INLINE
 
 from demo import make_figure
-from helpers import FRAME_JS, WAIT_FRAME, compare, grab_frame, open_page, reference
+from helpers import FRAME_JS, WAIT_FRAME, WAIT_FRAMES_GT, assert_matches_reference, grab_frame, open_page
 
 pytestmark = pytest.mark.gpu
 
@@ -42,12 +42,7 @@ def page(browser, built):
 
 def matches_datashader(page, built, label):
     page.wait_for_timeout(300)
-    arr, geo = grab_frame(page)
-    w, h = round(geo["width"]), round(geo["height"])
-    same, mae = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h))
-    print(f"{label}: {same:.4f} within 8/255, mean abs err {mae:.2f}, backend {geo['active_backend']}")
-    assert same > 0.99
-    return arr, geo
+    return assert_matches_reference(page, built["data"], label)
 
 
 def test_loss_while_idle_restores_the_same_picture(page, built):
@@ -112,11 +107,7 @@ def test_repeated_losses_fall_back_off_the_gpu(page, built):
     page.evaluate("() => window.__ds().r._force_device_loss()")
     f0 = page.evaluate(FRAME_JS)["stats"]["frames"]
     page.evaluate("() => { window.__ds().view.frame.x_range.setv({start: -3, end: 3}) }")
-    page.wait_for_function(
-        "(f) => { const d = window.__ds(); return d.r.stats.frames > f && !d.r.busy && d.r.stats.drawn == d.r.stats.frames }",
-        arg=f0,
-        timeout=30000,
-    )
+    page.wait_for_function(WAIT_FRAMES_GT, arg=f0, timeout=30000)
     _, geo = matches_datashader(page, built, "fallback after zoom")
     assert geo["stats"]["device_losses"] == 4
     assert not page.errors, page.errors

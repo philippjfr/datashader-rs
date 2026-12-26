@@ -8,17 +8,16 @@ requests and that views outside it go back to the server.
 
 import os
 import textwrap
-import weakref
+import threading
 
 import numpy as np
 import pandas as pd
 import pytest
-from bokeh.document import Document
 from server_stub import ScanIndex
 
 from datashader_bokeh import DatashaderRenderer, ViewportHybrid
 from datashader_bokeh.resolver import Limits
-from helpers import BACKENDS, POINTS_STATE_JS, bokeh_serve, grab_frame, zoom
+from helpers import BACKENDS, POINTS_STATE_JS, bokeh_serve, grab_frame, in_session, zoom
 from test_capabilities import REPORT
 from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
@@ -57,21 +56,22 @@ def hybrid(r, data=None, **kw):
     return ViewportHybrid(r, data, aggregate=agg, index=index, **kw), agg, index
 
 
+def request(r, rid):
+    return {
+        "id": rid,
+        "x_range": [0, 1],
+        "y_range": [0, 1],
+        "width": 40,
+        "height": 30,
+        "agg": r.agg,
+        "values": r.values,
+        "category": r.category,
+        "categories": r.categories,
+    }
+
+
 def ask(r, xr, yr, rid=0):
-    r.set_from_json(
-        "aggregate_request",
-        {
-            "id": rid,
-            "x_range": list(xr),
-            "y_range": list(yr),
-            "width": 40,
-            "height": 30,
-            "agg": r.agg,
-            "values": r.values,
-            "category": r.category,
-            "categories": r.categories,
-        },
-    )
+    r.set_from_json("aggregate_request", {**request(r, rid), "x_range": list(xr), "y_range": list(yr)})
 
 
 def in_box(h, box):
@@ -318,18 +318,6 @@ def test_leaving_the_region_ships_the_next_one():
     assert h.shipped == 2 and r.resident_region == (6.5, 8.5, 6.5, 8.5)
 
 
-class Session:
-    """Stands in for a Bokeh server session, so that boxes are streamed in chunks."""
-
-
-def in_session(r):
-    doc = Document()
-    doc.add_root(r)
-    session = Session()
-    doc._session_context = weakref.ref(session)
-    return doc, session
-
-
 def ack(r):
     """The browser acknowledges the rows its source holds (after a replace, also an unchanged count)."""
     r.set_from_json("received_rows", None)
@@ -408,8 +396,6 @@ def test_close_stops_answering_and_sending():
 
 
 def test_close_drops_a_background_answer_in_flight():
-    import threading
-
     r = renderer(agg="count")
     release = threading.Event()
 
@@ -417,8 +403,9 @@ def test_close_drops_a_background_answer_in_flight():
         release.wait(5)
         return np.zeros((request["height"], request["width"]), np.uint32)
 
-    index = ScanIndex(np.asarray(make()["x"], np.float32), np.asarray(make()["y"], np.float32))
-    h = ViewportHybrid(r, make(), aggregate=slow, index=index, background=True)
+    data = make()
+    index = ScanIndex(np.asarray(data["x"], np.float32), np.asarray(data["y"], np.float32))
+    h = ViewportHybrid(r, data, aggregate=slow, index=index, background=True)
     doc, _session = in_session(r)
     ticks = []
     doc.add_next_tick_callback = ticks.append
@@ -530,20 +517,6 @@ def test_panning_off_a_box_on_its_way_stops_it():
     assert h.cancelled == 1 and h._stream is None and h.shipped == 1
 
 
-def request(r, rid):
-    return {
-        "id": rid,
-        "x_range": [0, 1],
-        "y_range": [0, 1],
-        "width": 40,
-        "height": 30,
-        "agg": r.agg,
-        "values": r.values,
-        "category": r.category,
-        "categories": r.categories,
-    }
-
-
 def test_chunks_wait_while_a_request_is_answered():
     data = make(20_000, seed=1)
     r = renderer(agg="count")
@@ -646,10 +619,7 @@ APP = textwrap.dedent(
     import server_stub
 
     N = 200_000
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     data = {{"x": pts[:, 0], "y": pts[:, 1], "v": np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0), "cat": idx}}
 
     args = curdoc().session_context.request.arguments
@@ -723,8 +693,8 @@ def test_zoom_into_region_is_invisible_and_local(browser, app_url, agg, backend)
             assert server_agg == pg.evaluate(AGG_JS)
             assert (diff == 0).all()
         else:
-            # As for a progressive start: WASM bins with core's float64 rule until H9, WebGPU
-            # shades count_cat on the GPU and rounds some colours 1/255 away.
+            # WASM bins with core's float64 rule; WebGPU shades count_cat on the GPU and rounds
+            # some colours 1/255 away.
             assert (diff > 1).mean() < 1e-3
 
         # Pans and zooms inside the region are aggregated here without a request.

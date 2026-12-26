@@ -8,7 +8,10 @@ mode on the same data.
 
 import base64
 import os
+import queue
 import textwrap
+import threading
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
 import pytest
@@ -19,8 +22,8 @@ from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 from datashader_bokeh.renderer import capped_frame_size, frame_bytes_per_pixel, uses_color_sums
-from datashader_bokeh.wire import color_sums, decode_aggregate, encode_aggregate
-from helpers import AS_SUMS_JS, FRAME_JS, HELPER_JS, bokeh_serve, grab_frame
+from datashader_bokeh.wire import color_sums, decode_aggregate, encode_aggregate, has_zstd
+from helpers import AS_SUMS_JS, FRAME_JS, bokeh_serve, grab_frame, open_page
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 
@@ -59,21 +62,10 @@ AGG_JS = (
 )
 
 
-def open_raw(browser, url, dpr=1, sent=None):
+def open_raw(browser, url, dpr=1, sent=None, timeout=30000):
     """Opens `url` without waiting for a frame; with a list `sent`, every websocket frame the page
     sends is appended to it."""
-    pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
-    if sent is not None:
-        pg.on("websocket", lambda ws: ws.on("framesent", sent.append))
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    pg.goto(url)
-    pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=30000)
-    pg.evaluate(HELPER_JS)
-    pg.wait_for_function("() => window.__ds() != null", timeout=30000)
-    pg.errors = errors
-    return pg
+    return open_page(browser, url, dpr=dpr, wait_frame=False, sent=sent, timeout=timeout)
 
 
 def set_view(pg, xr, yr):
@@ -107,14 +99,24 @@ def request(**kw):
     return {**req, **kw}
 
 
-def answered(r, req):
+def answered(r, req, ncat=2):
     seen = []
     cat = req.get("agg") == "count_cat"
-    shape = (req.get("height"), req.get("width")) + ((2,) if cat else ())
-    r.on_aggregate_request(lambda q: seen.append(q) or np.zeros(shape, np.uint32 if cat else np.float64))
+    r.on_aggregate_request(
+        lambda q: (
+            seen.append(q)
+            or np.zeros((q["height"], q["width"]) + ((ncat,) if cat else ()), np.uint32 if cat else np.float64)
+        )
+    )
     r.aggregate_response = None
     r._answer(req)
     return seen
+
+
+def server_renderer(**kw):
+    return DatashaderRenderer(
+        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"], **kw
+    )
 
 
 def test_request_gets_the_reduction_column():
@@ -180,14 +182,6 @@ def sums_request(**kw):
     )
 
 
-def answered_sums(r, req):
-    seen = []
-    r.on_aggregate_request(lambda q: seen.append(q) or np.zeros((q["height"], q["width"], 10), np.uint32))
-    r.aggregate_response = None
-    r._answer(req)
-    return seen
-
-
 def test_color_sum_rule():
     assert frame_bytes_per_pixel("count_cat", 77, "color_sum") == 16
     # From min_categories on; fewer categories stay counts even where the byte cap bites.
@@ -203,14 +197,14 @@ def test_color_sum_rule():
 
 def test_color_sums_are_sent_for_many_categories():
     r = sums_renderer()
-    [seen] = answered_sums(r, sums_request(width=8, height=6))
+    [seen] = answered(r, sums_request(width=8, height=6), ncat=10)
     assert seen["summary"] == "color_sum" and seen["color_key"] == KEY
     header, sums = decode_aggregate(r.aggregate_response)
     # The callback's count_cat cube is turned into colour sums.
     assert header["agg"] == "color_sum" and header["ncat"] == 10 and sums.shape == (4, 6, 8)
     # Capped at 16 bytes per pixel, not 4 per category.
     r = sums_renderer(max_server_pixels=None, max_server_bytes=16 * 500)
-    [seen] = answered_sums(r, sums_request(width=400, height=300))
+    [seen] = answered(r, sums_request(width=400, height=300), ncat=10)
     assert seen["summary"] == "color_sum" and 450 < seen["width"] * seen["height"] <= 500
 
 
@@ -231,7 +225,7 @@ def test_color_sums_are_sent_for_many_categories():
 )
 def test_counts_are_sent_where_sums_are_not_allowed(renderer, req):
     r = sums_renderer(**renderer)
-    [seen] = answered_sums(r, sums_request(width=8, height=6, **req))
+    [seen] = answered(r, sums_request(width=8, height=6, **req), ncat=10)
     assert seen.get("summary") != "color_sum" and "color_key" not in seen
     assert decode_aggregate(r.aggregate_response)[0]["agg"] == "count_cat"
 
@@ -253,7 +247,7 @@ def test_cell_requests_are_answered_with_counts():
     assert asked == [{"id": 5, **cell, "column": "cat"}]
     assert r.hover_response == {"id": 5, "counts": list(range(10))}
     # A hover tool's sums frames are allowed once someone answers its cells.
-    [seen] = answered_sums(r, sums_request(width=8, height=6, hover=True))
+    [seen] = answered(r, sums_request(width=8, height=6, hover=True), ncat=10)
     assert seen["summary"] == "color_sum"
     for bad in ({**cell, "col": 8}, {**cell, "width": 0}, {**cell, "x_range": [1, 1]}, {**cell, "row": 1.5}):
         r.hover_response = None
@@ -285,8 +279,6 @@ class TickDoc:
     session_context = object()
 
     def __init__(self):
-        import queue
-
         self.ticks = queue.Queue()
 
     def add_next_tick_callback(self, callback):
@@ -297,9 +289,7 @@ class TickDoc:
 
 
 def test_legend_and_overlay_changes_reuse_the_base():
-    r = DatashaderRenderer(
-        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"]
-    )
+    r = server_renderer()
     calls = []
     grid = np.ones((6, 8, 2), dtype=np.uint32)
     r.on_aggregate_request(
@@ -324,9 +314,7 @@ def test_legend_and_overlay_changes_reuse_the_base():
 
 
 def test_sync_overlay_failure_clears_previous_brush_and_allows_retry(caplog):
-    r = DatashaderRenderer(
-        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"]
-    )
+    r = server_renderer()
     grid = np.ones((6, 8, 2), dtype=np.uint32)
     calls = []
 
@@ -370,11 +358,7 @@ def test_invalid_highlight_predicate_rejected_before_assignment(predicate):
 
 
 def test_overlay_joins_latest_wins_queue():
-    import threading
-
-    r = DatashaderRenderer(
-        aggregation="server", agg="count_cat", x="x", y="y", values="v", category="cat", categories=["a", "b"]
-    )
+    r = server_renderer()
     ticks = TickDoc()
     doc = Document()
     doc._session_context = lambda: ticks
@@ -417,10 +401,7 @@ def test_overlay_joins_latest_wins_queue():
 
 
 def test_background_answers_drop_overtaken_requests():
-    import threading
-
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+    r = server_renderer()
     release, calls, answered = threading.Event(), [], []
 
     def aggregate(q):
@@ -450,9 +431,9 @@ def test_background_answers_drop_overtaken_requests():
     assert calls == [1, 3, 4] and answered == [3, 4]
 
 
-def test_background_answers_go_on_after_a_failed_send():
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+@pytest.mark.parametrize("unlocked", [None, nullcontext])
+def test_background_answers_go_on_after_a_failed_send(unlocked):
+    r = server_renderer()
     calls = []
 
     def aggregate(q):
@@ -461,30 +442,7 @@ def test_background_answers_go_on_after_a_failed_send():
         shape = (2, 2) if q["id"] == 1 else (q["height"], q["width"], 2)
         return np.zeros(shape, np.uint32)
 
-    r.on_aggregate_request(aggregate, background=True)
-    doc = TickDoc()
-    r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
-    with pytest.raises(ValueError, match="shape"):
-        doc.run_next()
-    r._queue_answer(doc, r._checked_request(request(id=2)), aggregate)
-    doc.run_next()
-    doc.run_next()
-    assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
-
-
-def test_unlocked_answers_go_on_after_a_failed_encode():
-    from contextlib import nullcontext
-
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
-    calls = []
-
-    def aggregate(q):
-        calls.append(q["id"])
-        shape = (2, 2) if q["id"] == 1 else (q["height"], q["width"], 2)
-        return np.zeros(shape, np.uint32)
-
-    r.on_aggregate_request(aggregate, background=True, unlocked=nullcontext)
+    r.on_aggregate_request(aggregate, background=True, unlocked=unlocked)
     doc = TickDoc()
     r._queue_answer(doc, r._checked_request(request(id=1)), aggregate)
     with pytest.raises(ValueError, match="shape"):
@@ -496,11 +454,7 @@ def test_unlocked_answers_go_on_after_a_failed_encode():
 
 
 def test_unlocked_answers_wait_for_the_last_write():
-    import threading
-    from contextlib import contextmanager
-
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+    r = server_renderer()
     release, calls, sent, answered = threading.Event(), [], [], []
 
     @contextmanager
@@ -542,10 +496,7 @@ def test_unlocked_answers_wait_for_the_last_write():
 
 
 def test_python_response_listeners_turn_unlocked_off():
-    from contextlib import contextmanager
-
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+    r = server_renderer()
     entered, seen = [], []
 
     @contextmanager
@@ -567,10 +518,7 @@ def test_python_response_listeners_turn_unlocked_off():
 
 
 def test_unlocked_dropped_and_empty_answers_do_not_wait():
-    from contextlib import nullcontext
-
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+    r = server_renderer()
     calls = []
 
     def aggregate(q):
@@ -589,8 +537,7 @@ def test_unlocked_dropped_and_empty_answers_do_not_wait():
 
 
 def test_answers_without_a_session_stay_synchronous():
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+    r = server_renderer()
     answered = []
     r.on_aggregate_request(lambda q: np.zeros((q["height"], q["width"], 2), np.uint32), background=True)
     r.on_aggregate_answered(lambda q: answered.append(q["id"]))
@@ -617,9 +564,7 @@ def test_answers_without_a_session_stay_synchronous():
     ],
 )
 def test_invalid_requests_are_ignored(bad):
-    r = DatashaderRenderer(
-        aggregation="server", x="x", y="y", agg="count_cat", values="v", category="cat", categories=["a", "b"]
-    )
+    r = server_renderer()
     assert answered(r, request(**bad)) == []
     assert r.aggregate_response is None
 
@@ -895,10 +840,7 @@ APP = textwrap.dedent(
     import server_stub
 
     N = 200_000
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     data = {{
         "x": pts[:, 0],
         "y": pts[:, 1],
@@ -1341,8 +1283,6 @@ def test_highlight_stays_dimmed_while_zoom_overlay_is_pending(browser, highlight
 def test_server_codec_zstd_negotiation(browser, agg_server):
     """With server_codec='zstd' the browser advertises zstd once WASM loads and gets codec 2
     frames, which decode in the Worker to the exact pixels of deflate."""
-    from datashader_bokeh.wire import has_zstd
-
     if not has_zstd():
         pytest.skip("zstd encoder not available")
     url, _ = agg_server
@@ -1366,10 +1306,7 @@ def test_server_codec_zstd_negotiation(browser, agg_server):
 
 
 def test_an_answer_overtaken_before_it_is_sent_is_dropped():
-    from contextlib import nullcontext
-
-    kw = dict(aggregation="server", x="x", y="y", values="v", category="cat", categories=["a", "b"])
-    r = DatashaderRenderer(agg="count_cat", **kw)
+    r = server_renderer()
     calls = []
 
     def aggregate(q):
