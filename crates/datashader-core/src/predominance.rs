@@ -206,6 +206,11 @@ fn shade_lightness(
     color: impl Fn(&[u32]) -> (HueChroma, f64) + Sync + Send,
 ) -> Result<Image, Error> {
     crate::check_len("agg", counts.len(), height * width * ncat)?;
+    if ncat == 0 {
+        opts.validate()?;
+        check_lightness(lightness)?;
+        return Ok(Image::transparent(height, width));
+    }
     let n = height * width;
     let totals: Vec<u64> = pmap(n, opts.parallel, |i| {
         counts[i * ncat..(i + 1) * ncat]
@@ -470,6 +475,10 @@ mod tests {
         assert!(shade_predominance(&[1, 2], 1, 1, 2, &[[0, 0, 0]], (0.3, 0.9), &opts).is_err());
         assert!(shade_predominance(&[1, 2], 1, 1, 2, &[[0; 3]; 2], (0.3, 1.5), &opts).is_err());
         assert!(shade_entropy(&[1, 2], 1, 1, 2, &[], (0.3, 0.9), &opts).is_err());
+        assert!(matches!(
+            shade_predominance(&[], 1, usize::MAX, 0, &[], (0.0, 2.0), &opts),
+            Err(Error::Invalid(_))
+        ));
         let all_empty = shade_predominance(&[0, 0], 1, 1, 2, &[[0; 3]; 2], (0.3, 0.9), &opts);
         assert_eq!(all_empty.unwrap().data, vec![0]);
     }

@@ -664,9 +664,9 @@ impl<W: Write> Writer<W> {
         field: usize,
         v: &[T],
         keep: impl Fn(T) -> bool,
+        to_le: impl Fn(T) -> Vec<u8>,
     ) -> Result<ChunkMeta, Error> {
-        let stats =
-            min_max(v, keep).map(|(a, b)| (as_bytes(&[a]).to_vec(), as_bytes(&[b]).to_vec()));
+        let stats = min_max(v, keep).map(|(a, b)| (to_le(a), to_le(b)));
         let values = as_bytes(v);
         let n = v.len();
         let header = page_header(PAGE_DATA, values.len(), n, ENC_PLAIN);
@@ -695,11 +695,21 @@ impl<W: Write> Writer<W> {
         let mismatch = || err(format!("column {name:?} does not hold {ty:?} data"));
         let n = col.len();
         match (ty, col) {
-            (FieldType::F32, ColumnData::F32(v)) => self.write_plain(field, v, |x| !x.is_nan()),
-            (FieldType::F64, ColumnData::F64(v)) => self.write_plain(field, v, |x| !x.is_nan()),
-            (FieldType::I32, ColumnData::I32(v)) => self.write_plain(field, v, |_| true),
-            (FieldType::I64, ColumnData::I64(v)) => self.write_plain(field, v, |_| true),
-            (FieldType::U32, ColumnData::U32(v)) => self.write_plain(field, v, |_| true),
+            (FieldType::F32, ColumnData::F32(v)) => {
+                self.write_plain(field, v, |x| !x.is_nan(), |x| x.to_le_bytes().to_vec())
+            }
+            (FieldType::F64, ColumnData::F64(v)) => {
+                self.write_plain(field, v, |x| !x.is_nan(), |x| x.to_le_bytes().to_vec())
+            }
+            (FieldType::I32, ColumnData::I32(v)) => {
+                self.write_plain(field, v, |_| true, |x| x.to_le_bytes().to_vec())
+            }
+            (FieldType::I64, ColumnData::I64(v)) => {
+                self.write_plain(field, v, |_| true, |x| x.to_le_bytes().to_vec())
+            }
+            (FieldType::U32, ColumnData::U32(v)) => {
+                self.write_plain(field, v, |_| true, |x| x.to_le_bytes().to_vec())
+            }
             (FieldType::Dictionary(cats), ColumnData::Codes(codes)) => {
                 let ncat = cats.len();
                 if let Some(bad) = codes.iter().find(|&&c| c >= 0 && c as usize >= ncat) {

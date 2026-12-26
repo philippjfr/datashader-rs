@@ -182,7 +182,8 @@ impl WireReduction {
             .checked_mul(height as u64)?
             .checked_mul(self.values_per_pixel(ncat))
     }
-    /// Payload elements per pixel: `ncat` for count_cat, the planes of a summary, otherwise 1.
+    /// Payload elements per pixel: `ncat` for count_cat, the plane count for summaries and colour
+    /// sums, otherwise 1.
     pub fn values_per_pixel(self, ncat: u32) -> u64 {
         match self.planes() {
             Some(planes) => planes as u64,

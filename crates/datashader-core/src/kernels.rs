@@ -161,7 +161,7 @@ fn tiled<L: Layout, T: Float>(
         rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
-            .map_err(|e| Error::Invalid(format!("failed to build thread pool: {e}")))?
+            .expect("thread pool")
             .install(run)
     };
     out.map(<L::Out as Element>::wrap)
