@@ -307,14 +307,14 @@ class PreparedX:
 
         win_start, win_end = self.visible_range(x_range, neighbors=neighbors, length=len(y_arr))
         win_len = win_end - win_start
-        if win_len <= 0:
-            return np.empty(0, dtype=np.int64)
-        if n_out >= win_len:
-            # Validate algorithm even on passthrough so invalid names still fail.
+        if win_len <= 0 or n_out >= win_len:
+            # Validate algorithm even on early returns so invalid names still fail.
             if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
                 raise ValueError(
                     f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
                 )
+            if win_len <= 0:
+                return np.empty(0, dtype=np.int64)
             return np.arange(win_start, win_end, dtype=np.int64)
 
         sub_x = self.slice_float(win_start, win_end)

@@ -279,3 +279,37 @@ def test_accelerated_context_manager_nests():
     with dsr.accelerated():
         pass
     assert dsr.is_registered()
+
+
+def test_register_and_accelerated_under_another_wrapper_do_not_recurse():
+    df = _frame(n=1_000, seed=9, nans=False)
+    canvas = ds.Canvas(10, 10)
+    want_first = _reference(lambda: canvas.points(df, "x", "y", ds.first("v")))
+    want_count = _reference(lambda: canvas.points(df, "x", "y", ds.count()))
+    lookup = bypixel.pipeline._lookup
+    outer = lookup[pd.DataFrame]
+    wrapper_calls = 0
+
+    def wrapper(*args, **kwargs):
+        nonlocal wrapper_calls
+        wrapper_calls += 1
+        return outer(*args, **kwargs)
+
+    lookup[pd.DataFrame] = wrapper
+    try:
+        # Re-registering while another wrapper sits on top of _pipeline must not create a cycle.
+        dsr.register()
+        xr.testing.assert_identical(canvas.points(df, "x", "y", ds.first("v")), want_first)
+        assert wrapper_calls == 1
+        xr.testing.assert_identical(canvas.points(df, "x", "y", ds.count()), want_count)
+        dsr.unregister()
+        assert lookup[pd.DataFrame] is wrapper
+
+        # unregister() leaves wrapper on top, then accelerated() wraps again and restores wrapper.
+        dsr.unregister()
+        with dsr.accelerated():
+            xr.testing.assert_identical(canvas.points(df, "x", "y", ds.first("v")), want_first)
+        assert wrapper_calls == 2
+        assert lookup[pd.DataFrame] is wrapper
+    finally:
+        lookup[pd.DataFrame] = outer

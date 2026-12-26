@@ -16,6 +16,7 @@ antialiasing, with float or integer coordinates, and the reductions ``count()``,
 from __future__ import annotations
 
 import contextlib
+import threading
 
 import numpy as np
 import pandas as pd
@@ -24,7 +25,8 @@ from ._native import points_aggregate, points_count_cat
 
 __all__ = ["accelerated", "is_registered", "register", "unregister"]
 
-_original = None
+_originals: list = []
+_state = threading.local()
 
 # Calls that datashader's single-threaded loop answers as fast stay with datashader. Measured
 # on an 18-core Apple M5 Pro from 1e5 to 1e7 points at 300x300 to 2000x1500:
@@ -48,21 +50,20 @@ def register():
 
     Idempotent. The pipeline datashader had is kept and restored by ``unregister()``.
     """
-    global _original
     lookup = _lookup()
     if lookup.get(pd.DataFrame) is _pipeline:
         return
-    _original = lookup[pd.DataFrame]
+    _originals.append(lookup[pd.DataFrame])
     lookup[pd.DataFrame] = _pipeline
 
 
 def unregister():
     """Restore datashader's own pandas pipeline."""
     lookup = _lookup()
-    # `_original` stays set: a call already inside `_pipeline`, or a wrapper registered on
-    # top of it, still falls through to it.
-    if lookup.get(pd.DataFrame) is _pipeline and _original is not None:
-        lookup[pd.DataFrame] = _original
+    # `_originals` stays populated when another wrapper sits on top of `_pipeline`, so calls
+    # already inside `_pipeline`, or through that wrapper, still fall through to it.
+    if lookup.get(pd.DataFrame) is _pipeline and _originals:
+        lookup[pd.DataFrame] = _originals.pop()
 
 
 def is_registered():
@@ -86,10 +87,24 @@ def accelerated():
             unregister()
 
 
+def _fallback(df, schema, canvas, glyph, summary, *, antialias=False, **kwargs):
+    depth = getattr(_state, "depth", 0)
+    orig = _originals[max(len(_originals) - 1 - depth, 0)]
+    _state.depth = depth + 1
+    try:
+        return orig(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
+    finally:
+        _state.depth = depth
+
+
 def _pipeline(df, schema, canvas, glyph, summary, *, antialias=False, **kwargs):
+    # Re-entering through a wrapper stacked above `_pipeline` delegates straight to the
+    # pipeline that sat below that registration instead of looping back through the wrapper.
+    if getattr(_state, "depth", 0) > 0:
+        return _fallback(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
     plan = None if antialias or kwargs else _plan(df, canvas, glyph, summary)
     if plan is None:
-        return _original(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
+        return _fallback(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
     return _run(plan, df, schema, canvas, glyph, summary)
 
 
@@ -148,7 +163,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
     xs = _numeric(df[glyph.x])
     ys = _numeric(df[glyph.y])
     if xs is None or ys is None:
-        return _original(df, schema, canvas, glyph, agg)
+        return _fallback(df, schema, canvas, glyph, agg)
 
     values = codes = None
     ncat = 0
@@ -157,7 +172,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
         ncat = len(cats)
         col = df[column]
         if ncat == 0 or not isinstance(col.dtype, pd.CategoricalDtype):
-            return _original(df, schema, canvas, glyph, agg)
+            return _fallback(df, schema, canvas, glyph, agg)
         raw = col.cat.codes.to_numpy()
         codes = raw.astype(np.int32)
         # datashader's numba kernel indexes the category axis with the raw code, so a missing
@@ -167,7 +182,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
     elif column is not None:
         values = _numeric(df[column])
         if values is None:
-            return _original(df, schema, canvas, glyph, agg)
+            return _fallback(df, schema, canvas, glyph, agg)
 
     x_range = canvas.x_range or glyph.compute_x_bounds(df)
     y_range = canvas.y_range or glyph.compute_y_bounds(df)
@@ -181,7 +196,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
             data = points_aggregate(xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
-        return _original(df, schema, canvas, glyph, agg)
+        return _fallback(df, schema, canvas, glyph, agg)
     if any_:
         data = data > 0
 

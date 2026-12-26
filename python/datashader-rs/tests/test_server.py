@@ -803,3 +803,13 @@ def test_pyramids_share_the_budget(df):
     assert held() <= budget and svc.pyramid("sum", "v", build=False) is None
     assert svc.pyramid("mean", "nope") is None
     assert svc.preview(request("mean", "nope"), min_rows=0) is None
+
+
+def test_preview_works_after_column_added_later(df):
+    svc = AggregationService(df["x"], df["y"])
+    req = request("sum", "v")
+    assert svc.pyramid("sum", "v") is None
+    assert svc.preview(req, min_rows=0) is None
+    svc.add_columns({"v": df["v"]})
+    assert svc.pyramid("sum", "v") is not None
+    assert svc.preview(req, min_rows=0) is not None

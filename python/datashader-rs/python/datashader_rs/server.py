@@ -491,6 +491,11 @@ class AggregationService:
         self._values: dict[str, np.ndarray] = {}
         self._categories: dict[str, tuple[np.ndarray, int]] = {}
         self._category_labels: dict[str, list] = {}
+        self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
+        self._pyramid_lock = threading.Lock()
+        self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
+        self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
+        self._columns_version = 0
         self.add_columns(columns or {})
         # Entity ids must not pass through the coordinate dtype (often float32).
         self._predicate_columns = {k: np.ascontiguousarray(v) for k, v in (predicate_columns or {}).items()}
@@ -516,10 +521,6 @@ class AggregationService:
             raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
         self.index_share = float(index_share)
         self.pyramid_budget = int(pyramid_budget)
-        self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
-        self._pyramid_lock = threading.Lock()
-        self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
-        self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
     @classmethod
     def from_parquet(cls, source, **kwargs) -> AggregationService:
@@ -551,9 +552,15 @@ class AggregationService:
         for name, arr in [*values.items(), *((k, c) for k, (c, _) in categories.items())]:
             if len(arr) != len(self.x):
                 raise ValueError(f"column {name!r} has length {len(arr)}, expected {len(self.x)}")
-        self._values.update(values)
-        self._categories.update(categories)
-        self._category_labels.update(labels)
+        added = set(values) | set(categories)
+        with self._pyramid_lock:
+            self._values.update(values)
+            self._categories.update(categories)
+            self._category_labels.update(labels)
+            if added:
+                self._columns_version += 1
+                for key in [k for k, p in self._pyramids.items() if p is None and k[1] in added]:
+                    del self._pyramids[key]
 
     def category_codes(self, name: str) -> tuple[np.ndarray, int]:
         """The int32 codes of a categorical column and its number of categories."""
@@ -788,12 +795,15 @@ class AggregationService:
         """Builds and keeps the pyramid of ``key``, or None if its columns or the budget
         cannot make one."""
         reduction, column = key
+        with self._pyramid_lock:
+            col_ver = self._columns_version
         try:
             values, codes, ncat = self._columns_for(reduction, column)
             need = Pyramid.nbytes_for(reduction, self.pyramid_budget, ncat=ncat)
         except ValueError:
             with self._pyramid_lock:
-                self._pyramids[key] = None
+                if self._columns_version == col_ver:
+                    self._pyramids[key] = None
             return None
         with self._pyramid_lock:
             # Builds of other reductions running now hold their share of the budget too.
