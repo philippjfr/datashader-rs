@@ -9,21 +9,11 @@
 
 mod common;
 
-use common::{time, Xorshift64Star as Rng};
+use common::{fnv1a, time, Xorshift64Star as Rng};
 use datashader_core::selection::{
     aggregate_selected, category_counts, column_stats, count_cat_selected, histogram, Selection,
 };
 use datashader_core::{aggregate, Canvas, Options, Reduction};
-
-fn checksum(parts: &[&[u32]]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for p in parts {
-        for &w in *p {
-            h = (h ^ w as u64).wrapping_mul(0x100_0000_01b3);
-        }
-    }
-    h
-}
 
 fn main() {
     let sizes: Vec<usize> = std::env::args()
@@ -53,11 +43,14 @@ fn main() {
             v.push((a * 10.0 - b) as f32);
             c.push((r.next() % 8) as i32);
         }
-        let bits = |s: &[f32]| s.iter().map(|f| f.to_bits()).collect::<Vec<u32>>();
-        let codes: Vec<u32> = c.iter().map(|&k| k as u32).collect();
         println!(
             "\nn = {n}, data checksum {:016x}",
-            checksum(&[&bits(&x), &bits(&y), &bits(&v), &codes])
+            fnv1a(
+                [&x, &y, &v]
+                    .into_iter()
+                    .flat_map(|s| s.iter().map(|f| f.to_bits() as u64))
+                    .chain(c.iter().map(|&k| k as u32 as u64))
+            )
         );
         let reps = if n > 50_000_000 { 3 } else { 7 };
         let full = time(reps, || {

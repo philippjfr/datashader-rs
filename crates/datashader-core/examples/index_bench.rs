@@ -12,7 +12,7 @@ mod common;
 
 use std::hint::black_box;
 
-use common::{time as median_ms, Xorshift64 as Rng};
+use common::{fnv1a, time as median_ms, Xorshift64 as Rng};
 use datashader_core::index::{words_for, Polygon, Rect, Region};
 use datashader_core::GridIndex;
 use rayon::prelude::*;
@@ -95,9 +95,7 @@ fn par_scan<R: Region + ?Sized>(x: &[f64], y: &[f64], region: &R, words: &mut [u
 }
 
 fn checksum(v: &[f64]) -> u64 {
-    v.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| {
-        (h ^ x.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    fnv1a(v.iter().map(|x| x.to_bits()))
 }
 
 fn main() {

@@ -13,7 +13,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-use common::Xorshift64 as Rng;
+use common::{fnv1a, Xorshift64 as Rng};
 use datashader_core::{count_cat, Canvas, Options, Strategy};
 
 struct Counting;
@@ -61,12 +61,12 @@ fn data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<i32>) {
 }
 
 fn checksum(x: &[f64], y: &[f64], c: &[i32]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let bits = x.iter().chain(y).map(|v| v.to_bits());
-    for b in bits.chain(c.iter().map(|&v| v as u64)) {
-        h = (h ^ b).wrapping_mul(0x100_0000_01b3);
-    }
-    h
+    fnv1a(
+        x.iter()
+            .chain(y)
+            .map(|v| v.to_bits())
+            .chain(c.iter().map(|&v| v as u64)),
+    )
 }
 
 fn main() {

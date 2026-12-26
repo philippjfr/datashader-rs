@@ -60,3 +60,10 @@ pub fn time<T>(reps: usize, mut f: impl FnMut() -> T) -> f64 {
     t.sort_by(f64::total_cmp);
     t[reps / 2]
 }
+
+/// FNV-1a fold over 64-bit words.
+pub fn fnv1a(words: impl IntoIterator<Item = u64>) -> u64 {
+    words.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, w| {
+        (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}

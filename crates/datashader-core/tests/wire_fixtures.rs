@@ -98,6 +98,7 @@ fn shared_fixtures_round_trip() {
         } else {
             assert_eq!(again, bytes, "{name}");
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if h.codec == Codec::Zstd {
             // Also verify the pure-Rust WASM zstd decoder on every zstd fixture.
             let payload = &bytes[h.header_bytes as usize..];

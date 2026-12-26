@@ -11,7 +11,7 @@
 mod common;
 
 use common::{time, Xorshift64Star as Rng};
-use datashader_core::index::{GridIndex, Polygon, RowOrder};
+use datashader_core::index::{GridIndex, Polygon};
 use datashader_core::selection::{select, ColumnRef, Predicate, Query, Selection, Shape, Table};
 use rayon::prelude::*;
 
@@ -70,8 +70,21 @@ fn par_count(a: &Selection) -> usize {
         .sum()
 }
 
+/// Morton key of a point in the unit square, 16 bits per axis.
+fn morton(x: f64, y: f64) -> u64 {
+    let spread = |v: f64| {
+        let mut v = (v.clamp(0.0, 1.0) * 65535.0) as u64;
+        v = (v | v << 16) & 0x0000_ffff_0000_ffff;
+        v = (v | v << 8) & 0x00ff_00ff_00ff_00ff;
+        v = (v | v << 4) & 0x0f0f_0f0f_0f0f_0f0f;
+        v = (v | v << 2) & 0x3333_3333_3333_3333;
+        (v | v << 1) & 0x5555_5555_5555_5555
+    };
+    spread(x) | spread(y) << 1
+}
+
 /// A lasso and a value predicate as one query against computing both masks and and-ing them,
-/// with rows in random order and in Morton order (as RowOrder lays them out): skipping the
+/// with rows in random order and sorted by a 16-bit-per-axis Morton key: skipping the
 /// words the lasso left empty only pays when nearby points share words.
 fn query_bench(n: usize, reps: usize, rng: &mut Rng) {
     let star: Vec<f64> = (0..24)
@@ -88,23 +101,16 @@ fn query_bench(n: usize, reps: usize, rng: &mut Rng) {
          | query ms | serial: lasso + select + and ms | serial: query ms |\n\
          |---|---|---|---|---|---|---|---|"
     );
-    let (mut x, mut y, mut v) = (
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-    );
-    for _ in 0..n {
-        x.push(rng.unit());
-        y.push(rng.unit());
-        v.push(rng.unit() as f32);
-    }
+    let mut pts: Vec<(f64, f64, f32)> = (0..n)
+        .map(|_| (rng.unit(), rng.unit(), rng.unit() as f32))
+        .collect();
     for order in ["random", "morton"] {
         if order == "morton" {
-            let ro = RowOrder::morton(&x, &y).unwrap();
-            x = ro.apply(&x).unwrap();
-            y = ro.apply(&y).unwrap();
-            v = ro.apply(&v).unwrap();
+            pts.sort_by_key(|p| morton(p.0, p.1));
         }
+        let x: Vec<f64> = pts.iter().map(|p| p.0).collect();
+        let y: Vec<f64> = pts.iter().map(|p| p.1).collect();
+        let v: Vec<f32> = pts.iter().map(|p| p.2).collect();
         let index = GridIndex::new(&x, &y).unwrap();
         let table = Table::new(n)
             .column("v", ColumnRef::F32(&v))
