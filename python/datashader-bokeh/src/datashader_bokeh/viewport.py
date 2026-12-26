@@ -136,7 +136,14 @@ def _parquet_points(data):
         from datashader_rs import read_parquet
 
         return read_parquet(data)
-    if all(hasattr(data, attr) for attr in ("row_groups", "read", "bounds", "take")):
+    if (
+        callable(getattr(data, "read", None))
+        and callable(getattr(data, "take", None))
+        and isinstance(getattr(data, "x_name", None), str)
+        and isinstance(getattr(data, "y_name", None), str)
+        and hasattr(data, "row_groups")
+        and hasattr(data, "bounds")
+    ):
         return data
     return None
 

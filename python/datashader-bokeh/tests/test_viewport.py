@@ -896,3 +896,37 @@ def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
             hybrid.close()
         h = histogram(source=reader, dimension="x")
         assert h.kdims[0].name == "x"
+
+
+def test_dataframe_with_reader_like_columns_stays_in_memory():
+    pd = pytest.importorskip("pandas")
+    from bokeh.plotting import figure
+
+    from datashader_bokeh.histogram import add_histogram
+    from datashader_bokeh.viewport import ViewportHybrid, _parquet_points
+
+    n = 100
+    vals = np.linspace(0.0, 1.0, n)
+    df = pd.DataFrame(
+        {
+            "x": vals,
+            "y": vals,
+            "read": vals,
+            "bounds": vals,
+            "row_groups": vals,
+            "x_name": vals,
+            "y_name": vals,
+        }
+    )
+    assert _parquet_points(df) is None
+
+    r = DatashaderRenderer(x="x", y="y")
+    hybrid = ViewportHybrid(r, df, preview_frames=False)
+    try:
+        assert hybrid.points is None
+        assert hybrid.rows == n
+    finally:
+        hybrid.close()
+
+    hist_renderer = add_histogram(figure(), df, "x")
+    assert hist_renderer is not None

@@ -1,5 +1,7 @@
 """`datashader_rs.datashader.register()`: ds.Canvas.points with and without the Rust kernels."""
 
+import threading
+
 import datashader as ds
 import datashader_rs.datashader as dsr
 import numpy as np
@@ -243,8 +245,10 @@ def test_register_and_unregister_restore_the_pipeline():
     original = lookup[pd.DataFrame]
     assert not dsr.is_registered()
     dsr.register()
+    installed = lookup[pd.DataFrame]
+    assert isinstance(installed, dsr._Pipeline)
     dsr.register()
-    assert lookup[pd.DataFrame] is dsr._pipeline
+    assert lookup[pd.DataFrame] is installed
     dsr.unregister()
     assert lookup[pd.DataFrame] is original
     assert not dsr.is_registered()
@@ -313,3 +317,60 @@ def test_register_and_accelerated_under_another_wrapper_do_not_recurse():
         assert lookup[pd.DataFrame] is wrapper
     finally:
         lookup[pd.DataFrame] = outer
+
+
+def test_unregister_and_reregister_do_not_break_in_flight_fallback(monkeypatch):
+    dsr.unregister()
+    df = _frame(n=1_000, seed=10, nans=False)
+    canvas = ds.Canvas(10, 10)
+    want = _reference(lambda: canvas.points(df, "x", "y", ds.first("v")))
+    lookup = bypixel.pipeline._lookup
+    base = lookup[pd.DataFrame]
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_plan = dsr._plan
+
+    def blocking_plan(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=10), "worker timed out waiting for main thread"
+        return real_plan(*args, **kwargs)
+
+    monkeypatch.setattr(dsr, "_plan", blocking_plan)
+
+    result = {}
+    decoy_calls = 0
+
+    def decoy(*args, **kwargs):
+        nonlocal decoy_calls
+        decoy_calls += 1
+        return base(*args, **kwargs)
+
+    def worker():
+        try:
+            result["grid"] = canvas.points(df, "x", "y", ds.first("v"))
+        except BaseException as exc:
+            result["error"] = exc
+
+    thread = None
+    try:
+        with dsr.accelerated():
+            thread = threading.Thread(target=worker)
+            thread.start()
+            assert entered.wait(timeout=10), "worker never reached _plan"
+        # Exited accelerated() while worker is still paused inside _plan.
+        assert not dsr.is_registered()
+        # Even a later registration over another wrapper must not hijack the in-flight fallback.
+        lookup[pd.DataFrame] = decoy
+        dsr.register()
+        release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert "error" not in result, result.get("error")
+        xr.testing.assert_identical(result["grid"], want)
+        assert decoy_calls == 0
+    finally:
+        release.set()
+        if thread is not None:
+            thread.join(timeout=10)
+        lookup[pd.DataFrame] = base

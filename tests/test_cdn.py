@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parent.parent
 CDN = ROOT / "scripts" / "cdn.py"
@@ -53,10 +54,12 @@ def npm_tarball(path, files):
 
 
 def wheel(path, version="1.2.3"):
+    # Match Hatchling's PEP 440 normalization of wheel metadata and dist-info directory names.
+    normalized = str(Version(version))
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr(
-            f"datashader_bokeh-{version}.dist-info/METADATA",
-            f"Metadata-Version: 2.4\nName: datashader-bokeh\nVersion: {version}\n",
+            f"datashader_bokeh-{normalized}.dist-info/METADATA",
+            f"Metadata-Version: 2.4\nName: datashader-bokeh\nVersion: {normalized}\n",
         )
         zf.writestr("datashader_bokeh/__init__.py", "")
         zf.writestr("datashader_bokeh/dist/datashader_bokeh.js", "Bokeh.register_plugin();\n")
@@ -195,16 +198,29 @@ def test_upload_never_overwrites_a_published_version(staged, fake_aws, monkeypat
     assert not [c for c in calls() if c[:2] == ["s3", "cp"]]
 
 
-@pytest.mark.parametrize("version", ["0.3.0rc1", "0.3.0a1", "0.3.0b2", "0.3.0.dev1", "0.3.0-rc.1"])
-def test_check_versions_and_cdn_accept_prerelease_tags(tmp_path, fake_aws, version):
+def _load_check_versions():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("check_versions", ROOT / "scripts" / "check_versions.py")
     cv = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cv)
+    return cv
 
+
+@pytest.mark.parametrize("version", ["0.3.0rc1", "0.3.0a1", "0.3.0b2", "0.3.0.dev1"])
+def test_check_versions_and_cdn_accept_bokeh_prerelease_tags(tmp_path, fake_aws, version):
+    cv = _load_check_versions()
     tag = f"datashader-bokeh-v{version}"
     assert cv.parse_tag(tag) == ("datashader-bokeh", version)
+
+    # Also verify the CLI accepts the tag format (it fails only on the repo's current version).
+    cli = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "check_versions.py"), "--tag", tag],
+        capture_output=True,
+        text=True,
+    )
+    assert "is not <package>-v<version>" not in cli.stdout
+    assert f"tag {tag} -> pypi datashader-bokeh" in cli.stdout
 
     out = tmp_path / "cdn"
     cdn(
@@ -216,3 +232,38 @@ def test_check_versions_and_cdn_accept_prerelease_tags(tmp_path, fake_aws, versi
     )
     bin_dir, _ = fake_aws
     cdn("upload", out, "--dry-run", "--tag", tag, path=bin_dir)
+
+
+def test_bokeh_normalized_wheel_rejects_hyphenated_prerelease_tag(tmp_path, fake_aws):
+    # Hatchling normalizes 0.3.0-rc.1 to 0.3.0rc1 in METADATA, so only the canonical tag matches.
+    out = tmp_path / "cdn"
+    cdn(
+        "stage",
+        "datashader-bokeh",
+        wheel(tmp_path / "datashader_bokeh-0.3.0rc1-py3-none-any.whl", "0.3.0-rc.1"),
+        "--out",
+        out,
+    )
+    bin_dir, _ = fake_aws
+    res = cdn("upload", out, "--dry-run", "--tag", "datashader-bokeh-v0.3.0-rc.1", path=bin_dir, check=False)
+    assert res.returncode != 0
+    assert "releases datashader-bokeh/0.3.0-rc.1/, staged: datashader-bokeh/0.3.0rc1/" in res.stderr
+    cdn("upload", out, "--dry-run", "--tag", "datashader-bokeh-v0.3.0rc1", path=bin_dir)
+
+
+@pytest.mark.parametrize("package", ["datashader-core", "datashader-wasm", "datashader-js", "datashader-rs"])
+def test_check_versions_accepts_semver_prerelease_tags(package):
+    cv = _load_check_versions()
+    assert cv.parse_tag(f"{package}-v0.3.0-rc.1") == (package, "0.3.0-rc.1")
+
+
+def test_cdn_accepts_npm_semver_prerelease_tag(tmp_path, fake_aws):
+    version = "0.3.0-rc.1"
+    files = {
+        **JS_FILES,
+        "package/package.json": json.dumps({"name": "@holoviz/datashader-js", "version": version}),
+    }
+    out = tmp_path / "cdn"
+    cdn("stage", "datashader-js", npm_tarball(tmp_path / "js.tgz", files), "--out", out)
+    bin_dir, _ = fake_aws
+    cdn("upload", out, "--dry-run", "--tag", f"datashader-js-v{version}", path=bin_dir)
