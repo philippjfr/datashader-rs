@@ -229,8 +229,8 @@ class ParquetPoints:
 
     `ParquetAggregationService` reads a dataset through this class's interface only: ``len``,
     ``x_name``, ``y_name``, ``row_ids``, ``names``, `dtype`, `categories`, `column_range`,
-    ``bounds``, ``group_rows``, ``group_start``, ``row_groups``, ``extent``, `groups_box`,
-    `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
+    `finite_min`, ``bounds``, ``group_rows``, ``group_start``, ``row_groups``, ``extent``,
+    `groups_box`, `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
     groups (pyarrow's, for compressed files) can stand in for it by providing the same.
 
     ``file_id`` identifies the mapped file by device, inode, size and modification time
@@ -341,6 +341,23 @@ class ParquetPoints:
         if f["type"] == "dictionary" or not np.isfinite(f["min"]).any():
             return None
         return float(np.nanmin(f["min"])), float(np.nanmax(f["max"]))
+
+    def finite_min(self, name: str) -> float | None:
+        """The smallest finite value of a float column, or None when it has none.
+
+        Taken from the statistics of each row group whose minimum is finite; groups whose
+        minimum is missing or ``-inf`` are read, since that hides their finite minimum.
+        """
+        f = self._field(name)
+        lo = np.asarray(f["min"], dtype=np.float64)
+        known = np.isfinite(lo)
+        m = float(lo[known].min()) if known.any() else np.inf
+        for g in np.flatnonzero(~known & (self.group_rows > 0)):
+            col = self.read(name, [g])
+            col = col[np.isfinite(col)]
+            if col.size:
+                m = min(m, float(col.min()))
+        return m if np.isfinite(m) else None
 
     def _field(self, name: str) -> dict:
         try:
@@ -659,7 +676,8 @@ class ParquetAggregationService(AggregationService):
 
     ``aliases`` maps names that requests use to the file's columns, for clients that name
     the columns differently. The other keywords are `AggregationService`'s; ``origin="min"``
-    takes the minimum from the row group statistics.
+    takes the finite minimum from the row group statistics, reading only the groups whose
+    statistics do not give it.
     """
 
     def __init__(
@@ -685,11 +703,9 @@ class ParquetAggregationService(AggregationService):
         if isinstance(origin, str):
             if origin != "min":
                 raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
-            # `data_origin`'s rule: each column's minimum, from its statistics when it has them.
-            ext = p.extent
-            lo = [p.column_range(p.x_name), p.column_range(p.y_name)]
-            lo = [r[0] if r is not None else (ext[2 * i] if ext is not None else 0.0) for i, r in enumerate(lo)]
-            origin = tuple(v if np.isfinite(v) else 0.0 for v in lo)
+            # `data_origin`'s rule: each column's finite minimum, or 0 when it has none.
+            lo = [p.finite_min(p.x_name), p.finite_min(p.y_name)]
+            origin = tuple(0.0 if v is None else v for v in lo)
         empty = np.empty(0, dtype)
         super().__init__(
             empty,

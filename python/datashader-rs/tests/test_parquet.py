@@ -498,3 +498,20 @@ def test_parquet_service_zstd_codec(path):
         agg2, header2 = decode_aggregate(svc.handle(other))
         assert header2["codec"] == "deflate"
         np.testing.assert_array_equal(agg, agg2)
+
+
+def test_min_origin_skips_infinite_coordinates(tmp_path):
+    """An -inf coordinate hides its row group's finite minimum from the statistics, so that
+    group is read; the origin and the bins match the in-memory service and datashader.js."""
+    n = 2000
+    x = np.append(1e7 + np.arange(n) / n, [-np.inf, 1e7 - 3])
+    y = np.append(np.full(n, 0.5), [0.5, np.nan])
+    write_parquet(tmp_path / "p.parquet", x, y, row_group_rows=512)
+    p = read_parquet(tmp_path / "p.parquet")
+    pq = AggregationService.from_parquet(p, origin="min")
+    mem = AggregationService(x, y, origin="min")
+    assert pq.origin == mem.origin == (1e7 - 3, 0.5)
+    assert p.groups_read == 1
+    req = {"x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    np.testing.assert_array_equal(pq.aggregate(req), mem.aggregate(req))
+    np.testing.assert_array_equal(pq.aggregate(req), [[286, 286, 286, 285, 286, 286, 285]])

@@ -163,13 +163,12 @@ def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
 
 
 def data_origin(x, y) -> tuple[float, float]:
-    """The origin datashader.js picks on upload: the minimum of each column, NaN ignored, and
-    0 where that is not finite (no values, or -inf)."""
+    """The origin datashader.js picks on upload: the smallest finite value of each column, NaN
+    and infinities ignored, and 0 where there is none."""
 
     def lo(col):
         arr = np.asarray(col, dtype=np.float64)
-        with np.errstate(invalid="ignore"):
-            m = float(np.fmin.reduce(arr)) if arr.size else np.inf
+        m = float(np.min(arr, where=np.isfinite(arr), initial=np.inf))
         return m if np.isfinite(m) else 0.0
 
     return (lo(x), lo(y))

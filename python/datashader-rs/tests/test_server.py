@@ -596,7 +596,21 @@ def test_data_origin():
     nan, inf = np.nan, np.inf
     assert server.data_origin([3.0, nan, 1.5], [nan, 2.0, -1.0]) == (1.5, -1.0)
     assert server.data_origin([nan], []) == (0.0, 0.0)
-    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (0.0, 1.0)
+    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (1.0, 1.0)
+    assert server.data_origin([-inf, nan], [inf]) == (0.0, 0.0)
+
+
+def test_default_origin_skips_infinite_coordinates():
+    """One -inf coordinate leaves the default origin at the finite minimum, as in
+    datashader.js, rather than at 0 where float32 offsets lose the pixel."""
+    n = 2000
+    x = np.append(1e7 + np.arange(n) / n, -np.inf)
+    y = np.full(n + 1, 0.5)
+    svc = AggregationService(x, y, origin="min")
+    assert svc.origin == (1e7, 0.5)
+    req = {"id": 1, "reduction": "count", "x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    # datashader.js's bins for the same upload (cpu.test.mjs).
+    np.testing.assert_array_equal(decode_aggregate(svc.handle(req))[0], [[286, 286, 286, 285, 286, 286, 285]])
 
 
 def test_bad_origins():
