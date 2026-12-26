@@ -289,14 +289,13 @@ def resolve(
             "static-export",
             f"{rows} rows exceed the {limits.static_client_rows} a static export embeds",
         )
+    mode = "client" if rows <= budget.max_rows else "server"
     if budget.backend is None:
-        mode = "client" if rows <= budget.max_rows else "server"
         return decide(
             mode,
             "no-capabilities",
             f"no capability report yet; {rows} rows against {budget.max_rows} for an unknown browser",
         )
-    mode = "client" if rows <= budget.max_rows else "server"
     return decide(
         mode,
         "budget",

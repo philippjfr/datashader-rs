@@ -15,6 +15,7 @@ from bokeh.models import (
 
 from ._unlocked import _panel_unlocked
 from .hover import DatashaderHoverTool
+from .progressive import _finite_range
 from .renderer import MAX_CATEGORIES, MAX_REQUEST_PX, DatashaderRenderer, categorical_codes
 from .viewport import _parquet_points
 
@@ -95,11 +96,10 @@ def _columns(source, x, category, weights, categories):
 
 
 def _extent(values, integer=False):
-    lo = float(np.fmin.reduce(values, initial=np.inf, dtype=np.float64))
-    hi = float(np.fmax.reduce(values, initial=-np.inf, dtype=np.float64))
-    if not np.isfinite([lo, hi]).all():
-        finite = values[np.isfinite(values)]
-        return _extent(finite, integer) if len(finite) else (0.0, 1.0)
+    span = _finite_range(values)
+    if span is None:
+        return (0.0, 1.0)
+    lo, hi = span
     return (lo - 0.5, hi + 0.5) if lo == hi or integer else (lo, hi)
 
 
@@ -215,10 +215,6 @@ def _update_histogram(
 
         renderer.on_aggregate_request(answer, background=True, unlocked=_panel_unlocked())
         # A data-only update doesn't change the browser's request key.
-        last = renderer.aggregate_request
-        if last is not None and all(
-            last.get(k) == getattr(renderer, k) for k in ("agg", "values", "category", "categories")
-        ):
-            renderer.refresh()
-    elif getattr(renderer, "_aggregate_callback", None) is not None:
+        renderer.refresh_if_current()
+    elif renderer._aggregate_callback is not None:
         renderer.on_aggregate_request(None)

@@ -24,6 +24,5 @@ js-sys = "0.3.95"
 wasm-bindgen-test = "0.3.68"
 
 [profile.release]
-opt-level = 3
 lto = "fat"
 codegen-units = 1

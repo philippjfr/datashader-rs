@@ -33,7 +33,7 @@ import os
 
 import numpy as np
 
-from .progressive import _finite_range, _service, extra_bytes_per_row, quantize
+from .progressive import _finite_range, _init_origin, _service, extra_bytes_per_row, quantize
 from .resolver import DEFAULT_LIMITS, client_budget
 
 log = logging.getLogger(__name__)
@@ -341,14 +341,8 @@ class ViewportHybrid:
                 xr, yr = extent[:2], extent[2:]
         elif renderer.origin is None or renderer.data_bounds is None:
             xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
-        if renderer.origin is not None:
-            self.origin = tuple(renderer.origin)
-        else:
-            # Every region's rows are uploaded from this origin, so the server bins them alike.
-            self.origin = None if xr is None or yr is None else (xr[0], yr[0])
-            renderer.origin = self.origin
-        if renderer.data_bounds is None and xr is not None and yr is not None:
-            renderer.data_bounds = (*xr, *yr)
+        # Every region's rows are uploaded from this origin, so the server bins them alike.
+        self.origin = _init_origin(renderer, xr, yr)
 
         service = None
         if aggregate is None or index is None:
@@ -371,8 +365,7 @@ class ViewportHybrid:
             preview = lambda request: service.preview(  # noqa: E731
                 {**request, "origin": self.origin}, min_rows=preview_min_rows
             )
-            column = renderer.category if renderer.agg == "count_cat" else renderer.values
-            service._build_in_background(renderer.agg, column)
+            service._build_in_background(renderer.agg, renderer.reduction_column)
         renderer.on_aggregate_request(self._answer, background=background, preview=preview, unlocked=unlocked)
         # The rows follow the aggregate that answers the same request.
         self._answered_callbacks = [lambda request: self._ship(), self._resume]
@@ -663,9 +656,7 @@ class ViewportHybrid:
             doc.add_timeout_callback(lambda: self._release(rid), HOLD_TIMEOUT_MS)
 
     def _resume(self, request):
-        rid = request.get("id")
-        if isinstance(rid, int):
-            self._answered = max(self._answered, rid)
+        self._answered = max(self._answered, request["id"])
         self._release(self._answered)
 
     def _release(self, rid):

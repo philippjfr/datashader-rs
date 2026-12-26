@@ -23,6 +23,7 @@ _INT64_MIN = np.iinfo(np.int64).min
 _UINT64_MASK = (1 << 64) - 1
 _F64_EXACT_MAX = 1 << 53
 _UNSORTED_MSG = "x must be sorted in ascending order without NaN"
+_ALGORITHMS = ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb")
 
 _UNIT_SECONDS: dict[str, Fraction] = {
     "W": Fraction(7 * 86400),
@@ -142,14 +143,14 @@ def _int_visible_range(
     return (left, right)
 
 
-def _shift_int_to_f64(raw: np.ndarray, *, strict_precision: bool) -> np.ndarray:
+def _shift_int_to_f64(raw: np.ndarray, *, strict_precision: bool, valid: np.ndarray | None = None) -> np.ndarray:
     """Convert a 64-bit integer slice to float64, subtracting the minimum in integer space."""
     if len(raw) == 0:
         return np.empty(0, dtype=np.float64)
-    lo = int(raw.min())
-    hi = int(raw.max())
-    span = hi - lo
-    if span <= _F64_EXACT_MAX:
+    src = raw if valid is None else raw[valid]
+    lo = int(src.min())
+    hi = int(src.max())
+    if hi - lo <= _F64_EXACT_MAX:
         u_raw = raw.view(np.uint64)
         u_lo = np.uint64(lo & _UINT64_MASK)
         return np.ascontiguousarray((u_raw - u_lo).astype(np.float64))
@@ -158,24 +159,19 @@ def _shift_int_to_f64(raw: np.ndarray, *, strict_precision: bool) -> np.ndarray:
             "64-bit integer y span exceeds float64 exact precision (2**53); "
             "cast y to float64 explicitly if approximate comparison is acceptable"
         )
-    return np.ascontiguousarray(raw.astype(np.float64) - float(int(raw[0])))
+    return np.ascontiguousarray(raw.astype(np.float64) - float(lo))
 
 
-def _validate_int_x(arr: np.ndarray) -> tuple[np.ndarray, int | None, bool]:
-    """Validate sortedness (and no NaT for temporal arrays) in integer space.
-
-    Returns ``(raw_int_view, origin, lossless_f64)``.
-    """
+def _validate_int_x(arr: np.ndarray) -> np.ndarray:
+    """Validate sortedness (and no NaT for temporal arrays) in integer space."""
     raw = arr.view(np.int64) if arr.dtype.kind in "Mm" else arr
     if len(raw) == 0:
-        return raw, None, True
+        return raw
     if arr.dtype.kind in "Mm" and bool(np.any(raw == _INT64_MIN)):
         raise ValueError(_UNSORTED_MSG)
     if len(raw) > 1 and not bool(np.all(raw[:-1] <= raw[1:])):
         raise ValueError(_UNSORTED_MSG)
-    origin = int(raw[0])
-    span = int(raw[-1]) - origin
-    return raw, origin, span <= _F64_EXACT_MAX
+    return raw
 
 
 def _check_y_dtype(arr: np.ndarray) -> None:
@@ -193,28 +189,17 @@ def _prepare_y(y) -> np.ndarray:
         return np.ascontiguousarray(arr)
     if arr.dtype.kind in "Mm":
         raw = arr.view(np.int64)
-        if len(raw) == 0:
-            return np.empty(0, dtype=np.float64)
         nat = raw == _INT64_MIN
         if bool(np.all(nat)):
             return np.full(len(raw), np.nan, dtype=np.float64)
-        valid_raw = raw[~nat]
-        lo = int(valid_raw.min())
-        hi = int(valid_raw.max())
-        if hi - lo <= _F64_EXACT_MAX:
-            u_raw = raw.view(np.uint64)
-            u_lo = np.uint64(lo & _UINT64_MASK)
-            out = (u_raw - u_lo).astype(np.float64)
-        else:
-            out = raw.astype(np.float64) - float(lo)
-        if bool(np.any(nat)):
+        has_nat = bool(np.any(nat))
+        out = _shift_int_to_f64(raw, strict_precision=False, valid=~nat if has_nat else None)
+        if has_nat:
             out[nat] = np.nan
-        return np.ascontiguousarray(out)
+        return out
     if arr.dtype.kind in "iu" and arr.dtype.itemsize >= 8:
         return _shift_int_to_f64(arr, strict_precision=True)
-    if arr.dtype.kind in "iubf":
-        return np.ascontiguousarray(arr, dtype=np.float64)
-    raise TypeError(f"unsupported y dtype {arr.dtype}")
+    return np.ascontiguousarray(arr, dtype=np.float64)
 
 
 class PreparedX:
@@ -229,7 +214,6 @@ class PreparedX:
     def __init__(self, x, *, parallel: bool = True):
         self._x: np.ndarray | None = None
         self._raw_int: np.ndarray | None = None
-        self.origin: int | None = None
         self.dtype: np.dtype | None = None
         self.length: int = 0
         if x is None:
@@ -239,22 +223,13 @@ class PreparedX:
             raise ValueError("x must be a 1D array")
         self.dtype = arr.dtype
         self.length = len(arr)
-        if arr.dtype in (np.float32, np.float64):
-            xs = np.ascontiguousarray(arr)
-            _validate_sorted(xs, parallel=bool(parallel))
-            view = xs.view()
-            view.flags.writeable = False
-            self._x = view
-            return
         if arr.dtype.kind in "Mm" or (arr.dtype.kind in "iu" and arr.dtype.itemsize >= 8):
-            raw, origin, _ = _validate_int_x(arr)
-            raw_view = raw.view()
+            raw_view = _validate_int_x(arr).view()
             raw_view.flags.writeable = False
             self._raw_int = raw_view
-            self.origin = origin
             return
-        if arr.dtype.kind in "iu":
-            xs = np.ascontiguousarray(arr, dtype=np.float64)
+        if arr.dtype in (np.float32, np.float64) or arr.dtype.kind in "iu":
+            xs = np.ascontiguousarray(arr, dtype=None if arr.dtype.kind == "f" else np.float64)
             _validate_sorted(xs, parallel=bool(parallel))
             view = xs.view()
             view.flags.writeable = False
@@ -266,7 +241,7 @@ class PreparedX:
         n = self.length if self.dtype is not None else (0 if length is None else int(length))
         if x_range is None:
             return (0, n)
-        if self._raw_int is not None and self.dtype is not None:
+        if self._raw_int is not None:
             return _int_visible_range(self._raw_int, self.dtype, x_range, bool(neighbors))
         lo, hi = x_range
         xr = (float(lo), float(hi))
@@ -294,10 +269,13 @@ class PreparedX:
         neighbors: bool = True,
         minmax_ratio: int = 4,
         parallel: bool = False,
-        _y_prepared: bool = False,
     ) -> np.ndarray:
         n_out = _validate_positive_int("n_out", n_out)
         minmax_ratio = _validate_positive_int("minmax_ratio", minmax_ratio)
+        if algorithm not in _ALGORITHMS:
+            raise ValueError(
+                f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
+            )
         y_arr = _asarray_native(y)
         if y_arr.ndim != 1:
             raise ValueError("y must be a 1D array")
@@ -310,16 +288,10 @@ class PreparedX:
         if win_len <= 0:
             return np.empty(0, dtype=np.int64)
         if n_out >= win_len:
-            # Validate algorithm even on passthrough so invalid names still fail.
-            if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-                raise ValueError(
-                    f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-                )
             return np.arange(win_start, win_end, dtype=np.int64)
 
         sub_x = self.slice_float(win_start, win_end)
-        sub_y_raw = y_arr[win_start:win_end]
-        sub_y = np.ascontiguousarray(sub_y_raw) if _y_prepared else _prepare_y(sub_y_raw)
+        sub_y = _prepare_y(y_arr[win_start:win_end])
         rel = _downsample(
             algorithm,
             sub_x,
@@ -353,98 +325,15 @@ def downsample(
     on each side when ``neighbors=True``) before downsampling; indices refer to the original
     arrays. Use :class:`PreparedX` to validate once across repeated zooms.
     """
-    n_out = _validate_positive_int("n_out", n_out)
-    minmax_ratio = _validate_positive_int("minmax_ratio", minmax_ratio)
-    y_arr = _asarray_native(y)
-    if y_arr.ndim != 1:
-        raise ValueError("y must be a 1D array")
-    _check_y_dtype(y_arr)
-
-    if x is None:
-        if x_range is not None:
-            lo, hi = x_range
-            win_start, win_end = _visible_range(None, len(y_arr), (float(lo), float(hi)), bool(neighbors), True)
-        else:
-            win_start, win_end = 0, len(y_arr)
-        win_len = win_end - win_start
-        if win_len <= 0:
-            if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-                raise ValueError(
-                    f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-                )
-            return np.empty(0, dtype=np.int64)
-        if n_out >= win_len:
-            if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-                raise ValueError(
-                    f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-                )
-            return np.arange(win_start, win_end, dtype=np.int64)
-        sub_y = _prepare_y(y_arr[win_start:win_end])
-        rel = _downsample(algorithm, None, sub_y, n_out, None, True, minmax_ratio, bool(parallel), True)
-        return rel + win_start
-
-    x_arr = _asarray_native(x)
-    if x_arr.ndim != 1:
-        raise ValueError("x must be a 1D array")
-    if len(x_arr) != len(y_arr):
-        raise ValueError(f"y has length {len(y_arr)}, expected {len(x_arr)}")
-
-    # 64-bit integer and temporal x: validate and binary-search on original integer ticks before
-    # converting only the local visible window to float64.
-    if x_arr.dtype.kind in "Mm" or (x_arr.dtype.kind in "iu" and x_arr.dtype.itemsize >= 8):
-        raw_int, _, _ = _validate_int_x(x_arr)
-        if x_range is not None:
-            win_start, win_end = _int_visible_range(raw_int, x_arr.dtype, x_range, bool(neighbors))
-        else:
-            win_start, win_end = 0, len(raw_int)
-        win_len = win_end - win_start
-        if win_len <= 0:
-            if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-                raise ValueError(
-                    f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-                )
-            return np.empty(0, dtype=np.int64)
-        if n_out >= win_len:
-            if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-                raise ValueError(
-                    f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-                )
-            return np.arange(win_start, win_end, dtype=np.int64)
-        sub_x = _shift_int_to_f64(raw_int[win_start:win_end], strict_precision=False)
-        sub_y = _prepare_y(y_arr[win_start:win_end])
-        rel = _downsample(algorithm, sub_x, sub_y, n_out, None, True, minmax_ratio, bool(parallel), True)
-        return rel + win_start
-
-    if x_arr.dtype in (np.float32, np.float64):
-        xs = np.ascontiguousarray(x_arr)
-    elif x_arr.dtype.kind in "iu":
-        xs = np.ascontiguousarray(x_arr, dtype=np.float64)
-    else:
-        raise TypeError(f"unsupported x dtype {x_arr.dtype}")
-
-    _validate_sorted(xs, parallel=bool(parallel))
-    if x_range is not None:
-        lo, hi = x_range
-        win_start, win_end = _visible_range(xs, len(xs), (float(lo), float(hi)), bool(neighbors), True)
-    else:
-        win_start, win_end = 0, len(xs)
-    win_len = win_end - win_start
-    if win_len <= 0:
-        if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-            raise ValueError(
-                f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-            )
-        return np.empty(0, dtype=np.int64)
-    if n_out >= win_len:
-        if algorithm not in ("lttb", "minmax", "m4", "minmax-lttb", "minmax_lttb"):
-            raise ValueError(
-                f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-            )
-        return np.arange(win_start, win_end, dtype=np.int64)
-
-    sub_y = _prepare_y(y_arr[win_start:win_end])
-    rel = _downsample(algorithm, xs[win_start:win_end], sub_y, n_out, None, True, minmax_ratio, bool(parallel), True)
-    return rel + win_start
+    return PreparedX(x, parallel=parallel).downsample(
+        y,
+        n_out,
+        algorithm=algorithm,
+        x_range=x_range,
+        neighbors=neighbors,
+        minmax_ratio=minmax_ratio,
+        parallel=parallel,
+    )
 
 
 def lttb(

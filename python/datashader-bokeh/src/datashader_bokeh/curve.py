@@ -1,4 +1,4 @@
-"""Server-downsampled 1D curves on the same debounce and latest-wins path as histograms."""
+"""Server-downsampled 1D curves with the browser debounce/stale-response check and a dedicated latest-wins worker."""
 
 from __future__ import annotations
 
@@ -27,13 +27,15 @@ from bokeh.core.properties import (
 from bokeh.models import ColumnDataSource, DataRange1d, Range1d, Renderer
 
 from ._unlocked import _panel_unlocked
-from .renderer import MAX_REQUEST_PX
+from .progressive import _finite_range
+from .renderer import MAX_REQUEST_PX, _number
 
 log = logging.getLogger(__name__)
 
 ALGORITHMS = ("lttb", "minmax", "m4", "minmax-lttb")
 MIN_CURVE_POINTS = 2
 MAX_CURVE_POINTS = MAX_REQUEST_PX
+_UNSORTED_MSG = "x must be sorted in ascending order without NaN"
 _NEEDS_RS = (
     "server-mode curves need a newer datashader-rs "
     "(missing callable datashader_rs.downsample; upgrade datashader-rs beyond 0.2.0)"
@@ -47,10 +49,10 @@ MAX_MINMAX_CANDIDATES = 1 << 18
 
 def _has_downsample_rs() -> bool:
     try:
-        import datashader_rs
+        _require_rs()
     except ImportError:
         return False
-    return callable(getattr(datashader_rs, "downsample", None))
+    return True
 
 
 def _require_rs():
@@ -64,46 +66,50 @@ def _require_rs():
     return fn
 
 
+def _is_int(v, lo: int | None = None, hi: int | None = None) -> bool:
+    if not isinstance(v, int) or isinstance(v, bool):
+        return False
+    if lo is not None and v < lo:
+        return False
+    return hi is None or v <= hi
+
+
 def _validate_n_out(n_out: int | None, fallback: int = 800) -> int:
     if n_out is None:
         return max(MIN_CURVE_POINTS, min(MAX_CURVE_POINTS, int(fallback)))
-    if not isinstance(n_out, int) or isinstance(n_out, bool) or not MIN_CURVE_POINTS <= n_out <= MAX_CURVE_POINTS:
+    if not _is_int(n_out, MIN_CURVE_POINTS, MAX_CURVE_POINTS):
         raise ValueError(f"n_out must be an integer between {MIN_CURVE_POINTS} and {MAX_CURVE_POINTS}, got {n_out!r}")
     return n_out
 
 
 def _effective_minmax_ratio(n_out: int, minmax_ratio: int) -> int:
     """Clamp ``minmax_ratio`` so ``n_out * minmax_ratio <= MAX_MINMAX_CANDIDATES``."""
-    return max(1, min(int(minmax_ratio), MAX_MINMAX_CANDIDATES // max(1, int(n_out))))
-
-
-def _finite_number(v) -> bool:
-    return isinstance(v, (int, float, np.integer, np.floating)) and math.isfinite(float(v))
+    return max(1, min(int(minmax_ratio), MAX_MINMAX_CANDIDATES // int(n_out)))
 
 
 def _check_request(request) -> dict | None:
     if not isinstance(request, Mapping):
         return None
     req_id = request.get("id")
-    if not isinstance(req_id, int) or isinstance(req_id, bool) or req_id < 0:
+    if not _is_int(req_id, 0):
         return None
     xr = request.get("x_range")
-    if not isinstance(xr, (list, tuple)) or len(xr) != 2 or not all(_finite_number(v) for v in xr):
+    if not isinstance(xr, (list, tuple)) or len(xr) != 2 or not all(_number(v) for v in xr):
         return None
     lo, hi = float(xr[0]), float(xr[1])
     if lo > hi:
         lo, hi = hi, lo
     n_out = request.get("n_out")
-    if not isinstance(n_out, int) or isinstance(n_out, bool) or not MIN_CURVE_POINTS <= n_out <= MAX_CURVE_POINTS:
+    if not _is_int(n_out, MIN_CURVE_POINTS, MAX_CURVE_POINTS):
         return None
     algorithm = request.get("algorithm", "lttb")
     if algorithm not in ALGORITHMS:
         return None
     minmax_ratio = request.get("minmax_ratio", 4)
-    if not isinstance(minmax_ratio, int) or isinstance(minmax_ratio, bool) or minmax_ratio < 1:
+    if not _is_int(minmax_ratio, 1):
         return None
     generation = request.get("generation")
-    if generation is not None and (not isinstance(generation, int) or isinstance(generation, bool) or generation < 0):
+    if generation is not None and not _is_int(generation, 0):
         return None
     return {
         "id": req_id,
@@ -166,14 +172,7 @@ def _finite_span(arr: np.ndarray) -> tuple[float, float]:
         if len(valid) == 0:
             return (0.0, 1.0)
         return (valid.min().view(dtype), valid.max().view(dtype))
-    lo = float(np.fmin.reduce(arr, initial=np.inf, dtype=np.float64))
-    hi = float(np.fmax.reduce(arr, initial=-np.inf, dtype=np.float64))
-    if not (math.isfinite(lo) and math.isfinite(hi)):
-        finite = arr[np.isfinite(arr)]
-        if len(finite) == 0:
-            return (0.0, 1.0)
-        lo, hi = float(finite.min()), float(finite.max())
-    return (lo, hi)
+    return _finite_range(arr) or (0.0, 1.0)
 
 
 def _padded_bounds(lo, hi) -> tuple[float, float]:
@@ -193,6 +192,13 @@ def _padded_bounds(lo, hi) -> tuple[float, float]:
     return (lo - pad, hi + pad)
 
 
+def _split_source(source, x_name: str | None = None, y_name: str | None = None):
+    if isinstance(source, tuple) and len(source) == 3:
+        target, x_col, y_col = source
+        return target, str(x_col), str(y_col)
+    return source, x_name, y_name
+
+
 def _resolve_parquet_source(source, x_name: str | None = None, y_name: str | None = None):
     """Parse ``source`` as a ParquetPoints + ``(x_col, y_col)`` pair, or return None.
 
@@ -201,11 +207,7 @@ def _resolve_parquet_source(source, x_name: str | None = None, y_name: str | Non
     """
     if source is None:
         return None
-    if isinstance(source, tuple) and len(source) == 3:
-        target, x_col, y_col = source
-        x_name, y_name = str(x_col), str(y_col)
-    else:
-        target = source
+    target, x_name, y_name = _split_source(source, x_name, y_name)
     if isinstance(target, (str, os.PathLike)):
         try:
             from datashader_rs import read_parquet
@@ -226,36 +228,30 @@ def _run_native_slice(
     algorithm: str,
     minmax_ratio: int,
     parallel: bool,
-    x_validated: bool,
 ) -> np.ndarray:
-    if x_validated:
-        try:
-            from datashader_rs._native import _downsample
+    from datashader_rs._native import _downsample
 
-            return _downsample(
-                algorithm,
-                xs,
-                ys,
-                int(n_out),
-                None,
-                True,
-                int(minmax_ratio),
-                bool(parallel),
-                True,
-            )
-        except ImportError:
-            pass
-    ds = _require_rs()
-    return ds(
+    return _downsample(
+        algorithm,
         xs,
         ys,
         int(n_out),
-        algorithm=algorithm,
-        x_range=None,
-        neighbors=True,
-        minmax_ratio=int(minmax_ratio),
-        parallel=bool(parallel),
+        None,
+        True,
+        int(minmax_ratio),
+        bool(parallel),
+        True,
     )
+
+
+def _runs(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Start and end indices of True runs in a 1D boolean mask."""
+    padded = np.empty(len(mask) + 2, dtype=np.bool_)
+    padded[0] = False
+    padded[1:-1] = mask
+    padded[-1] = False
+    edges = np.flatnonzero(padded[1:] != padded[:-1])
+    return edges[0::2], edges[1::2]
 
 
 def _evenly_spaced(k: int, m: int) -> list[int]:
@@ -338,13 +334,10 @@ def _minmax_clean_preserving_edges(
     *,
     minmax_ratio: int,
     parallel: bool,
-    x_validated: bool,
     pin_end_on_single: bool = False,
 ) -> np.ndarray:
     """Pin outer endpoints of a single NaN-free run and run native MinMax on its interior."""
     m = len(ys)
-    if budget <= 0 or m == 0:
-        return np.empty(0, dtype=np.int64)
     if budget >= m:
         return np.arange(base, base + m, dtype=np.int64)
     if budget == 1:
@@ -358,7 +351,6 @@ def _minmax_clean_preserving_edges(
         algorithm="minmax",
         minmax_ratio=minmax_ratio,
         parallel=parallel,
-        x_validated=x_validated,
     )
     parts = [np.array([base], dtype=np.int64)]
     if len(inner) > 0:
@@ -375,7 +367,6 @@ def _downsample_slice_preserving_edges(
     algorithm: str,
     minmax_ratio: int,
     parallel: bool,
-    x_validated: bool = True,
 ) -> np.ndarray:
     """Downsample a pre-windowed slice, pinning run edges for MinMax without bridging NaN gaps.
 
@@ -397,7 +388,6 @@ def _downsample_slice_preserving_edges(
             algorithm=algorithm,
             minmax_ratio=minmax_ratio,
             parallel=parallel,
-            x_validated=x_validated,
         )
 
     is_nan = np.isnan(ys)
@@ -409,48 +399,16 @@ def _downsample_slice_preserving_edges(
             0,
             minmax_ratio=minmax_ratio,
             parallel=parallel,
-            x_validated=x_validated,
         )
 
     finite = ~is_nan
     if not bool(finite.any()):
         return np.empty(0, dtype=np.int64)
 
-    padded = np.empty(win_len + 2, dtype=np.bool_)
-    padded[0] = False
-    padded[1:-1] = finite
-    padded[-1] = False
-    edges = np.flatnonzero(padded[1:] != padded[:-1])
-    starts = edges[0::2]
-    ends = edges[1::2]
-    k = len(starts)
-
-    if k == 1:
-        rs, re = int(starts[0]), int(ends[0])
-        return _minmax_clean_preserving_edges(
-            xs[rs:re],
-            ys[rs:re],
-            n_out,
-            rs,
-            minmax_ratio=minmax_ratio,
-            parallel=parallel,
-            x_validated=x_validated,
-        )
-
-    kept = _kept_run_indices([int(ends[i] - starts[i]) for i in range(k)], n_out)
+    starts, ends = _runs(finite)
+    kept = _kept_run_indices([int(ends[i] - starts[i]) for i in range(len(starts))], n_out)
     starts, ends = starts[kept], ends[kept]
     k = len(kept)
-    if k == 1:
-        rs, re = int(starts[0]), int(ends[0])
-        return _minmax_clean_preserving_edges(
-            xs[rs:re],
-            ys[rs:re],
-            min(n_out, re - rs),
-            rs,
-            minmax_ratio=minmax_ratio,
-            parallel=parallel,
-            x_validated=x_validated,
-        )
 
     run_lens = [int(ends[i] - starts[i]) for i in range(k)]
     alloc = _allocate_run_budgets(run_lens, n_out)
@@ -467,7 +425,6 @@ def _downsample_slice_preserving_edges(
                 rs,
                 minmax_ratio=minmax_ratio,
                 parallel=parallel,
-                x_validated=x_validated,
                 pin_end_on_single=(i == k - 1),
             )
         )
@@ -489,7 +446,6 @@ class CurveDataSource:
         n = len(self.columns[x])
         if any(len(v) != n for v in self.columns.values()):
             raise ValueError("curve column lengths differ")
-        self.rows = n
         self._x_dtype = self.columns[x].dtype
         from datashader_rs.downsample import PreparedX, _check_y_dtype
 
@@ -545,7 +501,6 @@ class CurveDataSource:
             algorithm=algorithm,
             minmax_ratio=minmax_ratio,
             parallel=True,
-            x_validated=True,
         )
         idx = rel + win_start
         return {name: col[idx] for name, col in self.columns.items()}
@@ -654,7 +609,7 @@ class _BinScanTask:
         self.mode = mode  # "minmax", "m4", or "minmax-lttb"
         self.start = start
         self.end = end
-        self.nb_bins = max(1, nb_bins)
+        self.nb_bins = nb_bins
         self.pin_rs = pin_rs
         self.pin_re = pin_re
         self.lttb_budget = lttb_budget
@@ -698,7 +653,7 @@ class _BinScanTask:
         ls = ov_s - b_start
         le = ov_e - b_start
         sub_n = le - ls
-        if self.nb_bins > 1 and self.is_x_bins:
+        if self.is_x_bins:
             self._feed_x_bins(ov_s, bx[ls:le], by[ls:le])
             return
         if self.nb_bins == 1:
@@ -1133,13 +1088,11 @@ class ParquetCurveSource:
         self.points = points
         self.x_col = x
         self.y_col = y
-        self.aliases = dict(aliases or {x: x, y: y})
         # Output column name -> parquet column name.
-        self.out_columns = dict(self.aliases)
+        self.out_columns = dict(aliases or {x: x, y: y})
         if extra_columns:
             self.out_columns.update(extra_columns)
         self.batch_rows = max(1024, int(batch_rows))
-        self.rows = len(points)
         self._x_bounds = self._column_bounds(x)
         self._validate_group_order()
 
@@ -1152,7 +1105,7 @@ class ParquetCurveSource:
         for g in np.flatnonzero(missing & (self.points.group_rows > 0)):
             vals = self.points.read(name, [g])
             if bool(np.any(np.isnan(vals))):
-                raise ValueError("x must be sorted in ascending order without NaN")
+                raise ValueError(_UNSORTED_MSG)
             finite = vals[np.isfinite(vals)]
             if len(finite):
                 bounds[g] = (float(finite.min()), float(finite.max()))
@@ -1166,7 +1119,7 @@ class ParquetCurveSource:
                 continue
             lo, hi = float(xb[g, 0]), float(xb[g, 1])
             if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi and prev_hi <= lo):
-                raise ValueError("x must be sorted in ascending order without NaN")
+                raise ValueError(_UNSORTED_MSG)
             prev_hi = hi
 
     @staticmethod
@@ -1270,47 +1223,22 @@ class ParquetCurveSource:
         self,
         groups: np.ndarray,
         group_offsets: np.ndarray,
+        active_groups: np.ndarray,
         win_start: int,
         win_end: int,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Read ``[win_start, win_end)`` across ``groups``, keeping each ``read()`` within ``batch_rows``."""
-        p = self.points
-        group_rows = p.group_rows[groups]
-        group_ends = group_offsets + group_rows
-        keep = (group_ends > win_start) & (group_offsets < win_end)
-        active_idx = np.flatnonzero(keep)
-        active_groups = groups[active_idx]
-        xs_parts, ys_parts, row_parts = [], [], []
-        prev_last_x = -math.inf
-
-        for batch in p.batches(active_groups, self.batch_rows):
-            bx = np.ascontiguousarray(p.read(self.x_col, batch))
-            by = np.ascontiguousarray(p.read(self.y_col, batch))
-            self._validate_x_chunk(bx)
-            if len(bx) > 0:
-                if float(bx[0]) < prev_last_x:
-                    raise ValueError("x must be sorted in ascending order without NaN")
-                prev_last_x = float(bx[-1])
-
-            # Locate batch's span in groups-relative coordinates and slice to [win_start, win_end).
-            first_pos = int(np.searchsorted(groups, batch[0]))
-            batch_start = int(group_offsets[first_pos])
-            batch_len = len(bx)
-            s = max(0, win_start - batch_start)
-            e = min(batch_len, win_end - batch_start)
-            if s >= e:
-                continue
-            xs_parts.append(bx[s:e])
-            ys_parts.append(by[s:e])
-            b_local = np.arange(s, e, dtype=np.int64)
-            row_parts.append(self._to_file_rows(batch, b_local))
-
+        xs_parts, ys_parts = [], []
+        for _, bx, by in self._iter_window_batches(
+            groups, group_offsets, active_groups, win_start, win_end, validate_x=True
+        ):
+            xs_parts.append(bx)
+            ys_parts.append(by)
         if not xs_parts:
-            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
-        xs = xs_parts[0] if len(xs_parts) == 1 else np.ascontiguousarray(np.concatenate(xs_parts))
-        ys = ys_parts[0] if len(ys_parts) == 1 else np.ascontiguousarray(np.concatenate(ys_parts))
-        rows = row_parts[0] if len(row_parts) == 1 else np.concatenate(row_parts)
-        return xs, ys, rows
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+        xs = np.ascontiguousarray(xs_parts[0] if len(xs_parts) == 1 else np.concatenate(xs_parts))
+        ys = np.ascontiguousarray(ys_parts[0] if len(ys_parts) == 1 else np.concatenate(ys_parts))
+        return xs, ys
 
     def _iter_window_batches(
         self,
@@ -1332,7 +1260,7 @@ class ParquetCurveSource:
                 self._validate_x_chunk(bx_full)
                 if len(bx_full) > 0:
                     if float(bx_full[0]) < prev_last_x:
-                        raise ValueError("x must be sorted in ascending order without NaN")
+                        raise ValueError(_UNSORTED_MSG)
                     prev_last_x = float(bx_full[-1])
             first_pos = int(np.searchsorted(groups, batch[0]))
             batch_start = int(group_offsets[first_pos])
@@ -1371,11 +1299,10 @@ class ParquetCurveSource:
         algorithm: str = "lttb",
         minmax_ratio: int = 4,
     ) -> dict[str, np.ndarray]:
-        _require_rs()
         n_out = _validate_n_out(n_out)
         if algorithm not in ALGORITHMS:
             raise ValueError(f"unknown downsampling algorithm {algorithm!r}")
-        if not isinstance(minmax_ratio, int) or isinstance(minmax_ratio, bool) or minmax_ratio < 1:
+        if not _is_int(minmax_ratio, 1):
             raise ValueError(f"minmax_ratio must be a positive integer, got {minmax_ratio!r}")
         minmax_ratio = _effective_minmax_ratio(n_out, minmax_ratio)
         p = self.points
@@ -1388,8 +1315,12 @@ class ParquetCurveSource:
         if win_len <= 0:
             return {out_name: np.empty(0, dtype=np.float64) for out_name in self.out_columns}
 
+        group_rows = p.group_rows[groups]
+        group_ends = group_offsets + group_rows
+        active_groups = groups[(group_ends > win_start) & (group_offsets < win_end)]
+
         if win_len <= self.batch_rows:
-            xs, ys, file_rows = self._read_window_slice(groups, group_offsets, win_start, win_end)
+            xs, ys = self._read_window_slice(groups, group_offsets, active_groups, win_start, win_end)
             local = _downsample_slice_preserving_edges(
                 xs,
                 ys,
@@ -1397,13 +1328,9 @@ class ParquetCurveSource:
                 algorithm=algorithm,
                 minmax_ratio=minmax_ratio,
                 parallel=True,
-                x_validated=True,
             )
-            return self._gather(xs, ys, local, file_rows[local])
-
-        group_rows = p.group_rows[groups]
-        group_ends = group_offsets + group_rows
-        active_groups = groups[(group_ends > win_start) & (group_offsets < win_end)]
+            file_rows = self._window_offsets_to_file_rows(groups, group_offsets, win_start, local)
+            return self._gather(xs, ys, local, file_rows)
 
         if n_out >= win_len:
             # Validate sortedness across all batches without retaining them, then gather all rows.
@@ -1460,7 +1387,7 @@ class ParquetCurveSource:
         # Budget allocation across the kept runs, matching core.
         k = len(runs)
         run_lens = [r[1] - r[0] for r in runs]
-        alloc = [n_out] if k == 1 else _allocate_run_budgets(run_lens, n_out)
+        alloc = _allocate_run_budgets(run_lens, n_out)
 
         per_run_indices: list[list[int] | None] = [None] * k
         bin_tasks: list[_BinScanTask] = []
@@ -1553,10 +1480,8 @@ class ParquetCurveSource:
 
         # Pass 2: run all bin scans (MinMax, M4, MinMaxLTTB pre-selection) and LTTB bucket averages.
         if bin_tasks or lttb_tasks:
-            try:
-                from datashader_rs._native import _sum4_lanes
-            except ImportError:
-                _sum4_lanes = None
+            from datashader_rs._native import _sum4_lanes
+
             for win_off, bx, by in self._iter_window_batches(
                 groups, group_offsets, active_groups, win_start, win_end, validate_x=False
             ):
@@ -1590,7 +1515,6 @@ class ParquetCurveSource:
                         algorithm="minmax-lttb",
                         minmax_ratio=1,
                         parallel=False,
-                        x_validated=True,
                     )
                     per_run_indices[bt.run_idx] = [int(cand_rel[s]) for s in sub]
 
@@ -1644,13 +1568,7 @@ class ParquetCurveSource:
                     yield cur
                     cur = None
                 continue
-            padded = np.empty(sub_n + 2, dtype=np.bool_)
-            padded[0] = False
-            padded[1:-1] = finite
-            padded[-1] = False
-            edges = np.flatnonzero(padded[1:] != padded[:-1])
-            starts = edges[0::2]
-            ends = edges[1::2]
+            starts, ends = _runs(finite)
             for j in range(len(starts)):
                 a = int(starts[j])
                 b = int(ends[j])
@@ -1685,14 +1603,6 @@ class ParquetCurveSource:
             del bx, by
         if cur is not None:
             yield cur
-
-    def _to_file_rows(self, groups: np.ndarray, local: np.ndarray) -> np.ndarray:
-        p = self.points
-        if len(local) == 0:
-            return np.empty(0, dtype=np.int64)
-        first = np.concatenate([[0], np.cumsum(p.group_rows[groups])[:-1]])
-        g = np.searchsorted(first, local, side="right") - 1
-        return p.group_start[groups][g] + local - first[g]
 
     def _gather(
         self, xs: np.ndarray, ys: np.ndarray, local: np.ndarray, file_rows: np.ndarray
@@ -1784,7 +1694,7 @@ class _CurveWorker:
                         return
                     if rid != c._downsample_latest_id or rgen != c.generation or c.document is not d:
                         return
-                    unlocked = getattr(c, "_downsample_unlocked", None)
+                    unlocked = c._downsample_unlocked
                     ctx = unlocked() if unlocked is not None else nullcontext()
                     with ctx:
                         c.downsample_response = {"id": rid, "generation": rgen, "data": payload}
@@ -1820,7 +1730,7 @@ class DatashaderCurve(Renderer):
     n_out = Nullable(
         Int,
         default=None,
-        help="Target output points (2..16384); None uses the plot inner pixel extent.",
+        help=f"Target output points ({MIN_CURVE_POINTS}..{MAX_CURVE_POINTS}); None uses the plot inner pixel extent.",
     )
     minmax_ratio = Int(default=4, help="Candidate multiplier for minmax-lttb.")
     invert_axes = Bool(
@@ -1842,6 +1752,15 @@ class DatashaderCurve(Renderer):
         help="Set by the server with {id, generation, data}; older ids/generations are dropped.",
     )
 
+    _downsample_callback = None
+    _downsample_background = True
+    _downsample_unlocked = None
+    _downsample_latest_id = -1
+    _downsample_watching = False
+    _worker = None
+    _worker_finalizer = None
+    _watched_sessions = None
+
     def on_downsample_request(self, callback, *, background: bool = True, unlocked=None):
         """Answer browser ``downsample_request`` updates with ``callback(request) -> dict``.
 
@@ -1854,7 +1773,7 @@ class DatashaderCurve(Renderer):
         self._downsample_background = background
         self._downsample_unlocked = unlocked
         self._downsample_latest_id = -1
-        if not getattr(self, "_downsample_watching", False):
+        if not self._downsample_watching:
             self._downsample_watching = True
             self.on_change("downsample_request", lambda attr, old, new: self._answer(new))
         self._watch_session(self.document)
@@ -1873,25 +1792,21 @@ class DatashaderCurve(Renderer):
         super()._detach_document()
 
     def _stop_worker(self):
-        finalizer = getattr(self, "_worker_finalizer", None)
-        if finalizer is not None:
-            finalizer.detach()
+        if self._worker_finalizer is not None:
+            self._worker_finalizer.detach()
             self._worker_finalizer = None
-        worker = getattr(self, "_worker", None)
-        if worker is not None:
-            worker.stop()
+        if self._worker is not None:
+            self._worker.stop()
             self._worker = None
 
     def _watch_session(self, doc):
         if doc is None or doc.session_context is None:
             return
-        watched = getattr(self, "_watched_sessions", None)
-        if watched is None:
-            watched = weakref.WeakSet()
-            self._watched_sessions = watched
-        if doc in watched:
+        if self._watched_sessions is None:
+            self._watched_sessions = weakref.WeakSet()
+        if doc in self._watched_sessions:
             return
-        watched.add(doc)
+        self._watched_sessions.add(doc)
         ctrl_ref = weakref.ref(self)
 
         def destroyed(session_context):
@@ -1902,7 +1817,7 @@ class DatashaderCurve(Renderer):
         doc.on_session_destroyed(destroyed)
 
     def _answer(self, request):
-        callback = getattr(self, "_downsample_callback", None)
+        callback = self._downsample_callback
         if callback is None:
             return
         req = _check_request(request)
@@ -1914,7 +1829,7 @@ class DatashaderCurve(Renderer):
         self._downsample_latest_id = req["id"]
         doc = self.document
         has_session = doc is not None and doc.session_context is not None
-        if getattr(self, "_downsample_background", True) and has_session:
+        if self._downsample_background and has_session:
             self._watch_session(doc)
             self._enqueue_background(req, callback, doc)
         else:
@@ -1927,7 +1842,7 @@ class DatashaderCurve(Renderer):
                 }
 
     def _enqueue_background(self, req: dict, callback, doc):
-        worker = getattr(self, "_worker", None)
+        worker = self._worker
         if worker is None or worker._stop:
             worker = _CurveWorker(self)
             self._worker = worker
@@ -2012,7 +1927,7 @@ def add_curve(
         y0, y1 = _padded_bounds(y0, y1)
         set_range(dep_dim, dep_name, Range1d(y0, y1))
 
-    fallback_px = (getattr(plot, "height", None) if invert_axes else getattr(plot, "width", None)) or 800
+    fallback_px = (plot.height if invert_axes else plot.width) or 800
     init_n = _validate_n_out(n_out, fallback=fallback_px)
     init_data = backend_source.downsample(
         x_range=initial_window,
@@ -2043,5 +1958,4 @@ def add_curve(
         )
 
     controller.on_downsample_request(answer, background=True, unlocked=_panel_unlocked())
-    controller._watch_session(getattr(plot, "document", None))
     return line, controller

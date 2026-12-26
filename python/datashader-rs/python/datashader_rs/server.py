@@ -107,39 +107,7 @@ def backends() -> list[str]:
     return list(_BACKENDS)
 
 
-def _cpu(
-    x,
-    y,
-    *,
-    x_range,
-    y_range,
-    width,
-    height,
-    reduction,
-    values,
-    codes,
-    ncat,
-    origin=None,
-    colors=None,
-):
-    return server_aggregate(
-        x,
-        y,
-        x_range,
-        y_range,
-        width,
-        height,
-        reduction,
-        values,
-        codes,
-        ncat,
-        parallel=True,
-        origin=origin,
-        colors=colors,
-    )
-
-
-register_backend("cpu", _cpu, color_sum=True)
+register_backend("cpu", server_aggregate, color_sum=True)
 
 try:
     from . import gpu as _gpu
@@ -193,19 +161,22 @@ def _origin(origin, x, y) -> tuple[float, float] | None:
     return (ox, oy)
 
 
-def _codes(col: Any) -> tuple[np.ndarray, int]:
-    """int32 category codes and the number of categories from a pandas or Arrow column."""
+def _extract_categories(col: Any) -> tuple[np.ndarray, list] | None:
+    """Raw category codes and labels from a pandas Categorical or Arrow dictionary column, or None."""
     if hasattr(col, "cat"):
         col = col.cat
     if hasattr(col, "codes") and hasattr(col, "categories"):
-        return np.ascontiguousarray(col.codes, dtype=np.int32), len(col.categories)
+        return np.asarray(col.codes), list(col.categories)
+    arrow_type = getattr(col, "type", None)
+    if arrow_type is not None and type(arrow_type).__name__ != "DictionaryType":
+        return None
     if hasattr(col, "combine_chunks"):
         col = col.combine_chunks()
     if hasattr(col, "indices") and hasattr(col, "dictionary"):
         idx = col.indices.to_numpy(zero_copy_only=False)
         idx = np.where(np.isnan(idx), -1, idx) if idx.dtype.kind == "f" else idx
-        return np.ascontiguousarray(idx, dtype=np.int32), len(col.dictionary)
-    raise TypeError("categorical columns must be pandas Categorical or Arrow dictionary arrays")
+        return idx, col.dictionary.to_pylist()
+    return None
 
 
 def aggregate(
@@ -541,12 +512,11 @@ class AggregationService:
         for name, col in columns.items():
             if name in self._values or name in self._categories:
                 raise ValueError(f"column {name!r} is already there")
-            if _is_categorical(col):
-                if hasattr(col, "combine_chunks"):
-                    col = col.combine_chunks()
-                categories[name] = _codes(col)
-                cat = getattr(col, "cat", col)
-                labels[name] = list(cat.categories) if hasattr(cat, "categories") else col.dictionary.to_pylist()
+            cat = _extract_categories(col)
+            if cat is not None:
+                codes, cats = cat
+                categories[name] = (np.ascontiguousarray(codes, dtype=np.int32), len(cats))
+                labels[name] = cats
             else:
                 values[name] = _float_column(col, self.x.dtype)
         for name, arr in [*values.items(), *((k, c) for k, (c, _) in categories.items())]:
@@ -564,22 +534,7 @@ class AggregationService:
 
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
-        values = codes = ncat = None
-        if req.reduction == "count_cat" or req.reduction in MIXING:
-            if req.column not in self._categories:
-                raise ValueError(f"{req.reduction} needs a categorical column, got {req.column!r}")
-            codes, ncat = self._categories[req.column]
-        elif req.column is not None:
-            if req.column not in self._values:
-                raise ValueError(f"unknown values column {req.column!r}")
-            values = self._values[req.column]
-            if self.origin is not None and values.dtype != np.float32:
-                # Converted on first use and kept: the browser holds values as float32.
-                if req.column not in self._binned_values:
-                    self._binned_values[req.column] = values.astype(np.float32)
-                values = self._binned_values[req.column]
-        elif req.reduction != "count":
-            raise ValueError(f"{req.reduction} needs a values column")
+        values, codes, ncat = self._columns_for(req.reduction, req.column)
         x, y, backend = self._bx, self._by, self.backend
         take = None if mask is not None else self._view_rows(req)
         if take is not None:
@@ -593,46 +548,25 @@ class AggregationService:
         # Colour sums made from the points take 4 cells a pixel; other backends make them from
         # the counts. The counts a dense view falls back to hold at least ncat points a pixel,
         # so they are no larger than the columns.
-        sums = (
-            self._summary_reduction(req, ncat) == COLOR_SUM
-            and backend in _COLOR_SUM_BACKENDS
-            and not isinstance(mask, Selection)
-        )
+        summary_red = self._summary_reduction(req, ncat)
+        sums = summary_red == COLOR_SUM and backend in _COLOR_SUM_BACKENDS and not isinstance(mask, Selection)
         cells = req.width * req.height * (4 if sums else ncat or 1)
         if cells > self.max_cells:
             raise ValueError(f"request for {cells} cells exceeds max_cells={self.max_cells}")
-        out = _dispatch(
-            x,
-            y,
+        common = dict(
             x_range=req.x_range,
             y_range=req.y_range,
             width=req.width,
             height=req.height,
-            reduction=self._summary_reduction(req, ncat) or req.reduction,
-            values=values,
             codes=codes,
             ncat=ncat,
             mask=mask,
             backend=backend,
             origin=self.origin,
-            colors=req.color_key,
         )
+        out = _dispatch(x, y, reduction=summary_red or req.reduction, values=values, colors=req.color_key, **common)
         if isinstance(out, CategorySummary) and out.reduction == COLOR_SUM and _sums_need_counts(out.data[0], ncat):
-            out = _dispatch(
-                x,
-                y,
-                x_range=req.x_range,
-                y_range=req.y_range,
-                width=req.width,
-                height=req.height,
-                reduction="count_cat",
-                values=None,
-                codes=codes,
-                ncat=ncat,
-                mask=mask,
-                backend=backend,
-                origin=self.origin,
-            )
+            out = _dispatch(x, y, reduction="count_cat", values=None, **common)
         return out
 
     @staticmethod
@@ -656,17 +590,7 @@ class AggregationService:
         if self._index is None or self.index_share == 0:
             return None
         limit = int(len(self) * self.index_share)
-        # Widened by a pixel and by the rounding of float32 offsets: with an origin, points are
-        # binned from their offsets, which can bring a point just outside the view onto it.
-        (x0, x1), (y0, y1) = sorted(req.x_range), sorted(req.y_range)
-        ox, oy = self.origin or (0.0, 0.0)
-
-        def pad(lo, hi, n, o):
-            ulp = np.spacing(np.float32(max(abs(lo - o), abs(hi - o))))
-            return max((hi - lo) / n, 4.0 * float(ulp))
-
-        px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
-        box = ((x0 - px, x1 + px), (y0 - py, y1 + py))
+        box = _view_box(req, self.origin)
         if isinstance(self._index, HilbertIndex):
             cover = self._index.cover_box(*box)
             if int((cover[:, 1] - cover[:, 0]).sum()) > limit:
@@ -703,15 +627,8 @@ class AggregationService:
 
     def _encode(self, agg, req: AggregateRequest, x_range, y_range) -> bytes:
         codec = self._codec_for(req)
-        wanted = None if isinstance(agg, CategorySummary) else self._summary_reduction(req, agg.shape[-1])
-        if wanted == COLOR_SUM:
-            counts = np.ascontiguousarray(agg, dtype=np.uint32)
-            sums = color_sum(counts, req.color_key[: counts.shape[2]])
-            if not _sums_need_counts(sums[0], counts.shape[2]):
-                agg = CategorySummary(sums, COLOR_SUM, counts.shape[2])
-        elif wanted is not None:
-            counts = np.ascontiguousarray(agg, dtype=np.uint32)
-            agg = CategorySummary(summary(counts, req.summary), wanted, counts.shape[2])
+        if not isinstance(agg, CategorySummary):
+            agg = _summarize(agg, req, agg.shape[-1])
         if isinstance(agg, CategorySummary):
             return encode_aggregate(
                 np.ascontiguousarray(agg.data, dtype=np.uint32),
@@ -737,21 +654,24 @@ class AggregationService:
 
     def _columns_for(self, reduction: str, column: str | None):
         """The binned values or codes a reduction reads: ``(values, codes, ncat)``."""
-        if reduction == "count_cat":
+        if reduction == "count_cat" or reduction in MIXING:
             if column not in self._categories:
-                raise ValueError(f"count_cat needs a categorical column, got {column!r}")
+                raise ValueError(f"{reduction} needs a categorical column, got {column!r}")
             codes, ncat = self._categories[column]
-            return None, np.ascontiguousarray(codes, dtype=np.int32), ncat
-        if column is None:
-            if reduction != "count":
-                raise ValueError(f"{reduction} needs a values column")
-            return None, None, None
-        if column not in self._values:
-            raise ValueError(f"unknown values column {column!r}")
-        values = self._values[column]
-        if self.origin is not None and values.dtype != np.float32:
-            values = values.astype(np.float32)
-        return values, None, None
+            return None, codes, ncat
+        if column is not None:
+            if column not in self._values:
+                raise ValueError(f"unknown values column {column!r}")
+            values = self._values[column]
+            if self.origin is not None and values.dtype != np.float32:
+                # Converted on first use and kept: the browser holds values as float32.
+                if column not in self._binned_values:
+                    self._binned_values[column] = values.astype(np.float32)
+                values = self._binned_values[column]
+            return values, None, None
+        if reduction != "count":
+            raise ValueError(f"{reduction} needs a values column")
+        return None, None, None
 
     def pyramid(self, reduction: str, column: str | None = None, *, build: bool = True) -> Pyramid | None:
         """The aggregate pyramid (`Pyramid`) of a reduction, built on first use and kept.
@@ -826,8 +746,6 @@ class AggregationService:
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget) -> Pyramid:
         """Builds the pyramid of ``reduction`` over the binned columns in ``budget`` bytes."""
-        if self.origin is not None and values is not None and values.dtype != self._bx.dtype:
-            values = values.astype(self._bx.dtype)
         return Pyramid(self._bx, self._by, reduction, values=values, codes=codes, ncat=ncat, budget=budget)
 
     def preview(
@@ -989,25 +907,22 @@ class AggregationService:
         if column not in self._categories:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         codes, ncat = self._categories[column]
-        x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
-        y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
-        width, height = int(request["width"]), int(request["height"])
-        col, row = int(request["col"]), int(request["row"])
+        x_range, y_range, width, height, col, row, pixel = _pixel_request(request)
         x, y = self._bx, self._by
         if self._index is not None:
-            px0 = x_range[0] + (x_range[1] - x_range[0]) * col / width
-            py0 = y_range[0] + (y_range[1] - y_range[0]) * row / height
-            pixel = AggregateRequest(
-                x_range=(px0, px0 + (x_range[1] - x_range[0]) / width),
-                y_range=(py0, py0 + (y_range[1] - y_range[0]) / height),
-                width=1,
-                height=1,
-            )
             take = self._view_rows(pixel)
             if take is not None:
                 x, y, codes = take(x), take(y), take(codes)
         counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
+
+    def _nearest(self, request: Mapping[str, Any]) -> np.ndarray:
+        return self.index.nearest(
+            float(request["x"]),
+            float(request["y"]),
+            int(request.get("k", 1)),
+            request.get("max_dist"),
+        )
 
     def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """The ``k`` rows nearest to ``(x, y)`` within ``max_dist``, with their column values.
@@ -1017,13 +932,7 @@ class AggregationService:
         {column: [...]}}``, nearest first; ``columns`` may name ``x``, ``y``, values columns
         and categorical columns (as integer codes). Unknown columns are left out.
         """
-        rows = self.index.nearest(
-            float(request["x"]),
-            float(request["y"]),
-            int(request.get("k", 1)),
-            request.get("max_dist"),
-        )
-        rows = rows.astype(np.int64)
+        rows = self._nearest(request).astype(np.int64)
         cols = {
             "x": self.x,
             "y": self.y,
@@ -1032,6 +941,50 @@ class AggregationService:
         }
         data = {c: cols[c][rows].tolist() for c in request.get("columns") or () if c in cols}
         return {"rows": rows.tolist(), "data": data}
+
+
+def _view_box(
+    req: AggregateRequest, origin: tuple[float, float] | None
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    # Widened by a pixel and by the rounding of float32 offsets: with an origin, points are
+    # binned from their offsets, which can bring a point just outside the view onto it.
+    (x0, x1), (y0, y1) = sorted(req.x_range), sorted(req.y_range)
+    ox, oy = origin or (0.0, 0.0)
+
+    def pad(lo, hi, n, o):
+        ulp = np.spacing(np.float32(max(abs(lo - o), abs(hi - o))))
+        return max((hi - lo) / n, 4.0 * float(ulp))
+
+    px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
+    return ((x0 - px, x1 + px), (y0 - py, y1 + py))
+
+
+def _summarize(counts: np.ndarray, req: AggregateRequest, ncat: int) -> np.ndarray | CategorySummary:
+    wanted = AggregationService._summary_reduction(req, ncat)
+    if wanted == COLOR_SUM:
+        counts = np.ascontiguousarray(counts, dtype=np.uint32)
+        sums = color_sum(counts, req.color_key[:ncat])
+        return counts if _sums_need_counts(sums[0], ncat) else CategorySummary(sums, wanted, ncat)
+    if wanted is not None:
+        counts = np.ascontiguousarray(counts, dtype=np.uint32)
+        return CategorySummary(summary(counts, req.summary), wanted, ncat)
+    return counts
+
+
+def _pixel_request(request: Mapping[str, Any]):
+    x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
+    y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
+    width, height = int(request["width"]), int(request["height"])
+    col, row = int(request["col"]), int(request["row"])
+    px0 = x_range[0] + (x_range[1] - x_range[0]) * col / width
+    py0 = y_range[0] + (y_range[1] - y_range[0]) * row / height
+    pixel = AggregateRequest(
+        x_range=(px0, px0 + (x_range[1] - x_range[0]) / width),
+        y_range=(py0, py0 + (y_range[1] - y_range[0]) / height),
+        width=1,
+        height=1,
+    )
+    return x_range, y_range, width, height, col, row, pixel
 
 
 def _sums_need_counts(totals: np.ndarray, ncat: int) -> bool:
@@ -1048,13 +1001,3 @@ def _take_ranges(col: np.ndarray, ranges: np.ndarray) -> np.ndarray:
     if len(ranges) == 0:
         return col[:0]
     return np.concatenate([col[int(a) : int(b)] for a, b in ranges])
-
-
-def _is_categorical(col: Any) -> bool:
-    dtype = getattr(col, "dtype", None)
-    if dtype is not None and str(dtype) == "category":
-        return True
-    if hasattr(col, "codes") and hasattr(col, "categories"):
-        return True
-    arrow_type = getattr(col, "type", None)
-    return arrow_type is not None and type(arrow_type).__name__ == "DictionaryType"

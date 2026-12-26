@@ -19,7 +19,7 @@ import math
 import numpy as np
 
 from .renderer import categorical_codes
-from .resolver import DEFAULT_LIMITS, resolve_for
+from .resolver import DEFAULT_LIMITS, client_budget, resolve_for
 
 log = logging.getLogger(__name__)
 
@@ -111,17 +111,21 @@ def _service(renderer, columns, names, origin):
     return AggregationService(columns[renderer.x], columns[renderer.y], extra, value_dtype="float32", origin=origin)
 
 
-def _service_aggregate(renderer, columns, names, origin):
-    """An aggregate callback on ``datashader_rs.AggregationService`` over ``columns``."""
-    service = _service(renderer, columns, names, origin)
-    return lambda cols, request: service.handle(request)
+def _init_origin(renderer, xr, yr):
+    """Initialise ``renderer.origin`` and ``renderer.data_bounds`` from finite coordinate spans."""
+    if renderer.origin is not None:
+        origin = tuple(renderer.origin)
+    else:
+        origin = None if xr is None or yr is None else (xr[0], yr[0])
+        renderer.origin = origin
+    if renderer.data_bounds is None and xr is not None and yr is not None:
+        renderer.data_bounds = (*xr, *yr)
+    return origin
 
 
 def extra_bytes_per_row(renderer, columns, limits=DEFAULT_LIMITS) -> int:
     """Bytes per row ``columns`` take beyond what the resolver assumes for the renderer's reduction."""
-    assumed = 2 * limits.coordinate_bytes
-    assumed += limits.value_bytes * (renderer.agg in ("sum", "mean", "min", "max"))
-    assumed += limits.code_bytes * (renderer.agg in ("count_cat", "entropy", "purity"))
+    assumed = client_budget(None, renderer.agg, limits=limits).transfer_bytes_per_row
     sent = sum(col.dtype.itemsize for col in columns.values())
     return max(sent - assumed, 0)
 
@@ -179,14 +183,11 @@ class ProgressiveStart:
         self.state = "server"
         self.sent = 0
         xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
-        if renderer.origin is not None:
-            self.origin = tuple(renderer.origin)
-        else:
-            self.origin = None if xr is None or yr is None else (xr[0], yr[0])
-            renderer.origin = self.origin
-        if renderer.data_bounds is None and xr is not None and yr is not None:
-            renderer.data_bounds = (*xr, *yr)
-        self._aggregate = aggregate or _service_aggregate(renderer, self.columns, names, self.origin)
+        self.origin = _init_origin(renderer, xr, yr)
+        if aggregate is None:
+            service = _service(renderer, self.columns, names, self.origin)
+            aggregate = lambda cols, request: service.handle(request)  # noqa: E731
+        self._aggregate = aggregate
         renderer.source.data = {k: v[:0] for k, v in self.columns.items()}
         renderer.aggregation = "server"
         renderer.on_aggregate_request(self._answer)
@@ -208,7 +209,7 @@ class ProgressiveStart:
             return
         for attr, callback in self._watchers.items():
             self.renderer.remove_on_change(attr, callback)
-        if getattr(self.renderer, "_aggregate_callback", None) == self._answer:
+        if self.renderer._aggregate_callback == self._answer:
             self.renderer._aggregate_callback = None
         self.state = "closed"
 

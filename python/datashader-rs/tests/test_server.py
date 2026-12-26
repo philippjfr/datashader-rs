@@ -139,7 +139,7 @@ def sums_request(width=400, height=270, **kw):
 @pytest.mark.parametrize("backend", ["cpu", "counts"])
 def test_service_color_sums(df, origin, backend):
     # "counts" stands for a backend without its own colour sums: they are made from its count_cat.
-    server.register_backend("counts", server._cpu)
+    server.register_backend("counts", server.server_aggregate)
     svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, origin=origin, backend=backend)
     req = sums_request()
     counts = svc.aggregate({**req, "summary": None})
@@ -176,7 +176,7 @@ def test_color_sums_count_four_cells_a_pixel(df):
     assert header["reduction"] == "color_sum"
     with pytest.raises(ValueError, match="max_cells"):
         svc.handle({**sums_request(), "summary": None})
-    server.register_backend("counts", server._cpu)
+    server.register_backend("counts", server.server_aggregate)
     svc.backend = "counts"
     with pytest.raises(ValueError, match="max_cells"):
         svc.handle(sums_request())
