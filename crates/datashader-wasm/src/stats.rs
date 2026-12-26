@@ -2,11 +2,12 @@
 //! histograms and per-pixel aggregates of the selection.
 
 use datashader_core::selection::{self as core, Column};
+use datashader_core::Output;
 use js_sys::{Float64Array, Object, Reflect};
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    cells_f32, cells_f64, core_err, js_err, to_usize, Coords, Points, Selection,
+    cells_f32, cells_f64, err, js_err, set_prop, to_usize, Agg, Coords, Points, Selection,
     DEFAULT_MEMORY_LIMIT,
 };
 
@@ -47,7 +48,7 @@ impl Histogram {
             self.weights.as_deref(),
             false,
         )
-        .map_err(|e| js_err(core_err(e)))?;
+        .map_err(err)?;
         Ok(h.counts
             .into_iter()
             .map(f64::from)
@@ -57,7 +58,7 @@ impl Histogram {
 }
 
 /// One stored column, borrowed with its type.
-enum Col<'a> {
+pub(crate) enum Col<'a> {
     F32(&'a [f32]),
     F64(&'a [f64]),
     I32(&'a [i32]),
@@ -65,7 +66,7 @@ enum Col<'a> {
 
 impl Points {
     /// The column named `column` and the origin its stored values are offsets from.
-    fn column(&self, column: &str) -> Result<(Col<'_>, f64), JsError> {
+    pub(crate) fn column(&self, column: &str) -> Result<(Col<'_>, f64), JsError> {
         let missing = |what: &str| js_err(format!("these points were created without {what}"));
         Ok(match (column, &self.coords) {
             ("x", Coords::F32(c)) => (Col::F32(&c.x), self.origin_x),
@@ -94,7 +95,7 @@ impl Points {
 }
 
 fn stats_of<T: Column>(v: &[T], s: &Selection) -> Result<core::ColumnStats, JsError> {
-    core::column_stats(v, &s.0, false).map_err(|e| js_err(core_err(e)))
+    core::column_stats(v, &s.0, false).map_err(err)
 }
 
 fn histogram_of<T: Column>(
@@ -103,24 +104,24 @@ fn histogram_of<T: Column>(
     bins: usize,
     range: (f64, f64),
 ) -> Result<Vec<u64>, JsError> {
-    core::histogram(v, &s.0, bins, range, false).map_err(|e| js_err(core_err(e)))
+    core::histogram(v, &s.0, bins, range, false).map_err(err)
 }
 
 fn quantiles_of<T: Column>(v: &[T], s: &Selection, qs: &[f64]) -> Result<Vec<f64>, JsError> {
-    core::quantiles(v, &s.0, qs, false).map_err(|e| js_err(core_err(e)))
+    core::quantiles(v, &s.0, qs, false).map_err(err)
 }
 
-fn set(o: &Object, key: &str, v: f64) -> Result<(), JsError> {
-    Reflect::set(o, &key.into(), &v.into())
-        .map(|_| ())
-        .map_err(|_| JsError::new("Reflect.set failed"))
+fn span_of<T: Column>(
+    v: &[T],
+    s: &Selection,
+    percentiles: (f64, f64),
+) -> Result<Option<(f64, f64)>, JsError> {
+    core::percentile_span(v, &s.0, percentiles, false).map_err(err)
 }
 
 fn counts_array(counts: &[u64]) -> Float64Array {
     let v: Vec<f64> = counts.iter().map(|&c| c as f64).collect();
-    let out = Float64Array::new_with_length(v.len() as u32);
-    out.copy_from(&v);
-    out
+    Float64Array::from(&v[..])
 }
 
 #[wasm_bindgen]
@@ -141,12 +142,12 @@ impl Points {
             Col::I32(v) => stats_of(v, selection)?,
         };
         let o = Object::new();
-        set(&o, "count", s.count as f64)?;
-        set(&o, "nanCount", s.nan_count as f64)?;
-        set(&o, "sum", s.sum + origin * s.count as f64)?;
-        set(&o, "mean", s.mean() + origin)?;
-        set(&o, "min", s.min + origin)?;
-        set(&o, "max", s.max + origin)?;
+        set_prop(&o, "count", s.count as f64)?;
+        set_prop(&o, "nanCount", s.nan_count as f64)?;
+        set_prop(&o, "sum", s.sum + origin * s.count as f64)?;
+        set_prop(&o, "mean", s.mean() + origin)?;
+        set_prop(&o, "min", s.min + origin)?;
+        set_prop(&o, "max", s.max + origin)?;
         Ok(o)
     }
 
@@ -161,16 +162,13 @@ impl Points {
         selection: &Selection,
     ) -> Result<Float64Array, JsError> {
         let (col, origin) = self.column(column)?;
-        let s = selection;
         let mut q = match col {
-            Col::F32(v) => quantiles_of(v, s, qs)?,
-            Col::F64(v) => quantiles_of(v, s, qs)?,
-            Col::I32(v) => quantiles_of(v, s, qs)?,
+            Col::F32(v) => quantiles_of(v, selection, qs)?,
+            Col::F64(v) => quantiles_of(v, selection, qs)?,
+            Col::I32(v) => quantiles_of(v, selection, qs)?,
         };
         q.iter_mut().for_each(|v| *v += origin);
-        let out = Float64Array::new_with_length(q.len() as u32);
-        out.copy_from(&q);
-        Ok(out)
+        Ok(Float64Array::from(&q[..]))
     }
 
     /// A robust colour span `[lo, hi]` for `shade`: the percentiles `lo` and `hi` (0 to 100)
@@ -185,17 +183,22 @@ impl Points {
         hi: f64,
         selection: &Selection,
     ) -> Result<JsValue, JsError> {
-        if !((0.0..=100.0).contains(&lo) && (0.0..=100.0).contains(&hi) && lo <= hi) {
-            return Err(js_err(
-                "percentiles must be between 0 and 100 with lo <= hi".into(),
-            ));
-        }
-        let q = self.quantiles(column, &[lo / 100.0, hi / 100.0], selection)?;
-        let (a, b) = (q.get_index(0), q.get_index(1));
-        Ok(if a.is_finite() && b.is_finite() {
-            js_sys::Array::of2(&a.into(), &b.into()).into()
-        } else {
-            JsValue::UNDEFINED
+        let (col, origin) = self.column(column)?;
+        let span = match col {
+            Col::F32(v) => span_of(v, selection, (lo, hi))?,
+            Col::F64(v) => span_of(v, selection, (lo, hi))?,
+            Col::I32(v) => span_of(v, selection, (lo, hi))?,
+        };
+        Ok(match span {
+            Some((a, b)) => {
+                let (a, b) = (a + origin, b + origin);
+                if a.is_finite() && b.is_finite() {
+                    js_sys::Array::of2(&a.into(), &b.into()).into()
+                } else {
+                    JsValue::UNDEFINED
+                }
+            }
+            None => JsValue::UNDEFINED,
         })
     }
 
@@ -207,8 +210,7 @@ impl Points {
             .codes
             .as_deref()
             .ok_or_else(|| js_err("these points were created without categories".into()))?;
-        let counts = core::category_counts(codes, self.ncat, &selection.0, false)
-            .map_err(|e| js_err(core_err(e)))?;
+        let counts = core::category_counts(codes, self.ncat, &selection.0, false).map_err(err)?;
         Ok(counts_array(&counts))
     }
 
@@ -258,12 +260,10 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells = self.aggregate_cells(
-            agg,
-            x_min,
-            x_max,
-            y_min,
-            y_max,
+        let parsed = Agg::parse(agg).map_err(js_err)?;
+        let cells = self.aggregate_agg(
+            parsed,
+            [x_min, x_max, y_min, y_max],
             width,
             height,
             memory_limit,
@@ -289,7 +289,7 @@ impl Points {
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
         let cells = self.aggregate_agg(
-            crate::Agg::CountSplit,
+            Agg::CountSplit,
             [x_min, x_max, y_min, y_max],
             width,
             height,
@@ -317,12 +317,10 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells = self.aggregate_cells(
-            agg,
-            x_min,
-            x_max,
-            y_min,
-            y_max,
+        let parsed = Agg::parse(agg).map_err(js_err)?;
+        let cells = self.aggregate_agg(
+            parsed,
+            [x_min, x_max, y_min, y_max],
             width,
             height,
             memory_limit,
@@ -387,11 +385,8 @@ impl Points {
 }
 
 /// Copies `cells` into the typed array `out`, narrowing float64 values for a Float32Array.
-fn write_cells(out: &JsValue, agg: &str, cells: crate::Cells) -> Result<(), JsError> {
-    let len = match &cells {
-        crate::Cells::U32(v) => v.len(),
-        crate::Cells::F64(v) => v.len(),
-    };
+fn write_cells(out: &JsValue, agg: &str, cells: Output) -> Result<(), JsError> {
+    let len = cells.len();
     let out_len = Reflect::get(out, &"length".into())
         .ok()
         .and_then(|l| l.as_f64());
@@ -401,11 +396,11 @@ fn write_cells(out: &JsValue, agg: &str, cells: crate::Cells) -> Result<(), JsEr
         )));
     }
     match cells {
-        crate::Cells::U32(v) => out
+        Output::U32(v) => out
             .dyn_ref::<js_sys::Uint32Array>()
             .ok_or_else(|| js_err(format!("agg '{agg}' needs a Uint32Array")))?
             .copy_from(&v),
-        crate::Cells::F64(v) => {
+        Output::F64(v) => {
             if let Some(a) = out.dyn_ref::<Float64Array>() {
                 a.copy_from(&v);
             } else if let Some(a) = out.dyn_ref::<js_sys::Float32Array>() {
@@ -423,9 +418,9 @@ fn write_cells(out: &JsValue, agg: &str, cells: crate::Cells) -> Result<(), JsEr
 
 #[cfg(test)]
 mod tests {
-    use crate::{Agg, Cells, Dtype, Points};
+    use crate::{Agg, Dtype, Points};
     use datashader_core::selection::Selection;
-    use datashader_core::Reduction;
+    use datashader_core::{Output, Reduction};
 
     #[test]
     fn selected_run_matches_subset() {
@@ -436,6 +431,7 @@ mod tests {
         let sel = Selection::from_indices(n, &[1, 5, 64, 65, 500, 999]).unwrap();
         let rows: Vec<usize> = sel.iter().map(|i| i as usize).collect();
         let pick = |a: &[f64]| rows.iter().map(|&i| a[i]).collect::<Vec<_>>();
+        let (xr, yr) = ((1e6, 1e6 + 1.0), (0.0, 1.0));
         for dtype in [Dtype::F32, Dtype::F64] {
             let mut all = Points::try_new(n, dtype, true, 0).unwrap();
             let mut sub = Points::try_new(rows.len(), dtype, true, 0).unwrap();
@@ -449,23 +445,23 @@ mod tests {
             sub.write_coords(1, &pick(&y), 0).unwrap();
             sub.write_values(&pick(&v), 0).unwrap();
             for r in Reduction::ALL {
-                let (xr, yr) = ((1e6, 1e6 + 1.0), (0.0, 1.0));
                 let got = all
                     .run_selected(Agg::Reduce(r), Some(&sel), xr, yr, 8, 6, 1e9)
                     .unwrap();
-                let want = sub.run(Agg::Reduce(r), xr, yr, 8, 6, 1e9).unwrap();
-                let bits = |c: &Cells| match c {
-                    Cells::U32(v) => v.iter().map(|&x| x as u64).collect::<Vec<_>>(),
-                    Cells::F64(v) => v.iter().map(|x| x.to_bits()).collect(),
+                let want = sub
+                    .run_selected(Agg::Reduce(r), None, xr, yr, 8, 6, 1e9)
+                    .unwrap();
+                let bits = |c: &Output| match c {
+                    Output::U32(v) => v.iter().map(|&x| x as u64).collect::<Vec<_>>(),
+                    Output::F64(v) => v.iter().map(|x| x.to_bits()).collect(),
                 };
                 assert_eq!(bits(&got), bits(&want), "{dtype:?} {r}");
-                if let Cells::U32(c) = got {
+                if let Output::U32(c) = got {
                     assert_eq!(c.iter().sum::<u32>(), 6);
                 }
             }
-            let (xr, yr) = ((1e6, 1e6 + 1.0), (0.0, 1.0));
             let split = all.run_selected(Agg::CountSplit, Some(&sel), xr, yr, 8, 6, 1e9);
-            let Cells::U32(split) = split.unwrap() else {
+            let Output::U32(split) = split.unwrap() else {
                 panic!("count_split gives counts")
             };
             let count = |s: &Selection| match all.run_selected(
@@ -477,7 +473,7 @@ mod tests {
                 6,
                 1e9,
             ) {
-                Ok(Cells::U32(c)) => c,
+                Ok(Output::U32(c)) => c,
                 _ => panic!("count gives counts"),
             };
             let (on, off) = (count(&sel), count(&sel.not()));
@@ -488,7 +484,9 @@ mod tests {
                     "{dtype:?}"
                 );
             }
-            assert!(all.run(Agg::CountSplit, xr, yr, 8, 6, 1e9).is_err());
+            assert!(all
+                .run_selected(Agg::CountSplit, None, xr, yr, 8, 6, 1e9)
+                .is_err());
         }
     }
 }

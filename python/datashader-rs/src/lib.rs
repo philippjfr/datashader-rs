@@ -22,9 +22,12 @@ mod selection;
 mod server;
 mod stats;
 
-use columns::{with_floats, Column};
+use columns::{grid3, with_floats, Column};
 use datashader_core::mixing::SummaryKind;
-use datashader_core::{Canvas, Error, Mixing, Options, Output, Reduction, Strategy};
+use datashader_core::{
+    Canvas, CategoricalGrid, Error, Float, Mixing, Options, Output, Reduction, Strategy,
+};
+use numpy::ndarray::IntoDimension;
 use numpy::{
     PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray3, PyReadwriteArray1,
     PyUntypedArrayMethods,
@@ -44,15 +47,55 @@ fn reduction(name: &str) -> PyResult<Reduction> {
     name.parse().map_err(value_error)
 }
 
-pub(crate) fn grid_to_numpy<'py>(
+pub(crate) fn grid_to_numpy<'py, D: IntoDimension>(
     py: Python<'py>,
     out: Output,
-    shape: [usize; 2],
+    shape: D,
 ) -> PyResult<Bound<'py, PyAny>> {
     Ok(match out {
         Output::U32(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
         Output::F64(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
     })
+}
+
+pub(crate) fn count_cat_sel<T: Float>(
+    xs: &[T],
+    ys: &[T],
+    cs: &[i32],
+    ncat: usize,
+    sel: Option<&datashader_core::selection::Selection>,
+    canvas: &Canvas,
+    options: &Options,
+) -> Result<CategoricalGrid, Error> {
+    match sel {
+        Some(s) => {
+            datashader_core::selection::count_cat_selected(xs, ys, cs, ncat, s, canvas, options)
+        }
+        None => datashader_core::count_cat(xs, ys, cs, ncat, canvas, options),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_cat_grid<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
+    codes: PyReadonlyArray1<'py, i32>,
+    ncat: usize,
+    canvas: &Canvas,
+    parallel: bool,
+    selection: Option<PyRef<'py, selection::Selection>>,
+) -> PyResult<CategoricalGrid> {
+    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let cs = codes.as_slice()?;
+    let options = Options {
+        parallel,
+        ..Options::default()
+    };
+    let sel = selection.as_deref().map(|s| &s.0);
+    with_floats!((&cx, &cy, None), |xs, ys, _vs| py
+        .detach(|| count_cat_sel(xs, ys, cs, ncat, sel, canvas, &options)))
+    .map_err(value_error)
 }
 
 /// Aggregate 2D points onto a `(height, width)` grid like `ds.Canvas.points`.
@@ -121,20 +164,7 @@ fn points_count_cat<'py>(
     selection: Option<PyRef<'py, selection::Selection>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
-    let cs = codes.as_slice()?;
-    let options = Options {
-        parallel,
-        ..Options::default()
-    };
-    let sel = selection.as_deref().map(|s| &s.0);
-    let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| match sel {
-        Some(s) => {
-            datashader_core::selection::count_cat_selected(xs, ys, cs, ncat, s, &canvas, &options)
-        }
-        None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
-    }))
-    .map_err(value_error)?;
+    let grid = count_cat_grid(py, x, y, codes, ncat, &canvas, parallel, selection)?;
     let shape = grid.shape();
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
@@ -155,19 +185,11 @@ fn mixing<'py>(
     measure: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let m = mixing_measure(measure)?;
-    let [h, w, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
-    let owned;
-    let data = match counts.as_slice() {
-        Ok(s) => s,
-        Err(_) => {
-            owned = counts.as_array().iter().copied().collect::<Vec<u32>>();
-            &owned[..]
-        }
-    };
+    let ([h, w, ncat], data) = grid3(&counts);
     let out = if ncat == 0 {
         vec![f64::NAN; h * w]
     } else {
-        py.detach(|| m.cells(data, ncat)).map_err(value_error)?
+        py.detach(|| m.cells(&data, ncat)).map_err(value_error)?
     };
     Ok(PyArray1::from_vec(py, out).reshape([h, w])?.into_any())
 }
@@ -196,17 +218,9 @@ fn summary<'py>(
     kind: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let kind = summary_kind(kind)?;
-    let [h, w, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
-    let owned;
-    let data = match counts.as_slice() {
-        Ok(s) => s,
-        Err(_) => {
-            owned = counts.as_array().iter().copied().collect::<Vec<u32>>();
-            &owned[..]
-        }
-    };
+    let ([h, w, ncat], data) = grid3(&counts);
     let out = py
-        .detach(|| datashader_core::mixing::summary(data, ncat, kind, true))
+        .detach(|| datashader_core::mixing::summary(&data, ncat, kind, true))
         .map_err(value_error)?;
     Ok(PyArray1::from_vec(py, out)
         .reshape([kind.planes(), h, w])?
@@ -259,23 +273,8 @@ fn points_mixing<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let m = mixing_measure(measure)?;
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
-    let cs = codes.as_slice()?;
-    let options = Options {
-        parallel,
-        ..Options::default()
-    };
-    let sel = selection.as_deref().map(|s| &s.0);
-    let grid = with_floats!((&cx, &cy, None), |xs, ys, _vs| py.detach(|| {
-        match sel {
-            Some(s) => datashader_core::selection::count_cat_selected(
-                xs, ys, cs, ncat, s, &canvas, &options,
-            ),
-            None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
-        }
-        .map(|g| g.mixing(m))
-    }))
-    .map_err(value_error)?;
+    let counts = count_cat_grid(py, x, y, codes, ncat, &canvas, parallel, selection)?;
+    let grid = py.detach(|| counts.mixing(m));
     let shape = grid.shape();
     grid_to_numpy(py, grid.data, shape)
 }

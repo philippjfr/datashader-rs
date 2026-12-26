@@ -10,7 +10,7 @@ The WGSL kernels of datashader-rs's GPU paths, written once for two hosts: [data
 | `src/select.wgsl` | `select_box`, `select_radius`, `select_polygon` | rows inside a box, circle or polygon into a selection bitmask |
 | `src/spread.wgsl` | `spread`, `density`, `choose_px`, `present` | spread, dynspread, background and present |
 
-Sizes are WGSL `const`s and the workgroup size of the aggregation kernels is an `override`, so the files are valid WGSL as they stand. The one substitution left is the present pass's storage texture format, which is part of the texture's type (`spread_for_format`).
+Sizes are WGSL `const`s, so the files are valid WGSL as they stand. The one substitution left is the present pass's storage texture format, which is part of the texture's type (`SPREAD_TEXTURE_DECL`).
 
 `cargo test -p datashader-wgsl` validates every file with naga and checks that `js/datashader-js/src/wgsl.js`, the module datashader-js imports, is up to date. After editing a shader, regenerate it:
 

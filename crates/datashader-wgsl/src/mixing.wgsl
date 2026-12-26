@@ -16,10 +16,10 @@ struct MP {
 @group(0) @binding(1) var<storage, read> counts: array<u32>;
 @group(0) @binding(2) var<storage, read_write> res: array<u32>;
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 // Bound on the category loops; hosts cap ncat far below it.
 const MIX_MAX_CATEGORIES: u32 = 65536u;
-const ENTROPY_SCALE: f32 = 4095.0;
+const ENTROPY_SCALE: u32 = 4095u;
 
 @compute @workgroup_size(WORKGROUP)
 fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -80,7 +80,7 @@ fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
   }
   if (summary) {
     res[i] = total;
-    res[M.n + i] = u32(floor(e * ENTROPY_SCALE + 0.5));
+    res[M.n + i] = u32(floor(e * f32(ENTROPY_SCALE) + 0.5));
     return;
   }
   res[i] = bitcast<u32>(e);

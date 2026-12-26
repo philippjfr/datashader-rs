@@ -1,12 +1,54 @@
 //! PyO3 bindings for regular-grid raster resampling (`datashader_core::raster`).
 
-use datashader_core::raster::{Downsample, RasterOptions, Upsample};
-use datashader_core::Canvas;
+use datashader_core::raster::{Downsample, RasterGrid, RasterOptions, Upsample};
+use datashader_core::{Canvas, Float};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::value_error;
+
+fn finish<'py, T: numpy::Element>(
+    py: Python<'py>,
+    grid: RasterGrid<T>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let shape = grid.shape();
+    Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
+}
+
+fn extract_2d<'a, T: numpy::Element>(
+    arr: &'a PyReadonlyArray2<'_, T>,
+) -> PyResult<(usize, usize, &'a [T])> {
+    let [src_h, src_w] = <[usize; 2]>::try_from(arr.shape()).expect("2-d array");
+    let slice = arr
+        .as_slice()
+        .map_err(|_| PyValueError::new_err("src must be C-contiguous"))?;
+    Ok((src_h, src_w, slice))
+}
+
+fn run_resample<'py, T: Float + numpy::Element>(
+    py: Python<'py>,
+    arr: PyReadonlyArray2<'py, T>,
+    src_ranges: ((f64, f64), (f64, f64)),
+    canvas: &Canvas,
+    options: &RasterOptions,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (src_h, src_w, slice) = extract_2d(&arr)?;
+    let grid = py
+        .detach(|| {
+            datashader_core::raster::resample(
+                slice,
+                src_w,
+                src_h,
+                src_ranges.0,
+                src_ranges.1,
+                canvas,
+                options,
+            )
+        })
+        .map_err(value_error)?;
+    finish(py, grid)
+}
 
 /// Low-level regular-grid raster resampling onto a `(height, width)` canvas.
 ///
@@ -54,34 +96,13 @@ pub fn _raster<'py>(
     };
 
     if let Ok(arr) = src.extract::<PyReadonlyArray2<'py, f32>>() {
-        let [src_h, src_w] = <[usize; 2]>::try_from(arr.shape()).expect("2-d array");
-        let slice = arr
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("src must be C-contiguous"))?;
-        let grid = py
-            .detach(|| {
-                datashader_core::raster::resample(
-                    slice,
-                    src_w,
-                    src_h,
-                    src_x_range,
-                    src_y_range,
-                    &canvas,
-                    &options,
-                )
-            })
-            .map_err(value_error)?;
-        let shape = grid.shape();
-        return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
+        return run_resample(py, arr, (src_x_range, src_y_range), &canvas, &options);
     }
 
     if let Ok(arr) = src.extract::<PyReadonlyArray2<'py, f64>>() {
-        let [src_h, src_w] = <[usize; 2]>::try_from(arr.shape()).expect("2-d array");
-        let slice = arr
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("src must be C-contiguous"))?;
         if matches!(downsample, Downsample::Var | Downsample::Std) {
             // datashader computes var/std of a float64 raster in float32 and returns float32.
+            let (src_h, src_w, slice) = extract_2d(&arr)?;
             let grid = py
                 .detach(|| {
                     datashader_core::raster::resample_f64_as_f32(
@@ -95,24 +116,9 @@ pub fn _raster<'py>(
                     )
                 })
                 .map_err(value_error)?;
-            let shape = grid.shape();
-            return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
+            return finish(py, grid);
         }
-        let grid = py
-            .detach(|| {
-                datashader_core::raster::resample(
-                    slice,
-                    src_w,
-                    src_h,
-                    src_x_range,
-                    src_y_range,
-                    &canvas,
-                    &options,
-                )
-            })
-            .map_err(value_error)?;
-        let shape = grid.shape();
-        return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
+        return run_resample(py, arr, (src_x_range, src_y_range), &canvas, &options);
     }
 
     Err(PyTypeError::new_err(

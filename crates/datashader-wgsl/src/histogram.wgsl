@@ -15,9 +15,11 @@ fn less(a: vec2<u32>, b: vec2<u32>) -> bool {
   return a.y < b.y || (a.y == b.y && a.x < b.x);
 }
 
-@compute @workgroup_size(256)
+const WORKGROUP: u32 = 256u;
+
+@compute @workgroup_size(WORKGROUP)
 fn rebin(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = gid.x + gid.y * nw.x * 256u;
+  let i = gid.x + gid.y * nw.x * WORKGROUP;
   if (i >= arrayLength(&x) || arrayLength(&edges) < 2u) { return; }
   let bins = arrayLength(&edges) - 1u;
   let v = key(x[i]);

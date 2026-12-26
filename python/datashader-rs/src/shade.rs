@@ -1,8 +1,6 @@
 //! Shading and spreading from datashader-core: `shade`, `shade_categorical`,
 //! `set_background`, `spread` and `dynspread` on numpy arrays.
 
-use std::borrow::Cow;
-
 use datashader_core::predominance as core_pred;
 use datashader_core::shade::{self as core_shade, Cells, Colormap, How, Rgb, ShadeOptions};
 use datashader_core::spread::{self as core_spread, ArrayOp, ImageOp, SpreadMask};
@@ -10,7 +8,29 @@ use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedA
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::columns::slice;
 use crate::value_error;
+
+const AGG_DTYPE_ERR: &str = "agg must be a uint32, float32 or float64 array";
+
+macro_rules! with_cells {
+    ($agg:expr, |$shape:ident, $cells:ident| $body:expr) => {{
+        macro_rules! try_agg {
+            ($t:ty, $variant:ident) => {
+                if let Ok(a) = $agg.extract::<PyReadonlyArrayDyn<'_, $t>>() {
+                    let $shape = a.shape();
+                    let s = &*slice(&a);
+                    let $cells = Cells::$variant(s);
+                    return $body;
+                }
+            };
+        }
+        try_agg!(u32, U32);
+        try_agg!(f64, F64);
+        try_agg!(f32, F32);
+        Err(PyTypeError::new_err(AGG_DTYPE_ERR))
+    }};
+}
 
 fn options(
     how: &str,
@@ -38,16 +58,12 @@ fn color(c: &Bound<'_, PyAny>) -> PyResult<Rgb> {
     if let Ok(s) = c.extract::<String>() {
         return core_shade::parse_color(&s).map_err(value_error);
     }
-    let triple = c
-        .extract::<(i64, i64, i64)>()
-        .ok()
-        .or_else(|| match c.extract::<Vec<i64>>() {
-            Ok(v) if v.len() == 3 => Some((v[0], v[1], v[2])),
-            _ => None,
-        });
-    if let Some((r, g, b)) = triple {
-        let ch = |v: i64| u8::try_from(v).map_err(|_| PyValueError::new_err("Invalid RGB tuple"));
-        return Ok([ch(r)?, ch(g)?, ch(b)?]);
+    if let Ok(v) = c.extract::<Vec<i64>>() {
+        if let [r, g, b] = v[..] {
+            let ch =
+                |v: i64| u8::try_from(v).map_err(|_| PyValueError::new_err("Invalid RGB tuple"));
+            return Ok([ch(r)?, ch(g)?, ch(b)?]);
+        }
     }
     Err(PyTypeError::new_err(format!(
         "Don't know how to convert {c} to RGB"
@@ -58,6 +74,13 @@ fn dims2(shape: &[usize]) -> PyResult<(usize, usize)> {
     match shape {
         [h, w] => Ok((*h, *w)),
         _ => Err(PyValueError::new_err("agg must be 2D")),
+    }
+}
+
+fn dims3(shape: &[usize]) -> PyResult<(usize, usize, usize)> {
+    match shape {
+        [h, w, n] => Ok((*h, *w, *n)),
+        _ => Err(PyValueError::new_err("agg must be 3D")),
     }
 }
 
@@ -103,24 +126,13 @@ pub fn shade<'py>(
     } else {
         Colormap::Ramp(colors(cmap.extract()?)?)
     };
-    macro_rules! run {
-        ($t:ty, $variant:ident) => {
-            if let Ok(a) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
-                let (h, w) = dims2(a.shape())?;
-                let s = &*slice(&a);
-                let img = py
-                    .detach(|| core_shade::shade(Cells::$variant(s), h, w, &cmap, &opts))
-                    .map_err(value_error)?;
-                return image_out(py, img.data, h, w);
-            }
-        };
-    }
-    run!(u32, U32);
-    run!(f64, F64);
-    run!(f32, F32);
-    Err(PyTypeError::new_err(
-        "agg must be a uint32, float32 or float64 array",
-    ))
+    with_cells!(agg, |shape, cells| {
+        let (h, w) = dims2(shape)?;
+        let img = py
+            .detach(|| core_shade::shade(cells, h, w, &cmap, &opts))
+            .map_err(value_error)?;
+        image_out(py, img.data, h, w)
+    })
 }
 
 /// `tf.shade` on a (height, width, ncat) uint32 count array, mixing `color_key` colours.
@@ -147,10 +159,7 @@ pub fn shade_categorical<'py>(
         rescale_discrete_levels,
         parallel,
     )?;
-    let (h, w, ncat) = match agg.shape() {
-        [h, w, n] => (*h, *w, *n),
-        _ => return Err(PyValueError::new_err("agg must be 3D")),
-    };
+    let (h, w, ncat) = dims3(agg.shape())?;
     let colors = colors(color_key)?;
     let s = &*slice(&agg);
     let img = py
@@ -179,10 +188,7 @@ pub fn shade_lightness<'py>(
     parallel: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let opts = options(how, alpha, 0.0, span, rescale_discrete_levels, parallel)?;
-    let (h, w, ncat) = match agg.shape() {
-        [h, w, n] => (*h, *w, *n),
-        _ => return Err(PyValueError::new_err("agg must be 3D")),
-    };
+    let (h, w, ncat) = dims3(agg.shape())?;
     let f = match shading {
         "predominance" => core_pred::shade_predominance,
         "entropy" => core_pred::shade_entropy,
@@ -246,14 +252,6 @@ fn layers(shape: &[usize]) -> PyResult<(usize, usize, usize)> {
         [h, w] => Ok((*h, *w, 1)),
         [h, w, n] => Ok((*h, *w, *n)),
         _ => Err(PyValueError::new_err("agg must be 2D or 3D")),
-    }
-}
-
-/// The array's data, copied only when it is not C-contiguous.
-fn slice<'a, T: numpy::Element + Copy>(a: &'a PyReadonlyArrayDyn<'_, T>) -> Cow<'a, [T]> {
-    match a.as_slice() {
-        Ok(s) => Cow::Borrowed(s),
-        Err(_) => Cow::Owned(a.as_array().iter().copied().collect()),
     }
 }
 
@@ -324,9 +322,7 @@ fn spread_any<'py>(
     if let Ok(a) = arr.extract::<PyReadonlyArrayDyn<'py, f32>>() {
         return spread_agg(py, a, mask, dyn_args, how, parallel);
     }
-    Err(PyTypeError::new_err(
-        "agg must be a uint32, float32 or float64 array",
-    ))
+    Err(PyTypeError::new_err(AGG_DTYPE_ERR))
 }
 
 /// `tf.spread`. `image=True` treats a 2D uint32 array as packed RGBA (default operator
@@ -385,37 +381,19 @@ pub fn normalize<'py>(
     rescale_discrete_levels: bool,
 ) -> PyResult<(Bound<'py, PyAny>, (f64, f64))> {
     let how: How = how.parse().map_err(value_error)?;
-    macro_rules! run {
-        ($t:ty, $variant:ident) => {
-            if let Ok(a) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
-                let shape = a.shape().to_vec();
-                let s = &*slice(&a);
-                let n = py
-                    .detach(|| {
-                        core_shade::normalize(
-                            Cells::$variant(s),
-                            how,
-                            span,
-                            rescale_discrete_levels,
-                        )
-                    })
-                    .map_err(value_error)?;
-                let (values, span) = match n {
-                    Some(n) => (n.values, n.span),
-                    None => (vec![f64::NAN; s.len()], (f64::NAN, f64::NAN)),
-                };
-                let out: Bound<'py, PyArrayDyn<f64>> =
-                    PyArray1::from_vec(py, values).reshape(shape)?;
-                return Ok((out.into_any(), span));
-            }
+    with_cells!(agg, |shape, cells| {
+        let len = cells.len();
+        let shape = shape.to_vec();
+        let n = py
+            .detach(|| core_shade::normalize(cells, how, span, rescale_discrete_levels))
+            .map_err(value_error)?;
+        let (values, span) = match n {
+            Some(n) => (n.values, n.span),
+            None => (vec![f64::NAN; len], (f64::NAN, f64::NAN)),
         };
-    }
-    run!(u32, U32);
-    run!(f64, F64);
-    run!(f32, F32);
-    Err(PyTypeError::new_err(
-        "agg must be a uint32, float32 or float64 array",
-    ))
+        let out: Bound<'py, PyArrayDyn<f64>> = PyArray1::from_vec(py, values).reshape(shape)?;
+        Ok((out.into_any(), span))
+    })
 }
 
 /// A robust colour span ``(lo, hi)`` for ``shade(span=...)``: the ``percentiles`` (0 to 100)
@@ -429,24 +407,9 @@ pub fn percentile_span<'py>(
     percentiles: (f64, f64),
     parallel: bool,
 ) -> PyResult<Option<(f64, f64)>> {
-    macro_rules! run {
-        ($t:ty, $variant:ident) => {
-            if let Ok(a) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
-                let s = &*slice(&a);
-                return py
-                    .detach(|| {
-                        core_shade::percentile_span(Cells::$variant(s), percentiles, parallel)
-                    })
-                    .map_err(value_error);
-            }
-        };
-    }
-    run!(u32, U32);
-    run!(f64, F64);
-    run!(f32, F32);
-    Err(PyTypeError::new_err(
-        "agg must be a uint32, float32 or float64 array",
-    ))
+    with_cells!(agg, |_shape, cells| py
+        .detach(|| core_shade::percentile_span(cells, percentiles, parallel))
+        .map_err(value_error))
 }
 
 /// Parses a colour name or '#rrggbb' to `(r, g, b)`, like `datashader.colors.rgb`.

@@ -286,7 +286,7 @@ impl PyramidBuilder {
             .inner
             .take()
             .ok_or_else(|| PyValueError::new_err("the pyramid is finished"))?;
-        Ok(Pyramid::from_core(b.finish()))
+        Ok(Pyramid(b.finish()))
     }
 }
 

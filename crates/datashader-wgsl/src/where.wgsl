@@ -5,8 +5,8 @@
 // The column is raw 32-bit words, either f32 values or i32 category codes. Every test compares
 // order-preserving u32 keys of those words (see `key`), never floats, so subnormals cannot be
 // flushed to zero and -0 equals +0, as in datashader-core's f64 comparisons. Hosts turn a
-// threshold into the inclusive key range of the values that pass (`where_range` in
-// datashader-wgsl, `whereRange` in gpu_select.js), which makes the result exact.
+// threshold into the inclusive key range of the values that pass (`f32_key_range`/`i32_key_range`
+// in datashader-wgsl, `f32KeyRange`/`i32KeyRange` in gpu_select.js), which makes the result exact.
 //
 // One thread per mask word: it tests 32 rows and writes the word, so no atomics are needed.
 // The mask is fully overwritten for the rows of the chunk.
@@ -34,7 +34,7 @@ const NOTNAN: u32 = 3u;
 const INT: u32 = 1u;
 // Most members of an IN test; also bounds the binary search to 17 steps.
 const MAX_MEMBERS: u32 = 65536u;
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> column: array<u32>;
@@ -61,7 +61,7 @@ fn is_member(k: u32) -> bool {
   let m = min(min(P.nmembers, MAX_MEMBERS), arrayLength(&members));
   var lo = 0u;
   var hi = m;
-  for (var step = 0u; step < 18u && lo < hi; step++) {
+  for (var step = 0u; step < 17u && lo < hi; step++) {
     let mid = (lo + hi) / 2u;
     let v = members[mid];
     if (v == k) {

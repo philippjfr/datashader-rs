@@ -1,15 +1,15 @@
 //! `HilbertIndex`: datashader-core's range index over columns in Hilbert order.
 
 use datashader_core::index::{
-    partitions as core_partitions, words_for, Circle, HilbertIndex as CoreIndex, Polygon, Rect,
-    Region, RowRange,
+    partitions as core_partitions, Circle, HilbertIndex as CoreIndex, Polygon, Rect, Region,
+    RowRange,
 };
 use datashader_core::Float;
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::index::{rings, Coords};
+use crate::index::{contiguous_pair, out_words, rings, with_xy, Coords};
 use crate::value_error;
 
 /// Spatial index over coordinates sorted with ``RowOrder.hilbert``: a box query returns a
@@ -28,42 +28,7 @@ pub struct HilbertIndex {
     coords: Coords,
 }
 
-macro_rules! with_xy {
-    ($me:expr, $py:expr, |$xs:ident, $ys:ident| $body:expr) => {
-        match &$me.coords {
-            Coords::F32(xa, ya) => {
-                let (xr, yr) = (xa.bind($py).readonly(), ya.bind($py).readonly());
-                let ($xs, $ys) = (xr.as_slice()?, yr.as_slice()?);
-                $body
-            }
-            Coords::F64(xa, ya) => {
-                let (xr, yr) = (xa.bind($py).readonly(), ya.bind($py).readonly());
-                let ($xs, $ys) = (xr.as_slice()?, yr.as_slice()?);
-                $body
-            }
-        }
-    };
-}
-
-type Pair<'py, T> = (Bound<'py, PyArray1<T>>, Bound<'py, PyArray1<T>>);
 type Partitions<'py> = (Bound<'py, PyArray2<u64>>, Bound<'py, PyArray2<f64>>);
-
-fn contiguous_pair<'py, T: numpy::Element>(
-    x: &Bound<'py, PyAny>,
-    y: &Bound<'py, PyAny>,
-) -> PyResult<Option<Pair<'py, T>>> {
-    match (x.cast::<PyArray1<T>>(), y.cast::<PyArray1<T>>()) {
-        (Ok(xa), Ok(ya)) => {
-            if !(xa.is_contiguous() && ya.is_contiguous()) {
-                return Err(PyValueError::new_err(
-                    "coordinate arrays must be contiguous",
-                ));
-            }
-            Ok(Some((xa.clone(), ya.clone())))
-        }
-        _ => Ok(None),
-    }
-}
 
 fn ranges_array<'py>(py: Python<'py>, ranges: &[RowRange]) -> Bound<'py, PyArray2<u64>> {
     let flat: Vec<u64> = ranges
@@ -82,22 +47,11 @@ impl HilbertIndex {
         region: &R,
         out: Option<Bound<'py, PyArray1<u64>>>,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
-        let n = self.index.len();
-        let out = match out {
-            Some(o) if o.len() != words_for(n) => {
-                return Err(PyValueError::new_err(format!(
-                    "out has {} words, expected {} for {n} points",
-                    o.len(),
-                    words_for(n)
-                )))
-            }
-            Some(o) => o,
-            None => PyArray1::zeros(py, words_for(n), false),
-        };
+        let out = out_words(py, self.index.len(), out)?;
         {
             let mut rw = out.readwrite();
             let words = rw.as_slice_mut()?;
-            with_xy!(self, py, |xs, ys| py
+            with_xy!(&self.coords, py, |xs, ys| py
                 .detach(|| self.index.select(xs, ys, region, words))
                 .map_err(value_error)?);
         }
@@ -220,8 +174,9 @@ impl HilbertIndex {
         y_range: (f64, f64),
     ) -> PyResult<Bound<'py, PyArray1<u32>>> {
         let r = rect(x_range, y_range);
-        let rows = with_xy!(self, py, |xs, ys| py.detach(|| self.index.rows(xs, ys, &r)))
-            .map_err(value_error)?;
+        let rows = with_xy!(&self.coords, py, |xs, ys| py
+            .detach(|| self.index.rows(xs, ys, &r)))
+        .map_err(value_error)?;
         Ok(PyArray1::from_vec(py, rows))
     }
 
@@ -236,7 +191,7 @@ impl HilbertIndex {
         limit: Option<usize>,
     ) -> PyResult<usize> {
         let r = rect(x_range, y_range);
-        with_xy!(self, py, |xs, ys| py
+        with_xy!(&self.coords, py, |xs, ys| py
             .detach(|| self.index.count(xs, ys, &r, limit)))
         .map_err(value_error)
     }
@@ -282,7 +237,7 @@ impl HilbertIndex {
         k: usize,
         max_dist: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray1<u32>>> {
-        let rows = with_xy!(self, py, |xs, ys| self
+        let rows = with_xy!(&self.coords, py, |xs, ys| self
             .index
             .nearest(xs, ys, x, y, k, max_dist))
         .map_err(value_error)?;

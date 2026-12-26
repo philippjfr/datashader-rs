@@ -4,7 +4,7 @@ use datashader_core::downsample::{self as core, Algorithm, Options};
 use js_sys::Uint32Array;
 use wasm_bindgen::prelude::*;
 
-use crate::{core_err, js_err, to_usize};
+use crate::{err, opt_pair, to_usize};
 
 fn parse_options(
     algorithm: &str,
@@ -14,38 +14,33 @@ fn parse_options(
     neighbors: Option<bool>,
     minmax_ratio: Option<f64>,
 ) -> Result<(Algorithm, usize, Options), JsError> {
-    let alg: Algorithm = algorithm.parse().map_err(|e| js_err(core_err(e)))?;
+    let alg: Algorithm = algorithm.parse().map_err(err)?;
     let n_out = to_usize("nOut", n_out)?;
-    let x_range = match (x_min, x_max) {
-        (Some(lo), Some(hi)) => Some((lo, hi)),
-        (None, None) => None,
-        _ => {
-            return Err(js_err(
-                "xMin and xMax must either both be provided or both be omitted".into(),
-            ))
-        }
-    };
-    let minmax_ratio = match minmax_ratio {
-        Some(r) => to_usize("minmaxRatio", r)?,
-        None => 4,
-    };
+    let x_range = opt_pair(
+        x_min,
+        x_max,
+        "xMin and xMax must either both be provided or both be omitted",
+    )?;
+    let d = Options::serial();
+    let minmax_ratio = minmax_ratio
+        .map(|r| to_usize("minmaxRatio", r))
+        .transpose()?
+        .unwrap_or(d.minmax_ratio);
     Ok((
         alg,
         n_out,
         Options {
             x_range,
-            neighbors: neighbors.unwrap_or(true),
+            neighbors: neighbors.unwrap_or(d.neighbors),
             minmax_ratio,
-            parallel: false,
+            ..d
         },
     ))
 }
 
 fn to_u32_array(indices: Vec<usize>) -> Uint32Array {
     let u32s: Vec<u32> = indices.into_iter().map(|i| i as u32).collect();
-    let out = Uint32Array::new_with_length(u32s.len() as u32);
-    out.copy_from(&u32s);
-    out
+    Uint32Array::from(&u32s[..])
 }
 
 macro_rules! downsample_export {
@@ -65,8 +60,7 @@ macro_rules! downsample_export {
         ) -> Result<Uint32Array, JsError> {
             let (alg, n_out, opts) =
                 parse_options(algorithm, n_out, x_min, x_max, neighbors, minmax_ratio)?;
-            let indices = core::downsample(alg, x.as_deref(), y, n_out, &opts)
-                .map_err(|e| js_err(core_err(e)))?;
+            let indices = core::downsample(alg, x.as_deref(), y, n_out, &opts).map_err(err)?;
             Ok(to_u32_array(indices))
         }
     };

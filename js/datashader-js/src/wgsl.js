@@ -72,23 +72,11 @@ const ORDER: u32 = 128u;
 // point() returns the row, which indexes vs, codes and mask.
 var<private> pc: u32;
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 const SKIP: u32 = 0xFFFFFFFFu;
 const SUM_STRIDE: u32 = 5u;
 const MISSING: u32 = 0xFFFFu;
 const TILE_SHIFT: u32 = 8u;
-
-// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
-fn f2key(f: f32) -> u32 {
-  let b = bitcast<u32>(f);
-  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
-}
-
-// \`v != v\` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
-// away (NVIDIA's Vulkan driver does), so test the bits.
-fn is_nan(v: f32) -> bool {
-  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
-}
 
 fn is_inf(v: f32) -> bool {
   return (bitcast<u32>(v) & 0x7fffffffu) == 0x7f800000u;
@@ -324,7 +312,7 @@ fn sum_fixed(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
 // as f32 bits, scratch.
 const PRED_SCRATCH: u32 = 3u;
 const ENT_SCRATCH: u32 = 2u;
-const SUMMARY_ENTROPY_SCALE: f32 = 4095.0;
+const ENTROPY_SCALE: u32 = 4095u;
 
 // The cell of this thread's point, or SKIP; n is the cells of the canvas.
 fn summary_cell(gid: vec3<u32>, nw: vec3<u32>, n: u32) -> u32 {
@@ -380,16 +368,16 @@ fn ent_merge(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
 }
 
 // Index of a one-thread-per-cell dispatch, or SKIP past the canvas.
-fn summary_index(gid: vec3<u32>, nw: vec3<u32>, planes: u32) -> u32 {
+fn summary_index(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
   let n = P.width * P.height;
-  if (i >= n || (planes - 1u) * n + i >= arrayLength(&out)) { return SKIP; }
+  if (i >= n || n + i >= arrayLength(&out)) { return SKIP; }
   return i;
 }
 
 @compute @workgroup_size(WORKGROUP)
 fn pred_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = summary_index(gid, nw, 2u);
+  let i = summary_index(gid, nw);
   if (i == SKIP) { return; }
   let n = P.width * P.height;
   atomicStore(&out[n + i], atomicLoad(&out[i]) - atomicLoad(&out[n + i]));
@@ -397,15 +385,33 @@ fn pred_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
 
 @compute @workgroup_size(WORKGROUP)
 fn ent_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = summary_index(gid, nw, 2u);
+  let i = summary_index(gid, nw);
   if (i == SKIP) { return; }
   let n = P.width * P.height;
   var e = 0.0;
   if (P.ncat >= 2u) {
     e = clamp(bitcast<f32>(atomicLoad(&out[n + i])) / log(f32(P.ncat)), 0.0, 1.0);
   }
-  let q = u32(floor(e * SUMMARY_ENTROPY_SCALE + 0.5));
+  let q = u32(floor(e * f32(ENTROPY_SCALE) + 0.5));
   atomicStore(&out[n + i], select(0u, q, atomicLoad(&out[i]) != 0u));
+}
+
+// Shared helpers concatenated into modules that use them (see crates/datashader-wgsl/src/lib.rs).
+
+// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
+fn f2key(f: f32) -> u32 {
+  let b = bitcast<u32>(f);
+  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
+}
+
+fn key2f(k: u32) -> f32 {
+  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
+}
+
+// \`v != v\` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
+// away (NVIDIA's Vulkan driver does), so test the bits.
+fn is_nan(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
 }
 `;
 
@@ -426,9 +432,11 @@ fn less(a: vec2<u32>, b: vec2<u32>) -> bool {
   return a.y < b.y || (a.y == b.y && a.x < b.x);
 }
 
-@compute @workgroup_size(256)
+const WORKGROUP: u32 = 256u;
+
+@compute @workgroup_size(WORKGROUP)
 fn rebin(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = gid.x + gid.y * nw.x * 256u;
+  let i = gid.x + gid.y * nw.x * WORKGROUP;
   if (i >= arrayLength(&x) || arrayLength(&edges) < 2u) { return; }
   let bins = arrayLength(&edges) - 1u;
   let v = key(x[i]);
@@ -466,12 +474,8 @@ struct RP {
 @group(0) @binding(1) var<storage, read> raw: array<u32>;
 @group(0) @binding(2) var<storage, read_write> res: array<f32>;
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 const SUM_STRIDE: u32 = 5u;
-
-fn key2f(k: u32) -> f32 {
-  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
-}
 
 // The 96-bit two's complement integer [w0, w1, w2] as f32. Converting the magnitude avoids the
 // cancellation of summing signed words for small negative sums.
@@ -517,6 +521,24 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
   }
   res[i] = v;
 }
+
+// Shared helpers concatenated into modules that use them (see crates/datashader-wgsl/src/lib.rs).
+
+// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
+fn f2key(f: f32) -> u32 {
+  let b = bitcast<u32>(f);
+  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
+}
+
+fn key2f(k: u32) -> f32 {
+  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
+}
+
+// \`v != v\` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
+// away (NVIDIA's Vulkan driver does), so test the bits.
+fn is_nan(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
 `;
 
 export const MIXING_WGSL = `// Per-pixel mixing of a count_cat aggregate ([cell][cat] counters, see aggregate.wgsl). Modes
@@ -537,10 +559,10 @@ struct MP {
 @group(0) @binding(1) var<storage, read> counts: array<u32>;
 @group(0) @binding(2) var<storage, read_write> res: array<u32>;
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 // Bound on the category loops; hosts cap ncat far below it.
 const MIX_MAX_CATEGORIES: u32 = 65536u;
-const ENTROPY_SCALE: f32 = 4095.0;
+const ENTROPY_SCALE: u32 = 4095u;
 
 @compute @workgroup_size(WORKGROUP)
 fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -601,7 +623,7 @@ fn mix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
   }
   if (summary) {
     res[i] = total;
-    res[M.n + i] = u32(floor(e * ENTROPY_SCALE + 0.5));
+    res[M.n + i] = u32(floor(e * f32(ENTROPY_SCALE) + 0.5));
     return;
   }
   res[i] = bitcast<u32>(e);
@@ -625,6 +647,7 @@ export const SHADE_WGSL = `// GPU shading for datashader-js: transfer function, 
 
 const HIST_BINS = 65536;
 const WG = 256;
+const ENTROPY_SCALE: u32 = 4095u;
 
 struct SP {
   n: u32,           // cells
@@ -684,14 +707,6 @@ const PCT_SPAN = 16u;   // [2] f32 bits of the span
 const PCT_VALID = 18u;  // 1 when the span is finite with lo <= hi
 const SHADE_STATS_LEN = 20u; // u32 words of the stats buffer
 
-fn f2key(f: f32) -> u32 {
-  let b = bitcast<u32>(f);
-  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
-}
-fn key2f(k: u32) -> f32 {
-  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
-}
-
 // Raw value of cell i as f32 and whether it is masked (empty).
 fn is_masked(i: u32) -> bool {
   if (SP_.is_uint == 1u) { return agg_u[i] == 0u; }
@@ -727,10 +742,9 @@ fn transform(v: f32, offset: f32) -> f32 {
   return d;
 }
 
-fn eq_lookup(v: f32) -> f32 {
+fn eq_lookup(x: f32) -> f32 {
   let n = u32(table[(2 * HIST_BINS)]);
   if (n == 0u) { return 0.0; }
-  let x = v;
   let first = table[HIST_BINS];
   let last = table[HIST_BINS + n - 1u];
   if (n == 1u || x <= first) { return table[0]; }
@@ -1049,14 +1063,16 @@ fn pct_finish() {
 
 // Pass 4: shade each pixel. Row 0 of the aggregate (y_min) is drawn at the bottom.
 
+fn unpack_rgb(p: u32) -> vec3<f32> {
+  return vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+}
+
 fn lut_color(t: f32) -> vec3<f32> {
   let pos = clamp(t, 0.0, 1.0) * 255.0;
   let k = min(u32(floor(pos)), 254u);
   let w = pos - f32(k);
-  let a = lut[k];
-  let b = lut[k + 1u];
-  let ca = vec3<f32>(f32(a & 255u), f32((a >> 8u) & 255u), f32((a >> 16u) & 255u));
-  let cb = vec3<f32>(f32(b & 255u), f32((b >> 8u) & 255u), f32((b >> 16u) & 255u));
+  let ca = unpack_rgb(lut[k]);
+  let cb = unpack_rgb(lut[k + 1u]);
   return (ca + (cb - ca) * w) / 255.0;
 }
 
@@ -1080,7 +1096,6 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn cat_count(j: u32) -> u32 { return bitcast<u32>(agg_f[j]); }
 fn cat_len() -> u32 { return arrayLength(&agg_f); }
-fn ckey_at(k: u32) -> u32 { return lut[k]; }
 
 // Totals pass: one thread per cell sums its ncat counts. Loop bounded by ncat (<= 256).
 
@@ -1146,10 +1161,10 @@ fn cat_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (j >= cat_len()) { break; }
     // Explicit baseline clips negatives to 0 like datashader.
     let c = max(f32(cat_count(j)) - baseline, 0.0);
-    let p = ckey_at(k);
-    acc = acc + c * vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+    let col = unpack_rgb(lut[k]);
+    acc = acc + c * col;
     wsum = wsum + c;
-    pacc = pacc + vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+    pacc = pacc + col;
   }
   // Datashader casts rgb_sum / color_total to uint8 (truncation). Pixels whose weights all
   // vanish after the baseline fall back to the mean colour of the categories.
@@ -1259,7 +1274,7 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (SP_.shading == 4u) {
       // Summary plane: the entropy in 12 bits.
       let q = select(0u, cat_count(SP_.n + i), SP_.n + i < cat_len());
-      e = f32(min(q, 4095u)) / 4095.0;
+      e = f32(min(q, ENTROPY_SCALE)) / f32(ENTROPY_SCALE);
     } else {
       var h = 0.0;
       let n = f32(total);
@@ -1282,6 +1297,24 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
   let l = SP_.light_lo + (SP_.light_hi - SP_.light_lo) * t;
   out_px[i] = pack_px(oklch_px(l, dir, chroma), SP_.alpha);
 }
+
+// Shared helpers concatenated into modules that use them (see crates/datashader-wgsl/src/lib.rs).
+
+// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
+fn f2key(f: f32) -> u32 {
+  let b = bitcast<u32>(f);
+  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
+}
+
+fn key2f(k: u32) -> f32 {
+  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
+}
+
+// \`v != v\` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
+// away (NVIDIA's Vulkan driver does), so test the bits.
+fn is_nan(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
 `;
 
 export const SPREAD_WGSL = `// GPU spread, dynspread and the final present pass for datashader-js.
@@ -1299,7 +1332,6 @@ export const SPREAD_WGSL = `// GPU spread, dynspread and the final present pass 
 // \`out_tex\` declaration with the target's format (see SPREAD_TEXTURE_DECL in the crate).
 
 const SPREAD_MAX_PX = 16;
-const SPREAD_WG = 256;
 
 struct SpP {
   n: u32,
@@ -1369,10 +1401,6 @@ fn in_stencil(dx: i32, dy: i32, px: i32) -> bool {
   if (SPP.square == 1u) { return true; }
   let lim = f32(px) + 0.5;
   return f32(dx * dx + dy * dy) <= lim * lim;
-}
-
-fn cell_index(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
-  return gid.y * nw.x * SPREAD_WG + gid.x;
 }
 
 // Gather spread: output (X, Y) composites the sources (y, x) with |dy|, |dx| <= px in row-major
@@ -1535,7 +1563,7 @@ struct Params {
 const PRECISE: u32 = 2u;
 // Most polygon edges a query may have; also bounds the per-point loop.
 const MAX_EDGES: u32 = 65536u;
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -1551,10 +1579,6 @@ override WORKGROUP: u32 = 256u;
 @group(0) @binding(6) var<storage, read_write> mask: array<atomic<u32>>;
 
 var<workgroup> bits: array<atomic<u32>, 8>;
-
-fn is_nan(v: f32) -> bool {
-  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
-}
 
 struct Point {
   ok: bool,
@@ -1667,6 +1691,24 @@ fn select_polygon(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups
   let pt = load(P.offset + i0 + lid, i0 + lid);
   flush(pt.ok && in_polygon(pt), lid, P.offset + i0);
 }
+
+// Shared helpers concatenated into modules that use them (see crates/datashader-wgsl/src/lib.rs).
+
+// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
+fn f2key(f: f32) -> u32 {
+  let b = bitcast<u32>(f);
+  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
+}
+
+fn key2f(k: u32) -> f32 {
+  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
+}
+
+// \`v != v\` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
+// away (NVIDIA's Vulkan driver does), so test the bits.
+fn is_nan(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
 `;
 
 export const WHERE_WGSL = `// Predicate selection on a resident column: the rows whose value passes a test, written into a
@@ -1676,8 +1718,8 @@ export const WHERE_WGSL = `// Predicate selection on a resident column: the rows
 // The column is raw 32-bit words, either f32 values or i32 category codes. Every test compares
 // order-preserving u32 keys of those words (see \`key\`), never floats, so subnormals cannot be
 // flushed to zero and -0 equals +0, as in datashader-core's f64 comparisons. Hosts turn a
-// threshold into the inclusive key range of the values that pass (\`where_range\` in
-// datashader-wgsl, \`whereRange\` in gpu_select.js), which makes the result exact.
+// threshold into the inclusive key range of the values that pass (\`f32_key_range\`/\`i32_key_range\`
+// in datashader-wgsl, \`f32KeyRange\`/\`i32KeyRange\` in gpu_select.js), which makes the result exact.
 //
 // One thread per mask word: it tests 32 rows and writes the word, so no atomics are needed.
 // The mask is fully overwritten for the rows of the chunk.
@@ -1705,7 +1747,7 @@ const NOTNAN: u32 = 3u;
 const INT: u32 = 1u;
 // Most members of an IN test; also bounds the binary search to 17 steps.
 const MAX_MEMBERS: u32 = 65536u;
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> column: array<u32>;
@@ -1732,7 +1774,7 @@ fn is_member(k: u32) -> bool {
   let m = min(min(P.nmembers, MAX_MEMBERS), arrayLength(&members));
   var lo = 0u;
   var hi = m;
-  for (var step = 0u; step < 18u && lo < hi; step++) {
+  for (var step = 0u; step < 17u && lo < hi; step++) {
     let mid = (lo + hi) / 2u;
     let v = members[mid];
     if (v == k) {
@@ -1804,7 +1846,7 @@ struct Params {
   _p0: u32,
 };
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> mask: array<u32>;
@@ -1832,6 +1874,7 @@ fn assign_label(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) 
 `;
 
 export const WORKGROUP = 256;
+export const ENTROPY_SCALE = 4095;
 export const SUM_STRIDE = 5;
 export const MIX_ENTROPY = 0;
 export const MIX_PURITY = 1;

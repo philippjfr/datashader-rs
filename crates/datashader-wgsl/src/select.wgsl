@@ -30,7 +30,7 @@ struct Params {
 const PRECISE: u32 = 2u;
 // Most polygon edges a query may have; also bounds the per-point loop.
 const MAX_EDGES: u32 = 65536u;
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -46,10 +46,6 @@ override WORKGROUP: u32 = 256u;
 @group(0) @binding(6) var<storage, read_write> mask: array<atomic<u32>>;
 
 var<workgroup> bits: array<atomic<u32>, 8>;
-
-fn is_nan(v: f32) -> bool {
-  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
-}
 
 struct Point {
   ok: bool,

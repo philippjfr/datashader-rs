@@ -13,7 +13,7 @@ struct Params {
   _p0: u32,
 };
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> mask: array<u32>;

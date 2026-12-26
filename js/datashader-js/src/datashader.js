@@ -1532,7 +1532,7 @@ class GpuContext {
     return this.guard(() => buf.mapAsync(GPUMapMode.READ));
   }
 
-  /** @param {'count' | 'count_cat' | 'min_key' | 'max_key' | 'sum_fixed'} entryPoint */
+  /** @param {'count' | 'count_cat' | 'color_sum' | 'cell_cat' | 'min_key' | 'max_key' | 'sum_fixed' | 'pred_count' | 'ent_count' | 'pred_merge' | 'ent_merge' | 'pred_finish' | 'ent_finish'} entryPoint */
   pipeline(entryPoint) {
     let p = this.pipelines.get(entryPoint);
     if (!p) {

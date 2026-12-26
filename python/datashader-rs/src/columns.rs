@@ -3,12 +3,29 @@
 use std::borrow::Cow;
 
 use datashader_core::arrow::{read_ipc, DataType};
-use numpy::{PyReadonlyArray1, PyUntypedArrayMethods};
+use numpy::{
+    ndarray::Dimension, PyReadonlyArray, PyReadonlyArray1, PyReadonlyArray3, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::value_error;
+
+/// The array's data, copied only when it is not C-contiguous.
+pub(crate) fn slice<'a, T: numpy::Element + Copy, D: Dimension>(
+    a: &'a PyReadonlyArray<'_, T, D>,
+) -> Cow<'a, [T]> {
+    match a.as_slice() {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => Cow::Owned(a.as_array().iter().copied().collect()),
+    }
+}
+
+pub(crate) fn grid3<'a>(counts: &'a PyReadonlyArray3<'_, u32>) -> ([usize; 3], Cow<'a, [u32]>) {
+    let shape = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
+    (shape, slice(counts))
+}
 
 pub(crate) enum Column<'py> {
     F32(PyReadonlyArray1<'py, f32>),
@@ -27,13 +44,6 @@ impl<'py> Column<'py> {
             )))
         }
     }
-
-    fn contiguous(&self) -> bool {
-        match self {
-            Self::F32(a) => a.is_contiguous(),
-            Self::F64(a) => a.is_contiguous(),
-        }
-    }
 }
 
 /// Float columns as slices of one type: float32 when every column is float32, so float32
@@ -45,11 +55,6 @@ pub(crate) enum Floats<'a> {
 }
 
 pub(crate) fn floats<'a>(cols: &'a [Option<&'a Column<'_>>]) -> PyResult<Floats<'a>> {
-    for c in cols.iter().flatten() {
-        if !c.contiguous() {
-            return Err(PyTypeError::new_err("arrays must be contiguous"));
-        }
-    }
     let all_f32 = cols.iter().flatten().all(|c| matches!(c, Column::F32(_)));
     Ok(if all_f32 {
         Floats::F32(
