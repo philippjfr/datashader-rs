@@ -498,3 +498,12 @@ def test_parquet_service_zstd_codec(path):
         agg2, header2 = decode_aggregate(svc.handle(other))
         assert header2["codec"] == "deflate"
         np.testing.assert_array_equal(agg, agg2)
+
+
+def test_nearest_k_zero_returns_empty(path):
+    svc = ParquetAggregationService(path)
+    x0, x1, y0, y1 = svc.points.extent
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    assert len(svc._index.nearest(cx, cy, k=0)) == 0
+    assert svc.nearest_rows({"x": cx, "y": cy, "k": 0}) == {"rows": [], "data": {}}
+    assert len(svc._index.nearest(cx, cy, k=-1)) == 0

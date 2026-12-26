@@ -16,6 +16,7 @@ antialiasing, with float or integer coordinates, and the reductions ``count()``,
 from __future__ import annotations
 
 import contextlib
+import threading
 
 import numpy as np
 import pandas as pd
@@ -24,7 +25,7 @@ from ._native import points_aggregate, points_count_cat
 
 __all__ = ["accelerated", "is_registered", "register", "unregister"]
 
-_original = None
+_lock = threading.Lock()
 
 # Calls that datashader's single-threaded loop answers as fast stay with datashader. Measured
 # on an 18-core Apple M5 Pro from 1e5 to 1e7 points at 300x300 to 2000x1500:
@@ -43,31 +44,46 @@ def _lookup():
     return bypixel.pipeline._lookup
 
 
+class _Pipeline:
+    """Wrapper installed in datashader's pandas dispatch table, bound to what it replaced."""
+
+    def __init__(self, original):
+        self.original = original
+
+    def __call__(self, df, schema, canvas, glyph, summary, *, antialias=False, **kwargs):
+        plan = None if antialias or kwargs else _plan(df, canvas, glyph, summary)
+        if plan is None:
+            return self.original(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
+        return _run(plan, df, schema, canvas, glyph, summary, self.original)
+
+
 def register():
     """Route eligible ``Canvas.points`` calls on pandas DataFrames to the Rust kernels.
 
     Idempotent. The pipeline datashader had is kept and restored by ``unregister()``.
     """
-    global _original
     lookup = _lookup()
-    if lookup.get(pd.DataFrame) is _pipeline:
-        return
-    _original = lookup[pd.DataFrame]
-    lookup[pd.DataFrame] = _pipeline
+    with _lock:
+        current = lookup.get(pd.DataFrame)
+        if isinstance(current, _Pipeline):
+            return
+        lookup[pd.DataFrame] = _Pipeline(current)
 
 
 def unregister():
     """Restore datashader's own pandas pipeline."""
     lookup = _lookup()
-    # `_original` stays set: a call already inside `_pipeline`, or a wrapper registered on
-    # top of it, still falls through to it.
-    if lookup.get(pd.DataFrame) is _pipeline and _original is not None:
-        lookup[pd.DataFrame] = _original
+    with _lock:
+        current = lookup.get(pd.DataFrame)
+        # Leave another wrapper on top untouched; the `_Pipeline` underneath stays bound to
+        # the callable it replaced so calls in flight or through that wrapper still fall through.
+        if isinstance(current, _Pipeline):
+            lookup[pd.DataFrame] = current.original
 
 
 def is_registered():
     """Whether ``register()`` is in effect."""
-    return _lookup().get(pd.DataFrame) is _pipeline
+    return isinstance(_lookup().get(pd.DataFrame), _Pipeline)
 
 
 @contextlib.contextmanager
@@ -84,13 +100,6 @@ def accelerated():
     finally:
         if not was:
             unregister()
-
-
-def _pipeline(df, schema, canvas, glyph, summary, *, antialias=False, **kwargs):
-    plan = None if antialias or kwargs else _plan(df, canvas, glyph, summary)
-    if plan is None:
-        return _original(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
-    return _run(plan, df, schema, canvas, glyph, summary)
 
 
 def _numeric(series):
@@ -143,12 +152,12 @@ def _plan(df, canvas, glyph, agg):
     return None
 
 
-def _run(plan, df, schema, canvas, glyph, agg):
+def _run(plan, df, schema, canvas, glyph, agg, original):
     reduction, column, any_ = plan
     xs = _numeric(df[glyph.x])
     ys = _numeric(df[glyph.y])
     if xs is None or ys is None:
-        return _original(df, schema, canvas, glyph, agg)
+        return original(df, schema, canvas, glyph, agg)
 
     values = codes = None
     ncat = 0
@@ -157,7 +166,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
         ncat = len(cats)
         col = df[column]
         if ncat == 0 or not isinstance(col.dtype, pd.CategoricalDtype):
-            return _original(df, schema, canvas, glyph, agg)
+            return original(df, schema, canvas, glyph, agg)
         raw = col.cat.codes.to_numpy()
         codes = raw.astype(np.int32)
         # datashader's numba kernel indexes the category axis with the raw code, so a missing
@@ -167,7 +176,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
     elif column is not None:
         values = _numeric(df[column])
         if values is None:
-            return _original(df, schema, canvas, glyph, agg)
+            return original(df, schema, canvas, glyph, agg)
 
     x_range = canvas.x_range or glyph.compute_x_bounds(df)
     y_range = canvas.y_range or glyph.compute_y_bounds(df)
@@ -181,7 +190,7 @@ def _run(plan, df, schema, canvas, glyph, agg):
             data = points_aggregate(xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
-        return _original(df, schema, canvas, glyph, agg)
+        return original(df, schema, canvas, glyph, agg)
     if any_:
         data = data > 0
 

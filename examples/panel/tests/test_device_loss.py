@@ -217,25 +217,20 @@ def test_repeated_losses_fall_back_off_the_gpu(served):
 @pytest.mark.slow
 def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
     """The built dist/ recovers from a forced loss and keeps responding to controls."""
-    import functools
-    import http.server
-    import threading
+    from browser_utils import static_server as serve_dir
 
     if not webgpu_available:
         pytest.skip("no WebGPU adapter")
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
-    handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
     errors = []
     page.on("console", lambda m: m.type == "error" and errors.append(m.text[:400]))
     page.on("pageerror", lambda e: errors.append(str(e)[-400:]))
     try:
-        page.goto(f"http://127.0.0.1:{srv.server_address[1]}/app.html")
+        page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)
         page.evaluate(
             "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"

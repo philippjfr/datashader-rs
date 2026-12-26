@@ -1602,3 +1602,29 @@ def test_add_curve_temporal_y_autorange(values, lo, hi):
         assert p.y_range.end - p.y_range.start == 86_400_000.0
     else:
         np.testing.assert_allclose(p.y_range.start, ms(lo) - 0.05 * (ms(hi) - ms(lo)))
+
+
+@needs_rs
+def test_parquet_curve_source_rejects_non_float_coordinates(tmp_path):
+    import datashader_rs as rs
+
+    n = 2048
+    path = tmp_path / "int_y.parquet"
+    rs.write_parquet(
+        path,
+        np.arange(n, dtype=np.float64),
+        np.arange(n, dtype=np.float64),
+        columns={
+            "count": (np.arange(n) % 97).astype(np.int64),
+            "cat": (np.arange(n) % 3, ["a", "b", "c"]),
+        },
+        order="none",
+        row_group_rows=512,
+    )
+    pts = rs.read_parquet(path)
+    with pytest.raises(ValueError, match="not float"):
+        ParquetCurveSource(pts, "x", "count")
+    with pytest.raises(ValueError, match="not float"):
+        ParquetCurveSource(pts, "x", "cat")
+    with pytest.raises(ValueError, match="not float"):
+        ParquetCurveSource(pts, "count", "y")

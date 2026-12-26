@@ -18,11 +18,14 @@ import argparse
 import gc
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import datashader_rs
 import numpy as np
+
+PROC_MEMINFO = Path("/proc/meminfo")
 
 RANGE = (0.0, 1.0)
 RESULTS = Path(__file__).with_name("bench_layout_results.jsonl")
@@ -44,7 +47,12 @@ DISTS = ["uniform", "blobs", "hot", "sorted_x", "sorted_y"]
 
 
 def available_bytes():
-    """Free + inactive + speculative memory, as macOS reports it."""
+    """Available memory in bytes: MemAvailable on Linux, free + inactive + speculative on macOS."""
+    if sys.platform.startswith("linux"):
+        for line in PROC_MEMINFO.read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+        raise RuntimeError(f"MemAvailable not found in {PROC_MEMINFO}")
     out = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
     page = int(out.split("page size of ")[1].split()[0])
     pages = {line.split(":")[0]: int(line.split(":")[1].strip(" .\n")) for line in out.splitlines()[1:] if ":" in line}
