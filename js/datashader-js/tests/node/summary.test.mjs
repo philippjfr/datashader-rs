@@ -11,6 +11,8 @@ globalThis.ImageData ??= class {
 };
 
 const ds = await import('../../src/datashader.js');
+const { ENTROPY_SCALE } = await import('../../src/oklab.js');
+const { ENTROPY_SCALE: WGSL_ENTROPY_SCALE } = await import('../../src/wgsl.js');
 
 const q = (v) => Math.floor(Math.min(Math.max(v, 0), 1) * 4095 + 0.5);
 
@@ -105,4 +107,8 @@ test('a summary reads its totals as cell values', async () => {
   assert.equal(await agg.readCell(0, 1), 5);
   const rect = await agg.readRect(0, 0, 2, 2);
   assert.deepEqual(Array.from(rect.data), [3, 0, 5, 7]);
+});
+
+test('oklab ENTROPY_SCALE matches the generated WGSL constant', () => {
+  assert.equal(ENTROPY_SCALE, WGSL_ENTROPY_SCALE);
 });

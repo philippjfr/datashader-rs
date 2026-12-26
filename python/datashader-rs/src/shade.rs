@@ -14,11 +14,11 @@ use crate::value_error;
 const AGG_DTYPE_ERR: &str = "agg must be a uint32, float32 or float64 array";
 
 macro_rules! with_cells {
-    ($agg:expr, |$shape:ident, $cells:ident| $body:expr) => {{
+    ($agg:expr, $validate:expr, |$dims:pat_param, $cells:ident| $body:expr) => {{
         macro_rules! try_agg {
             ($t:ty, $variant:ident) => {
                 if let Ok(a) = $agg.extract::<PyReadonlyArrayDyn<'_, $t>>() {
-                    let $shape = a.shape();
+                    let $dims = ($validate)(a.shape())?;
                     let s = &*slice(&a);
                     let $cells = Cells::$variant(s);
                     return $body;
@@ -30,6 +30,9 @@ macro_rules! with_cells {
         try_agg!(f32, F32);
         Err(PyTypeError::new_err(AGG_DTYPE_ERR))
     }};
+    ($agg:expr, |$shape:ident, $cells:ident| $body:expr) => {
+        with_cells!($agg, PyResult::Ok, |$shape, $cells| $body)
+    };
 }
 
 fn options(
@@ -130,8 +133,7 @@ pub fn shade<'py>(
     } else {
         Colormap::Ramp(colors(cmap.extract()?)?)
     };
-    with_cells!(agg, |shape, cells| {
-        let (h, w) = dims2(shape)?;
+    with_cells!(agg, dims2, |(h, w), cells| {
         let img = py
             .detach(|| core_shade::shade(cells, h, w, &cmap, &opts))
             .map_err(value_error)?;

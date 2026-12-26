@@ -278,6 +278,17 @@ def test_errors():
         tf.dynspread(a, threshold=2)
 
 
+def test_native_shade_rejects_rank_before_copy():
+    from datashader_rs._native import _tf
+
+    with pytest.raises(ValueError, match="agg must be 2D"):
+        _tf.shade(np.broadcast_to(np.uint32(1), (2, 2, 2)), "red")
+    if int(np.__version__.split(".")[0]) >= 2:
+        x = np.broadcast_to(np.float64(1), (1,) * 32 + (2,))
+        with pytest.raises(ValueError, match="agg must be 2D"):
+            _tf.shade(x, "red")
+
+
 def test_infinite_values():
     a = np.full((4, 4), np.nan)
     a[0, 0], a[1, 1], a[2, 2] = 1.0, np.inf, 3.0

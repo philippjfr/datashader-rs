@@ -90,3 +90,11 @@ fn summary_refuses_too_many_categories() {
     let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 4, 4).unwrap();
     assert!(summary(&ctx, &pts, 257, &canvas, SummaryKind::Predominance).is_err());
 }
+
+#[test]
+fn entropy_scale_matches_core() {
+    assert_eq!(
+        datashader_wgsl::ENTROPY_SCALE,
+        datashader_core::mixing::ENTROPY_SCALE
+    );
+}
