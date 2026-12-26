@@ -838,6 +838,53 @@ def test_a_build_waits_for_a_running_build_rather_than_keep_a_coarse_pyramid(df,
     assert svc.pyramid("count", build=False) is count[0]
 
 
+def test_a_waiter_gets_the_pyramid_it_waited_for(df, monkeypatch):
+    """A caller that waits for another's build of the same pyramid gets it, even when a
+    build of another reduction evicts it before the caller wakes."""
+    budget = 3 << 20
+    sum_started, release, count_started = threading.Event(), threading.Event(), threading.Event()
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            if args[2] == "sum":
+                sum_started.set()
+                release.wait(5)
+            else:
+                count_started.set()
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    build = svc._build_pyramid
+
+    def build_then_wait(key):
+        p = build(key)
+        if key == ("sum", "v"):
+            # count and sum don't fit together: count's build evicts sum before its waiters wake.
+            assert count_started.wait(5)
+        return p
+
+    monkeypatch.setattr(svc, "_build_pyramid", build_then_wait)
+    first, second, count = [], [], []
+    threads = [threading.Thread(target=lambda: first.append(svc.pyramid("sum", "v")))]
+    threads[0].start()
+    assert sum_started.wait(5)
+    threads.append(threading.Thread(target=lambda: count.append(svc.pyramid("count"))))
+    threads.append(threading.Thread(target=lambda: second.append(svc.pyramid("sum", "v"))))
+    for t in threads[1:]:
+        t.start()
+        t.join(0.3)
+    release.set()
+    for t in threads:
+        t.join(10)
+    assert first[0] is not None and second[0] is first[0]
+    assert count[0].nbytes == pyramid.nbytes_for("count", budget)
+    assert svc.pyramid("sum", "v", build=False) is None
+
+
 def test_pyramids_share_the_budget(df):
     budget = 3 << 20
     svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)

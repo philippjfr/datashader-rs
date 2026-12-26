@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -518,7 +519,7 @@ class AggregationService:
         self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
         self._pyramid_lock = threading.Lock()
         self._pyramid_freed = threading.Condition(self._pyramid_lock)
-        self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
+        self._pyramid_builds: dict[tuple[str, str | None], Future] = {}
         self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
     @classmethod
@@ -773,16 +774,18 @@ class AggregationService:
             done = self._pyramid_builds.get(key)
             mine = done is None
             if mine:
-                done = self._pyramid_builds[key] = threading.Event()
+                done = self._pyramid_builds[key] = Future()
         if not mine:
-            done.wait()
-            return self._pyramids.get(key)
+            # The build's own result: another build may already have evicted it from the cache.
+            return done.result()
+        p = None
         try:
-            return self._build_pyramid(key)
+            p = self._build_pyramid(key)
+            return p
         finally:
             with self._pyramid_lock:
                 del self._pyramid_builds[key]
-            done.set()
+            done.set_result(p)
 
     def _build_pyramid(self, key: tuple[str, str | None]) -> Pyramid | None:
         """Builds and keeps the pyramid of ``key``, or None if its columns or the budget
