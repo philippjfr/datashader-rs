@@ -6,33 +6,16 @@
 //! time includes the dispatch and reading the bitmask back; core's excludes the index build,
 //! which is reported once per size.
 
+mod common;
+
 use std::time::Instant;
 
+use common::{sizes, time, RUNS};
 use datashader_core::index::{Circle, GridIndex, Polygon, Rect, Region};
 use datashader_core::selection::Selection;
 use datashader_wgpu::{Context, Points, Selector, Shape};
 
-const RUNS: usize = 15;
-
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(f64::total_cmp);
-    v[v.len() / 2]
-}
-
-fn time<T>(mut f: impl FnMut() -> T) -> f64 {
-    f();
-    median(
-        (0..RUNS)
-            .map(|_| {
-                let t = Instant::now();
-                std::hint::black_box(f());
-                t.elapsed().as_secs_f64() * 1e3
-            })
-            .collect(),
-    )
-}
-
-/// Gaussian blobs, as in bench.rs, so the index has dense and empty cells.
+/// Three gaussian blobs, so the index has dense and empty cells.
 fn data(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut s = 0x9e3779b97f4a7c15u64;
     let mut u = || {
@@ -74,15 +57,7 @@ fn star(k: usize, inner: f64) -> Polygon {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sizes: Vec<usize> = std::env::args()
-        .skip(1)
-        .map(|a| a.parse::<f64>().map(|v| v as usize))
-        .collect::<Result<_, _>>()?;
-    let sizes = if sizes.is_empty() {
-        vec![1_000_000, 5_000_000]
-    } else {
-        sizes
-    };
+    let sizes = sizes(&[1_000_000, 5_000_000])?;
     let ctx = Context::new()?;
     let sel = Selector::new(&ctx);
     let info = ctx.adapter_info();
@@ -107,12 +82,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ];
         for (name, region, shape) in shapes {
             let mut words = Selection::new(n);
-            let core_ms = time(|| {
+            let core_ms = time(RUNS, || {
                 words.words_mut().fill(0);
                 index.select(&x, &y, region, words.words_mut()).unwrap()
             });
             let mut got = None;
-            let gpu_ms = time(|| got = Some(sel.select(&ctx, &pts, &shape).unwrap().0));
+            let gpu_ms = time(RUNS, || {
+                got = Some(sel.select(&ctx, &pts, &shape).unwrap().0)
+            });
             let got = got.unwrap();
             let diff = (&got ^ &words).count();
             assert!(

@@ -1,23 +1,11 @@
+mod common;
+
+use common::Rng;
 use datashader_core::selection::{
     aggregate_selected, category_counts, column_stats, count_cat_selected, count_split, histogram,
     Selection,
 };
 use datashader_core::{aggregate, count_cat, Canvas, Options, Output, Reduction};
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
 
 struct Data {
     x: Vec<f64>,

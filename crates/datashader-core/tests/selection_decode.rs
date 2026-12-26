@@ -3,9 +3,12 @@
 //! decoder allocates for them. A counting allocator measures the largest allocation each
 //! decode makes on the test's own thread.
 
+mod common;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use common::Rng;
 use datashader_core::selection::{Selection, MAX_LEN};
 
 struct Counting;
@@ -49,21 +52,6 @@ fn header(len: u64) -> Vec<u8> {
     let mut b = b"DSEL\x01\x00\x00\x00".to_vec();
     b.extend_from_slice(&len.to_le_bytes());
     b
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
 }
 
 #[test]

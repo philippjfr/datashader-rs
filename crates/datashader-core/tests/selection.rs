@@ -2,27 +2,10 @@
 //! round trips, and the cross-language fixture `tests/fixtures/selections.json`, which the
 //! WASM and Python tests also check.
 
-use datashader_core::selection::{select, Predicate, Selection};
+mod common;
 
-/// xorshift64*, so the tests need no dependencies and run the same everywhere.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
+use common::Rng;
+use datashader_core::selection::{select, Predicate, Selection, FORMAT_VERSION};
 
 /// A random mask mixing the shapes real selections have: scattered rows, runs and
 /// solid stretches.
@@ -216,7 +199,7 @@ fn list<T: std::fmt::Display>(v: impl IntoIterator<Item = T>) -> String {
 }
 
 fn fixture_json() -> String {
-    let mut out = String::from("{\n  \"format_version\": 1,\n  \"cases\": [\n");
+    let mut out = format!("{{\n  \"format_version\": {FORMAT_VERSION},\n  \"cases\": [\n");
     let cases = cases();
     for (k, c) in cases.iter().enumerate() {
         let s = c.selection();

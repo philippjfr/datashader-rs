@@ -35,3 +35,34 @@ export function finiteMin(a) {
   for (let i = 0; i < a.length; i++) if (a[i] < lo) lo = a[i];
   return Number.isFinite(lo) ? lo : 0;
 }
+
+export function lcg(seed = 12345) {
+  let s = seed;
+  return () => ((s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32);
+}
+
+export function gauss(rnd) {
+  return () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+}
+
+export function median(reps, fn, { warmup = false } = {}) {
+  if (warmup) fn();
+  const t = [];
+  for (let r = 0; r < reps; r++) {
+    const t0 = performance.now();
+    fn();
+    t.push(performance.now() - t0);
+  }
+  return t.sort((a, b) => a - b)[reps >> 1];
+}
+
+export async function medianAsync(reps, fn, { warmup = false } = {}) {
+  if (warmup) await fn();
+  const t = [];
+  for (let r = 0; r < reps; r++) {
+    const t0 = performance.now();
+    await fn();
+    t.push(performance.now() - t0);
+  }
+  return t.sort((a, b) => a - b)[reps >> 1];
+}

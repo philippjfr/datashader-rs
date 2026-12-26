@@ -1,93 +1,45 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import {
+  GOLDEN,
+  OFFSET_GOLDEN,
+  SKEWED_GOLDEN,
+  baseSeries,
+  skewedSeries,
+} from '../../../../tests/fixtures/parity/downsample.mjs';
 import { ds } from './load.mjs';
-
-function baseSeries() {
-  const n = 500;
-  const x = new Float64Array(n);
-  const y = new Float64Array(n);
-  let acc = 0;
-  for (let i = 0; i < n; i++) {
-    acc += 0.5 + ((i * 7919) % 100) * 0.01;
-    x[i] = acc;
-    y[i] = Math.sin(i * 0.037) + 0.5 * Math.cos(i * 0.213) + ((i * 37) % 97) * 0.01;
-  }
-  return { x, y };
-}
-
-function skewedSeries() {
-  const n = 300;
-  const x = new Float64Array(n);
-  const y = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    x[i] = i < 200 ? i * 0.05 : 10.0 + (i - 199) * 1.9;
-    y[i] = Math.sin(i * 0.13) + 0.4 * Math.cos(i * 0.47);
-  }
-  return { x, y };
-}
 
 test('downsampleF64 and downsampleF32 match HoloViews and tsdownsample golden outputs', () => {
   const { x, y } = baseSeries();
   const x32 = Float32Array.from(x);
   const y32 = Float32Array.from(y);
 
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('lttb', x, y, 20)),
-    [0, 26, 42, 60, 105, 115, 139, 178, 194, 233, 252, 278, 312, 351, 385, 396, 416, 459, 485, 499],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('lttb', undefined, y, 20)),
-    [0, 26, 42, 60, 105, 115, 139, 178, 194, 233, 252, 278, 312, 351, 385, 396, 416, 459, 485, 499],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('minmax', x, y, 20)),
-    [16, 31, 55, 97, 134, 149, 160, 199, 207, 247, 262, 278, 312, 348, 385, 396, 414, 430, 459, 498],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('m4', x, y, 24)),
-    [0, 31, 74, 82, 83, 89, 134, 166, 167, 168, 207, 249, 250, 262, 312, 332, 333, 336, 385, 416, 417, 419, 459, 499],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('minmax-lttb', x, y, 20, undefined, undefined, true, 4)),
-    [0, 16, 31, 55, 105, 115, 139, 178, 207, 223, 262, 278, 325, 336, 359, 411, 430, 459, 469, 499],
-  );
+  for (const [alg, nOut, expected] of GOLDEN) {
+    assert.deepEqual(
+      Array.from(ds.downsampleF64(alg, x, y, nOut, undefined, undefined, true, 4)),
+      expected,
+      alg,
+    );
+  }
+  assert.deepEqual(Array.from(ds.downsampleF64('lttb', undefined, y, 20)), GOLDEN[0][2]);
   assert.deepEqual(
     Array.from(ds.downsampleF32('minmax-lttb', x32, y32, 20, undefined, undefined, true, 4)),
-    [0, 16, 31, 55, 105, 115, 139, 178, 207, 223, 262, 278, 325, 336, 359, 411, 430, 459, 469, 499],
+    GOLDEN[3][2],
   );
 
   const sk = skewedSeries();
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('lttb', sk.x, sk.y, 16)),
-    [0, 13, 34, 54, 85, 106, 127, 148, 160, 181, 201, 233, 254, 274, 294, 299],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('minmax', sk.x, sk.y, 16)),
-    [13, 181, 213, 220, 227, 233, 234, 242, 247, 254, 260, 272, 275, 281, 286, 295],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('m4', sk.x, sk.y, 20)),
-    [0, 13, 181, 214, 215, 215, 233, 235, 236, 236, 254, 256, 257, 257, 275, 277, 278, 278, 295, 299],
-  );
-  assert.deepEqual(
-    Array.from(ds.downsampleF64('minmax-lttb', sk.x, sk.y, 16, undefined, undefined, true, 4)),
-    [0, 181, 201, 214, 220, 227, 233, 240, 252, 255, 262, 275, 281, 288, 294, 299],
-  );
+  for (const [alg, nOut, expected] of SKEWED_GOLDEN) {
+    assert.deepEqual(
+      Array.from(ds.downsampleF64(alg, sk.x, sk.y, nOut, undefined, undefined, true, 4)),
+      expected,
+      `skewed ${alg}`,
+    );
+  }
 });
 
 test('downsampleF64 minmax-lttb matches tsdownsample on offset data', () => {
-  // tsdownsample 0.1.5.1 goldens; an expanded triangle area cancels for epoch-scale x.
-  const cases = [
-    [13, (i) => 1e5 + Math.sin(i), 4, [0, 5, 8, 12]],
-    [
-      400,
-      (i) => 1e5 + Math.sin(0.37 * i) + 0.5 * Math.sin(0.051 * i),
-      20,
-      [0, 4, 38, 47, 72, 98, 123, 131, 157, 183, 208, 233, 242, 267, 293, 318, 329, 369, 378, 399],
-    ],
-  ];
-  for (const [n, f, nOut, expected] of cases) {
+  for (const [n, f, nOut, expected] of OFFSET_GOLDEN) {
     const x = Float64Array.from({ length: n }, (_, i) => 1.7e12 + i);
     const y = Float64Array.from({ length: n }, (_, i) => f(i));
     for (const parallel of [false, true]) {

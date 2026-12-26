@@ -8,40 +8,12 @@
 //! the raw bitmask and with two alternatives: run-length over 64-bit words, and the same
 //! containers without the run container.
 
-use std::hint::black_box;
-use std::time::Instant;
+mod common;
 
+use common::{time, Xorshift64Star as Rng};
 use datashader_core::index::{GridIndex, Polygon};
 use datashader_core::selection::{select, ColumnRef, Predicate, Query, Selection, Shape, Table};
 use rayon::prelude::*;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// Median of `reps` runs in milliseconds.
-fn time<T>(reps: usize, mut f: impl FnMut() -> T) -> f64 {
-    let mut t: Vec<f64> = (0..reps)
-        .map(|_| {
-            let s = Instant::now();
-            black_box(f());
-            s.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
-    t.sort_by(f64::total_cmp);
-    t[reps / 2]
-}
 
 fn random(n: usize, p: f64, rng: &mut Rng) -> Selection {
     let mut s = Selection::new(n);
@@ -112,7 +84,7 @@ fn morton(x: f64, y: f64) -> u64 {
 }
 
 /// A lasso and a value predicate as one query against computing both masks and and-ing them,
-/// with rows in random order and in Morton order (as RowOrder lays them out): skipping the
+/// with rows in random order and sorted by a 16-bit-per-axis Morton key: skipping the
 /// words the lasso left empty only pays when nearby points share words.
 fn query_bench(n: usize, reps: usize, rng: &mut Rng) {
     let star: Vec<f64> = (0..24)

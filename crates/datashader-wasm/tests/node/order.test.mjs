@@ -1,11 +1,10 @@
 // RowOrder tests for the built package: `node --test tests/node/`.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ds, upload } from './load.mjs';
+import { ds, lcg, upload } from './load.mjs';
 
 function points(n) {
-  let s = 12345;
-  const rand = () => ((s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32);
+  const rand = lcg(12345);
   const x = new Float64Array(n);
   const y = new Float64Array(n);
   for (let i = 0; i < n; i++) {
@@ -37,6 +36,7 @@ for (const dtype of ['float32', 'float64']) {
     assert.ok(xs.every((v, i) => Object.is(v, x[perm[i]])));
     const f32 = order.apply(new Float32Array(x));
     assert.ok(f32 instanceof Float32Array);
+    assert.ok(f32.every((v, i) => Object.is(v, Math.fround(x[perm[i]]))));
 
     const sorted = upload(xs, ys, { dtype });
     const words = (p) => ds.Selection.fromWords(n, p.selectPolygon(lasso));

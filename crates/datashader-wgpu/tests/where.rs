@@ -2,30 +2,11 @@
 //! i32 codes the points hold, including NaN, signed zeros, subnormals and infinities. Skips
 //! without a GPU.
 
-use std::sync::OnceLock;
+mod common;
 
+use common::selector as gpu;
 use datashader_core::selection::{select, Predicate};
-use datashader_wgpu::{Context, Points, Selector, WhereColumn};
-
-fn gpu() -> Option<&'static (Context, Selector)> {
-    static GPU: OnceLock<Option<(Context, Selector)>> = OnceLock::new();
-    GPU.get_or_init(|| match Context::new() {
-        Ok(c) => {
-            let forced = std::env::var_os("DATASHADER_WGPU_FORCE_TESTS").is_some();
-            if c.adapter_info().name.contains("Paravirtual") && !forced {
-                eprintln!("skipping GPU tests on a paravirtual device");
-                return None;
-            }
-            let s = Selector::new(&c);
-            Some((c, s))
-        }
-        Err(e) => {
-            eprintln!("skipping GPU tests: {e}");
-            None
-        }
-    })
-    .as_ref()
-}
+use datashader_wgpu::{Error, Points, WhereColumn};
 
 const SPECIAL: [f32; 12] = [
     f32::NAN,
@@ -127,8 +108,14 @@ fn where_needs_the_column() {
     let x = [0.0f32, 1.0];
     let pts = Points::new(ctx, &x, &x, None).unwrap();
     let p = Predicate::Gt(0.0);
-    assert!(sel
-        .select_where(ctx, &pts, WhereColumn::Values, &p)
-        .is_err());
-    assert!(sel.select_where(ctx, &pts, WhereColumn::Codes, &p).is_err());
+    let r = sel.select_where(ctx, &pts, WhereColumn::Values, &p);
+    assert!(
+        matches!(r, Err(Error::Unsupported(ref m)) if m.contains("Values")),
+        "{r:?}"
+    );
+    let r = sel.select_where(ctx, &pts, WhereColumn::Codes, &p);
+    assert!(
+        matches!(r, Err(Error::Unsupported(ref m)) if m.contains("Codes")),
+        "{r:?}"
+    );
 }

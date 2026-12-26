@@ -1,46 +1,12 @@
+mod common;
+
+use common::points;
 use datashader_core::category_passes::{
     category_cells, summary_by_category, summary_of_cells, CategoryCells, CategoryOrder,
 };
 use datashader_core::mixing::{summary, SummaryKind};
 use datashader_core::selection::{count_cat_selected, Selection};
 use datashader_core::{count_cat, Canvas, Options};
-
-// xorshift64*, so the data is the same on every run and platform.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// Overlapping clusters, so pixels range from pure to well mixed and from one point to
-/// thousands, with a few codes outside `0..ncat` and NaN coordinates.
-fn points(n: usize, ncat: usize, seed: u64) -> (Vec<f32>, Vec<f32>, Vec<i32>) {
-    let mut r = Rng(seed);
-    let (mut x, mut y, mut c) = (Vec::new(), Vec::new(), Vec::new());
-    for i in 0..n {
-        let k = (r.next() % (ncat as u64 + 1)) as i32 - (i % 97 == 0) as i32;
-        let spread = 0.02 + 0.3 * r.unit().powi(3);
-        let cx = 0.2 + 0.6 * (k.max(0) as f64 / ncat as f64);
-        let mut px = (cx + spread * (r.unit() - 0.5)) as f32;
-        let py = (0.5 + spread * (r.unit() - 0.5) * 2.0) as f32;
-        if i % 1001 == 0 {
-            px = f32::NAN;
-        }
-        x.push(px);
-        y.push(py);
-        c.push(k);
-    }
-    (x, y, c)
-}
 
 const KINDS: [SummaryKind; 2] = [SummaryKind::Predominance, SummaryKind::Entropy];
 
