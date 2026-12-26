@@ -243,6 +243,11 @@ impl Points {
     ) -> Result<Selection, JsError> {
         let args = args.unwrap_or_default();
         let p = Predicate::from_op(op, &args).map_err(|e| js_err(core_err(e)))?;
+        if matches!(column, "x" | "y") && matches!(p, Predicate::In(_)) {
+            return Err(js_err(
+                "predicate 'in' applies to 'categories' or 'values'".into(),
+            ));
+        }
         let origin = match column {
             "x" => self.origin_x,
             "y" => self.origin_y,
@@ -259,11 +264,6 @@ impl Points {
             Predicate::Lt(t) => Predicate::Lt(t - o),
             Predicate::Le(t) => Predicate::Le(t - o),
             Predicate::Between(a, b) => Predicate::Between(a - o, b - o),
-            Predicate::In(_) => {
-                return Err(js_err(
-                    "predicate 'in' applies to 'categories' or 'values'".into(),
-                ))
-            }
             p => p,
         };
         let missing = |what: &str| js_err(format!("these points were created without {what}"));
