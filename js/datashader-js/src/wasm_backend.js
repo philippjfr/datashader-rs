@@ -36,8 +36,8 @@ export class WasmPoints extends Points {
     pts.x().set(x);
     pts.y().set(y);
     if (values) pts.values().set(values);
-    // Int32 storage: negative codes and Uint32 codes of 2^31 and above are both skipped.
-    if (cats) pts.categories().set(cats);
+    // Int32 storage: codes outside int32 map to -1 before narrowing so they never wrap into [0, ncat).
+    if (cats) Points._writeCategoryCodes(cats, pts.categories(), 0);
     /** @type {any} */
     this.wasm = pts;
     /** @type {any} */
@@ -65,7 +65,7 @@ export class WasmPoints extends Points {
     pts.x().set(xf, start);
     pts.y().set(yf, start);
     if (vf) pts.values().set(vf, start);
-    if (cats) pts.categories().set(cats, start);
+    if (cats) Points._writeCategoryCodes(cats, pts.categories(), start);
     this.n = Math.max(this.n, start + k);
     this._writes = (this._writes ?? 0) + 1;
   }

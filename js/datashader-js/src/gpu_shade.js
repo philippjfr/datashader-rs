@@ -299,6 +299,7 @@ export class GpuShader {
     if (!buf) {
       const table = typeof cmap === 'string' ? tables[cmap] : cmap;
       if (!table) throw new Error(`unknown cmap '${cmap}'`);
+      if (table.length === 0) throw new Error('cmap must have at least one colour stop');
       const packed = packLut(table.length === 256 ? table : resample(table));
       buf = this.ctx.buffer({ size: 1024, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       this.ctx.device.queue.writeBuffer(buf, 0, packed);
@@ -501,6 +502,10 @@ export function quantileCodes(percentiles, span, how) {
 }
 
 function resample(table) {
+  if (table.length === 1) {
+    const rgb = [0, 1, 2].map((c) => Math.round(table[0][c]));
+    return Array.from({ length: 256 }, () => rgb);
+  }
   const out = [];
   for (let i = 0; i < 256; i++) {
     const pos = (i / 255) * (table.length - 1);

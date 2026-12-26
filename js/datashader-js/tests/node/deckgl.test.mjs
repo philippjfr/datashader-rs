@@ -1,0 +1,380 @@
+// Node unit tests for DatashaderLayer and FrameEngine helpers (hexColor, _loadData validation,
+// and selection error routing to onError).
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { createDatashaderLayer } from '../../src/deckgl_layer.js';
+import { FrameEngine, hexColor } from '../../src/frame_engine.js';
+
+const WASM_BUILT = existsSync(new URL('../../../../crates/datashader-wasm/pkg/datashader_wasm_bg.wasm', import.meta.url));
+
+function makeStubLayerClass() {
+  class CompositeLayer {
+    constructor(props = {}) {
+      this.props = props;
+      this.state = {};
+      this.context = {};
+    }
+    setState(patch) {
+      Object.assign(this.state, patch);
+    }
+    getCurrentLayer() {
+      return this;
+    }
+  }
+  const deck = new Proxy(
+    { CompositeLayer },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        return class {};
+      },
+    },
+  );
+  return createDatashaderLayer(deck);
+}
+
+test('_loadData validates before recording state.columns', () => {
+  const Layer = makeStubLayerClass();
+  const layer = Object.create(Layer.prototype);
+  const setDataCalls = [];
+  layer.state = {
+    columns: null,
+    engine: {
+      setData(d) {
+        setDataCalls.push(d?.x?.length ?? null);
+      },
+    },
+  };
+  layer._clearFrame = () => {};
+  layer.props = { x: 'x', y: 'y', coordinates: 'cartesian', data: { x: new Float64Array(5), y: new Float64Array(5) } };
+  layer._loadData();
+  assert.deepEqual(setDataCalls, [5]);
+
+  const bx = new Float64Array(10);
+  const by = new Float64Array(9);
+  layer.props = { ...layer.props, data: { x: bx, y: by } };
+  assert.throws(() => layer._loadData(), /x has 10 rows and y 9/);
+  // Re-running with a new data wrapper around the same mismatched arrays must still throw.
+  layer.props = { ...layer.props, data: { x: bx, y: by } };
+  assert.throws(() => layer._loadData(), /x has 10 rows and y 9/);
+  assert.deepEqual(setDataCalls, [5]);
+
+  // Same for invalid coordinates.
+  layer.props = { ...layer.props, coordinates: 'bogus', data: { x: new Float64Array(3), y: new Float64Array(3) } };
+  assert.throws(() => layer._loadData(), /unknown coordinates/);
+  layer.props = { ...layer.props, data: { x: layer.props.data.x, y: layer.props.data.y } };
+  assert.throws(() => layer._loadData(), /unknown coordinates/);
+
+  // Same for mismatched optional values or category column lengths.
+  const vx = new Float64Array(2);
+  const vy = new Float64Array(2);
+  const shortValues = new Float32Array(1);
+  layer.props = { x: 'x', y: 'y', values: 'v', coordinates: 'cartesian', data: { x: vx, y: vy, v: shortValues } };
+  assert.throws(() => layer._loadData(), /values has 1 rows and x 2/);
+  layer.props = { ...layer.props, data: { x: vx, y: vy, v: shortValues } };
+  assert.throws(() => layer._loadData(), /values has 1 rows and x 2/);
+
+  const shortCats = new Int32Array(1);
+  layer.props = { x: 'x', y: 'y', category: 'c', coordinates: 'cartesian', data: { x: vx, y: vy, c: shortCats } };
+  assert.throws(() => layer._loadData(), /category has 1 rows and x 2/);
+  layer.props = { ...layer.props, data: { x: vx, y: vy, c: shortCats } };
+  assert.throws(() => layer._loadData(), /category has 1 rows and x 2/);
+  assert.deepEqual(setDataCalls, [5]);
+});
+
+test('selection errors from gestures, selectionGeometry prop and Escape reach onError', async () => {
+  const Layer = makeStubLayerClass();
+  const errors = [];
+  const layer = new Layer({
+    x: 'x',
+    y: 'y',
+    coordinates: 'cartesian',
+    aggregateSource: { request: async () => new Uint8Array(0) },
+    selectionMode: 'replace',
+    onError: (e) => errors.push(e),
+  });
+  layer.initializeState();
+  layer.state.engine.setSource(layer.props.aggregateSource);
+  layer.context = {
+    viewport: {
+      width: 100,
+      height: 100,
+      isGeospatial: false,
+      getBounds: () => [0, 0, 10, 10],
+      unproject: ([x, y]) => [x, y],
+    },
+  };
+
+  // Track unhandled rejections so we fail if any selection promise escapes uncaught.
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // 1. _gestureEnded with an aggregateSource that has no select()
+    layer._gestureEnded([[0, 0], [10, 10]], 'box', 'replace');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(errors.length, 1);
+    assert.match(String(errors[0]), /no select/);
+
+    // 2. selectionGeometry prop with unknown geometry type
+    const oldProps = { ...layer.props };
+    layer.props = { ...layer.props, selectionGeometry: { type: 'circle' } };
+    layer.updateState({ props: layer.props, oldProps, changeFlags: { somethingChanged: true } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(errors.length, 2);
+    assert.match(String(errors[1]), /unknown geometry type/);
+
+    // 3. selectionGeometry = null (clearSelection) when source.select rejects
+    const oldProps2 = { ...layer.props };
+    layer.props = {
+      ...layer.props,
+      aggregateSource: {
+        request: async () => new Uint8Array(0),
+        select: async () => {
+          throw new Error('server clear failed');
+        },
+      },
+      selectionGeometry: null,
+    };
+    layer.updateState({ props: layer.props, oldProps: oldProps2, changeFlags: { somethingChanged: true } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(errors.length, 3);
+    assert.match(String(errors[2]), /server clear failed/);
+
+    // 4. Escape key (SelectionGestures.onKey)
+    const listeners = new Map();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      addEventListener: (k, fn) => listeners.set(k, fn),
+      removeEventListener: (k) => listeners.delete(k),
+    };
+    try {
+      layer.props = { ...layer.props, selectionTool: 'box' };
+      layer._updateGestures();
+      listeners.get('keydown')({ key: 'Escape', target: null });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(errors.length, 4);
+      assert.match(String(errors[3]), /server clear failed/);
+      layer.state.gestures?.detach();
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+
+    assert.equal(unhandled.length, 0, `unexpected unhandled rejections: ${unhandled}`);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    layer.state.engine.destroy();
+  }
+});
+
+function withImageData(fn) {
+  const prev = globalThis.ImageData;
+  globalThis.ImageData ??= class {
+    constructor(data, width, height) {
+      Object.assign(this, { data, width, height });
+    }
+  };
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (prev === undefined) delete globalThis.ImageData;
+      else globalThis.ImageData = prev;
+    });
+}
+
+async function waitFrame(engine, trigger, timeoutMs = 5000) {
+  let last = null;
+  let err = null;
+  const origFrame = engine.host.onFrame;
+  const origError = engine.host.onError;
+  engine.host.onFrame = (frame) => {
+    last = frame;
+  };
+  engine.host.onError = (e) => {
+    err = e;
+  };
+  try {
+    await trigger();
+    const deadline = Date.now() + timeoutMs;
+    while (!engine.idle || (last == null && err == null)) {
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `waitFrame timed out after ${timeoutMs} ms (idle=${engine.idle}, hasFrame=${last != null}, hasError=${err != null}, frames=${engine.stats.frames})`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    if (err != null) throw err;
+    return last;
+  } finally {
+    engine.host.onFrame = origFrame;
+    engine.host.onError = origError;
+  }
+}
+
+test('transparent backgrounds render transparent while zero-alpha foreground colours preserve RGB', async () => {
+  assert.equal(hexColor('#ff000000'), '#ff0000');
+  assert.equal(hexColor('#f000'), '#ff0000');
+  assert.equal(hexColor([255, 0, 0, 0]), '#ff0000');
+  assert.equal(hexColor('#ff0000ff'), '#ff0000');
+  assert.equal(hexColor([255, 0, 0, 255]), '#ff0000');
+
+  const view = { width: 2, height: 2, xRange: [0, 2], yRange: [0, 2] };
+  const data = {
+    x: new Float64Array([0.25, 1.75]),
+    y: new Float64Array([0.25, 1.75]),
+    values: null,
+    categories: new Int32Array([0, 1]),
+    ncat: 2,
+    names: ['a', 'b'],
+  };
+
+  await withImageData(async () => {
+    const errors = [];
+    const engine = new FrameEngine({
+      present: (source) => source,
+      release: () => {},
+      onFrame: () => {},
+      onError: (e) => errors.push(e),
+    });
+    try {
+      engine.setData(data);
+
+      // Transparent background inputs all normalize to null in shadeOptions().
+      for (const bg of ['transparent', 'TRANSPARENT', '#00000000', '#ff000000', '#f000', [0, 0, 0, 0], [255, 0, 0, 0]]) {
+        engine.setOptions({ backend: 'cpu', agg: 'count', background: bg });
+        assert.equal(engine.shadeOptions().background, null, String(bg));
+      }
+
+      // Simulate the browser Canvas2D parser for rgba(..., 0) and named colours.
+      const prevOC = globalThis.OffscreenCanvas;
+      globalThis.OffscreenCanvas = class {
+        getContext() {
+          let style = '#000000';
+          return {
+            get fillStyle() {
+              return style;
+            },
+            set fillStyle(v) {
+              style = v === 'rgba(0, 0, 0, 0)' ? 'rgba(0, 0, 0, 0)' : v === 'red' ? '#ff0000' : style;
+            },
+          };
+        }
+      };
+      try {
+        engine.setOptions({ backend: 'cpu', agg: 'count', background: 'rgba(0, 0, 0, 0)' });
+        assert.equal(engine.shadeOptions().background, null);
+        engine.setOptions({ backend: 'cpu', agg: 'count', background: 'red' });
+        assert.equal(engine.shadeOptions().background, '#ff0000');
+      } finally {
+        if (prevOC === undefined) delete globalThis.OffscreenCanvas;
+        else globalThis.OffscreenCanvas = prevOC;
+      }
+
+      // Rendered frame with transparent background leaves empty pixel (0, 0) at alpha = 0.
+      const bgFrame = await waitFrame(engine, () => {
+        engine.setOptions({ backend: 'cpu', agg: 'count', background: 'transparent' });
+        engine.setView(view);
+      });
+      assert.equal(bgFrame.layers.length, 1);
+      // Points are at (0.25, 0.25) [bottom-left] and (1.75, 1.75) [top-right]; top-left pixel (0, 0) is empty.
+      assert.equal(bgFrame.layers[0].image.data[3], 0);
+      assert.ok(bgFrame.layers[0].image.data[7] > 0);
+
+      // Zero-alpha foreground colours render frames and serialize valid RGB server requests.
+      const catFrame = await waitFrame(engine, () => {
+        engine.setOptions({
+          backend: 'cpu',
+          agg: 'count_cat',
+          background: 'transparent',
+          categories: ['a', 'b'],
+          color_key: ['#ff000000', '#00ff00'],
+          server_color_sum_categories: 1,
+        });
+      });
+      assert.equal(catFrame.layers.length, 1);
+      assert.equal(catFrame.layers[0].image.data[3], 0);
+      // Bottom-left pixel (row 1, col 0 -> offset 8) has category 0 (#ff0000).
+      assert.equal(catFrame.layers[0].image.data[8], 255);
+      assert.equal(catFrame.layers[0].image.data[9], 0);
+
+      const reqs = engine.serverRequests(view);
+      assert.deepEqual(reqs[0].color_key, [[255, 0, 0], [0, 255, 0]]);
+
+      // Zero-alpha cmap stop still renders.
+      const cmapFrame = await waitFrame(engine, () => {
+        engine.setOptions({ backend: 'cpu', agg: 'count', background: 'transparent', cmap: ['#ff000000', '#00ff00'] });
+      });
+      assert.equal(cmapFrame.layers.length, 1);
+      assert.equal(cmapFrame.layers[0].image.data[3], 0);
+
+      // Selection server requests with zero-alpha selection overrides send valid RGB triples.
+      engine.selection = { sel: null, count: 1, id: 7 };
+      engine.setOptions({
+        backend: 'cpu',
+        agg: 'count_cat',
+        background: 'transparent',
+        categories: ['a', 'b'],
+        color_key: ['#ff000000', '#00ff00'],
+        server_color_sum_categories: 1,
+        show_selection: true,
+        selection_color: [255, 0, 0, 0],
+        nonselection_color: '#00ff0000',
+      });
+      const selReqs = engine.serverRequests(view);
+      assert.equal(selReqs.length, 2);
+      assert.deepEqual(selReqs[0].color_key, [[255, 0, 0], [255, 0, 0]]);
+      assert.deepEqual(selReqs[1].color_key, [[0, 255, 0], [0, 255, 0]]);
+
+      assert.deepEqual(errors, []);
+    } finally {
+      engine.destroy();
+    }
+  });
+});
+
+test('WASM selection frames with transparent background and zero-alpha selection colours render cleanly', { skip: !WASM_BUILT && 'datashader-wasm is not built' }, async () => {
+  await import('../../src/wasm_inline.js');
+  await withImageData(async () => {
+    const errors = [];
+    const engine = new FrameEngine({
+      present: (source) => source,
+      release: () => {},
+      onFrame: () => {},
+      onError: (e) => errors.push(e),
+    });
+    try {
+      engine.setData({
+        x: new Float64Array([0.25, 1.75]),
+        y: new Float64Array([0.25, 1.75]),
+        values: null,
+        categories: new Int32Array([0, 1]),
+        ncat: 2,
+        names: ['a', 'b'],
+      });
+      engine.setOptions({
+        backend: 'wasm',
+        agg: 'count_cat',
+        background: 'transparent',
+        categories: ['a', 'b'],
+        color_key: ['#ff000000', '#00ff00'],
+        show_selection: true,
+        selection_color: [255, 0, 0, 0],
+        nonselection_color: '#00ff0000',
+      });
+      await waitFrame(engine, () => {
+        engine.setView({ width: 2, height: 2, xRange: [0, 2], yRange: [0, 2] });
+      });
+      const frame = await waitFrame(engine, () => engine.select({ type: 'box', x_range: [0, 1], y_range: [0, 1] }));
+      // Only unselected + selected image layers; no opaque background layer.
+      assert.equal(frame.layers.length, 2);
+      assert.ok(frame.layers.every((l) => l.image != null && l.color == null));
+      assert.deepEqual(errors, []);
+    } finally {
+      engine.destroy();
+    }
+  });
+});

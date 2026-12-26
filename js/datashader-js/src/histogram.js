@@ -88,7 +88,7 @@ function gpuHistogram(ctx, x, categories, ncat, dispatch) {
         enc.copyBufferToBuffer(out, 0, read, 0, size);
         device.queue.submit([enc.finish()]);
         await ctx.map(read);
-        return new Uint32Array(read.getMappedRange().slice(0));
+        return Float64Array.from(new Uint32Array(read.getMappedRange()));
       } finally {
         edges.destroy(); out.destroy(); read.destroy();
       }
