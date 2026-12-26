@@ -130,13 +130,13 @@ def _covers(box, bounds):
 
 
 def _parquet_points(data):
-    """``data`` as a ``datashader_rs.ParquetPoints`` when it is one or the path of a Parquet file,
-    else None."""
+    """``data`` as a ``datashader_rs.ParquetPoints``-compatible reader when it is one or the path
+    of a Parquet file, else None."""
     if isinstance(data, (str, os.PathLike)):
         from datashader_rs import read_parquet
 
         return read_parquet(data)
-    if type(data).__name__ == "ParquetPoints" and hasattr(data, "take"):
+    if all(hasattr(data, attr) for attr in ("row_groups", "read", "bounds", "take")):
         return data
     return None
 

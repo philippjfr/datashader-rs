@@ -864,3 +864,35 @@ def test_markers_inside_the_resident_region(browser, app_url, agg, backend):
         assert not pg.errors, pg.errors
     finally:
         pg.close()
+
+
+def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    from datashader_bokeh.holoviews import histogram
+    from datashader_bokeh.viewport import ViewportHybrid, _parquet_points
+
+    class SubclassReader(rs.ParquetPoints):
+        pass
+
+    class ProxyReader:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __len__(self):
+            return len(self._inner)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    path = tmp_path / "pts.parquet"
+    rs.write_parquet(path, np.linspace(0, 1, 200), np.linspace(0, 1, 200))
+    for reader in (SubclassReader(path), ProxyReader(rs.read_parquet(path))):
+        assert _parquet_points(reader) is reader
+        r = DatashaderRenderer(x="lon", y="lat")
+        hybrid = ViewportHybrid(r, reader, aliases={"lon": "x", "lat": "y"}, preview_frames=False)
+        try:
+            assert hybrid.points is reader and hybrid.rows == 200
+        finally:
+            hybrid.close()
+        h = histogram(source=reader, dimension="x")
+        assert h.kdims[0].name == "x"

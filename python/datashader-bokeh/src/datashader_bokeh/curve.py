@@ -1130,6 +1130,10 @@ class ParquetCurveSource:
         batch_rows: int = DEFAULT_PARQUET_BATCH_ROWS,
     ):
         _require_rs()
+        for name in (x, y):
+            dtype = points.dtype(name)
+            if dtype not in ("float32", "float64"):
+                raise ValueError(f"coordinate column {name!r} is {dtype}, not float")
         self.points = points
         self.x_col = x
         self.y_col = y
