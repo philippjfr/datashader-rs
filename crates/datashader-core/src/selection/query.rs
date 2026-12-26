@@ -1,5 +1,4 @@
-use super::predicate::select_impl;
-use super::{Predicate, Selection};
+use super::{select, select_within, Predicate, Selection};
 use crate::index::{Circle, Polygon, Rect, Region};
 use crate::{Error, Float, GridIndex};
 
@@ -46,13 +45,19 @@ impl ColumnRef<'_> {
 
     /// The rows where `predicate` holds, limited to (and only tested in the words of)
     /// `within` when given.
+    ///
+    /// # Panics
+    /// If `within` is given and `within.len() != self.len()`, or if `self.len() > MAX_LEN`.
     pub fn select(
         &self,
         predicate: &Predicate,
         within: Option<&Selection>,
         parallel: bool,
     ) -> Selection {
-        dispatch!(*self, v => select_impl(v, predicate, within.map(|w| w.words()), parallel))
+        match within {
+            Some(w) => dispatch!(*self, v => select_within(v, predicate, w, parallel)),
+            None => dispatch!(*self, v => select(v, predicate, parallel)),
+        }
     }
 }
 
@@ -485,5 +490,29 @@ mod tests {
         // An empty And short-circuits before the missing column is looked up.
         let q = Query::And(vec![Query::Rows(Selection::new(100)), missing]);
         assert!(q.evaluate(&t, false).unwrap().none());
+    }
+
+    #[test]
+    #[should_panic(expected = "within must have one row per value")]
+    fn column_ref_select_checks_within_len_serial() {
+        let v = [1.0f32; 10];
+        let within = Selection::full(5);
+        let _ = ColumnRef::from(&v[..]).select(&Predicate::Gt(0.0), Some(&within), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "within must have one row per value")]
+    fn column_ref_select_checks_within_len_longer_serial() {
+        let v = [1.0f32; 10];
+        let within = Selection::full(20);
+        let _ = ColumnRef::from(&v[..]).select(&Predicate::Gt(0.0), Some(&within), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "within must have one row per value")]
+    fn column_ref_select_checks_within_len_parallel() {
+        let v = vec![1.0f32; 300_000];
+        let within = Selection::full(100);
+        let _ = ColumnRef::from(&v[..]).select(&Predicate::Gt(0.0), Some(&within), true);
     }
 }

@@ -165,10 +165,14 @@ pub fn column_stats<T: Column>(
     ))
 }
 
+/// Upper bound on bins for [`histogram`] and categories for [`category_counts`], matching
+/// [`histogram_bins`].
+const MAX_BUCKETS: usize = 1 << 24;
+
 /// The number of selected rows per category: entry `k` counts the selected rows whose code is
 /// `k`. Codes outside `0..ncat` (pandas uses -1 for missing) are not counted.
 ///
-/// Fails if `codes` and the selection differ in length.
+/// Fails if `codes` and the selection differ in length or `ncat` exceeds 2^24.
 pub fn category_counts<C: Column>(
     codes: &[C],
     ncat: usize,
@@ -176,6 +180,16 @@ pub fn category_counts<C: Column>(
     parallel: bool,
 ) -> Result<Vec<u64>, Error> {
     check_rows("codes", codes.len(), selection)?;
+    if ncat > MAX_BUCKETS {
+        return Err(Error::Invalid(format!(
+            "category_counts supports at most {MAX_BUCKETS} categories, got {ncat}"
+        )));
+    }
+    let mut probe = Vec::<u64>::new();
+    probe
+        .try_reserve_exact(ncat)
+        .map_err(|_| Error::Invalid(format!("could not allocate {ncat} category counters")))?;
+    drop(probe);
     let ncat_i = ncat as i128;
     Ok(fold_rows(
         selection,
@@ -291,12 +305,21 @@ impl Bins {
         if bins == 0 {
             return Err(Error::NoBins);
         }
+        if bins > MAX_BUCKETS {
+            return Err(Error::Invalid(format!(
+                "histogram supports at most {MAX_BUCKETS} bins, got {bins}"
+            )));
+        }
         if !(lo.is_finite() && hi.is_finite() && lo < hi) {
             return Err(Error::InvalidRange { lo, hi });
         }
         // numpy.linspace: k * step + lo, with the last edge set to hi.
         let step = (hi - lo) / bins as f64;
-        let mut edges: Vec<f64> = (0..=bins).map(|k| k as f64 * step + lo).collect();
+        let mut edges = Vec::new();
+        edges
+            .try_reserve_exact(bins + 1)
+            .map_err(|_| Error::Invalid(format!("could not allocate {bins} histogram bins")))?;
+        edges.extend((0..=bins).map(|k| k as f64 * step + lo));
         edges[bins] = hi;
         Ok(Self {
             lo,
@@ -442,7 +465,7 @@ pub fn histogram_bins<T: Column>(
 fn word_chunks(sel: &Selection, grid_cells: usize, cell_bytes: usize) -> Vec<Range<usize>> {
     let nwords = sel.words().len();
     let by_rows = sel.count() / grid_cells.max(crate::kernels::MIN_CHUNK);
-    let by_memory = GRID_BUDGET / (grid_cells * cell_bytes).max(1);
+    let by_memory = GRID_BUDGET / grid_cells.saturating_mul(cell_bytes).max(1);
     let n = crate::kernels::threads().min(by_rows).min(by_memory).max(1);
     let size = nwords.div_ceil(n).max(1);
     // At least one range, empty for an empty selection, so the caller still builds a grid.
@@ -621,7 +644,9 @@ pub fn color_sum_selected<T: Float>(
     canvas: &Canvas,
     options: &Options,
 ) -> Result<crate::color_sum::ColorSumGrid, Error> {
-    use crate::color_sum::{Accumulator, ColorSumGrid, COLOR_SUM_PLANES};
+    #[cfg(feature = "parallel")]
+    use crate::color_sum::COLOR_SUM_PLANES;
+    use crate::color_sum::{Accumulator, ColorSumGrid};
     check_rows("x", x.len(), selection)?;
     check_rows("y", y.len(), selection)?;
     check_rows("codes", codes.len(), selection)?;
@@ -633,18 +658,31 @@ pub fn color_sum_selected<T: Float>(
     }
     let (ax, ay) = (canvas.x(), canvas.y());
     let cells = canvas.cells();
-    let acc = fold_rows(
-        selection,
-        options.parallel,
-        COLOR_SUM_PLANES * cells * 4,
-        || Accumulator::new(cells, colors, ncat),
-        |acc, i| {
+    let nwords = selection.words().len();
+    let run = |words: std::ops::Range<usize>| {
+        let mut acc = Accumulator::new(cells, colors, ncat);
+        for_each_row(selection, words, |i| {
             if let (Some(px), Some(py)) = (ax.pixel(x[i].to_f64()), ay.pixel(y[i].to_f64())) {
                 acc.add(py * ax.n + px, codes[i]);
             }
-        },
-        Accumulator::merge,
-    );
+        });
+        acc
+    };
+    #[cfg(feature = "parallel")]
+    let acc = if options.parallel {
+        word_chunks(selection, cells, COLOR_SUM_PLANES * 4)
+            .into_par_iter()
+            .map(run)
+            .reduce_with(Accumulator::merge)
+            .unwrap_or_else(|| Accumulator::new(cells, colors, ncat))
+    } else {
+        run(0..nwords)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let acc = {
+        let _ = options;
+        run(0..nwords)
+    };
     Ok(ColorSumGrid {
         data: acc.out,
         height: canvas.height(),
@@ -771,5 +809,54 @@ mod tests {
         assert!(Bins::new(0, 0.0, 1.0).is_err());
         assert!(Bins::new(3, 1.0, 1.0).is_err());
         assert!(Bins::new(3, 0.0, f64::INFINITY).is_err());
+    }
+
+    #[test]
+    fn huge_bins_and_ncat_are_rejected_without_aborting() {
+        let sel = Selection::full(1);
+        assert!(histogram(&[0.0f64], &sel, 1 << 47, (0.0, 1.0), false).is_err());
+        assert!(category_counts(&[0i32], 1 << 47, &sel, false).is_err());
+        assert!(histogram(&[0.0f64], &sel, MAX_BUCKETS + 1, (0.0, 1.0), false).is_err());
+        assert!(category_counts(&[0i32], MAX_BUCKETS + 1, &sel, false).is_err());
+    }
+
+    #[test]
+    fn sparse_color_sum_selected_matches_serial_and_uses_one_chunk() {
+        let n = 400_000usize;
+        let x: Vec<f32> = (0..n).map(|i| (i % 100) as f32).collect();
+        let y: Vec<f32> = (0..n).map(|i| ((i / 100) % 100) as f32).collect();
+        let codes: Vec<i32> = (0..n).map(|i| (i % 3) as i32).collect();
+        let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+        let sel = Selection::from_indices(n, &[0, 150_000, 399_999]).unwrap();
+        let canvas = Canvas::new((0.0, 100.0), (0.0, 100.0), 100, 100).unwrap();
+        #[cfg(feature = "parallel")]
+        assert_eq!(
+            word_chunks(&sel, canvas.cells(), crate::color_sum::COLOR_SUM_PLANES * 4).len(),
+            1
+        );
+        let par = color_sum_selected(
+            &x,
+            &y,
+            &codes,
+            3,
+            &colors,
+            &sel,
+            &canvas,
+            &Options::parallel(),
+        )
+        .unwrap();
+        let ser = color_sum_selected(
+            &x,
+            &y,
+            &codes,
+            3,
+            &colors,
+            &sel,
+            &canvas,
+            &Options::serial(),
+        )
+        .unwrap();
+        assert_eq!(par, ser);
+        assert_eq!(par.totals().iter().sum::<u32>(), 3);
     }
 }
