@@ -58,12 +58,16 @@ fn color(c: &Bound<'_, PyAny>) -> PyResult<Rgb> {
     if let Ok(s) = c.extract::<String>() {
         return core_shade::parse_color(&s).map_err(value_error);
     }
-    if let Ok(v) = c.extract::<Vec<i64>>() {
-        if let [r, g, b] = v[..] {
-            let ch =
-                |v: i64| u8::try_from(v).map_err(|_| PyValueError::new_err("Invalid RGB tuple"));
-            return Ok([ch(r)?, ch(g)?, ch(b)?]);
-        }
+    let triple = c
+        .extract::<(i64, i64, i64)>()
+        .ok()
+        .or_else(|| match c.extract::<Vec<i64>>() {
+            Ok(v) if v.len() == 3 => Some((v[0], v[1], v[2])),
+            _ => None,
+        });
+    if let Some((r, g, b)) = triple {
+        let ch = |v: i64| u8::try_from(v).map_err(|_| PyValueError::new_err("Invalid RGB tuple"));
+        return Ok([ch(r)?, ch(g)?, ch(b)?]);
     }
     Err(PyTypeError::new_err(format!(
         "Don't know how to convert {c} to RGB"

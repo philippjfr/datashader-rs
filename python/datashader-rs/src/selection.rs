@@ -274,6 +274,9 @@ pub(crate) enum Arg {
 
 impl Arg {
     pub(crate) fn extract(a: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if a.is_instance_of::<pyo3::types::PyFloat>() {
+            return Ok(Arg::Float(a.extract()?));
+        }
         // `__index__` accepts int, bool and NumPy integer scalars but not floats; ints beyond
         // i128 are past every column's range, so their float value compares the same.
         match a.extract::<i128>() {
@@ -333,15 +336,16 @@ pub(crate) fn predicate(op: &str, args: &[Arg], integer_column: bool) -> PyResul
     Predicate::from_op(op, &floats).map_err(value_error)
 }
 
-fn select_typed<T: core::Column + Sync>(
+fn select_typed<T: core::Column + numpy::Element + Sync>(
     py: Python<'_>,
-    v: &[T],
+    ro: PyReadonlyArray1<'_, T>,
     op: &str,
     args: &[Arg],
     parallel: bool,
 ) -> PyResult<Selection> {
     let p = predicate(op, args, T::INTEGER)?;
-    check_len(v.len())?;
+    check_len(ro.len())?;
+    let v = ro.as_slice()?;
     Ok(Selection(py.detach(|| core::select(v, &p, parallel))))
 }
 
@@ -363,7 +367,7 @@ pub fn select(
         .iter()
         .map(Arg::extract)
         .collect::<PyResult<Vec<_>>>()?;
-    crate::stats::with_column!("values", values, |v| select_typed(
-        py, v, op, &args, parallel
+    crate::stats::with_column!(readonly "values", values, |ro| select_typed(
+        py, ro, op, &args, parallel
     ))
 }

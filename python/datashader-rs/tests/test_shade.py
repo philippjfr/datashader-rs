@@ -255,6 +255,12 @@ def test_rgb():
     with pytest.raises(ValueError):
         tf.rgb("notacolor")
 
+    class ReversedIterTuple(tuple):
+        def __iter__(self):
+            return reversed(super().__iter__())
+
+    assert tf.rgb(ReversedIterTuple((255, 0, 0))) == (255, 0, 0)
+
 
 def test_errors():
     a = canvas_aggs()["count"]

@@ -14,11 +14,12 @@ use crate::value_error;
 pub(crate) const DTYPES: &str = "a 1D array of float32, float64, int8, int16, int32, int64, \
                                  uint8, uint16, uint32 or uint64";
 
-/// Evaluates `$body` with `$v` bound to the contiguous slice of `$values` for its dtype.
+/// Evaluates `$body` with `$v` bound to the contiguous slice of `$values` for its dtype,
+/// or with `readonly` binds the `PyReadonlyArray1` before calling `as_slice()`.
 macro_rules! with_column {
-    ($name:literal, $values:expr, |$v:ident| $body:expr) => {
+    (readonly $name:literal, $values:expr, |$ro:ident| $body:expr) => {
         (|| {
-            $crate::stats::with_column!(@try $values, $v, $body, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
+            $crate::stats::with_column!(@try $values, $ro, $body, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
             Err(pyo3::exceptions::PyTypeError::new_err(format!(
                 "{} must be {}",
                 $name,
@@ -26,10 +27,15 @@ macro_rules! with_column {
             )))
         })()
     };
-    (@try $values:expr, $v:ident, $body:expr, $($t:ty),*) => {$(
-        if let Ok(a) = $values.cast::<numpy::PyArray1<$t>>() {
-            let ro = numpy::PyArrayMethods::readonly(a);
+    ($name:literal, $values:expr, |$v:ident| $body:expr) => {
+        $crate::stats::with_column!(readonly $name, $values, |ro| {
             let $v = ro.as_slice()?;
+            $body
+        })
+    };
+    (@try $values:expr, $ro:ident, $body:expr, $($t:ty),*) => {$(
+        if let Ok(a) = $values.cast::<numpy::PyArray1<$t>>() {
+            let $ro = numpy::PyArrayMethods::readonly(a);
             return $body;
         }
     )*};
