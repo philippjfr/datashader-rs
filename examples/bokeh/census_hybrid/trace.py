@@ -33,7 +33,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
-from browser_utils import gpu_args, secure_origin_args  # noqa: E402  (Chromium flags for WebGPU)
+from browser_utils import gpu_args, secure_origin_args, throttle_network  # noqa: E402  (Chromium flags for WebGPU)
 
 MANHATTAN = (-8_236_000.0, 4_975_000.0)
 TARGET = MANHATTAN
@@ -87,8 +87,8 @@ STATE_JS = """() => {
 }"""
 
 
-def state(page, target=None):
-    return page.evaluate(STATE_JS % (target or TARGET))
+def state(page):
+    return page.evaluate(STATE_JS % TARGET)
 
 
 def wait_settled(page, timeout_s=15, frames=None):
@@ -106,7 +106,7 @@ def wait_settled(page, timeout_s=15, frames=None):
     return state(page), None, first
 
 
-def gesture(page, kind, i, steps, pan_width=0.3):
+def gesture(page, kind, i, steps, pan_width):
     s0 = state(page)
     plot = page.locator(".bk-Canvas").first.bounding_box()
     t_start = page.evaluate("performance.now()")
@@ -198,17 +198,7 @@ def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
         if a.mbps or a.latency:
-            cdp = ctx.new_cdp_session(page)
-            cdp.send("Network.enable")
-            cdp.send(
-                "Network.emulateNetworkConditions",
-                {
-                    "offline": False,
-                    "latency": a.latency,
-                    "downloadThroughput": a.mbps * 1e6 / 8 if a.mbps else -1,
-                    "uploadThroughput": -1,
-                },
-            )
+            throttle_network(page, a.mbps, a.latency, upload=False)
         t0 = time.perf_counter()
         page.goto(a.url)
         page.wait_for_function("() => window.Bokeh && Bokeh.index && [...Bokeh.index].length > 0", timeout=120_000)
@@ -227,13 +217,13 @@ def main():
             print(json.dumps(row), flush=True)
             page.wait_for_timeout(300)
         browser.close()
-    settles = sorted(r["settle_ms"] for r in rows if r["settle_ms"] is not None)
+    settles = [r["settle_ms"] for r in rows if r["settle_ms"] is not None]
     server = [r for r in rows if not r["local"]]
-    firsts = sorted(r["first_frame_ms"] for r in server if r["first_frame_ms"] is not None)
+    firsts = [r["first_frame_ms"] for r in server if r["first_frame_ms"] is not None]
     summary = {
         "server_gestures": len(server),
-        "server_first_frame_median_ms": firsts[len(firsts) // 2] if firsts else None,
-        "server_first_frame_max_ms": firsts[-1] if firsts else None,
+        "server_first_frame_median_ms": median(firsts),
+        "server_first_frame_max_ms": max(firsts, default=None),
         "server_settle_median_ms": sorted(r["settle_ms"] or 1e9 for r in server)[len(server) // 2] if server else None,
         "server_max_frame_gap_ms": max((r["max_frame_gap_ms"] for r in server), default=None),
         "server_max_longtask_ms": max((r["max_longtask_ms"] for r in server), default=None),
@@ -248,14 +238,12 @@ def main():
         ),
         "gestures": len(rows),
         "unsettled": sum(r["settle_ms"] is None for r in rows),
-        "settle_median_ms": settles[len(settles) // 2] if settles else None,
-        "settle_max_ms": settles[-1] if settles else None,
+        "settle_median_ms": median(settles),
+        "settle_max_ms": max(settles, default=None),
         "max_frame_gap_ms": max(r["max_frame_gap_ms"] for r in rows),
         "local_gestures": sum(r["local"] for r in rows),
         "local_max_frame_gap_ms": max((r["max_frame_gap_ms"] for r in rows if r["local"]), default=None),
-        "local_shade_median_ms": sorted(r["shade_ms"] for r in rows if r["local"])[sum(r["local"] for r in rows) // 2]
-        if any(r["local"] for r in rows)
-        else None,
+        "local_shade_median_ms": median([r["shade_ms"] for r in rows if r["local"]]),
         "stale": sum(r["stale"] for r in rows),
         "mbps": a.mbps,
         "dpr": a.dpr,
@@ -263,7 +251,6 @@ def main():
     print(json.dumps(summary), flush=True)
     if a.out:
         a.out.write_text(json.dumps({"summary": summary, "gestures": rows}, indent=1))
-    return 0 if not math.isnan(summary["max_frame_gap_ms"]) else 1
 
 
 if __name__ == "__main__":

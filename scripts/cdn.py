@@ -121,8 +121,6 @@ def stage_wheel(package, wheel, out):
 
 
 def stage(args):
-    if args.package not in PACKAGES:
-        fail(f"unknown package {args.package!r}; one of {', '.join(PACKAGES)}")
     src = Path(args.archive)
     if src.suffix == ".tgz":
         dest = stage_npm(args.package, src, Path(args.out))

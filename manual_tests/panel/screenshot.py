@@ -14,21 +14,9 @@ from app import Demo  # noqa: E402
 
 OUT = ROOT / "screenshots"
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS, free_port  # noqa: E402
+from browser_utils import GPU_ARGS, free_port, rendered, wait_rendered
 
 PORT = free_port()
-
-
-def wait_rendered(page, after, timeout=90):
-    page.wait_for_function(
-        f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {after}",
-        timeout=timeout * 1000,
-    )
-    time.sleep(0.4)
-
-
-def count(page):
-    return page.evaluate("() => Number(window.__ds?.canvas.dataset.rendered || 0)")
 
 
 def main():
@@ -42,18 +30,17 @@ def main():
             page = browser.new_page(viewport={"width": 1400, "height": 900})
             page.on("pageerror", lambda e: print("pageerror:", e))
             page.goto(f"http://localhost:{PORT}/")
-            wait_rendered(page, 0)
+            wait_rendered(page, 0, timeout=90_000)
 
             def shot(name):
                 page.screenshot(path=str(OUT / f"{name}.png"))
                 print(name, "->", plot.status)
 
             shot("demo_1e6_count")
-            n = count(page)
+            n = rendered(page)
             plot.param.update(agg="mean", cmap="viridis", how="linear")
-            wait_rendered(page, n)
+            wait_rendered(page, n, timeout=90_000)
             shot("demo_1e6_mean_viridis")
-            n = count(page)
             box = page.evaluate(
                 "() => { const r = window.__ds.canvas.getBoundingClientRect();"
                 " return [r.x + r.width * 0.667, r.y + r.height * 0.35]; }"
@@ -64,14 +51,14 @@ def main():
                 page.wait_for_timeout(60)
             time.sleep(0.5)
             shot("demo_zoomed_mean")
-            n = count(page)
+            n = rendered(page)
             plot.param.update(agg="count", cmap="inferno", how="eq_hist", backend="cpu")
-            wait_rendered(page, n)
+            wait_rendered(page, n, timeout=90_000)
             shot("demo_cpu_zoomed_count")
-            n = count(page)
+            n = rendered(page)
             plot.param.update(backend="auto")
             demo.n_points = 5_000_000
-            wait_rendered(page, n)
+            wait_rendered(page, n, timeout=90_000)
             time.sleep(1.0)
             shot("demo_5e6")
             browser.close()

@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "python/datashader-bokeh/tests"))
 
-from browser_utils import ADAPTER_JS, GPU_ARGS, check_real_gpu, describe_adapter  # noqa: E402
-from helpers import bokeh_serve, open_page  # noqa: E402
+from browser_utils import ADAPTER_JS, GPU_ARGS, check_real_gpu, describe_adapter
+from helpers import bokeh_serve, open_page
 
 APP = """
 from pathlib import Path

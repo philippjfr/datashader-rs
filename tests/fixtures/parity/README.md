@@ -32,8 +32,7 @@ the last category, so the expected `count_cat` aggregates leave those rows out.
 is `-sum(p ln p) / ln(ncat)` over the non-zero category shares `p` of a pixel (0 when
 `ncat == 1`), purity is the largest share, and both are NaN for empty pixels. Backends match
 them within 1e-12 in float64 and 2e-6 where the kernel computes in float32 (WebGPU, wgpu).
-The JS CPU backend is frozen and throws `NotSupportedError` for them; the CUDA prototype has
-no mixing reductions.
+The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixing reductions.
 
 | Backend | Test | Held to |
 | --- | --- | --- |

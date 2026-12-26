@@ -58,8 +58,6 @@ jobs:
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: build the extension, the wheel and examples/pyodide/dist
-        run: pixi run build-pyodide-bokeh
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright

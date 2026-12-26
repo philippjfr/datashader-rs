@@ -16,8 +16,7 @@ BUNDLE_DIST = HERE.parent.parent / "js" / "datashader-js" / "dist" / BUNDLE
 # What datashader_panel.js uses from datashader-js.
 BUNDLE_IMPORTS = (
     "Canvas", "DeviceLostError", "fallbackBackend", "forceDeviceLoss", "gpuInfo", "gpuStats",
-    "normalize", "onDeviceLost", "readSpreadPx", "shade", "shadeGpuToImageData", "shadeToCanvas",
-    "shadeWithInfo", "upload",
+    "onDeviceLost", "readSpreadPx", "shadeToCanvas", "shadeWithInfo", "upload",
 )  # fmt: skip
 
 # Datashader's Sets1to3, the default category colours (same list as SETS1TO3 in datashader.js).
@@ -82,7 +81,7 @@ class DatashaderPoints(JSComponent):
     home_x_range = param.Range(default=(0.0, 1.0), doc="Range restored by double click")
     home_y_range = param.Range(default=(0.0, 1.0), doc="Range restored by double click")
 
-    status = param.String(default="", constant=False, doc="Timing and backend line from the browser")
+    status = param.String(default="", doc="Timing and backend line from the browser")
     used_backend = param.String(default="", doc="Backend that actually ran")
     webgpu_available = param.Boolean(
         default=True, doc="False when the browser has no usable WebGPU (needs a secure context)"

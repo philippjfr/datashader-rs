@@ -82,9 +82,8 @@ def main():
         sys.exit("at most 1e7 rows on this machine")
 
     import holoviews as hv
-    import numpy as np
-    import pandas as pd
     import panel as pn
+    from _common import make_clusters
     from bokeh.document import Document
 
     import datashader_bokeh.holoviews as dsh
@@ -98,19 +97,7 @@ def main():
     stages = Stages(args.trace)
     stages.mark("start")
     n = args.rows
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    # Made in chunks, so that the peak RSS is the plot's rather than the data's temporaries.
-    idx = rng.integers(0, 3, n).astype(np.int8)
-    scale = np.array([0.5, 0.35, 0.25])
-    x, y = np.empty(n), np.empty(n)
-    for start in range(0, n, 1 << 20):
-        i = idx[start : start + (1 << 20)]
-        z = rng.normal(0, 1, (len(i), 2)) * scale[i, None] + centers[i]
-        x[start : start + len(i)], y[start : start + len(i)] = z[:, 0], z[:, 1]
-    cat = pd.Categorical.from_codes(idx, ["a", "b", "c"])
-    df = pd.DataFrame({"x": x, "y": y, "cat": cat}, copy=False)
-    del x, y, idx, cat
+    df = make_clusters(n)
 
     def points(how="eq_hist"):
         return hv.Points(df, ["x", "y"], ["cat"]).opts(

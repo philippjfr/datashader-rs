@@ -13,22 +13,12 @@ from playwright.sync_api import sync_playwright
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "examples" / "panel"
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS  # noqa: E402
+from browser_utils import GPU_ARGS, rendered, wait_rendered
+from browser_utils import pick_option as pick
 
 
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas?.dataset.rendered || 0)")
-
-
-def wait_render(page, after, timeout=300_000):
-    page.wait_for_function(f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {after}", timeout=timeout)
-    time.sleep(0.5)
-
-
-def pick(page, label, option):
-    """Open a panel-material-ui Select by its label and click an option."""
-    page.get_by_label(label, exact=True).first.click()
-    page.get_by_role("option", name=option, exact=True).click()
+def wait_render(page, after):
+    wait_rendered(page, after, timeout=300_000, settle=0.5)
 
 
 def main(url, gpu=True, prefix="pyodide"):
@@ -65,7 +55,7 @@ def main(url, gpu=True, prefix="pyodide"):
         page.screenshot(path=str(ROOT / "screenshots" / f"{prefix}_mean_log.png"))
         n = rendered(page)
         pick(page, "Data", "classes")
-        wait_render(page, n, 300_000)
+        wait_render(page, n)
         page.screenshot(path=str(ROOT / "screenshots" / f"{prefix}_classes.png"))
         n = rendered(page)
         pick(page, "Spread", "dynspread")

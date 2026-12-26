@@ -11,19 +11,18 @@ import os
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
-from datashader_rs.server import AggregationService, data_origin
 
 DATA = os.environ.get("BENCH_DATA", "census")
+CENTRE = (-8_236_000.0, 4_975_000.0)
 _cache = {}
 
 
-def census_like(n, seed=0):
+def census_like(n, seed=0, *, values=False):
     rng = np.random.default_rng(seed)
     k = 600
     cx = rng.uniform(-13.6e6, -7.6e6, k)
     cy = rng.uniform(2.9e6, 6.2e6, k)
-    cx[0], cy[0] = -8_236_000.0, 4_975_000.0
+    cx[0], cy[0] = CENTRE
     w = rng.lognormal(0, 1.5, k)
     w[0] = w.max() * 3
     w /= w.sum()
@@ -42,7 +41,14 @@ def census_like(n, seed=0):
     cat[:m] = (rng.random(m)[:, None] > np.cumsum(mix, axis=1)[idx]).sum(1)
     cat[m:] = rng.integers(0, 5, n_bg)
     names = ["White", "Black", "Asian", "Hispanic", "Other"]
-    return x, y, cat, names, (-13.9e6, -7.4e6, 2.7e6, 6.4e6)
+    bounds = (-13.9e6, -7.4e6, 2.7e6, 6.4e6)
+    if values:
+        cluster_val = rng.normal(50.0, 20.0, k).astype(np.float32)
+        v = np.empty(n, dtype=np.float32)
+        v[:m] = cluster_val[idx] + rng.normal(0, 5.0, m).astype(np.float32)
+        v[m:] = rng.uniform(0.0, 100.0, n_bg).astype(np.float32)
+        return x, y, v, cat, names, bounds
+    return x, y, cat, names, bounds
 
 
 def atlas():
@@ -57,6 +63,9 @@ def atlas():
 def service():
     """``(AggregationService, category names, (x0, x1, y0, y1), origin)``."""
     if "svc" not in _cache:
+        import pandas as pd
+        from datashader_rs.server import AggregationService, data_origin
+
         if DATA == "census":
             x, y, cat, names, bounds = census_like(int(float(os.environ.get("BENCH_N", "1e7"))))
         else:

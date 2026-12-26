@@ -89,15 +89,16 @@ import psutil
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests"))
-sys.path.insert(0, str(REPO / "python" / "datashader-bokeh" / "tests"))
 
-from browser_utils import ADAPTER_JS, GPU_ARGS, free_port  # noqa: E402
+from browser_utils import ADAPTER_JS, GPU_ARGS, free_port
 
 CATEGORIES = ["White", "Black", "Asian", "Hispanic", "Other"]
 REDUCTIONS = ("count", "mean", "count_cat", "color_sum")
 DEFAULT_FRAMES = ("800x600", "1600x1200")
 DEFAULT_SIZES = (1_000_000, 10_000_000)
 DEFAULT_MBITS = (0, 100, 20)
+GIL_INTERVAL_S = 0.0005
+GIL_INTERVAL_MS = GIL_INTERVAL_S * 1000.0
 
 WINDOW_SIZE = (1800, 1350)
 
@@ -570,36 +571,11 @@ DRIVER_JS = "\n".join(
 
 
 def make_dataset(n: int, seed: int = 0):
-    """Gaussian mixture with 5 categories (like benchmarks/server_frames/bench_data.py) plus a
-    float32 value column ``v`` for ``mean``."""
-    rng = np.random.default_rng(seed)
-    k = 600
-    cx = rng.uniform(-13.6e6, -7.6e6, k)
-    cy = rng.uniform(2.9e6, 6.2e6, k)
-    cx[0], cy[0] = -8_236_000.0, 4_975_000.0
-    w = rng.lognormal(0, 1.5, k)
-    w[0] = w.max() * 3
-    w /= w.sum()
-    sigma = rng.lognormal(np.log(15e3), 1.0, k)
-    sigma[0] = 8e3
-    mix = rng.dirichlet(np.full(len(CATEGORIES), 0.6), k)
-    n_bg = n // 10
-    m = n - n_bg
-    idx = np.repeat(np.arange(k), rng.multinomial(m, w))
-    x = np.empty(n, dtype=np.float64)
-    y = np.empty(n, dtype=np.float64)
-    x[:m] = cx[idx] + rng.normal(0, 1, m) * sigma[idx]
-    y[:m] = cy[idx] + rng.normal(0, 1, m) * sigma[idx] * 0.8
-    x[m:] = rng.uniform(-13.9e6, -7.4e6, n_bg)
-    y[m:] = rng.uniform(2.7e6, 6.4e6, n_bg)
-    cat = np.empty(n, dtype=np.int8)
-    cat[:m] = (rng.random(m)[:, None] > np.cumsum(mix, axis=1)[idx]).sum(1)
-    cat[m:] = rng.integers(0, len(CATEGORIES), n_bg)
-    cluster_val = rng.normal(50.0, 20.0, k).astype(np.float32)
-    v = np.empty(n, dtype=np.float32)
-    v[:m] = cluster_val[idx] + rng.normal(0, 5.0, m).astype(np.float32)
-    v[m:] = rng.uniform(0.0, 100.0, n_bg).astype(np.float32)
-    bounds = (-13.9e6, -7.4e6, 2.7e6, 6.4e6)
+    """Gaussian mixture with 5 categories plus a float32 value column ``v`` for ``mean``."""
+    sys.path.insert(0, str(REPO / "benchmarks" / "server_frames"))
+    from bench_data import census_like
+
+    x, y, v, cat, _, bounds = census_like(n, seed=seed, values=True)
     return x, y, v, cat, bounds
 
 
@@ -652,7 +628,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
     bokeh_metrics: dict[int, dict[str, Any]] = {}
     controls = {"http": {}, "raw_ws": {}}
     active_sessions: list[dict[str, Any]] = []
-    lock_probe_armed = {"armed": False, "bg": True, "wait_ms": None, "hold_ms": None}
+    lock_probe_armed = {"armed": False, "bg": True, "wait_ms": None}
     jobs: dict[str, dict[str, Any]] = {}
     send_trace: dict[str, Any] = {
         "armed": False,
@@ -677,15 +653,21 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
                         return f"closure of {fn.__qualname__}"
         return type(ref).__name__
 
-    def live_dsag(**named) -> dict[str, Any]:
-        """DSAG bytes not yet freed (gc-tracked referrers, cyclic garbage included) plus
-        ``named`` locals. Copies belonging to the traced session are listed with their roles
-        and referrers; other sessions' current responses are only counted."""
+    def dsag_objects() -> dict[int, bytes]:
+        # Atomic `bytes` objects are not tracked directly by gc.get_objects(), so scan referents
+        # of every tracked container and deduplicate by object id.
         found = {}
         for container in gc.get_objects():
             for ref in gc.get_referents(container):
                 if type(ref) is bytes and len(ref) >= 96 and ref[:4] == b"DSAG":
                     found[id(ref)] = ref
+        return found
+
+    def live_dsag(**named) -> dict[str, Any]:
+        """DSAG bytes not yet freed (gc-tracked referrers, cyclic garbage included) plus
+        ``named`` locals. Copies belonging to the traced session are listed with their roles
+        and referrers; other sessions' current responses are only counted."""
+        found = dsag_objects()
         for obj in named.values():
             if isinstance(obj, bytes) and obj[:4] == b"DSAG":
                 found[id(obj)] = obj
@@ -884,8 +866,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
 
     # ---- GIL pause monitor helper ----
     class GilMonitor:
-        def __init__(self, interval_s: float = 0.0005):
-            self.interval_s = interval_s
+        def __init__(self):
             self._stop = threading.Event()
             self._samples: list[tuple[float, float]] = []
             self._thread: threading.Thread | None = None
@@ -897,10 +878,9 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             self._thread.start()
 
         def _run(self):
-            interval = self.interval_s
             while not self._stop.is_set():
                 t0 = time.perf_counter()
-                time.sleep(interval)
+                time.sleep(GIL_INTERVAL_S)
                 t1 = time.perf_counter()
                 self._samples.append((t0 * 1000.0, t1 * 1000.0))
 
@@ -912,7 +892,6 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
 
     gil_monitor = GilMonitor()
 
-    # ---- Bokeh document factory ----
     def make_doc(doc):
         args = {k: val[0].decode() for k, val in doc.session_context.request.arguments.items()}
         w = int(args.get("w", "800"))
@@ -1134,7 +1113,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             self.write(json.dumps(data))
 
     class ServerProbeHandler(RequestHandler):
-        """Probes GIL pauses, document lock contention, and live/peak DSAG bytes memory."""
+        """Controls proxy rate and probes scheduler jitter, document lock contention, and live/traced DSAG bytes."""
 
         async def get(self):
             action = self.get_argument("action", "memory")
@@ -1158,20 +1137,9 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
                 return
 
             if action == "memory":
-
-                def dsag_sizes():
-                    # Atomic `bytes` objects are not tracked directly by gc.get_objects(), so
-                    # scan referents of every tracked container and deduplicate by object id.
-                    found = {}
-                    for container in gc.get_objects():
-                        for ref in gc.get_referents(container):
-                            if isinstance(ref, bytes) and len(ref) >= 96 and ref[:4] == b"DSAG":
-                                found[id(ref)] = len(ref)
-                    return list(found.values())
-
-                before_gc = dsag_sizes()
+                before_gc = [len(b) for b in dsag_objects().values()]
                 gc.collect()
-                dsag_objs = dsag_sizes()
+                dsag_objs = [len(b) for b in dsag_objects().values()]
                 sessions_info = []
                 for entry in active_sessions:
                     r = entry["renderer"]
@@ -1350,6 +1318,15 @@ def headless_shell_path(pw) -> str:
     return str(found[0])
 
 
+def stop_proc(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
 class DetachedChromium:
     """Headless shell started with Playwright's switches but without a DevTools connection."""
 
@@ -1371,12 +1348,7 @@ class DetachedChromium:
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         def close():
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+            stop_proc(proc)
             shutil.rmtree(profile, ignore_errors=True)
 
         return (lambda: proc.poll() is None), close
@@ -1805,14 +1777,14 @@ def inspect_wire(
     return rows
 
 
+SETTLED_JS = "(n) => { const {r} = window.__ds(); return r.stats.frames > n && !r.busy && r.stats.drawn == r.stats.frames && r.has_finished() }"
+
+
 def open_app(pg, url: str) -> None:
     pg.goto(url)
     pg.wait_for_function("window.Bokeh && Bokeh.index && Bokeh.index.roots.length > 0", timeout=60_000)
     pg.evaluate(INSTRUMENT_JS)
-    pg.wait_for_function(
-        "() => { const d = window.__ds(); return d.r.stats.frames >= 1 && !d.r.busy && d.r.stats.drawn == d.r.stats.frames && d.r.has_finished() }",
-        timeout=60_000,
-    )
+    pg.wait_for_function(SETTLED_JS, arg=0, timeout=60_000)
 
 
 def pan_and_wait(pg, bounds, step: int) -> None:
@@ -1826,11 +1798,7 @@ def pan_and_wait(pg, bounds, step: int) -> None:
         }""",
         [xr, yr],
     )
-    pg.wait_for_function(
-        "(n) => { const {r} = window.__ds(); return r.stats.frames > n && !r.busy && r.stats.drawn == r.stats.frames && r.has_finished() }",
-        arg=prev,
-        timeout=120_000,
-    )
+    pg.wait_for_function(SETTLED_JS, arg=prev, timeout=120_000)
 
 
 def measure_server_costs(
@@ -1838,11 +1806,11 @@ def measure_server_costs(
     link: Link,
     bounds: tuple[float, float, float, float],
     *,
-    width: int = 1600,
-    height: int = 1200,
-    reduction: str = "mean",
-    mbits_list: list[float] = (0, 100, 20),
-    gil_frames: int = 40,
+    width: int,
+    height: int,
+    reduction: str,
+    mbits_list: list[float],
+    gil_frames: int,
 ) -> dict[str, Any]:
     """Probe document lock contention, GIL pauses and retained Bytes values."""
     base_url = link.base_url
@@ -1892,11 +1860,10 @@ def measure_server_costs(
     idle_jitters = []
     windows_agg = [(m["s_agg_start"], m["s_enc_end"]) for m in srv_bokeh.values() if "s_agg_start" in m]
     windows_send = [(m["s_prop_set_start"], m["s_ws_send_end"]) for m in srv_bokeh.values() if "s_ws_send_end" in m]
-    interval_ms = 0.5
     for t_sleep, t_wake in gil_samples:
         # Classify by the oversleep interval (scheduled wake to actual wake), so a stall that
         # starts inside a window and ends after it still counts for that window.
-        due = t_sleep + interval_ms
+        due = t_sleep + GIL_INTERVAL_MS
         jitter = max(0.0, t_wake - due)
         if any(due <= b and t_wake >= a for a, b in windows_send):
             bokeh_send_jitters.append(jitter)
@@ -1940,22 +1907,8 @@ def measure_server_costs(
             cb_waits = []
             sndbufs = []
             for step in range(5):
-                xr, yr = view_ranges(bounds, step + 1)
-                prev = pg.evaluate("() => window.__ds().r.stats.frames")
                 http_get_json(f"{base_url}/bench/probe?action=arm_lock_probe&bg={1 if bg else 0}")
-                pg.evaluate(
-                    """([xr, yr]) => {
-                      const {view} = window.__ds()
-                      view.frame.x_range.setv({start: xr[0], end: xr[1]})
-                      view.frame.y_range.setv({start: yr[0], end: yr[1]})
-                    }""",
-                    [xr, yr],
-                )
-                pg.wait_for_function(
-                    "(n) => { const {r} = window.__ds(); return r.stats.frames > n && !r.busy && r.stats.drawn == r.stats.frames && r.has_finished() }",
-                    arg=prev,
-                    timeout=120_000,
-                )
+                pan_and_wait(pg, bounds, step + 1)
                 pg.wait_for_timeout(30)
                 rid = pg.evaluate("() => window.__ds().r.model.aggregate_request.id")
                 sm = http_get_json(f"{base_url}/bench/metrics")["bokeh"][str(rid)]
@@ -2006,10 +1959,6 @@ def format_markdown(data: dict[str, Any]) -> str:
     def config_cells(row):
         return f"| {points(row)} | {row['frame']} | {row['reduction']} | {link_label(row['mbits'])} |"
 
-    if "send_summary" not in data:
-        data = json.loads(json.dumps(data))
-        summarize_sends(data)
-
     def spread(values):
         return "-" if not values else " / ".join(f"{v:.1f}" for v in values)
 
@@ -2027,9 +1976,9 @@ def format_markdown(data: dict[str, Any]) -> str:
         lines.append("|" + "|".join("---:" if h[0] != "~" else "---" for h in header) + "|")
         lines.extend(rows)
 
-    gpu = sum(r[k]["gpu_frames"] for r in runs for k in ("bokeh", "http", "raw_ws") if "gpu_frames" in r[k])
-    total = sum(r[k]["n_frames"] for r in runs for k in ("bokeh", "http", "raw_ws") if "n_frames" in r[k])
-    driver = data["config"].get("driver", "playwright")
+    gpu = sum(r[k]["gpu_frames"] for r in runs for k in ("bokeh", "http", "raw_ws"))
+    total = sum(r[k]["n_frames"] for r in runs for k in ("bokeh", "http", "raw_ws"))
+    driver = data["config"]["driver"]
     lines.append(
         f"Driver: {driver}; {data['config']['repeats']} measured views per configuration; "
         f"WebGPU shaded {gpu} of {total} measured Bokeh and control frames."
@@ -2299,7 +2248,7 @@ def format_markdown(data: dict[str, Any]) -> str:
                 f"| {row['background']} | {link_label(row['mbits'])} "
                 f"| {', '.join(f'{v:.1f}' for v in row['doc_lock_hold_ms'])} "
                 f"| {', '.join(f'{v:.1f}' for v in row['concurrent_callback_wait_ms'])} "
-                f"| {kib(statistics.median(b)) if (b := [x for x in row.get('so_sndbuf_after', []) if x]) else '-'} |"
+                f"| {kib(statistics.median(b)) if (b := [x for x in row['so_sndbuf_after'] if x]) else '-'} |"
                 for row in sc["doc_lock"]
             ],
         )
@@ -2310,32 +2259,28 @@ def format_markdown(data: dict[str, Any]) -> str:
             "bokeh_send": "Bokeh property set + serialise + WebSocket write",
         }
         table(
-            f"Scheduler jitter of a thread sleeping 0.5 ms ({gil.get('frames', '?')} frames, "
-            f"{gil.get('sends', '?')} sends)",
+            f"Scheduler jitter of a thread sleeping {GIL_INTERVAL_MS:g} ms ({gil['frames']} frames, "
+            f"{gil['sends']} sends)",
             ["~phase", "samples", "median (ms)", "p95 (ms)", "max (ms)"],
             [
                 f"| {label} | {gil[k]['count']} | {gil[k]['median_ms']} | {gil[k]['p95_ms']} | {gil[k]['max_ms']} |"
                 for k, label in labels.items()
             ],
-            note=(
-                f"Send window median {gil['send_window_ms']['median_ms']} ms (max {gil['send_window_ms']['max_ms']} ms)."
-                if "send_window_ms" in gil
-                else None
-            ),
+            note=f"Send window median {gil['send_window_ms']['median_ms']} ms (max {gil['send_window_ms']['max_ms']} ms).",
         )
         mem = sc["memory"]
         table(
             "DSAG buffers not yet freed, before and after a forced GC (all sessions)",
             ["after frames", "sessions", "before GC", "before GC KiB", "after GC", "after GC KiB"],
             [
-                f"| {snap['after_frames']} | {snap['active_sessions']} | {snap.get('before_gc_dsag_count', '-')} "
-                f"| {snap.get('before_gc_dsag_bytes', 0) / 1024:,.0f} | {snap['live_dsag_count']} "
+                f"| {snap['after_frames']} | {snap['active_sessions']} | {snap['before_gc_dsag_count']} "
+                f"| {snap['before_gc_dsag_bytes'] / 1024:,.0f} | {snap['live_dsag_count']} "
                 f"| {snap['live_dsag_bytes'] / 1024:,.0f} |"
                 for snap in mem["snapshots"]
             ],
         )
-        traces = mem.get("send_trace", [])
-        scans = [t for t in traces if t.get("mode", "scan") == "scan"]
+        traces = mem["send_trace"]
+        scans = [t for t in traces if t["mode"] == "scan"]
 
         def short(holder):
             holder = holder.replace("<locals>.", "")
@@ -2503,7 +2448,7 @@ def main() -> None:
         results["headless_shell"] = Path(detached.executable).name
         config_index = 0
 
-        for n_idx, n_points in enumerate(args.sizes):
+        for n_points in args.sizes:
             port = free_port()
             proc = start_server_proc(n_points, port, args.value_dtype)
             base_url = f"http://127.0.0.1:{port}"
@@ -2565,7 +2510,7 @@ def main() -> None:
                     results["proxy_so_rcvbuf"] = http_get_json(f"{base_url}/bench/metrics")["proxy_so_rcvbuf"]
 
                 # Run wire inspection & server cost probes on the largest size.
-                if n_idx == len(args.sizes) - 1:
+                if n_points == max(args.sizes):
                     if not args.skip_wire:
                         results["wire"] = inspect_wire(browser, base_url, bounds, parsed_frames, args.reductions)
                     if not args.skip_server_costs:
@@ -2582,12 +2527,7 @@ def main() -> None:
                             gil_frames=args.gil_frames,
                         )
             finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
+                stop_proc(proc)
         browser.close()
 
     summarize_sends(results)
@@ -2654,12 +2594,7 @@ def run_drags(args) -> None:
                                 results["runs"].append(row)
                                 print(json.dumps({k: row[k] for k in row if k not in ("frame_caps",)}), flush=True)
             finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
+                stop_proc(proc)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(results, indent=2) + "\n")
@@ -2670,15 +2605,6 @@ def run_drags(args) -> None:
 DRIVER_KEYS = ("driver", "page", "clock_sync", "bokeh", "bokeh_direct", "http", "raw_ws")
 WAIT_MS = 5.0
 SLOW_WRITE_MS = 20.0
-
-
-def _send_frames(bokeh: dict[str, Any]) -> list[dict[str, Any]] | None:
-    if "frames" in bokeh:
-        return bokeh["frames"]
-    if "per_frame" in bokeh:  # results saved before the send summaries existed
-        cols = bokeh["per_frame"]
-        return [dict(zip(cols, vals, strict=True)) for vals in zip(*cols.values(), strict=True)]
-    return None
 
 
 def _spread(values) -> list[float] | None:
@@ -2696,7 +2622,7 @@ def summarize_sends(results: dict[str, Any]) -> None:
     overhead: Counter[int] = Counter()
     shaped: list[dict[str, Any]] = []
     for row in results["runs"]:
-        frames = _send_frames(row["bokeh"])
+        frames = row["bokeh"].get("frames")
         if frames is None:
             continue
         rest = []
@@ -2779,7 +2705,6 @@ def strip_frames(results: dict[str, Any]) -> None:
     for row in results["runs"]:
         for kind in ("bokeh", "bokeh_direct", "http", "raw_ws"):
             row.get(kind, {}).pop("frames", None)
-            row.get(kind, {}).pop("per_frame", None)
         for part in row.get("devtools_control", {}).values():
             if isinstance(part, dict) and "median" in part:
                 part.pop("frames", None)

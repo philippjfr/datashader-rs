@@ -5,18 +5,18 @@ released. Compares clustered (gaussian blobs per category) with uniform data, GP
 Frame = aggregate + shade + present, ending with `await queue.onSubmittedWorkDone()`.
 """
 
-import http.server
 import json
+import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import psutil
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests"))
+from playwright.sync_api import sync_playwright
 
-from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
+from browser_utils import GPU_ARGS, js_static_server, open_ds_page
 
 SIZES = [1_000_000, 5_000_000, 20_000_000]
 CANVASES = [(600, 600), (1600, 1000)]
@@ -90,20 +90,13 @@ JS = """async ({n, canvases, ncats, hows, frames, skip32large}) => {
 
 
 def main():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    base, srv = js_static_server()
     rows = []
     with sync_playwright() as p:
         b = p.chromium.launch(args=GPU_ARGS)
         for n in SIZES:
-            assert n <= 20_000_000
-            vm = psutil.virtual_memory()
-            free_gb = (vm.free + vm.inactive) / 2**30
-            assert free_gb > 8, f"only {free_gb:.1f} GB free+inactive"
-            pg = b.new_page()
-            pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
+            subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], check=True)
+            pg = open_ds_page(b, base)
             out = pg.evaluate(
                 JS,
                 dict(

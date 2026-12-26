@@ -4,7 +4,6 @@
 use bench_1e8::*;
 use core_index::index::{words_for, Polygon, Rect, Region};
 use core_index::{Float, GridIndex};
-use rayon::prelude::*;
 
 /// A wobbly star-shaped lasso around (cx, cy).
 fn lasso(nv: usize, scale: f64, cx: f64, cy: f64) -> Vec<[f64; 2]> {
@@ -19,22 +18,10 @@ fn lasso(nv: usize, scale: f64, cx: f64, cy: f64) -> Vec<[f64; 2]> {
 
 /// Every point tested, 64-row blocks spread over rayon.
 fn par_scan<T: Float, R: Region + Sync>(x: &[T], y: &[T], region: &R, words: &mut [u64]) -> usize {
-    words
-        .par_iter_mut()
-        .enumerate()
-        .map(|(w, word)| {
-            let (lo, hi) = (w * 64, ((w + 1) * 64).min(x.len()));
-            let mut bits = 0u64;
-            for i in lo..hi {
-                let (xi, yi) = (x[i].to_f64(), y[i].to_f64());
-                if xi.is_finite() && yi.is_finite() && region.contains(xi, yi) {
-                    bits |= 1 << (i - lo);
-                }
-            }
-            *word |= bits;
-            bits.count_ones() as usize
-        })
-        .sum()
+    par_mask(x.len(), words, |i| {
+        let (xi, yi) = (x[i].to_f64(), y[i].to_f64());
+        xi.is_finite() && yi.is_finite() && region.contains(xi, yi)
+    })
 }
 
 fn run<T: Float>(label: &str, x: &[T], y: &[T]) {

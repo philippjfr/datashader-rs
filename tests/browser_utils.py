@@ -7,11 +7,14 @@ and no software adapter is picked up on machines without a GPU (CI).
 since that means the launch flags missed the real GPU. DATASHADER_TEST_SOFTWARE_GPU=1 accepts one.
 """
 
+import hashlib
 import http.server
+import io
 import os
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,14 +24,15 @@ WASM_PKG = REPO / "crates" / "datashader-wasm" / "pkg"
 FIXTURES = REPO / "tests" / "fixtures"
 
 
-def gpu_args(platform=sys.platform):
-    """Chromium flags that give headless WebGPU the real GPU on `platform`.
+def gpu_args():
+    """Chromium flags that give headless WebGPU the real GPU on this platform.
 
     Without them headless Chromium falls back to a SwiftShader software adapter: macOS needs
     ANGLE on Metal, Linux needs ANGLE on Vulkan and the GPU blocklist ignored.
     """
     if os.environ.get("DATASHADER_TEST_WEBGPU") == "0":
         return ["--disable-blink-features=WebGPU"]
+    platform = sys.platform
     if platform == "darwin":
         return ["--enable-unsafe-webgpu", "--use-angle=metal", "--enable-features=Vulkan"]
     if platform.startswith("linux"):
@@ -66,9 +70,9 @@ ADAPTER_JS = """async () => {
   if (!navigator.gpu) return null;
   const a = await navigator.gpu.requestAdapter();
   if (!a) return null;
-  const i = a.info ?? (a.requestAdapterInfo ? await a.requestAdapterInfo() : {});
+  const i = a.info;
   return {vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '',
-          description: i.description ?? '', fallback: !!(a.isFallbackAdapter || i.isFallbackAdapter)};
+          description: i.description ?? '', fallback: !!i.isFallbackAdapter};
 }"""
 
 SOFTWARE_ADAPTERS = ("swiftshader", "llvmpipe", "lavapipe")
@@ -105,6 +109,13 @@ def free_port():
         return s.getsockname()[1]
 
 
+def serve(handler, port=0):
+    """Start a localhost ThreadingHTTPServer with `handler` on a daemon thread; returns (url, server)."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_address[1]}", srv
+
+
 def static_server(directory, port=0):
     """A localhost server over `directory`; returns (base url, list of requested paths, server)."""
     requests = []
@@ -120,9 +131,8 @@ def static_server(directory, port=0):
         def log_message(self, *args):
             pass
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{srv.server_address[1]}", requests, srv
+    url, srv = serve(Handler, port)
+    return url, requests, srv
 
 
 JS_PAGE = (
@@ -140,10 +150,11 @@ class JsHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(JS_ROOT), **kwargs)
 
     def translate_path(self, path):
-        if path.startswith("/_wasm/"):
-            return str(WASM_PKG / path.split("?")[0].removeprefix("/_wasm/"))
-        if path.startswith("/_fixtures/"):
-            return str(FIXTURES / path.split("?")[0].removeprefix("/_fixtures/"))
+        clean = path.split("?")[0]
+        for prefix, root in (("/_wasm/", WASM_PKG), ("/_fixtures/", FIXTURES)):
+            if clean.startswith(prefix):
+                p = (root / clean.removeprefix(prefix)).resolve()
+                return str(p) if p.is_relative_to(root.resolve()) else ""
         return super().translate_path(path)
 
     def do_GET(self):
@@ -161,9 +172,7 @@ class JsHandler(http.server.SimpleHTTPRequestHandler):
 
 def js_static_server(port=0):
     """A localhost server for datashader-js; returns (base url, server)."""
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{srv.server_address[1]}", srv
+    return serve(JsHandler, port)
 
 
 def open_ds_page(browser, base, module="src/datashader.js"):
@@ -179,3 +188,87 @@ def open_ds_page(browser, base, module="src/datashader.js"):
     page.evaluate(f"async () => {{ window.ds = await import('{base}/{module}'); }}")
     page.errors = errors
     return page
+
+
+def throttle_network(page, mbits, latency_ms=0, *, upload=True):
+    """Throttle `page` through the Chrome DevTools protocol (mbits <= 0 means unthrottled)."""
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Network.enable")
+    rate = mbits * 1e6 / 8 if mbits else -1
+    cdp.send(
+        "Network.emulateNetworkConditions",
+        {
+            "offline": False,
+            "latency": latency_ms,
+            "downloadThroughput": rate,
+            "uploadThroughput": rate if upload else -1,
+        },
+    )
+
+
+def quantize(x, y):
+    """NumPy mirror of datashader-core's quantize (uses round-half-to-even): one
+    `qx | qy << 16` per point over the finite extent, steps with 8 significant bits."""
+    import numpy as np
+
+    def step(extent):
+        b = np.float32(extent / 65534).view(np.uint32)
+        if b & 0xFFFF:
+            b = np.uint32((b | 0xFFFF) + 1)
+        while float(b.view(np.float32)) * 65534 < extent:
+            b = np.uint32(b + 0x10000)
+        return float(b.view(np.float32))
+
+    def codes(v):
+        v = np.asarray(v, np.float64)
+        ok = np.isfinite(v)
+        o = float(v[ok].min())
+        s = step(float(v[ok].max()) - o) if v[ok].max() > o else 1.0
+        q = np.clip(np.round((v - o) / s), 0, 65534)
+        return np.where(ok, q, 65535).astype(np.uint32), o, s
+
+    qx, ox, sx = codes(x)
+    qy, oy, sy = codes(y)
+    packed = np.where((qx == 65535) | (qy == 65535), np.uint32(0xFFFFFFFF), qx | (qy << np.uint32(16)))
+    return packed.astype(np.uint32), [ox, oy], [sx, sy]
+
+
+def rendered(page):
+    """Render counter exposed by the Panel demo component."""
+    return page.evaluate("() => Number(window.__ds?.canvas?.dataset.rendered || 0)")
+
+
+def wait_rendered(page, after, *, timeout=120_000, settle=0.4):
+    """Wait until the Panel demo component's render counter exceeds `after`."""
+    page.wait_for_function(
+        f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {after}",
+        timeout=timeout,
+    )
+    if settle:
+        time.sleep(settle)
+
+
+def pick_option(page, label, option):
+    """Open a panel-material-ui Select by its label and click an option."""
+    page.get_by_label(label, exact=True).first.click()
+    page.get_by_role("option", name=option, exact=True).click()
+
+
+def _canvas_box(page):
+    return page.evaluate(
+        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
+        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
+    )
+
+
+def canvas_hash(page):
+    """MD5 hash of the Panel demo canvas as shown on the page."""
+    return hashlib.md5(page.screenshot(clip=_canvas_box(page))).hexdigest()
+
+
+def canvas_pixels(page):
+    """RGB int array of the Panel demo canvas screenshot."""
+    import numpy as np
+    from PIL import Image
+
+    return np.asarray(Image.open(io.BytesIO(page.screenshot(clip=_canvas_box(page)))).convert("RGB")).astype(int)

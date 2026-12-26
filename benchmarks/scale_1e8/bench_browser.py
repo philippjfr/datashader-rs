@@ -14,13 +14,11 @@ output shows where each path stops. Results go to results/browser.json next to t
 """
 
 import argparse
-import http.server
 import json
 import os
 import re
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -29,46 +27,20 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS  # noqa: E402
+from browser_utils import GPU_ARGS, JsHandler, serve
 
-JS_ROOT = REPO / "js" / "datashader-js"
-WASM_PKG = REPO / "crates" / "datashader-wasm" / "pkg"
 DATA = Path(os.path.expanduser(os.environ.get("BENCH_DATA", "~/scratch/bench-1e8")))
 CANVASES = [(800, 600), (1600, 1200)]
 AGGS = ["count", "mean", "count_cat"]
 CHUNK = 10_000_000
 
-PAGE = (
-    b"<!doctype html><html><head><script type='importmap'>"
-    b'{"imports": {"@holoviz/datashader-wasm": "/_wasm/datashader_wasm.js",'
-    b' "@holoviz/datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
-    b"</script></head><body></body></html>"
-)
 
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(JS_ROOT), **kwargs)
-
+class Handler(JsHandler):
     def translate_path(self, path):
-        path = path.split("?")[0]
-        if path.startswith("/_wasm/"):
-            return str(WASM_PKG / path.removeprefix("/_wasm/"))
-        if path.startswith("/_data/"):
-            return str(DATA / Path(path).name)
+        clean = path.split("?")[0]
+        if clean.startswith("/_data/"):
+            return str(DATA / Path(clean).name)
         return super().translate_path(path)
-
-    def do_GET(self):
-        if self.path.split("?")[0] == "/blank.html":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-            self.wfile.write(PAGE)
-        else:
-            super().do_GET()
-
-    def log_message(self, *args):
-        pass
 
 
 LOAD_JS = """async ({n}) => {
@@ -201,9 +173,7 @@ def main():
     p.add_argument("--sizes", type=float, nargs="+", default=[1e7, 2.5e7, 5e7, 1e8])
     p.add_argument("--backends", nargs="+", default=["webgpu", "wasm", "cpu"])
     args = p.parse_args()
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    base, srv = serve(Handler)
     results = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=GPU_ARGS)

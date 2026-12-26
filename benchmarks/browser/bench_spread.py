@@ -6,23 +6,21 @@ aggregate on the device; CPU frames are the typed-array backend with CPU shade a
 Datashader's own tf.spread / tf.dynspread time on the same shaded image is measured in Python.
 """
 
-import http.server
 import json
+import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
 import datashader.transfer_functions as tf
 import numpy as np
-import psutil
 import xarray as xr
-from datashader.transfer_functions import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests"))
+from playwright.sync_api import sync_playwright
 
-from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
+from browser_utils import GPU_ARGS, js_static_server, open_ds_page
 
 SIZES = [1_000_000, 5_000_000]
 CANVASES = [(600, 600), (1600, 1000)]
@@ -44,7 +42,6 @@ JS = """async ({n, canvases, variants, frames}) => {
     const u = Math.sqrt(-2 * Math.log(rnd() + 1e-12)), t = 2 * Math.PI * rnd();
     x[i] = u * Math.cos(t); y[i] = u * Math.sin(t);
   }
-  const ctx = await ds.gpuContextForTests();
   const pts = await ds.upload(x, y, null, {backend: 'webgpu'});
   const cpts = await ds.upload(x, y, null, {backend: 'cpu'});
   const cGpu = document.createElement('canvas'), c2d = document.createElement('canvas');
@@ -95,14 +92,12 @@ def datashader_times():
         np.add.at(agg, (ys, xs), 1)
         da = xr.DataArray(agg, dims=["y", "x"], coords={"y": np.arange(h), "x": np.arange(w)})
         img = tf.shade(da, how="eq_hist")
-        assert isinstance(img, Image)
-        for name, fn in [
-            ("spread px1", lambda img=img: tf.spread(img, px=1)),
-            ("spread px2", lambda img=img: tf.spread(img, px=2)),
-            ("spread px3", lambda img=img: tf.spread(img, px=3)),
-            ("spread px5", lambda img=img: tf.spread(img, px=5)),
-            ("dynspread max3", lambda img=img: tf.dynspread(img, max_px=3)),
-        ]:
+        for name, cfg in VARIANTS[1:]:
+            fn = (
+                (lambda img=img, px=cfg["px"]: tf.spread(img, px=px))
+                if cfg["mode"] == "spread"
+                else (lambda img=img, max_px=cfg["maxPx"]: tf.dynspread(img, max_px=max_px))
+            )
             fn()  # warm the numba kernels
             t = []
             for _ in range(5):
@@ -114,26 +109,20 @@ def datashader_times():
 
 
 def main():
-    vm = psutil.virtual_memory()
-    assert (vm.free + vm.inactive) / 2**30 > 8
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], check=True)
+    base, srv = js_static_server()
     rows = []
     with sync_playwright() as p:
         b = p.chromium.launch(args=GPU_ARGS)
         for n in SIZES:
-            assert n <= 5_000_000
-            pg = b.new_page()
-            pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
+            pg = open_ds_page(b, base)
             out = pg.evaluate(
                 JS,
                 dict(
                     n=n,
                     canvases=CANVASES,
                     frames=FRAMES,
-                    variants=[[name, spread] for name, spread in VARIANTS],
+                    variants=VARIANTS,
                 ),
             )
             rows += out

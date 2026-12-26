@@ -1,5 +1,6 @@
 //! Shared helpers: .npy loading, timing and memory readings.
 
+use rayon::prelude::*;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
@@ -103,10 +104,23 @@ pub fn peak_rss_mb() -> f64 {
     status("VmHWM:")
 }
 
-/// Resets the peak RSS to the current RSS, so `peak_rss_mb() - rss_mb()` after a call is the
-/// most it held on top of what was already resident.
-pub fn reset_peak() {
-    let _ = std::fs::write("/proc/self/clear_refs", "5");
+/// Packs row predicate results into 64-row bitmask words over rayon and returns the set-bit count.
+pub fn par_mask(n: usize, words: &mut [u64], pred: impl Fn(usize) -> bool + Sync) -> usize {
+    words
+        .par_iter_mut()
+        .enumerate()
+        .map(|(w, word)| {
+            let (lo, hi) = (w * 64, ((w + 1) * 64).min(n));
+            let mut bits = 0u64;
+            for i in lo..hi {
+                if pred(i) {
+                    bits |= 1 << (i - lo);
+                }
+            }
+            *word |= bits;
+            bits.count_ones() as usize
+        })
+        .sum()
 }
 
 /// Runs `f` once and returns the extra peak memory it held, in MB. Only measured when
@@ -118,7 +132,7 @@ pub fn extra_peak_mb<R>(f: impl FnOnce() -> R) -> f64 {
         return f64::NAN;
     }
     let base = rss_mb();
-    reset_peak();
+    std::fs::write("/proc/self/clear_refs", "5").expect("reset VmHWM");
     std::hint::black_box(f());
     peak_rss_mb() - base
 }

@@ -169,6 +169,7 @@ def test_tag_must_name_exactly_the_staged_release(staged, fake_aws):
     res = cdn("upload", staged, "--tag", "datashader-js-v1.2.4", "--dry-run", path=bin_dir, check=False)
     assert res.returncode != 0 and "releases datashader-js/1.2.4/" in res.stderr
     cdn("upload", staged, "--tag", "datashader-js-v1.2.3", "--dry-run", path=bin_dir)
+    assert calls() == []
 
 
 def test_upload_sets_content_type_and_cache_control(staged, fake_aws):

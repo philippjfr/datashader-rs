@@ -42,8 +42,8 @@ TIMED_PAINT = """async () => {
     await new Promise(res => requestAnimationFrame(() => res()))
     times.push(performance.now() - t0)
   }
-  times.sort((p, q) => p - q)
-  return times[times.length >> 1]
+  const measured = times.slice(1).sort((p, q) => p - q)
+  return measured[measured.length >> 1]
 }"""
 
 TOOLTIP_SHOWN = """() => [...window.__ds().view.tool_views.values()].some(t => t.ttmodels != null
