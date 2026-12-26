@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -163,13 +164,12 @@ def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
 
 
 def data_origin(x, y) -> tuple[float, float]:
-    """The origin datashader.js picks on upload: the minimum of each column, NaN ignored, and
-    0 where that is not finite (no values, or -inf)."""
+    """The origin datashader.js picks on upload: the smallest finite value of each column, NaN
+    and infinities ignored, and 0 where there is none."""
 
     def lo(col):
         arr = np.asarray(col, dtype=np.float64)
-        with np.errstate(invalid="ignore"):
-            m = float(np.fmin.reduce(arr)) if arr.size else np.inf
+        m = float(np.min(arr, where=np.isfinite(arr), initial=np.inf))
         return m if np.isfinite(m) else 0.0
 
     return (lo(x), lo(y))
@@ -518,7 +518,8 @@ class AggregationService:
         self.pyramid_budget = int(pyramid_budget)
         self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
         self._pyramid_lock = threading.Lock()
-        self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
+        self._pyramid_freed = threading.Condition(self._pyramid_lock)
+        self._pyramid_builds: dict[tuple[str, str | None], Future] = {}
         self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
     @classmethod
@@ -773,16 +774,18 @@ class AggregationService:
             done = self._pyramid_builds.get(key)
             mine = done is None
             if mine:
-                done = self._pyramid_builds[key] = threading.Event()
+                done = self._pyramid_builds[key] = Future()
         if not mine:
-            done.wait()
-            return self._pyramids.get(key)
+            # The build's own result: another build may already have evicted it from the cache.
+            return done.result()
+        p = None
         try:
-            return self._build_pyramid(key)
+            p = self._build_pyramid(key)
+            return p
         finally:
             with self._pyramid_lock:
                 del self._pyramid_builds[key]
-            done.set()
+            done.set_result(p)
 
     def _build_pyramid(self, key: tuple[str, str | None]) -> Pyramid | None:
         """Builds and keeps the pyramid of ``key``, or None if its columns or the budget
@@ -796,8 +799,11 @@ class AggregationService:
                 self._pyramids[key] = None
             return None
         with self._pyramid_lock:
-            # Builds of other reductions running now hold their share of the budget too.
-            busy = sum(self._pyramid_reserved.values())
+            # Builds of other reductions running now hold their share of the budget too. If
+            # this one does not fit beside them, wait for them: a pyramid built in what they
+            # leave over would be kept, too coarse to preview, after they free the budget.
+            while (busy := sum(self._pyramid_reserved.values())) and busy + need > self.pyramid_budget:
+                self._pyramid_freed.wait()
             while self._pyramids:
                 held = sum(p.nbytes for p in self._pyramids.values() if p is not None)
                 if held + busy + need <= self.pyramid_budget:
@@ -815,6 +821,7 @@ class AggregationService:
             with self._pyramid_lock:
                 del self._pyramid_reserved[key]
                 self._pyramids[key] = p
+                self._pyramid_freed.notify_all()
         return p
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget) -> Pyramid:

@@ -8,6 +8,7 @@ wheel is installed, and with the numpy stand-in in server_stub otherwise.
 
 import base64
 import json
+import struct
 import textwrap
 from pathlib import Path
 
@@ -19,7 +20,9 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderRenderer
+from datashader_bokeh import selection as selection_module
 from datashader_bokeh.selection import (
+    FULL,
     MAX_VERTICES,
     SELECT_MODES,
     check_hover_request,
@@ -215,6 +218,24 @@ def test_selection_answers_replace_a_selection_of_other_rows(rows):
     r.set_selection(np.ones(rows, bool))
     r.on_selection_request(lambda req: B)
     r._answer_selection({"id": 0, "geometry": POLY, "mode": "intersect"})
+    assert r.selection_mask(4).tolist() == B.tolist()
+
+
+def test_selection_answers_decode_the_current_selection_at_the_new_length(monkeypatch):
+    # A few bytes from the browser can declare 2**32 - 1 rows of full chunks; the server
+    # must not allocate that many rows before finding the length does not match.
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    r.set_from_json("selection", struct.pack("<4sB3xQ", b"DSEL", 1, 2**32 - 1) + bytes([FULL]) * 65536)
+    zeros = np.zeros
+
+    def small_zeros(n, *args, **kwargs):
+        assert n <= 1 << 20, f"allocated {n} rows"
+        return zeros(n, *args, **kwargs)
+
+    monkeypatch.setattr(selection_module.np, "zeros", small_zeros)
+    r.on_selection_request(lambda req: B)
+    r._answer_selection({"id": 0, "geometry": POLY, "mode": "append"})
+    assert r.selection_id == 0
     assert r.selection_mask(4).tolist() == B.tolist()
 
 

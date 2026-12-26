@@ -436,6 +436,10 @@ def test_encode_rejects_mismatches():
         encode_aggregate(np.zeros((2, 2, 3), np.uint32), "count", (0, 1), (0, 1))
     with pytest.raises(ValueError, match="C-contiguous"):
         encode_aggregate(np.zeros((4, 4), np.uint32)[:, ::2], "count", (0, 1), (0, 1))
+    # Fortran order is contiguous too, but its memory is column by column.
+    for f in [np.asfortranarray(np.arange(12.0).reshape(3, 4)), np.arange(12.0).reshape(4, 3).T]:
+        with pytest.raises(ValueError, match="C-contiguous"):
+            encode_aggregate(f, "mean", (0, 1), (0, 1))
     with pytest.raises(ValueError, match="DSAG"):
         decode_aggregate(b"nope" * 30)
 
@@ -592,7 +596,21 @@ def test_data_origin():
     nan, inf = np.nan, np.inf
     assert server.data_origin([3.0, nan, 1.5], [nan, 2.0, -1.0]) == (1.5, -1.0)
     assert server.data_origin([nan], []) == (0.0, 0.0)
-    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (0.0, 1.0)
+    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (1.0, 1.0)
+    assert server.data_origin([-inf, nan], [inf]) == (0.0, 0.0)
+
+
+def test_default_origin_skips_infinite_coordinates():
+    """One -inf coordinate leaves the default origin at the finite minimum, as in
+    datashader.js, rather than at 0 where float32 offsets lose the pixel."""
+    n = 2000
+    x = np.append(1e7 + np.arange(n) / n, -np.inf)
+    y = np.full(n + 1, 0.5)
+    svc = AggregationService(x, y, origin="min")
+    assert svc.origin == (1e7, 0.5)
+    req = {"id": 1, "reduction": "count", "x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    # datashader.js's bins for the same upload (cpu.test.mjs).
+    np.testing.assert_array_equal(decode_aggregate(svc.handle(req))[0], [[286, 286, 286, 285, 286, 286, 285]])
 
 
 def test_bad_origins():
@@ -788,6 +806,83 @@ def test_preview_does_not_wait_for_a_running_build(df, monkeypatch):
     release.set()
     assert svc.pyramid("count") is not None
     assert svc.preview(request("count"), min_rows=0) is not None
+
+
+def test_a_build_waits_for_a_running_build_rather_than_keep_a_coarse_pyramid(df, monkeypatch):
+    budget = 3 << 20
+    started, release = threading.Event(), threading.Event()
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            if args[2] == "sum":
+                started.set()
+                release.wait(5)
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    svc._build_in_background("sum", "v")
+    assert started.wait(5)
+    # count and sum each fit the budget, together they don't: count's build must not take
+    # what sum leaves over and keep that pyramid for good.
+    count = []
+    t = threading.Thread(target=lambda: count.append(svc.pyramid("count")))
+    t.start()
+    t.join(0.5)
+    release.set()
+    t.join(10)
+    assert count[0].nbytes == pyramid.nbytes_for("count", budget)
+    assert svc.pyramid("count", build=False) is count[0]
+
+
+def test_a_waiter_gets_the_pyramid_it_waited_for(df, monkeypatch):
+    """A caller that waits for another's build of the same pyramid gets it, even when a
+    build of another reduction evicts it before the caller wakes."""
+    budget = 3 << 20
+    sum_started, release, count_started = threading.Event(), threading.Event(), threading.Event()
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            if args[2] == "sum":
+                sum_started.set()
+                release.wait(5)
+            else:
+                count_started.set()
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    build = svc._build_pyramid
+
+    def build_then_wait(key):
+        p = build(key)
+        if key == ("sum", "v"):
+            # count and sum don't fit together: count's build evicts sum before its waiters wake.
+            assert count_started.wait(5)
+        return p
+
+    monkeypatch.setattr(svc, "_build_pyramid", build_then_wait)
+    first, second, count = [], [], []
+    threads = [threading.Thread(target=lambda: first.append(svc.pyramid("sum", "v")))]
+    threads[0].start()
+    assert sum_started.wait(5)
+    threads.append(threading.Thread(target=lambda: count.append(svc.pyramid("count"))))
+    threads.append(threading.Thread(target=lambda: second.append(svc.pyramid("sum", "v"))))
+    for t in threads[1:]:
+        t.start()
+        t.join(0.3)
+    release.set()
+    for t in threads:
+        t.join(10)
+    assert first[0] is not None and second[0] is first[0]
+    assert count[0].nbytes == pyramid.nbytes_for("count", budget)
+    assert svc.pyramid("sum", "v", build=False) is None
 
 
 def test_pyramids_share_the_budget(df):

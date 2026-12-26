@@ -307,8 +307,8 @@ function finiteMins(x, y) {
   for (let i = 0; i < x.length; i++) {
     const a = x[i];
     const b = y[i];
-    if (a < lx) lx = a;
-    if (b < ly) ly = b;
+    if (a < lx && a > -Infinity) lx = a;
+    if (b < ly && b > -Infinity) ly = b;
   }
   return [Number.isFinite(lx) ? lx : 0, Number.isFinite(ly) ? ly : 0];
 }
@@ -476,6 +476,10 @@ export class Aggregate {
    * of one cell from the points, for readCell.
    */
   cellCounts;
+  /** Shades holding the device buffer (see `_retainGpu`). */
+  _retained = 0;
+  /** @type {{destroy: () => void} | null} The device buffer `destroy` left to the last shade. */
+  _orphan = null;
 
   /** @param {Partial<Aggregate>} fields */
   constructor(fields) {
@@ -587,8 +591,30 @@ export class Aggregate {
 
   /** Free the device buffer of a GPU-resident aggregate. */
   destroy() {
-    this.gpu?.destroy();
+    if (this._retained) this._orphan ??= this.gpu;
+    else this.gpu?.destroy();
     this.gpu = null;
+  }
+
+  /**
+   * Keep the device buffer alive across `destroy()` until `release` is called, for a shade
+   * that waits for other frames on the context before it reads the aggregate. Returns a view
+   * of the aggregate that keeps `gpu` and the release function.
+   * @returns {[Aggregate, () => void]}
+   */
+  _retainGpu() {
+    this._retained++;
+    const view = Object.create(this, { gpu: { value: this.gpu } });
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (--this._retained === 0 && this._orphan) {
+        this._orphan.destroy();
+        this._orphan = null;
+      }
+    };
+    return [view, release];
   }
 }
 
@@ -1496,6 +1522,17 @@ class GpuContext {
   /** queue.onSubmittedWorkDone() that reports a lost device as DeviceLostError. */
   workDone() {
     return this.guard(() => this.device.queue.onSubmittedWorkDone());
+  }
+
+  /**
+   * Run `fn` after every earlier call on this context has settled. Shading frames share the
+   * shader's and spreader's uniforms and scratch buffers, and spread awaits the GPU between
+   * its submissions, so two frames that overlapped would draw each other's pixels.
+   */
+  exclusive(fn) {
+    const run = (this._exclusive ?? Promise.resolve()).then(fn);
+    this._exclusive = run.catch(() => {});
+    return run;
   }
 
   get shader() {
@@ -3260,7 +3297,11 @@ function spreadOptions(spread) {
   return { how: 'over', shape: 'circle', threshold: 0.5, maxPx: 3, px: 1, ...spread };
 }
 
-async function encodeAny(ctx, agg, tex, opts) {
+function encodeAny(ctx, agg, tex, opts) {
+  return ctx.exclusive(() => encodeAnyNow(ctx, agg, tex, opts));
+}
+
+async function encodeAnyNow(ctx, agg, tex, opts) {
   checkPercentiles(agg, opts);
   if (agg.ncat > 0) {
     const colors =
@@ -3338,6 +3379,10 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
   const tsRead = ctx.device.features.has('timestamp-query')
     ? ctx.buffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     : null;
+  // The encode waits for earlier frames on the context, and the caller may destroy the
+  // aggregate meanwhile (a newer frame replacing it).
+  const [view, release] = agg._retainGpu();
+  agg = view;
   try {
     // The swapchain texture is only valid until the current task yields, and banded spread
     // awaits between submissions, so the texture is acquired lazily for the final present pass.
@@ -3359,6 +3404,7 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
     // (a 4-byte mapping), kept out of this path so frames stay free of readback.
     return { shade_ms: wall, gpu_ms, dynamic: post.dynamic };
   } finally {
+    release();
     tsRead?.destroy();
   }
 }
@@ -3395,14 +3441,21 @@ export async function shadeGpuToImageData(agg, opts = {}) {
   const { ctx } = agg.gpu;
   const { device } = ctx;
   const { width, height } = agg;
-  const tex = ctx.shader.target(width, height);
-  await encodeAny(ctx, agg, tex, { ...opts, cmap, how, span, background, timing: null });
   // Rows must be padded to 256 bytes for texture to buffer copies.
   const bpr = Math.ceil((width * 4) / 256) * 256;
-  const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const enc = device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [width, height]);
-  device.queue.submit([enc.finish()]);
+  // The target texture is shared too: copy it out before the next frame on the context.
+  const [view, release] = agg._retainGpu();
+  const rb = await ctx
+    .exclusive(async () => {
+      const tex = ctx.shader.target(width, height);
+      await encodeAnyNow(ctx, view, tex, { ...opts, cmap, how, span, background, timing: null });
+      const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const enc = device.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [width, height]);
+      device.queue.submit([enc.finish()]);
+      return rb;
+    })
+    .finally(release);
   await ctx.map(rb);
   const raw = new Uint8Array(rb.getMappedRange().slice(0));
   rb.unmap();
