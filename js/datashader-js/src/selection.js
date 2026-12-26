@@ -276,7 +276,6 @@ export class Selection {
 
   /** The compressed wire format (docs/selection-format.md). */
   encode() {
-    this.#clearTail();
     return encode(this);
   }
 
@@ -391,6 +390,15 @@ function writeRuns(w, k0, k1, out) {
 
 /** @param {Selection} sel */
 function encode(sel) {
+  // `words` is a public, writable array; encode as if bits past the length were clear without
+  // mutating the caller's mask.
+  for (let k = Math.floor(sel.length / 32); k < sel.words.length; k++) {
+    if (sel.words[k] & ~validMask(sel.length, k)) {
+      const clean = sel.clone();
+      clearTail(clean.words, clean.length);
+      return encode(clean);
+    }
+  }
   const out = new Writer();
   for (const b of MAGIC) out.u8(b);
   out.u8(VERSION);
@@ -517,34 +525,6 @@ function decode(bytes, maxLength) {
 /**
  * @typedef {'gt' | 'ge' | 'lt' | 'le' | 'between' | 'isnan' | 'notnan' | 'in'} PredicateOp
  */
-
-/** @typedef {'replace' | 'append' | 'intersect' | 'subtract' | 'xor'} SelectMode */
-
-/**
- * `current` combined with `next` as a Bokeh select tool's mode combines selections; `next` may
- * be modified.
- * @param {Selection | null} current
- * @param {Selection} next
- * @param {SelectMode} mode
- * @returns {Selection}
- */
-export function combineSelections(current, next, mode) {
-  if (mode === 'replace' || (current != null && current.length !== next.length)) return next;
-  if (current == null) return mode === 'intersect' || mode === 'subtract' ? new Selection(next.length) : next;
-  const out = current.clone();
-  switch (mode) {
-    case 'append':
-      return out.or(next);
-    case 'intersect':
-      return out.and(next);
-    case 'subtract':
-      return out.andNot(next);
-    case 'xor':
-      return out.xor(next);
-    default:
-      throw new Error(`unknown selection mode '${mode}'`);
-  }
-}
 
 /** @param {string} op @param {ArrayLike<number>} args */
 export function checkPredicate(op, args) {

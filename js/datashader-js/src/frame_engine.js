@@ -8,9 +8,9 @@
 import * as ds from './datashader.js';
 import { PLANES, asBytes, readCpuCell } from './aggregate_wire.js';
 import { parseHexRgb } from './gpu_spread.js';
-import { Selection, combineSelections } from './selection.js';
+import { Selection } from './selection.js';
 
-export { combineSelections, parseHexRgb };
+export { parseHexRgb };
 
 /**
  * Options and defaults, named as on datashader-bokeh's DatashaderRenderer.
@@ -56,8 +56,34 @@ const MAX_SELECTION_ROWS = 2 ** 32 - 1;
 
 /** @typedef {{type: 'box', x_range: [number, number], y_range: [number, number]}
  *   | {type: 'polygon', polygon: [number, number][]}} Geometry */
-/** @typedef {import('./selection.js').SelectMode} SelectMode */
+/** @typedef {'replace' | 'append' | 'intersect' | 'subtract' | 'xor'} SelectMode */
 /** @typedef {{xRange: [number, number], yRange: [number, number], width: number, height: number}} View */
+
+/**
+ * `current` combined with `next` as a Bokeh select tool's mode combines selections; `next` may
+ * be modified.
+ * @param {Selection | null} current
+ * @param {Selection} next
+ * @param {SelectMode} mode
+ * @returns {Selection}
+ */
+export function combineSelections(current, next, mode) {
+  if (mode === 'replace' || (current != null && current.length !== next.length)) return next;
+  if (current == null) return mode === 'intersect' || mode === 'subtract' ? new Selection(next.length) : next;
+  const out = current.clone();
+  switch (mode) {
+    case 'append':
+      return out.or(next);
+    case 'intersect':
+      return out.and(next);
+    case 'subtract':
+      return out.andNot(next);
+    case 'xor':
+      return out.xor(next);
+    default:
+      throw new Error(`unknown selection mode '${mode}'`);
+  }
+}
 
 /**
  * The rows of `x`, `y` inside `geometry`, in float64, by datashader-core's rules: boxes include

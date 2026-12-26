@@ -32,7 +32,7 @@ import {bin_rows, colormap_lut, density_alpha, density_levels, overlap, overlap_
 import type {Stage} from "./frame_budget"
 import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
-import {DEFAULT_ROW_RADIUS, LocalIndex, MAX_HOVER_ROWS, ServerQueries, plain_geometry, tool_selecting} from "./row_queries"
+import {DEFAULT_ROW_RADIUS, LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
@@ -784,7 +784,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         return null
       }
       this.stats.local_selections++
-      const sel = ds.combineSelections(this.decoded_selection(), found, mode)
+      const sel = combine(this.decoded_selection(), found, mode)
       this.set_local_selection(id, sel)
       return sel
     }
@@ -1604,7 +1604,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
       const aggregate = await ds.aggregateFromWire(buf, {worker: true, colors})
       if (aggregate.agg == "color_sum") {
-        aggregate.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row)
+        // server_cell_counts falls back to the pixel total on timeout; Aggregate.readCell
+        // accepts either result while keeping the published cellCounts typedef as Uint32Array.
+        const target: {cellCounts?: ((col: number, row: number) => Promise<Uint32Array | number>) | null} = aggregate
+        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row)
       }
       this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
@@ -2821,14 +2824,14 @@ export function float_column(source: ColumnDataSource, name: string, prefix = "D
   return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
 }
 
-export function category_column(col: ArrayLike<unknown>, names: string[] | null): {codes: CategoryCodes, ncat: number, names: string[]} {
+export function category_column(col: ArrayLike<unknown>, names: string[] | null): {codes: CategoryCodes, ncat: number, names: string[] | null} {
   let given = names
   if (given == null && col.length > 0 && typeof col[0] == "string") {
     given = [...new Set(Array.from(col as ArrayLike<string>))].sort()
   }
   const codes = to_codes(col, given)
   const ncat = Math.max(given?.length ?? max_code(codes) + 1, 1)
-  return {codes, ncat, names: given ?? Array.from({length: ncat}, (_, k) => String(k))}
+  return {codes, ncat, names: given}
 }
 
 function is_density_color(spec: ColorValue | null): boolean {

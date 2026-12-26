@@ -23,7 +23,7 @@ import { DEFAULT_LIGHTNESS, ENTROPY_SCALE, SHADINGS, entropyAt, shadeLightness, 
 import { GpuSpread, grid1d, parseHexRgb } from './gpu_spread.js';
 export { GpuValidationError } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
-import { selectGpu, selectWhereGpu, splitQuery } from './gpu_select.js';
+import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
 import { ArrowTable, readArrow } from './arrow.js';
 /** @typedef {import('./selection.js').Query} Query */
@@ -61,7 +61,7 @@ export { DEFAULT_LIGHTNESS, SHADINGS, hueChroma, oklchToRgb, rgbToOklab } from '
 export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
-export { Selection, combineSelections, evaluateQuery, select } from './selection.js';
+export { Selection, evaluateQuery, select } from './selection.js';
 export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';
 /** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
 /** @typedef {import('./labels.js').LabelBox} LabelBox */
@@ -405,6 +405,12 @@ function offsetColumns(x, y, ox, oy, withResiduals) {
   return { xf, yf, residuals };
 }
 
+// A float64 number as a float32 and the float32 of the remainder.
+function splitF32(v) {
+  const hi = Math.fround(v);
+  return [hi, Math.fround(v - hi)];
+}
+
 // Whether the float32 spacing at offset `mag` exceeds 1/4096 of a bin of width `bin`, so a view
 // needs the residuals (datashader_wgsl::needs_precise).
 function needsPrecise(mag, bin) {
@@ -456,7 +462,7 @@ export class Aggregate {
   /** @type {RGB[] | undefined} The category colours a `color_sum` aggregate was summed with. */
   colors;
   /**
-   * @type {((col: number, row: number) => Promise<Uint32Array | number>) | null | undefined}
+   * @type {((col: number, row: number) => Promise<Uint32Array>) | null | undefined}
    * For `color_sum` and the summaries made by {@link Canvas#points}: counts the categories
    * of one cell from the points, for readCell.
    */
@@ -1525,23 +1531,19 @@ class GpuContext {
   }
 
   /** Copy `bytes` from `buffer` at `offset` into a staging buffer, submit synchronously, map and return a copy. */
-  read(buffer, offset, bytes) {
+  async read(buffer, offset, bytes) {
     const rb = this.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = this.device.createCommandEncoder();
-    enc.copyBufferToBuffer(buffer, offset, rb, 0, bytes);
-    this.device.queue.submit([enc.finish()]);
-    return this.map(rb).then(
-      () => {
-        const raw = rb.getMappedRange().slice(0);
-        rb.unmap();
-        rb.destroy();
-        return raw;
-      },
-      (error) => {
-        rb.destroy();
-        throw error;
-      },
-    );
+    try {
+      const enc = this.device.createCommandEncoder();
+      enc.copyBufferToBuffer(buffer, offset, rb, 0, bytes);
+      this.device.queue.submit([enc.finish()]);
+      await this.map(rb);
+      const raw = rb.getMappedRange().slice(0);
+      rb.unmap();
+      return raw;
+    } finally {
+      rb.destroy();
+    }
   }
 
   /** @param {'count' | 'count_cat' | 'min_key' | 'max_key' | 'sum_fixed'} entryPoint */
@@ -2352,10 +2354,10 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
 
   // Bounds are split into a float32 and the float32 of the remainder; the residuals are read
   // only when the float32 offsets alone would be too coarse for this view's bins.
-  const [xlo, xloLo] = splitQuery(view.xlo);
-  const [xhi, xhiLo] = splitQuery(view.xhi);
-  const [ylo, yloLo] = splitQuery(view.ylo);
-  const [yhi, yhiLo] = splitQuery(view.yhi);
+  const [xlo, xloLo] = splitF32(view.xlo);
+  const [xhi, xhiLo] = splitF32(view.xhi);
+  const [ylo, yloLo] = splitF32(view.ylo);
+  const [yhi, yhiLo] = splitF32(view.yhi);
   const precise =
     pts.rBuf !== null &&
     (needsPrecise(Math.max(Math.abs(view.xlo), Math.abs(view.xhi)), 1 / view.xscale) ||
@@ -2606,27 +2608,23 @@ function dispatch1d(pass, n) {
   pass.dispatchWorkgroups(gx, gy, 1);
 }
 
-// Rows of `span` values starting at each of `offsets`, packed into one readback. Not async up to
-// the submit, so the copies are queued before the caller can destroy the buffer.
-function readGpuRows(agg, offsets, span) {
+// Rows of `span` values starting at each of `offsets`, packed into one readback. Copies are
+// submitted before the first await so the caller can destroy the source buffer right after.
+async function readGpuRows(agg, offsets, span) {
   const { ctx, buffer, type } = agg.gpu;
   const bytes = span * 4;
   const rb = ctx.buffer({ size: bytes * offsets.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const enc = ctx.device.createCommandEncoder();
-  offsets.forEach((o, i) => enc.copyBufferToBuffer(buffer, o * 4, rb, i * bytes, bytes));
-  ctx.device.queue.submit([enc.finish()]);
-  return ctx.map(rb).then(
-    () => {
-      const raw = rb.getMappedRange().slice(0);
-      rb.unmap();
-      rb.destroy();
-      return type === 'u32' ? new Uint32Array(raw) : new Float32Array(raw);
-    },
-    (error) => {
-      rb.destroy();
-      throw error;
-    },
-  );
+  try {
+    const enc = ctx.device.createCommandEncoder();
+    offsets.forEach((o, i) => enc.copyBufferToBuffer(buffer, o * 4, rb, i * bytes, bytes));
+    ctx.device.queue.submit([enc.finish()]);
+    await ctx.map(rb);
+    const raw = rb.getMappedRange().slice(0);
+    rb.unmap();
+    return type === 'u32' ? new Uint32Array(raw) : new Float32Array(raw);
+  } finally {
+    rb.destroy();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3124,7 +3122,7 @@ function applySpreadAndBackground(image, { spread, background }) {
   const { width, height } = image;
   let packed = packedFromImageData(image);
   let px = 0;
-  if (spread) {
+  if (spread?.mode === 'spread' || spread?.mode === 'dynspread') {
     const ds = flipRows(packed, width, height);
     let res;
     if (spread.mode === 'spread') {

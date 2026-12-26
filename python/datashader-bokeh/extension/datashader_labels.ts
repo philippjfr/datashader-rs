@@ -481,7 +481,8 @@ export class DatashaderLabelsView extends RendererView {
     if (col == null) {
       throw new Error(`DatashaderLabels: the source has no column '${name}'`)
     }
-    return category_column(col, names ?? (name == points.category ? points.categories : null))
+    const {codes, ncat, names: resolved} = category_column(col, names ?? (name == points.category ? points.categories : null))
+    return {codes, ncat, names: resolved ?? Array.from({length: ncat}, (_, k) => String(k))}
   }
 
   // Null when the source changed during the upload: drop_own has run, so caching the points

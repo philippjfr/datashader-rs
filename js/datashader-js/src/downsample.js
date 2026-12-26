@@ -20,12 +20,12 @@
  * @property {DownsampleBackend} [backend='auto']
  */
 
-const ALGORITHMS = new Set(['lttb', 'minmax', 'm4', 'minmax-lttb']);
+const ALGORITHMS = new Set(['lttb', 'minmax', 'm4', 'minmax-lttb', 'minmax_lttb']);
 const BACKENDS = new Set(['auto', 'worker', 'wasm', 'cpu']);
 const MAX_U32 = 0xffffffff;
 
 /**
- * Validate common options consistently across all backends.
+ * Normalize algorithm alias and validate common options consistently across all backends.
  * @param {ArrayLike<number> | null | undefined} x
  * @param {ArrayLike<number>} y
  * @param {number} nOut
@@ -36,6 +36,7 @@ function validateArgs(x, y, nOut, options) {
   if (!ALGORITHMS.has(algorithm)) {
     throw new Error(`unknown downsampling algorithm '${algorithm}', expected lttb, minmax, m4 or minmax-lttb`);
   }
+  const alg = algorithm === 'minmax_lttb' ? 'minmax-lttb' : algorithm;
   if (!BACKENDS.has(backend)) {
     throw new Error(`unknown downsample backend '${backend}', expected auto, worker, wasm or cpu`);
   }
@@ -60,7 +61,7 @@ function validateArgs(x, y, nOut, options) {
     }
     xr = [lo, hi];
   }
-  return { algorithm, xRange: xr, neighbors: Boolean(neighbors), minmaxRatio, backend };
+  return { algorithm: alg, xRange: xr, neighbors: Boolean(neighbors), minmaxRatio, backend };
 }
 
 /**
@@ -708,9 +709,9 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
 
   const prepared = prepareTypedArrays(x, y);
   const wasmName = wasmDownsampleName(prepared.xF32, prepared.yF32);
-  const xMin = xRange ? xRange[0] : undefined;
-  const xMax = xRange ? xRange[1] : undefined;
   const runWasm = (mod) => {
+    const xMin = xRange ? xRange[0] : undefined;
+    const xMax = xRange ? xRange[1] : undefined;
     const { x: xt, y: yt } = prepared;
     return mod[wasmName](algorithm, xt ?? undefined, yt, nOut, xMin, xMax, neighbors, minmaxRatio);
   };
@@ -728,7 +729,7 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
   if (backend === 'worker') {
     const b = await getBackend('worker', true);
     if (!b?.downsample) throw new Error("backend 'worker' is not available");
-    return b.downsample(algorithm, x, y, nOut, { xMin, xMax, neighbors, minmaxRatio });
+    return b.downsample(algorithm, x, y, nOut, { xRange, neighbors, minmaxRatio });
   }
 
   // 'auto': try registered non-GPU backends in autoOrder (worker, wasm), then JS CPU.
@@ -736,7 +737,7 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
     if (name === 'worker') {
       const b = await getBackend('worker', false);
       if (b?.downsample) {
-        return b.downsample(algorithm, x, y, nOut, { xMin, xMax, neighbors, minmaxRatio });
+        return b.downsample(algorithm, x, y, nOut, { xRange, neighbors, minmaxRatio });
       }
     } else if (name === 'wasm') {
       const b = await getBackend('wasm', false);

@@ -37,6 +37,25 @@ export const DEFAULT_ROW_RADIUS = 5
 // views skip the base tool's SelectionGeometry event, which the tool forwards with its mode.
 export const tool_selecting: {renderers: Set<unknown> | null} = {renderers: null}
 
+// `current` combined with `next` as a Bokeh select tool's mode combines selections. `next` may
+// be modified.
+export function combine(current: Selection | null, next: Selection, mode: SelectMode): Selection {
+  if (mode == "replace" || (current != null && current.length != next.length)) {
+    return next
+  }
+  if (current == null) {
+    // Nothing selected yet: intersecting or subtracting leaves nothing.
+    return mode == "intersect" || mode == "subtract" ? new Selection(next.length) : next
+  }
+  const out = current.clone()
+  switch (mode) {
+    case "append": return out.or(next)
+    case "intersect": return out.and(next)
+    case "subtract": return out.andNot(next)
+    case "xor": return out.xor(next)
+  }
+}
+
 // The index over the resident rows: float64 copies of the source's coordinates without an
 // origin shift, so a query sees exactly the numbers the server's index sees.
 export class LocalIndex {

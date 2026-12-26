@@ -405,15 +405,17 @@ class Pool {
    * @param {ArrayLike<number> | null | undefined} x
    * @param {ArrayLike<number>} y
    * @param {number} nOut
-   * @param {{xMin?: number, xMax?: number, neighbors?: boolean, minmaxRatio?: number}} opts
+   * @param {{xRange?: [number, number] | null, neighbors?: boolean, minmaxRatio?: number}} opts
    * @returns {Promise<Uint32Array>}
    */
-  downsample(algorithm, x, y, nOut, { xMin, xMax, neighbors = true, minmaxRatio = 4 } = {}) {
+  downsample(algorithm, x, y, nOut, { xRange = null, neighbors = true, minmaxRatio = 4 } = {}) {
     const ch = this.channels[this.nextRequest++ % this.channels.length];
     const { xF32, yF32, x: xt, y: yt } = prepareTypedArrays(x, y);
     const xCopy = xt ? xt.slice() : null;
     const yCopy = yt.slice();
     const transfer = xCopy ? [xCopy.buffer, yCopy.buffer] : [yCopy.buffer];
+    const xMin = xRange ? xRange[0] : undefined;
+    const xMax = xRange ? xRange[1] : undefined;
     return ch.call('downsample', { algorithm, xF32, yF32, x: xCopy, y: yCopy, nOut, xMin, xMax, neighbors, minmaxRatio }, transfer);
   }
 
