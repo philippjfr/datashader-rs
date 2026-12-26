@@ -28,3 +28,10 @@ def canvas_box(page):
 def canvas_center(page):
     box = canvas_box(page)
     return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+
+def collect_errors(page, limit=500):
+    errors = []
+    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:limit]))
+    page.on("pageerror", lambda e: errors.append(str(e)[-limit:]))
+    return errors

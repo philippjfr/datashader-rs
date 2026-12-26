@@ -16,7 +16,7 @@ from PIL import Image
 
 from browser_utils import free_port
 from browser_utils import static_server as serve_dir
-from conftest import EXAMPLE, canvas_box, canvas_center, rendered
+from conftest import EXAMPLE, canvas_box, canvas_center, collect_errors, rendered
 from datashader_panel import DatashaderPoints
 
 pytestmark = pytest.mark.gpu
@@ -61,6 +61,14 @@ def make_component(n=40_000, categorical=False, **kwargs):
     return comp
 
 
+def track_unhandled(page):
+    # Unhandled promise rejections are not console errors; record them too.
+    page.evaluate(
+        "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"
+        " (e) => window.__unhandled.push(String(e.reason).slice(0, 300))); }"
+    )
+
+
 @pytest.fixture
 def served(browser_gpu, webgpu_available):
     if not webgpu_available:
@@ -70,16 +78,10 @@ def served(browser_gpu, webgpu_available):
     def start(comp):
         state["server"] = pn.serve(comp, port=PORT, show=False, threaded=True)
         page = browser_gpu.new_page(viewport={"width": 900, "height": 700})
-        errors = []
-        page.on("console", lambda m: m.type == "error" and errors.append(m.text[:400]))
-        page.on("pageerror", lambda e: errors.append(str(e)[-400:]))
+        errors = collect_errors(page, limit=400)
         page.goto(f"http://localhost:{PORT}/")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=60_000)
-        # Unhandled promise rejections are not console errors; record them too.
-        page.evaluate(
-            "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"
-            " (e) => window.__unhandled.push(String(e.reason).slice(0, 300))); }"
-        )
+        track_unhandled(page)
         time.sleep(1.0)
         state["page"] = page
         return page, errors
@@ -210,16 +212,11 @@ def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
         pytest.skip("dist/ not built")
     url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
-    errors = []
-    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:400]))
-    page.on("pageerror", lambda e: errors.append(str(e)[-400:]))
+    errors = collect_errors(page, limit=400)
     try:
         page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)
-        page.evaluate(
-            "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"
-            " (e) => window.__unhandled.push(String(e.reason).slice(0, 300))); }"
-        )
+        track_unhandled(page)
         time.sleep(1.5)
         before = hashlib.md5(canvas_pixels(page).tobytes()).hexdigest()
         n0 = rendered(page)

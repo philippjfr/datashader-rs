@@ -182,15 +182,17 @@ def test_dense_1e6_matches_cpu_backend(ds_page, require_webgpu, layout):
           out.count = {moved: countMoved, cells: countCells};
           for (const agg of ['sum', 'mean']) {
             const [g, c] = [await run('webgpu', agg), await run('cpu', agg)];
-            let worst = 0, cells = 0;
+            let worst = 0, cells = 0, nanMismatch = 0;
             for (let i = 0; i < c.data.length; i++) {
               if (movedCells[i]) continue;
               const a = g.data[i], b = c.data[i];
-              if (b !== b) continue;
+              const aNaN = a !== a, bNaN = b !== b;
+              if (aNaN && bNaN) continue;
+              if (aNaN !== bNaN) { nanMismatch++; continue; }
               cells++;
               worst = Math.max(worst, Math.abs(a - b) / Math.max(Math.abs(b), 1));
             }
-            out[agg] = {worst, cells};
+            out[agg] = {worst, cells, nanMismatch};
           }
           return out;
         }""",
@@ -201,6 +203,7 @@ def test_dense_1e6_matches_cpu_backend(ds_page, require_webgpu, layout):
     assert res["count"]["moved"] <= 4, res
     for agg in ("sum", "mean"):
         r = res[agg]
+        assert r["nanMismatch"] == 0, res
         assert r["cells"] > 0, res
         # Relative to max(|value|, 1): float32 rounding of the exact result (observed 1.1e-7),
         # checked on every cell whose count agreed.

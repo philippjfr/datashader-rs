@@ -12,7 +12,7 @@ import pytest
 
 from browser_utils import JS_ROOT, free_port
 from browser_utils import static_server as serve_dir
-from conftest import EXAMPLE, canvas_box, rendered
+from conftest import EXAMPLE, canvas_box, collect_errors, rendered
 
 PORT = free_port()
 
@@ -92,9 +92,7 @@ def app_page(browser_gpu):
     demo = Demo()
     server = pn.serve(demo, port=PORT, show=False, threaded=True)
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
-    errors = []
-    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:500]))
-    page.on("pageerror", lambda e: errors.append(str(e)[-500:]))
+    errors = collect_errors(page)
     page.goto(f"http://localhost:{PORT}/")
     page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=60_000)
     time.sleep(1)
@@ -157,9 +155,7 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
         pytest.skip("dist/ not built")
     url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
-    errors = []
-    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:500]))
-    page.on("pageerror", lambda e: errors.append(str(e)[-500:]))
+    errors = collect_errors(page)
     try:
         page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)
