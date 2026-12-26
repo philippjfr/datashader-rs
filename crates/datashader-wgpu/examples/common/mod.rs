@@ -59,7 +59,7 @@ impl Rng {
 }
 
 /// Five gaussian blobs of different widths, like datashader's census-style benchmarks.
-pub fn blobs(n: usize, offset_v: bool) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32>) {
+pub fn blobs(n: usize, categorical: bool) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32>) {
     let centers = [
         (2.0, 2.0, 0.1),
         (2.0, -2.0, 0.4),
@@ -72,15 +72,17 @@ pub fn blobs(n: usize, offset_v: bool) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32
         Vec::with_capacity(n),
         Vec::with_capacity(n),
         Vec::with_capacity(n),
-        Vec::with_capacity(n),
+        Vec::with_capacity(if categorical { n } else { 0 }),
     );
     for i in 0..n {
         let k = i % centers.len();
         let (cx, cy, s) = centers[k];
         x.push(cx + s * rng.normal());
         y.push(cy + s * rng.normal());
-        v.push(rng.normal() * 10.0 + if offset_v { k as f64 } else { 0.0 });
-        c.push(k as i32 * 2);
+        v.push(rng.normal() * 10.0 + if categorical { k as f64 } else { 0.0 });
+        if categorical {
+            c.push(k as i32 * 2);
+        }
     }
     (x, y, v, c)
 }

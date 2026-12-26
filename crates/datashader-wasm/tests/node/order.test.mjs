@@ -33,9 +33,11 @@ for (const dtype of ['float32', 'float64']) {
     const xs = order.apply(x);
     const ys = order.apply(y);
     assert.ok(xs instanceof Float64Array);
+    assert.equal(xs.length, n);
     assert.ok(xs.every((v, i) => Object.is(v, x[perm[i]])));
     const f32 = order.apply(new Float32Array(x));
     assert.ok(f32 instanceof Float32Array);
+    assert.equal(f32.length, n);
     assert.ok(f32.every((v, i) => Object.is(v, Math.fround(x[perm[i]]))));
 
     const sorted = upload(xs, ys, { dtype });
