@@ -436,6 +436,10 @@ def test_encode_rejects_mismatches():
         encode_aggregate(np.zeros((2, 2, 3), np.uint32), "count", (0, 1), (0, 1))
     with pytest.raises(ValueError, match="C-contiguous"):
         encode_aggregate(np.zeros((4, 4), np.uint32)[:, ::2], "count", (0, 1), (0, 1))
+    # Fortran order is contiguous too, but its memory is column by column.
+    for f in [np.asfortranarray(np.arange(12.0).reshape(3, 4)), np.arange(12.0).reshape(4, 3).T]:
+        with pytest.raises(ValueError, match="C-contiguous"):
+            encode_aggregate(f, "mean", (0, 1), (0, 1))
     with pytest.raises(ValueError, match="DSAG"):
         decode_aggregate(b"nope" * 30)
 
