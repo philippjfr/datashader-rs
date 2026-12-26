@@ -2,10 +2,12 @@
 //! per-pixel aggregates, so that linked views and the agent read the same numbers as the
 //! picture.
 //!
-//! Except for the full-column histogram, every function walks the selection's words, skipping empty words and running a tight loop
-//! over full ones, so the cost follows the selected rows rather than the dataset for sparse
-//! selections. Rows are visited in ascending order; serial results are exactly those of the
-//! same computation over the selected rows gathered into new columns.
+//! Except for [`histogram_bins`], [`count_split`] and the parallel path of
+//! [`color_sum_selected`] (which allocates a colour grid per block of words), every function
+//! walks the selection's words, skipping empty words and running a tight loop over full ones,
+//! so the cost follows the selected rows rather than the dataset for sparse selections. Rows
+//! are visited in ascending order; serial results are exactly those of the same computation
+//! over the selected rows gathered into new columns.
 
 #[cfg(feature = "parallel")]
 use std::ops::Range;
@@ -86,6 +88,11 @@ fn fold_rows<A: Send>(
 
 fn check_rows(name: &'static str, len: usize, sel: &Selection) -> Result<(), Error> {
     crate::check_len(name, len, sel.len())
+}
+
+fn add_into<T: std::ops::AddAssign>(mut a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+    a
 }
 
 /// Summary of the selected values of one column.
@@ -196,10 +203,7 @@ pub fn category_counts<C: Column>(
                 counts[c as usize] += 1;
             }
         },
-        |mut a, b| {
-            a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
-            a
-        },
+        add_into,
     ))
 }
 
@@ -347,10 +351,7 @@ pub fn histogram<T: Column>(
                 counts[k] += 1;
             }
         },
-        |mut a, b| {
-            a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
-            a
-        },
+        add_into,
     ))
 }
 
@@ -421,12 +422,9 @@ pub fn histogram_bins<T: Column>(
             .par_chunks(chunk)
             .enumerate()
             .map(|(i, rows)| scan(i * chunk, rows))
-            .reduce_with(|mut a, b| {
-                a.counts.iter_mut().zip(b.counts).for_each(|(a, b)| *a += b);
-                if let (Some(x), Some(y)) = (&mut a.sums, b.sums) {
-                    x.iter_mut().zip(y).for_each(|(a, b)| *a += b);
-                }
-                a
+            .reduce_with(|a, b| Histogram {
+                counts: add_into(a.counts, b.counts),
+                sums: a.sums.zip(b.sums).map(|(x, y)| add_into(x, y)),
             })
             .unwrap());
     }
@@ -587,11 +585,8 @@ pub fn count_cat_selected<T: Float>(
         word_chunks(selection, canvas.cells(), ncat * 4)
             .into_par_iter()
             .map(|w| accumulate_cat(data, ncat, selection, w, axes))
-            .reduce_with(|mut a, b| {
-                a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
-                a
-            })
-            .unwrap_or_else(|| vec![0; canvas.cells() * ncat])
+            .reduce_with(add_into)
+            .expect("word_chunks yields at least one range")
     } else {
         accumulate_cat(data, ncat, selection, 0..nwords, axes)
     };
@@ -621,16 +616,11 @@ pub fn color_sum_selected<T: Float>(
     canvas: &Canvas,
     options: &Options,
 ) -> Result<crate::color_sum::ColorSumGrid, Error> {
-    use crate::color_sum::{Accumulator, ColorSumGrid, COLOR_SUM_PLANES};
+    use crate::color_sum::{check_colors, Accumulator, ColorSumGrid, COLOR_SUM_PLANES};
     check_rows("x", x.len(), selection)?;
     check_rows("y", y.len(), selection)?;
     check_rows("codes", codes.len(), selection)?;
-    if colors.len() < ncat {
-        return Err(Error::Invalid(format!(
-            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
-            colors.len()
-        )));
-    }
+    check_colors(colors, ncat)?;
     let (ax, ay) = (canvas.x(), canvas.y());
     let cells = canvas.cells();
     let acc = fold_rows(

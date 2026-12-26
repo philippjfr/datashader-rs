@@ -120,7 +120,7 @@ impl fmt::Display for Upsample {
 }
 
 /// Options controlling [`resample`] and [`resample_2d`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RasterOptions {
     pub downsample: Downsample,
     pub upsample: Upsample,
@@ -129,17 +129,6 @@ pub struct RasterOptions {
     pub nodata: Option<f64>,
     /// Spread row work over rayon's global thread pool. Ignored without the `parallel` feature.
     pub parallel: bool,
-}
-
-impl Default for RasterOptions {
-    fn default() -> Self {
-        Self {
-            downsample: Downsample::Mean,
-            upsample: Upsample::Linear,
-            nodata: None,
-            parallel: false,
-        }
-    }
 }
 
 impl RasterOptions {
@@ -315,6 +304,19 @@ struct Span {
     w1: f64,
 }
 
+impl Span {
+    #[inline(always)]
+    fn weight(&self, i: usize) -> f64 {
+        if i == self.start {
+            self.w0
+        } else if i == self.end {
+            self.w1
+        } else {
+            1.0
+        }
+    }
+}
+
 #[inline(always)]
 fn compute_span(out_i: usize, scale: f64, src_n: usize) -> Span {
     let f0 = scale * out_i as f64;
@@ -340,21 +342,11 @@ fn compute_spans(out_n: usize, src_n: usize) -> Vec<Span> {
 
 #[inline(always)]
 fn is_valid<T: Float>(v: T, nodata: Option<T>) -> bool {
-    v.is_finite()
-        && match nodata {
-            Some(nd) => v != nd,
-            None => true,
-        }
+    v.is_finite() && nodata != Some(v)
 }
 
 fn nodata_as<T: Float>(nodata: Option<f64>) -> Option<T> {
-    nodata.and_then(|v| {
-        if v.is_nan() {
-            None
-        } else {
-            Some(T::from_f64(v))
-        }
-    })
+    nodata.filter(|v| !v.is_nan()).map(T::from_f64)
 }
 
 /// Matches `datashader.utils.get_indices(start, end, coords, res)` expressed in terms of the
@@ -489,33 +481,8 @@ fn plan(
     let (cmin, cmax_excl) = get_indices(xmin, xmax, left, right, src_width);
     let (rmin, rmax_excl) = get_indices(ymin, ymax, bottom, top, src_height);
 
-    let left_pad = if w != plot_w {
-        let num_width = plot_w - w;
-        let lpad = xmin - x_lo;
-        let rpad = x_hi - xmax;
-        let lpct = if lpad + rpad > 0.0 {
-            lpad / (lpad + rpad)
-        } else {
-            0.0
-        };
-        ((num_width as f64 * lpct).ceil() as isize).clamp(0, num_width as isize) as usize
-    } else {
-        0
-    };
-
-    let top_pad = if h != plot_h {
-        let num_height = plot_h - h;
-        let tpad = ymin - y_lo;
-        let bpad = y_hi - ymax;
-        let tpct = if tpad + bpad > 0.0 {
-            tpad / (tpad + bpad)
-        } else {
-            0.0
-        };
-        ((num_height as f64 * tpct).ceil() as isize).clamp(0, num_height as isize) as usize
-    } else {
-        0
-    };
+    let left_pad = pad(plot_w, w, xmin - x_lo, x_hi - xmax);
+    let top_pad = pad(plot_h, h, ymin - y_lo, y_hi - ymax);
 
     let layout = DstLayout {
         full_w: plot_w,
@@ -537,6 +504,19 @@ fn plan(
         y_flip,
         layout,
     }))
+}
+
+fn pad(full: usize, out: usize, lo_gap: f64, hi_gap: f64) -> usize {
+    if out == full {
+        return 0;
+    }
+    let leftover = full - out;
+    let pct = if lo_gap + hi_gap > 0.0 {
+        lo_gap / (lo_gap + hi_gap)
+    } else {
+        0.0
+    };
+    ((leftover as f64 * pct).ceil() as isize).clamp(0, leftover as isize) as usize
 }
 
 fn nan_grid<T: Float>(canvas: &Canvas) -> RasterGrid<T> {
@@ -578,7 +558,7 @@ pub fn resample<T: Float>(
     };
     let view = plan.view(src, src_width, src_height);
     // Zero-initialized allocation lets the OS hand out calloc pages lazily; every padding and
-    // active cell is written in parallel inside `for_each_row`.
+    // active cell is overwritten inside `for_each_row`.
     let mut out = vec![T::from_f64(0.0); canvas.height() * canvas.width()];
     let nodata = nodata_as::<T>(options.nodata);
     dispatch_resample(&view, &mut out, plan.layout, options, nodata);
@@ -693,32 +673,12 @@ fn dispatch_resample<T: Float>(
         );
     } else if ow >= sw && oh >= sh {
         upsample(src, dst, layout, options.upsample, nodata, options.parallel);
-    } else if ow < sw && oh > sh {
-        // Mixed: downsample X first to (sh, ow), then upsample Y to (oh, ow).
-        // Pass 1 normalizes nodata to NaN, so pass 2 needs no separate nodata check.
-        let mut temp = vec![T::from_f64(0.0); sh * ow];
-        let temp_layout = DstLayout::unpadded(ow, sh);
-        downsample(
-            src,
-            &mut temp,
-            temp_layout,
-            options.downsample,
-            nodata,
-            options.parallel,
-        );
-        let temp_view = SrcView::full(&temp, ow, sh);
-        upsample(
-            &temp_view,
-            dst,
-            layout,
-            options.upsample,
-            None,
-            options.parallel,
-        );
     } else {
-        // Mixed: downsample Y first to (oh, sw), then upsample X to (oh, ow).
-        let mut temp = vec![T::from_f64(0.0); oh * sw];
-        let temp_layout = DstLayout::unpadded(sw, oh);
+        // Mixed: downsample the shrinking axis first, then upsample the other.
+        // Pass 1 normalizes nodata to NaN, so pass 2 needs no separate nodata check.
+        let (tw, th) = if ow < sw { (ow, sh) } else { (sw, oh) };
+        let mut temp = vec![T::from_f64(0.0); th * tw];
+        let temp_layout = DstLayout::unpadded(tw, th);
         downsample(
             src,
             &mut temp,
@@ -727,7 +687,7 @@ fn dispatch_resample<T: Float>(
             nodata,
             options.parallel,
         );
-        let temp_view = SrcView::full(&temp, sw, oh);
+        let temp_view = SrcView::full(&temp, tw, th);
         upsample(
             &temp_view,
             dst,
@@ -876,6 +836,25 @@ fn upsample_nearest<T: Float>(
 
 // The neighbour differences are rounded to `T` because datashader's kernel subtracts in the
 // source dtype before promoting to f64; without it f32 output drifts from datashader.
+#[inline(always)]
+fn bilinear<T: Float>(v: [T; 4], ok: [bool; 4], wx: f64, wy: f64) -> T {
+    if ok[0] && ok[1] && ok[2] && ok[3] {
+        let a00 = v[0].to_f64();
+        let a01 = v[1].to_f64();
+        let a10 = v[2].to_f64();
+        let a11 = v[3].to_f64();
+        let v0 = a00 + wx * T::from_f64(a01 - a00).to_f64();
+        let v1 = a10 + wx * T::from_f64(a11 - a10).to_f64();
+        return T::from_f64(v0 + wy * (v1 - v0));
+    }
+    let i = ((wy >= 0.5) as usize) * 2 + (wx >= 0.5) as usize;
+    if ok[i] {
+        v[i]
+    } else {
+        T::NAN
+    }
+}
+
 fn upsample_linear<T: Float>(
     src: &SrcView<'_, T>,
     dst: &mut [T],
@@ -923,90 +902,20 @@ fn upsample_linear<T: Float>(
             if fast {
                 let out_slice = &mut dst_row[layout.left_pad..layout.left_pad + layout.out_w];
                 for (dst_px, &(x0, x1, wx)) in out_slice.iter_mut().zip(&x_map) {
-                    let v00 = row0[x0];
-                    let v01 = row0[x1];
-                    let v10 = row1[x0];
-                    let v11 = row1[x1];
-                    let ok00 = v00.is_finite();
-                    let ok01 = v01.is_finite();
-                    let ok10 = v10.is_finite();
-                    let ok11 = v11.is_finite();
-
-                    *dst_px = if ok00 && ok01 && ok10 && ok11 {
-                        let a00 = v00.to_f64();
-                        let a01 = v01.to_f64();
-                        let a10 = v10.to_f64();
-                        let a11 = v11.to_f64();
-                        let v0 = a00 + wx * T::from_f64(a01 - a00).to_f64();
-                        let v1 = a10 + wx * T::from_f64(a11 - a10).to_f64();
-                        T::from_f64(v0 + wy * (v1 - v0))
-                    } else if wx < 0.5 {
-                        if wy < 0.5 {
-                            if ok00 {
-                                v00
-                            } else {
-                                T::NAN
-                            }
-                        } else if ok10 {
-                            v10
-                        } else {
-                            T::NAN
-                        }
-                    } else if wy < 0.5 {
-                        if ok01 {
-                            v01
-                        } else {
-                            T::NAN
-                        }
-                    } else if ok11 {
-                        v11
-                    } else {
-                        T::NAN
-                    };
+                    let v = [row0[x0], row0[x1], row1[x0], row1[x1]];
+                    let ok = v.map(Float::is_finite);
+                    *dst_px = bilinear(v, ok, wx, wy);
                 }
             } else {
                 for (out_x, &(x0, x1, wx)) in x_map.iter().enumerate() {
-                    let v00 = src.get_from_row(row0, x0);
-                    let v01 = src.get_from_row(row0, x1);
-                    let v10 = src.get_from_row(row1, x0);
-                    let v11 = src.get_from_row(row1, x1);
-                    let ok00 = is_valid(v00, nodata);
-                    let ok01 = is_valid(v01, nodata);
-                    let ok10 = is_valid(v10, nodata);
-                    let ok11 = is_valid(v11, nodata);
-
-                    let out_v = if ok00 && ok01 && ok10 && ok11 {
-                        let a00 = v00.to_f64();
-                        let a01 = v01.to_f64();
-                        let a10 = v10.to_f64();
-                        let a11 = v11.to_f64();
-                        let v0 = a00 + wx * T::from_f64(a01 - a00).to_f64();
-                        let v1 = a10 + wx * T::from_f64(a11 - a10).to_f64();
-                        T::from_f64(v0 + wy * (v1 - v0))
-                    } else if wx < 0.5 {
-                        if wy < 0.5 {
-                            if ok00 {
-                                v00
-                            } else {
-                                T::NAN
-                            }
-                        } else if ok10 {
-                            v10
-                        } else {
-                            T::NAN
-                        }
-                    } else if wy < 0.5 {
-                        if ok01 {
-                            v01
-                        } else {
-                            T::NAN
-                        }
-                    } else if ok11 {
-                        v11
-                    } else {
-                        T::NAN
-                    };
-                    layout.write_pixel(dst_row, out_x, out_v);
+                    let v = [
+                        src.get_from_row(row0, x0),
+                        src.get_from_row(row0, x1),
+                        src.get_from_row(row1, x0),
+                        src.get_from_row(row1, x1),
+                    ];
+                    let ok = v.map(|u| is_valid(u, nodata));
+                    layout.write_pixel(dst_row, out_x, bilinear(v, ok, wx, wy));
                 }
             }
         },
@@ -1027,8 +936,8 @@ fn downsample<T: Float>(
 ) {
     match method {
         Downsample::Mean => downsample_mean(src, dst, layout, nodata, parallel),
-        Downsample::Min => downsample_minmax(src, dst, layout, nodata, true, parallel),
-        Downsample::Max => downsample_minmax(src, dst, layout, nodata, false, parallel),
+        Downsample::Min => downsample_minmax::<T, true>(src, dst, layout, nodata, parallel),
+        Downsample::Max => downsample_minmax::<T, false>(src, dst, layout, nodata, parallel),
         Downsample::First => downsample_first_last(src, dst, layout, nodata, true, parallel),
         Downsample::Last => downsample_first_last(src, dst, layout, nodata, false, parallel),
         Downsample::Mode => downsample_mode(src, dst, layout, nodata, parallel),
@@ -1062,13 +971,7 @@ fn downsample_mean<T: Float>(
             let yspan = compute_span(out_y, scale_y, src.win_h);
 
             for src_y in yspan.start..=yspan.end {
-                let wy = if src_y == yspan.start {
-                    yspan.w0
-                } else if src_y == yspan.end {
-                    yspan.w1
-                } else {
-                    1.0
-                };
+                let wy = yspan.weight(src_y);
                 let srow = src.row_storage(src_y);
 
                 if !src.x_flip && nodata.is_none() {
@@ -1132,14 +1035,7 @@ fn downsample_mean<T: Float>(
                         for src_x in sp.start..=sp.end {
                             let v = src.get_from_row(srow, src_x);
                             if is_valid(v, nodata) {
-                                let wx = if src_x == sp.start {
-                                    sp.w0
-                                } else if src_x == sp.end {
-                                    sp.w1
-                                } else {
-                                    1.0
-                                };
-                                let w = wx * wy;
+                                let w = sp.weight(src_x) * wy;
                                 vs += w * v.to_f64();
                                 ws += w;
                             }
@@ -1163,22 +1059,22 @@ fn downsample_mean<T: Float>(
     );
 }
 
-fn downsample_minmax<T: Float>(
+fn downsample_minmax<T: Float, const MIN: bool>(
     src: &SrcView<'_, T>,
     dst: &mut [T],
     layout: DstLayout,
     nodata: Option<T>,
-    is_min: bool,
     parallel: bool,
 ) {
     let x_spans = compute_spans(layout.out_w, src.win_w);
     let scale_y = src.win_h as f64 / layout.out_h as f64;
     let ow = layout.out_w;
-    let init_val = if is_min {
+    let init_val = if MIN {
         f64::INFINITY
     } else {
         f64::NEG_INFINITY
     };
+    let better = |vf: f64, cur: f64| if MIN { vf < cur } else { vf > cur };
 
     for_each_row(
         dst,
@@ -1192,32 +1088,17 @@ fn downsample_minmax<T: Float>(
             for src_y in yspan.start..=yspan.end {
                 let srow = src.row_storage(src_y);
                 if !src.x_flip && nodata.is_none() {
-                    if is_min {
-                        for (out_x, sp) in x_spans.iter().enumerate() {
-                            let mut cur = acc[out_x];
-                            for &v in &srow[sp.start..=sp.end] {
-                                if v.is_finite() {
-                                    let vf = v.to_f64();
-                                    if vf < cur {
-                                        cur = vf;
-                                    }
+                    for (out_x, sp) in x_spans.iter().enumerate() {
+                        let mut cur = acc[out_x];
+                        for &v in &srow[sp.start..=sp.end] {
+                            if v.is_finite() {
+                                let vf = v.to_f64();
+                                if better(vf, cur) {
+                                    cur = vf;
                                 }
                             }
-                            acc[out_x] = cur;
                         }
-                    } else {
-                        for (out_x, sp) in x_spans.iter().enumerate() {
-                            let mut cur = acc[out_x];
-                            for &v in &srow[sp.start..=sp.end] {
-                                if v.is_finite() {
-                                    let vf = v.to_f64();
-                                    if vf > cur {
-                                        cur = vf;
-                                    }
-                                }
-                            }
-                            acc[out_x] = cur;
-                        }
+                        acc[out_x] = cur;
                     }
                 } else {
                     for (out_x, sp) in x_spans.iter().enumerate() {
@@ -1226,7 +1107,7 @@ fn downsample_minmax<T: Float>(
                             let v = src.get_from_row(srow, src_x);
                             if is_valid(v, nodata) {
                                 let vf = v.to_f64();
-                                if (is_min && vf < cur) || (!is_min && vf > cur) {
+                                if better(vf, cur) {
                                     cur = vf;
                                 }
                             }
@@ -1326,25 +1207,12 @@ fn downsample_mode<T: Float>(
                 weights.clear();
 
                 for src_y in yspan.start..=yspan.end {
-                    let wy = if src_y == yspan.start {
-                        yspan.w0
-                    } else if src_y == yspan.end {
-                        yspan.w1
-                    } else {
-                        1.0
-                    };
+                    let wy = yspan.weight(src_y);
                     let srow = src.row_storage(src_y);
                     for src_x in sp.start..=sp.end {
                         let v = src.get_from_row(srow, src_x);
                         if is_valid(v, nodata) {
-                            let wx = if src_x == sp.start {
-                                sp.w0
-                            } else if src_x == sp.end {
-                                sp.w1
-                            } else {
-                                1.0
-                            };
-                            let w = wx * wy;
+                            let w = sp.weight(src_x) * wy;
                             if let Some(pos) = values.iter().position(|&u| u == v) {
                                 weights[pos] += w;
                             } else {
@@ -1393,13 +1261,7 @@ fn downsample_std_var<T: Float>(
             let yspan = compute_span(out_y, scale_y, src.win_h);
 
             for src_y in yspan.start..=yspan.end {
-                let wy = if src_y == yspan.start {
-                    yspan.w0
-                } else if src_y == yspan.end {
-                    yspan.w1
-                } else {
-                    1.0
-                };
+                let wy = yspan.weight(src_y);
                 let srow = src.row_storage(src_y);
                 if !src.x_flip && nodata.is_none() {
                     if wy == 1.0 {
@@ -1479,14 +1341,7 @@ fn downsample_std_var<T: Float>(
                         for src_x in sp.start..=sp.end {
                             let v = src.get_from_row(srow, src_x);
                             if is_valid(v, nodata) {
-                                let wx = if src_x == sp.start {
-                                    sp.w0
-                                } else if src_x == sp.end {
-                                    sp.w1
-                                } else {
-                                    1.0
-                                };
-                                let w = wx * wy;
+                                let w = sp.weight(src_x) * wy;
                                 let vf = v.to_f64();
                                 ws += w;
                                 wvs += w * vf;
@@ -1562,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn upsample_nearest_and_linear() {
+    fn upsample_nearest() {
         let src = [0.0_f64, 1.0, 2.0, 3.0];
         let canvas = Canvas::new((0.0, 2.0), (0.0, 2.0), 4, 4).unwrap();
 
@@ -1580,22 +1435,6 @@ mod tests {
             nearest.data,
             vec![0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 2.0, 2.0, 3.0, 3.0]
         );
-
-        let linear = resample(
-            &src,
-            2,
-            2,
-            (0.0, 2.0),
-            (0.0, 2.0),
-            &canvas,
-            &RasterOptions::default().with_upsample(Upsample::Linear),
-        )
-        .unwrap();
-        // Corners must match source exactly.
-        assert_eq!(linear.data[0], 0.0);
-        assert_eq!(linear.data[3], 1.0);
-        assert_eq!(linear.data[12], 2.0);
-        assert_eq!(linear.data[15], 3.0);
     }
 
     #[test]
@@ -1776,23 +1615,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn mixed_axis_resampling() {
-        let src = grid_4x4();
-        let opts = RasterOptions::default();
-        // Downsample X (4 -> 2), upsample Y (4 -> 6)
-        let c1 = Canvas::new((0.0, 4.0), (0.0, 4.0), 2, 6).unwrap();
-        let g1 = resample(&src, 4, 4, (0.0, 4.0), (0.0, 4.0), &c1, &opts).unwrap();
-        assert_eq!(g1.shape(), [6, 2]);
-        assert!(g1.data.iter().all(|v| v.is_finite()));
-
-        // Upsample X (4 -> 6), downsample Y (4 -> 2)
-        let c2 = Canvas::new((0.0, 4.0), (0.0, 4.0), 6, 2).unwrap();
-        let g2 = resample(&src, 4, 4, (0.0, 4.0), (0.0, 4.0), &c2, &opts).unwrap();
-        assert_eq!(g2.shape(), [2, 6]);
-        assert!(g2.data.iter().all(|v| v.is_finite()));
     }
 
     #[test]

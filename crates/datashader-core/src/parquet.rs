@@ -572,6 +572,18 @@ fn page_header(kind: i32, size: usize, num_values: usize, encoding: i32) -> Vec<
     t.buf
 }
 
+impl FieldType {
+    fn physical(&self) -> i32 {
+        match self {
+            Self::F32 => T_FLOAT,
+            Self::F64 => T_DOUBLE,
+            Self::I32 | Self::U32 => T_INT32,
+            Self::I64 => T_INT64,
+            Self::Dictionary(_) => T_BYTE_ARRAY,
+        }
+    }
+}
+
 impl<W: Write> Writer<W> {
     /// Starts a file with these fields, written in this order in every row group, and
     /// key-value metadata stored in the footer.
@@ -647,13 +659,16 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    fn write_plain(
+    fn write_plain<T: Copy + PartialOrd>(
         &mut self,
         field: usize,
-        values: &[u8],
-        n: usize,
-        stats: Option<(Vec<u8>, Vec<u8>)>,
+        v: &[T],
+        keep: impl Fn(T) -> bool,
     ) -> Result<ChunkMeta, Error> {
+        let stats =
+            min_max(v, keep).map(|(a, b)| (as_bytes(&[a]).to_vec(), as_bytes(&[b]).to_vec()));
+        let values = as_bytes(v);
+        let n = v.len();
         let header = page_header(PAGE_DATA, values.len(), n, ENC_PLAIN);
         self.pad_for(header.len())?;
         let offset = self.pos as i64;
@@ -680,31 +695,11 @@ impl<W: Write> Writer<W> {
         let mismatch = || err(format!("column {name:?} does not hold {ty:?} data"));
         let n = col.len();
         match (ty, col) {
-            (FieldType::F32, ColumnData::F32(v)) => {
-                let s = min_max(v, |x: f32| !x.is_nan())
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
-            }
-            (FieldType::F64, ColumnData::F64(v)) => {
-                let s = min_max(v, |x: f64| !x.is_nan())
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
-            }
-            (FieldType::I32, ColumnData::I32(v)) => {
-                let s = min_max(v, |_| true)
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
-            }
-            (FieldType::I64, ColumnData::I64(v)) => {
-                let s = min_max(v, |_| true)
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
-            }
-            (FieldType::U32, ColumnData::U32(v)) => {
-                let s = min_max(v, |_| true)
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
-            }
+            (FieldType::F32, ColumnData::F32(v)) => self.write_plain(field, v, |x| !x.is_nan()),
+            (FieldType::F64, ColumnData::F64(v)) => self.write_plain(field, v, |x| !x.is_nan()),
+            (FieldType::I32, ColumnData::I32(v)) => self.write_plain(field, v, |_| true),
+            (FieldType::I64, ColumnData::I64(v)) => self.write_plain(field, v, |_| true),
+            (FieldType::U32, ColumnData::U32(v)) => self.write_plain(field, v, |_| true),
             (FieldType::Dictionary(cats), ColumnData::Codes(codes)) => {
                 let ncat = cats.len();
                 if let Some(bad) = codes.iter().find(|&&c| c >= 0 && c as usize >= ncat) {
@@ -768,14 +763,7 @@ impl<W: Write> Writer<W> {
         t.end();
         for (name, ty) in &self.fields {
             t.begin();
-            let physical = match ty {
-                FieldType::F32 => T_FLOAT,
-                FieldType::F64 => T_DOUBLE,
-                FieldType::I32 | FieldType::U32 => T_INT32,
-                FieldType::I64 => T_INT64,
-                FieldType::Dictionary(_) => T_BYTE_ARRAY,
-            };
-            t.i32(1, physical);
+            t.i32(1, ty.physical());
             let dictionary = matches!(ty, FieldType::Dictionary(_));
             t.i32(3, if dictionary { OPTIONAL } else { REQUIRED });
             t.binary(4, name.as_bytes());
@@ -811,16 +799,12 @@ impl<W: Write> Writer<W> {
                 t.begin();
                 t.i64(2, start);
                 t.struct_field(3);
-                let (physical, encodings): (i32, &[i32]) = match ty {
-                    FieldType::F32 => (T_FLOAT, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::F64 => (T_DOUBLE, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::I32 | FieldType::U32 => (T_INT32, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::I64 => (T_INT64, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::Dictionary(_) => {
-                        (T_BYTE_ARRAY, &[ENC_PLAIN, ENC_RLE, ENC_RLE_DICTIONARY])
-                    }
+                let encodings: &[i32] = if matches!(ty, FieldType::Dictionary(_)) {
+                    &[ENC_PLAIN, ENC_RLE, ENC_RLE_DICTIONARY]
+                } else {
+                    &[ENC_PLAIN, ENC_RLE]
                 };
-                t.i32(1, physical);
+                t.i32(1, ty.physical());
                 t.i32_list(2, encodings);
                 t.list(3, CT_BINARY, 1);
                 t.raw_binary(name.as_bytes());
@@ -845,9 +829,8 @@ impl<W: Write> Writer<W> {
             let size: i64 = g.chunks.iter().map(|c| c.size).sum();
             t.i64(2, size);
             t.i64(3, g.num_rows);
-            if let Some(c) = g.chunks.first() {
-                t.i64(5, c.dictionary_page_offset.unwrap_or(c.data_page_offset));
-            }
+            let c = &g.chunks[0];
+            t.i64(5, c.dictionary_page_offset.unwrap_or(c.data_page_offset));
             t.i64(6, size);
             t.end();
         }

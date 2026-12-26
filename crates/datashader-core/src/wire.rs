@@ -143,7 +143,8 @@ pub struct Meta {
     pub reduction: WireReduction,
     pub width: u32,
     pub height: u32,
-    /// 0 for a `(height, width)` grid, the number of categories for `(height, width, ncat)`.
+    /// 0 for a `(height, width)` grid, or the number of categories for `count_cat` and planar
+    /// reductions (summaries and colour sums).
     pub ncat: u32,
     /// Request id, echoed back so a client can drop stale responses.
     pub id: u64,
@@ -171,13 +172,16 @@ impl Meta {
     }
 
     fn cells(&self) -> Option<u64> {
-        (self.width as u64)
-            .checked_mul(self.height as u64)?
-            .checked_mul(self.reduction.values_per_pixel(self.ncat))
+        self.reduction.cells(self.width, self.height, self.ncat)
     }
 }
 
 impl WireReduction {
+    fn cells(self, width: u32, height: u32, ncat: u32) -> Option<u64> {
+        (width as u64)
+            .checked_mul(height as u64)?
+            .checked_mul(self.values_per_pixel(ncat))
+    }
     /// Payload elements per pixel: `ncat` for count_cat, the planes of a summary, otherwise 1.
     pub fn values_per_pixel(self, ncat: u32) -> u64 {
         match self.planes() {
@@ -218,7 +222,8 @@ fn check_ncat(reduction: WireReduction, ncat: u32) -> Result<(), String> {
     }
     if reduction.summary().is_some() && ncat as usize > crate::mixing::SUMMARY_MAX_CATEGORIES {
         return Err(format!(
-            "a summary holds at most 256 categories, got {ncat}"
+            "a summary holds at most {} categories, got {ncat}",
+            crate::mixing::SUMMARY_MAX_CATEGORIES
         ));
     }
     Ok(())
@@ -247,8 +252,8 @@ pub struct Header {
 }
 
 impl Header {
-    /// `[height, width]`, `[height, width, ncat]` for count_cat, or `[planes, height, width]`
-    /// for a summary.
+    /// `[height, width]`, `[height, width, ncat]` for `count_cat`, or `[planes, height, width]`
+    /// for a planar reduction (summary or colour sums).
     pub fn shape(&self) -> Vec<usize> {
         if let Some(planes) = self.reduction.planes() {
             return vec![planes, self.height as usize, self.width as usize];
@@ -446,10 +451,11 @@ pub struct Decoded {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WireError {
-    /// The values do not have `width * height * max(ncat, 1)` elements.
+    /// The values do not have `width * height * values_per_pixel(ncat)` elements.
     LengthMismatch { len: u64, expected: u64 },
-    /// The dtype does not fit the reduction (counts are u32, the rest floats) or the
-    /// filters (delta is for u32 only).
+    /// An unsupported combination of reduction, dtype, `ncat` or filters (for example,
+    /// non-u32 counts, unknown filter bits, delta on non-u32 or planar reductions, or an
+    /// out-of-range `ncat`).
     InvalidCombination(String),
     /// The buffer is not an aggregate this decoder can read.
     Invalid(String),
@@ -781,23 +787,7 @@ fn zstd_decompress(payload: &[u8], expected: usize) -> Result<Vec<u8>, WireError
         .map_err(|e| invalid(format!("corrupt zstd payload: {e}")))?;
     let mut out = vec![0u8; expected];
     let mut written = 0;
-    while written < expected {
-        match dec.read(&mut out[written..]) {
-            Ok(0) => break,
-            Ok(n) => written += n,
-            Err(e) => return Err(invalid(format!("corrupt zstd payload: {e}"))),
-        }
-    }
-    let mut extra = [0u8; 1];
-    match dec.read(&mut extra) {
-        Ok(0) => {}
-        Ok(_) => {
-            return Err(invalid(format!(
-                "payload decodes to more than {expected} bytes"
-            )))
-        }
-        Err(e) => return Err(invalid(format!("corrupt zstd payload: {e}"))),
-    }
+    crate::zstd_decode::read_bounded(&mut dec, &mut out, &mut written).map_err(invalid)?;
     if written != expected {
         return Err(invalid(format!(
             "payload decodes to {written} bytes, expected {expected}"
@@ -936,9 +926,8 @@ pub fn read_header(bytes: &[u8]) -> Result<Header, WireError> {
         payload_bytes: u64_at(88),
     };
     check_ncat(reduction, header.ncat).map_err(invalid)?;
-    let expected = (header.width as u64)
-        .checked_mul(header.height as u64)
-        .and_then(|c| c.checked_mul(reduction.values_per_pixel(header.ncat)))
+    let expected = reduction
+        .cells(header.width, header.height, header.ncat)
         .and_then(|c| c.checked_mul(dtype.size() as u64))
         .ok_or(WireError::TooLarge(u64::MAX))?;
     if header.raw_bytes != expected {
@@ -1131,8 +1120,7 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn parallel_deflate_round_trips_pieces_that_overflow_a_small_buffer() {
-        // About 7.6% pseudo-random bytes: each 1 MiB piece deflates to about 160 KB, past the
-        // buffer an earlier version started from, which then lost output resuming the flush.
+        // About 7.6% pseudo-random bytes: each 1 MiB piece deflates to about 160 KB.
         // Incompressible (xorshift32) and all-zero pieces cover the extremes of the buffer
         // size; the last piece is half a piece.
         let n = 4 * DEFLATE_PIECE + DEFLATE_PIECE / 2;
@@ -1233,21 +1221,43 @@ mod tests {
             encode(&m, DataRef::U32(&[1, 2, 3]), &EncodeOptions::default()),
             Err(WireError::LengthMismatch { .. })
         ));
-        assert!(encode(&m, DataRef::F64(&[1.0; 4]), &EncodeOptions::default()).is_err());
+        assert!(matches!(
+            encode(&m, DataRef::F64(&[1.0; 4]), &EncodeOptions::default()),
+            Err(WireError::InvalidCombination(_))
+        ));
         let bytes = encode(&m, DataRef::U32(&[1, 2, 3, 4]), &EncodeOptions::default()).unwrap();
-        assert!(decode(&bytes[..50]).is_err());
-        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        assert!(matches!(
+            decode(&bytes[..50]),
+            Err(WireError::Invalid(ref msg)) if msg.contains("header")
+        ));
+        assert!(matches!(
+            decode(&bytes[..bytes.len() - 1]),
+            Err(WireError::Invalid(ref msg)) if msg.contains("payload")
+        ));
         let mut bad = bytes.clone();
         bad[4] = 9;
-        assert!(decode(&bad).is_err());
+        assert!(matches!(
+            decode(&bad),
+            Err(WireError::Invalid(ref msg)) if msg.contains("version")
+        ));
         let mut huge = bytes.clone();
         huge[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
         huge[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&huge).is_err());
+        assert!(matches!(decode(&huge), Err(WireError::TooLarge(u64::MAX))));
+        let mut too_big = bytes.clone();
+        let (bw, bh) = (1u32 << 16, 1u32 << 14);
+        let raw = bw as u64 * bh as u64 * 4;
+        too_big[12..16].copy_from_slice(&bw.to_le_bytes());
+        too_big[16..20].copy_from_slice(&bh.to_le_bytes());
+        too_big[80..88].copy_from_slice(&raw.to_le_bytes());
+        assert!(matches!(decode(&too_big), Err(WireError::TooLarge(n)) if n == raw));
         let mut corrupt = bytes;
         let n = corrupt.len();
         corrupt[n - 3] ^= 0xff;
-        assert!(decode(&corrupt).is_err());
+        assert!(matches!(
+            decode(&corrupt),
+            Err(WireError::Invalid(ref msg)) if msg.contains("deflate")
+        ));
 
         // zstd: corrupt payload, truncated payload, and oversized stream (decompression bomb).
         let zopts = EncodeOptions {

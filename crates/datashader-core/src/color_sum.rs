@@ -19,7 +19,7 @@
 //! demand from the rows with [`cell_counts`].
 
 use crate::kernels::for_each_pixel;
-use crate::shade::{categorical_alpha, pack, pmap, Image, Rgb, ShadeOptions};
+use crate::shade::{categorical_image, key_sum_and_fallback, pmap, Image, Rgb, ShadeOptions};
 use crate::{Canvas, CategoricalGrid, Error, Float, Options};
 
 /// Planes of a [`ColorSumGrid`]: the totals, then the sums of red, green and blue.
@@ -79,7 +79,7 @@ impl CategoricalGrid {
     }
 }
 
-fn check_colors(colors: &[Rgb], ncat: usize) -> Result<(), Error> {
+pub(crate) fn check_colors(colors: &[Rgb], ncat: usize) -> Result<(), Error> {
     if colors.len() < ncat {
         return Err(Error::Invalid(format!(
             "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
@@ -257,11 +257,7 @@ pub fn shade_color_sum(
     crate::check_len("sums", sums.len(), COLOR_SUM_PLANES * n)?;
     opts.validate()?;
     if ncat == 0 {
-        return Ok(Image {
-            data: vec![0; n],
-            height,
-            width,
-        });
+        return Ok(Image::transparent(height, width));
     }
     check_colors(colors, ncat)?;
     let colors = &colors[..ncat];
@@ -277,41 +273,19 @@ pub fn shade_color_sum(
         None if ncat == 1 => totals.iter().copied().min().unwrap_or(0) as f64,
         None => 0.0,
     };
-    // shade_categorical sums count * colour in f32, exact below 2**24 like these u32 sums.
-    let mut key = [0f32; 3];
-    for c in colors {
-        for k in 0..3 {
-            key[k] += c[k] as f32;
-        }
-    }
-    let fallback: [u8; 3] = std::array::from_fn(|k| (key[k] / ncat as f32) as u8);
+    let (key, fallback) = key_sum_and_fallback(colors);
     let b = baseline as f32;
     let total_w = |t: u32| (t as f64 - baseline * ncat as f64) as f32;
     let rgb = pmap(n, opts.parallel, |i| {
-        let w = if baseline == 0.0 {
-            totals[i] as f32
-        } else {
-            total_w(totals[i])
-        };
+        let w = total_w(totals[i]);
         if w == 0.0 {
             return fallback;
         }
         std::array::from_fn(|k| {
-            let s = sums[(k + 1) * n + i] as f32;
-            let s = if baseline == 0.0 { s } else { s - b * key[k] };
+            let s = sums[(k + 1) * n + i] as f32 - b * key[k];
             (s / w) as u8
         })
     });
     let totals64: Vec<u64> = totals.iter().map(|&t| t as u64).collect();
-    let alpha = categorical_alpha(&totals64, opts);
-    let data = rgb
-        .iter()
-        .zip(&alpha)
-        .map(|(c, &a)| pack(c[0], c[1], c[2], a))
-        .collect();
-    Ok(Image {
-        data,
-        height,
-        width,
-    })
+    Ok(categorical_image(&rgb, &totals64, opts, height, width))
 }

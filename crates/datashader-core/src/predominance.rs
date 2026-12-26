@@ -154,12 +154,36 @@ pub fn dominance(counts: &[u32]) -> (usize, f64) {
         }
         total += u64::from(c);
     }
+    (k, purity(f64::from(max), total as f64, ncat))
+}
+
+fn purity(top: f64, total: f64, ncat: usize) -> f64 {
     if ncat < 2 {
-        return (k, 1.0);
+        return 1.0;
     }
-    let p = f64::from(max) / total as f64;
+    let p = top / total;
     let floor = 1.0 / ncat as f64;
-    (k, ((p - floor) / (1.0 - floor)).clamp(0.0, 1.0))
+    ((p - floor) / (1.0 - floor)).clamp(0.0, 1.0)
+}
+
+fn hues(colors: &[Rgb], ncat: usize) -> Result<Vec<HueChroma>, Error> {
+    crate::color_sum::check_colors(colors, ncat)?;
+    Ok(colors[..ncat]
+        .iter()
+        .map(|&c| HueChroma::of(rgb_to_oklab(c)))
+        .collect())
+}
+
+fn check_stops(stops: &[Rgb]) -> Result<(), Error> {
+    if stops.is_empty() {
+        return Err(Error::Invalid("cmap needs at least one colour".into()));
+    }
+    Ok(())
+}
+
+fn ramp_hue(stops: &[Rgb], e: f64) -> (HueChroma, f64) {
+    let c = ramp_at(stops, e).map(|v| (v + 0.5).floor() as u8);
+    (HueChroma::of(rgb_to_oklab(c)), 1.0)
 }
 
 fn check_lightness(lightness: (f64, f64)) -> Result<(), Error> {
@@ -183,15 +207,6 @@ fn shade_lightness(
 ) -> Result<Image, Error> {
     crate::check_len("agg", counts.len(), height * width * ncat)?;
     let n = height * width;
-    if ncat == 0 {
-        opts.validate()?;
-        check_lightness(lightness)?;
-        return Ok(Image {
-            data: vec![0; n],
-            height,
-            width,
-        });
-    }
     let totals: Vec<u64> = pmap(n, opts.parallel, |i| {
         counts[i * ncat..(i + 1) * ncat]
             .iter()
@@ -215,13 +230,8 @@ fn shade_totals(
     opts.validate()?;
     check_lightness(lightness)?;
     let n = height * width;
-    let blank = || Image {
-        data: vec![0; n],
-        height,
-        width,
-    };
     let Some((scaled, (lo, hi))) = scaled_totals(totals, opts) else {
-        return Ok(blank());
+        return Ok(Image::transparent(height, width));
     };
     let alpha = opts.alpha as u8;
     let data = pmap(n, opts.parallel, |i| {
@@ -264,16 +274,7 @@ pub fn shade_predominance(
     lightness: (f64, f64),
     opts: &ShadeOptions,
 ) -> Result<Image, Error> {
-    if colors.len() < ncat {
-        return Err(Error::Invalid(format!(
-            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
-            colors.len()
-        )));
-    }
-    let hues: Vec<HueChroma> = colors[..ncat]
-        .iter()
-        .map(|&c| HueChroma::of(rgb_to_oklab(c)))
-        .collect();
+    let hues = hues(colors, ncat)?;
     shade_lightness(counts, height, width, ncat, lightness, opts, |px| {
         let (k, s) = dominance(px);
         (hues[k], s)
@@ -307,13 +308,9 @@ pub fn shade_entropy(
     lightness: (f64, f64),
     opts: &ShadeOptions,
 ) -> Result<Image, Error> {
-    if stops.is_empty() {
-        return Err(Error::Invalid("cmap needs at least one colour".into()));
-    }
+    check_stops(stops)?;
     shade_lightness(counts, height, width, ncat, lightness, opts, |px| {
-        let e = Mixing::Entropy.cell(px);
-        let c = ramp_at(stops, e).map(|v| (v + 0.5).floor() as u8);
-        (HueChroma::of(rgb_to_oklab(c)), 1.0)
+        ramp_hue(stops, Mixing::Entropy.cell(px))
     })
 }
 
@@ -327,7 +324,8 @@ fn check_summary(
     crate::check_len("summary", summary.len(), kind.planes() * height * width)?;
     if ncat == 0 || ncat > crate::mixing::SUMMARY_MAX_CATEGORIES {
         return Err(Error::Invalid(format!(
-            "a summary needs ncat in 1..=256, got {ncat}"
+            "a summary needs ncat in 1..={}, got {ncat}",
+            crate::mixing::SUMMARY_MAX_CATEGORIES
         )));
     }
     Ok(())
@@ -345,28 +343,14 @@ pub fn shade_summary_predominance(
     opts: &ShadeOptions,
 ) -> Result<Image, Error> {
     check_summary(summary, height, width, ncat, SummaryKind::Predominance)?;
-    if colors.len() < ncat {
-        return Err(Error::Invalid(format!(
-            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
-            colors.len()
-        )));
-    }
-    let hues: Vec<HueChroma> = colors[..ncat]
-        .iter()
-        .map(|&c| HueChroma::of(rgb_to_oklab(c)))
-        .collect();
+    let hues = hues(colors, ncat)?;
     let n = height * width;
     let totals: Vec<u64> = summary[..n].iter().map(|&t| u64::from(t)).collect();
     let (others, dominant) = (&summary[n..2 * n], &summary[2 * n..]);
     shade_totals(&totals, height, width, lightness, opts, |i| {
         let k = (dominant[i] as usize).min(ncat - 1);
-        if ncat < 2 {
-            return (hues[k], 1.0);
-        }
         let total = f64::from(summary[i]);
-        let p = (total - f64::from(others[i])) / total;
-        let floor = 1.0 / ncat as f64;
-        (hues[k], ((p - floor) / (1.0 - floor)).clamp(0.0, 1.0))
+        (hues[k], purity(total - f64::from(others[i]), total, ncat))
     })
 }
 
@@ -382,16 +366,13 @@ pub fn shade_summary_entropy(
     opts: &ShadeOptions,
 ) -> Result<Image, Error> {
     check_summary(summary, height, width, ncat, SummaryKind::Entropy)?;
-    if stops.is_empty() {
-        return Err(Error::Invalid("cmap needs at least one colour".into()));
-    }
+    check_stops(stops)?;
     let n = height * width;
     let totals: Vec<u64> = summary[..n].iter().map(|&t| u64::from(t)).collect();
     let entropy = &summary[n..];
     shade_totals(&totals, height, width, lightness, opts, |i| {
         let e = f64::from(entropy[i].min(ENTROPY_SCALE)) / f64::from(ENTROPY_SCALE);
-        let c = ramp_at(stops, e).map(|v| (v + 0.5).floor() as u8);
-        (HueChroma::of(rgb_to_oklab(c)), 1.0)
+        ramp_hue(stops, e)
     })
 }
 
