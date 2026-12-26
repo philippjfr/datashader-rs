@@ -1959,6 +1959,10 @@ def format_markdown(data: dict[str, Any]) -> str:
     def config_cells(row):
         return f"| {points(row)} | {row['frame']} | {row['reduction']} | {link_label(row['mbits'])} |"
 
+    if "send_summary" not in data:
+        data = json.loads(json.dumps(data))
+        summarize_sends(data)
+
     def spread(values):
         return "-" if not values else " / ".join(f"{v:.1f}" for v in values)
 
@@ -2448,7 +2452,7 @@ def main() -> None:
         results["headless_shell"] = Path(detached.executable).name
         config_index = 0
 
-        for n_points in args.sizes:
+        for n_idx, n_points in enumerate(args.sizes):
             port = free_port()
             proc = start_server_proc(n_points, port, args.value_dtype)
             base_url = f"http://127.0.0.1:{port}"
@@ -2509,8 +2513,8 @@ def main() -> None:
                 if any(args.mbits):
                     results["proxy_so_rcvbuf"] = http_get_json(f"{base_url}/bench/metrics")["proxy_so_rcvbuf"]
 
-                # Run wire inspection & server cost probes on the largest size.
-                if n_points == max(args.sizes):
+                # Run wire inspection & server cost probes on the last size in CLI order.
+                if n_idx == len(args.sizes) - 1:
                     if not args.skip_wire:
                         results["wire"] = inspect_wire(browser, base_url, bounds, parsed_frames, args.reductions)
                     if not args.skip_server_costs:
@@ -2607,6 +2611,15 @@ WAIT_MS = 5.0
 SLOW_WRITE_MS = 20.0
 
 
+def _send_frames(bokeh: dict[str, Any]) -> list[dict[str, Any]] | None:
+    if "frames" in bokeh:
+        return bokeh["frames"]
+    if "per_frame" in bokeh:  # results saved before the send summaries existed
+        cols = bokeh["per_frame"]
+        return [dict(zip(cols, vals, strict=True)) for vals in zip(*cols.values(), strict=True)]
+    return None
+
+
 def _spread(values) -> list[float] | None:
     vals = [v for v in values if v is not None]
     if not vals:
@@ -2622,7 +2635,7 @@ def summarize_sends(results: dict[str, Any]) -> None:
     overhead: Counter[int] = Counter()
     shaped: list[dict[str, Any]] = []
     for row in results["runs"]:
-        frames = row["bokeh"].get("frames")
+        frames = _send_frames(row["bokeh"])
         if frames is None:
             continue
         rest = []
@@ -2705,6 +2718,7 @@ def strip_frames(results: dict[str, Any]) -> None:
     for row in results["runs"]:
         for kind in ("bokeh", "bokeh_direct", "http", "raw_ws"):
             row.get(kind, {}).pop("frames", None)
+            row.get(kind, {}).pop("per_frame", None)
         for part in row.get("devtools_control", {}).values():
             if isinstance(part, dict) and "median" in part:
                 part.pop("frames", None)

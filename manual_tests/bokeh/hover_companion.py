@@ -1,6 +1,6 @@
 """Cost of the companion-glyph approach to hover: an invisible scatter over the same source with
-Bokeh's HoverTool, next to the DatashaderRenderer. Measures range change -> painted (median of
-5) and the first and a later mouse move -> tooltip shown.
+Bokeh's HoverTool, next to the DatashaderRenderer. Measures range change -> painted (upper median of
+6) and the first and a later mouse move -> tooltip shown.
 
 scripts/browser-lock.sh scripts/to.sh 900 pixi run python manual_tests/bokeh/hover_companion.py
 """
@@ -42,8 +42,8 @@ TIMED_PAINT = """async () => {
     await new Promise(res => requestAnimationFrame(() => res()))
     times.push(performance.now() - t0)
   }
-  const measured = times.slice(1).sort((p, q) => p - q)
-  return measured[measured.length >> 1]
+  times.sort((p, q) => p - q)
+  return times[times.length >> 1]
 }"""
 
 TOOLTIP_SHOWN = """() => [...window.__ds().view.tool_views.values()].some(t => t.ttmodels != null
