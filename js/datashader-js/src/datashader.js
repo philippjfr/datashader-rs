@@ -307,8 +307,8 @@ function finiteMins(x, y) {
   for (let i = 0; i < x.length; i++) {
     const a = x[i];
     const b = y[i];
-    if (a < lx) lx = a;
-    if (b < ly) ly = b;
+    if (a < lx && a > -Infinity) lx = a;
+    if (b < ly && b > -Infinity) ly = b;
   }
   return [Number.isFinite(lx) ? lx : 0, Number.isFinite(ly) ? ly : 0];
 }

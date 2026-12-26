@@ -55,6 +55,16 @@ for (const entry of entries) {
     }
   });
 
+  test(`${entry}: the default origin skips infinite coordinates`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([1e7 + 0.3, 1e7 + 0.7, -Infinity, Infinity]);
+    const y = new Float64Array([-Infinity, 2, 3, Infinity]);
+    const pts = await ds.upload(x, y, null, { backend: 'cpu' });
+    assert.deepEqual([pts.ox, pts.oy], [1e7 + 0.3, 2]);
+    const none = await ds.upload(new Float64Array([-Infinity, NaN]), new Float64Array([Infinity, NaN]), null, { backend: 'cpu' });
+    assert.deepEqual([none.ox, none.oy], [0, 0]);
+  });
+
   test(`${entry}: cellAt and readCell`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const x = new Float64Array([0, 0.25, 0.75, 1]);
