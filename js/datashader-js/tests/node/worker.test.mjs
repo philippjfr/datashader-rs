@@ -305,7 +305,7 @@ test('HTTP .wasm with parameterized or non-wasm Content-Type compiles in a singl
   const { port } = /** @type {any} */ (server.address());
   const url = `http://127.0.0.1:${port}/datashader_wasm_bg.wasm`;
   try {
-    for (const ct of ['application/wasm; charset=utf-8', 'application/wasm', 'application/octet-stream']) {
+    for (const ct of ['Application/Wasm', 'application/wasm; charset=utf-8', 'application/wasm', 'application/octet-stream']) {
       hits = 0;
       contentType = ct;
       w.registerWorkerBackend({ workers: 1, wasm: url });
@@ -321,5 +321,21 @@ test('HTTP .wasm with parameterized or non-wasm Content-Type compiles in a singl
     await w.terminateWorkers();
     server.close();
     w.registerWorkerBackend({ workers: 4, minShardRows: MIN_SHARD });
+  }
+});
+
+test('worker backend maps wide out-of-range category codes to -1 on upload and write', { skip }, async () => {
+  const cv = new ds.Canvas({ width: 1, height: 1, xRange: [0, 1], yRange: [0, 1], backend: 'worker' });
+  const pts = await ds.upload([0.5, 0.5], [0.5, 0.5], null, {
+    backend: 'worker',
+    categories: Float64Array.of(4294967296, 1),
+    ncat: 2,
+  });
+  try {
+    same((await cv.points(pts, null, { agg: 'count_cat' })).data, [0, 1], 'upload');
+    pts.write(0, [0.5], [0.5], null, [-4294967295]);
+    same((await cv.points(pts, null, { agg: 'count_cat' })).data, [0, 1], 'write');
+  } finally {
+    pts.destroy();
   }
 });

@@ -313,9 +313,60 @@ function finiteMins(x, y) {
   return [Number.isFinite(lx) ? lx : 0, Number.isFinite(ly) ? ly : 0];
 }
 
-// Codes may be Uint8Array, Int32Array or similar; negative or out-of-range codes mean
-// "missing" and are skipped. They wrap to large u32 values here, which the shader rejects
-// through `k >= ncat`.
+// Integer typed arrays whose every element already fits losslessly in int32.
+function isNarrowInt(a) {
+  return (
+    a instanceof Int8Array ||
+    a instanceof Uint8Array ||
+    a instanceof Uint8ClampedArray ||
+    a instanceof Int16Array ||
+    a instanceof Uint16Array ||
+    a instanceof Int32Array
+  );
+}
+
+/**
+ * Copy category codes from `src[start..end]` into `dst` starting at `offset`.
+ * Narrow integer typed arrays take the fast `TypedArray#set` path; wider inputs map any
+ * value that cannot fit losslessly in int32 (NaN, non-integers, < -2^31, >= 2^31) to -1
+ * so narrowing never wraps missing codes into `[0, ncat)`.
+ * @param {CategoryCodes} src
+ * @param {Int32Array} dst
+ * @param {number} [offset=0]
+ * @param {number} [start=0]
+ * @param {number} [end=src.length]
+ */
+function writeCategoryCodes(src, dst, offset = 0, start = 0, end = src.length) {
+  if (end <= start) return;
+  if (isNarrowInt(src)) {
+    dst.set(start === 0 && end === src.length ? src : rows(src, start, end - start), offset);
+    return;
+  }
+  for (let i = start, j = offset; i < end; i++, j++) {
+    const v = src[i];
+    const c = v | 0;
+    dst[j] = c === v ? c : -1;
+  }
+}
+
+/**
+ * Copy `src[start..end]` into a fresh transferable typed array: narrow integer typed arrays
+ * keep their compact element type, while wider inputs normalize to `Int32Array` with
+ * non-int32 codes mapped to -1.
+ * @param {CategoryCodes} src
+ * @param {number} start
+ * @param {number} end
+ * @returns {Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array | Int32Array}
+ */
+function sliceCategoryCodes(src, start, end) {
+  const a = Math.max(0, Math.min(start, src.length));
+  const b = Math.max(a, Math.min(end, src.length));
+  if (isNarrowInt(src)) return /** @type {any} */ (rows(src, a, b - a)).slice();
+  const out = new Int32Array(b - a);
+  writeCategoryCodes(src, out, 0, a, b);
+  return out;
+}
+
 const TypedArrayProto = Object.getPrototypeOf(Int8Array.prototype);
 
 // Rows i..i+k of a numeric array, as a view when it is typed. The view is made with the
@@ -835,6 +886,28 @@ export class Points {
     return evaluateQuery(this, query);
   }
 
+  /**
+   * Copy category codes into an Int32Array without wrapping out-of-range values.
+   * @param {CategoryCodes} src
+   * @param {Int32Array} dst
+   * @param {number} [offset=0]
+   * @param {number} [start=0]
+   * @param {number} [end=src.length]
+   */
+  static _writeCategoryCodes(src, dst, offset = 0, start = 0, end = src.length) {
+    writeCategoryCodes(src, dst, offset, start, end);
+  }
+
+  /**
+   * Slice category codes into a fresh narrow-int or Int32Array copy for transfer.
+   * @param {CategoryCodes} src
+   * @param {number} start
+   * @param {number} end
+   */
+  static _sliceCategoryCodes(src, start, end) {
+    return sliceCategoryCodes(src, start, end);
+  }
+
   /** Free backend resources (device buffers, WASM memory). */
   destroy() {}
 }
@@ -856,7 +929,11 @@ class CpuPoints extends Points {
       y = copy(y, Float32Array);
     }
     values = copy(values, Float32Array);
-    cats = copy(cats, Int32Array);
+    if (cats !== null) {
+      const out = new Int32Array(cap);
+      writeCategoryCodes(cats, out);
+      cats = out;
+    }
     this.capacity = cap;
     Object.assign(this, { x, y, values, cats });
   }
@@ -875,7 +952,7 @@ class CpuPoints extends Points {
     this.x.set(xf, start);
     this.y.set(yf, start);
     if (vf) this.values.set(vf, start);
-    if (cats) for (let i = 0; i < k; i++) this.cats[start + i] = cats[i];
+    if (cats) writeCategoryCodes(cats, this.cats, start);
     this.n = Math.max(this.n, start + k);
   }
 
@@ -969,7 +1046,7 @@ class GpuPoints extends Points {
       return rs;
     };
     const vs = values && !(values instanceof Float32Array) ? new Float32Array(chunk) : null;
-    const cs = cats && !(cats instanceof Uint32Array) ? new Uint32Array(chunk) : null;
+    const cs = cats && !(cats instanceof Int32Array) ? new Int32Array(chunk) : null;
     for (let i = 0; i < n; i += chunk) {
       const k = Math.min(chunk, n - i);
       const at = (start + i) * 4;
@@ -985,9 +1062,14 @@ class GpuPoints extends Points {
         this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(v));
       }
       if (cats) {
-        // set() wraps negative codes to large u32s like Uint32Array.from.
-        if (cs) cs.set(rows(cats, i, k));
-        queue.writeBuffer(this.cBuf, at, cs ?? cats, cs ? 0 : i, k);
+        // Signed int32 two's complement words: negative codes (including -1 for out-of-range
+        // wide inputs) are >= 2^31 as u32 in the shaders, so `k >= ncat` skips them.
+        if (cs) {
+          writeCategoryCodes(cats, cs, 0, i, i + k);
+          queue.writeBuffer(this.cBuf, at, cs, 0, k);
+        } else {
+          queue.writeBuffer(this.cBuf, at, rows(cats, i, k));
+        }
       }
     }
   }
@@ -1210,7 +1292,15 @@ class QuantGpuPoints extends Points {
       device.queue.writeBuffer(this.vBuf, 0, vf);
       this.maxAbs = maxAbsFinite(vf);
     }
-    if (cats) device.queue.writeBuffer(this.cBuf, 0, cats instanceof Uint32Array ? cats : Uint32Array.from(cats));
+    if (cats) {
+      let c;
+      if (cats instanceof Int32Array) c = rows(cats, 0, n);
+      else {
+        c = new Int32Array(n);
+        writeCategoryCodes(cats, c);
+      }
+      device.queue.writeBuffer(this.cBuf, 0, c);
+    }
     /** Refined rows: {x, y, r, rows, n} buffers, or null. */
     this.refined = null;
     // The residuals of the refined rows; aggregateGpu reads PRECISE from it.

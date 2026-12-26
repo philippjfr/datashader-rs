@@ -272,3 +272,23 @@ test('src: wasm aggregates a selection like the gathered rows', async () => {
   await assert.rejects(cv.points(j, null, { selection: sel }), ds.NotSupportedError);
   w.destroy();
 });
+
+test('src: wasm maps wide out-of-range category codes to -1 on upload and write', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
+  const cv = new ds.Canvas({ width: 1, height: 1, xRange: [0, 1], yRange: [0, 1], backend: 'wasm' });
+  const w = await ds.upload([0.5, 0.5], [0.5, 0.5], null, {
+    backend: 'wasm',
+    categories: Float64Array.of(4294967296, 1),
+    ncat: 2,
+  });
+  try {
+    assert.deepEqual(Array.from((await cv.points(w, null, { agg: 'count_cat' })).data), [0, 1]);
+    w.write(0, [0.5], [0.5], null, [-4294967295]);
+    assert.deepEqual(Array.from((await cv.points(w, null, { agg: 'count_cat' })).data), [0, 1]);
+    assert.deepEqual(Array.from(await w.readCategories()), [-1, 1]);
+  } finally {
+    w.destroy();
+  }
+});

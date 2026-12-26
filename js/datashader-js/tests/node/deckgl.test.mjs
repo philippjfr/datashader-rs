@@ -66,6 +66,22 @@ test('_loadData validates before recording state.columns', () => {
   assert.throws(() => layer._loadData(), /unknown coordinates/);
   layer.props = { ...layer.props, data: { x: layer.props.data.x, y: layer.props.data.y } };
   assert.throws(() => layer._loadData(), /unknown coordinates/);
+
+  // Same for mismatched optional values or category column lengths.
+  const vx = new Float64Array(2);
+  const vy = new Float64Array(2);
+  const shortValues = new Float32Array(1);
+  layer.props = { x: 'x', y: 'y', values: 'v', coordinates: 'cartesian', data: { x: vx, y: vy, v: shortValues } };
+  assert.throws(() => layer._loadData(), /values has 1 rows and x 2/);
+  layer.props = { ...layer.props, data: { x: vx, y: vy, v: shortValues } };
+  assert.throws(() => layer._loadData(), /values has 1 rows and x 2/);
+
+  const shortCats = new Int32Array(1);
+  layer.props = { x: 'x', y: 'y', category: 'c', coordinates: 'cartesian', data: { x: vx, y: vy, c: shortCats } };
+  assert.throws(() => layer._loadData(), /category has 1 rows and x 2/);
+  layer.props = { ...layer.props, data: { x: vx, y: vy, c: shortCats } };
+  assert.throws(() => layer._loadData(), /category has 1 rows and x 2/);
+  assert.deepEqual(setDataCalls, [5]);
 });
 
 test('selection errors from gestures, selectionGeometry prop and Escape reach onError', async () => {
@@ -169,7 +185,7 @@ function withImageData(fn) {
     });
 }
 
-async function waitFrame(engine, trigger) {
+async function waitFrame(engine, trigger, timeoutMs = 5000) {
   let last = null;
   let err = null;
   const origFrame = engine.host.onFrame;
@@ -182,7 +198,13 @@ async function waitFrame(engine, trigger) {
   };
   try {
     await trigger();
+    const deadline = Date.now() + timeoutMs;
     while (!engine.idle || (last == null && err == null)) {
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `waitFrame timed out after ${timeoutMs} ms (idle=${engine.idle}, hasFrame=${last != null}, hasError=${err != null}, frames=${engine.stats.frames})`,
+        );
+      }
       await new Promise((r) => setTimeout(r, 5));
     }
     if (err != null) throw err;

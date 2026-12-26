@@ -355,7 +355,7 @@ function slice({ x, y, values, cats }, a, b) {
     if (ArrayBuffer.isView(c)) return /** @type {any} */ (c).slice(a, b);
     return Float64Array.from(Array.prototype.slice.call(c, a, b));
   };
-  const catsPart = cats == null ? null : ArrayBuffer.isView(cats) ? /** @type {any} */ (cats).slice(a, b) : Int32Array.from(Array.prototype.slice.call(cats, a, b));
+  const catsPart = cats == null ? null : Points._sliceCategoryCodes(cats, a, b);
   return { x: part(x), y: part(y), values: part(values), cats: catsPart };
 }
 
@@ -470,8 +470,10 @@ async function compileWasm(source, moduleUrl) {
   }
   const res = await fetch(url);
   if (!res.ok) throw new Error(`failed to fetch ${url}: ${res.status} ${res.statusText}`);
-  // WebAssembly.compileStreaming rejects parameterized MIME types like 'application/wasm; charset=utf-8'.
-  const ct = (res.headers?.get?.('content-type') ?? '').trim().toLowerCase();
+  // WebAssembly.compileStreaming requires an exact lowercase 'application/wasm' Content-Type
+  // (it rejects mixed-case headers like 'Application/Wasm' and parameterized ones like
+  // 'application/wasm; charset=utf-8'); compile the same response's bytes otherwise.
+  const ct = res.headers?.get?.('content-type') ?? '';
   if (WebAssembly.compileStreaming && ct === 'application/wasm') {
     return WebAssembly.compileStreaming(res);
   }

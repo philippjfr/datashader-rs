@@ -24,6 +24,7 @@ test('GpuPoints allocates a 16-byte cBuf when no categories are uploaded', async
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 
   const buffers = [];
+  const writes = [];
   const noop = () => {};
   const device = new Proxy(
     {
@@ -34,7 +35,17 @@ test('GpuPoints allocates a 16-byte cBuf when no categories are uploaded', async
       },
       features: new Set(),
       lost: new Promise(() => {}),
-      queue: { writeBuffer: noop, submit: noop, onSubmittedWorkDone: async () => {} },
+      queue: {
+        writeBuffer(buffer, bufferOffset, data, dataOffset = 0, size) {
+          const view = ArrayBuffer.isView(data) ? data : new Uint8Array(data);
+          const bpe = /** @type {any} */ (view).BYTES_PER_ELEMENT ?? 1;
+          const byteStart = view.byteOffset + dataOffset * bpe;
+          const byteLen = size == null ? view.byteLength - dataOffset * bpe : size * bpe;
+          writes.push({ buffer, bufferOffset, bytes: new Uint8Array(view.buffer.slice(byteStart, byteStart + byteLen)) });
+        },
+        submit: noop,
+        onSubmittedWorkDone: async () => {},
+      },
       createBuffer(desc) {
         const b = { size: desc.size, usage: desc.usage, destroy: noop };
         buffers.push(b);
@@ -84,6 +95,21 @@ test('GpuPoints allocates a 16-byte cBuf when no categories are uploaded', async
     assert.equal(pc.hasCats, true);
     assert.equal(pc.cBuf.size, n * 4);
     pc.destroy();
+
+    // Wide out-of-range category codes map to -1 rather than wrapping modulo 2^32.
+    writes.length = 0;
+    const pw = await ds.upload([0.5, 0.5], [0.5, 0.5], null, {
+      backend: 'webgpu',
+      categories: Float64Array.of(4294967296, 1),
+      ncat: 2,
+    });
+    const uploadWrite = writes.find((w) => w.buffer === pw.cBuf);
+    assert.deepEqual(Array.from(new Int32Array(uploadWrite.bytes.buffer)), [-1, 1]);
+    writes.length = 0;
+    pw.write(0, [0.5], [0.5], null, [-4294967295]);
+    const patchWrite = writes.find((w) => w.buffer === pw.cBuf);
+    assert.deepEqual(Array.from(new Int32Array(patchWrite.bytes.buffer)), [-1]);
+    pw.destroy();
   } finally {
     if (prevUsage === undefined) delete globalThis.GPUBufferUsage;
     else globalThis.GPUBufferUsage = prevUsage;

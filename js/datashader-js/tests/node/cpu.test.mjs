@@ -200,6 +200,23 @@ test('CPU points copy values and categories on upload and handle negative codes'
   const agg = await cv.points(pts2, null, { agg: 'count_cat' });
   assert.equal(agg.data[255], 0);
   assert.equal(agg.data.reduce((a, b) => a + b, 0), 1);
+
+  // Codes outside int32 (or non-integer/NaN) must map to -1 rather than wrapping modulo 2^32.
+  const wide = await ds.upload([0.5, 0.5], [0.5, 0.5], null, {
+    backend: 'cpu',
+    categories: Float64Array.of(4294967296, 1),
+    ncat: 2,
+  });
+  assert.deepEqual(Array.from((await cv.points(wide, null, { agg: 'count_cat' })).data), [0, 1]);
+  wide.write(0, [0.5], [0.5], null, [-4294967295]);
+  assert.deepEqual(Array.from((await cv.points(wide, null, { agg: 'count_cat' })).data), [0, 1]);
+
+  const nonInt = await ds.upload([0.5, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5], null, {
+    backend: 'cpu',
+    categories: Float64Array.of(NaN, Infinity, 0.5, 1),
+    ncat: 2,
+  });
+  assert.deepEqual(Array.from((await cv.points(nonInt, null, { agg: 'count_cat' })).data), [0, 1]);
 });
 
 test('CPU shade handles a one-stop cmap and rejects an empty cmap', async () => {

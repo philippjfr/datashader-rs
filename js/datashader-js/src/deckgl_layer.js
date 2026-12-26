@@ -407,6 +407,12 @@ export function createDatashaderLayer(deck) {
       }
       if (same) return;
       if (x.length !== y.length) throw new Error(`DatashaderLayer: x has ${x.length} rows and y ${y.length}`);
+      if (values != null && values.length !== x.length) {
+        throw new Error(`DatashaderLayer: values has ${values.length} rows and x ${x.length}`);
+      }
+      if (cat != null && cat.length !== x.length) {
+        throw new Error(`DatashaderLayer: category has ${cat.length} rows and x ${x.length}`);
+      }
       let xs = x, ys = y;
       if (props.coordinates === 'lnglat') ({ x: xs, y: ys } = projectLngLat(x, y));
       else if (props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
