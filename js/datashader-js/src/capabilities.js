@@ -38,7 +38,8 @@ const MIN_TIMED_BYTES = 64 * 1024;
  * @property {boolean} is_fallback_adapter True for a software adapter (SwiftShader).
  * @property {string[]} features
  * @property {Record<string, number>} limits Adapter limits in snake_case, e.g.
- *   max_storage_buffer_binding_size; datashader-js requests these maxima for its device.
+ *   max_storage_buffer_binding_size; datashader-js requests the binding and buffer size limits
+ *   as its device maxima.
  */
 
 /**
@@ -207,17 +208,10 @@ async function gpuCapabilities(nav) {
 function wasmCapabilities(coi) {
   const W = /** @type {any} */ (globalThis).WebAssembly;
   if (!W?.validate) return { available: false, simd: false, threads: false };
-  const validates = (/** @type {Uint8Array} */ bytes) => {
-    try {
-      return W.validate(bytes);
-    } catch {
-      return false;
-    }
-  };
   // Outside browsers (Node, workers without the flag) crossOriginIsolated is undefined and
   // SharedArrayBuffer availability is the whole story.
   const sab = typeof SharedArrayBuffer !== 'undefined' && coi !== false;
-  return { available: true, simd: validates(WASM_SIMD), threads: sab && validates(WASM_THREADS) };
+  return { available: true, simd: W.validate(WASM_SIMD), threads: sab && W.validate(WASM_THREADS) };
 }
 
 /**

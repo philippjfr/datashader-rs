@@ -4,7 +4,7 @@
 // from the same core index (datashader_rs.AggregationService). Either way the result is a
 // selection bitmask in the shared wire format, or row numbers.
 
-import {Selection} from "@holoviz/datashader-js"
+import {Selection, wasmModule} from "@holoviz/datashader-js"
 import type {Dict} from "@bokehjs/core/types"
 
 // A Bokeh select tool's geometry in data coordinates (SelectionGeometry.geometry).
@@ -30,45 +30,12 @@ type WasmPoints = {
   selectPolygon(coords: ArrayLike<number>, offsets?: number[], out?: Uint32Array, strict?: boolean): Uint32Array
   nearest(x: number, y: number, k: number, maxDist?: number): Uint32Array
 }
-type WasmModule = {Points: new (length: number, dtype: string) => WasmPoints}
-
-let wasm_module: Promise<WasmModule> | null = null
-
-// The inline datashader-wasm build the extension bundles for the aggregation backend; init
-// runs once per page.
-function load_wasm(): Promise<WasmModule> {
-  wasm_module ??= import("@holoviz/datashader-wasm/inline").then(async (mod) => {
-    await mod.default()
-    return mod as unknown as WasmModule
-  })
-  return wasm_module
-}
-
 export const MAX_HOVER_ROWS = 16
 export const DEFAULT_ROW_RADIUS = 5
 
-// The renderers a Datashader select tool is selecting on while its base tool runs; their
+// Every DatashaderRenderer of the plot while a Datashader select tool's base tool runs; their
 // views skip the base tool's SelectionGeometry event, which the tool forwards with its mode.
 export const tool_selecting: {renderers: Set<unknown> | null} = {renderers: null}
-
-// `current` combined with `next` as a Bokeh select tool's mode combines selections. `next` may
-// be modified.
-export function combine(current: Selection | null, next: Selection, mode: SelectMode): Selection {
-  if (mode == "replace" || (current != null && current.length != next.length)) {
-    return next
-  }
-  if (current == null) {
-    // Nothing selected yet: intersecting or subtracting leaves nothing.
-    return mode == "intersect" || mode == "subtract" ? new Selection(next.length) : next
-  }
-  const out = current.clone()
-  switch (mode) {
-    case "append": return out.or(next)
-    case "intersect": return out.and(next)
-    case "subtract": return out.andNot(next)
-    case "xor": return out.xor(next)
-  }
-}
 
 // The index over the resident rows: float64 copies of the source's coordinates without an
 // origin shift, so a query sees exactly the numbers the server's index sees.
@@ -93,7 +60,10 @@ export class LocalIndex {
       return this.points
     }
     const building = this.building ??= (async () => {
-      const mod = await load_wasm()
+      const mod = await wasmModule() as {Points: new (length: number, dtype: string) => WasmPoints} | null
+      if (mod == null) {
+        throw new Error("datashader-wasm is not available")
+      }
       const [x, y] = this.columns()
       const pts = new mod.Points(x.length, "float64")
       pts.setX(x)
@@ -205,10 +175,6 @@ export class ServerQueries<T> {
       resolve(null)
     }
     this.waiting.clear()
-  }
-
-  get pending(): number {
-    return this.waiting.size
   }
 }
 

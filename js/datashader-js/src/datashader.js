@@ -20,15 +20,15 @@ import { downsampleBackend } from './downsample.js';
 import { histogramBackend } from './histogram.js';
 import { GpuShader } from './gpu_shade.js';
 import { DEFAULT_LIGHTNESS, ENTROPY_SCALE, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
-import { GpuSpread } from './gpu_spread.js';
+import { GpuSpread, grid1d, parseHexRgb } from './gpu_spread.js';
 export { GpuValidationError } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
-import { selectGpu, selectWhereGpu } from './gpu_select.js';
+import { selectGpu, selectWhereGpu, splitQuery } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
 import { ArrowTable, readArrow } from './arrow.js';
 /** @typedef {import('./selection.js').Query} Query */
 /** @typedef {import('./selection.js').PredicateOp} PredicateOp */
-import { SUMMARY_PLANES, decodeAggregate, setWireWasmLoader } from './aggregate_wire.js';
+import { PLANES, SUMMARY_PLANES, axisScale, decodeAggregate, readCpuCell, setWireWasmLoader } from './aggregate_wire.js';
 import {
   AGGREGATE_WGSL,
   FIXED_BITS,
@@ -61,7 +61,7 @@ export { DEFAULT_LIGHTNESS, SHADINGS, hueChroma, oklchToRgb, rgbToOklab } from '
 export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
-export { Selection, evaluateQuery, select } from './selection.js';
+export { Selection, combineSelections, evaluateQuery, select } from './selection.js';
 export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';
 /** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
 /** @typedef {import('./labels.js').LabelBox} LabelBox */
@@ -79,7 +79,6 @@ export { ArrowError, ArrowTable, readArrow } from './arrow.js';
 const CHUNK_POINTS = 1 << 22;
 // Rows converted per queue.writeBuffer when points are uploaded or written to the GPU.
 const UPLOAD_CHUNK = 1 << 22;
-const MAX_DISPATCH_X = 65535;
 
 /**
  * @typedef {'count' | 'sum' | 'mean' | 'min' | 'max' | 'count_cat' | 'color_sum' | 'entropy' | 'purity' | 'predominance' | 'entropy_count'} Reduction
@@ -172,12 +171,11 @@ export const COLOR_SUM_PLANES = 4;
 
 // Words per cell of an aggregate's data (all planes of a planar aggregate).
 function cellWords(agg) {
-  if (agg.agg === 'color_sum') return COLOR_SUM_PLANES;
-  return SUMMARY_PLANES[agg.agg] ?? Math.max(agg.ncat, 1);
+  return PLANES[agg.agg] ?? Math.max(agg.ncat, 1);
 }
 
 // Aggregates whose data is planes of one word per cell, the totals first.
-const planar = (agg) => agg.agg === 'color_sum' || agg.agg in SUMMARY_PLANES;
+const planar = (agg) => agg.agg in PLANES;
 
 /**
  * Reductions of the per-category counts that measure how mixed the categories of each pixel
@@ -266,6 +264,10 @@ export class NotSupportedError extends Error {
 
 const CPU_FROZEN_HINT = 'the JS CPU backend is frozen as the no-WASM fallback, import datashader-js/wasm or use WebGPU';
 
+function notSupported(feature, backend) {
+  return new NotSupportedError(feature, backend, backend === 'cpu' ? CPU_FROZEN_HINT : '');
+}
+
 /** Default cap in bytes on the (height, width, ncat) aggregate; override with Canvas({memoryLimit}). */
 export const DEFAULT_MEMORY_LIMIT = 512 * 2 ** 20;
 /** Most categories a count_cat aggregate may have (the shader loops are bounded by it). */
@@ -292,14 +294,6 @@ export const SELECTION_MODES = Object.freeze(['selected', 'unselected', 'split']
 // Helpers
 // ---------------------------------------------------------------------------
 
-function axisScale(lo, hi, n, name) {
-  const scale = n / (hi - lo);
-  if (!(Number.isFinite(lo) && Number.isFinite(hi) && Number.isFinite(scale) && scale > 0)) {
-    throw new Error(`invalid ${name} range (${lo}, ${hi}): must be finite with lo < hi`);
-  }
-  return scale;
-}
-
 // The finite minimum of x and of y (0 when there is none), the default origin.
 function finiteMins(x, y) {
   let lx = Infinity;
@@ -313,9 +307,6 @@ function finiteMins(x, y) {
   return [Number.isFinite(lx) ? lx : 0, Number.isFinite(ly) ? ly : 0];
 }
 
-// Codes may be Uint8Array, Int32Array or similar; negative or out-of-range codes mean
-// "missing" and are skipped. They wrap to large u32 values here, which the shader rejects
-// through `k >= ncat`.
 const TypedArrayProto = Object.getPrototypeOf(Int8Array.prototype);
 
 // Rows i..i+k of a numeric array, as a view when it is typed. The view is made with the
@@ -414,12 +405,6 @@ function offsetColumns(x, y, ox, oy, withResiduals) {
   return { xf, yf, residuals };
 }
 
-// A float64 number as a float32 and the float32 of the remainder.
-function splitF32(v) {
-  const hi = Math.fround(v);
-  return [hi, Math.fround(v - hi)];
-}
-
 // Whether the float32 spacing at offset `mag` exceeds 1/4096 of a bin of width `bin`, so a view
 // needs the residuals (datashader_wgsl::needs_precise).
 function needsPrecise(mag, bin) {
@@ -471,7 +456,7 @@ export class Aggregate {
   /** @type {RGB[] | undefined} The category colours a `color_sum` aggregate was summed with. */
   colors;
   /**
-   * @type {((col: number, row: number) => Promise<Uint32Array>) | null | undefined}
+   * @type {((col: number, row: number) => Promise<Uint32Array | number>) | null | undefined}
    * For `color_sum` and the summaries made by {@link Canvas#points}: counts the categories
    * of one cell from the points, for readCell.
    */
@@ -496,7 +481,7 @@ export class Aggregate {
    * @returns {Promise<Uint32Array | Float32Array>}
    */
   async read() {
-    if (!this.data) this.data = await readGpuAggregate(this);
+    if (!this.data) this.data = await readGpuRows(this, [0], this.width * this.height * cellWords(this));
     return this.data;
   }
 
@@ -535,19 +520,12 @@ export class Aggregate {
     if (!(Number.isInteger(col) && Number.isInteger(row) && col >= 0 && row >= 0 && col < this.width && row < this.height)) {
       throw new RangeError(`cell (${col}, ${row}) is outside the ${this.width}x${this.height} aggregate`);
     }
-    if (this.cellCounts && (this.agg === 'color_sum' || this.agg in SUMMARY_PLANES)) return await this.cellCounts(col, row);
-    if (planar(this)) {
-      const i = row * this.width + col;
-      if (this.data) return this.data[i];
-      if (this.gpu) return (await readGpuRows(this, [i], 1))[0];
-      throw new Error('the aggregate has been destroyed');
-    }
+    if (planar(this) && this.cellCounts) return await this.cellCounts(col, row);
+    if (this.data) return readCpuCell(this, col, row);
+    if (!this.gpu) throw new Error('the aggregate has been destroyed');
+    if (planar(this)) return (await readGpuRows(this, [row * this.width + col], 1))[0];
     const k = Math.max(this.ncat, 1);
-    const offset = (row * this.width + col) * k;
-    let cell;
-    if (this.data) cell = this.data.subarray(offset, offset + k);
-    else if (this.gpu) cell = await readGpuRows(this, [offset], k);
-    else throw new Error('the aggregate has been destroyed');
+    const cell = await readGpuRows(this, [(row * this.width + col) * k], k);
     return this.ncat > 0 ? Uint32Array.from(cell) : cell[0];
   }
 
@@ -717,7 +695,6 @@ export class Points {
     throw new NotSupportedError('write', this.backend);
   }
 
-  /** Validate a write. */
   _checkWrite(start, x, y, values, categories) {
     const k = x.length;
     if (y.length !== k || (this.hasValues && values?.length !== k) || (this.hasCats && categories?.length !== k)) {
@@ -735,7 +712,7 @@ export class Points {
     return {
       k,
       ...offsetColumns(x, y, this.ox, this.oy, false),
-      vf: this.hasValues ? (values instanceof Float32Array ? values : Float32Array.from(values)) : null,
+      vf: this.hasValues ? toF32(values) : null,
       cats: this.hasCats ? categories : null,
     };
   }
@@ -790,7 +767,7 @@ export class Points {
    * @returns {Promise<Selection>}
    */
   async selectBox(xMin, xMax, yMin, yMax) {
-    throw new NotSupportedError('selectBox', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+    throw notSupported('selectBox', this.backend);
   }
 
   /**
@@ -801,7 +778,7 @@ export class Points {
    * @returns {Promise<Selection>}
    */
   async selectRadius(cx, cy, r) {
-    throw new NotSupportedError('selectRadius', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+    throw notSupported('selectRadius', this.backend);
   }
 
   /**
@@ -812,7 +789,7 @@ export class Points {
    * @returns {Promise<Selection>}
    */
   async selectPolygon(coords, ringOffsets = null) {
-    throw new NotSupportedError('selectPolygon', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+    throw notSupported('selectPolygon', this.backend);
   }
 
   /**
@@ -825,7 +802,7 @@ export class Points {
    * @returns {Promise<Selection>}
    */
   async selectWhere(column, op, args = []) {
-    throw new NotSupportedError('selectWhere', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+    throw notSupported('selectWhere', this.backend);
   }
 
   /**
@@ -839,7 +816,7 @@ export class Points {
    * @returns {Promise<void>}
    */
   async assignLabel(selection, label) {
-    throw new NotSupportedError('assignLabel', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+    throw notSupported('assignLabel', this.backend);
   }
 
   /**
@@ -847,7 +824,7 @@ export class Points {
    * @returns {Promise<Int32Array>}
    */
   async readCategories() {
-    throw new NotSupportedError('readCategories', this.backend, this.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+    throw notSupported('readCategories', this.backend);
   }
 
   /**
@@ -872,7 +849,7 @@ class CpuPoints extends Points {
     super({ backend: 'cpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     if (capacity > x.length) {
       const grow = (a, Ctor) => {
-        if (a === null) return null;
+        if (a == null) return null;
         const out = new Ctor(capacity);
         out.set(a);
         return out;
@@ -880,7 +857,7 @@ class CpuPoints extends Points {
       x = grow(x, Float32Array);
       y = grow(y, Float32Array);
       values = grow(values, Float32Array);
-      cats = cats && grow(Int32Array.from(cats), Int32Array);
+      cats = grow(cats, Int32Array);
       this.capacity = capacity;
     }
     Object.assign(this, { x, y, values, cats });
@@ -914,17 +891,37 @@ class CpuPoints extends Points {
   }
 }
 
+// Shared dispatch methods for WebGPU-resident points (full and quantized).
+class GpuBasePoints extends Points {
+  get selectable() {
+    return true;
+  }
+
+  aggregate(width, height, xRange, yRange, agg, opts) {
+    return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
+  }
+
+  async cellCounts(width, height, xRange, yRange, col, row) {
+    this._checkCell(width, height, col, row);
+    return (await aggregateGpu(this, width, height, xRange, yRange, 'cell_cat', { cell: row * width + col })).data;
+  }
+
+  selectWhere(column, op, args = []) {
+    return selectWhereGpu(this, column, op, args);
+  }
+}
+
 // Takes the columns as given and converts them chunk by chunk on the way to the GPU (see
 // _writeRows), for upload and write alike.
-class GpuPoints extends Points {
+class GpuPoints extends GpuBasePoints {
   constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.ctx = ctx;
     this.capacity = Math.max(this.n, capacity);
     const { device } = ctx;
     const bytes = this.capacity * 4;
-    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
-    if (bytes > maxBind || bytes > maxBuf) {
+    if (!ctx.fits(bytes)) {
+      const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
       throw new Error(
         `${this.n} points need ${bytes} bytes per column, over the device limit ` +
           `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf}); ` +
@@ -954,8 +951,7 @@ class GpuPoints extends Points {
   // the points of the coordinate columns fit, so those points keep float32 precision.
   _residualBytes() {
     const size = Math.max(16, this.capacity * 8);
-    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = this.ctx.device.limits;
-    return size > maxBind || size > maxBuf ? 0 : size;
+    return this.ctx.fits(size) ? size : 0;
   }
 
   get writable() {
@@ -1017,49 +1013,21 @@ class GpuPoints extends Points {
     }
   }
 
-  get selectable() {
-    return true;
-  }
-
-  aggregate(width, height, xRange, yRange, agg, opts) {
-    return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
-  }
-
-  async cellCounts(width, height, xRange, yRange, col, row) {
-    this._checkCell(width, height, col, row);
-    return (await aggregateGpu(this, width, height, xRange, yRange, 'cell_cat', { cell: row * width + col })).data;
-  }
-
   /**
    * The rows inside the box `[xMin, xMax] x [yMin, yMax]` (bounds included), computed on the
-   * GPU without moving the points. Same rule as datashader-core's GridIndex.selectBox.
+   * GPU without moving the points. Same rule as datashader-core's GridIndex.select_box.
    * @returns {Promise<Selection>}
    */
   selectBox(xMin, xMax, yMin, yMax) {
     return selectGpu(this, { box: [xMin, xMax, yMin, yMax] });
   }
 
-  /**
-   * The rows within distance `r` of `(cx, cy)` in data units, boundary included.
-   * @returns {Promise<Selection>}
-   */
   selectRadius(cx, cy, r) {
     return selectGpu(this, { radius: [cx, cy, r] });
   }
 
-  /**
-   * The rows inside a polygon of interleaved `[x0, y0, x1, y1, ...]` data coordinates, with
-   * optional GeoArrow ring offsets for holes and multipolygons (even-odd rule).
-   * @param {ArrayLike<number>} coords
-   * @param {ArrayLike<number> | null} [ringOffsets]
-   * @returns {Promise<Selection>}
-   */
   selectPolygon(coords, ringOffsets = null) {
     return selectGpu(this, { polygon: coords, ringOffsets });
-  }
-
-  selectWhere(column, op, args = []) {
-    return selectWhereGpu(this, column, op, args);
   }
 
   /**
@@ -1208,7 +1176,7 @@ function dequantize(q) {
 
 // Quantized points on the GPU: 4 bytes a point plus a 8 KB refined-tile bitmask, and the
 // rows of the refined tiles at full precision (offsets and residuals, as GpuPoints stores them).
-class QuantGpuPoints extends Points {
+class QuantGpuPoints extends GpuBasePoints {
   constructor(ctx, q, values, cats, ncat) {
     const n = q.codes.length;
     super({ backend: 'webgpu', n, ox: q.origin[0], oy: q.origin[1], hasValues: values !== null, hasCats: cats !== null, ncat });
@@ -1216,8 +1184,7 @@ class QuantGpuPoints extends Points {
     this.quant = { step: [Math.fround(q.step[0]), Math.fround(q.step[1])], origin: [...q.origin] };
     const { device } = ctx;
     const auxBytes = (n + QUANT_TILE_WORDS) * 4;
-    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
-    if (auxBytes > maxBind || auxBytes > maxBuf) {
+    if (!ctx.fits(auxBytes)) {
       throw new Error(`${n} quantized points need ${auxBytes} bytes, over the device limit`);
     }
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
@@ -1231,7 +1198,7 @@ class QuantGpuPoints extends Points {
     this.cBuf = ctx.buffer({ size: cats ? Math.max(16, n * 4) : 16, usage: usage | GPUBufferUsage.COPY_SRC });
     this.maxAbs = 0;
     if (values) {
-      const vf = values instanceof Float32Array ? values : Float32Array.from(values);
+      const vf = toF32(values);
       device.queue.writeBuffer(this.vBuf, 0, vf);
       this.maxAbs = maxAbsFinite(vf);
     }
@@ -1241,10 +1208,6 @@ class QuantGpuPoints extends Points {
     // The residuals of the refined rows; aggregateGpu reads PRECISE from it.
     this.rBuf = null;
     this.refinedTiles = new Uint32Array(0);
-  }
-
-  get selectable() {
-    return true;
   }
 
   passes() {
@@ -1280,8 +1243,7 @@ class QuantGpuPoints extends Points {
       const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
       const xf = new Float32Array(k);
       const yf = new Float32Array(k);
-      let rs = null;
-      const r = writeOffsets(x, y, this.ox, this.oy, xf, yf, () => (rs = new Float32Array(2 * k)));
+      const r = writeOffsets(x, y, this.ox, this.oy, xf, yf, () => new Float32Array(2 * k));
       const make = (a) => {
         const b = this.ctx.buffer({ size: Math.max(16, a.byteLength), usage });
         this.ctx.device.queue.writeBuffer(b, 0, a);
@@ -1338,19 +1300,6 @@ class QuantGpuPoints extends Points {
     this.refined = null;
     this.rBuf = null;
     this._refinedRows = null;
-  }
-
-  aggregate(width, height, xRange, yRange, agg, opts) {
-    return aggregateGpu(this, width, height, xRange, yRange, agg, opts);
-  }
-
-  async cellCounts(width, height, xRange, yRange, col, row) {
-    this._checkCell(width, height, col, row);
-    return (await aggregateGpu(this, width, height, xRange, yRange, 'cell_cat', { cell: row * width + col })).data;
-  }
-
-  selectWhere(column, op, args = []) {
-    return selectWhereGpu(this, column, op, args);
   }
 
   /** As GpuPoints#categoryOrders, for the quantized pass and the refined rows. */
@@ -1563,10 +1512,36 @@ class GpuContext {
     return buf;
   }
 
+  /** Whether a storage buffer of `bytes` fits within the device limits. */
+  fits(bytes) {
+    const { maxStorageBufferBindingSize, maxBufferSize } = this.device.limits;
+    return bytes <= maxStorageBufferBindingSize && bytes <= maxBufferSize;
+  }
+
   /** mapAsync(READ) with a call counter. */
   map(buf) {
     this.stats.mapCalls++;
     return this.guard(() => buf.mapAsync(GPUMapMode.READ));
+  }
+
+  /** Copy `bytes` from `buffer` at `offset` into a staging buffer, submit synchronously, map and return a copy. */
+  read(buffer, offset, bytes) {
+    const rb = this.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, offset, rb, 0, bytes);
+    this.device.queue.submit([enc.finish()]);
+    return this.map(rb).then(
+      () => {
+        const raw = rb.getMappedRange().slice(0);
+        rb.unmap();
+        rb.destroy();
+        return raw;
+      },
+      (error) => {
+        rb.destroy();
+        throw error;
+      },
+    );
   }
 
   /** @param {'count' | 'count_cat' | 'min_key' | 'max_key' | 'sum_fixed'} entryPoint */
@@ -1588,11 +1563,7 @@ let gpuContextPromise = null;
 let contextGeneration = 0;
 
 async function getGpuContext() {
-  if (gpuContext && !gpuContext.lost) return gpuContext;
-  if (gpuContext?.lost) {
-    gpuContext = null;
-    gpuContextPromise = null;
-  }
+  if (gpuContext) return gpuContext;
   if (!gpuContextPromise) {
     gpuContextPromise = (async () => {
       if (typeof navigator === 'undefined' || !navigator.gpu) return null;
@@ -1809,6 +1780,18 @@ registerBackend(
 const cpuBackend = { upload: (...args) => new CpuPoints(...args) };
 registerBackend('cpu', () => cpuBackend, { auto: true });
 
+function checkCategories(categories, n, ncat, target) {
+  if (!categories) return;
+  if (categories.length !== n) throw new Error(`categories must match ${target} in length`);
+  if (!(ncat >= 1 && ncat <= MAX_CATEGORIES)) {
+    throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
+  }
+}
+
+function toF32(values) {
+  return values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
+}
+
 /**
  * Upload points once; later {@link Canvas#points} calls on the returned object only
  * re-dispatch. Coordinates are stored as float32 offsets from a float64 origin: `origin` when
@@ -1842,18 +1825,13 @@ export async function upload(
     throw new Error(`origin must be two finite numbers, got ${origin}`);
   }
   const impl = await resolveBackend(backend);
-  if (categories) {
-    if (categories.length !== x.length) throw new Error('categories must match x in length');
-    if (!(ncat >= 1 && ncat <= MAX_CATEGORIES)) {
-      throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
-    }
-  }
+  checkCategories(categories, x.length, ncat, 'x');
   const [ox, oy] = origin != null ? origin : finiteMins(x, y);
   if (impl.uploadColumns) return impl.uploadColumns(x, y, values, ox, oy, categories, ncat, capacity);
   // Only backends that read them get the float32 residuals of the offsets.
   const { xf, yf, residuals } = offsetColumns(x, y, ox, oy, !!impl.residuals);
   // Float32 values are used as is; other types are converted once.
-  const vf = values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
+  const vf = toF32(values);
   return impl.upload(xf, yf, vf, ox, oy, categories, ncat, capacity, residuals);
 }
 
@@ -1934,10 +1912,7 @@ export async function uploadQuantized(q, values = null, { backend = 'auto', cate
   checkQuantized(q);
   const n = q.codes.length;
   if (values && values.length !== n) throw new Error('values must match the codes in length');
-  if (categories) {
-    if (categories.length !== n) throw new Error('categories must match the codes in length');
-    if (!(ncat >= 1 && ncat <= MAX_CATEGORIES)) throw new Error(`ncat must be between 1 and ${MAX_CATEGORIES}, got ${ncat}`);
-  }
+  checkCategories(categories, n, ncat, 'the codes');
   const impl = await resolveBackend(backend);
   if (impl.uploadQuantized) return impl.uploadQuantized(q, values, categories, ncat);
   const { xf, yf } = dequantize(q);
@@ -1957,8 +1932,7 @@ export async function uploadQuantized(q, values = null, { backend = 'auto', cate
     };
     return impl.uploadColumns(abs(xf, ox), abs(yf, oy), values, ox, oy, categories, ncat, 0);
   }
-  const vf = values instanceof Float32Array ? values : values ? Float32Array.from(values) : null;
-  return impl.upload(xf, yf, vf, ox, oy, categories, ncat, 0, null);
+  return impl.upload(xf, yf, toF32(values), ox, oy, categories, ncat, 0, null);
 }
 
 // ---------------------------------------------------------------------------
@@ -2075,11 +2049,11 @@ export class Canvas {
       // aggregate here instead.
       const viaCounts = MIXING_REDUCTIONS.includes(agg) && !pts.reductions.includes(agg) && pts.reductions.includes('count_cat');
       if (!pts.reductions.includes(agg) && !viaCounts) {
-        throw new NotSupportedError(`agg '${agg}'`, pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+        throw notSupported(`agg '${agg}'`, pts.backend);
       }
       if (agg !== 'count' && !byCat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
       if (selection !== null) {
-        if (!pts.selectable) throw new NotSupportedError('selection', pts.backend, pts.backend === 'cpu' ? CPU_FROZEN_HINT : '');
+        if (!pts.selectable) throw notSupported('selection', pts.backend);
         if (selection.length !== pts.n) {
           throw new RangeError(`the selection has ${selection.length} rows, the points ${pts.n}`);
         }
@@ -2207,7 +2181,7 @@ function summaryByCategory({ rows, starts }, ncat, ncell, agg, cellOf) {
 }
 
 function aggregateCpu(pts, width, height, xRange, yRange, agg, opts = {}) {
-  if (!CPU_REDUCTIONS.includes(agg) && agg !== 'cell_cat') throw new NotSupportedError(`agg '${agg}'`, 'cpu', CPU_FROZEN_HINT);
+  if (!CPU_REDUCTIONS.includes(agg) && agg !== 'cell_cat') throw notSupported(`agg '${agg}'`, 'cpu');
   const view = relativeView(pts, xRange, yRange, width, height);
   const { x, y, values, n } = pts;
   const ncell = width * height;
@@ -2364,8 +2338,8 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   const isSum = agg === 'sum' || agg === 'mean';
   // sum and mean keep [w0, w1, w2, count, flags] per cell (aggregate.wgsl, sum_fixed).
   const outBytes = isSum ? SUM_STRIDE * cellBytes : cellBytes;
-  const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
-  if (outBytes > maxBind || outBytes > maxBuf) {
+  if (!ctx.fits(outBytes)) {
+    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
     throw new Error(
       `canvas ${width}x${height}${ncat ? `x${ncat}` : ''} exceeds the device buffer limits ` +
         `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
@@ -2378,10 +2352,10 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
 
   // Bounds are split into a float32 and the float32 of the remainder; the residuals are read
   // only when the float32 offsets alone would be too coarse for this view's bins.
-  const [xlo, xloLo] = splitF32(view.xlo);
-  const [xhi, xhiLo] = splitF32(view.xhi);
-  const [ylo, yloLo] = splitF32(view.ylo);
-  const [yhi, yhiLo] = splitF32(view.yhi);
+  const [xlo, xloLo] = splitQuery(view.xlo);
+  const [xhi, xhiLo] = splitQuery(view.xhi);
+  const [ylo, yloLo] = splitQuery(view.ylo);
+  const [yhi, yhiLo] = splitQuery(view.yhi);
   const precise =
     pts.rBuf !== null &&
     (needsPrecise(Math.max(Math.abs(view.xlo), Math.abs(view.xhi)), 1 / view.xscale) ||
@@ -2628,26 +2602,8 @@ class DeviceOrder {
 }
 
 function dispatch1d(pass, n) {
-  const groups = Math.ceil(n / WORKGROUP);
-  const gx = Math.min(groups, MAX_DISPATCH_X);
-  pass.dispatchWorkgroups(gx, Math.ceil(groups / gx), 1);
-}
-
-async function readGpuAggregate(agg) {
-  const { ctx, buffer, type } = agg.gpu;
-  const bytes = agg.width * agg.height * cellWords(agg) * 4;
-  const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const enc = ctx.device.createCommandEncoder();
-  enc.copyBufferToBuffer(buffer, 0, rb, 0, bytes);
-  ctx.device.queue.submit([enc.finish()]);
-  try {
-    await ctx.map(rb);
-    const raw = rb.getMappedRange().slice(0);
-    rb.unmap();
-    return type === 'u32' ? new Uint32Array(raw) : new Float32Array(raw);
-  } finally {
-    rb.destroy();
-  }
+  const [gx, gy] = grid1d(n, WORKGROUP);
+  pass.dispatchWorkgroups(gx, gy, 1);
 }
 
 // Rows of `span` values starting at each of `offsets`, packed into one readback. Not async up to
@@ -2676,8 +2632,6 @@ function readGpuRows(agg, offsets, span) {
 // ---------------------------------------------------------------------------
 // Shading
 // ---------------------------------------------------------------------------
-
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
 /**
  * Named colormaps as lists of `[r, g, b]` stops, shared by the CPU and GPU paths. The default
@@ -2724,7 +2678,7 @@ export function resolveColorKey(colorKey, ncat, categoryNames = null) {
   if (list.length < ncat) {
     throw new Error(`Insufficient colors provided (${list.length}) for the categorical fields available (${ncat})`);
   }
-  return list.slice(0, ncat).map((c) => (typeof c === 'string' ? hex(c) : c));
+  return list.slice(0, ncat).map((c) => (typeof c === 'string' ? parseHexRgb(c) : c));
 }
 
 /**
@@ -2911,7 +2865,7 @@ function colorize(stops, t, out, o) {
  * present categories). Alpha: how applied to the per-pixel total, normalized, then mapped to
  * [minAlpha, alpha]. Row 0 (y_min) is drawn at the bottom.
  */
-function shadeCategorical(agg, { colorKey, categoryNames, how, span, background, alpha, minAlpha, colorBaseline }) {
+function shadeCategorical(agg, { colorKey, categoryNames, how, span, alpha, minAlpha, colorBaseline }) {
   const { width, height, ncat, data } = agg;
   const colors = resolveColorKey(colorKey, ncat, categoryNames);
   const ncell = width * height;
@@ -2931,30 +2885,19 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
   // Normalize the totals exactly like a 2D count aggregate.
   const { values, lo, hi } = normalize({ data: totals }, how, span);
   const img = new Uint8ClampedArray(ncell * 4);
-  const bg = background ? hex(background) : null;
+  const key = [0, 0, 0];
+  for (const c of colors) for (let j = 0; j < 3; j++) key[j] += c[j];
   const range = hi - lo;
   for (let row = 0; row < height; row++) {
     const dst = (height - 1 - row) * width;
     for (let col = 0; col < width; col++) {
       const i = row * width + col;
+      if (totals[i] === 0) continue;
       const o = (dst + col) * 4;
-      if (totals[i] === 0) {
-        if (bg) {
-          img[o] = bg[0];
-          img[o + 1] = bg[1];
-          img[o + 2] = bg[2];
-          img[o + 3] = 255;
-        }
-        continue;
-      }
       let r = 0;
       let g = 0;
       let b = 0;
       let w = 0;
-      let pr = 0;
-      let pg = 0;
-      let pb = 0;
-      let present = 0;
       for (let k = 0; k < ncat; k++) {
         const v = data[i * ncat + k];
         const c = Math.max(v - baseline, 0);
@@ -2962,30 +2905,18 @@ function shadeCategorical(agg, { colorKey, categoryNames, how, span, background,
         g += c * colors[k][1];
         b += c * colors[k][2];
         w += c;
-        pr += colors[k][0];
-        pg += colors[k][1];
-        pb += colors[k][2];
-        present++;
       }
       if (w > 0) {
         img[o] = Math.floor(r / w);
         img[o + 1] = Math.floor(g / w);
         img[o + 2] = Math.floor(b / w);
       } else {
-        img[o] = Math.floor(pr / present);
-        img[o + 1] = Math.floor(pg / present);
-        img[o + 2] = Math.floor(pb / present);
+        img[o] = Math.floor(key[0] / ncat);
+        img[o + 1] = Math.floor(key[1] / ncat);
+        img[o + 2] = Math.floor(key[2] / ncat);
       }
       const t = range > 0 ? (values[i] - lo) / range : 1;
-      const a = Math.floor(minAlpha + (alpha - minAlpha) * Math.min(Math.max(t, 0), 1));
-      if (bg) {
-        // Composite over the opaque background like tf.set_background (round to nearest).
-        const f = a / 255;
-        for (let ch = 0; ch < 3; ch++) img[o + ch] = img[o + ch] * f + bg[ch] * (1 - f);
-        img[o + 3] = 255;
-      } else {
-        img[o + 3] = a;
-      }
+      img[o + 3] = Math.floor(minAlpha + (alpha - minAlpha) * Math.min(Math.max(t, 0), 1));
     }
   }
   return new ImageData(img, width, height);
@@ -3092,10 +3023,19 @@ function normalizeLevels(totals, vmin, vmax, how, span) {
   return { vmin, table, lo, hi };
 }
 
+function lightnessArgs(agg, valueAt, lo, hi, { colorKey, categoryNames, cmap, alpha, shading, lightness }) {
+  const range = hi - lo;
+  const t = (i) => (range > 0 ? Math.min(Math.max((valueAt(i) - lo) / range, 0), 1) : 1);
+  const colors = shading === 'predominance' ? resolveColorKey(colorKey, agg.ncat, categoryNames) : null;
+  const stops = shading === 'entropy' ? resolveStops(cmap) : null;
+  return { t, opts: { shading, colors, stops, lightness, alpha } };
+}
+
 // Predominance and entropy shading on the CPU (oklab.js), with the totals normalised as in
 // shadeCategorical.
-function shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) {
+function shadeCategoricalLightness(agg, options) {
   const { width, height, ncat, data } = agg;
+  const { how, span } = options;
   const ncell = width * height;
   const totals = new Uint32Array(ncell);
   let vmin = Infinity;
@@ -3122,25 +3062,17 @@ function shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, sp
     ({ lo, hi } = norm);
     value = (i) => norm.values[i];
   }
-  const range = hi - lo;
-  const t = (i) => (range > 0 ? Math.min(Math.max((value(i) - lo) / range, 0), 1) : 1);
-  const colors = shading === 'predominance' ? resolveColorKey(colorKey, ncat, categoryNames) : null;
-  const stops = shading === 'entropy' ? resolveStops(cmap) : null;
-  const img = shadeLightness(agg, totals, t, { shading, colors, stops, lightness, alpha });
-  return new ImageData(img, width, height);
+  const { t, opts } = lightnessArgs(agg, value, lo, hi, options);
+  return new ImageData(shadeLightness(agg, totals, t, opts), width, height);
 }
 
 // shadeCategoricalLightness of a summary: the same normalised totals, read from the summary.
-function shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) {
-  const { width, height, ncat, data } = agg;
+function shadeSummary(agg, options) {
+  const { width, height, data } = agg;
   const totals = data.subarray(0, width * height);
-  const { values, lo, hi } = normalize({ data: totals }, how, span);
-  const range = hi - lo;
-  const t = (i) => (range > 0 ? Math.min(Math.max((values[i] - lo) / range, 0), 1) : 1);
-  const colors = shading === 'predominance' ? resolveColorKey(colorKey, ncat, categoryNames) : null;
-  const stops = shading === 'entropy' ? resolveStops(cmap) : null;
-  const img = shadeSummaryLightness(agg, t, { shading, colors, stops, lightness, alpha });
-  return new ImageData(img, width, height);
+  const { values, lo, hi } = normalize({ data: totals }, options.how, options.span);
+  const { t, opts } = lightnessArgs(agg, (i) => values[i], lo, hi, options);
+  return new ImageData(shadeSummaryLightness(agg, t, opts), width, height);
 }
 
 function resolveStops(cmap) {
@@ -3159,9 +3091,7 @@ function resolveStops(cmap) {
  * @returns {ImageData}
  */
 export function shade(agg, opts = {}) {
-  const { background = null, spread = null } = opts;
-  const { image, px } = shadeNoBackground(agg, opts);
-  return finishImage(image, { spread: spreadOptions(spread), background, px });
+  return shadeWithInfo(agg, opts).image;
 }
 
 /**
@@ -3173,8 +3103,7 @@ export function shade(agg, opts = {}) {
  */
 export function shadeWithInfo(agg, opts = {}) {
   const { background = null, spread = null } = opts;
-  const { image } = shadeNoBackground(agg, opts);
-  return applySpreadAndBackground(image, { spread: spreadOptions(spread), background });
+  return applySpreadAndBackground(shadeNoBackground(agg, opts), { spread: spreadOptions(spread), background });
 }
 
 function packedFromImageData(img) {
@@ -3195,7 +3124,7 @@ function applySpreadAndBackground(image, { spread, background }) {
   const { width, height } = image;
   let packed = packedFromImageData(image);
   let px = 0;
-  if (spread?.mode === 'spread' || spread?.mode === 'dynspread') {
+  if (spread) {
     const ds = flipRows(packed, width, height);
     let res;
     if (spread.mode === 'spread') {
@@ -3210,7 +3139,7 @@ function applySpreadAndBackground(image, { spread, background }) {
     packed = flipRows(res, width, height);
   }
   const out = new Uint8ClampedArray(width * height * 4);
-  const bg = background ? hex(background) : null;
+  const bg = background ? parseHexRgb(background) : null;
   const bytes = new Uint8Array(packed.buffer, packed.byteOffset, width * height * 4);
   if (!bg) {
     out.set(bytes);
@@ -3224,10 +3153,6 @@ function applySpreadAndBackground(image, { spread, background }) {
     }
   }
   return { image: new ImageData(out, width, height), px };
-}
-
-function finishImage(image, { spread, background }) {
-  return applySpreadAndBackground(image, { spread, background }).image;
 }
 
 function checkPercentiles(agg, { span = null, how = 'eq_hist', percentiles = null }) {
@@ -3247,25 +3172,23 @@ function shadeNoBackground(agg, opts) {
   if (agg.agg in SUMMARY_PLANES) {
     const want = agg.agg === 'predominance' ? 'predominance' : 'entropy';
     if (shading !== want) throw new Error(`a ${agg.agg} aggregate shades with '${want}', not '${shading}'`);
-    return { image: shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
+    return shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness });
   }
   if (agg.agg === 'color_sum') {
     if (shading !== 'mix') throw new Error(`a color_sum aggregate shades with 'mix', not '${shading}'`);
-    return { image: shadeColorSum(agg, { colorKey, categoryNames, how, span, alpha, minAlpha, colorBaseline }) };
+    return shadeColorSum(agg, { colorKey, categoryNames, how, span, alpha, minAlpha, colorBaseline });
   }
   if (agg.ncat > 0 && shading !== 'mix') {
-    return { image: shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness }) };
+    return shadeCategoricalLightness(agg, { colorKey, categoryNames, cmap, how, span, alpha, shading, lightness });
   }
   if (agg.ncat > 0) {
-    return { image: shadeCategorical(agg, { colorKey, categoryNames, how, span, background: null, alpha, minAlpha, colorBaseline }) };
+    return shadeCategorical(agg, { colorKey, categoryNames, how, span, alpha, minAlpha, colorBaseline });
   }
   if (shading !== 'mix') throw new Error(`shading '${shading}' needs a count_cat aggregate`);
-  const background = null;
   const stops = resolveStops(cmap);
   const { values, lo, hi } = normalize(agg, how, span);
   const { width, height } = agg;
   const img = new Uint8ClampedArray(width * height * 4);
-  const bg = background ? hex(background) : null;
   const range = hi - lo;
   for (let row = 0; row < height; row++) {
     const dst = (height - 1 - row) * width;
@@ -3277,7 +3200,7 @@ function shadeNoBackground(agg, opts) {
       colorize(stops, range > 0 ? Math.min(Math.max((v - lo) / range, 0), 1) : 1, img, o);
     }
   }
-  return { image: new ImageData(img, width, height) };
+  return new ImageData(img, width, height);
 }
 
 // ---------------------------------------------------------------------------
@@ -3286,7 +3209,6 @@ function shadeNoBackground(agg, opts) {
 
 const presenters = new WeakMap();
 
-// 2D aggregates use the colormap pipeline, categorical ones the colour-mixing pipeline.
 /**
  * Normalise the public spread option. `spread` is null, or {mode: 'spread', px, shape, how}
  * or {mode: 'dynspread', threshold, maxPx, shape, how}; how defaults to 'over' for images.
@@ -3301,6 +3223,7 @@ function encodeAny(ctx, agg, tex, opts) {
   return ctx.exclusive(() => encodeAnyNow(ctx, agg, tex, opts));
 }
 
+// 2D aggregates use the colormap pipeline, categorical ones the colour-mixing pipeline.
 async function encodeAnyNow(ctx, agg, tex, opts) {
   checkPercentiles(agg, opts);
   if (agg.ncat > 0) {
@@ -3415,18 +3338,7 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
  * @returns {Promise<number>}
  */
 export async function readSpreadPx(ctx) {
-  const rb = ctx.buffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const enc = ctx.device.createCommandEncoder();
-  enc.copyBufferToBuffer(ctx.spread.pxBuf, 0, rb, 0, 4);
-  ctx.device.queue.submit([enc.finish()]);
-  try {
-    await ctx.map(rb);
-    const px = new Uint32Array(rb.getMappedRange().slice(0))[0];
-    rb.unmap();
-    return px;
-  } finally {
-    rb.destroy();
-  }
+  return new Uint32Array(await ctx.read(ctx.spread.pxBuf, 0, 4))[0];
 }
 
 /**
@@ -3492,12 +3404,13 @@ export async function uploadAggregate(agg) {
   const ctx = await getGpuContext();
   if (!ctx) return null;
   const bytes = agg.data.byteLength;
-  const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf, maxTextureDimension2D: maxDim } = ctx.device.limits;
+  const { maxTextureDimension2D: maxDim } = ctx.device.limits;
   // shadeToCanvas draws into a texture of the aggregate's size.
   if (agg.width > maxDim || agg.height > maxDim) {
     throw new RangeError(`a ${agg.width}x${agg.height} aggregate is larger than a texture on this device (maxTextureDimension2D=${maxDim})`);
   }
-  if (bytes > maxBind || bytes > maxBuf) {
+  if (!ctx.fits(bytes)) {
+    const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = ctx.device.limits;
     throw new RangeError(
       `a ${agg.width}x${agg.height} ${agg.agg} aggregate needs ${bytes} bytes, over the device limit ` +
         `(maxStorageBufferBindingSize=${maxBind}, maxBufferSize=${maxBuf})`,
@@ -3549,8 +3462,6 @@ export function spreadMask(px, shape = 'circle') {
   return mask;
 }
 
-const f64 = new Float64Array(1);
-
 // Image compositing operators on packed straight-alpha RGBA (r | g << 8 | b << 16 | a << 24 as
 // uint32), in float64 and truncating like datashader's combine_scaled.
 function compositeImage(how, s, d) {
@@ -3580,15 +3491,13 @@ function compositeImage(how, s, d) {
     r = (sr * sa + dr * da) / a;
     g = (sg * sa + dg * da) / a;
     b = (sb * sa + db * da) / a;
-  } else if (how === 'saturate') {
+  } else {
     a = Math.min(1, sa + da);
     if (a === 0) return 0;
     const factor = Math.min(sa, 1 - da);
     r = (factor * sr + dr * da) / a;
     g = (factor * sg + dg * da) / a;
     b = (factor * sb + db * da) / a;
-  } else {
-    throw new Error(`unknown spread how '${how}' (over, add, saturate, source)`);
   }
   const q = (v) => Math.min(255, Math.trunc(v * 255));
   return ((q(a) << 24) | (q(b) << 16) | (q(g) << 8) | q(r)) >>> 0;
@@ -3658,7 +3567,6 @@ export function spreadAggregate(data, width, height, { px = 1, shape = 'circle',
   if (!op) throw new Error(`Operator '${how}' not one of the supported array operators: add, max, min, source`);
   if (px === 0) return data;
   const layers = ncat > 0 ? ncat : 1;
-  const stride = ncat > 0 ? ncat : 1;
   const isFloat = data instanceof Float32Array || data instanceof Float64Array;
   const mask = spreadMask(px, shape);
   const w = 2 * px + 1;
@@ -3667,7 +3575,7 @@ export function spreadAggregate(data, width, height, { px = 1, shape = 'circle',
   for (let k = 0; k < layers; k++) {
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        const el = data[(y * width + x) * stride + k];
+        const el = data[(y * width + x) * layers + k];
         if (isFloat ? el !== el : el === 0) continue;
         for (let i = 0; i < w; i++) {
           const yy = y + i - px;
@@ -3675,7 +3583,7 @@ export function spreadAggregate(data, width, height, { px = 1, shape = 'circle',
           for (let j = 0; j < w; j++) {
             const xx = x + j - px;
             if (xx < 0 || xx >= width || !mask[i * w + j]) continue;
-            const o = (yy * width + xx) * stride + k;
+            const o = (yy * width + xx) * layers + k;
             const cur = out[o];
             out[o] = (isFloat ? cur !== cur : cur === 0) ? el : op(el, cur);
           }

@@ -9,7 +9,7 @@
 // those bounds, so pitch, bearing and basemap interleaving behave like any other deck.gl layer.
 // The previous image stays up, on the ground where it was computed, until the next one is ready.
 
-import { FrameEngine, RENDER_DEFAULTS, StaleError, selectRows, combineSelections } from './frame_engine.js';
+import { FrameEngine, RENDER_DEFAULTS, StaleError, selectRows, combineSelections, parseHexRgb } from './frame_engine.js';
 
 export { RENDER_DEFAULTS, selectRows, combineSelections };
 
@@ -98,20 +98,33 @@ function positions(data) {
 // Integer category codes and their names: integer arrays as they are, labels through
 // `names` (sorted labels without them), other numbers converted; unknown ones get -1.
 function categoryCodes(col, names) {
-  if (INT_ARRAYS.some((T) => col instanceof T)) {
-    let hi = -1;
-    for (let i = 0; i < col.length; i++) hi = Math.max(hi, col[i]);
-    return { codes: col, ncat: Math.max(names?.length ?? hi + 1, 1), names };
-  }
   if (col.length > 0 && typeof col[0] === 'string') {
     const labels = names ?? [...new Set(Array.from(col))].sort();
     const index = new Map(labels.map((name, i) => [name, i]));
     return { codes: Int32Array.from(col, (v) => index.get(v) ?? -1), ncat: Math.max(labels.length, 1), names: labels };
   }
-  const codes = Int32Array.from(col, (v) => (Number.isFinite(Number(v)) ? Number(v) : -1));
-  let hi = -1;
-  for (let i = 0; i < codes.length; i++) hi = Math.max(hi, codes[i]);
-  return { codes, ncat: Math.max(names?.length ?? hi + 1, 1), names };
+  const codes = INT_ARRAYS.some((T) => col instanceof T)
+    ? col
+    : Int32Array.from(col, (v) => (Number.isFinite(Number(v)) ? Number(v) : -1));
+  let ncat = names?.length;
+  if (ncat == null) {
+    let hi = -1;
+    for (let i = 0; i < codes.length; i++) hi = Math.max(hi, codes[i]);
+    ncat = hi + 1;
+  }
+  return { codes, ncat: Math.max(ncat, 1), names };
+}
+
+function mapGeometry(geometry, f) {
+  if (geometry.type === 'box') {
+    const [x0, y0] = f(geometry.x_range[0], geometry.y_range[0]);
+    const [x1, y1] = f(geometry.x_range[1], geometry.y_range[1]);
+    return { type: 'box', x_range: [x0, x1], y_range: [y0, y1] };
+  }
+  if (geometry.type === 'polygon') {
+    return { type: 'polygon', polygon: geometry.polygon.map(([x, y]) => f(x, y)) };
+  }
+  throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}', expected 'box' or 'polygon'`);
 }
 
 const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates'];
@@ -426,11 +439,6 @@ export function createDatashaderLayer(deck) {
 
     // ---------------------------------------------------------------- view and frames
 
-    /** @private */
-    get _geospatial() {
-      return this.props.coordinates !== 'cartesian';
-    }
-
     // The view to aggregate: the bounding box of the visible ground in the aggregation's units,
     // and its size at the view's device-pixel resolution.
     /** @private */
@@ -531,7 +539,7 @@ export function createDatashaderLayer(deck) {
     /** @private */
     _bounds(frame) {
       const [x0, x1] = frame.xRange, [y0, y1] = frame.yRange;
-      if (!this._geospatial) return [x0, y0, x1, y1];
+      if (this.props.coordinates === 'cartesian') return [x0, y0, x1, y1];
       const [w, s] = metersToLngLat(x0, y0), [e, n] = metersToLngLat(x1, y1);
       return [w, s, e, n];
     }
@@ -552,13 +560,11 @@ export function createDatashaderLayer(deck) {
         const [w, s, e, n] = bounds;
         frame.layers.forEach((l, i) => {
           if (l.color != null) {
-            const hex = l.color;
-            const rgb = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
             layers.push(new SolidPolygonLayer(this.getSubLayerProps({
               id: 'background',
               data: [[[w, s], [e, s], [e, n], [w, n]]],
               getPolygon: (d) => d,
-              getFillColor: rgb,
+              getFillColor: parseHexRgb(l.color),
               pickable: false,
             })));
           } else {
@@ -637,16 +643,7 @@ export function createDatashaderLayer(deck) {
 
     /** @private */
     _geometryToAggregate(geometry) {
-      if (geometry == null) return null;
-      if (geometry.type === 'box') {
-        const [x0, y0] = this._toAggregate(geometry.x_range[0], geometry.y_range[0]);
-        const [x1, y1] = this._toAggregate(geometry.x_range[1], geometry.y_range[1]);
-        return { type: 'box', x_range: [x0, x1], y_range: [y0, y1] };
-      }
-      if (geometry.type === 'polygon') {
-        return { type: 'polygon', polygon: geometry.polygon.map(([x, y]) => this._toAggregate(x, y)) };
-      }
-      throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}', expected 'box' or 'polygon'`);
+      return geometry == null ? null : mapGeometry(geometry, (x, y) => this._toAggregate(x, y));
     }
 
     /**
@@ -797,13 +794,7 @@ export function createDatashaderLayer(deck) {
     // A geometry in the viewport's coordinates (degrees on a map) in the layer's coordinates.
     /** @private */
     _fromGround(geometry) {
-      if (this.props.coordinates !== 'mercator') return geometry;
-      if (geometry.type === 'box') {
-        const [x0, y0] = lngLatToMeters(geometry.x_range[0], geometry.y_range[0]);
-        const [x1, y1] = lngLatToMeters(geometry.x_range[1], geometry.y_range[1]);
-        return { type: 'box', x_range: [x0, x1], y_range: [y0, y1] };
-      }
-      return { type: 'polygon', polygon: geometry.polygon.map(([x, y]) => lngLatToMeters(x, y)) };
+      return this.props.coordinates !== 'mercator' ? geometry : mapGeometry(geometry, lngLatToMeters);
     }
   }
 

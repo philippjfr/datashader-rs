@@ -3,14 +3,7 @@ import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import type {Data} from "@bokehjs/core/types"
 import type * as p from "@bokehjs/core/properties"
 
-import {stale_response} from "./histogram"
-
-// Same debounce interval as DatashaderRenderer's server path (points and histograms).
-const REQUEST_DEBOUNCE_MS = 50
-// Hard cap matching datashader_bokeh.renderer.MAX_REQUEST_PX.
-const MAX_REQUEST_PX = 16384
-
-export type DownsampleAlgorithm = "lttb" | "minmax" | "m4" | "minmax-lttb"
+import {MAX_REQUEST_PX, REQUEST_DEBOUNCE_MS, stale_response} from "./histogram"
 
 export type DownsampleRequest = {
   id: number

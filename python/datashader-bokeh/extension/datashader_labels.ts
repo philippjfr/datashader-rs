@@ -8,7 +8,7 @@ import type {Color} from "@bokehjs/core/types"
 import {color2css} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
 
-import {DatashaderRenderer, max_code, to_codes} from "./datashader_renderer"
+import {DatashaderRenderer, category_column, float_column} from "./datashader_renderer"
 import type {CategoryCodes, DatashaderRendererView} from "./datashader_renderer"
 
 // A placed label: its anchor in data coordinates and its box relative to the anchor in CSS
@@ -54,7 +54,7 @@ export type LabelStats = {
 
 // Shortest time between two layouts while the view keeps changing.
 const THROTTLE_MS = 80
-// Longest wait for the server's anchors before the layout gives up; the next paint asks again.
+// Longest wait for the server's anchors before the layout gives up; the next view or data change retries.
 const SERVER_TIMEOUT_MS = 15000
 
 export class DatashaderLabelsView extends RendererView {
@@ -341,7 +341,7 @@ export class DatashaderLabelsView extends RendererView {
       this.label_stats.last_ms = {grid: t1 - t0, anchors: t2 - t1, place: t3 - t2, total: t3 - t0}
     } catch (error) {
       // Points destroyed by a new upload mid-layout, a lost device or no answer from the
-      // server: the next paint retries.
+      // server: the next view or data change retries.
       this.label_stats.errors++
       console.warn("DatashaderLabels: layout failed:", error)
     } finally {
@@ -401,7 +401,6 @@ export class DatashaderLabelsView extends RendererView {
   // Asks the server for the anchors of the view on a gw x gh grid; rejects after
   // SERVER_TIMEOUT_MS without an answer, or when the server failed.
   private server_anchors(gw: number, gh: number, xr: [number, number], yr: [number, number]): Promise<LabelResponse> {
-    this.drop_pending("superseded")
     // Past the model's last request: a view made again over the same model would otherwise repeat
     // it, and an equal request is not sent (nor an equal answer sent back).
     const last = (this.model.label_request as {id?: number} | null)?.id ?? -1
@@ -482,13 +481,7 @@ export class DatashaderLabelsView extends RendererView {
     if (col == null) {
       throw new Error(`DatashaderLabels: the source has no column '${name}'`)
     }
-    let given = names ?? (name == points.category ? points.categories : null)
-    if (given == null && col.length > 0 && typeof col[0] == "string") {
-      given = [...new Set(Array.from(col as ArrayLike<string>))].sort()
-    }
-    const codes = to_codes(col, given)
-    const ncat = Math.max(given?.length ?? max_code(codes) + 1, 1)
-    return {codes, ncat, names: given ?? Array.from({length: ncat}, (_, k) => String(k))}
+    return category_column(col, names ?? (name == points.category ? points.categories : null))
   }
 
   // Null when the source changed during the upload: drop_own has run, so caching the points
@@ -500,16 +493,13 @@ export class DatashaderLabelsView extends RendererView {
     }
     cached?.points.destroy()
     const {points} = this.model
-    const xy = (c: string) => {
-      const v = points.source.get_column(c)
-      if (v == null) {
-        throw new Error(`DatashaderLabels: the source has no column '${c}'`)
-      }
-      return v instanceof Float32Array || v instanceof Float64Array ? v : Float64Array.from(v as ArrayLike<number>)
-    }
     const version = this.data_version
-    const uploaded = await ds.upload(xy(points.x), xy(points.y), null,
-                                     {backend, categories: col.codes, ncat: col.ncat, origin: points.origin})
+    const uploaded = await ds.upload(
+      float_column(points.source, points.x, "DatashaderLabels"),
+      float_column(points.source, points.y, "DatashaderLabels"),
+      null,
+      {backend, categories: col.codes, ncat: col.ncat, origin: points.origin},
+    )
     if (version != this.data_version) {
       uploaded.destroy()
       return null

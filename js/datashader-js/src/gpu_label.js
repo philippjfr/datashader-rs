@@ -2,11 +2,10 @@
 // label.wgsl from crates/datashader-wgsl writes a label into the rows of a selection in place,
 // as datashader-core's assign_label does. Only the selection's bitmask (n / 8 bytes) moves.
 
+import { SELECT_CHUNK, SELECT_PARAMS_STRIDE } from './gpu_select.js';
 import { LABEL_WGSL, WORKGROUP } from './wgsl.js';
 
-const LABEL_CHUNK = 1 << 22;
 const LABEL_PARAMS_BYTES = 16;
-const LABEL_PARAMS_STRIDE = 256;
 
 class GpuLabel {
   constructor(ctx) {
@@ -25,10 +24,19 @@ class GpuLabel {
   }
 }
 
-/** @param {number} label */
-export function checkLabel(label) {
+/**
+ * Validate arguments of {@link Points#assignLabel}.
+ * @param {{hasCats: boolean, n: number}} pts
+ * @param {import('./selection.js').Selection} selection
+ * @param {number} label
+ */
+export function checkLabel(pts, selection, label) {
   if (!Number.isInteger(label) || label < -(2 ** 31) || label >= 2 ** 31) {
     throw new RangeError(`label ${label} is not an int32`);
+  }
+  if (!pts.hasCats) throw new RangeError('these points were uploaded without categories');
+  if (selection.length !== pts.n) {
+    throw new RangeError(`a selection of ${selection.length} rows cannot label ${pts.n} points`);
   }
 }
 
@@ -41,28 +49,24 @@ export function checkLabel(label) {
  * @returns {Promise<void>}
  */
 export async function assignLabelGpu(pts, selection, label) {
-  checkLabel(label);
-  if (!pts.hasCats) throw new RangeError('these points were uploaded without categories');
-  if (selection.length !== pts.n) {
-    throw new RangeError(`a selection of ${selection.length} rows cannot label ${pts.n} points`);
-  }
+  checkLabel(pts, selection, label);
   const { ctx } = pts;
   ctx.assertAlive();
   const n = pts.n;
   if (n === 0) return;
   const { device } = ctx;
-  if (ctx.label?.device !== device) ctx.label = Object.assign(new GpuLabel(ctx), { device });
+  ctx.label ??= new GpuLabel(ctx);
   const kernel = ctx.label;
   const owned = [];
   try {
     const mask = ctx.buffer({ size: Math.max(16, selection.words.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     owned.push(mask);
     device.queue.writeBuffer(mask, 0, selection.words);
-    const nchunks = Math.ceil(n / LABEL_CHUNK);
-    const uniforms = new ArrayBuffer(nchunks * LABEL_PARAMS_STRIDE);
+    const nchunks = Math.ceil(n / SELECT_CHUNK);
+    const uniforms = new ArrayBuffer(nchunks * SELECT_PARAMS_STRIDE);
     for (let i = 0; i < nchunks; i++) {
-      const p = new Uint32Array(uniforms, i * LABEL_PARAMS_STRIDE, 4);
-      p.set([Math.min(LABEL_CHUNK, n - i * LABEL_CHUNK), i * LABEL_CHUNK, label >>> 0, 0]);
+      const p = new Uint32Array(uniforms, i * SELECT_PARAMS_STRIDE, 4);
+      p.set([Math.min(SELECT_CHUNK, n - i * SELECT_CHUNK), i * SELECT_CHUNK, label >>> 0, 0]);
     }
     const ubuf = ctx.buffer({ size: uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     owned.push(ubuf);
@@ -79,9 +83,9 @@ export async function assignLabelGpu(pts, selection, label) {
     const pass = enc.beginComputePass();
     pass.setPipeline(kernel.pipeline);
     for (let i = 0; i < nchunks; i++) {
-      pass.setBindGroup(0, bind, [i * LABEL_PARAMS_STRIDE]);
+      pass.setBindGroup(0, bind, [i * SELECT_PARAMS_STRIDE]);
       // One thread per 32 rows.
-      pass.dispatchWorkgroups(Math.ceil(Math.min(LABEL_CHUNK, n - i * LABEL_CHUNK) / (32 * WORKGROUP)));
+      pass.dispatchWorkgroups(Math.ceil(Math.min(SELECT_CHUNK, n - i * SELECT_CHUNK) / (32 * WORKGROUP)));
     }
     pass.end();
     device.queue.submit([enc.finish()]);
@@ -100,18 +104,6 @@ export async function readCategoriesGpu(pts) {
   if (!pts.hasCats) throw new RangeError('these points were uploaded without categories');
   const { ctx } = pts;
   ctx.assertAlive();
-  const { device } = ctx;
   const bytes = Math.max(16, pts.n * 4);
-  const staging = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  try {
-    const enc = device.createCommandEncoder();
-    enc.copyBufferToBuffer(pts.cBuf, 0, staging, 0, bytes);
-    device.queue.submit([enc.finish()]);
-    await ctx.map(staging);
-    const out = new Int32Array(staging.getMappedRange(0, bytes).slice(0), 0, pts.n);
-    staging.unmap();
-    return out;
-  } finally {
-    staging.destroy();
-  }
+  return new Int32Array(await ctx.read(pts.cBuf, 0, bytes), 0, pts.n);
 }

@@ -7,7 +7,7 @@ import type {Geometry as ScreenGeometry, PointGeometry} from "@bokehjs/core/geom
 import type {SelectionMode} from "@bokehjs/core/enums"
 import type * as p from "@bokehjs/core/properties"
 
-import {DatashaderRenderer} from "./datashader_renderer"
+import {DatashaderRenderer, plot_datashader_renderers} from "./datashader_renderer"
 import type {DatashaderRendererView} from "./datashader_renderer"
 import {tool_selecting} from "./row_queries"
 import type {Geometry, SelectMode} from "./row_queries"
@@ -15,9 +15,7 @@ import type {Geometry, SelectMode} from "./row_queries"
 type Target = DatashaderRenderer[] | "auto"
 
 function target_views(plot_view: PlotView, target: Target): DatashaderRendererView[] {
-  const renderers = target == "auto"
-    ? plot_view.model.renderers.filter((r): r is DatashaderRenderer => r instanceof DatashaderRenderer)
-    : target
+  const renderers = target == "auto" ? plot_datashader_renderers(plot_view) : target
   const views: DatashaderRendererView[] = []
   for (const r of renderers) {
     const view = plot_view.views.find_one(r)
@@ -26,6 +24,18 @@ function target_views(plot_view: PlotView, target: Target): DatashaderRendererVi
     }
   }
   return views
+}
+
+function clear_targets(plot_view: PlotView, target: Target): void {
+  for (const view of target_views(plot_view, target)) {
+    view.clear_selection()
+  }
+}
+
+function invert_targets(plot_view: PlotView, target: Target): void {
+  for (const view of target_views(plot_view, target)) {
+    view.invert_selection()
+  }
 }
 
 function data_geometry(plot_view: PlotView, geometry: ScreenGeometry): Geometry | null {
@@ -65,7 +75,7 @@ function select(plot_view: PlotView, tool: DatashaderBoxSelectTool | DatashaderL
   const views = target_views(plot_view, tool.datashader_renderers)
   // The base tool's SelectionGeometry event would select again in replace mode, and would
   // select on the DatashaderRenderers left out of datashader_renderers.
-  tool_selecting.renderers = new Set(plot_view.model.renderers.filter((r) => r instanceof DatashaderRenderer))
+  tool_selecting.renderers = new Set(plot_datashader_renderers(plot_view))
   try {
     base()
   } finally {
@@ -93,16 +103,12 @@ export class DatashaderBoxSelectToolView extends BoxSelectToolView {
 
   override _clear_selection(): void {
     super._clear_selection()
-    for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
-      view.clear_selection()
-    }
+    clear_targets(this.plot_view, this.model.datashader_renderers)
   }
 
   protected override _invert_selection(): void {
     super._invert_selection()
-    for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
-      view.invert_selection()
-    }
+    invert_targets(this.plot_view, this.model.datashader_renderers)
   }
 }
 
@@ -119,16 +125,12 @@ export class DatashaderLassoSelectToolView extends LassoSelectToolView {
 
   override _clear_selection(): void {
     super._clear_selection()
-    for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
-      view.clear_selection()
-    }
+    clear_targets(this.plot_view, this.model.datashader_renderers)
   }
 
   protected override _invert_selection(): void {
     super._invert_selection()
-    for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
-      view.invert_selection()
-    }
+    invert_targets(this.plot_view, this.model.datashader_renderers)
   }
 }
 
@@ -196,10 +198,6 @@ export class DatashaderBoxSelectTool extends BoxSelectTool {
 
   static override __module__ = "datashader_bokeh"
 
-  constructor(attrs?: Partial<DatashaderBoxSelectTool.Attrs>) {
-    super(attrs)
-  }
-
   static {
     this.prototype.default_view = DatashaderBoxSelectToolView
 
@@ -223,10 +221,6 @@ export class DatashaderLassoSelectTool extends LassoSelectTool {
   declare __view_type__: DatashaderLassoSelectToolView
 
   static override __module__ = "datashader_bokeh"
-
-  constructor(attrs?: Partial<DatashaderLassoSelectTool.Attrs>) {
-    super(attrs)
-  }
 
   static {
     this.prototype.default_view = DatashaderLassoSelectToolView

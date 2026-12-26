@@ -12,7 +12,7 @@ const REDUCTIONS = ['count', 'sum', 'min', 'max', 'mean', 'count_cat', 'entropy'
 /** u32 planes per pixel of the summaries of a count_cat aggregate. */
 export const SUMMARY_PLANES = Object.freeze({ predominance: 3, entropy_count: 2 });
 /** u32 planes per pixel of every planar aggregate: the summaries and the colour sums. */
-const PLANES = Object.freeze({ ...SUMMARY_PLANES, color_sum: 4 });
+export const PLANES = Object.freeze({ ...SUMMARY_PLANES, color_sum: 4 });
 const DTYPES = ['uint32', 'float32', 'float64'];
 const DTYPE_SIZE = [4, 4, 8];
 const CODECS = ['none', 'deflate', 'zstd'];
@@ -57,10 +57,40 @@ export function setWireWasmLoader(loader) {
  */
 
 /** @param {ArrayBuffer | ArrayBufferView} buf */
-function asBytes(buf) {
+export function asBytes(buf) {
   if (buf instanceof Uint8Array) return buf;
   if (ArrayBuffer.isView(buf)) return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   return new Uint8Array(buf);
+}
+
+/**
+ * Validate a view range `[lo, hi]` over `n` cells and return its pixel scale `n / (hi - lo)`.
+ * @param {number} lo
+ * @param {number} hi
+ * @param {number} n
+ * @param {string} name
+ */
+export function axisScale(lo, hi, n, name) {
+  const scale = n / (hi - lo);
+  if (!(Number.isFinite(lo) && Number.isFinite(hi) && Number.isFinite(scale) && scale > 0)) {
+    throw new Error(`invalid ${name} range (${lo}, ${hi}): must be finite with lo < hi`);
+  }
+  return scale;
+}
+
+/**
+ * Synchronous cell read from a CPU-backed Aggregate (planar totals, scalar 2D or copied count_cat slice).
+ * @param {{agg: string, width: number, ncat: number, data: Uint32Array | Float32Array}} agg
+ * @param {number} col
+ * @param {number} row
+ * @returns {number | Uint32Array}
+ */
+export function readCpuCell(agg, col, row) {
+  const i = row * agg.width + col;
+  // Colour sums and summaries hold their totals first.
+  if (agg.agg in PLANES || agg.ncat === 0) return agg.data[i];
+  const k = agg.ncat;
+  return Uint32Array.from(agg.data.subarray(i * k, i * k + k));
 }
 
 /**

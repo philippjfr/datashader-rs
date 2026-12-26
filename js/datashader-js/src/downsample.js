@@ -20,12 +20,12 @@
  * @property {DownsampleBackend} [backend='auto']
  */
 
-const ALGORITHMS = new Set(['lttb', 'minmax', 'm4', 'minmax-lttb', 'minmax_lttb']);
+const ALGORITHMS = new Set(['lttb', 'minmax', 'm4', 'minmax-lttb']);
 const BACKENDS = new Set(['auto', 'worker', 'wasm', 'cpu']);
 const MAX_U32 = 0xffffffff;
 
 /**
- * Normalize algorithm alias and validate common options consistently across all backends.
+ * Validate common options consistently across all backends.
  * @param {ArrayLike<number> | null | undefined} x
  * @param {ArrayLike<number>} y
  * @param {number} nOut
@@ -36,7 +36,6 @@ function validateArgs(x, y, nOut, options) {
   if (!ALGORITHMS.has(algorithm)) {
     throw new Error(`unknown downsampling algorithm '${algorithm}', expected lttb, minmax, m4 or minmax-lttb`);
   }
-  const alg = algorithm === 'minmax_lttb' ? 'minmax-lttb' : algorithm;
   if (!BACKENDS.has(backend)) {
     throw new Error(`unknown downsample backend '${backend}', expected auto, worker, wasm or cpu`);
   }
@@ -61,7 +60,7 @@ function validateArgs(x, y, nOut, options) {
     }
     xr = [lo, hi];
   }
-  return { algorithm: alg, xRange: xr, neighbors: Boolean(neighbors), minmaxRatio, backend };
+  return { algorithm, xRange: xr, neighbors: Boolean(neighbors), minmaxRatio, backend };
 }
 
 /**
@@ -233,14 +232,15 @@ function xBins(x, base, len, nbBins, f32X) {
   return out;
 }
 
+/** @param {number} base @param {number} len */
+function iota(base, len) {
+  const out = new Array(len);
+  for (let i = 0; i < len; i++) out[i] = base + i;
+  return out;
+}
+
 /** @returns {number[] | null} */
 function minmaxNoNaN(x, y, base, len, nOut, f32X) {
-  if (len === 0) return [];
-  if (nOut >= len) {
-    const out = new Array(len);
-    for (let i = 0; i < len; i++) out[i] = base + i;
-    return out;
-  }
   if (nOut === 1) return hasAnyNaN(y, base, base + len) ? null : [base];
   const bins = xBins(x, base, len, Math.floor(nOut / 2), f32X);
   const out = [];
@@ -265,17 +265,7 @@ function minmaxNoNaN(x, y, base, len, nOut, f32X) {
 
 /** @returns {number[] | null} */
 function m4NoNaN(x, y, base, len, nOut, f32X) {
-  if (len === 0) return [];
-  if (nOut >= len) {
-    const out = new Array(len);
-    for (let i = 0; i < len; i++) out[i] = base + i;
-    return out;
-  }
-  if (nOut < 4) {
-    if (nOut === 1) return hasAnyNaN(y, base, base + len) ? null : [base];
-    if (nOut === 2) return hasAnyNaN(y, base, base + len) ? null : [base, base + len - 1];
-    return lttbNoNaN(x, y, base, len, 3, false);
-  }
+  if (nOut < 4) return lttbNoNaN(x, y, base, len, nOut, false);
   const bins = xBins(x, base, len, Math.floor(nOut / 4), f32X);
   const out = [];
   for (let i = 0; i < bins.length; i += 2) {
@@ -422,12 +412,7 @@ function lttbNumpy(x, y, base, len, nOut) {
 
 /** @returns {number[] | null} */
 function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
-  if (len === 0) return [];
-  if (nOut >= len) {
-    const out = new Array(len);
-    for (let i = 0; i < len; i++) out[i] = base + i;
-    return out;
-  }
+  if (nOut >= len) return iota(base, len);
   if (nOut === 1) return hasAnyNaN(y, base, base + len) ? null : [base];
   if (nOut === 2) return hasAnyNaN(y, base, base + len) ? null : [base, base + len - 1];
 
@@ -445,6 +430,25 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
   let prevX = xAt(0);
   let prevY = yFirst;
 
+  // tsdownsample's form, relative to the previous pick: the expanded
+  // `x * dy + y * dx + c` cancels badly for epoch-scale x.
+  const bestInBucket = (o0, o1, nextX, nextY) => {
+    const d1 = prevX - nextX;
+    const d2 = nextY - prevY;
+    let best = o0;
+    let bestArea = -1;
+    for (let j = o0; j < o1; j++) {
+      const yb = y[base + j];
+      if (yb !== yb) return -1;
+      const area = Math.abs(d1 * (yb - prevY) - (prevX - xAt(j)) * d2);
+      if (area > bestArea) {
+        bestArea = area;
+        best = j;
+      }
+    }
+    return best;
+  };
+
   for (let i = 0; i < nOut - 3; i++) {
     const o0 = offset(i);
     const o1 = offset(i + 1);
@@ -453,25 +457,9 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
     const sumY = sumF64(y, base + o1, base + o2);
     if (sumY !== sumY && hasAnyNaN(y, base + o1, base + o2)) return null;
     const avgNextY = sumY / nextLen;
-
     const avgNextX = x == null ? 0.5 * (o1 + o2 - 1) : 0.5 * (x[base + o1] + x[base + o2 - 1]);
-
-    // tsdownsample's form, relative to the previous pick: the expanded
-    // `x * dy + y * dx + c` cancels badly for epoch-scale x.
-    const d1 = prevX - avgNextX;
-    const d2 = avgNextY - prevY;
-    let best = o0;
-    let bestArea = -1;
-    for (let j = o0; j < o1; j++) {
-      const yb = y[base + j];
-      if (yb !== yb) return null;
-      const xb = xAt(j);
-      const area = Math.abs(d1 * (yb - prevY) - (prevX - xb) * d2);
-      if (area > bestArea) {
-        bestArea = area;
-        best = j;
-      }
-    }
+    const best = bestInBucket(o0, o1, avgNextX, avgNextY);
+    if (best < 0) return null;
     prevX = xAt(best);
     prevY = y[base + best];
     out[i + 1] = base + best;
@@ -487,20 +475,8 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
     lastY = sumY / (len - o1);
     lastX = x == null ? 0.5 * (o1 + len - 1) : 0.5 * (x[base + o1] + x[base + len - 1]);
   }
-  const d1 = prevX - lastX;
-  const d2 = lastY - prevY;
-  let best = o0;
-  let bestArea = -1;
-  for (let j = o0; j < o1; j++) {
-    const yb = y[base + j];
-    if (yb !== yb) return null;
-    const xb = xAt(j);
-    const area = Math.abs(d1 * (yb - prevY) - (prevX - xb) * d2);
-    if (area > bestArea) {
-      bestArea = area;
-      best = j;
-    }
-  }
+  const best = bestInBucket(o0, o1, lastX, lastY);
+  if (best < 0) return null;
   out[nOut - 2] = base + best;
   out[nOut - 1] = base + len - 1;
   return out;
@@ -508,12 +484,6 @@ function lttbNoNaN(x, y, base, len, nOut, midAvgX) {
 
 /** @returns {number[] | null} */
 function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio, f32X) {
-  if (len === 0) return [];
-  if (nOut >= len) {
-    const out = new Array(len);
-    for (let i = 0; i < len; i++) out[i] = base + i;
-    return out;
-  }
   if (nOut < 3 || minmaxRatio <= 1 || len < nOut * (minmaxRatio + 1)) {
     return lttbNoNaN(x, y, base, len, nOut, true);
   }
@@ -544,12 +514,11 @@ function minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio, f32X) {
 }
 
 function runClean(algorithm, x, y, base, len, nOut, minmaxRatio, f32X) {
-  let res;
-  if (algorithm === 'lttb') res = lttbNoNaN(x, y, base, len, nOut, false);
-  else if (algorithm === 'minmax') res = minmaxNoNaN(x, y, base, len, nOut, f32X);
-  else if (algorithm === 'm4') res = m4NoNaN(x, y, base, len, nOut, f32X);
-  else res = minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio, f32X);
-  return res;
+  if (nOut >= len) return iota(base, len);
+  if (algorithm === 'lttb') return lttbNoNaN(x, y, base, len, nOut, false);
+  if (algorithm === 'minmax') return minmaxNoNaN(x, y, base, len, nOut, f32X);
+  if (algorithm === 'm4') return m4NoNaN(x, y, base, len, nOut, f32X);
+  return minmaxLttbNoNaN(x, y, base, len, nOut, minmaxRatio, f32X);
 }
 
 function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio, f32X) {
@@ -563,10 +532,6 @@ function downsampleWithGaps(algorithm, x, y, base, len, nOut, minmaxRatio, f32X)
     if (start < i) runs.push([start, i]);
   }
   if (runs.length === 0) return [];
-  if (runs.length === 1) {
-    const [rs, re] = runs[0];
-    return runClean(algorithm, x, y, base + rs, re - rs, nOut, minmaxRatio, f32X);
-  }
   const kept = selectRuns(runs, nOut);
   if (kept.length === 1) {
     const [rs, re] = kept[0];
@@ -743,9 +708,9 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
 
   const prepared = prepareTypedArrays(x, y);
   const wasmName = wasmDownsampleName(prepared.xF32, prepared.yF32);
+  const xMin = xRange ? xRange[0] : undefined;
+  const xMax = xRange ? xRange[1] : undefined;
   const runWasm = (mod) => {
-    const xMin = xRange ? xRange[0] : undefined;
-    const xMax = xRange ? xRange[1] : undefined;
     const { x: xt, y: yt } = prepared;
     return mod[wasmName](algorithm, xt ?? undefined, yt, nOut, xMin, xMax, neighbors, minmaxRatio);
   };
@@ -763,7 +728,7 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
   if (backend === 'worker') {
     const b = await getBackend('worker', true);
     if (!b?.downsample) throw new Error("backend 'worker' is not available");
-    return b.downsample(algorithm, x, y, nOut, { xRange, neighbors, minmaxRatio });
+    return b.downsample(algorithm, x, y, nOut, { xMin, xMax, neighbors, minmaxRatio });
   }
 
   // 'auto': try registered non-GPU backends in autoOrder (worker, wasm), then JS CPU.
@@ -771,7 +736,7 @@ export async function downsampleBackend(x, y, nOut, options, getBackend, getAuto
     if (name === 'worker') {
       const b = await getBackend('worker', false);
       if (b?.downsample) {
-        return b.downsample(algorithm, x, y, nOut, { xRange, neighbors, minmaxRatio });
+        return b.downsample(algorithm, x, y, nOut, { xMin, xMax, neighbors, minmaxRatio });
       }
     } else if (name === 'wasm') {
       const b = await getBackend('wasm', false);

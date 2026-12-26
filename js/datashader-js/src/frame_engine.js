@@ -6,8 +6,11 @@
 // answers, selection layers, device-loss recovery) are the same as there.
 
 import * as ds from './datashader.js';
-import { SUMMARY_PLANES } from './aggregate_wire.js';
-import { Selection } from './selection.js';
+import { PLANES, asBytes, readCpuCell } from './aggregate_wire.js';
+import { parseHexRgb } from './gpu_spread.js';
+import { Selection, combineSelections } from './selection.js';
+
+export { combineSelections, parseHexRgb };
 
 /**
  * Options and defaults, named as on datashader-bokeh's DatashaderRenderer.
@@ -53,34 +56,8 @@ const MAX_SELECTION_ROWS = 2 ** 32 - 1;
 
 /** @typedef {{type: 'box', x_range: [number, number], y_range: [number, number]}
  *   | {type: 'polygon', polygon: [number, number][]}} Geometry */
-/** @typedef {'replace' | 'append' | 'intersect' | 'subtract' | 'xor'} SelectMode */
+/** @typedef {import('./selection.js').SelectMode} SelectMode */
 /** @typedef {{xRange: [number, number], yRange: [number, number], width: number, height: number}} View */
-
-/**
- * `current` combined with `next` as a Bokeh select tool's mode combines selections; `next` may
- * be modified.
- * @param {Selection | null} current
- * @param {Selection} next
- * @param {SelectMode} mode
- * @returns {Selection}
- */
-export function combineSelections(current, next, mode) {
-  if (mode === 'replace' || (current != null && current.length !== next.length)) return next;
-  if (current == null) return mode === 'intersect' || mode === 'subtract' ? new Selection(next.length) : next;
-  const out = current.clone();
-  switch (mode) {
-    case 'append':
-      return out.or(next);
-    case 'intersect':
-      return out.and(next);
-    case 'subtract':
-      return out.andNot(next);
-    case 'xor':
-      return out.xor(next);
-    default:
-      throw new Error(`unknown selection mode '${mode}'`);
-  }
-}
 
 /**
  * The rows of `x`, `y` inside `geometry`, in float64, by datashader-core's rules: boxes include
@@ -230,6 +207,8 @@ export function hexColor(color) {
   }
   throw new Error(`unknown colour '${s}'`);
 }
+
+const rgbOf = (color) => parseHexRgb(/** @type {string} */ (hexColor(color)));
 
 /**
  * Resident points, frames for the current view, selections and hover reads.
@@ -400,10 +379,7 @@ export class FrameEngine {
     let colorKey = null;
     if (Array.isArray(key)) colorKey = key.map((c) => hexColor(c));
     else if (key != null) colorKey = Object.fromEntries(Object.entries(key).map(([k, c]) => [k, hexColor(c)]));
-    const cmap = typeof o.cmap === 'string' ? o.cmap : o.cmap.map((c) => {
-      const h = /** @type {string} */ (hexColor(c));
-      return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-    });
+    const cmap = typeof o.cmap === 'string' ? o.cmap : o.cmap.map(rgbOf);
     let spread = null;
     if (o.spread > 0) spread = { mode: 'spread', px: o.spread, shape: o.shape };
     else if (o.dynspread) spread = { mode: 'dynspread', threshold: o.threshold, maxPx: o.max_px, shape: o.shape };
@@ -491,6 +467,10 @@ export class FrameEngine {
     for (const agg of this.retiredFrames) agg.destroy();
     this.retiredFrames = [];
     try {
+      if (this.fallbackPending) {
+        this.fallbackPending = false;
+        this.fallback = await ds.fallbackBackend();
+      }
       const { layers, agg } = this.server ? await this.serverFrame() : await this.clientFrame();
       if (this.destroyed || this.epoch !== epoch) {
         for (const l of layers) if (l.image != null) this.host.release(l.image);
@@ -577,10 +557,6 @@ export class FrameEngine {
   }
 
   async serverFrame() {
-    if (this.fallbackPending) {
-      this.fallbackPending = false;
-      this.fallback = await ds.fallbackBackend();
-    }
     const aggs = /** @type {any} */ (this.serverAggs);
     const t0 = performance.now();
     const opts = this.shadeOptions();
@@ -607,9 +583,8 @@ export class FrameEngine {
     const layerOpts = (agg, color) => {
       let lo = { ...opts, background: null };
       if (color != null) {
-        const hex = /** @type {string} */ (hexColor(color));
-        const rgb = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
-        lo = agg.agg === 'count_cat' || agg.agg === 'color_sum' || agg.agg in SUMMARY_PLANES
+        const rgb = rgbOf(color);
+        lo = agg.agg === 'count_cat' || agg.agg in PLANES
           ? { ...lo, colorKey: this.uniformKey(agg.ncat, color) }
           : { ...lo, cmap: [rgb, rgb] };
       }
@@ -661,10 +636,6 @@ export class FrameEngine {
   // ---------------------------------------------------------------- client mode
 
   async ensurePoints() {
-    if (this.fallbackPending) {
-      this.fallbackPending = false;
-      this.fallback = await ds.fallbackBackend();
-    }
     const lost = /** @type {any} */ (this.points)?.ctx?.lost != null;
     if (this.points != null && this.pointsGen === this.dataGen && !lost) return this.points;
     this.dropAggregate();
@@ -680,10 +651,6 @@ export class FrameEngine {
     });
     // New data, another backend or a server source arrived during the upload.
     this.checkEpoch(epoch, points);
-    if (gen !== this.dataGen) {
-      points.destroy();
-      throw new StaleError();
-    }
     this.points = points;
     this.pointsGen = gen;
     this.gpu = points.backend === 'webgpu';
@@ -768,8 +735,7 @@ export class FrameEngine {
     const layer = (which, color) => {
       const r = { ...base, selection: which, selection_id: this.selection?.id };
       if (sums && color != null) {
-        const hex = /** @type {string} */ (hexColor(color));
-        r.color_key = new Array(ncat).fill([parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]);
+        r.color_key = new Array(ncat).fill(rgbOf(color));
       }
       return r;
     };
@@ -991,6 +957,13 @@ export class FrameEngine {
     this.cellsOf = null;
   }
 
+  cellsFor(agg) {
+    if (this.cellsOf !== agg) {
+      this.cells.clear();
+      this.cellsOf = agg;
+    }
+  }
+
   /**
    * The cell under data point (x, y) if it is known without reading anything back: `{ready:
    * true, cell}` (cell null when empty or outside the frame), else `{ready: false}`.
@@ -998,10 +971,7 @@ export class FrameEngine {
   peekCell(x, y) {
     const aggs = this.hoverAggregates();
     if (aggs == null) return { ready: true, cell: null };
-    if (this.cellsOf !== aggs[0]) {
-      this.cells.clear();
-      this.cellsOf = aggs[0];
-    }
+    this.cellsFor(aggs[0]);
     const at = aggs[0].cellAt(x, y);
     if (at == null) return { ready: true, cell: null };
     const key = `${at.col},${at.row}`;
@@ -1010,7 +980,7 @@ export class FrameEngine {
       return { ready: true, cell: this.cells.get(key) };
     }
     // CPU aggregates answer at once, apart from colour sums and summaries counted from points.
-    if (aggs.every((a) => a.data != null && !a.isGpu && !(a.cellCounts && (a.agg === 'color_sum' || a.agg in SUMMARY_PLANES)))) {
+    if (aggs.every((a) => a.data != null && !a.isGpu && !(a.cellCounts && a.agg in PLANES))) {
       const values = aggs.map((a) => readCpuCell(a, at.col, at.row));
       const cell = this.describeCell(aggs, values, at, x, y);
       this.remember(key, cell);
@@ -1057,10 +1027,7 @@ export class FrameEngine {
     this.stats.last_ms = { ...this.stats.last_ms, cell: performance.now() - t0 };
     const now = this.hoverAggregates();
     if (now == null || now[0] !== aggs[0]) return false;
-    if (this.cellsOf !== aggs[0]) {
-      this.cells.clear();
-      this.cellsOf = aggs[0];
-    }
+    this.cellsFor(aggs[0]);
     this.remember(key, this.describeCell(aggs, values, at, x, y));
     return true;
   }
@@ -1193,31 +1160,15 @@ function indexSelect(pts, n, geometry) {
   return Selection.fromWords(n, pts.selectPolygon(coords));
 }
 
-function readCpuCell(agg, col, row) {
-  const i = row * agg.width + col;
-  // Colour sums and summaries hold their totals first.
-  if (agg.agg === 'color_sum' || agg.agg in SUMMARY_PLANES || agg.ncat === 0) return agg.data[i];
-  const k = agg.ncat;
-  return Uint32Array.from(agg.data.subarray(i * k, i * k + k));
-}
-
 // A server's answer to a selection request: the selection's bitmask in the selection wire
 // format, or {count, selection?} with the bitmask optional.
 function serverSelection(answer) {
   if (answer == null) return null;
-  const bytes = answer instanceof ArrayBuffer ? new Uint8Array(answer)
-    : ArrayBuffer.isView(answer) ? new Uint8Array(answer.buffer, answer.byteOffset, answer.byteLength)
-    : null;
-  if (bytes != null) {
-    const sel = Selection.decode(bytes, MAX_SELECTION_ROWS);
+  if (answer instanceof ArrayBuffer || ArrayBuffer.isView(answer)) {
+    const sel = Selection.decode(asBytes(answer), MAX_SELECTION_ROWS);
     return { sel, count: sel.count() };
   }
-  let sel = null;
-  const raw = answer.selection;
-  if (raw != null) {
-    const b = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-    sel = Selection.decode(b, MAX_SELECTION_ROWS);
-  }
+  const sel = answer.selection != null ? Selection.decode(asBytes(answer.selection), MAX_SELECTION_ROWS) : null;
   const count = Number(answer.count ?? sel?.count() ?? 0);
   return { sel, count };
 }

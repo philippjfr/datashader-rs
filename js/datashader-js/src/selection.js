@@ -44,6 +44,16 @@ function validMask(length, k) {
 }
 
 /**
+ * Clear bits at or past `length` in `words` (e.g. spare capacity rows holding NaN/-1 that some
+ * predicates still pass).
+ * @param {Uint32Array} words
+ * @param {number} length
+ */
+export function clearTail(words, length) {
+  for (let k = Math.floor(length / 32); k < words.length; k++) words[k] &= validMask(length, k);
+}
+
+/**
  * A set of rows `0..length` as a bitmask. Binary operations need selections of the same
  * length and modify the receiver in place, returning it.
  */
@@ -110,8 +120,7 @@ export class Selection {
   }
 
   #clearTail() {
-    const w = this.words;
-    for (let k = Math.floor(this.length / 32); k < w.length; k++) w[k] &= validMask(this.length, k);
+    clearTail(this.words, this.length);
   }
 
   /** @param {number} i */
@@ -237,7 +246,6 @@ export class Selection {
 
   /** The selected rows, ascending. */
   toIndices() {
-    this.#clearTail();
     const out = new Uint32Array(this.count());
     const w = this.words;
     let n = 0;
@@ -268,6 +276,7 @@ export class Selection {
 
   /** The compressed wire format (docs/selection-format.md). */
   encode() {
+    this.#clearTail();
     return encode(this);
   }
 
@@ -382,15 +391,6 @@ function writeRuns(w, k0, k1, out) {
 
 /** @param {Selection} sel */
 function encode(sel) {
-  // `words` is a public, writable array; encode as if bits past the length were clear so
-  // the bytes always decode.
-  for (let k = Math.floor(sel.length / 32); k < sel.words.length; k++) {
-    if (sel.words[k] & ~validMask(sel.length, k)) {
-      const clean = sel.clone();
-      for (let j = k; j < clean.words.length; j++) clean.words[j] &= validMask(sel.length, j);
-      return encode(clean);
-    }
-  }
   const out = new Writer();
   for (const b of MAGIC) out.u8(b);
   out.u8(VERSION);
@@ -518,6 +518,52 @@ function decode(bytes, maxLength) {
  * @typedef {'gt' | 'ge' | 'lt' | 'le' | 'between' | 'isnan' | 'notnan' | 'in'} PredicateOp
  */
 
+/** @typedef {'replace' | 'append' | 'intersect' | 'subtract' | 'xor'} SelectMode */
+
+/**
+ * `current` combined with `next` as a Bokeh select tool's mode combines selections; `next` may
+ * be modified.
+ * @param {Selection | null} current
+ * @param {Selection} next
+ * @param {SelectMode} mode
+ * @returns {Selection}
+ */
+export function combineSelections(current, next, mode) {
+  if (mode === 'replace' || (current != null && current.length !== next.length)) return next;
+  if (current == null) return mode === 'intersect' || mode === 'subtract' ? new Selection(next.length) : next;
+  const out = current.clone();
+  switch (mode) {
+    case 'append':
+      return out.or(next);
+    case 'intersect':
+      return out.and(next);
+    case 'subtract':
+      return out.andNot(next);
+    case 'xor':
+      return out.xor(next);
+    default:
+      throw new Error(`unknown selection mode '${mode}'`);
+  }
+}
+
+/** @param {string} op @param {ArrayLike<number>} args */
+export function checkPredicate(op, args) {
+  const arity = { gt: 1, ge: 1, lt: 1, le: 1, between: 2, isnan: 0, notnan: 0 }[op];
+  if (op !== 'in' && arity === undefined) {
+    throw new RangeError(`unknown predicate ${JSON.stringify(op)}, expected one of gt, ge, lt, le, between, isnan, notnan, in`);
+  }
+  if (arity !== undefined && args.length !== arity) {
+    throw new RangeError(`predicate ${JSON.stringify(op)} takes ${arity} argument(s), got ${args.length}`);
+  }
+}
+
+/** @param {string} column */
+export function checkWhereColumn(column) {
+  if (column !== 'values' && column !== 'categories') {
+    throw new RangeError(`unknown column ${JSON.stringify(column)}, expected values or categories`);
+  }
+}
+
 /**
  * The rows where a test on `values` holds, as datashader-core's `select`: `gt`, `ge`, `lt`
  * and `le` take one threshold, `between` an inclusive `[lo, hi]`, `isnan` and `notnan`
@@ -527,13 +573,7 @@ function decode(bytes, maxLength) {
  * @param {ArrayLike<number>} [args=[]]
  */
 export function select(values, op, args = []) {
-  const arity = { gt: 1, ge: 1, lt: 1, le: 1, between: 2, isnan: 0, notnan: 0 }[/** @type {string} */ (op)];
-  if (op !== 'in' && arity === undefined) {
-    throw new RangeError(`unknown predicate ${JSON.stringify(op)}, expected one of gt, ge, lt, le, between, isnan, notnan, in`);
-  }
-  if (arity !== undefined && args.length !== arity) {
-    throw new RangeError(`predicate ${JSON.stringify(op)} takes ${arity} argument(s), got ${args.length}`);
-  }
+  checkPredicate(op, args);
   const [a, b] = [args[0], args[1]];
   const s = new Selection(values.length);
   const w = s.words;

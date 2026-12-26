@@ -83,7 +83,7 @@ export async function labelAnchors(agg, { fine = null, parents = null, previous 
     agg.ncat,
     fineCounts,
     fine ? fine.ncat : undefined,
-    parents ?? undefined,
+    parents,
     o.smooth,
     o.threshold,
     o.minShare,
@@ -121,8 +121,7 @@ export async function labelAnchors(agg, { fine = null, parents = null, previous 
  */
 export async function labelParents(coarse, fine, ncoarse, nfine) {
   const mod = await module();
-  const i32 = (/** @type {ArrayLike<number>} */ a) => (a instanceof Int32Array ? a : Int32Array.from(a));
-  return mod.labelParents(i32(coarse), i32(fine), ncoarse, nfine);
+  return mod.labelParents(coarse, fine, ncoarse, nfine);
 }
 
 /**

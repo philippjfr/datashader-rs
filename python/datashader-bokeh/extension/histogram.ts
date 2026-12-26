@@ -1,5 +1,10 @@
+// Same debounce interval as DatashaderRenderer's server path (points, histograms and curves).
+export const REQUEST_DEBOUNCE_MS = 50
+// Hard cap matching datashader_bokeh.renderer.MAX_REQUEST_PX.
+export const MAX_REQUEST_PX = 16384
+
 export function bin_count(width: number, bin_px: number, bins: number | null): number {
-  return Math.min(16384, Math.max(1, bins ?? Math.floor(width/bin_px)))
+  return Math.min(MAX_REQUEST_PX, Math.max(1, bins ?? Math.floor(width/bin_px)))
 }
 
 export function stale_response(id: number, received: number, minimum: number, push: boolean): boolean {
@@ -53,7 +58,7 @@ export function bin_plan(xr: [number, number], width: number, bin_px: number, bi
   const step = Math.max(1, Math.ceil((xr[1]-xr[0])/target))
   const lo = Math.floor(xr[0]-0.5)+0.5
   const n = Math.max(1, Math.ceil((xr[1]-lo)/step))
-  if (n > 16384) return {range: xr, bins: target}
+  if (n > MAX_REQUEST_PX) return {range: xr, bins: target}
   return {range: [lo, lo+n*step], bins: n}
 }
 
