@@ -313,9 +313,12 @@ pub fn encode_aggregate<'py>(
         ($t:ty, $variant:ident) => {
             if let Ok(arr) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
                 let meta = meta_for(arr.shape(), reduction, id, x_range, y_range, ncat)?;
+                // as_slice also accepts Fortran order, whose memory is not row-major.
                 let data = arr
                     .as_slice()
-                    .map_err(|_| PyValueError::new_err("aggregate must be C-contiguous"))?;
+                    .ok()
+                    .filter(|_| arr.is_c_contiguous())
+                    .ok_or_else(|| PyValueError::new_err("aggregate must be C-contiguous"))?;
                 let bytes = py
                     .detach(|| wire::encode(&meta, DataRef::$variant(data), &options))
                     .map_err(wire_error)?;

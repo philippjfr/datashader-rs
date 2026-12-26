@@ -55,6 +55,23 @@ for (const entry of entries) {
     }
   });
 
+  test(`${entry}: the default origin skips infinite coordinates`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([1e7 + 0.3, 1e7 + 0.7, -Infinity, Infinity]);
+    const y = new Float64Array([-Infinity, 2, 3, Infinity]);
+    const pts = await ds.upload(x, y, null, { backend: 'cpu' });
+    assert.deepEqual([pts.ox, pts.oy], [1e7 + 0.3, 2]);
+    const none = await ds.upload(new Float64Array([-Infinity, NaN]), new Float64Array([Infinity, NaN]), null, { backend: 'cpu' });
+    assert.deepEqual([none.ox, none.oy], [0, 0]);
+    // test_server.py's test_default_origin_skips_infinite_coordinates expects the same bins.
+    const n = 2000;
+    const xs = new Float64Array(n + 1).map((_, i) => (i < n ? 1e7 + i / n : -Infinity));
+    const ys = new Float64Array(n + 1).fill(0.5);
+    const cv = new ds.Canvas({ width: 7, height: 1, xRange: [1e7, 1e7 + 1], yRange: [0, 1], backend: 'cpu' });
+    const agg = await cv.points(await ds.upload(xs, ys, null, { backend: 'cpu' }));
+    assert.deepEqual(Array.from(await agg.read()), [286, 286, 286, 285, 286, 286, 285]);
+  });
+
   test(`${entry}: cellAt and readCell`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const x = new Float64Array([0, 0.25, 0.75, 1]);
