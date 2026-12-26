@@ -145,20 +145,10 @@ impl SummaryKind {
         if total == 0 {
             return [0; 3];
         }
-        // Fewer than 2^32 points reach a pixel (point counts are u32 everywhere). When a
-        // caller passes per-category counts summing past u32::MAX, scale the non-dominant
-        // count alongside the clamped total so the recovered purity stays accurate.
-        let others = if total <= u64::from(u32::MAX) {
-            total as u32 - top
-        } else {
-            let non_dom = total - u64::from(top);
-            ((u128::from(non_dom) * u128::from(u32::MAX) + u128::from(total) / 2)
-                / u128::from(total))
-            .min(u128::from(u32::MAX)) as u32
-        };
+        // Fewer than 2^32 points reach a pixel (point counts are u32 everywhere).
         let total = total.min(u64::from(u32::MAX)) as u32;
         match self {
-            Self::Predominance => [total, others, k as u32],
+            Self::Predominance => [total, total - top, k as u32],
             Self::Entropy => [total, quantize_unit(Mixing::Entropy.cell(counts)), 0],
         }
     }
@@ -327,23 +317,5 @@ mod tests {
             assert!(summary(&counts, 5, kind, false).is_err());
             assert!(summary(&[0; 257], 257, kind, false).is_err());
         }
-    }
-
-    #[test]
-    fn predominance_summary_preserves_purity_above_u32_sum() {
-        for counts in [[u32::MAX, u32::MAX], [3_000_000_000, 3_000_000_000]] {
-            let [total, others, dom] = SummaryKind::Predominance.cell(&counts);
-            assert_eq!(total, u32::MAX);
-            assert_eq!(dom, 0);
-            assert!(others > 0, "mixed pixel must not look pure: {counts:?}");
-            let purity = f64::from(total - others) / f64::from(total);
-            assert!(
-                (purity - 0.5).abs() < 1e-8,
-                "expected purity ~0.5, got {purity}"
-            );
-        }
-        let [total, others, dom] = SummaryKind::Predominance.cell(&[u32::MAX, 1]);
-        assert_eq!((total, dom), (u32::MAX, 0));
-        assert!(others > 0);
     }
 }

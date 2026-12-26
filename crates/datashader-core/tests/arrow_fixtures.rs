@@ -181,6 +181,15 @@ fn uint64_above_i64_max_reads_as_float() {
     // Category codes still map out-of-range uint64 values to -1.
     let (codes, _) = ipc.codes(BYTES, "big").unwrap();
     assert_eq!(&*codes, &[-1, -1, 1, 2]);
+    // Midpoint neighbour: converting via f64 would double-round to 0x5f00_0000 instead of 0x5f00_0001.
+    let mid = (1u64 << 63) + (1u64 << 39) + 1;
+    let mut patched = BYTES.to_vec();
+    let val0 = BYTES.len() - 40;
+    patched[val0..val0 + 8].copy_from_slice(&mid.to_le_bytes());
+    let ipc = read_ipc(&patched).unwrap();
+    let f32s = ipc.column::<f32>(&patched, "big").unwrap();
+    assert_eq!(f32s[0].to_bits(), (mid as f32).to_bits());
+    assert_eq!(f32s[0].to_bits(), 0x5f00_0001);
 }
 
 #[test]

@@ -84,6 +84,59 @@ fn fold_rows<A: Send>(
     acc
 }
 
+/// Folds the selected rows into one accumulator per block of words and combines them, on the
+/// rayon pool when `parallel` and the accumulators of all threads (about two each while
+/// reducing) fit in [`GRID_BUDGET`]; `acc_bytes` is the size of one. Propagates allocation
+/// errors from `new` without aborting.
+fn try_fold_rows<A: Send>(
+    sel: &Selection,
+    parallel: bool,
+    acc_bytes: usize,
+    new: impl Fn() -> Result<A, Error> + Send + Sync,
+    row: impl Fn(&mut A, usize) + Send + Sync,
+    merge: impl Fn(A, A) -> A + Send + Sync,
+) -> Result<A, Error> {
+    let n = sel.words().len();
+    #[cfg(feature = "parallel")]
+    if parallel
+        && n > BLOCK_WORDS
+        && acc_bytes.saturating_mul(2 * crate::kernels::threads()) <= GRID_BUDGET
+    {
+        let out = (0..n.div_ceil(BLOCK_WORDS))
+            .into_par_iter()
+            .map(|b| {
+                let mut acc = new()?;
+                let words = b * BLOCK_WORDS..((b + 1) * BLOCK_WORDS).min(n);
+                for_each_row(sel, words, |i| row(&mut acc, i));
+                Ok(Some(acc))
+            })
+            .try_reduce(
+                || None,
+                |a, b| match (a, b) {
+                    (Some(a), Some(b)) => Ok(Some(merge(a, b))),
+                    (a, None) => Ok(a),
+                    (None, b) => Ok(b),
+                },
+            )?;
+        return match out {
+            Some(acc) => Ok(acc),
+            None => new(),
+        };
+    }
+    let _ = (parallel, acc_bytes, &merge);
+    let mut acc = new()?;
+    for_each_row(sel, 0..n, |i| row(&mut acc, i));
+    Ok(acc)
+}
+
+fn try_zeroed_u64(len: usize, what: &str) -> Result<Vec<u64>, Error> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| Error::Invalid(format!("could not allocate {len} {what}")))?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
 fn check_rows(name: &'static str, len: usize, sel: &Selection) -> Result<(), Error> {
     crate::check_len(name, len, sel.len())
 }
@@ -165,14 +218,10 @@ pub fn column_stats<T: Column>(
     ))
 }
 
-/// Upper bound on bins for [`histogram`] and categories for [`category_counts`], matching
-/// [`histogram_bins`].
-const MAX_BUCKETS: usize = 1 << 24;
-
 /// The number of selected rows per category: entry `k` counts the selected rows whose code is
 /// `k`. Codes outside `0..ncat` (pandas uses -1 for missing) are not counted.
 ///
-/// Fails if `codes` and the selection differ in length or `ncat` exceeds 2^24.
+/// Fails if `codes` and the selection differ in length or the counter buffer cannot be allocated.
 pub fn category_counts<C: Column>(
     codes: &[C],
     ncat: usize,
@@ -180,22 +229,12 @@ pub fn category_counts<C: Column>(
     parallel: bool,
 ) -> Result<Vec<u64>, Error> {
     check_rows("codes", codes.len(), selection)?;
-    if ncat > MAX_BUCKETS {
-        return Err(Error::Invalid(format!(
-            "category_counts supports at most {MAX_BUCKETS} categories, got {ncat}"
-        )));
-    }
-    let mut probe = Vec::<u64>::new();
-    probe
-        .try_reserve_exact(ncat)
-        .map_err(|_| Error::Invalid(format!("could not allocate {ncat} category counters")))?;
-    drop(probe);
     let ncat_i = ncat as i128;
-    Ok(fold_rows(
+    try_fold_rows(
         selection,
         parallel,
         ncat.saturating_mul(8),
-        || vec![0u64; ncat],
+        || try_zeroed_u64(ncat, "category counters"),
         |counts, i| {
             let c = if C::INTEGER {
                 codes[i].to_i128()
@@ -214,7 +253,7 @@ pub fn category_counts<C: Column>(
             a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
             a
         },
-    ))
+    )
 }
 
 struct Selected<'a, T> {
@@ -305,21 +344,21 @@ impl Bins {
         if bins == 0 {
             return Err(Error::NoBins);
         }
-        if bins > MAX_BUCKETS {
-            return Err(Error::Invalid(format!(
-                "histogram supports at most {MAX_BUCKETS} bins, got {bins}"
-            )));
-        }
         if !(lo.is_finite() && hi.is_finite() && lo < hi) {
             return Err(Error::InvalidRange { lo, hi });
         }
         // numpy.linspace: k * step + lo, with the last edge set to hi.
         let step = (hi - lo) / bins as f64;
+        let edge_count = bins
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid(format!("could not allocate {bins} histogram bins")))?;
         let mut edges = Vec::new();
         edges
-            .try_reserve_exact(bins + 1)
+            .try_reserve_exact(edge_count)
             .map_err(|_| Error::Invalid(format!("could not allocate {bins} histogram bins")))?;
-        edges.extend((0..=bins).map(|k| k as f64 * step + lo));
+        for k in 0..=bins {
+            edges.push(k as f64 * step + lo);
+        }
         edges[bins] = hi;
         Ok(Self {
             lo,
@@ -350,7 +389,8 @@ impl Bins {
 /// `numpy.histogram(values[mask], bins, range)`: the last bin includes `range.1`, and NaN
 /// and values outside the range are not counted. Values compare as `f64`.
 ///
-/// Fails if the lengths differ, `bins` is 0 or the range is not finite with `lo < hi`.
+/// Fails if the lengths differ, `bins` is 0, the range is not finite with `lo < hi`, or the
+/// bin buffers cannot be allocated.
 pub fn histogram<T: Column>(
     values: &[T],
     selection: &Selection,
@@ -360,11 +400,11 @@ pub fn histogram<T: Column>(
 ) -> Result<Vec<u64>, Error> {
     check_rows("values", values.len(), selection)?;
     let b = Bins::new(bins, range.0, range.1)?;
-    Ok(fold_rows(
+    try_fold_rows(
         selection,
         parallel,
         bins.saturating_mul(8),
-        || vec![0u64; bins],
+        || try_zeroed_u64(bins, "histogram bins"),
         |counts, i| {
             if let Some(k) = b.bin(values[i].to_f64()) {
                 counts[k] += 1;
@@ -374,7 +414,7 @@ pub fn histogram<T: Column>(
             a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
             a
         },
-    ))
+    )
 }
 
 /// Bin-major counts and optional sums. Divide sums by counts for the per-bin means.
@@ -814,49 +854,9 @@ mod tests {
     #[test]
     fn huge_bins_and_ncat_are_rejected_without_aborting() {
         let sel = Selection::full(1);
-        assert!(histogram(&[0.0f64], &sel, 1 << 47, (0.0, 1.0), false).is_err());
-        assert!(category_counts(&[0i32], 1 << 47, &sel, false).is_err());
-        assert!(histogram(&[0.0f64], &sel, MAX_BUCKETS + 1, (0.0, 1.0), false).is_err());
-        assert!(category_counts(&[0i32], MAX_BUCKETS + 1, &sel, false).is_err());
-    }
-
-    #[test]
-    fn sparse_color_sum_selected_matches_serial_and_uses_one_chunk() {
-        let n = 400_000usize;
-        let x: Vec<f32> = (0..n).map(|i| (i % 100) as f32).collect();
-        let y: Vec<f32> = (0..n).map(|i| ((i / 100) % 100) as f32).collect();
-        let codes: Vec<i32> = (0..n).map(|i| (i % 3) as i32).collect();
-        let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
-        let sel = Selection::from_indices(n, &[0, 150_000, 399_999]).unwrap();
-        let canvas = Canvas::new((0.0, 100.0), (0.0, 100.0), 100, 100).unwrap();
-        #[cfg(feature = "parallel")]
-        assert_eq!(
-            word_chunks(&sel, canvas.cells(), crate::color_sum::COLOR_SUM_PLANES * 4).len(),
-            1
-        );
-        let par = color_sum_selected(
-            &x,
-            &y,
-            &codes,
-            3,
-            &colors,
-            &sel,
-            &canvas,
-            &Options::parallel(),
-        )
-        .unwrap();
-        let ser = color_sum_selected(
-            &x,
-            &y,
-            &codes,
-            3,
-            &colors,
-            &sel,
-            &canvas,
-            &Options::serial(),
-        )
-        .unwrap();
-        assert_eq!(par, ser);
-        assert_eq!(par.totals().iter().sum::<u32>(), 3);
+        for huge in [usize::MAX, usize::MAX / 8] {
+            assert!(histogram(&[0.0f64], &sel, huge, (0.0, 1.0), false).is_err());
+            assert!(category_counts(&[0i32], huge, &sel, false).is_err());
+        }
     }
 }

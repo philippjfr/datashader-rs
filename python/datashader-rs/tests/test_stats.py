@@ -143,7 +143,7 @@ def test_errors():
 
 def test_huge_bins_and_ncat_raise_value_error():
     s = Selection.full(1)
-    with pytest.raises(ValueError, match="at most"):
+    with pytest.raises(ValueError, match="could not allocate"):
         histogram(np.zeros(1), s, 2**47, (0.0, 1.0))
-    with pytest.raises(ValueError, match="at most"):
+    with pytest.raises(ValueError, match="could not allocate"):
         category_counts(np.zeros(1, dtype=np.int32), 2**47, s)

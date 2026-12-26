@@ -771,7 +771,17 @@ impl Element for f64 {
 
 impl Element for f32 {
     fn convert(ty: &DataType, b: &[u8]) -> Option<Self> {
-        le_f64(ty, b).map(|v| v as f32)
+        match *ty {
+            DataType::Int {
+                bits: 64,
+                signed: false,
+            } => Some(u64::from_le_bytes(b.try_into().ok()?) as f32),
+            DataType::Int {
+                bits: 64,
+                signed: true,
+            } => Some(i64::from_le_bytes(b.try_into().ok()?) as f32),
+            _ => le_f64(ty, b).map(|v| v as f32),
+        }
     }
     const NULL: Self = f32::NAN;
     const NATIVE: DataType = DataType::Float { bits: 32 };
