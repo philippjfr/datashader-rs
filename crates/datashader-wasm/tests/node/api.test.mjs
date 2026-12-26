@@ -137,3 +137,8 @@ test('inline entry point needs no wasm file', async () => {
   p.free();
   assert.equal(inline.version(), JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).version);
 });
+
+test('allocation failure reports unoverflowed megabytes', () => {
+  assert.throws(() => new ds.Points(1e9, 'float64'), /could not allocate 7629 MB/);
+  assert.throws(() => new ds.Points(2e9, 'float32'), /could not allocate 7629 MB/);
+});

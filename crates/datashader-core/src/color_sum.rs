@@ -122,6 +122,7 @@ impl<'a> Accumulator<'a> {
         }
     }
 
+    #[cfg(feature = "parallel")]
     pub(crate) fn merge(mut self, other: Self) -> Self {
         self.out
             .iter_mut()

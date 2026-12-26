@@ -202,21 +202,34 @@ pub(crate) fn _parquet_codes(
     let bytes = data.as_slice()?;
     let chunks = chunks.as_array();
     let out = out.as_slice_mut()?;
-    let total: i64 = chunks.column(3).iter().sum();
-    if chunks.ncols() != 4 || total as usize != out.len() {
+    if chunks.ncols() != 4 {
+        return Err(PyValueError::new_err("chunks do not match the output"));
+    }
+    let total = chunks.column(3).iter().try_fold(0usize, |acc, &n| {
+        usize::try_from(n).ok().and_then(|n| acc.checked_add(n))
+    });
+    if total != Some(out.len()) {
         return Err(PyValueError::new_err("chunks do not match the output"));
     }
     let list: Vec<Chunk> = chunks
         .rows()
         .into_iter()
-        .map(|r| Chunk {
-            values: r[0] as usize,
-            values_len: r[1] as usize,
-            levels: (r[2] >= 0).then_some(r[2] as usize),
-            num_values: r[3] as usize,
-            ..Chunk::default()
+        .map(|r| {
+            let values = usize::try_from(r[0])
+                .map_err(|_| PyValueError::new_err("chunks do not match the output"))?;
+            let values_len = usize::try_from(r[1])
+                .map_err(|_| PyValueError::new_err("chunks do not match the output"))?;
+            let num_values = usize::try_from(r[3])
+                .map_err(|_| PyValueError::new_err("chunks do not match the output"))?;
+            Ok(Chunk {
+                values,
+                values_len,
+                levels: (r[2] >= 0).then_some(r[2] as usize),
+                num_values,
+                ..Chunk::default()
+            })
         })
-        .collect();
+        .collect::<PyResult<_>>()?;
     py.detach(|| {
         use rayon::prelude::*;
         let mut parts = Vec::with_capacity(list.len());

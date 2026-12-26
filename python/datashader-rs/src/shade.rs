@@ -251,9 +251,9 @@ fn layers(shape: &[usize]) -> PyResult<(usize, usize, usize)> {
 
 /// The array's data, copied only when it is not C-contiguous.
 fn slice<'a, T: numpy::Element + Copy>(a: &'a PyReadonlyArrayDyn<'_, T>) -> Cow<'a, [T]> {
-    match a.as_slice() {
-        Ok(s) => Cow::Borrowed(s),
-        Err(_) => Cow::Owned(a.as_array().iter().copied().collect()),
+    match a.is_c_contiguous().then(|| a.as_slice().ok()).flatten() {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(a.as_array().iter().copied().collect()),
     }
 }
 

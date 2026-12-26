@@ -276,3 +276,19 @@ def test_auto_strategy_follows_working_set():
     assert pick(*mid, *unit, 800, 600, "mean") == "grid_u8"
     # Serial calls keep grids while they fit the larger single-thread cache budget.
     assert pick(*uniform, *unit, 600, 600, "mean", parallel=False) == "grid_u8"
+
+
+def test_mixing_and_summary_fortran_order():
+    rng = np.random.default_rng(0)
+    c = rng.integers(0, 9, (3, 4, 3), dtype=np.uint32)
+    f = np.asfortranarray(c)
+    for measure in ("purity", "entropy"):
+        np.testing.assert_array_equal(
+            datashader_rs.mixing(f, measure),
+            datashader_rs.mixing(c, measure),
+        )
+    for kind in ("predominance", "entropy"):
+        np.testing.assert_array_equal(
+            datashader_rs.summary(f, kind),
+            datashader_rs.summary(c, kind),
+        )

@@ -145,6 +145,9 @@ impl Fold {
 
     #[inline(always)]
     fn add(&mut self, cell: usize, count: u32) {
+        if count == 0 {
+            return;
+        }
         let s = &mut self.scratch[cell];
         if *s == 0 {
             self.touched.push(cell as u32);
