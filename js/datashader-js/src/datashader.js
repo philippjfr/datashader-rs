@@ -325,11 +325,14 @@ function isNarrowInt(a) {
   );
 }
 
+const INT32_MIN_BIG = -0x80000000n;
+const INT32_MAX_BIG = 0x7fffffffn;
+
 /**
  * Copy category codes from `src[start..end]` into `dst` starting at `offset`.
  * Narrow integer typed arrays take the fast `TypedArray#set` path; wider inputs map any
- * value that cannot fit losslessly in int32 (NaN, non-integers, < -2^31, >= 2^31) to -1
- * so narrowing never wraps missing codes into `[0, ncat)`.
+ * value that cannot fit losslessly in int32 (NaN, non-integers, < -2^31, >= 2^31, non-numbers)
+ * to -1 so narrowing never wraps missing codes into `[0, ncat)`.
  * @param {CategoryCodes} src
  * @param {Int32Array} dst
  * @param {number} [offset=0]
@@ -344,8 +347,14 @@ function writeCategoryCodes(src, dst, offset = 0, start = 0, end = src.length) {
   }
   for (let i = start, j = offset; i < end; i++, j++) {
     const v = src[i];
-    const c = v | 0;
-    dst[j] = c === v ? c : -1;
+    if (typeof v === 'number') {
+      const c = v | 0;
+      dst[j] = c === v ? c : -1;
+    } else if (typeof v === 'bigint') {
+      dst[j] = v >= INT32_MIN_BIG && v <= INT32_MAX_BIG ? Number(v) : -1;
+    } else {
+      dst[j] = -1;
+    }
   }
 }
 

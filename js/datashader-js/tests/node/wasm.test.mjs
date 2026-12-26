@@ -21,20 +21,17 @@ function data(n, seed = 1) {
 
 const same = (a, b) => assert.deepEqual(Array.from(a).map(String), Array.from(b).map(String));
 
-// WASM bins in float64 and the JS backends in float32, so a point within float32 rounding of
-// an interior pixel edge can land one pixel apart (range inclusion is identical). Each such
-// point changes two cells; totals are unchanged.
-function nearlySame(a, b, agg, maxMoved = 5) {
-  const tol = agg === 'sum' || agg === 'mean' ? 1e-5 : 0;
+// WASM float32 points use Canvas::browser, the same float32 binning rule as JS CPU.
+// Occupancy, counts and min/max must agree on every cell; sum/mean may differ only by
+// float64 summation rounding across accumulation order.
+function nearlySame(a, b, agg) {
+  const tol = agg === 'sum' || agg === 'mean' ? 1e-6 : 0;
   let bad = 0;
   for (let i = 0; i < a.length; i++) {
     const ok = Object.is(a[i], b[i]) || Math.abs(a[i] - b[i]) <= tol * Math.abs(b[i]);
     if (!ok) bad++;
   }
-  assert.ok(bad <= 2 * maxMoved, `${agg}: ${bad} cells differ`);
-  if (agg === 'count' || agg === 'count_cat') {
-    assert.equal(a.reduce((s, t) => s + t, 0), b.reduce((s, t) => s + t, 0), `${agg} total`);
-  }
+  assert.equal(bad, 0, `${agg}: ${bad} cells differ`);
 }
 
 async function compareWithCpu(ds) {

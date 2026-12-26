@@ -187,6 +187,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private aggregate: Aggregate | null = null
   private histogram: Awaited<ReturnType<typeof ds.uploadHistogram>> | null = null
   private histogram_ncat = 1
+  private histogram_names: string[] | null = null
   private bars: Bars | null = null
   private bar_extent: {start: number, end: number} | null = null
   private agg_key: string | null = null
@@ -608,6 +609,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.server) {
       this.histogram?.destroy()
       this.histogram = null
+      this.histogram_names = null
       // Resident points are not used in server mode; free them, and upload again on return.
       this.points?.destroy()
       this.points = null
@@ -672,9 +674,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
   }
 
-  // Integer codes and the number of categories. Python sends codes; string columns (from a
-  // JS-side change or a stream of names) are mapped through `categories`.
-  private category_codes(): {codes: CategoryCodes, ncat: number} {
+  // Integer codes, category count and names. Python sends codes; string columns (from a
+  // JS-side change or a stream of names) are mapped through `categories` (or sorted labels).
+  private category_codes(): {codes: CategoryCodes, ncat: number, names: string[] | null} {
     const {category, categories} = this.model
     const col = category == null ? null : this.model.source.get_column(category)
     if (col == null) {
@@ -682,10 +684,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     if (col.length > 0 && typeof col[0] == "string" && categories == null) {
       const names = [...new Set(Array.from(col as ArrayLike<string>))].sort()
-      return {codes: to_codes(col, names), ncat: Math.max(names.length, 1)}
+      return {codes: to_codes(col, names), ncat: Math.max(names.length, 1), names}
     }
     const codes = to_codes(col, categories)
-    return {codes, ncat: Math.max(categories?.length ?? max_code(codes) + 1, 1)}
+    return {codes, ncat: Math.max(categories?.length ?? max_code(codes) + 1, 1), names: categories}
   }
 
   // The cell of the kept aggregate under screen point (sx, sy). The aggregate is the one drawn
@@ -1025,7 +1027,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const i = Math.min(bins-1, Math.floor((x-xr[0])/step))
     const counts = Array.from({length: ncat}, (_, j) => data[i*ncat+j])
     const end = i == bins-1 ? xr[1]+"]" : (xr[0]+(i+1)*step)+")"
-    return {x, i, counts, interval: "["+(xr[0]+i*step)+", "+end}
+    const names = this.model.category == null
+      ? null
+      : (this.model.categories ?? bars.names ?? Array.from({length: ncat}, (_, j) => String(j)))
+    return {x, i, counts, names, interval: "["+(xr[0]+i*step)+", "+end}
   }
 
   private paint_histogram(ctx: Context2d): void {
@@ -1066,7 +1071,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {bins, ncat} = bars
     const {cmap} = this.shade_options()
     const palette = typeof cmap == "string" ? ds.CMAPS[cmap] : cmap
-    const colors = model.category != null ? this.color_key_rgb(ncat) : [palette?.[Math.floor(palette.length*0.65)]]
+    const colors = model.category != null ? this.color_key_rgb(ncat, model.categories ?? bars.names ?? null) : [palette?.[Math.floor(palette.length*0.65)]]
     const dx = (bars.xr[1]-bars.xr[0])/bins
     ctx.save()
     ctx.globalAlpha = model.alpha/255
@@ -1103,9 +1108,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (this.data_dirty || this.histogram == null) {
         this.histogram?.destroy()
         this.histogram = null
+        this.histogram_names = null
         this.data_dirty = false
         const cat = model.category == null ? null : this.category_codes()
         const ncat = cat?.ncat ?? 1
+        const names = cat?.names ?? null
         const categories = cat == null ? null : Int32Array.from(cat.codes)
         const weights = model.values == null ? null : Float64Array.from(this.column(model.values))
         const backend = this.fallback_pending ? "wasm" : this.backend
@@ -1113,6 +1120,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         if (this.torn_down || this.server) { h.destroy(); return }
         this.histogram = h
         this.histogram_ncat = ncat
+        this.histogram_names = names
         this.gpu = h.backend == "webgpu"
         model.active_backend = h.backend
         this.stats.uploads++
@@ -1123,7 +1131,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.stale++
         return
       }
-      this.bars = {xr, bins, data, ncat: this.histogram_ncat}
+      this.bars = {xr, bins, data, ncat: this.histogram_ncat, names: this.histogram_names}
       this.stats.aggregations++
       this.stats.frames++
       this.last_key = key
@@ -1435,10 +1443,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // The categories' colours as [r, g, b], what a colour-sum frame is summed with; null for a
   // color_key that does not name every category, which shading reports.
-  private color_key_rgb(ncat: number): ds.RGB[] | null {
+  private color_key_rgb(ncat: number, names: string[] | null = null): ds.RGB[] | null {
     const {colorKey, categoryNames} = this.shade_options()
     try {
-      return ds.resolveColorKey(colorKey ?? null, ncat, categoryNames ?? this.model.categories)
+      return ds.resolveColorKey(colorKey ?? null, ncat, names ?? categoryNames ?? this.model.categories)
     } catch {
       return null
     }
@@ -1619,7 +1627,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       if (this.model.histogram && aggregate.data != null) {
         const {width: bins, xRange: xr, yRange: yr, data} = aggregate
         const ncat = aggregate.ncat > 0 ? aggregate.ncat : Math.max(1, Math.floor(aggregate.height / 2))
-        this.bars = {xr, bins, data, ncat}
+        this.bars = {xr, bins, data, ncat, names: this.model.categories}
         this.stats.frames++
         this.note_drawn({xr, yr}, id)
       }
@@ -2972,21 +2980,37 @@ function rows(col: Arrayable<unknown>, start: number, end: number): ArrayLike<un
   return Array.prototype.slice.call(col, start, end)
 }
 
-// Integer codes for a category column: int arrays as they are, labels through `names`
-// (unknown ones get -1, which is not counted), other numbers converted.
+const INT32_MIN_BIG = -0x80000000n
+const INT32_MAX_BIG = 0x7fffffffn
+
+function to_int32_code(v: unknown): number {
+  if (typeof v == "number") {
+    const c = v | 0
+    return c === v ? c : -1
+  }
+  if (typeof v == "bigint") {
+    return v >= INT32_MIN_BIG && v <= INT32_MAX_BIG ? Number(v) : -1
+  }
+  return -1
+}
+
+// Integer codes for a category column: narrow int arrays as they are, labels through `names`
+// (unknown ones get -1, which is not counted), wider numeric arrays normalized losslessly to
+// int32 (out-of-range, non-integer or non-finite values get -1 before narrowing).
 export function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
-  if (is_int_array(col)) {
+  if (is_narrow_int_array(col)) {
     return col
   }
   if (col.length > 0 && typeof col[0] == "string") {
     const index = new Map((names ?? []).map((name, i) => [name, i]))
     return Int32Array.from(col as ArrayLike<string>, (v) => index.get(v) ?? -1)
   }
-  // Plain number lists, float arrays and int64 (BigInt64Array) columns.
-  return Int32Array.from(col as ArrayLike<number | bigint>, (v) => {
-    const k = Number(v)
-    return Number.isFinite(k) ? k : -1
-  })
+  // Plain number lists, float arrays, Uint32Array and int64 (BigInt64Array/BigUint64Array) columns.
+  const out = new Int32Array(col.length)
+  for (let i = 0; i < col.length; i++) {
+    out[i] = to_int32_code(col[i])
+  }
+  return out
 }
 
 export function max_code(codes: CategoryCodes): number {
@@ -2995,9 +3019,9 @@ export function max_code(codes: CategoryCodes): number {
   return hi
 }
 
-function is_int_array(a: unknown): a is CategoryCodes {
-  return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Int16Array ||
-    a instanceof Uint16Array || a instanceof Int32Array || a instanceof Uint32Array
+function is_narrow_int_array(a: unknown): a is CategoryCodes {
+  return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Uint8ClampedArray ||
+    a instanceof Int16Array || a instanceof Uint16Array || a instanceof Int32Array
 }
 
 // Whether the view lies within region (x0, x1, y0, y1).

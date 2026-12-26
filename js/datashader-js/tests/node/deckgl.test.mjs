@@ -81,7 +81,106 @@ test('_loadData validates before recording state.columns', () => {
   assert.throws(() => layer._loadData(), /category has 1 rows and x 2/);
   layer.props = { ...layer.props, data: { x: vx, y: vy, c: shortCats } };
   assert.throws(() => layer._loadData(), /category has 1 rows and x 2/);
+
+  // Same for category counts exceeding MAX_CATEGORIES (derived or explicit names).
+  const validCols = layer.state.columns;
+  const wideDerived = Int32Array.of(0, 256);
+  layer.props = { x: 'x', y: 'y', category: 'c', categories: null, coordinates: 'cartesian', data: { x: vx, y: vy, c: wideDerived } };
+  assert.throws(() => layer._loadData(), /ncat.*257/);
+  assert.equal(layer.state.columns, validCols);
+  layer.props = { ...layer.props, data: { x: vx, y: vy, c: wideDerived } };
+  assert.throws(() => layer._loadData(), /ncat.*257/);
+  assert.equal(layer.state.columns, validCols);
+
+  const tooManyNames = Array.from({ length: 257 }, (_, i) => `c${i}`);
+  const okCodes = Int32Array.of(0, 1);
+  layer.props = { x: 'x', y: 'y', category: 'c', categories: tooManyNames, coordinates: 'cartesian', data: { x: vx, y: vy, c: okCodes } };
+  assert.throws(() => layer._loadData(), /ncat.*257/);
+  assert.equal(layer.state.columns, validCols);
+  layer.props = { ...layer.props, data: { x: vx, y: vy, c: okCodes } };
+  assert.throws(() => layer._loadData(), /ncat.*257/);
+  assert.equal(layer.state.columns, validCols);
   assert.deepEqual(setDataCalls, [5]);
+});
+
+test('_loadData normalizes wide out-of-range category codes to -1 before deriving ncat or aggregating', async () => {
+  const Layer = makeStubLayerClass();
+  const view = { width: 1, height: 1, xRange: [0, 1], yRange: [0, 1] };
+  const x = Float64Array.of(0.5, 0.5);
+  const y = Float64Array.of(0.5, 0.5);
+  const cases = [
+    ['Float64Array 2^32', Float64Array.of(4294967296, 1)],
+    ['Float64Array -(2^32)+1', Float64Array.of(-4294967295, 1)],
+    ['BigInt64Array 2^32', BigInt64Array.of(4294967296n, 1n)],
+    ['BigInt64Array -(2^32)+1', BigInt64Array.of(-4294967295n, 1n)],
+    ['Uint32Array 2^31', Uint32Array.of(0x80000000, 1)],
+    ['plain array non-int', [1.5, 1]],
+    ['plain array NaN', [NaN, 1]],
+    ['plain array null', [null, 1]],
+  ];
+
+  await withImageData(async () => {
+    for (const categories of [['a', 'b'], null]) {
+      for (const [label, col] of cases) {
+        const layer = new Layer({
+          x: 'x',
+          y: 'y',
+          category: 'c',
+          categories,
+          coordinates: 'cartesian',
+          agg: 'count_cat',
+          backend: 'cpu',
+          data: { x, y, c: col },
+        });
+        layer.initializeState();
+        layer._clearFrame = () => {};
+        layer._present = (source) => source;
+        layer._release = () => {};
+        try {
+          layer._loadData();
+          assert.equal(layer.state.engine.data.ncat, 2, `${label} (categories=${categories})`);
+          assert.deepEqual(Array.from(layer.state.engine.data.categories), [-1, 1], `${label} (categories=${categories})`);
+          await waitFrame(layer.state.engine, () => {
+            layer.state.engine.setOptions({ backend: 'cpu', agg: 'count_cat', categories, color_baseline: 1 });
+            layer.state.engine.setView(view);
+          });
+          assert.deepEqual(
+            Array.from(layer.state.engine.aggregate.data),
+            [0, 1],
+            `${label} (categories=${categories})`,
+          );
+        } finally {
+          layer.state.engine.destroy();
+        }
+      }
+    }
+
+    // Narrow integer fast path preserves the typed array reference, and string labels map by sorted names.
+    const narrow = Uint8Array.of(0, 1);
+    const layer = new Layer({
+      x: 'x',
+      y: 'y',
+      category: 'c',
+      categories: null,
+      coordinates: 'cartesian',
+      data: { x, y, c: narrow },
+    });
+    layer.initializeState();
+    layer._clearFrame = () => {};
+    try {
+      layer._loadData();
+      assert.equal(layer.state.engine.data.categories, narrow);
+      assert.equal(layer.state.engine.data.ncat, 2);
+
+      layer.props = { ...layer.props, data: { x, y, c: ['b', 'a'] } };
+      layer._loadData();
+      assert.deepEqual(layer.state.engine.data.names, ['a', 'b']);
+      assert.deepEqual(Array.from(layer.state.engine.data.categories), [1, 0]);
+      assert.equal(layer.state.engine.data.ncat, 2);
+    } finally {
+      layer.state.engine.destroy();
+    }
+  });
 });
 
 test('selection errors from gestures, selectionGeometry prop and Escape reach onError', async () => {
