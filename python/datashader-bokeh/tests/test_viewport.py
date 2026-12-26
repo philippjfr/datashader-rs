@@ -693,8 +693,8 @@ def test_zoom_into_region_is_invisible_and_local(browser, app_url, agg, backend)
             assert server_agg == pg.evaluate(AGG_JS)
             assert (diff == 0).all()
         else:
-            # WASM bins with core's float64 rule; WebGPU shades count_cat on the GPU and rounds
-            # some colours 1/255 away.
+            # WebGPU may move a point within rounding of a cell edge and shades count_cat on the
+            # GPU, which rounds some colours 1/255 away from the CPU shading of the server aggregate.
             assert (diff > 1).mean() < 1e-3
 
         # Pans and zooms inside the region are aggregated here without a request.

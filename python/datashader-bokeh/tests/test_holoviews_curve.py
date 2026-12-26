@@ -136,8 +136,7 @@ def test_datetime_x_and_nan_gaps(session_doc):
 
 @needs_rs
 def test_parquet_source_reads_only_visible_row_groups(session_doc, tmp_path):
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     n = 50_000
     x = np.linspace(0.0, 1000.0, n, dtype=np.float64)
     y = np.sin(x * 0.1) + 0.2 * np.cos(x * 3.0)
@@ -329,8 +328,7 @@ def test_browser_zoom_replaces_line_with_denser_one_and_threshold_fallback(brows
 @needs_rs
 def test_holomap_distinct_parquet_files_both_directions(session_doc, tmp_path):
     # HoloMap with per-frame Parquet sources must render and serve the active frame's file.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     frames = {}
     for i in range(2):
         x = np.arange(128.0, dtype=np.float64)
@@ -365,8 +363,7 @@ def test_holomap_distinct_parquet_files_both_directions(session_doc, tmp_path):
 @needs_rs
 def test_streamed_parquet_straddling_windows_gaps_and_bounded_extras(tmp_path):
     # Batch boundaries must not drop segments, join across gaps, or over-read extras.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     n = 10_240
     x = np.arange(n, dtype=np.float64)
     y = np.sin(x)
@@ -424,8 +421,7 @@ def test_streamed_parquet_straddling_windows_gaps_and_bounded_extras(tmp_path):
 @needs_rs
 def test_minmax_preserves_viewport_edges_and_hover_alignment(tmp_path):
     # MinMax must not leave viewport edges blank on flat or non-monotone edge bins.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     n = 10_240
     x = np.arange(n, dtype=np.float64)
     hover = np.arange(n, dtype=np.int64) * 7
@@ -726,8 +722,7 @@ def test_browser_invert_axes_queries_y_range(browser, tmp_path):
 def test_mixed_holomap_inmemory_and_parquet_both_orders(session_doc, tmp_path):
     # Mixed HoloMap (small in-memory frame + Parquet frame) must not inherit
     # the other frame's Parquet source in either frame order, without needing source=None.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     x = np.arange(100.0, dtype=np.float64)
     p = tmp_path / "mixed.parquet"
     rs.write_parquet(p, x, x + 101.0, names=("x", "y"), order="none")
@@ -790,8 +785,7 @@ def test_mixed_holomap_inmemory_and_parquet_both_orders(session_doc, tmp_path):
 @needs_rs
 def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
     # The MinMax edge-preserving adapter never connects finite points across a NaN.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     x = np.arange(5.0, dtype=np.float64)
     y = np.array([0.0, 1.0, np.nan, 3.0, 4.0], dtype=np.float64)
     mem = CurveDataSource({"x": x, "y": y}, "x", "y")
@@ -840,8 +834,7 @@ def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
 def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
     # Boundary NaNs must not retain batch arrays; streamed Parquet must match
     # unsplit exactly across concentrated gaps, uneven row groups, and all 4 algorithms.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     n = 10_240
     x = np.arange(n, dtype=np.float64)
 
@@ -911,8 +904,7 @@ def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
 def test_descending_curve_falls_back_cleanly_after_register(session_doc, tmp_path):
     # Registering DatashaderCurvePlot must not break existing large descending/unsorted
     # in-memory curves; raw kernels and explicit unsorted Parquet remain strict.
-    import datashader_rs as rs
-
+    rs = pytest.importorskip("datashader_rs")
     n = 100_001
     x_desc = np.arange(n, 0, -1, dtype=np.float64)
     y = np.sin(x_desc * 0.01)

@@ -13,6 +13,7 @@ Needs `datashader_rs`: installed into the environment (`pixi run build`). DATASH
 """
 
 import base64
+import os
 import sys
 import textwrap
 from pathlib import Path
@@ -30,7 +31,12 @@ FIXTURES = REPO / "tests" / "fixtures" / "parity"
 sys.path.insert(0, str(FIXTURES))
 import parity  # noqa: E402
 
-pytestmark = pytest.mark.datashader_rs
+try:
+    import datashader_rs  # noqa: F401
+except ImportError:
+    if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+        raise
+    pytest.skip("datashader_rs is not built (pixi run build)", allow_module_level=True)
 
 # count_cat_sums: count_cat with the server sending colour sums (server_color_sum_categories=1).
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "count_cat_sums"]
