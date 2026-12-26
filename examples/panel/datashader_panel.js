@@ -156,7 +156,7 @@ export function render({ model, el }) {
         canvas2d.getContext('2d').putImageData(res.image, 0, 0);
         spreadPx = res.px;
       }
-      window.__dsLast = { agg, xRange: a.xRange, yRange: a.yRange, dropped: a.dropped };
+      window.__dsLast = { agg, xRange: a.xRange, yRange: a.yRange };
       const used = state.pts.backend;
       const parts = [
         `backend ${used}`,
@@ -166,7 +166,6 @@ export function render({ model, el }) {
       ];
       if (spreadPx !== null && model.spread !== 'none') parts.push(`spread px ${spreadPx}`);
       if (upload_ms) parts.push(`upload ${upload_ms.toFixed(0)} ms`);
-      if (a.dropped) parts.push(`${a.dropped} dropped updates`);
       if (recovery.note) parts.push(recovery.note);
       model.status = parts.join(' | ');
       model.used_backend = used;
@@ -193,14 +192,13 @@ export function render({ model, el }) {
   // Called from a failed frame or from the shared device's loss listener. Both may fire for
   // the same loss, so losses are keyed by the context generation to be counted once.
   let lastLossGeneration = -1;
-  function handleLoss(reason, message, generation = null) {
+  function handleLoss(reason, message, generation) {
     if (state.destroyed) return;
-    const gen = generation ?? -2;
-    if (gen === lastLossGeneration) {
+    if (generation === lastLossGeneration) {
       state.pending = true;
       return;
     }
-    lastLossGeneration = gen;
+    lastLossGeneration = generation;
     recovery.lastReason = reason;
     const now = performance.now();
     recovery.losses = recovery.losses.filter((t) => now - t < LOSS_WINDOW_MS);
@@ -216,16 +214,14 @@ export function render({ model, el }) {
         if (state.destroyed || name === recovery.fallback) return;
         recovery.fallback = name;
         recovery.note = `WebGPU device lost (reason: ${reason}), switched to ${name.toUpperCase()}`;
-        state.pending = true;
-        if (!state.busy) draw();
+        draw();
       });
     } else {
       recovery.note = `WebGPU device lost (reason: ${reason}), recovered`;
     }
     console.warn(recovery.note, message);
     // Redraw: re-uploads (new device on the GPU path, the fallback backend after the limit).
-    state.pending = true;
-    if (!state.busy) draw();
+    draw();
   }
 
   function scheduleSync() {
@@ -302,7 +298,7 @@ export function render({ model, el }) {
   model.on(['agg', 'how', 'cmap', 'color_key', 'spread', 'spread_px', 'spread_shape', 'spread_how', 'dynspread_threshold', 'dynspread_max_px', 'canvas_width', 'canvas_height', 'background', 'backend', 'data_version'], draw);
 
   // Test hook: the last aggregate and a resident-points re-dispatch entry point.
-  window.__ds = { recovery, module: { Canvas, onDeviceLost, DeviceLostError, forceDeviceLoss, upload, shade, shadeWithInfo, readSpreadPx, normalize, gpuInfo, gpuStats, shadeToCanvas, shadeGpuToImageData }, canvas, get points() { return state.pts; }, get canvases() { return { canvas2d, canvasGpu }; }, draw };
+  window.__ds = { recovery, module: { Canvas, onDeviceLost, DeviceLostError, forceDeviceLoss, upload, shadeWithInfo, readSpreadPx, gpuInfo, gpuStats, shadeToCanvas }, canvas, get points() { return state.pts; }, get canvases() { return { canvas2d, canvasGpu }; }, draw };
 
   model.on('remove', () => {
     state.destroyed = true;

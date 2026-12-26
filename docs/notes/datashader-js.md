@@ -23,8 +23,6 @@ pixi run test-js-node     # Node tests of the CPU and WASM backends
 pixi run typecheck-js
 pixi run test-panel       # examples/panel suite (slow Pyodide tests deselected; -m slow after build-pyodide-panel)
 pixi run app              # panel serve examples/panel/app.py --port 5077
-pixi run lint-js
-pixi run lint-panel
 pixi run python benchmarks/browser/bench.py            # browser timings
 pixi run python benchmarks/browser/bench_gpu_shade.py  # per-frame GPU vs CPU shade, up to 2e7 points
 pixi run gen-cmaps                                     # regenerate src/cmaps.js

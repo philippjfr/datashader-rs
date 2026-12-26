@@ -25,9 +25,9 @@ svc, names, (x0, x1, y0, y1), origin = service()
 args = {k: v[0].decode() for k, v in curdoc().session_context.request.arguments.items()}
 
 
-def arg(name, default):
-    v = args.get(name)
-    return default if v is None else None if v == "none" else int(float(v))
+def int_arg(name):
+    v = args[name]
+    return None if v == "none" else int(float(v))
 
 
 fig = figure(
@@ -39,6 +39,15 @@ fig = figure(
     active_scroll="wheel_zoom",
     background_fill_color="black",
 )
+caps = {
+    prop: int_arg(key)
+    for key, prop in (
+        ("sums", "server_color_sum_categories"),
+        ("max_px", "max_server_pixels"),
+        ("max_bytes", "max_server_bytes"),
+    )
+    if key in args
+}
 r = DatashaderRenderer(
     aggregation="server",
     x="x",
@@ -52,9 +61,7 @@ r = DatashaderRenderer(
     data_bounds=(x0, x1, y0, y1),
     server_pixel_ratio=None,
     backend=args.get("backend", "auto"),
-    server_color_sum_categories=arg("sums", 8),
-    max_server_pixels=arg("max_px", 4_000_000),
-    max_server_bytes=arg("max_bytes", 64 * 2**20),
+    **caps,
 )
 r.on_aggregate_request(svc.handle)
 r.on_hover_request(svc.nearest_rows, cells=svc.cell_counts)

@@ -20,7 +20,6 @@ another checkout's ``datashader_bokeh`` (its ``python/datashader-bokeh/src``) fo
 import argparse
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
@@ -31,16 +30,19 @@ from pathlib import Path
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
-REPO = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
-sys.path[:0] = [str(REPO / "tests"), str(TESTS)]
+sys.path[:0] = [str(HERE), str(REPO / "tests"), str(TESTS)]
 
-from browser_utils import GPU_ARGS
+from _common import set_view
+
+from browser_utils import GPU_ARGS, free_port
 from helpers import HELPER_JS
 
 SETUP = """
 import json, resource, sys
-sys.path[:0] = [{src}{tests!r}]
+sys.path[:0] = [{src}{here!r}, {tests!r}]
 import pyviz_comms
 
 SIZES = []
@@ -56,27 +58,15 @@ for _cls in {{pyviz_comms.Comm, *pyviz_comms.Comm.__subclasses__()}}:
         _cls.send = _recording(vars(_cls)["send"])
 
 import holoviews as hv
-import numpy as np
-import pandas as pd
 import panel as pn
 import datashader_bokeh.holoviews as dsh
+from _common import make_clusters
 
 pn.extension()
 hv.extension("bokeh")
 dsh.register()
-rng = np.random.default_rng(5)
 N = {rows}
-centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-# Made in chunks, so that the kernel's peak RSS is the plot's rather than the data's temporaries.
-idx = rng.integers(0, 3, N).astype(np.int8)
-scale = np.array([0.5, 0.35, 0.25])
-x, y = np.empty(N), np.empty(N)
-for start in range(0, N, 1 << 20):
-    i = idx[start : start + (1 << 20)]
-    z = rng.normal(0, 1, (len(i), 2)) * scale[i, None] + centers[i]
-    x[start : start + len(i)], y[start : start + len(i)] = z[:, 0], z[:, 1]
-df = pd.DataFrame({{"x": x, "y": y, "cat": pd.Categorical.from_codes(idx, ["a", "b", "c"])}}, copy=False)
-del x, y, z, idx
+df = make_clusters(N)
 el = hv.Points(df, ["x", "y"], ["cat"]).opts(
     color="cat", width=500, height=400, xlim=(-4, 4), ylim=(-3, 4), tools=["box_select"],
     server_threshold=N // 4, datashade_threshold=10_000, points_threshold=300, hybrid_options={hybrid},
@@ -109,6 +99,7 @@ def notebook(rows, budget, src=None):
     cells = [
         SETUP.format(
             src=f"{str(src)!r}, " if src else "",
+            here=str(HERE),
             tests=str(TESTS),
             rows=rows,
             hybrid=hybrid,
@@ -145,14 +136,6 @@ def run_cell(page, i):
     page.keyboard.press("Shift+Enter")
 
 
-def set_view(page, xr, yr):
-    page.evaluate(
-        """([xr, yr]) => { const {view} = window.__ds()
-          view.frame.x_range.setv({start: xr[0], end: xr[1]}); view.frame.y_range.setv({start: yr[0], end: yr[1]}) }""",
-        [list(xr), list(yr)],
-    )
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jupyter", required=True)
@@ -172,9 +155,7 @@ def main():
     args = ap.parse_args()
     if args.rows > 10_000_000:
         sys.exit("at most 1e7 rows on this machine")
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     work = Path(tempfile.mkdtemp(prefix="hv_hybrid_nb"))
     (work / "check.ipynb").write_text(json.dumps(notebook(args.rows, args.budget, args.src)))
     env = dict(os.environ, JUPYTER_PATH=str(Path(sys.prefix) / "share" / "jupyter"))

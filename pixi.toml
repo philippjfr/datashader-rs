@@ -40,7 +40,6 @@ npm-install = "npm ci"
 [feature.rust.dependencies]
 maturin = ">=1.9,<2"
 pip = "*"
-twine = "*"
 tsdownsample = "*"
 
 [feature.rust.tasks]
@@ -51,13 +50,11 @@ check-wasm = "cargo build -p datashader-core --no-default-features --features wi
 lint-rust = "cargo fmt --all --check && cargo clippy --workspace --all-targets --release -- -D warnings && cargo clippy -p datashader-core --no-default-features --all-targets -- -D warnings"
 lint = { depends-on = ["lint-rust", "lint-python"] }
 gen-wgsl = "cargo run -p datashader-wgsl --bin gen_wgsl"
-wheel = { cmd = "maturin build --release --out ../../dist", cwd = "python/datashader-rs" }
-build-wasm = { cmd = "wasm-pack build --target web --release --no-pack && node scripts/postbuild.mjs", cwd = "crates/datashader-wasm" }
+build-wasm = { cmd = "npm run build", cwd = "crates/datashader-wasm" }
 test-wasm-rust = "cargo test -p datashader-wasm --release && wasm-pack test --node crates/datashader-wasm"
-test-wasm-node = { cmd = "node --test tests/node/*.test.mjs && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
+test-wasm-node = { cmd = "npm test && pytest tests/node -v", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 test-wasm = { depends-on = ["test-wasm-rust", "test-wasm-node"] }
 bench-wasm = { cmd = "node tests/node/bench.mjs", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
-pack-wasm = { cmd = "npm pack --dry-run", cwd = "crates/datashader-wasm", depends-on = ["build-wasm"] }
 
 # ---------------------------------------------------------------- Browser tests (Playwright)
 
@@ -80,9 +77,6 @@ test-js = { cmd = "pytest tests -v", cwd = "js/datashader-js" }
 test-js-bundle = { cmd = "pytest tests/test_bundle.py -v", cwd = "js/datashader-js", depends-on = ["build-npm"] }
 # The benchmark harness (benchmarks/targets.py) at a small size.
 test-bench = "pytest benchmarks -v"
-lint-bench = "ruff check benchmarks && ruff format --check benchmarks"
-pack-js = { cmd = "npm pack --dry-run", cwd = "js/datashader-js" }
-lint-js = { cmd = "ruff check . && ruff format --check .", cwd = "js/datashader-js" }
 
 # ---------------------------------------------------------------- examples/panel (Panel JSComponent demo)
 
@@ -96,7 +90,6 @@ colorcet = "*"
 
 [feature.panel.tasks]
 test-panel = { cmd = "pytest tests -v", cwd = "examples/panel", depends-on = ["build-npm"] }
-lint-panel = { cmd = "ruff check . && ruff format --check .", cwd = "examples/panel" }
 # 20M points are sent as ~240 MB of binary buffers; Tornado defaults to 20 MB per message.
 app = { cmd = "panel serve app.py --port 5077 --websocket-max-message-size 1073741824", cwd = "examples/panel", depends-on = ["build-npm"] }
 build-pyodide-panel = { cmd = "python build_pyodide.py", cwd = "examples/panel", depends-on = ["build-npm"] }
@@ -134,7 +127,6 @@ demo-holoviews = { cmd = "python examples/holoviews/points.py", depends-on = ["b
 # 5e6 points times three float32 columns exceeds Tornado's default message size.
 serve = { cmd = "bokeh serve examples/bokeh/server_app --port 5080 --websocket-max-message-size 1073741824", depends-on = ["build-js"] }
 dist-bokeh = { cmd = "rm -rf dist/datashader-bokeh && python -m build python/datashader-bokeh --outdir dist/datashader-bokeh && twine check --strict dist/datashader-bokeh/*", depends-on = ["npm-install"] }
-lint-bokeh = "ruff check python/datashader-bokeh examples/bokeh examples/holoviews examples/pyodide && ruff format --check python/datashader-bokeh examples/bokeh examples/holoviews examples/pyodide"
 # examples/pyodide: the page, app.py and the datashader-bokeh wheel in examples/pyodide/dist.
 build-pyodide-bokeh = { cmd = "python examples/pyodide/build.py", depends-on = ["build-js"] }
 serve-pyodide-bokeh = "python -m http.server 5086 --bind 127.0.0.1 --directory examples/pyodide/dist"

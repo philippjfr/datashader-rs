@@ -4,8 +4,6 @@ Usage:
     scripts/browser-lock.sh --exclusive scripts/to.sh 180 pixi run python benchmarks/bokeh/bench_curve.py
 """
 
-from __future__ import annotations
-
 import argparse
 import pathlib
 import sys
@@ -16,10 +14,10 @@ import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python/datashader-bokeh/tests"))
 
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import sync_playwright
 
-from helpers import bokeh_serve  # noqa: E402
-from test_server_aggregation import open_raw  # noqa: E402
+from helpers import bokeh_serve
+from test_server_aggregation import open_raw
 
 
 def measure_curve(n: int, algorithm: str, n_out: int, axis: str = "float64") -> list[dict]:

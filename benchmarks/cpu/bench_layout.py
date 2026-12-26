@@ -10,13 +10,14 @@ it are skipped, so an interrupted run resumes where it stopped. Data is generate
 into preallocated arrays, and a run refuses to start if the estimated peak memory (input,
 tiled partition buffers, outputs) does not fit in the available memory.
 
-    pixi run python bench_layout.py --sizes 1e7 --canvases 600 --reductions count mean
-    pixi run python bench_layout.py --report          # print the recorded results as a table
+    pixi run python benchmarks/cpu/bench_layout.py --sizes 1e7 --canvases 600 --reductions count mean
+    pixi run python benchmarks/cpu/bench_layout.py --report          # print the recorded results as a table
 """
 
 import argparse
 import gc
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ import numpy as np
 RANGE = (0.0, 1.0)
 RESULTS = Path(__file__).with_name("bench_layout_results.jsonl")
 CHUNK = 1 << 22
-# 1e8 points is only allowed for one count-only run when this much memory is free.
+# Sizes of 5e7 and above are only allowed for one count-only run when this much memory is free.
 HUGE = 5e7
 HUGE_FREE_BYTES = 8e9
 # Leave this much of the available memory untouched.
@@ -80,7 +81,6 @@ def sort_in_place(x, y, key):
     order = np.argsort(key, kind="stable")
     for a in (x, y):
         a[:] = a[order]
-    del order
 
 
 def make(dist, n, with_values, seed=0):
@@ -175,6 +175,7 @@ def main():
             print(fmt(r))
         return
 
+    threads = int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count() or 1))
     for size in args.sizes:
         n = int(size)
         if n >= HUGE and (args.reductions != ["count"] or len(args.dists) != 1):
@@ -190,10 +191,10 @@ def main():
             if not todo:
                 continue
             with_values = any(red != "count" for _, red, _ in todo)
-            peak = max(estimate_peak(n, c, red, datashader_rs_threads()) for c, red, _ in todo)
+            peak = max(estimate_peak(n, c, red, threads) for c, red, _ in todo)
             free = available_bytes()
             if n >= HUGE and free < HUGE_FREE_BYTES:
-                raise SystemExit(f"only {free / 1e9:.1f} GB available, need 8 GB for {n:.0e}")
+                raise SystemExit(f"only {free / 1e9:.1f} GB available, need {HUGE_FREE_BYTES / 1e9:.0f} GB for {n:.0e}")
             if peak > HEADROOM * free:
                 print(
                     f"skip {n:.0e} {dist}: peak {peak / 1e9:.1f} GB exceeds {HEADROOM:.0%} of {free / 1e9:.1f} GB free"
@@ -213,12 +214,6 @@ def main():
                 print(fmt(r), flush=True)
             del data
             gc.collect()
-
-
-def datashader_rs_threads():
-    import os
-
-    return int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count() or 1))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ Bokeh's `HoverTool` only inspects `GlyphRenderer`s (and graphs): it calls `sm.in
 
 `fig.scatter("x", "y", source=source, alpha=0)` plus a normal `HoverTool(renderers=[glyph])`. It needs no extension code and gives the original row under the cursor with every HoverTool feature. But an invisible glyph is not free: `visible=False` also disables hit testing, so it has to be drawn at `alpha=0`, and Bokeh then maps all points to screen space and runs its canvas scatter loop on the main thread on every pan and zoom, plus a flatbush index over every point.
 
-Measured with `manual_tests/bokeh/hover_companion.py` (WebGPU, 800x600, range change to painted, median of 5):
+Measured with `manual_tests/bokeh/hover_companion.py` (WebGPU, 800x600, range change to painted, upper median of 6):
 
 | points | DatashaderRenderer alone | with alpha-0 scatter + HoverTool | hover to tooltip |
 |---|---|---|---|

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from datashader_rs.server import AggregationService
+from prepare import read as load
 
 from datashader_bokeh import DatashaderRenderer
 from datashader_bokeh.progressive import quantize
@@ -42,23 +43,6 @@ def spatial_order(path):
     return "hilbert" if path.is_dir() and order.exists() and order.read_text().strip() == "hilbert" else "grid"
 
 
-def load(path):
-    """x, y and race codes, and the race of each code."""
-    if path.is_dir():
-        names = (path / "race_names.txt").read_text().split()
-        return {k: np.load(path / f"{k}.npy") for k in ("x", "y", "race")}, names
-    import pyarrow.parquet as pq
-
-    table = pq.read_table(path, columns=["easting", "northing", "race"])
-    race = table["race"].combine_chunks().dictionary_encode()
-    data = {
-        "x": table["easting"].to_numpy().astype(np.float32, copy=False),
-        "y": table["northing"].to_numpy().astype(np.float32, copy=False),
-        "race": race.indices.to_numpy(zero_copy_only=False).astype(np.int8),
-    }
-    return data, [str(v) for v in race.dictionary.to_pylist()]
-
-
 @functools.cache
 def dataset():
     """Loaded and indexed once per server process, shared by every session."""
@@ -89,11 +73,12 @@ def dataset():
     if backend == "gpu":
         # Uploads the columns now rather than on the first session's first frame.
         b = bounds
+        share = service.index_share
         service.index_share = 0.0
         service.aggregate(
             {"x_range": b[:2], "y_range": b[2:], "width": 1, "height": 1, "reduction": "count_cat", "column": "race"}
         )
-        service.index_share = min(1.0, INDEX_ROWS / len(x))
+        service.index_share = share
     t4 = time.perf_counter()
     return SimpleNamespace(
         columns=columns,

@@ -16,7 +16,6 @@ zooms into its centre with 6 zoom gestures and 2 pans, census into Manhattan wit
 import argparse
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -25,12 +24,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 TRACE = REPO / "examples" / "bokeh" / "census_hybrid" / "trace.py"
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+sys.path.insert(0, str(REPO / "tests"))
+from browser_utils import free_port
 
 
 def main():
@@ -55,11 +50,15 @@ def main():
     url = f"http://127.0.0.1:{port}/server_frames"
     try:
         for _ in range(300):
+            if server.poll() is not None:
+                raise SystemExit(f"server exited with {server.returncode}; see {a.out / f'server_{a.data}.log'}")
             try:
                 urllib.request.urlopen(url, timeout=60)
                 break
             except OSError:
                 time.sleep(1)
+        else:
+            raise SystemExit(f"server did not respond at {url}; see {a.out / f'server_{a.data}.log'}")
         extra = ["--target", "5.2,0.5", "--zoom-gestures", "6", "--pans", "2"] if a.data == "atlas" else []
         for config in a.configs:
             label, _, query = config.partition(":")

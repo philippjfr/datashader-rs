@@ -5,10 +5,6 @@ reads it with pandas and pyarrow, and DatashaderPointPlot aggregates and shades 
 main thread with WebGPU, WASM or the CPU. `?data=<url>` loads another copy of the file (relative
 URLs resolve against the app), `?backend=<auto|webgpu|wasm|cpu>` picks the backend.
 
-Zoom-to-points and grouped cluster labels are used when the installed datashader-bokeh has them
-(DatashaderPointPlot.points_threshold and .labels); otherwise one label per group is drawn at
-its median position.
-
 It also runs in CPython (needs pyarrow): panel serve app.py
 """
 
@@ -29,7 +25,7 @@ import param  # noqa: E402
 from panel.custom import JSComponent  # noqa: E402
 
 from datashader_bokeh import DatashaderRenderer  # noqa: E402
-from datashader_bokeh.holoviews import DatashaderPointPlot, register  # noqa: E402
+from datashader_bokeh.holoviews import register  # noqa: E402
 
 hv.extension("bokeh")
 register()
@@ -40,10 +36,6 @@ README_URL = "https://datasets.holoviz.org/fetal_atlas_umap/README.md"
 COLUMNS = {"Main_cluster_name": "Cluster", "cell_type": "Cell type", "tissue": "Tissue", "development_stage": "Stage"}
 TITLE = "Human fetal cell atlas"
 IN_BROWSER = sys.platform == "emscripten"
-
-# Markers are drawn only below points_threshold rows in view, so size needs it too.
-EXTRA = {"points_threshold": 50_000, "size": 4} if "points_threshold" in DatashaderPointPlot.param else {}
-SMART_LABELS = "labels" in DatashaderPointPlot.param
 
 color_by = pmui.Select(label="Colour by", options={v: k for k, v in COLUMNS.items()}, value="Main_cluster_name")
 show_labels = pmui.Switch(label="Labels", value=True)
@@ -119,13 +111,6 @@ async def read_atlas(url):
     return df
 
 
-def centroids(df, column):
-    med = df.groupby(column, observed=True)[["UMAP1", "UMAP2"]].median()
-    return hv.Labels(med.reset_index(), ["UMAP1", "UMAP2"], column).opts(
-        text_font_size="9pt", text_color="black", text_alpha=0.85
-    )
-
-
 def make_plot(df, backend=None):
     def set_backend(plot, element):
         for r in plot.state.renderers:
@@ -133,10 +118,9 @@ def make_plot(df, backend=None):
                 r.backend = backend
 
     hooks = [set_backend] if backend else []
-    empty_labels = hv.Labels([], ["UMAP1", "UMAP2"], "label")
 
     def umap(color, labels):
-        points = hv.Points(df, ["UMAP1", "UMAP2"], [color]).opts(
+        return hv.Points(df, ["UMAP1", "UMAP2"], [color]).opts(
             color=color,
             cmap="glasbey_hv",
             datashade_threshold=0,
@@ -149,12 +133,10 @@ def make_plot(df, backend=None):
             yaxis=None,
             title=f"{len(df):,} cells coloured by {COLUMNS[color].lower()}",
             hooks=hooks,
-            **EXTRA,
+            points_threshold=50_000,
+            size=4,
+            labels=color if labels else None,
         )
-        if SMART_LABELS:
-            return points.opts(labels=color if labels else None)
-        # A DynamicMap must return the same type for every key, so the overlay is kept.
-        return points * (centroids(df, color) if labels else empty_labels)
 
     return hv.DynamicMap(pn.bind(umap, color_by, show_labels))
 

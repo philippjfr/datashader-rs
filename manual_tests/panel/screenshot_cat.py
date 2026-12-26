@@ -1,8 +1,11 @@
-"""2e7-point categorical screenshots (4 classes), GPU canvas pixel-compared with the CPU path."""
+"""2e7-point screenshots, GPU canvas pixel-compared with the CPU path.
 
-import io
+By default renders categorical classes (`--mode cat`); `--mode gpu` renders the scalar GPU shade
+cases (count/eq_hist/fire and mean/log/viridis). One server, one browser.
+"""
+
+import argparse
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -13,36 +16,25 @@ from playwright.sync_api import sync_playwright
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "examples" / "panel"
 sys.path.insert(0, str(ROOT))
-from app import Demo  # noqa: E402
+from app import Demo
 
 OUT = ROOT / "screenshots"
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS, free_port  # noqa: E402
+from browser_utils import GPU_ARGS, canvas_pixels, free_port, rendered, wait_rendered
 
 PORT = free_port()
 
-HOWS = ["eq_hist", "log"]
-
-
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas.dataset.rendered || 0)")
-
-
-def wait_after(page, n, timeout=240):
-    page.wait_for_function(f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=timeout * 1000)
-    time.sleep(0.6)
-
-
-def canvas_pixels(page):
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
-    )
-    png = page.screenshot(clip=box)
-    return np.asarray(Image.open(io.BytesIO(png)).convert("RGB")).astype(int)
+CAT_CASES = [(f"cat_2e7_{how}", {"how": how}) for how in ("eq_hist", "log")]
+GPU_CASES = [
+    (f"gpushade_2e7_{agg}_{how}", {"agg": agg, "how": how, "cmap": cmap})
+    for agg, how, cmap in (("count", "eq_hist", "fire"), ("mean", "log", "viridis"))
+]
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mode", choices=("cat", "gpu"), default="cat")
+    args = ap.parse_args()
     demo = Demo()
     plot = demo._plot
     server = pn.serve(demo, port=PORT, show=False, threaded=True, websocket_max_message_size=1 << 30)
@@ -55,21 +47,24 @@ def main():
             page.wait_for_function("() => window.__ds?.canvas.dataset.rendered")
             n = rendered(page)
             demo.n_points = 20_000_000
-            wait_after(page, n)
-            n = rendered(page)
-            demo.data_kind = "classes"
-            wait_after(page, n)
-            for how in HOWS:
+            wait_rendered(page, n, timeout=240_000, settle=0.6)
+            if args.mode == "cat":
                 n = rendered(page)
-                plot.param.update(how=how, backend="webgpu")
-                wait_after(page, n)
-                name = f"cat_2e7_{how}"
+                demo.data_kind = "classes"
+                wait_rendered(page, n, timeout=240_000, settle=0.6)
+                cases = CAT_CASES
+            else:
+                cases = GPU_CASES
+            for name, updates in cases:
+                n = rendered(page)
+                plot.param.update(**updates, backend="webgpu")
+                wait_rendered(page, n, timeout=240_000, settle=0.6)
                 gpu_status = plot.status
                 page.screenshot(path=str(OUT / f"{name}.png"))
                 gpu_px = canvas_pixels(page)
                 n = rendered(page)
                 plot.backend = "cpu"
-                wait_after(page, n)
+                wait_rendered(page, n, timeout=240_000, settle=0.6)
                 cpu_status = plot.status
                 cpu_px = canvas_pixels(page)
                 Image.fromarray(cpu_px.astype(np.uint8)).save(OUT / f"{name}_cpu_canvas.png")

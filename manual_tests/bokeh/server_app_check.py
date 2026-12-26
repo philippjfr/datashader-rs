@@ -9,28 +9,15 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5080/server_app"
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from browser_utils import GPU_ARGS  # noqa: E402
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "python" / "datashader-bokeh" / "tests")]
+from browser_utils import GPU_ARGS
+from helpers import HELPER_JS, WAIT_FRAMES_GT
 
-HELPER = """() => {
-  window.__r = () => {
-    const walk = (v) => {
-      if (v.renderer_views) {
-        const r = [...v.renderer_views.values()].find(x => x.stats)
-        if (r) return {v, r}
-      }
-      for (const c of (v.child_views ?? [])) { const f = walk(c); if (f) return f }
-      return null
-    }
-    for (const v of [...Bokeh.index]) { const f = walk(v); if (f) return f }
-    return null
-  }
-}"""
-WAIT = "(n) => { const d = window.__r && window.__r(); return d != null && d.r.stats.frames > n && !d.r.busy }"
 STATE = """() => {
-  const {v, r} = window.__r()
-  const fb = v.frame.bbox, dpr = v.canvas.pixel_ratio
-  const ctx = v.canvas_view.primary.ctx
+  const {view, r} = window.__ds()
+  const fb = view.frame.bbox, dpr = view.canvas.pixel_ratio
+  const ctx = view.canvas_view.primary.ctx
   const w = Math.round(fb.width*dpr), h = Math.round(fb.height*dpr)
   const d = ctx.getImageData(Math.round(fb.left*dpr), Math.round(fb.top*dpr), w, h).data
   let sum = 0, nonwhite = 0, hash = 0
@@ -41,7 +28,7 @@ STATE = """() => {
   }
   return {frames: r.stats.frames, uploads: r.stats.uploads, nonwhite, frac: nonwhite/(w*h), hash,
           n: r.model.source.get_column('x').length, agg: r.model.agg, values: r.model.values,
-          backend: r.model.active_backend, xr: [v.frame.x_range.start, v.frame.x_range.end]}
+          backend: r.model.active_backend, xr: [view.frame.x_range.start, view.frame.x_range.end]}
 }"""
 
 
@@ -68,8 +55,8 @@ def main():
         page.on("requestfailed", lambda r: errors.append(f"requestfailed: {r.url}"))
         page.goto(URL)
         page.wait_for_function("window.Bokeh && Bokeh.index && [...Bokeh.index].length > 0", timeout=60000)
-        page.evaluate(HELPER)
-        page.wait_for_function(WAIT, arg=0, timeout=60000)
+        page.evaluate(HELPER_JS)
+        page.wait_for_function(WAIT_FRAMES_GT, arg=0, timeout=60000)
         page.wait_for_timeout(500)
         s0 = page.evaluate(STATE)
         print("initial", s0)
@@ -81,7 +68,7 @@ def main():
         def step(name, fn):
             f0 = page.evaluate(STATE)["frames"]
             fn()
-            page.wait_for_function(WAIT, arg=f0, timeout=60000)
+            page.wait_for_function(WAIT_FRAMES_GT, arg=f0, timeout=60000)
             page.wait_for_timeout(400)
             s = page.evaluate(STATE)
             results[name] = s
@@ -106,21 +93,21 @@ def main():
         # Points slider: set the value via the noUiSlider-free bokeh slider API in the model.
         f0 = page.evaluate(STATE)["frames"]
         page.evaluate(
-            """() => { const d = window.__r(); const doc = d.r.model.document
+            """() => { const d = window.__ds(); const doc = d.r.model.document
               const sl = [...doc.all_models].find(m => m.title === 'points (millions)'); sl.value_throttled = 3.0; sl.value = 3.0 }"""
         )
-        page.wait_for_function("() => window.__r().r.model.source.get_column('x').length >= 3000000", timeout=90000)
-        page.wait_for_function(WAIT, arg=f0, timeout=90000)
+        page.wait_for_function("() => window.__ds().r.model.source.get_column('x').length >= 3000000", timeout=90000)
+        page.wait_for_function(WAIT_FRAMES_GT, arg=f0, timeout=90000)
         page.wait_for_timeout(500)
         s = page.evaluate(STATE)
         print("points=3e6", s)
         assert s["n"] == 3_000_000 and s["uploads"] > prev["uploads"] and s["hash"] != prev["hash"]
         page.wait_for_function(
-            "() => [...window.__r().r.model.document.all_models].find(m => m.text && m.text.includes('backend')).text.includes('3,000,000')",
+            "() => [...window.__ds().r.model.document.all_models].find(m => m.text && m.text.includes('backend')).text.includes('3,000,000')",
             timeout=15000,
         )
         status = page.evaluate(
-            "() => [...window.__r().r.model.document.all_models].find(m => m.text && m.text.includes('backend')).text"
+            "() => [...window.__ds().r.model.document.all_models].find(m => m.text && m.text.includes('backend')).text"
         )
         print("status:", status.replace("\n", " | "))
         assert "3,000,000" in status
@@ -128,7 +115,7 @@ def main():
         # Real wheel zoom.
         prev = s
         box = page.evaluate(
-            "() => { const fb = window.__r().v.frame.bbox; const c = window.__r().v.canvas_view.el.getBoundingClientRect();"
+            "() => { const fb = window.__ds().view.frame.bbox; const c = window.__ds().view.canvas_view.el.getBoundingClientRect();"
             " return {x: c.left + fb.left + fb.width/2, y: c.top + fb.top + fb.height/2} }"
         )
         f0 = prev["frames"]
@@ -136,7 +123,7 @@ def main():
         for _ in range(5):
             page.mouse.wheel(0, -200)
             page.wait_for_timeout(60)
-        page.wait_for_function(WAIT, arg=f0, timeout=30000)
+        page.wait_for_function(WAIT_FRAMES_GT, arg=f0, timeout=30000)
         page.wait_for_timeout(500)
         s = page.evaluate(STATE)
         print("wheel", s)

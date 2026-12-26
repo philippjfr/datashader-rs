@@ -20,7 +20,6 @@ import argparse
 import contextlib
 import datetime
 import hashlib
-import http.server
 import json
 import os
 import platform
@@ -29,7 +28,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -40,10 +38,9 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "tests") not in sys.path:
     sys.path.insert(0, str(REPO / "tests"))
 
-import browser_utils  # noqa: E402
+import browser_utils
 
-JS_ROOT = REPO / "js" / "datashader-js"
-WASM_PKG = REPO / "crates" / "datashader-wasm" / "pkg"
+WASM_PKG = browser_utils.WASM_PKG
 HERE = Path(__file__).resolve().parent
 SCHEMA = "datashader-rs/bench-targets"
 VERSION = 1
@@ -138,13 +135,6 @@ SUMMARIES = (("predominance", "predominance"), ("entropy", "entropy_count"))
 # Categories of the predicate scenario: one blob's two codes and a noise-only code.
 PREDICATE_CODES = [2, 3, 9]
 
-PAGE = (
-    b"<!doctype html><html><head><script type='importmap'>"
-    b'{"imports": {"@holoviz/datashader-wasm": "/_wasm/datashader_wasm.js",'
-    b' "@holoviz/datashader-wasm/inline": "/_wasm/datashader_wasm_inline.js"}}'
-    b"</script></head><body></body></html>"
-)
-
 
 # ------------------------------------------------------------------------------------- data
 
@@ -213,32 +203,6 @@ def open_data(data, n_max, generate_into):
     return data, cols, rows, sums
 
 
-def quantize(x, y):
-    """datashader-core's quantize (crates/datashader-core/src/quant.rs) in numpy: one
-    `qx | qy << 16` per point over the finite extent, steps with 8 significant bits."""
-
-    def step(extent):
-        b = np.float32(extent / 65534).view(np.uint32)
-        if b & 0xFFFF:
-            b = np.uint32((b | 0xFFFF) + 1)
-        while float(b.view(np.float32)) * 65534 < extent:
-            b = np.uint32(b + 0x10000)
-        return float(b.view(np.float32))
-
-    def codes(v):
-        v = np.asarray(v, np.float64)
-        ok = np.isfinite(v)
-        o = float(v[ok].min())
-        s = step(float(v[ok].max()) - o) if v[ok].max() > o else 1.0
-        q = np.clip(np.round((v - o) / s), 0, 65534)
-        return np.where(ok, q, 65535).astype(np.uint32), o, s
-
-    qx, ox, sx = codes(x)
-    qy, oy, sy = codes(y)
-    packed = np.where((qx == 65535) | (qy == 65535), np.uint32(0xFFFFFFFF), qx | (qy << 16))
-    return packed.astype(np.uint32), [ox, oy], [sx, sy]
-
-
 def extent(cols, n):
     """The finite data extent of the first n rows, padded so no point sits on an edge."""
     x = np.asarray(cols["x_f32"][:n], np.float64)
@@ -283,25 +247,16 @@ def server(cols, derived=None):
     the current size, set by the suite) whole."""
     derived = {} if derived is None else derived
 
-    class Handler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(JS_ROOT), **kwargs)
-
+    class Handler(browser_utils.JsHandler):
         def translate_path(self, path):
-            path = path.split("?")[0]
-            if path.startswith("/_wasm/"):
-                # Resolved and checked, so "/_wasm/../.." cannot reach files outside the pkg.
-                p = (WASM_PKG / path.removeprefix("/_wasm/")).resolve()
-                return str(p) if p.is_relative_to(WASM_PKG.resolve()) else ""
-            if path.startswith("/_bench/"):
-                return str(HERE / Path(path).name)
+            clean = path.split("?")[0]
+            if clean.startswith("/_bench/"):
+                return str(HERE / Path(clean).name)
             return super().translate_path(path)
 
         def do_GET(self):
             url = urlparse(self.path)
-            if url.path == "/blank.html":
-                self.send_bytes(PAGE, "text/html")
-            elif url.path.startswith("/_data/"):
+            if url.path.startswith("/_data/"):
                 name = url.path.removeprefix("/_data/")
                 n = int(parse_qs(url.query).get("n", ["0"])[0])
                 if name in derived and len(derived[name]) == n:
@@ -322,12 +277,8 @@ def server(cols, derived=None):
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args):
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+    url, srv = browser_utils.serve(Handler)
+    return srv, url
 
 
 # ---------------------------------------------------------------------------------- machine
@@ -403,6 +354,10 @@ def metric_for(scenario, n):
     return TARGETS[scenario]["default_metric"]
 
 
+def lasso_tol(n):
+    return max(2, n // 1_000_000)
+
+
 def result(scenario, backend, n, status, **kw):
     return {"target": scenario, "backend": backend, "n": n, "status": status, **kw}
 
@@ -425,17 +380,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                 args.workers,
             )
             if scenario in ("load", "load_quantized"):
-                cdp = page.context.new_cdp_session(page)
-                cdp.send("Network.enable")
-                cdp.send(
-                    "Network.emulateNetworkConditions",
-                    {
-                        "offline": False,
-                        "latency": args.latency_ms,
-                        "downloadThroughput": args.mbits * 1e6 / 8,
-                        "uploadThroughput": args.mbits * 1e6 / 8,
-                    },
-                )
+                browser_utils.throttle_network(page, args.mbits, args.latency_ms)
                 out = page.evaluate(
                     "(a) => bench.load(a)",
                     {
@@ -471,9 +416,10 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     )
                     out["first_view_expected"] = ctx["finite"]
                     out["correct"] = out["first_view_count"] == ctx["finite"]
-                elif scenario == "colour_sums":
+                elif scenario in ("colour_sums", "summaries"):
+                    js_fn = {"colour_sums": "colourSums", "summaries": "summaries"}[scenario]
                     out = page.evaluate(
-                        "(a) => bench.colourSums(a)",
+                        f"(a) => bench.{js_fn}(a)",
                         {
                             "backend": backend,
                             "width": args.width,
@@ -484,30 +430,19 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                             "hovers": args.repeats,
                         },
                     )
-                    sums = out["color_sum"]
-                    # The hovered counts come from the points, the cube's from its cells.
-                    out["correct"] = "error" not in sums and (
-                        "error" in out["count_cat"] or sums["hover_points"] == out["count_cat"]["hover_points"]
-                    )
-                elif scenario == "summaries":
-                    out = page.evaluate(
-                        "(a) => bench.summaries(a)",
-                        {
-                            "backend": backend,
-                            "width": args.width,
-                            "height": args.height,
-                            "extent": ctx["extent"],
-                            "frames": args.frames,
-                            "warmup": 2,
-                            "hovers": args.repeats,
-                        },
-                    )
-                    # The summaries' hovers count the same points as the cube's cells hold.
-                    pairs = [(out[f"{s}:{a}"], out[f"{s}:count_cat"]) for s, a in SUMMARIES]
-                    out["correct"] = all(
-                        "error" not in got and ("error" in cube or got["hover_points"] == cube["hover_points"])
-                        for got, cube in pairs
-                    )
+                    if scenario == "colour_sums":
+                        sums = out["color_sum"]
+                        # The hovered counts come from the points, the cube's from its cells.
+                        out["correct"] = "error" not in sums and (
+                            "error" in out["count_cat"] or sums["hover_points"] == out["count_cat"]["hover_points"]
+                        )
+                    else:
+                        # The summaries' hovers count the same points as the cube's cells hold.
+                        pairs = [(out[f"{s}:{a}"], out[f"{s}:count_cat"]) for s, a in SUMMARIES]
+                        out["correct"] = all(
+                            "error" not in got and ("error" in cube or got["hover_points"] == cube["hover_points"])
+                            for got, cube in pairs
+                        )
                 elif scenario == "selection_render":
                     out = page.evaluate(
                         "(a) => bench.selectionRender(a)",
@@ -526,7 +461,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     out["correct"] = (
                         out["split_total"] == ctx["finite"]
                         and out["split_selected"] == out["selected"]
-                        and abs(out["selected"] - exp) <= max(2, n // 1_000_000)
+                        and abs(out["selected"] - exp) <= lasso_tol(n)
                     )
                 elif scenario == "predicate":
                     out = page.evaluate(
@@ -543,9 +478,9 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     out["query_expected"] = exp_q
                     # The predicate is exact; the lasso part can differ within float32
                     # rounding of an edge.
-                    out["correct"] = out["predicate_selected"] == exp and abs(out["query_selected"] - exp_q) <= max(
-                        2, n // 1_000_000
-                    )
+                    out["correct"] = out["predicate_selected"] == exp and abs(
+                        out["query_selected"] - exp_q
+                    ) <= lasso_tol(n)
                 else:
                     out = page.evaluate(
                         "(a) => bench.lasso(a)",
@@ -554,7 +489,7 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
                     exp = ctx["lasso_expected"]
                     out["expected"] = exp
                     # Points within float32 rounding of an edge can land either way.
-                    out["correct"] = abs(out["selected"] - exp) <= max(2, n // 1_000_000)
+                    out["correct"] = abs(out["selected"] - exp) <= lasso_tol(n)
             runs.append(out)
         except Exception as e:  # noqa: BLE001 (any failure becomes an error result)
             msg = str(e).splitlines()[0]
@@ -613,7 +548,7 @@ def suite(args):
             for scenario in args.targets:
                 spec = TARGETS[scenario]
                 if scenario.endswith("_quantized") and "quant" not in ctx:
-                    codes, origin, step = quantize(cols["x_f32"][:n], cols["y_f32"][:n])
+                    codes, origin, step = browser_utils.quantize(cols["x_f32"][:n], cols["y_f32"][:n])
                     derived["xy_q"] = codes
                     ctx["quant"] = {"origin": origin, "step": step}
                 if scenario in ("lasso", "selection_render", "predicate") and "inside" not in ctx:
@@ -627,9 +562,6 @@ def suite(args):
                 for backend in args.backends:
                     if "pending" in spec:
                         r = result(scenario, backend, n, "pending", blocked_by=spec["pending"])
-                    elif backend in spec.get("pending_for", {}):
-                        why = spec["pending_for"][backend]
-                        r = result(scenario, backend, n, "pending", blocked_by=why)
                     elif backend in spec.get("unsupported", {}):
                         why = spec["unsupported"][backend]
                         r = result(scenario, backend, n, "unsupported", error=why)
@@ -712,8 +644,7 @@ def markdown(doc):
             cells = [fmt(by.get((scenario, n, b))) for b in backends]
             lines.append(f"| {TARGETS[scenario]['title']} | {n:.0e} | " + " | ".join(cells) + " |")
     m = doc["machine"]
-    a = doc.get("adapter")
-    adapter = " ".join(v for k in ("vendor", "architecture", "description") if (v := (a or {}).get(k)))
+    adapter = browser_utils.describe_adapter(doc.get("adapter") or {})
     lines.append("")
     lines.append(
         f"{m.get('cpu')}, {m.get('ram_gb')} GB RAM, {m.get('gpu') or 'GPU unknown'}, "

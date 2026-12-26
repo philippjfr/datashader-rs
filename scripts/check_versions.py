@@ -46,12 +46,7 @@ CHANGELOGS = {
 
 
 def crate_version(member):
-    path = member if "/" in member else f"crates/{member}"
-    pkg = toml(f"{path}/Cargo.toml")["package"]
-    version = pkg["version"]
-    if isinstance(version, dict) and version.get("workspace"):
-        return toml("Cargo.toml")["workspace"]["package"]["version"]
-    return version
+    return toml(f"{member}/Cargo.toml")["package"]["version"]
 
 
 def pin(spec):
@@ -95,11 +90,8 @@ def statements():
     ]
 
     # datashader-rs takes its version from the python/datashader-rs crate (maturin, dynamic version).
-    pyproject = toml("python/datashader-rs/pyproject.toml")["project"]
     rs = [("python/datashader-rs/Cargo.toml", crate_version("python/datashader-rs"))]
     rs += [("Cargo.lock", v) for v in (cargo_lock("datashader-rs") or ["missing"])]
-    if "version" in pyproject:
-        rs.append(("python/datashader-rs/pyproject.toml", pyproject["version"]))
     out["pypi datashader-rs"] = rs
 
     init = (ROOT / "python/datashader-bokeh/src/datashader_bokeh/__init__.py").read_text()
@@ -115,22 +107,17 @@ def statements():
     return out
 
 
-# Tag prefix -> the packages that tag releases.
-TAGS = {
-    "datashader-core": ["crate datashader-core"],
-    "datashader-wasm": ["npm datashader-wasm"],
-    "datashader-js": ["npm datashader-js"],
-    "datashader-rs": ["pypi datashader-rs"],
-    "datashader-bokeh": ["pypi datashader-bokeh"],
-}
+# Tag prefix -> the package that tag releases.
+TAGS = {k.split()[1]: k for k in CHANGELOGS}
 
 
 def publish_flags():
     """Problems with which workspace members cargo would publish."""
     problems = []
     for member in toml("Cargo.toml")["workspace"]["members"]:
-        name = toml(f"{member}/Cargo.toml")["package"]["name"]
-        publishable = toml(f"{member}/Cargo.toml")["package"].get("publish", True) is not False
+        pkg = toml(f"{member}/Cargo.toml")["package"]
+        name = pkg["name"]
+        publishable = pkg.get("publish", True) is not False
         if publishable != (name in PUBLISHED_CRATES):
             want = "publishable" if name in PUBLISHED_CRATES else "publish = false"
             problems.append(f"{member}/Cargo.toml should be {want}")
@@ -169,29 +156,28 @@ def main():
         ok = False
         print(f"MISMATCH {problem}")
 
-    released = None
-    if args.tag:
-        m = re.fullmatch(r"(datashader-[a-z]+)-v.*", args.tag.removeprefix("refs/tags/"))
-        released = set(TAGS.get(m.group(1), [])) if m else set()
-    for package, path in CHANGELOGS.items():
-        heading, problem = changelog_section(path, versions[package])
-        if problem is None and package in (released or ()) and "unreleased" in heading:
-            problem = f"{path} still marks {versions[package]} as {heading}; date it before tagging"
-        if problem:
-            ok = False
-            print(f"MISMATCH {problem}")
-
+    tag = released = tag_version = None
     if args.tag:
         tag = args.tag.removeprefix("refs/tags/")
         m = re.fullmatch(r"(datashader-[a-z]+)-v(\d+\.\d+\.\d+(?:-[\w.]+)?)", tag)
         if not m or m.group(1) not in TAGS:
             print(f"MISMATCH tag {tag!r} is not <package>-v<version> for one of {sorted(TAGS)}")
             return 1
-        prefix, version = m.groups()
-        for package in TAGS[prefix]:
-            match = versions[package] == version
-            ok &= match
-            print(f"{'ok' if match else 'MISMATCH':8} tag {tag} -> {package} {versions[package]}")
+        prefix, tag_version = m.groups()
+        released = TAGS[prefix]
+
+    for package, path in CHANGELOGS.items():
+        heading, problem = changelog_section(path, versions[package])
+        if problem is None and package == released and "unreleased" in heading:
+            problem = f"{path} still marks {versions[package]} as {heading}; date it before tagging"
+        if problem:
+            ok = False
+            print(f"MISMATCH {problem}")
+
+    if released is not None:
+        match = versions[released] == tag_version
+        ok &= match
+        print(f"{'ok' if match else 'MISMATCH':8} tag {tag} -> {released} {versions[released]}")
     return 0 if ok else 1
 
 

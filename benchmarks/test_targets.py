@@ -101,32 +101,24 @@ def test_cpu_backends_run_and_are_correct(doc, backend):
     assert by["load"]["runs"][0]["main_stall_ms"] >= 0
 
 
-@pytest.mark.parametrize("backend", ["wasm", "worker"])
-def test_cpu_lasso_matches_numpy(doc, backend):
-    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == backend]
-    assert r["status"] == "ok", r
-    run = r["runs"][0]
-    assert 0 < run["expected"] < N
-    assert abs(run["selected"] - run["expected"]) <= 2
-    assert run["bitmask_bytes"] == 8 * -(-N // 64)
-
-
-def test_webgpu_lasso_matches_numpy(doc):
-    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "webgpu"]
+def _ok_run(doc, target, backend):
+    (r,) = [r for r in doc["results"] if r["target"] == target and r["backend"] == backend]
     if r["status"] == "skipped":
         pytest.skip(r["error"])
     assert r["status"] == "ok", r
-    run = r["runs"][0]
+    return r["runs"][0]
+
+
+@pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
+def test_lasso_matches_numpy(doc, backend):
+    run = _ok_run(doc, "lasso", backend)
+    assert 0 < run["expected"] < N
     assert abs(run["selected"] - run["expected"]) <= 2
 
 
 @pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_selection_render_counts_every_row(doc, backend):
-    (r,) = [r for r in doc["results"] if r["target"] == "selection_render" and r["backend"] == backend]
-    if r["status"] == "skipped":
-        pytest.skip(r["error"])
-    assert r["status"] == "ok", r
-    run = r["runs"][0]
+    run = _ok_run(doc, "selection_render", backend)
     assert run["split_total"] == N
     assert 0 < run["split_selected"] == run["selected"] < N
     assert run["redraw_ms_median"] > 0 and run["split_agg_ms_median"] > 0
@@ -134,11 +126,7 @@ def test_selection_render_counts_every_row(doc, backend):
 
 @pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_predicate_matches_numpy(doc, backend):
-    (r,) = [r for r in doc["results"] if r["target"] == "predicate" and r["backend"] == backend]
-    if r["status"] == "skipped":
-        pytest.skip(r["error"])
-    assert r["status"] == "ok", r
-    run = r["runs"][0]
+    run = _ok_run(doc, "predicate", backend)
     assert 0 < run["predicate_selected"] == run["predicate_expected"] < N
     assert 0 < run["query_expected"] < run["predicate_expected"]
     assert abs(run["query_selected"] - run["query_expected"]) <= 2

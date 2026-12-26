@@ -78,10 +78,12 @@ def run(browser, url, backend, full, shots, tag):
     page = browser.new_page(viewport={"width": 1100, "height": 850})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(f"{url}?backend={backend}")
+    page.goto(url)
     page.wait_for_function("window.Bokeh && Bokeh.index", timeout=60000)
-    page.evaluate(f"""() => {{ for (const d of Bokeh.documents) for (const m of d.all_models)
-                       if (m.type == 'DatashaderRenderer' || m.constructor.name == 'DatashaderRenderer') m.backend = '{backend}' }}""")
+    page.evaluate(
+        f"() => {{ for (const d of Bokeh.documents) for (const m of d.all_models)"
+        f" if (m.type.endsWith('DatashaderRenderer')) m.backend = '{backend}' }}"
+    )
     page.evaluate(LABELS_JS)
     page.wait_for_function(WAIT_LABELS, arg=0, timeout=120000)
     samples = []

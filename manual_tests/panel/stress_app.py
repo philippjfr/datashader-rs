@@ -1,4 +1,4 @@
-"""Stress the served app: cycle controls repeatedly, big canvases, watch device loss.
+"""Stress the served app: cycle controls repeatedly and test big canvases.
 
 Starts its own server on a free port (the demo server is left alone). One browser.
 """
@@ -37,12 +37,6 @@ def main(rounds=3):
             page.on("pageerror", lambda e: errors.append(("pageerror", str(e)[-300:])))
             page.goto(f"http://localhost:{PORT}/")
             page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=60000)
-            page.evaluate(
-                """async () => {
-                  const ctx = await window.__ds.module.gpuContextForTests?.();
-                }"""
-            )
-            page.evaluate("() => { window.__lost = []; navigator.gpu.requestAdapter; }")
             n = lambda: page.evaluate("() => Number(window.__ds.canvas.dataset.rendered)")  # noqa: E731
 
             def go(**kw):
