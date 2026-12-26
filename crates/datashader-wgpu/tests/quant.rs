@@ -200,3 +200,83 @@ fn refine_validates() {
         Err(Error::Unsupported(_))
     ));
 }
+
+#[test]
+fn failed_refine_does_not_drop_points() {
+    if ctx().is_none() {
+        return;
+    }
+    let ctx = &Context::new().unwrap();
+    let (x, y, _, _) = data(20_000);
+    let q = quant::quantize(&x, &y).unwrap();
+    let mut pts = Points::quantized::<f64>(ctx, &q, None).unwrap();
+    let (ox, oy) = q.origin();
+    let canvas = q
+        .canvas((ox - 1.0, ox + 40.0), (oy - 1.0, oy + 20.0), 64, 64)
+        .unwrap();
+    let sum = |pts: &Points| -> u32 {
+        aggregate(ctx, pts, Reduction::Count, &canvas)
+            .unwrap()
+            .0
+            .data
+            .as_u32()
+            .unwrap()
+            .iter()
+            .sum()
+    };
+    let base = sum(&pts);
+    assert!(base > 0);
+
+    let all_tiles = q.visible_tiles(&canvas);
+    let t0 = all_tiles
+        .iter()
+        .copied()
+        .find(|&t| !q.tile_rows(&[t]).is_empty())
+        .unwrap();
+    let rows0 = q.tile_rows(&[t0]);
+    let rx0: Vec<f64> = rows0.iter().map(|&r| x[r as usize]).collect();
+    let ry0: Vec<f64> = rows0.iter().map(|&r| y[r as usize]).collect();
+    pts.refine(ctx, &[t0], &rows0, &rx0, &ry0).unwrap();
+    assert_eq!(sum(&pts), base);
+
+    let rows_all = q.tile_rows(&all_tiles);
+    let rx_all: Vec<f64> = rows_all.iter().map(|&r| x[r as usize]).collect();
+    let ry_all: Vec<f64> = rows_all.iter().map(|&r| y[r as usize]).collect();
+    ctx.set_memory_limit(ctx.allocated() + 16);
+    assert!(matches!(
+        pts.refine(ctx, &all_tiles, &rows_all, &rx_all, &ry_all),
+        Err(Error::Memory(_))
+    ));
+    ctx.set_memory_limit(usize::MAX);
+    assert_eq!(sum(&pts), base);
+}
+
+#[test]
+fn timer_survives_run_error() {
+    if ctx().is_none() {
+        return;
+    }
+    let ctx1 = Context::new().unwrap();
+    let ctx2 = Context::new().unwrap();
+    let pts = Points::new(&ctx1, &[0.5_f64], &[0.5], None).unwrap();
+    let canvas = datashader_core::Canvas::new((0.0, 1.0), (0.0, 1.0), 4, 4).unwrap();
+    let (_, rep) = aggregate(&ctx1, &pts, Reduction::Count, &canvas).unwrap();
+    if rep.kernel_ms.is_none() {
+        return;
+    }
+    let foreign_mask =
+        datashader_wgpu::Mask::new(&ctx2, &datashader_core::selection::Selection::full(1)).unwrap();
+    assert!(datashader_wgpu::aggregate_filtered(
+        &ctx1,
+        &pts,
+        Reduction::Count,
+        &canvas,
+        datashader_wgpu::Filter::Selected(&foreign_mask)
+    )
+    .is_err());
+    let (_, rep_after) = aggregate(&ctx1, &pts, Reduction::Count, &canvas).unwrap();
+    assert!(
+        rep_after.kernel_ms.is_some(),
+        "timestamp timer was lost after an error in run()"
+    );
+}
