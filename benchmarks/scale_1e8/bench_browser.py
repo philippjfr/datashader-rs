@@ -159,7 +159,11 @@ def chromium_rss_mb():
     Each page gets a fresh renderer, so its peak is that run's; the GPU process is shared, so
     its peak only grows over the run."""
     children = {}
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        proc_entries = os.listdir("/proc")
+    except OSError:
+        return {}
+    for pid in filter(str.isdigit, proc_entries):
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
             ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
@@ -187,12 +191,15 @@ def chromium_rss_mb():
 
 
 def gpu_used_mb():
-    out = subprocess.run(
-        ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return float("nan")
     return float(out.stdout.split()[0]) if out.returncode == 0 else float("nan")
 
 

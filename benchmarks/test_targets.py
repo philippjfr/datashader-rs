@@ -58,6 +58,55 @@ def test_server_stays_inside_its_roots():
         srv.server_close()
 
 
+def test_js_static_server_stays_inside_its_roots():
+    _, srv = targets.browser_utils.js_static_server()
+    try:
+        for path in (
+            "/_fixtures/" + "../" * 12 + "etc/hosts",
+            "/_wasm/" + "../" * 12 + "etc/hosts",
+            "/_fixtures/" + "%2e%2e/" * 12 + "etc/hosts",
+            "/_wasm/" + "%2e%2e/" * 12 + "etc/hosts",
+        ):
+            with socket.create_connection(srv.server_address) as s:
+                s.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+                status = s.makefile("rb").readline()
+            assert b" 404 " in status, (path, status)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_fold_runs_handles_subaggregate_error():
+    runs = [
+        {
+            "ncat": 10,
+            "width": 6000,
+            "height": 6000,
+            "predominance:predominance": {"error": "aggregate exceeds memory limit"},
+            "summary_frame_ms": None,
+            "correct": False,
+        }
+    ]
+    r = targets.fold_runs("summaries", "wasm", 1_000_000, "summary_frame_ms", "ms", runs)
+    assert r["status"] == "error"
+    assert "memory limit" in r["error"]
+    assert r["runs"] == runs
+
+
+def test_synthetic_matches_gen_data(tmp_path):
+    import os
+    import subprocess
+
+    n = 5_000
+    gen = Path(__file__).resolve().parent / "scale_1e8" / "gen_data.py"
+    env = dict(os.environ)
+    env.pop("BENCH_DATA", None)
+    subprocess.run([sys.executable, str(gen), str(tmp_path), str(n)], check=True, env=env)
+    syn = targets.synthetic(n)
+    for col in targets.COLUMNS:
+        np.testing.assert_array_equal(syn[col], np.load(tmp_path / f"{col}.npy"))
+
+
 @pytest.fixture(scope="module")
 def doc(tmp_path_factory):
     if not (targets.WASM_PKG / "datashader_wasm_bg.wasm").exists():

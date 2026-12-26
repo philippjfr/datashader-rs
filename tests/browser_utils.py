@@ -13,7 +13,7 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 JS_ROOT = REPO / "js" / "datashader-js"
@@ -140,10 +140,12 @@ class JsHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(JS_ROOT), **kwargs)
 
     def translate_path(self, path):
-        if path.startswith("/_wasm/"):
-            return str(WASM_PKG / path.split("?")[0].removeprefix("/_wasm/"))
-        if path.startswith("/_fixtures/"):
-            return str(FIXTURES / path.split("?")[0].removeprefix("/_fixtures/"))
+        clean = unquote(path.split("?", 1)[0].split("#", 1)[0])
+        for prefix, root in (("/_wasm/", WASM_PKG), ("/_fixtures/", FIXTURES)):
+            if clean.startswith(prefix):
+                root_resolved = root.resolve()
+                p = (root_resolved / clean.removeprefix(prefix)).resolve()
+                return str(p) if p.is_relative_to(root_resolved) else ""
         return super().translate_path(path)
 
     def do_GET(self):

@@ -165,23 +165,18 @@ def test_viridis_is_the_default_colormap():
 @pytest.mark.slow
 def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
     """The built dist/ (needs `pixi run build-pyodide-panel`) cycles every control without errors."""
-    import functools
-    import http.server
-    import threading
+    from browser_utils import static_server as serve_dir
 
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
-    handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
     errors = []
     page.on("console", lambda m: m.type == "error" and errors.append(m.text[:500]))
     page.on("pageerror", lambda e: errors.append(str(e)[-500:]))
     try:
-        page.goto(f"http://127.0.0.1:{srv.server_address[1]}/app.html")
+        page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)
         time.sleep(1.5)
         assert errors == [], errors
@@ -192,3 +187,19 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
         page.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_static_server_silences_request_logs(tmp_path, capsys):
+    import urllib.request
+
+    from browser_utils import static_server as serve_dir
+
+    (tmp_path / "a.txt").write_text("ok")
+    url, reqs, srv = serve_dir(tmp_path)
+    try:
+        assert urllib.request.urlopen(f"{url}/a.txt").read() == b"ok"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert reqs == ["/a.txt"]
+    assert capsys.readouterr().err == ""

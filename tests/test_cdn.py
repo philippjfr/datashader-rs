@@ -193,3 +193,26 @@ def test_upload_never_overwrites_a_published_version(staged, fake_aws, monkeypat
     res = cdn("upload", staged, path=bin_dir, check=False)
     assert res.returncode != 0 and error in res.stderr
     assert not [c for c in calls() if c[:2] == ["s3", "cp"]]
+
+
+@pytest.mark.parametrize("version", ["0.3.0rc1", "0.3.0a1", "0.3.0b2", "0.3.0.dev1", "0.3.0-rc.1"])
+def test_check_versions_and_cdn_accept_prerelease_tags(tmp_path, fake_aws, version):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_versions", ROOT / "scripts" / "check_versions.py")
+    cv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cv)
+
+    tag = f"datashader-bokeh-v{version}"
+    assert cv.parse_tag(tag) == ("datashader-bokeh", version)
+
+    out = tmp_path / "cdn"
+    cdn(
+        "stage",
+        "datashader-bokeh",
+        wheel(tmp_path / f"datashader_bokeh-{version}-py3-none-any.whl", version),
+        "--out",
+        out,
+    )
+    bin_dir, _ = fake_aws
+    cdn("upload", out, "--dry-run", "--tag", tag, path=bin_dir)

@@ -215,7 +215,7 @@ INSTRUMENT_JS = """() => {
       h: Math.max(1, Math.round(frame.bbox.height*dpr)),
       dpr,
     }
-    const key = JSON.stringify([r.server_seq, r.shade_options()])
+    const key = JSON.stringify([r.server_seq, r.shade_options(), r.highlight_key()])
     if (r.aggregate != null && key != r.last_key && !r.busy) {
       void r.ds_render(view, key)
     } else {
