@@ -162,16 +162,34 @@ def _shift_int_to_f64(raw: np.ndarray, *, strict_precision: bool, valid: np.ndar
     return np.ascontiguousarray(raw.astype(np.float64) - float(lo))
 
 
-def _validate_int_x(arr: np.ndarray) -> np.ndarray:
-    """Validate sortedness (and no NaT for temporal arrays) in integer space."""
+def _validate_int_x(arr: np.ndarray) -> tuple[np.ndarray, int | None]:
+    """Validate sortedness (and no NaT for temporal arrays) in integer space.
+
+    Returns ``(raw_int_view, origin)``.
+    """
     raw = arr.view(np.int64) if arr.dtype.kind in "Mm" else arr
     if len(raw) == 0:
-        return raw
+        return raw, None
     if arr.dtype.kind in "Mm" and bool(np.any(raw == _INT64_MIN)):
         raise ValueError(_UNSORTED_MSG)
     if len(raw) > 1 and not bool(np.all(raw[:-1] <= raw[1:])):
         raise ValueError(_UNSORTED_MSG)
-    return raw
+    return raw, int(raw[0])
+
+
+def _check_algorithm(algorithm) -> None:
+    if algorithm not in _ALGORITHMS:
+        raise ValueError(f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb")
+
+
+def _validate_y_and_budget(y, n_out: int, minmax_ratio: int) -> tuple[np.ndarray, int, int]:
+    n_out = _validate_positive_int("n_out", n_out)
+    minmax_ratio = _validate_positive_int("minmax_ratio", minmax_ratio)
+    y_arr = _asarray_native(y)
+    if y_arr.ndim != 1:
+        raise ValueError("y must be a 1D array")
+    _check_y_dtype(y_arr)
+    return y_arr, n_out, minmax_ratio
 
 
 def _check_y_dtype(arr: np.ndarray) -> None:
@@ -214,6 +232,7 @@ class PreparedX:
     def __init__(self, x, *, parallel: bool = True):
         self._x: np.ndarray | None = None
         self._raw_int: np.ndarray | None = None
+        self.origin: int | None = None
         self.dtype: np.dtype | None = None
         self.length: int = 0
         if x is None:
@@ -224,9 +243,11 @@ class PreparedX:
         self.dtype = arr.dtype
         self.length = len(arr)
         if arr.dtype.kind in "Mm" or (arr.dtype.kind in "iu" and arr.dtype.itemsize >= 8):
-            raw_view = _validate_int_x(arr).view()
+            raw, origin = _validate_int_x(arr)
+            raw_view = raw.view()
             raw_view.flags.writeable = False
             self._raw_int = raw_view
+            self.origin = origin
             return
         if arr.dtype in (np.float32, np.float64) or arr.dtype.kind in "iu":
             xs = np.ascontiguousarray(arr, dtype=None if arr.dtype.kind == "f" else np.float64)
@@ -259,39 +280,33 @@ class PreparedX:
             return _shift_int_to_f64(self._raw_int[start:end], strict_precision=False)
         return None
 
-    def downsample(
+    def _downsample_validated(
         self,
-        y,
+        y_arr: np.ndarray,
         n_out: int,
         *,
-        algorithm: str = "lttb",
-        x_range=None,
-        neighbors: bool = True,
-        minmax_ratio: int = 4,
-        parallel: bool = False,
+        algorithm: str,
+        x_range,
+        neighbors: bool,
+        minmax_ratio: int,
+        parallel: bool,
+        _y_prepared: bool = False,
+        check_empty_algorithm: bool = False,
     ) -> np.ndarray:
-        n_out = _validate_positive_int("n_out", n_out)
-        minmax_ratio = _validate_positive_int("minmax_ratio", minmax_ratio)
-        if algorithm not in _ALGORITHMS:
-            raise ValueError(
-                f"unknown downsampling algorithm {algorithm!r}, expected one of lttb, minmax, m4, minmax-lttb"
-            )
-        y_arr = _asarray_native(y)
-        if y_arr.ndim != 1:
-            raise ValueError("y must be a 1D array")
-        _check_y_dtype(y_arr)
-        if self.dtype is not None and len(y_arr) != self.length:
-            raise ValueError(f"y has length {len(y_arr)}, expected {self.length}")
-
         win_start, win_end = self.visible_range(x_range, neighbors=neighbors, length=len(y_arr))
         win_len = win_end - win_start
         if win_len <= 0:
+            if check_empty_algorithm:
+                _check_algorithm(algorithm)
             return np.empty(0, dtype=np.int64)
         if n_out >= win_len:
+            # Validate algorithm even on passthrough so invalid names still fail.
+            _check_algorithm(algorithm)
             return np.arange(win_start, win_end, dtype=np.int64)
 
         sub_x = self.slice_float(win_start, win_end)
-        sub_y = _prepare_y(y_arr[win_start:win_end])
+        sub_y_raw = y_arr[win_start:win_end]
+        sub_y = np.ascontiguousarray(sub_y_raw) if _y_prepared else _prepare_y(sub_y_raw)
         rel = _downsample(
             algorithm,
             sub_x,
@@ -304,6 +319,32 @@ class PreparedX:
             True,
         )
         return rel + win_start
+
+    def downsample(
+        self,
+        y,
+        n_out: int,
+        *,
+        algorithm: str = "lttb",
+        x_range=None,
+        neighbors: bool = True,
+        minmax_ratio: int = 4,
+        parallel: bool = False,
+        _y_prepared: bool = False,
+    ) -> np.ndarray:
+        y_arr, n_out, minmax_ratio = _validate_y_and_budget(y, n_out, minmax_ratio)
+        if self.dtype is not None and len(y_arr) != self.length:
+            raise ValueError(f"y has length {len(y_arr)}, expected {self.length}")
+        return self._downsample_validated(
+            y_arr,
+            n_out,
+            algorithm=algorithm,
+            x_range=x_range,
+            neighbors=neighbors,
+            minmax_ratio=minmax_ratio,
+            parallel=parallel,
+            _y_prepared=_y_prepared,
+        )
 
 
 def downsample(
@@ -325,14 +366,22 @@ def downsample(
     on each side when ``neighbors=True``) before downsampling; indices refer to the original
     arrays. Use :class:`PreparedX` to validate once across repeated zooms.
     """
-    return PreparedX(x, parallel=parallel).downsample(
-        y,
+    y_arr, n_out, minmax_ratio = _validate_y_and_budget(y, n_out, minmax_ratio)
+    if x is not None:
+        x = _asarray_native(x)
+        if x.ndim != 1:
+            raise ValueError("x must be a 1D array")
+        if len(x) != len(y_arr):
+            raise ValueError(f"y has length {len(y_arr)}, expected {len(x)}")
+    return PreparedX(x, parallel=parallel)._downsample_validated(
+        y_arr,
         n_out,
         algorithm=algorithm,
         x_range=x_range,
         neighbors=neighbors,
         minmax_ratio=minmax_ratio,
         parallel=parallel,
+        check_empty_algorithm=True,
     )
 
 

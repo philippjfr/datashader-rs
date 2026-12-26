@@ -134,10 +134,9 @@ def _resident(x, y, values=None, codes=None, origin=None):
         del _resident_cache[: max(0, len(_resident_cache) - _RESIDENT_SLOTS + 1)]
     try:
         pts = Points(x, y, values=values, codes=codes, origin=origin)
-    except ValueError as err:
-        if "memory limit" not in str(err):
-            raise
-        # Over the memory limit: drop every cached upload and try once more.
+    except ValueError:
+        # Retry once after clearing cached uploads in case the upload hit the memory limit
+        # (all GPU errors currently surface as ValueError).
         with _resident_lock:
             _resident_cache.clear()
         pts = Points(x, y, values=values, codes=codes, origin=origin)

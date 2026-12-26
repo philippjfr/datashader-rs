@@ -50,6 +50,7 @@ from .server import (
     _extract_categories,
     _float_column,
     _offsets,
+    _parse_cell_request,
     _pixel_request,
     _summarize,
     _view_box,
@@ -876,7 +877,8 @@ class ParquetAggregationService(AggregationService):
         if column not in self._category_names:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         ncat = self._category_names[column]
-        x_range, y_range, width, height, col, row, pixel = _pixel_request(request)
+        x_range, y_range, width, height, col, row = _parse_cell_request(request)
+        pixel = _pixel_request(x_range, y_range, width, height, col, row)
         x, y, _, codes = self._read(self._view_groups(pixel), None, column)
         counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()

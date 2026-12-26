@@ -907,9 +907,10 @@ class AggregationService:
         if column not in self._categories:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         codes, ncat = self._categories[column]
-        x_range, y_range, width, height, col, row, pixel = _pixel_request(request)
+        x_range, y_range, width, height, col, row = _parse_cell_request(request)
         x, y = self._bx, self._by
         if self._index is not None:
+            pixel = _pixel_request(x_range, y_range, width, height, col, row)
             take = self._view_rows(pixel)
             if take is not None:
                 x, y, codes = take(x), take(y), take(codes)
@@ -971,20 +972,23 @@ def _summarize(counts: np.ndarray, req: AggregateRequest, ncat: int) -> np.ndarr
     return counts
 
 
-def _pixel_request(request: Mapping[str, Any]):
+def _parse_cell_request(request: Mapping[str, Any]):
     x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
     y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
     width, height = int(request["width"]), int(request["height"])
     col, row = int(request["col"]), int(request["row"])
+    return x_range, y_range, width, height, col, row
+
+
+def _pixel_request(x_range, y_range, width, height, col, row) -> AggregateRequest:
     px0 = x_range[0] + (x_range[1] - x_range[0]) * col / width
     py0 = y_range[0] + (y_range[1] - y_range[0]) * row / height
-    pixel = AggregateRequest(
+    return AggregateRequest(
         x_range=(px0, px0 + (x_range[1] - x_range[0]) / width),
         y_range=(py0, py0 + (y_range[1] - y_range[0]) / height),
         width=1,
         height=1,
     )
-    return x_range, y_range, width, height, col, row, pixel
 
 
 def _sums_need_counts(totals: np.ndarray, ncat: int) -> bool:

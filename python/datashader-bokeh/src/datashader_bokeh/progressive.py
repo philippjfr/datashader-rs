@@ -184,7 +184,7 @@ class ProgressiveStart:
         self.sent = 0
         xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
         self.origin = _init_origin(renderer, xr, yr)
-        if aggregate is None:
+        if not aggregate:
             service = _service(renderer, self.columns, names, self.origin)
             aggregate = lambda cols, request: service.handle(request)  # noqa: E731
         self._aggregate = aggregate

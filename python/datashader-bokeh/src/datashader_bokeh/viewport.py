@@ -365,7 +365,7 @@ class ViewportHybrid:
             preview = lambda request: service.preview(  # noqa: E731
                 {**request, "origin": self.origin}, min_rows=preview_min_rows
             )
-            service._build_in_background(renderer.agg, renderer.reduction_column)
+            service._build_in_background(renderer.agg, renderer._reduction_column)
         renderer.on_aggregate_request(self._answer, background=background, preview=preview, unlocked=unlocked)
         # The rows follow the aggregate that answers the same request.
         self._answered_callbacks = [lambda request: self._ship(), self._resume]

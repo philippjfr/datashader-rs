@@ -215,6 +215,6 @@ def _update_histogram(
 
         renderer.on_aggregate_request(answer, background=True, unlocked=_panel_unlocked())
         # A data-only update doesn't change the browser's request key.
-        renderer.refresh_if_current()
+        renderer._refresh_if_current()
     elif renderer._aggregate_callback is not None:
         renderer.on_aggregate_request(None)

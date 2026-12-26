@@ -1032,7 +1032,7 @@ class DatashaderPointPlot(PointPlot):
         if restart:
             # The browser's last frame is of the previous rows. A request for other categories or
             # another reduction is not answered: the browser asks again for those.
-            renderer.refresh_if_current()
+            renderer._refresh_if_current()
 
     def _stop_hybrid(self):
         hybrid, self._hybrid = self._hybrid, None
@@ -1413,10 +1413,13 @@ class DatashaderCurvePlot(CurvePlot):
         # threshold or name a Parquet source on any frame opts out up front.
         if self.shared_datasource:
             if isinstance(self.hmap, DynamicMap):
-                may_sample = self.downsample_threshold is not None or self._plot_default_source is not None
-                may_sample = may_sample or any(self._above_threshold(el) for el in self.hmap.values())
+                may_sample = (
+                    self.downsample_threshold is not None
+                    or self._plot_default_source is not None
+                    or any(self._above_threshold(el, check_batched=False) for el in self.hmap.values())
+                )
             else:
-                may_sample = any(self._above_threshold(el) for el in self.hmap.values())
+                may_sample = any(self._above_threshold(el, check_batched=False) for el in self.hmap.values())
             if may_sample:
                 self.shared_datasource = False
 
@@ -1501,8 +1504,8 @@ class DatashaderCurvePlot(CurvePlot):
         doc = self.document if self.document is not None else _current_document()
         return doc is not None and doc.session_context is not None
 
-    def _above_threshold(self, element):
-        if element is None or self.batched:
+    def _above_threshold(self, element, *, check_batched=True):
+        if element is None or (check_batched and self.batched):
             return False
         src = self._source_for_element(element)
         if src is not None:

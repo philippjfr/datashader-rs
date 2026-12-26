@@ -446,6 +446,7 @@ class CurveDataSource:
         n = len(self.columns[x])
         if any(len(v) != n for v in self.columns.values()):
             raise ValueError("curve column lengths differ")
+        self.rows = n
         self._x_dtype = self.columns[x].dtype
         from datashader_rs.downsample import PreparedX, _check_y_dtype
 
@@ -1088,11 +1089,13 @@ class ParquetCurveSource:
         self.points = points
         self.x_col = x
         self.y_col = y
+        self.aliases = dict(aliases or {x: x, y: y})
         # Output column name -> parquet column name.
-        self.out_columns = dict(aliases or {x: x, y: y})
+        self.out_columns = dict(self.aliases)
         if extra_columns:
             self.out_columns.update(extra_columns)
         self.batch_rows = max(1024, int(batch_rows))
+        self.rows = len(points)
         self._x_bounds = self._column_bounds(x)
         self._validate_group_order()
 

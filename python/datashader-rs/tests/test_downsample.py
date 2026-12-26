@@ -647,3 +647,18 @@ def test_non_native_byte_order_matches_native(algorithm, dtype):
             np.testing.assert_array_equal(
                 dsr.PreparedX(xa).downsample(ya, 50, algorithm=algorithm, x_range=(lo, hi)), want_r
             )
+
+
+def test_downsample_validation_order_and_prepared_api():
+    x = np.arange(4, dtype=np.int64)
+    px = dsr.PreparedX(x)
+    assert px.origin == 0
+    y = np.arange(4, dtype=np.float64)
+    np.testing.assert_array_equal(px.downsample(y, 2, _y_prepared=True), px.downsample(y, 2))
+    assert len(dsr.PreparedX(None).downsample([], 2, algorithm="BAD")) == 0
+    with pytest.raises(TypeError):
+        dsr.downsample(x, x, 2, algorithm=None)
+    with pytest.raises(ValueError, match='"BAD"'):
+        dsr.downsample(x, x, 2, algorithm="BAD")
+    with pytest.raises(ValueError, match="y has length 1, expected 2"):
+        dsr.downsample([1, 0], [1], 1)

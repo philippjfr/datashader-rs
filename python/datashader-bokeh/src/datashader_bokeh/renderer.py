@@ -39,11 +39,11 @@ from .selection import (
     MAX_LEN,
     MAX_VERTICES,
     _bools,
+    _check_view,
     _selection_rows,
     check_cell_request,
     check_hover_request,
     check_selection_request,
-    check_view,
     combine_selections,
     decode_selection,
     encode_selection,
@@ -935,7 +935,7 @@ class DatashaderRenderer(Renderer):
         self.hover_response = {"id": request["id"], "counts": counts}
 
     @property
-    def reduction_column(self):
+    def _reduction_column(self):
         """The column the renderer's reduction reads: ``category`` for categorical reductions, else ``values``."""
         return self.category if self.agg in CATEGORICAL_REDUCTIONS else self.values
 
@@ -944,7 +944,7 @@ class DatashaderRenderer(Renderer):
         if self.aggregate_request is not None:
             self._answer(self.aggregate_request)
 
-    def refresh_if_current(self):
+    def _refresh_if_current(self):
         """Answers the last aggregate request again if its reduction and columns still match."""
         last = self.aggregate_request
         if last is not None and all(last.get(k) == getattr(self, k) for k in _REQUEST_KEYS):
@@ -953,7 +953,7 @@ class DatashaderRenderer(Renderer):
     def _checked_request(self, request):
         """The browser's request rebuilt from checked fields, or None if it is invalid."""
         try:
-            view = check_view(request, MAX_REQUEST_PX)
+            view = _check_view(request, MAX_REQUEST_PX)
             mine = {k: getattr(self, k) for k in _REQUEST_KEYS}
             if not all(request.get(k) == v for k, v in mine.items()):
                 raise ValueError("request options do not match renderer")
@@ -961,7 +961,7 @@ class DatashaderRenderer(Renderer):
             log.warning("DatashaderRenderer: ignoring an invalid aggregate request %r", request)
             return None
         width, height = view["width"], view["height"]
-        checked = {**view, **mine, "column": self.reduction_column}
+        checked = {**view, **mine, "column": self._reduction_column}
         ncat = len(mine["categories"] or ())
         # A legend change must be answerable locally, even with many categories.
         summary = request.get("summary") if self.highlight_predicates is None else None

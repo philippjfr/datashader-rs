@@ -146,6 +146,8 @@ grid = pts.aggregate((0.2, 0.4), (0.1, 0.3), 800, 600, "count")  # any view, any
 - Sums and means accumulate in 96-bit fixed point, so they are deterministic and exact for values quantized to `max|value| / 2^62`.
 - Requests larger than `dg.memory_limit()` (2 GiB by default) raise `ValueError` before allocating anything. `timings=True` returns `(grid, dict)` with upload, aggregate, readback and kernel seconds.
 
+`datashader_rs.metal`, the earlier Metal-only backend, has been removed: on macOS `datashader_rs.gpu` runs on Metal, and importing `datashader_rs.metal` raises an `ImportError` that says so.
+
 ## License
 
 BSD-3-Clause

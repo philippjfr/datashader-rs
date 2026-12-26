@@ -198,6 +198,18 @@ def test_cell_counts_match_the_aggregate(df, origin):
         svc.cell_counts({**req, "column": "x", "col": 0, "row": 0})
 
 
+def test_cell_counts_zero_dimensions(df):
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]})
+    base = {"x_range": [0, 3], "y_range": [0, 3], "column": "cat", "col": 0, "row": 0}
+    for dims in ({"width": 0, "height": 2}, {"width": 2, "height": 0}):
+        with pytest.raises(ValueError, match="number of bins must be positive"):
+            svc.cell_counts({**base, **dims})
+    svc.index  # noqa: B018
+    for dims in ({"width": 0, "height": 2}, {"width": 2, "height": 0}):
+        with pytest.raises(ZeroDivisionError):
+            svc.cell_counts({**base, **dims})
+
+
 @pytest.mark.parametrize("kind", ["predominance", "entropy"])
 def test_index_rows_are_summarized(kind):
     rng = np.random.default_rng(5)

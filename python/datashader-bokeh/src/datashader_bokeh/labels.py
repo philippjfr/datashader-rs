@@ -23,7 +23,7 @@ from bokeh.core.properties import (
 from bokeh.models import Renderer
 
 from .renderer import DatashaderRenderer, categorical_codes
-from .selection import _finite, check_view
+from .selection import _check_view, _finite
 
 log = logging.getLogger(__name__)
 
@@ -175,7 +175,7 @@ class DatashaderLabels(Renderer):
     def _checked_label_request(self, request):
         """The request's fields with this model's options, or None if it is invalid."""
         try:
-            view = check_view(request, MAX_LABEL_CELLS)
+            view = _check_view(request, MAX_LABEL_CELLS)
             previous = [[_finite(v) for v in p] for p in request.get("previous") or ()]
             if len(previous) > MAX_PREVIOUS or any(len(p) != 4 for p in previous):
                 raise ValueError("invalid previous anchors")
