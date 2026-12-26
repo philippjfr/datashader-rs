@@ -157,9 +157,13 @@ fn mixing<'py>(
     let m = mixing_measure(measure)?;
     let [h, w, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
     let owned;
-    let data = match counts.as_slice() {
-        Ok(s) => s,
-        Err(_) => {
+    let data = match counts
+        .is_c_contiguous()
+        .then(|| counts.as_slice().ok())
+        .flatten()
+    {
+        Some(s) => s,
+        None => {
             owned = counts.as_array().iter().copied().collect::<Vec<u32>>();
             &owned[..]
         }
@@ -198,9 +202,13 @@ fn summary<'py>(
     let kind = summary_kind(kind)?;
     let [h, w, ncat] = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
     let owned;
-    let data = match counts.as_slice() {
-        Ok(s) => s,
-        Err(_) => {
+    let data = match counts
+        .is_c_contiguous()
+        .then(|| counts.as_slice().ok())
+        .flatten()
+    {
+        Some(s) => s,
+        None => {
             owned = counts.as_array().iter().copied().collect::<Vec<u32>>();
             &owned[..]
         }

@@ -139,3 +139,11 @@ def test_errors():
         category_counts([0, 1, 2], 3, s)
     with pytest.raises(ValueError, match="length"):
         points_aggregate(np.zeros(4), np.zeros(4), (0, 1), (0, 1), 2, 2, "count", selection=s)
+
+
+def test_huge_bins_and_ncat_raise_value_error():
+    s = Selection.full(1)
+    with pytest.raises(ValueError, match="at most"):
+        histogram(np.zeros(1), s, 2**47, (0.0, 1.0))
+    with pytest.raises(ValueError, match="at most"):
+        category_counts(np.zeros(1, dtype=np.int32), 2**47, s)
