@@ -189,27 +189,19 @@ def test_webgpu_read_rect_matches_read(ds_page, require_webgpu, agg):
 
 @pytest.mark.parametrize("agg", AGGS)
 def test_wasm_matches_cpu(ds_page, agg):
-    """WASM and the JS CPU loop agree except for float32 pixel-edge points.
-
-    Both keep the same float32 offsets and round the range bounds alike, so the same points
-    are inside; WASM bins in float64 and the JS loop in float32, so a point within one
-    float32 ulp of an interior pixel edge can land one pixel away.
-    """
+    """WASM and the JS CPU loop both bin float32 offsets with the browser rule and match on every cell."""
     enable_wasm(ds_page)
     x, y, v = dataset(n=50_000, seed=9)
     xr, yr = (0.1, 0.9), (0.2, 0.8)
     cpu, _ = run_js(ds_page, "cpu", x, y, v, agg, xr, yr)
     wasm, res = run_js(ds_page, "wasm", x, y, v, agg, xr, yr)
     assert res["backend"] == "wasm" and res["dropped"] == 0
-    budget = 8
-    assert (np.isnan(cpu) != np.isnan(wasm)).sum() <= budget
+    assert (np.isnan(cpu) != np.isnan(wasm)).sum() == 0
     ok = ~np.isnan(cpu) & ~np.isnan(wasm)
-    if agg == "count":
-        assert np.nansum(cpu) == np.nansum(wasm)
-        assert np.abs(wasm - cpu).sum() <= budget
+    if agg in ("count", "min", "max"):
+        np.testing.assert_array_equal(wasm[ok], cpu[ok])
     else:
-        rtol = 1e-6 if agg in ("sum", "mean") else 0
-        assert (~np.isclose(wasm[ok], cpu[ok], rtol=rtol, atol=0)).sum() <= budget
+        np.testing.assert_allclose(wasm[ok], cpu[ok], rtol=1e-6, atol=0)
 
 
 def test_resident_points_reaggregate(ds_page, webgpu_available):

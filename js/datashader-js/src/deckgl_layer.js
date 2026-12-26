@@ -365,8 +365,8 @@ export function createDatashaderLayer(deck) {
         this.state.appliedGeometry = undefined;
       } else if (JSON.stringify(geom) !== JSON.stringify(this.state.appliedGeometry)) {
         this.state.appliedGeometry = geom;
-        if (geom == null) void this.clearSelection();
-        else void this.select(geom, props.selectionMode);
+        if (geom == null) this.clearSelection().catch((e) => this._onError(e));
+        else this.select(geom, props.selectionMode).catch((e) => this._onError(e));
       }
     }
 
@@ -406,7 +406,6 @@ export function createDatashaderLayer(deck) {
         return;
       }
       if (same) return;
-      this.state.columns = signature;
       if (x.length !== y.length) throw new Error(`DatashaderLayer: x has ${x.length} rows and y ${y.length}`);
       let xs = x, ys = y;
       if (props.coordinates === 'lnglat') ({ x: xs, y: ys } = projectLngLat(x, y));
@@ -422,6 +421,7 @@ export function createDatashaderLayer(deck) {
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
       });
+      this.state.columns = signature;
     }
 
     // ---------------------------------------------------------------- view and frames
@@ -791,7 +791,7 @@ export function createDatashaderLayer(deck) {
         ground = points.map(([x, y]) => this._unproject(x, y));
       }
       geometry ??= this._fromGround({ type: 'polygon', polygon: ground.map((p) => [p[0], p[1]]) });
-      void this.select(geometry, mode);
+      this.select(geometry, mode).catch((e) => this._onError(e));
     }
 
     // A geometry in the viewport's coordinates (degrees on a map) in the layer's coordinates.
@@ -921,7 +921,8 @@ class SelectionGestures {
       this.layer()?.setState({ gesture: null });
       return;
     }
-    void this.layer()?.clearSelection();
+    const layer = this.layer();
+    if (layer != null) layer.clearSelection().catch((e) => layer._onError(e));
   }
 
   onTouch(event) {

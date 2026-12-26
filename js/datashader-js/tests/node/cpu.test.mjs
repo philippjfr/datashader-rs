@@ -181,3 +181,42 @@ test('Points without write support throw NotSupportedError', async () => {
   const pts = new ds.Points({ backend: 'other', n: 0, ox: 0, oy: 0, hasValues: false, hasCats: false, ncat: 0 });
   assert.throws(() => pts.write(0, [0], [0]), { name: 'NotSupportedError', message: 'write is not supported on the other backend' });
 });
+
+test('CPU points copy values and categories on upload and handle negative codes', async () => {
+  const ds = await import('../../src/datashader.js');
+  const v = new Float32Array([1, 2]);
+  const c = new Int32Array([0, 1]);
+  const pts = await ds.upload([0, 1], [0, 1], v, { backend: 'cpu', categories: c, ncat: 2 });
+  pts.write(0, [0], [0], [9], [1]);
+  assert.deepEqual(Array.from(v), [1, 2]);
+  assert.deepEqual(Array.from(c), [0, 1]);
+
+  // Uint8Array categories must widen to Int32Array so writing -1 does not wrap to 255.
+  const u8 = new Uint8Array([0, 1]);
+  const pts2 = await ds.upload([0.5, 0.5], [0.5, 0.5], null, { backend: 'cpu', categories: u8, ncat: 256 });
+  pts2.write(0, [0.5], [0.5], null, [-1]);
+  assert.deepEqual(Array.from(u8), [0, 1]);
+  const cv = new ds.Canvas({ width: 1, height: 1, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+  const agg = await cv.points(pts2, null, { agg: 'count_cat' });
+  assert.equal(agg.data[255], 0);
+  assert.equal(agg.data.reduce((a, b) => a + b, 0), 1);
+});
+
+test('CPU shade handles a one-stop cmap and rejects an empty cmap', async () => {
+  const ds = await import('../../src/datashader.js');
+  const prev = globalThis.ImageData;
+  globalThis.ImageData ??= class {
+    constructor(data, width, height) {
+      Object.assign(this, { data, width, height });
+    }
+  };
+  try {
+    const agg = new ds.Aggregate({ width: 2, height: 1, data: new Uint32Array([1, 3]), agg: 'count' });
+    const img = ds.shade(agg, { cmap: [[255, 10, 20]], how: 'linear' });
+    assert.deepEqual(Array.from(img.data), [255, 10, 20, 255, 255, 10, 20, 255]);
+    assert.throws(() => ds.shade(agg, { cmap: [], how: 'linear' }), /cmap/);
+  } finally {
+    if (prev === undefined) delete globalThis.ImageData;
+    else globalThis.ImageData = prev;
+  }
+});

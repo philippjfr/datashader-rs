@@ -844,19 +844,20 @@ export class Points {
 class CpuPoints extends Points {
   constructor(x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'cpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
-    if (capacity > x.length) {
-      const grow = (a, Ctor) => {
-        if (a === null) return null;
-        const out = new Ctor(capacity);
-        out.set(a);
-        return out;
-      };
-      x = grow(x, Float32Array);
-      y = grow(y, Float32Array);
-      values = grow(values, Float32Array);
-      cats = cats && grow(Int32Array.from(cats), Int32Array);
-      this.capacity = capacity;
+    const cap = Math.max(x.length, capacity);
+    const copy = (a, Ctor) => {
+      if (a === null) return null;
+      const out = new Ctor(cap);
+      out.set(a);
+      return out;
+    };
+    if (cap > x.length) {
+      x = copy(x, Float32Array);
+      y = copy(y, Float32Array);
     }
+    values = copy(values, Float32Array);
+    cats = copy(cats, Int32Array);
+    this.capacity = cap;
     Object.assign(this, { x, y, values, cats });
   }
 
@@ -914,7 +915,7 @@ class GpuPoints extends Points {
     this.vBuf = make(values ? undefined : 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
-    this.cBuf = make(undefined, GPUBufferUsage.COPY_SRC);
+    this.cBuf = make(cats ? undefined : 16, GPUBufferUsage.COPY_SRC);
     // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
     // one; until then the kernels bind ctx.emptyStorage and never read them.
     this.rBuf = null;
@@ -2860,6 +2861,11 @@ function eqHist(src, out, isUint, isEmpty, vmin, vmax) {
 
 // Linear interpolation between adjacent LUT entries, t in [0, 1]; same math as the shader.
 function colorize(stops, t, out, o) {
+  if (stops.length === 1) {
+    for (let ch = 0; ch < 3; ch++) out[o + ch] = Math.round(stops[0][ch]);
+    out[o + 3] = 255;
+    return;
+  }
   const pos = t * (stops.length - 1);
   const k = Math.min(Math.floor(pos), stops.length - 2);
   const w = pos - k;
@@ -2976,6 +2982,9 @@ export function colorSumNeedsCounts(agg, colorBaseline = null) {
 
 // The colours a color_sum aggregate was summed with, checked against a shade's colorKey.
 function colorSumColors(agg, colorKey, categoryNames) {
+  if (!agg.colors || agg.colors.length < agg.ncat) {
+    throw new Error('color_sum aggregate needs the colors it was summed with; pass colors to aggregateFromWire()');
+  }
   if (colorKey == null) return agg.colors;
   const want = resolveColorKey(colorKey, agg.ncat, categoryNames);
   if (want.some((c, k) => c.some((v, j) => v !== agg.colors[k][j]))) {
@@ -3109,6 +3118,7 @@ function shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, sh
 function resolveStops(cmap) {
   const stops = Array.isArray(cmap) ? cmap : CMAPS[cmap];
   if (!stops) throw new Error(`unknown cmap '${cmap}'`);
+  if (stops.length === 0) throw new Error('cmap must have at least one colour stop');
   return stops;
 }
 

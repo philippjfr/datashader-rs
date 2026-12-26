@@ -468,15 +468,13 @@ async function compileWasm(source, moduleUrl) {
     const { readFile } = await import(/* @vite-ignore */ 'node:fs/promises');
     return WebAssembly.compile(await readFile(url));
   }
-  const res = fetch(url);
-  if (WebAssembly.compileStreaming) {
-    try {
-      return await WebAssembly.compileStreaming(res);
-    } catch {
-      // A server without the application/wasm type: fall back to bytes.
-    }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`failed to fetch ${url}: ${res.status} ${res.statusText}`);
+  const ct = (res.headers?.get?.('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+  if (WebAssembly.compileStreaming && ct === 'application/wasm') {
+    return WebAssembly.compileStreaming(res);
   }
-  return WebAssembly.compile(await (await fetch(url)).arrayBuffer());
+  return WebAssembly.compile(await res.arrayBuffer());
 }
 
 async function spawn(workerUrl) {
@@ -543,14 +541,17 @@ export function registerWorkerBackend({ auto = true, ...options } = {}) {
   registerBackend(
     'worker',
     async ({ explicit }) => {
-      state.pool ??= startPool(state.options);
+      let cur = (state.pool ??= startPool(state.options));
       try {
-        let p = await state.pool;
+        let p = await cur;
         if (p.broken) {
           // A crashed worker (out of memory, say) takes its shards with it; start afresh.
-          p.terminate();
-          state.pool = startPool(state.options);
-          p = await state.pool;
+          if (state.pool === cur) {
+            p.terminate();
+            state.pool = startPool(state.options);
+          }
+          cur = (state.pool ??= startPool(state.options));
+          p = await cur;
         }
         return {
           uploadColumns: (x, y, values, ox, oy, cats, ncat, capacity) => {
