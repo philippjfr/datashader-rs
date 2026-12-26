@@ -97,7 +97,7 @@ def main():
     with sync_playwright() as p:
         b = p.chromium.launch(args=GPU_ARGS)
         for n in SIZES:
-            subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], check=True)
+            subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], stdout=sys.stderr, check=True)
             # A fresh page per size releases the previous arrays and GPU buffers.
             pg = open_ds_page(b, base)
             out = pg.evaluate(

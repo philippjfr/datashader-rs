@@ -207,8 +207,9 @@ def throttle_network(page, mbits, latency_ms=0, *, upload=True):
 
 
 def quantize(x, y):
-    """NumPy mirror of datashader-core's quantize (uses round-half-to-even): one
-    `qx | qy << 16` per point over the finite extent, steps with 8 significant bits."""
+    """NumPy implementation of the quantized coordinate layout: one `qx | qy << 16` per point
+    over the finite extent, with 8-significant-bit steps. Uses NumPy's round-half-to-even,
+    unlike Rust's `f64::round` (ties away from zero), so half-step ties can differ by 1."""
     import numpy as np
 
     def step(extent):

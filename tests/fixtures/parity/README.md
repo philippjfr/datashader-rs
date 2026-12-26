@@ -43,9 +43,11 @@ The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixi
 | datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` | float32 for dtype float32, float64 for dtype float64 |
 | datashader.js CPU in Node | `js/datashader-js/tests/node/parity_suite.test.mjs` | float32 |
 | datashader.js CPU, WASM and WebGPU in Chromium | `js/datashader-js/tests/test_parity_suite.py` | float32 |
+| datashader-bokeh server vs client (WASM, JS CPU, WebGPU) | `python/datashader-bokeh/tests/test_parity.py` | cell-for-cell aggregate and pixel equality on WASM/JS CPU; WebGPU within `WEBGPU_EDGE_CELLS` / `WEBGPU_SHADE_LEVELS` |
 
-`parity.mjs` (Node and browser) and `parity.rs` (included with `#[path]`) load the fixtures
-and compare results; the JS loader checks every sha256.
+`parity.mjs` (Node and browser) and `parity.rs` (included with `#[path]`) load the committed
+fixtures and compare results; `parity.py` generates the shared Bokeh parity datasets and
+checks their pinned SHA-256 digests (and `parity.mjs` checks every manifest sha256).
 
 To change the fixtures, edit `generate.py` and run it from the repository root:
 

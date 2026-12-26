@@ -109,7 +109,7 @@ def datashader_times():
 
 
 def main():
-    subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], check=True)
+    subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], stdout=sys.stderr, check=True)
     base, srv = js_static_server()
     rows = []
     with sync_playwright() as p:
