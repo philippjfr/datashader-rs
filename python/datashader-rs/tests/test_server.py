@@ -790,6 +790,36 @@ def test_preview_does_not_wait_for_a_running_build(df, monkeypatch):
     assert svc.preview(request("count"), min_rows=0) is not None
 
 
+def test_a_build_waits_for_a_running_build_rather_than_keep_a_coarse_pyramid(df, monkeypatch):
+    budget = 3 << 20
+    started, release = threading.Event(), threading.Event()
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            if args[2] == "sum":
+                started.set()
+                release.wait(5)
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    svc._build_in_background("sum", "v")
+    assert started.wait(5)
+    # count and sum each fit the budget, together they don't: count's build must not take
+    # what sum leaves over and keep that pyramid for good.
+    count = []
+    t = threading.Thread(target=lambda: count.append(svc.pyramid("count")))
+    t.start()
+    t.join(0.5)
+    release.set()
+    t.join(10)
+    assert count[0].nbytes == pyramid.nbytes_for("count", budget)
+    assert svc.pyramid("count", build=False) is count[0]
+
+
 def test_pyramids_share_the_budget(df):
     budget = 3 << 20
     svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)

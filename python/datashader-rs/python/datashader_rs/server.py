@@ -518,6 +518,7 @@ class AggregationService:
         self.pyramid_budget = int(pyramid_budget)
         self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
         self._pyramid_lock = threading.Lock()
+        self._pyramid_freed = threading.Condition(self._pyramid_lock)
         self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
         self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
@@ -796,8 +797,11 @@ class AggregationService:
                 self._pyramids[key] = None
             return None
         with self._pyramid_lock:
-            # Builds of other reductions running now hold their share of the budget too.
-            busy = sum(self._pyramid_reserved.values())
+            # Builds of other reductions running now hold their share of the budget too. If
+            # this one does not fit beside them, wait for them: a pyramid built in what they
+            # leave over would be kept, too coarse to preview, after they free the budget.
+            while (busy := sum(self._pyramid_reserved.values())) and busy + need > self.pyramid_budget:
+                self._pyramid_freed.wait()
             while self._pyramids:
                 held = sum(p.nbytes for p in self._pyramids.values() if p is not None)
                 if held + busy + need <= self.pyramid_budget:
@@ -815,6 +819,7 @@ class AggregationService:
             with self._pyramid_lock:
                 del self._pyramid_reserved[key]
                 self._pyramids[key] = p
+                self._pyramid_freed.notify_all()
         return p
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget) -> Pyramid:
