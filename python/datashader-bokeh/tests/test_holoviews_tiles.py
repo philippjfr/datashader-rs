@@ -56,7 +56,7 @@ def tile_server(pages_dir):
 
 
 @pytest.fixture(params=BACKENDS)
-def built(request, tile_server, pages_dir):
+def built(request, dsh, tile_server, pages_dir):
     url, release = tile_server
     release.clear()
     rng = np.random.default_rng(5)
@@ -67,7 +67,7 @@ def built(request, tile_server, pages_dir):
         width=600, height=600, xlim=lim, ylim=lim, show_grid=False
     )
     name = f"holoviews_tiles_{request.param}.html"
-    render_holoviews_page(el, request.param, name, pages_dir)
+    render_holoviews_page(dsh, el, request.param, name, pages_dir)
     return f"{url}/{name}", release
 
 

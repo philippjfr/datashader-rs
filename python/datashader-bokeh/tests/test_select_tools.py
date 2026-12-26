@@ -117,7 +117,7 @@ SELECTION_JS = f"""() => {{
 @pytest.mark.parametrize("mode", ["client", "server"])
 def test_tool_modes_and_escape(browser, tools_server, mode):
     data = app_data()
-    pg = open_raw(browser, f"{tools_server}?mode={mode}")
+    pg = open_raw(browser, f"{tools_server}?mode={mode}", viewport={"width": 800, "height": 600})
     try:
         pg.wait_for_function(
             "() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 }", timeout=30000

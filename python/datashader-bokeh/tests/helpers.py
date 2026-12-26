@@ -79,32 +79,47 @@ WAIT_HOVER = """(n) => {
 }"""
 
 
-def open_page(browser, url, dpr=1, requests=None, init_script=None, *, wait_frame=True, sent=None, timeout=30000):
+def open_page(
+    browser,
+    url,
+    dpr=1,
+    requests=None,
+    init_script=None,
+    *,
+    wait_frame=True,
+    sent=None,
+    timeout=30000,
+    viewport=None,
+):
     """Open `url`, collect console and page errors in page.errors, and wait for the renderer.
 
     Waits for the first frame when `wait_frame` is True, or just for `window.__ds()` otherwise.
     If `requests` is a list, every URL the page requests is appended to it. If `sent` is a list,
     every websocket frame the page sends is appended to it. `init_script` runs before page scripts.
     """
-    pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
-    if init_script is not None:
-        pg.add_init_script(init_script)
-    if requests is not None:
-        pg.on("request", lambda r: requests.append(r.url))
-    if sent is not None:
-        pg.on("websocket", lambda ws: ws.on("framesent", sent.append))
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    pg.goto(url)
-    pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=timeout)
-    pg.evaluate(HELPER_JS)
-    if wait_frame:
-        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=timeout)
-    else:
-        pg.wait_for_function("() => window.__ds() != null", timeout=timeout)
-    pg.errors = errors
-    return pg
+    pg = browser.new_page(viewport=viewport or {"width": 1000, "height": 800}, device_scale_factor=dpr)
+    try:
+        if init_script is not None:
+            pg.add_init_script(init_script)
+        if requests is not None:
+            pg.on("request", lambda r: requests.append(r.url))
+        if sent is not None:
+            pg.on("websocket", lambda ws: ws.on("framesent", sent.append))
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.goto(url)
+        pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=timeout)
+        pg.evaluate(HELPER_JS)
+        if wait_frame:
+            pg.wait_for_function(WAIT_FRAME, arg=1, timeout=timeout)
+        else:
+            pg.wait_for_function("() => window.__ds() != null", timeout=timeout)
+        pg.errors = errors
+        return pg
+    except BaseException:
+        pg.close()
+        raise
 
 
 def set_and_wait(page, script, arg=None, settle_ms=200):
@@ -429,19 +444,15 @@ def styled_selection_page(pages_dir, server, name, backend, reset_policy=None, *
     return f"{server}/{name}.html"
 
 
-def render_holoviews_page(el, backend, name, pages_dir):
+def render_holoviews_page(dsh, el, backend, name, pages_dir):
     """Render a HoloViews element with datashader_bokeh registered and write standalone HTML."""
-    # Imported here, not at collection: see test_holoviews.py.
     import holoviews as hv
 
-    from datashader_bokeh.holoviews import register, unregister
-
-    hv.extension("bokeh")
-    register()
+    dsh.register()
     try:
         fig = hv.render(el)
     finally:
-        unregister()
+        dsh.unregister()
     (renderer,) = [r for r in fig.renderers if isinstance(r, DatashaderRenderer)]
     renderer.backend = backend
     (pages_dir / name).write_text(file_html(fig, INLINE, "test"))

@@ -47,9 +47,9 @@ def backend(request):
 
 
 @pytest.fixture(scope="module", params=list(CASES))
-def built(request, backend, server, pages_dir):
+def built(request, dsh, backend, server, pages_dir):
     name = f"holoviews_{request.param}_{backend}.html"
-    renderer = render_holoviews_page(make_points().opts(**CASES[request.param]), backend, name, pages_dir)
+    renderer = render_holoviews_page(dsh, make_points().opts(**CASES[request.param]), backend, name, pages_dir)
     return {"url": f"{server}/{name}", "renderer": renderer, "case": request.param, "backend": backend}
 
 

@@ -62,10 +62,10 @@ AGG_JS = (
 )
 
 
-def open_raw(browser, url, dpr=1, sent=None, timeout=30000):
+def open_raw(browser, url, dpr=1, sent=None, timeout=30000, viewport=None):
     """Opens `url` without waiting for a frame; with a list `sent`, every websocket frame the page
     sends is appended to it."""
-    return open_page(browser, url, dpr=dpr, wait_frame=False, sent=sent, timeout=timeout)
+    return open_page(browser, url, dpr=dpr, wait_frame=False, sent=sent, timeout=timeout, viewport=viewport)
 
 
 def set_view(pg, xr, yr):

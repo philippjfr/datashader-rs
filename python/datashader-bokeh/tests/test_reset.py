@@ -136,7 +136,7 @@ def test_reset_clears_the_selection_in_python(browser, reset_server, mode):
     if mode == "holoviews":
         pytest.importorskip("holoviews")
     url, log = reset_server
-    pg = open_raw(browser, f"{url}?mode={mode}")
+    pg = open_raw(browser, f"{url}?mode={mode}", viewport={"width": 800, "height": 600})
     try:
         pg.wait_for_function(
             "() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 }", timeout=30000
