@@ -10,6 +10,7 @@ import { SUMMARY_PLANES, aggregateFromWire, decodeAggregate, readAggregateHeader
 const fixtures = new URL('../../../../tests/fixtures/aggregate-wire/', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', fixtures), 'utf8'));
 const asNumbers = (a) => Array.from(a, (v) => (Number.isNaN(v) ? null : v));
+const fromNull = (v) => (v === null ? NaN : v);
 
 test('codec 2 (zstd) gives a clear error when datashader-wasm is not registered', async () => {
   const bytes = readFileSync(new URL('count_zstd.dsag', fixtures));
@@ -37,7 +38,7 @@ for (const c of manifest) {
     assert.deepEqual(asNumbers(d.span), c.span);
     const ctor = { uint32: Uint32Array, float32: Float32Array, float64: Float64Array }[c.dtype];
     assert.ok(d.data instanceof ctor);
-    const expected = ctor.from(c.values, (v) => (v === null ? NaN : v));
+    const expected = ctor.from(c.values, fromNull);
     assert.deepEqual(asNumbers(d.data), asNumbers(expected));
     if (c.signbit) {
       assert.deepEqual(Array.from(d.data, (v) => v < 0 || Object.is(v, -0)), c.signbit);
@@ -57,15 +58,18 @@ for (const c of zstdFrames) {
   });
 }
 
-test('aggregateFromWire decodes zstd frames', async () => {
-  const c = manifest.find((m) => m.name === 'mean_f64_zstd');
-  const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));
-  assert.equal(agg.backend, 'server');
-  assert.equal(agg.agg, 'mean');
-  assert.equal(agg.wire.codec, 'zstd');
-  assert.ok(agg.data instanceof Float32Array);
-  assert.deepEqual(asNumbers(agg.data), asNumbers(Float32Array.from(c.values, (v) => (v === null ? NaN : v))));
-});
+for (const name of ['mean_f64', 'mean_f64_zstd']) {
+  test(`aggregateFromWire gives an Aggregate in float32 (${name})`, async () => {
+    const c = manifest.find((m) => m.name === name);
+    const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));
+    assert.equal(agg.backend, 'server');
+    assert.equal(agg.agg, 'mean');
+    assert.equal(agg.wire.codec, c.options?.codec ?? 'deflate');
+    assert.equal(agg.wire.id, BigInt(c.id));
+    assert.ok(agg.data instanceof Float32Array);
+    assert.deepEqual(asNumbers(agg.data), asNumbers(Float32Array.from(c.values, fromNull)));
+  });
+}
 
 test('aggregateFromWire gives colour sums the colours they were summed with', async () => {
   const c = manifest.find((m) => m.name === 'color_sum');
@@ -77,16 +81,6 @@ test('aggregateFromWire gives colour sums the colours they were summed with', as
   assert.equal(await agg.readCell(0, 0), c.values[0]);
 });
 
-test('aggregateFromWire gives an Aggregate in float32', async () => {
-  const c = manifest.find((m) => m.name === 'mean_f64');
-  const agg = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));
-  assert.equal(agg.backend, 'server');
-  assert.equal(agg.agg, 'mean');
-  assert.ok(agg.data instanceof Float32Array);
-  assert.deepEqual(asNumbers(agg.data), asNumbers(Float32Array.from(c.values, (v) => (v === null ? NaN : v))));
-  assert.equal(agg.wire.id, BigInt(c.id));
-});
-
 test('float32: true narrows float64 frames in the decode and leaves others alone', async () => {
   for (const name of ['mean_f64', 'count']) {
     const c = manifest.find((m) => m.name === name);
@@ -95,7 +89,7 @@ test('float32: true narrows float64 frames in the decode and leaves others alone
     assert.equal(d.dtype, c.dtype);
     const ctor = c.dtype === 'float64' ? Float32Array : Uint32Array;
     assert.ok(d.data instanceof ctor);
-    assert.deepEqual(asNumbers(d.data), asNumbers(ctor.from(c.values, (v) => (v === null ? NaN : v))));
+    assert.deepEqual(asNumbers(d.data), asNumbers(ctor.from(c.values, fromNull)));
   }
 });
 

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from conftest import enable_wasm, enable_worker
+from conftest import enable_wasm, enable_worker, nan_to_null
 from test_categorical import ds_shade, reference
 
 W, H = 48, 32
@@ -40,8 +40,8 @@ RUN_JS = """async ({backend, x, y, c, ncat, w, h, colors, cells, shades, gpu}) =
   const out = {backend: pts.backend, aggs: {}, cells: [], shades: [], gpuShades: []};
   const run = async (agg, extra = {}) => (await cv.points(pts, null, {agg, colorKey: colors, ...extra})).read();
   for (const mode of [null, 'selected', 'unselected']) {
-    const extra = mode && pts.selectable ? {selection: sel, selectionMode: mode} : {};
     if (mode && !pts.selectable) continue;
+    const extra = mode ? {selection: sel, selectionMode: mode} : {};
     out.aggs[mode ?? 'all'] = {cube: Array.from(await run('count_cat', extra)), sums: Array.from(await run('color_sum', extra))};
   }
   const cube = await cv.points(pts, null, {agg: 'count_cat'});
@@ -80,13 +80,12 @@ SHADES = (
 
 def run(page, backend, ncat, cells):
     x, y, c = dataset(ncat)
-    enc = lambda a: [None if np.isnan(t) else float(t) for t in a]  # noqa: E731
     res = page.evaluate(
         RUN_JS,
         dict(
             backend=backend,
-            x=enc(x),
-            y=enc(y),
+            x=nan_to_null(x),
+            y=nan_to_null(y),
             c=c.tolist(),
             ncat=ncat,
             w=W,
@@ -150,8 +149,8 @@ def test_color_sum_matches_datashader(ds_page, how):
           return Array.from(ds.shade(a, {how}).data);
         }""",
         dict(
-            x=[None if np.isnan(t) else float(t) for t in x],
-            y=[None if np.isnan(t) else float(t) for t in y],
+            x=nan_to_null(x),
+            y=nan_to_null(y),
             c=c.tolist(),
             ncat=ncat,
             w=W,

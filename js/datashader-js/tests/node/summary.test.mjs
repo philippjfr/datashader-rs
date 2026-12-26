@@ -3,12 +3,7 @@
 // counts they summarise. Node has no ImageData, so a minimal one stands in.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-
-globalThis.ImageData ??= class {
-  constructor(data, width, height) {
-    Object.assign(this, { data, width, height });
-  }
-};
+import { xorshift32 } from './helpers.mjs';
 
 const ds = await import('../../src/datashader.js');
 
@@ -48,13 +43,7 @@ function summarize(counts, n, ncat, kind) {
 }
 
 function counts(n, ncat, seed) {
-  let s = seed;
-  const next = () => {
-    s ^= s << 13;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    return s >>> 0;
-  };
+  const next = xorshift32(seed);
   return Uint32Array.from({ length: n * ncat }, (_, i) => {
     switch (next() % 7) {
       case 0:

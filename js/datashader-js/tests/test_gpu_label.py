@@ -2,11 +2,8 @@
 datashader-core's assign_label on the same codes."""
 
 import numpy as np
-import pytest
 
-from conftest import enable_wasm
-
-pytestmark = pytest.mark.gpu
+from conftest import enable_wasm, evaluate_with_columns
 
 W, H = 32, 24
 
@@ -30,9 +27,9 @@ RUN = """async ({W, H}) => {
   const out = [];
   try {
     for (const [sel, label] of edits) {
-      const before = ds.gpuStats ? (await ds.gpuStats()).liveBuffers : null;
+      const before = (await ds.gpuStats()).liveBuffers;
       await gp.assignLabel(sel, label);
-      const after = ds.gpuStats ? (await ds.gpuStats()).liveBuffers : null;
+      const after = (await ds.gpuStats()).liveBuffers;
       await wp.assignLabel(sel, label);
       const a = await cv.points(gp, null, {agg: 'count_cat'});
       const b = await cv.points(wp, null, {agg: 'count_cat'});
@@ -62,20 +59,9 @@ def columns(n, seed):
     return {"x": x, "y": y, "c": c}
 
 
-def reference(codes, edits):
-    for sel, label in edits:
-        codes[sel] = label
-    return codes
-
-
 def test_assign_label_matches_wasm(ds_page, require_webgpu):
     enable_wasm(ds_page)
-    cols = {k: np.ascontiguousarray(a).tobytes() for k, a in columns(100_003, 5).items()}
-    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = ds_page.evaluate(RUN, dict(W=W, H=H))
-    finally:
-        ds_page.unroute("**/_cols/*")
+    res = evaluate_with_columns(ds_page, RUN, dict(W=W, H=H), columns(100_003, 5))
     assert ds_page.errors == []
     assert len(res) == 5
     for r in res:
@@ -83,8 +69,7 @@ def test_assign_label_matches_wasm(ds_page, require_webgpu):
         assert r["backend"] == "webgpu", what
         assert r["gpuCodes"] == r["wasmCodes"], what
         np.testing.assert_array_equal(r["gpu"], r["wasm"], err_msg=what)
-        if r["before"] is not None:
-            assert r["after"] == r["before"], what
+        assert r["after"] == r["before"], what
     codes = np.array(res[-1]["gpuCodes"])
     # After labeling every row 0, then a circle -1, only those two labels are left.
     assert set(np.unique(codes)) == {-1, 0}

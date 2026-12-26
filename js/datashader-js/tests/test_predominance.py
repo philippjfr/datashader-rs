@@ -6,7 +6,9 @@ import sys
 import numpy as np
 import pytest
 
-from conftest import FIXTURES, enable_wasm
+from browser_utils import FIXTURES
+from conftest import enable_wasm
+from test_summary_passes import summary_of
 
 sys.path.insert(0, str(FIXTURES / "oklab"))
 import oklab_reference as ref  # noqa: E402
@@ -41,7 +43,7 @@ RUN_JS = """async ({backend, x, y, c, ncat, w, h, opts}) => {
   const t = Array.from(values, (v) => (hi > lo ? Math.min(Math.max((v - lo) / (hi - lo), 0), 1) : 1));
   const out = {counts: Array.from(counts), t: t.map((v) => (v === v ? v : 0)), cpu: Array.from(ds.shade(agg, opts).data)};
   if (gpu) out.gpu = Array.from((await ds.shadeGpuToImageData(agg, opts)).data);
-  agg.destroy?.();
+  agg.destroy();
   return out;
 }"""
 
@@ -145,21 +147,6 @@ def test_entropy_and_purity_on_every_backend(ds_page, webgpu_available, backend)
         np.testing.assert_allclose(got[full], want, atol=2e-6)
 
 
-def summarize(counts, kind):
-    """numpy version of datashader-core's mixing::summary: plane-major (planes, H, W)."""
-    total = counts.sum(-1, dtype=np.uint32)
-    if kind == "predominance":
-        top = counts.max(-1)
-        planes = [total, total - top, np.where(total > 0, counts.argmax(-1), 0)]
-    else:
-        ncat = counts.shape[-1]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            p = counts / np.maximum(total, 1)[..., None]
-            h = -np.where(p > 0, p * np.log(np.where(p > 0, p, 1)), 0).sum(-1) / np.log(ncat)
-        planes = [total, np.where(total > 0, np.floor(np.clip(h, 0, 1) * 4095 + 0.5), 0)]
-    return np.stack(planes).astype(np.uint32)
-
-
 SUMMARY_JS = """async ({data, agg, ncat, w, h, opts}) => {
   const cpu = new ds.Aggregate({data: Uint32Array.from(data), width: w, height: h, agg, ncat,
                                 xRange: [0, 1], yRange: [0, 1], backend: 'server'});
@@ -181,7 +168,7 @@ def test_summary_shades_on_the_gpu(ds_page, webgpu_available, ncat, shading, how
     counts, t, imgs = run(ds_page, "cpu", ncat, opts)
     agg = "predominance" if shading == "predominance" else "entropy_count"
     # The reference flips rows; the aggregate holds row 0 at the bottom, as counts does here.
-    planes = summarize(counts, shading)
+    planes = summary_of(counts, shading)
     res = ds_page.evaluate(
         SUMMARY_JS,
         dict(data=planes.ravel().tolist(), agg=agg, ncat=ncat, w=W, h=H, opts=opts),

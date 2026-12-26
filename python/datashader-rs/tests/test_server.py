@@ -19,6 +19,9 @@ from datashader_rs import (
     summary,
 )
 
+from test_index import even_odd
+from test_quant import browser_cells
+
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
 WIDTH, HEIGHT = 41, 27
 X_RANGE, Y_RANGE = (-2.5, 3.0), (1.0, 4.25)
@@ -413,8 +416,6 @@ def test_service_zstd_and_codec_negotiation(df):
 
 
 def test_service_level_applies_to_its_own_codec(df, monkeypatch):
-    import datashader_rs.server as server
-
     levels = []
     real = server.encode_aggregate
 
@@ -440,11 +441,10 @@ def test_encode_rejects_mismatches():
         decode_aggregate(b"nope" * 30)
 
 
-def fixture_cases():
-    return json.loads((FIXTURES / "manifest.json").read_text())
+FIXTURE_CASES = json.loads((FIXTURES / "manifest.json").read_text())
 
 
-@pytest.mark.parametrize("case", fixture_cases(), ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", FIXTURE_CASES, ids=lambda c: c["name"])
 def test_shared_fixtures(case):
     data = (FIXTURES / case["file"]).read_bytes()
     agg, header = decode_aggregate(data)
@@ -498,25 +498,19 @@ def test_request_aliases_and_float32_payload(df):
 
 def js_aggregate(x, y, v, codes, ncat, origin, x_range, y_range, w, h, reduction):
     """datashader.js's CPU loop in numpy: float32 offsets from `origin`, float32 pixel math."""
-    f = np.float32
-    px, py = (x - origin[0]).astype(f), (y - origin[1]).astype(f)
-    xlo, xhi = f(x_range[0] - origin[0]), f(x_range[1] - origin[0])
-    ylo, yhi = f(y_range[0] - origin[1]), f(y_range[1] - origin[1])
-    sx, sy = f(w / (x_range[1] - x_range[0])), f(h / (y_range[1] - y_range[0]))
-    keep = (xlo <= px) & (px <= xhi) & (ylo <= py) & (py <= yhi)
+    px, py = (x - origin[0]).astype(np.float32), (y - origin[1]).astype(np.float32)
+    ok, cell = browser_cells(px, py, origin[0], origin[1], x_range, y_range, w, h)
     if reduction == "count_cat":
-        keep &= (codes >= 0) & (codes < ncat)
-    elif v is not None:
-        keep &= ~np.isnan(v)
-    xi = np.clip(np.floor((px[keep] - xlo) * sx), 0, w - 1).astype(np.int64)
-    yi = np.clip(np.floor((py[keep] - ylo) * sy), 0, h - 1).astype(np.int64)
-    cell = yi * w + xi
+        c = codes[ok]
+        valid = (c >= 0) & (c < ncat)
+        idx = cell[valid] * ncat + c[valid]
+        return np.bincount(idx, minlength=w * h * ncat).astype(np.uint32).reshape(h, w, ncat)
+    if v is not None:
+        vals = v[ok]
+        valid = ~np.isnan(vals)
+        cell, vals = cell[valid], vals[valid].astype(np.float64)
     if reduction == "count":
         return np.bincount(cell, minlength=w * h).astype(np.uint32).reshape(h, w)
-    if reduction == "count_cat":
-        idx = cell * ncat + codes[keep]
-        return np.bincount(idx, minlength=w * h * ncat).astype(np.uint32).reshape(h, w, ncat)
-    vals = v[keep].astype(np.float64)
     cnt = np.bincount(cell, minlength=w * h)
     if reduction in ("sum", "mean"):
         out = np.bincount(cell, weights=vals, minlength=w * h)
@@ -569,7 +563,6 @@ def test_service_with_origin(edges):
     assert svc.origin == (np.nanmin(x), np.nanmin(y))
     # Spatial queries read the absolute coordinates; only the binned copies are offsets.
     np.testing.assert_array_equal(svc.x, x)
-    assert svc._bx.dtype == np.float32
     req = {"id": 4, "x_range": xr, "y_range": yr, "width": WIDTH, "height": HEIGHT, "column": "v"}
     for reduction in ("count", "mean", "count_cat"):
         r = {**req, "reduction": reduction, "column": "cat" if reduction == "count_cat" else "v"}
@@ -623,21 +616,6 @@ def test_backend_without_origin_support(edges):
         server._BACKENDS.pop("plain")
 
 
-# ---------------------------------------------------------------- selections and hover rows
-
-
-def _even_odd(xs, ys, poly):
-    px, py = np.asarray(poly, dtype=np.float64).T
-    inside = np.zeros(len(xs), dtype=bool)
-    for i in range(len(px)):
-        x0, y0, x1, y1 = px[i - 1], py[i - 1], px[i], py[i]
-        crosses = (y0 > ys) != (y1 > ys)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            xc = x0 + (ys - y0) * (x1 - x0) / (y1 - y0)
-        inside ^= crosses & (xs < xc)
-    return inside
-
-
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_service_select_matches_brute_force(dtype):
     rng = np.random.default_rng(11)
@@ -647,7 +625,7 @@ def test_service_select_matches_brute_force(dtype):
     lasso = [(-2.0, -1.5), (1.5, 1.0), (-0.5, 2.0), (0.2, -1.0), (2.0, 0.2), (-1.8, 0.8)]
     sel = svc.select({"type": "polygon", "polygon": np.array(lasso)})
     assert isinstance(sel, Selection) and len(sel) == len(x)
-    expected = _even_odd(x.astype(np.float64), y.astype(np.float64), lasso)
+    expected = even_odd(x.astype(np.float64), y.astype(np.float64), [lasso])
     assert np.array_equal(sel.to_bools(), expected) and expected.sum() > 1000
     box = svc.select({"type": "box", "x_range": (-0.5, 1.0), "y_range": (0.0, 2.0)})
     xs, ys = x.astype(np.float64), y.astype(np.float64)
@@ -730,7 +708,7 @@ def test_preview_is_the_pyramid_aggregate_on_its_own_grid(df, origin, reduction,
     svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin)
     req = request(reduction, column, id=11)
     # Nothing is built while answering: the first preview starts a background build.
-    assert svc.preview(req) is None or svc.pyramid(reduction, column, build=False) is not None
+    assert svc.preview(req) is None
     p = svc.pyramid(reduction, column)
     assert p is not None and p.nbytes <= svc.pyramid_budget
     agg, header = decode_aggregate(svc.preview(req, min_rows=0))

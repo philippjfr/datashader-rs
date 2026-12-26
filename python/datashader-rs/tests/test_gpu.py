@@ -9,30 +9,18 @@ With DATASHADER_RS_TEST_GPU=1 (set on CI, which runs on lavapipe) a missing adap
 instead of skipping.
 """
 
-import os
-
 import datashader as ds
 import datashader_rs
 import numpy as np
 import pandas as pd
 import pytest
+from datashader_rs import server, summary
+
+from conftest import gpu_skip_reason
 
 dg = pytest.importorskip("datashader_rs.gpu", exc_type=ImportError)
 
-
-def _skip_reason():
-    forced = os.environ.get("DATASHADER_RS_TEST_GPU") == "1"
-    if not dg.is_available():
-        if forced:
-            raise RuntimeError("DATASHADER_RS_TEST_GPU=1 but no wgpu adapter is available")
-        return "no wgpu adapter"
-    # GitHub's macOS runners expose an "Apple Paravirtual device" that is not a real GPU.
-    if "Paravirtual" in dg.device_info()["name"] and not forced:
-        return "paravirtual GPU"
-    return None
-
-
-_SKIP = _skip_reason()
+_SKIP = gpu_skip_reason()
 pytestmark = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
 
 W, H = 157, 93
@@ -289,8 +277,6 @@ def test_memory_limit_refuses_before_allocating(data):
 
 
 def test_server_backend_keeps_columns_resident(data):
-    from datashader_rs import server
-
     x, y, v, codes = data
     assert "gpu" in server.backends()
     cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
@@ -313,8 +299,6 @@ def test_server_backend_keeps_columns_resident(data):
 
 @pytest.mark.parametrize("kind", ["predominance", "entropy"])
 def test_server_backend_summaries_on_the_device(data, kind):
-    from datashader_rs import server, summary
-
     x, y, _, codes = data
     cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
     gpu = server.AggregationService(x, y, {"cat": cat}, backend="gpu")
@@ -347,8 +331,6 @@ def test_server_backend_summaries_on_the_device(data, kind):
 def test_server_backend_evicts_before_hitting_the_memory_limit():
     """Each value column is its own resident upload; once those fill the memory limit, a new
     column evicts older uploads instead of failing."""
-    from datashader_rs import server
-
     rng = np.random.default_rng(2)
     n = 200_000
     x, y = rng.uniform(0, 1, n), rng.uniform(0, 1, n)
@@ -373,8 +355,6 @@ def test_server_backend_evicts_before_hitting_the_memory_limit():
 def test_server_backend_with_origin(data):
     """With an origin the gpu backend bins the float32 offsets like the cpu backend, which
     follows datashader.js."""
-    from datashader_rs import server
-
     x, y, v, codes = data
     cat = pd.Categorical.from_codes(np.where(codes < 0, -1, codes % 8), categories=list("abcdefgh"))
     cols = {"v": v, "cat": cat}

@@ -189,13 +189,13 @@ def test_sorted_clustered_input(strategy, order):
 def test_parallel_chunks_match_datashader(parallel):
     # Large enough to be split across several threads.
     x, y, v = make_random(n=1_000_000, seed=3)
-    for reduction in ("count", "sum", "min", "max", "mean"):
+    for reduction in REDUCTIONS:
         expected = datashader_agg(x, y, v, reduction)
         values = None if reduction == "count" else v
         got = datashader_rs.points_aggregate(
             x, y, X_RANGE, Y_RANGE, WIDTH, HEIGHT, reduction, values, parallel=parallel
         )
-        np.testing.assert_allclose(got, expected, rtol=1e-9, equal_nan=True)
+        check(got, expected, reduction, parallel)
 
 
 @pytest.mark.parametrize("parallel", [False, True], ids=["serial", "parallel"])

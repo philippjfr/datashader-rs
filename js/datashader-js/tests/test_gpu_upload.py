@@ -8,10 +8,8 @@ non-zero start and per-chunk conversion of non-float32 values and non-u32 codes.
 import numpy as np
 import pytest
 
-from conftest import enable_wasm
+from conftest import enable_wasm, evaluate_with_columns
 from test_gpu_precision import assert_matches, reference
-
-pytestmark = pytest.mark.gpu
 
 UPLOAD_CHUNK = 1 << 22
 N = UPLOAD_CHUNK + 150_000
@@ -41,12 +39,8 @@ RUN = """async ({mode, w, h, xr, yr}) => {
 
 
 def run_gpu(page, cols, mode, w, h, xr, yr):
-    body = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in cols.items()}
-    page.route("**/_cols/*", lambda route: route.fulfill(body=body[route.request.url[-1]]))
-    try:
-        res = page.evaluate(RUN, dict(mode=mode, w=w, h=h, xr=list(xr), yr=list(yr)))
-    finally:
-        page.unroute("**/_cols/*")
+    body = {k: np.asarray(a, dtype=np.float64) for k, a in cols.items()}
+    res = evaluate_with_columns(page, RUN, dict(mode=mode, w=w, h=h, xr=list(xr), yr=list(yr)), body)
     assert res["backend"] == "webgpu"
     return np.array(res["data"], dtype=np.int64).reshape(h, w)
 

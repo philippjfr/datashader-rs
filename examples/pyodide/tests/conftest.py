@@ -15,8 +15,6 @@ for path in (REPO / "tests", BOKEH_TESTS, BOKEH_EXAMPLES):
 
 from browser_utils import ADAPTER_JS, GPU_ARGS, check_real_gpu, static_server  # noqa: E402
 
-__all__ = ["REPO", "static_server"]
-
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "gpu: needs a WebGPU adapter in headless Chromium")

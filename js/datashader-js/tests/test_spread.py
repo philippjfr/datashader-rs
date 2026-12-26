@@ -6,6 +6,8 @@ import pytest
 import xarray as xr
 from datashader.transfer_functions import Image
 
+from conftest import MK_AGG_JS, nan_to_null
+
 HOWS_IMG = ["over", "add", "saturate", "source"]
 HOWS_ARR = ["add", "max", "min", "source"]
 
@@ -31,21 +33,9 @@ def sparse_floats(shape=(40, 50), p=0.05, seed=6):
 
 # --- helpers that run JS and decode ------------------------------------------------------
 
-PREAMBLE = """
-const mkAgg = async (vals, kind, w, h, ncat) => {
-  const ctx = await ds.gpuContextForTests();
-  const data = kind === 'count' ? Uint32Array.from(vals.map(t => t ?? 0)) : Float32Array.from(vals.map(t => t ?? NaN));
-  const buf = ctx.buffer({size: Math.max(16, data.byteLength),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-  ctx.device.queue.writeBuffer(buf, 0, data);
-  return {ctx, data, agg: new ds.Aggregate({width: w, height: h, ncat, data: null,
-    gpu: {buffer: buf, ctx, type: kind === 'count' ? 'u32' : 'f32', ncat, destroy: () => buf.destroy()}})};
-};
-"""
-
 SHADE_JS = (
     "async ({vals, kind, w, h, ncat, opts}) => {"
-    + PREAMBLE
+    + MK_AGG_JS
     + """
   const {ctx, data, agg} = await mkAgg(vals, kind, w, h, ncat);
   const g = await ds.shadeGpuToImageData(agg, opts);
@@ -59,9 +49,7 @@ SHADE_JS = (
 
 def run_shade(page, a, opts, ncat=0):
     h, w = a.shape[:2]
-    kind = "count" if a.dtype == np.uint32 else "float"
-    vals = [None if (isinstance(t, float) and np.isnan(t)) else float(t) for t in a.ravel()]
-    res = page.evaluate(SHADE_JS, dict(vals=vals, kind=kind, w=w, h=h, ncat=ncat, opts=opts))
+    res = page.evaluate(SHADE_JS, dict(vals=a.ravel().tolist(), kind="count", w=w, h=h, ncat=ncat, opts=opts))
     dec = lambda f: np.array(f, np.uint8).reshape(h, w, 4).astype(int)  # noqa: E731
     return dec(res["gpu"]), dec(res["cpu"]), res["gpuPx"], res["cpuPx"]
 
@@ -135,7 +123,7 @@ def test_aggregate_spread_matches_datashader(ds_page, how, kind):
           return Array.from(ds.spreadAggregate(d, w, h, {px: 2, how}));
         }""",
         dict(
-            vals=[None if np.isnan(t) else float(t) for t in a.ravel().astype(float)],
+            vals=nan_to_null(a.ravel().astype(float)),
             kind=kind,
             w=w,
             h=h,
@@ -143,7 +131,7 @@ def test_aggregate_spread_matches_datashader(ds_page, how, kind):
         ),
     )
     got = np.array([np.nan if t is None else t for t in res], dtype=float).reshape(h, w)
-    np.testing.assert_array_equal(np.nan_to_num(got, nan=-1e9), np.nan_to_num(ref.astype(float), nan=-1e9))
+    np.testing.assert_array_equal(got, ref.astype(float))
 
 
 def test_aggregate_spread_categorical_layers(ds_page):

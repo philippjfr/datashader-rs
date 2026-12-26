@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { xorshift32 } from './helpers.mjs';
 
 const fixture = JSON.parse(
   readFileSync(new URL('../../../../tests/fixtures/selections.json', import.meta.url), 'utf8'),
@@ -12,13 +13,8 @@ const unhex = (s) => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16
 
 /** xorshift32, so the random cases are the same on every run. */
 function rng(seed) {
-  let s = seed >>> 0 || 1;
-  return () => {
-    s ^= s << 13;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    return (s >>> 0) / 2 ** 32;
-  };
+  const next = xorshift32(seed);
+  return () => next() / 2 ** 32;
 }
 
 function randomBools(r, n) {

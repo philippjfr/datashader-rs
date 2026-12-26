@@ -306,21 +306,21 @@ def test_holoviews_downsample1d_register():
 
 
 def test_rounded_tail_nan_infinities_and_ranged_unsorted():
-    # Finding 3: rounded-tail interior NaN must not be missed.
+    # Rounded-tail interior NaN must not be missed.
     y = np.arange(17.0)
     y[15] = np.nan
     idx = dsr.lttb(None, y, 13)
     assert 15 in idx
     assert np.all(np.diff(idx) > 0)
 
-    # Finding 3: inf + (-inf) in LTTB must not panic.
+    # inf + (-inf) in LTTB must not panic.
     y_inf = np.array([0.0, 1.0, 2.0, np.inf, -np.inf, 0.0])
     np.testing.assert_array_equal(dsr.lttb(None, y_inf, 4), [0, 1, 3, 5])
     for alg in ("minmax", "m4", "minmax-lttb"):
         out = dsr.downsample(None, y_inf, 4, algorithm=alg)
         assert 0 < len(out) <= 4 and np.all(np.diff(out) >= 0)
 
-    # Finding 7: ranged call validates full x, catching out-of-window inversions.
+    # Ranged call validates full x, catching out-of-window inversions.
     x = np.arange(20.0)
     x[2] = 15.0
     for alg in ("lttb", "minmax", "m4", "minmax-lttb"):
@@ -329,7 +329,7 @@ def test_rounded_tail_nan_infinities_and_ranged_unsorted():
     with pytest.raises(ValueError, match="sorted"):
         dsr.PreparedX(x)
 
-    # Finding 14: passthrough retains NaNs verbatim; downsampling strips/collapses; tight budget caps.
+    # Passthrough retains NaNs verbatim; downsampling strips/collapses; tight budget caps.
     yg = np.array([np.nan, 1.0, np.nan, np.nan, 2.0, np.nan])
     np.testing.assert_array_equal(dsr.lttb(None, yg, 6), [0, 1, 2, 3, 4, 5])
     np.testing.assert_array_equal(dsr.lttb(None, yg, 5), [1, 2, 4])
@@ -339,7 +339,7 @@ def test_rounded_tail_nan_infinities_and_ranged_unsorted():
 
 def test_boundary_parity_and_documented_exceptions(monkeypatch):
     tsd = _reference("tsdownsample")
-    # Finding 6: MinMaxLTTB equality cutoff n == n_out * (ratio + 1) matches tsdownsample.
+    # MinMaxLTTB equality cutoff n == n_out * (ratio + 1) matches tsdownsample.
     x40 = np.arange(40.0)
     y40 = np.sin(x40)
     np.testing.assert_array_equal(
@@ -353,7 +353,7 @@ def test_boundary_parity_and_documented_exceptions(monkeypatch):
     np.testing.assert_array_equal(dsr.lttb(x8, y8, 4), want_hv8)
     np.testing.assert_array_equal(dsr.lttb(x8, y8, 4), [0, 3, 4, 7])
 
-    # Finding 11: float32 x binning matches tsdownsample directly (no f64 promotion).
+    # Float32 x binning matches tsdownsample directly (no f64 promotion).
     i9 = np.arange(9.0)
     x9_f32 = (i9 * 0.1).astype(np.float32)
     y9 = np.sin(i9)
@@ -444,7 +444,7 @@ def test_x_bins_match_tsdownsample_edges_and_ties():
 def test_integer_precision_temporal_fractional_bounds_and_validation():
     tsd = _reference("tsdownsample")
 
-    # Finding 10: exact integer x search when full span > 2**53 (raw and PreparedX).
+    # Exact integer x search when full span > 2**53 (raw and PreparedX).
     x_wide = np.array([0, 2**53, 2**53 + 1, 2**53 + 2], dtype=np.int64)
     y_wide = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64)
     np.testing.assert_array_equal(
@@ -461,7 +461,7 @@ def test_integer_precision_temporal_fractional_bounds_and_validation():
         [1, 2, 3],
     )
 
-    # Finding 10: shifted 64-bit integer y preserves differences (matching tsdownsample).
+    # Shifted 64-bit integer y preserves differences (matching tsdownsample).
     y_big_i8 = 10**18 + np.array([3, 5, 0, 1], dtype=np.int64)
     want_big = tsd.MinMaxDownsampler().downsample(y_big_i8, n_out=2)
     np.testing.assert_array_equal(dsr.minmax(None, y_big_i8, 2), want_big)
@@ -469,14 +469,14 @@ def test_integer_precision_temporal_fractional_bounds_and_validation():
     px_none = dsr.PreparedX(None)
     np.testing.assert_array_equal(px_none.downsample(y_big_i8, 2, algorithm="minmax"), [1, 2])
 
-    # Finding 10: 64-bit integer y with span > 2**53 rejects rather than silently losing extrema.
+    # 64-bit integer y with span > 2**53 rejects rather than silently losing extrema.
     y_unrep = np.array([0, 2**53, 2**53 + 1, 2**53 + 2], dtype=np.int64)
     with pytest.raises(ValueError, match="precision"):
         dsr.minmax(None, y_unrep, 2)
     with pytest.raises(ValueError, match="precision"):
         px_none.downsample(y_unrep, 2, algorithm="minmax")
 
-    # Finding 13: PreparedX.downsample slices y before conversion, so out-of-window unrepresentable
+    # PreparedX.downsample slices y before conversion, so out-of-window unrepresentable
     # int64 y values do not break a zoomed-in window whose local span fits in float64.
     x_seq = np.arange(8, dtype=np.int64)
     y_local_ok = np.array([0, 2**53 + 10, 10**18 + 3, 10**18 + 5, 10**18 + 0, 10**18 + 1, 0, 0], dtype=np.int64)
@@ -486,7 +486,7 @@ def test_integer_precision_temporal_fractional_bounds_and_validation():
         [3, 4],
     )
 
-    # Finding 9: datetime64[s] fractional bounds do not truncate to seconds.
+    # Datetime64[s] fractional bounds do not truncate to seconds.
     ts_s = np.arange(0, 5, dtype="datetime64[s]")
     ys_s = np.arange(5, dtype=np.float64)
     lo_ms = np.datetime64(1500, "ms")
@@ -496,7 +496,7 @@ def test_integer_precision_temporal_fractional_bounds_and_validation():
     pt_s = dsr.PreparedX(ts_s)
     np.testing.assert_array_equal(pt_s.downsample(ys_s, 5, x_range=(lo_ms, hi_ms), neighbors=False), [2])
 
-    # Finding 12: strict integer validation for n_out and minmax_ratio across all algorithms.
+    # Strict integer validation for n_out and minmax_ratio across all algorithms.
     xf = np.arange(10.0)
     yf = np.sin(xf)
     pxf = dsr.PreparedX(xf)
@@ -517,7 +517,7 @@ def test_integer_precision_temporal_fractional_bounds_and_validation():
 
 
 def test_large_int_bounds_and_prepared_x():
-    # Finding 12: large int64 bounds subtract origin in integer space before float conversion.
+    # Large int64 bounds subtract origin in integer space before float conversion.
     x = 10**18 + np.arange(12, dtype=np.int64)
     y = np.sin(np.arange(12, dtype=np.float64))
     idx = dsr.lttb(x, y, 10, x_range=(x[3], x[6]), neighbors=False)
@@ -551,7 +551,7 @@ def test_large_int_bounds_and_prepared_x():
 
 
 def test_parquet_take_batched_bounds_peak_rows(tmp_path):
-    # Finding 13: batched take and original_rows keep peak rows per read <= batch_rows.
+    # Batched take and original_rows keep peak rows per read <= batch_rows.
     n = 10_240
     x = np.arange(n, dtype=np.float64)
     y = np.sin(x)

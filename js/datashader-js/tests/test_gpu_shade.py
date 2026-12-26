@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from conftest import MK_AGG_JS, decode_rgba, nan_to_null
+
 pytestmark = pytest.mark.usefixtures("require_webgpu")
 
 HOWS = ["linear", "log", "cbrt", "eq_hist"]
@@ -12,15 +14,11 @@ BW = [[0, 0, 0], [255, 255, 255]]
 
 # Uploads a prebuilt aggregate into a GPU buffer so shading is tested independently of
 # aggregation; kind selects u32 (count) or f32 (NaN = empty).
-SHADE_JS = """async ({vals, kind, w, h, how, span, background}) => {
-  const ctx = await ds.gpuContextForTests();
-  const data = kind === 'count' ? Uint32Array.from(vals.map(t => t ?? 0))
-                                : Float32Array.from(vals.map(t => t ?? NaN));
-  const buf = ctx.buffer({size: Math.max(16, data.byteLength),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-  ctx.device.queue.writeBuffer(buf, 0, data);
-  const agg = new ds.Aggregate({width: w, height: h, data: null,
-    gpu: {buffer: buf, ctx, type: kind === 'count' ? 'u32' : 'f32', destroy: () => buf.destroy()}});
+SHADE_JS = (
+    "async ({vals, kind, w, h, how, span, background}) => {"
+    + MK_AGG_JS
+    + """
+  const {data, agg} = await mkAgg(vals, kind, w, h);
   const opts = {cmap: [[0, 0, 0], [255, 255, 255]], how, span, background};
   const g = await ds.shadeGpuToImageData(agg, opts);
   const cpuAgg = new ds.Aggregate({width: w, height: h, data});
@@ -28,6 +26,7 @@ SHADE_JS = """async ({vals, kind, w, h, how, span, background}) => {
   agg.destroy();
   return {gpu: Array.from(g.data), cpu: Array.from(c.data)};
 }"""
+)
 
 
 def shade_ref(a, how, span=None):
@@ -39,17 +38,12 @@ def shade_ref(a, how, span=None):
 
 def js_shade(page, a, kind, how, span=None, background=None):
     h, w = a.shape
-    vals = [None if np.isnan(t) else float(t) for t in a.ravel().astype(np.float64)]
+    vals = nan_to_null(a.ravel().astype(np.float64))
     res = page.evaluate(
         SHADE_JS,
         dict(vals=vals, kind=kind, w=w, h=h, how=how, span=span, background=background),
     )
-
-    def decode(flat):
-        rgba = np.array(flat, dtype=np.uint8).reshape(h, w, 4)
-        return rgba[::-1].astype(np.int32)  # JS image has y_min at the bottom
-
-    return decode(res["gpu"]), decode(res["cpu"])
+    return decode_rgba(res["gpu"], h, w), decode_rgba(res["cpu"], h, w)
 
 
 def make(kind, seed=1, shape=(40, 50)):
@@ -312,10 +306,8 @@ def test_interactive_path_has_no_readback(ds_page):
     # Each shade frame maps one 16-byte timestamp buffer when the device has timestamp-query;
     # that is timing data, not the aggregate.
     ts = 5 if res["timestamps"] else 0
-    assert res["count/eq_hist"] == ts, res
-    assert res["count/log"] == ts, res
-    assert res["min/cbrt"] == ts, res
-    assert res["mean/linear"] == ts, res
+    for k in ("count/eq_hist", "count/log", "min/cbrt", "mean/linear"):
+        assert res[k] == ts, (k, res)
 
 
 def test_no_buffer_leak_across_frames(ds_page):

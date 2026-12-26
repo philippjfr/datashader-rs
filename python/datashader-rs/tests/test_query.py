@@ -3,6 +3,8 @@ import pandas as pd
 import pytest
 from datashader_rs import Selection, SpatialIndex, query, select
 
+from test_index import even_odd
+
 
 def data(n=20_011, seed=3):
     rng = np.random.default_rng(seed)
@@ -22,16 +24,6 @@ def star(cx, cy, r, k=5, inner=0.45):
     return np.column_stack([cx + rr * np.cos(a), cy + rr * np.sin(a)])
 
 
-def inside(poly, x, y):
-    out = np.zeros(len(x), bool)
-    for (ax, ay), (bx, by) in zip(poly, np.roll(poly, -1, axis=0), strict=True):
-        if ay > by:
-            ax, ay, bx, by = bx, by, ax, ay
-        with np.errstate(invalid="ignore"):
-            out ^= (ay <= y) & (y < by) & ((bx - ax) * (y - ay) - (x - ax) * (by - ay) > 0)
-    return out
-
-
 def test_queries_match_numpy():
     x, y, cols = data()
     idx = SpatialIndex(x, y)
@@ -39,7 +31,7 @@ def test_queries_match_numpy():
     gene, cat = cols["gene"], cols["cat"]
     lasso = star(0.5, 0.5, 0.4)
     with np.errstate(invalid="ignore"):
-        in_lasso = inside(lasso, x, y) & finite
+        in_lasso = even_odd(x, y, [lasso]) & finite
         cases = [
             (
                 {
