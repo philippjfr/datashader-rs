@@ -1,25 +1,11 @@
 //! The summary pass of mixing.wgsl against datashader-core's `mixing::summary` of the same
 //! count_cat aggregate. Skips without a usable adapter.
 
-use datashader_core::mixing::summary as core_summary;
-use datashader_wgpu::{count_cat, summary, Canvas, Context, Points, SummaryKind};
+mod common;
 
-fn ctx() -> Option<Context> {
-    match Context::new() {
-        Ok(c)
-            if c.adapter_info().name.contains("Paravirtual")
-                && std::env::var_os("DATASHADER_WGPU_FORCE_TESTS").is_none() =>
-        {
-            eprintln!("skipping GPU tests on a paravirtual device");
-            None
-        }
-        Ok(c) => Some(c),
-        Err(e) => {
-            eprintln!("skipping GPU tests: {e}");
-            None
-        }
-    }
-}
+use common::ctx;
+use datashader_core::mixing::summary as core_summary;
+use datashader_wgpu::{count_cat, summary, Canvas, Error, Points, SummaryKind};
 
 // Clustered points, so pixels range from empty through sparse and mixed to dense and pure.
 fn points(n: usize, ncat: usize) -> (Vec<f32>, Vec<f32>, Vec<i32>) {
@@ -51,22 +37,22 @@ fn summary_matches_core() {
     let Some(ctx) = ctx() else { return };
     for ncat in [1usize, 2, 5] {
         let (x, y, codes) = points(200_000, ncat);
-        let pts = Points::new(&ctx, &x, &y, None)
+        let pts = Points::new(ctx, &x, &y, None)
             .unwrap()
-            .with_codes(&ctx, &codes)
+            .with_codes(ctx, &codes)
             .unwrap();
         let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 211, 97).unwrap();
-        let (counts, _) = count_cat(&ctx, &pts, ncat, &canvas).unwrap();
+        let (counts, _) = count_cat(ctx, &pts, ncat, &canvas).unwrap();
         let n = 211 * 97;
         let kind = SummaryKind::Predominance;
         let want = core_summary(&counts.data, ncat, kind, false).unwrap();
-        let (got, _) = summary(&ctx, &pts, ncat, &canvas, kind).unwrap();
+        let (got, _) = summary(ctx, &pts, ncat, &canvas, kind).unwrap();
         assert_eq!(got, want, "predominance, ncat {ncat}");
         assert!(want[..n].iter().any(|&t| t > 50) && want[..n].contains(&0));
         assert!(ncat == 1 || want[n..2 * n].iter().any(|&o| o > 0));
         let kind = SummaryKind::Entropy;
         let want = core_summary(&counts.data, ncat, kind, false).unwrap();
-        let (got, _) = summary(&ctx, &pts, ncat, &canvas, kind).unwrap();
+        let (got, _) = summary(ctx, &pts, ncat, &canvas, kind).unwrap();
         assert_eq!(got.len(), 2 * n);
         assert_eq!(&got[..n], &want[..n], "totals, ncat {ncat}");
         for i in 0..n {
@@ -83,10 +69,14 @@ fn summary_matches_core() {
 #[test]
 fn summary_refuses_too_many_categories() {
     let Some(ctx) = ctx() else { return };
-    let pts = Points::new(&ctx, &[0.5f32], &[0.5], None)
+    let pts = Points::new(ctx, &[0.5f32], &[0.5], None)
         .unwrap()
-        .with_codes(&ctx, &[0])
+        .with_codes(ctx, &[0])
         .unwrap();
     let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 4, 4).unwrap();
-    assert!(summary(&ctx, &pts, 257, &canvas, SummaryKind::Predominance).is_err());
+    let r = summary(ctx, &pts, 257, &canvas, SummaryKind::Predominance);
+    assert!(
+        matches!(r, Err(Error::Unsupported(ref m)) if m.contains("ncat")),
+        "{r:?}"
+    );
 }

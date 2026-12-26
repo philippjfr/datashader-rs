@@ -7,41 +7,13 @@
 //! clustered 30% selection (long runs, as after a lasso on Morton-ordered rows). The data is
 //! deterministic and its checksum is printed, so runs on different machines can be compared.
 
-use std::hint::black_box;
-use std::time::Instant;
+mod common;
 
+use common::{time, Xorshift64Star as Rng};
 use datashader_core::selection::{
     aggregate_selected, category_counts, column_stats, count_cat_selected, histogram, Selection,
 };
 use datashader_core::{aggregate, Canvas, Options, Reduction};
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// Median of `reps` runs in milliseconds.
-fn time<T>(reps: usize, mut f: impl FnMut() -> T) -> f64 {
-    let mut t: Vec<f64> = (0..reps)
-        .map(|_| {
-            let s = Instant::now();
-            black_box(f());
-            s.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
-    t.sort_by(f64::total_cmp);
-    t[reps / 2]
-}
 
 fn checksum(parts: &[&[u32]]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;

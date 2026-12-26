@@ -7,39 +7,11 @@
 //! original rows and over the rows reordered by `RowOrder::morton`, and both selections are
 //! encoded in the v1 wire format. The two must map onto each other exactly.
 
-use std::hint::black_box;
-use std::time::Instant;
+mod common;
 
+use common::{time, Xorshift64Star as Rng};
 use datashader_core::index::{words_for, GridIndex, Polygon, RowOrder};
 use datashader_core::selection::Selection;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn unit(&mut self) -> f32 {
-        (self.next() >> 40) as f32 / (1u64 << 24) as f32
-    }
-}
-
-/// Median of `reps` runs in milliseconds.
-fn time<T>(reps: usize, mut f: impl FnMut() -> T) -> f64 {
-    let mut t: Vec<f64> = (0..reps)
-        .map(|_| {
-            let s = Instant::now();
-            black_box(f());
-            s.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
-    t.sort_by(f64::total_cmp);
-    t[reps / 2]
-}
 
 /// A loop around (0.5, 0.5) with a wobbling radius, scaled to `area`.
 fn lasso(area: f64) -> Polygon {
@@ -91,8 +63,8 @@ fn main() {
     println!("threads: {}", rayon::current_num_threads());
     for n in sizes {
         let mut rng = Rng(0x9e37_79b9 ^ n as u64);
-        let x: Vec<f32> = (0..n).map(|_| rng.unit()).collect();
-        let y: Vec<f32> = (0..n).map(|_| rng.unit()).collect();
+        let x: Vec<f32> = (0..n).map(|_| rng.unit_f32()).collect();
+        let y: Vec<f32> = (0..n).map(|_| rng.unit_f32()).collect();
         let (cx, cy) = (checksum(&x), checksum(&y));
         let reps = if n > 20_000_000 { 5 } else { 11 };
         println!("\n## n = {n}\n");

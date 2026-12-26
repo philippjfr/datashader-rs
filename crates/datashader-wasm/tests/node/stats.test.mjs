@@ -8,7 +8,7 @@ test('resident histogram re-bins absolute values, with counts before sums', () =
   const hist = new ds.Histogram(x, Int32Array.of(0, 1, 0, 1, 0), 2, Float64Array.of(1, 2, 3, 4, NaN));
   assert.deepEqual([...hist.rebin(2, 0, 1)], [1, 0, 1, 1, 1, 0, 3, 2]);
   assert.deepEqual([...hist.rebin(1, 1, 2)], [1, 0, 3, 0]);
-  assert.throws(() => hist.rebin(0, 0, 1));
+  assert.throws(() => hist.rebin(0, 0, 1), /must be positive/);
   hist.free();
   const counts = new ds.Histogram(x, null, 1);
   assert.deepEqual([...counts.rebin(2, 0, 1)], [1, 2]);
@@ -50,14 +50,16 @@ for (const dtype of ['float32', 'float64']) {
     assert.equal(s.nanCount, rows.length - vals.length);
     assert.equal(s.min, Math.min(...vals));
     assert.equal(s.max, Math.max(...vals));
-    assert.ok(Math.abs(s.sum - vals.reduce((a, b) => a + b, 0)) < 1e-9);
-    assert.ok(Math.abs(s.mean - s.sum / s.count) < 1e-12);
+    const valSum = vals.reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(s.sum - valSum) < 1e-9);
+    assert.ok(Math.abs(s.mean - valSum / vals.length) < 1e-12);
 
     // x is stored as offsets from the origin and reported in absolute coordinates.
     const sx = pts.columnStats('x', sel);
     const xs = rows.map((i) => x[i]);
-    assert.ok(Math.abs(sx.min - Math.min(...xs)) < 1e-2);
-    assert.ok(Math.abs(sx.mean - xs.reduce((a, b) => a + b, 0) / xs.length) < 1e-2);
+    const xTol = dtype === 'float32' ? 1e-6 : 0;
+    assert.ok(Math.abs(sx.min - Math.min(...xs)) <= xTol);
+    assert.ok(Math.abs(sx.mean - xs.reduce((a, b) => a + b, 0) / xs.length) <= (dtype === 'float32' ? 1e-6 : 1e-9));
 
     const want = [0, 0, 0, 0];
     for (const i of rows) if (c[i] >= 0) want[c[i]] += 1;
@@ -67,7 +69,7 @@ for (const dtype of ['float32', 'float64']) {
     assert.ok(h instanceof Float64Array);
     assert.equal(h.length, 8);
     assert.equal(h.reduce((a, b) => a + b), vals.filter((t) => t >= -2 && t <= 2).length);
-    assert.throws(() => pts.histogram('values', sel, 0, -2, 2));
+    assert.throws(() => pts.histogram('values', sel, 0, -2, 2), /must be positive/);
 
     // Same origin as `pts`, so both store the same float32 offsets.
     const sub = new ds.Points(rows.length, dtype, true, 4);
@@ -162,7 +164,8 @@ for (const dtype of ['float32', 'float64']) {
     // x is reported in absolute coordinates.
     const [x0, x1] = pts.percentileSpan('x', 0, 100, sel);
     const xs = rows.map((i) => x[i]);
-    assert.ok(Math.abs(x0 - Math.min(...xs)) < 1e-2 && Math.abs(x1 - Math.max(...xs)) < 1e-2);
+    const xTol = dtype === 'float32' ? 1e-6 : 0;
+    assert.ok(Math.abs(x0 - Math.min(...xs)) <= xTol && Math.abs(x1 - Math.max(...xs)) <= xTol);
     assert.equal(pts.percentileSpan('values', 1, 99, new ds.Selection(N)), undefined);
     assert.throws(() => pts.percentileSpan('values', 99, 1, sel), /percentiles/);
     assert.throws(() => pts.quantiles('values', [2], sel), /quantiles/);

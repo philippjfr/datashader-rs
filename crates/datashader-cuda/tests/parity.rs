@@ -1,7 +1,7 @@
 mod common;
 
-use datashader_core::{Options, Output};
-use datashader_cuda::{set_chunk, Canvas, Reduction};
+use datashader_core::{Error as CoreError, Options, Output};
+use datashader_cuda::{set_chunk, Canvas, Error, Reduction};
 
 use common::{gpu, points};
 
@@ -76,7 +76,9 @@ fn count_cat_matches_core() {
 
 #[test]
 fn small_chunks_and_empty_input() {
-    let Some(gpu) = gpu() else { return };
+    if gpu().is_none() {
+        return;
+    }
     let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 50, 40).unwrap();
     let (x, y, v, c) = points(10_007, 50, 3);
     set_chunk(1000);
@@ -101,16 +103,24 @@ fn small_chunks_and_empty_input() {
         .unwrap();
         assert_matches(red, &got.data, &want.data);
     }
-    let _ = gpu;
 }
 
 #[test]
 fn input_errors() {
     let Some(gpu) = gpu() else { return };
-    assert!(gpu.upload(&[0.0f64; 3], &[0.0; 2], None).is_err());
+    assert!(matches!(
+        gpu.upload(&[0.0f64; 3], &[0.0; 2], None),
+        Err(Error::Core(CoreError::LengthMismatch { name: "y", .. }))
+    ));
     let points = gpu.upload(&[0.5f64], &[0.5], None).unwrap();
     let canvas = Canvas::new((0.0, 1.0), (0.0, 1.0), 2, 2).unwrap();
-    assert!(gpu.aggregate(Reduction::Mean, &points, &canvas).is_err());
+    assert!(matches!(
+        gpu.aggregate(Reduction::Mean, &points, &canvas),
+        Err(Error::Core(CoreError::MissingValues(Reduction::Mean)))
+    ));
     let codes = gpu.upload_codes(&[0, 1]).unwrap();
-    assert!(gpu.count_cat(&points, &codes, 2, &canvas).is_err());
+    assert!(matches!(
+        gpu.count_cat(&points, &codes, 2, &canvas),
+        Err(Error::Core(CoreError::LengthMismatch { name: "codes", .. }))
+    ));
 }

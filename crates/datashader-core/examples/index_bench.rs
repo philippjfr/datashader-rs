@@ -8,33 +8,14 @@
 //! parallel brute force a caller without an index would run. The data checksum shows
 //! whether the generated coordinates came out the same on every run.
 
-use std::hint::black_box;
-use std::time::Instant;
+mod common;
 
+use std::hint::black_box;
+
+use common::{time as median_ms, Xorshift64 as Rng};
 use datashader_core::index::{words_for, Polygon, Rect, Region};
 use datashader_core::GridIndex;
 use rayon::prelude::*;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn uniform(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-    fn range(&mut self, lo: f64, hi: f64) -> f64 {
-        lo + (hi - lo) * self.uniform()
-    }
-    fn normal(&mut self) -> f64 {
-        let (u, v) = (self.uniform().max(1e-300), self.uniform());
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
-    }
-}
 
 fn data(kind: &str, n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut r = Rng(0x9e37_79b9_7f4a_7c15);
@@ -117,18 +98,6 @@ fn checksum(v: &[f64]) -> u64 {
     v.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| {
         (h ^ x.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
     })
-}
-
-fn median_ms(reps: usize, mut f: impl FnMut()) -> f64 {
-    let mut t: Vec<f64> = (0..reps)
-        .map(|_| {
-            let s = Instant::now();
-            f();
-            s.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
-    t.sort_by(f64::total_cmp);
-    t[reps / 2]
 }
 
 fn main() {

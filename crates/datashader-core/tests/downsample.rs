@@ -40,42 +40,29 @@ fn golden_parity_base_series() {
     let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
     let y32: Vec<f32> = y.iter().map(|&v| v as f32).collect();
 
+    const LTTB_20: [usize; 20] = [
+        0, 26, 42, 60, 105, 115, 139, 178, 194, 233, 252, 278, 312, 351, 385, 396, 416, 459, 485,
+        499,
+    ];
+    const MINMAX_20: [usize; 20] = [
+        16, 31, 55, 97, 134, 149, 160, 199, 207, 247, 262, 278, 312, 348, 385, 396, 414, 430, 459,
+        498,
+    ];
+    const M4_24: [usize; 24] = [
+        0, 31, 74, 82, 83, 89, 134, 166, 167, 168, 207, 249, 250, 262, 312, 332, 333, 336, 385,
+        416, 417, 419, 459, 499,
+    ];
+    const MINMAX_LTTB_20: [usize; 20] = [
+        0, 16, 31, 55, 105, 115, 139, 178, 207, 223, 262, 278, 325, 336, 359, 411, 430, 459, 469,
+        499,
+    ];
+
     for opts in [Options::serial(), Options::parallel()] {
-        assert_eq!(
-            lttb(Some(&x), &y, 20, &opts).unwrap(),
-            [
-                0, 26, 42, 60, 105, 115, 139, 178, 194, 233, 252, 278, 312, 351, 385, 396, 416,
-                459, 485, 499
-            ]
-        );
-        assert_eq!(
-            lttb::<f64, f64>(None, &y, 20, &opts).unwrap(),
-            [
-                0, 26, 42, 60, 105, 115, 139, 178, 194, 233, 252, 278, 312, 351, 385, 396, 416,
-                459, 485, 499
-            ]
-        );
-        assert_eq!(
-            minmax(Some(&x), &y, 20, &opts).unwrap(),
-            [
-                16, 31, 55, 97, 134, 149, 160, 199, 207, 247, 262, 278, 312, 348, 385, 396, 414,
-                430, 459, 498
-            ]
-        );
-        assert_eq!(
-            minmax::<f64, f64>(None, &y, 20, &opts).unwrap(),
-            [
-                16, 31, 55, 97, 134, 149, 160, 199, 207, 247, 262, 278, 312, 348, 385, 396, 414,
-                430, 459, 498
-            ]
-        );
-        assert_eq!(
-            m4(Some(&x), &y, 24, &opts).unwrap(),
-            [
-                0, 31, 74, 82, 83, 89, 134, 166, 167, 168, 207, 249, 250, 262, 312, 332, 333, 336,
-                385, 416, 417, 419, 459, 499
-            ]
-        );
+        assert_eq!(lttb(Some(&x), &y, 20, &opts).unwrap(), LTTB_20);
+        assert_eq!(lttb::<f64, f64>(None, &y, 20, &opts).unwrap(), LTTB_20);
+        assert_eq!(minmax(Some(&x), &y, 20, &opts).unwrap(), MINMAX_20);
+        assert_eq!(minmax::<f64, f64>(None, &y, 20, &opts).unwrap(), MINMAX_20);
+        assert_eq!(m4(Some(&x), &y, 24, &opts).unwrap(), M4_24);
         assert_eq!(
             m4::<f64, f64>(None, &y, 24, &opts).unwrap(),
             [
@@ -85,10 +72,7 @@ fn golden_parity_base_series() {
         );
         assert_eq!(
             minmax_lttb(Some(&x), &y, 20, &opts).unwrap(),
-            [
-                0, 16, 31, 55, 105, 115, 139, 178, 207, 223, 262, 278, 325, 336, 359, 411, 430,
-                459, 469, 499
-            ]
+            MINMAX_LTTB_20
         );
         assert_eq!(
             minmax_lttb::<f64, f64>(None, &y, 20, &opts).unwrap(),
@@ -97,26 +81,11 @@ fn golden_parity_base_series() {
                 459, 469, 499
             ]
         );
-        assert_eq!(
-            minmax(Some(&x32), &y32, 20, &opts).unwrap(),
-            [
-                16, 31, 55, 97, 134, 149, 160, 199, 207, 247, 262, 278, 312, 348, 385, 396, 414,
-                430, 459, 498
-            ]
-        );
-        assert_eq!(
-            m4(Some(&x32), &y32, 24, &opts).unwrap(),
-            [
-                0, 31, 74, 82, 83, 89, 134, 166, 167, 168, 207, 249, 250, 262, 312, 332, 333, 336,
-                385, 416, 417, 419, 459, 499
-            ]
-        );
+        assert_eq!(minmax(Some(&x32), &y32, 20, &opts).unwrap(), MINMAX_20);
+        assert_eq!(m4(Some(&x32), &y32, 24, &opts).unwrap(), M4_24);
         assert_eq!(
             minmax_lttb(Some(&x32), &y32, 20, &opts).unwrap(),
-            [
-                0, 16, 31, 55, 105, 115, 139, 178, 207, 223, 262, 278, 325, 336, 359, 411, 430,
-                459, 469, 499
-            ]
+            MINMAX_LTTB_20
         );
     }
 }

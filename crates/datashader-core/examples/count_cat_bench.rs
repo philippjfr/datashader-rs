@@ -7,10 +7,13 @@
 //! output grid. Each size prints a checksum of the generated data and checks that every
 //! strategy returns the serial grid, since bit flips in RAM have corrupted runs before.
 
+mod common;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
+use common::Xorshift64 as Rng;
 use datashader_core::{count_cat, Canvas, Options, Strategy};
 
 struct Counting;
@@ -32,24 +35,6 @@ unsafe impl GlobalAlloc for Counting {
 
 #[global_allocator]
 static ALLOC: Counting = Counting;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn uniform(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-    fn normal(&mut self) -> f64 {
-        let (u, v) = (self.uniform().max(1e-300), self.uniform());
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
-    }
-}
 
 fn data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<i32>) {
     let blobs = [

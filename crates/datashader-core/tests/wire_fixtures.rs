@@ -103,7 +103,8 @@ fn shared_fixtures_round_trip() {
             let payload = &bytes[h.header_bytes as usize..];
             let raw = datashader_core::zstd_decode::decompress_zstd(payload, h.raw_bytes as usize)
                 .unwrap_or_else(|e| panic!("{name} (ruzstd): {e}"));
-            assert_eq!(raw.len(), h.raw_bytes as usize, "{name}");
+            let want = zstd::decode_all(payload).unwrap();
+            assert_eq!(raw, want, "{name}");
         }
     }
 }
@@ -130,8 +131,10 @@ fn shared_zstd_frames_agree() {
         let bytes = unhex(case["frame"].as_str().unwrap());
         let native = decode(&bytes);
         let h = datashader_core::wire::read_header(&bytes).unwrap();
-        let ruzstd =
-            datashader_core::zstd_decode::decompress_zstd(&bytes[96..], h.raw_bytes as usize);
+        let ruzstd = datashader_core::zstd_decode::decompress_zstd(
+            &bytes[h.header_bytes as usize..],
+            h.raw_bytes as usize,
+        );
         if valid {
             let expected: Vec<u32> = case["values"]
                 .as_array()

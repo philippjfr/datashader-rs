@@ -2,9 +2,11 @@
 //! offsets from the data minimum and the range bounds are checked in that frame, so both
 //! float64 and float32 input match the float32 view. Skips without a usable adapter.
 
+mod common;
 #[path = "../../../tests/fixtures/parity/parity.rs"]
 mod parity;
 
+use common::ctx;
 use datashader_wgpu::{
     aggregate, count_cat, mixing, Canvas, Context, Float, Mixing, Output, Points, Reduction,
 };
@@ -12,23 +14,6 @@ use parity::{
     cases, check_close, check_f64, check_u32, datasets, expected, is_mixing, manifest, ranges,
     size, Value,
 };
-
-fn ctx() -> Option<Context> {
-    match Context::new() {
-        Ok(c)
-            if c.adapter_info().name.contains("Paravirtual")
-                && std::env::var_os("DATASHADER_WGPU_FORCE_TESTS").is_none() =>
-        {
-            eprintln!("skipping GPU tests on a paravirtual device");
-            None
-        }
-        Ok(c) => Some(c),
-        Err(e) => {
-            eprintln!("skipping GPU tests: {e}");
-            None
-        }
-    }
-}
 
 fn run<T: Float>(
     ctx: &Context,
@@ -78,7 +63,7 @@ fn matches_datashader() {
     for case in cases(&m) {
         let d = &data[case["dataset"].as_str().unwrap()];
         run(
-            &ctx,
+            ctx,
             case,
             (&d.x, &d.y, d.v.as_deref()),
             d.c.as_deref(),
@@ -88,7 +73,7 @@ fn matches_datashader() {
         let (x, y) = d.offsets();
         let v: Option<Vec<f32>> = d.v.as_ref().map(|v| v.iter().map(|&a| a as f32).collect());
         run(
-            &ctx,
+            ctx,
             case,
             (&x, &y, v.as_deref()),
             d.c.as_deref(),
