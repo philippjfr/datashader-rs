@@ -6,11 +6,8 @@ float32 and float64 pixel rules agree.
 """
 
 import numpy as np
-import pytest
 
-from conftest import enable_wasm
-
-pytestmark = pytest.mark.gpu
+from conftest import enable_wasm, evaluate_with_columns
 
 W, H = 64, 48
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat"]
@@ -53,8 +50,7 @@ RUN = """async ({W, H, aggs}) => {
                       await cv.points(wp, null, {selection: sels.box})];
     out.push({name: 'concurrent', mode: 'selected', agg: 'count', backend: p.backend,
               gpu: [...p.data, ...q.data], wasm: [...p0.data, ...q0.data]});
-    const live = ds.gpuStats ? (await ds.gpuStats()).liveBuffers : null;
-    return {out, live, n};
+    return {out};
   } finally {
     gp.destroy();
     wp.destroy();
@@ -79,12 +75,7 @@ def columns(n, seed):
 
 def test_masked_aggregates_match_wasm(ds_page, require_webgpu):
     enable_wasm(ds_page)
-    cols = {k: np.ascontiguousarray(a).tobytes() for k, a in columns(200_003, 4).items()}
-    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = ds_page.evaluate(RUN, dict(W=W, H=H, aggs=AGGS))
-    finally:
-        ds_page.unroute("**/_cols/*")
+    res = evaluate_with_columns(ds_page, RUN, dict(W=W, H=H, aggs=AGGS), columns(200_003, 4))
     assert ds_page.errors == []
     assert len(res["out"]) == 4 * (2 * len(AGGS) + 1) + 1
     for r in res["out"]:

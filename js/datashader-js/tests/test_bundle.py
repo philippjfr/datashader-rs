@@ -7,7 +7,8 @@ To run the whole suite against a bundle, set DATASHADER_JS_MODULE=dist/datashade
 
 import pytest
 
-from conftest import BUNDLES, ROOT, open_ds_page
+from browser_utils import JS_ROOT
+from conftest import BUNDLES, open_ds_page
 from test_backends import test_custom_backend_is_selectable  # noqa: F401
 from test_categorical import (  # noqa: F401
     test_count_cat_matches_datashader,
@@ -37,7 +38,7 @@ def ds_page(browser_gpu, static_server, bundle):
 
 def test_bundle_is_self_contained(bundle):
     """No import statements or sibling-file fetches survive in the bundle."""
-    text = (ROOT / bundle).read_text()
+    text = (JS_ROOT / bundle).read_text()
     assert "import.meta" not in text
     assert "import(" not in text
     assert not any(line.lstrip().startswith("import ") for line in text.splitlines())

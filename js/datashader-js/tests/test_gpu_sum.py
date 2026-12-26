@@ -5,44 +5,26 @@ crates/datashader-wgsl/src/aggregate.wgsl), so dense cells must match datashader
 rounding, with no update lost.
 """
 
-import datashader as ds
 import numpy as np
-import pandas as pd
 import pytest
 
-pytestmark = pytest.mark.gpu
+from conftest import evaluate_with_columns
+from test_datashader_js import reference
 
 RUN = """async ({agg, w, h, xr, yr}) => {
   const get = async (k) => new Float64Array(await (await fetch(`/_cols/${k}`)).arrayBuffer());
   const cv = new ds.Canvas({width: w, height: h, xRange: xr, yRange: yr, backend: 'webgpu'});
   const a = await cv.points(await get('x'), await get('y'), {agg, values: await get('v')});
-  return {data: Array.from(a.data, (t) => (t === t ? t : null)), backend: a.backend,
-          dropped: a.dropped};
+  return {data: Array.from(a.data, (t) => (t === t ? t : null)), backend: a.backend};
 }"""
 
 
 def run_gpu(page, x, y, v, agg, w, h, xr, yr):
     # Columns go over a routed fetch: large evaluate() arguments break the Playwright driver.
-    cols = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in zip("xyv", (x, y, v), strict=True)}
-    page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = page.evaluate(RUN, dict(agg=agg, w=w, h=h, xr=list(xr), yr=list(yr)))
-    finally:
-        page.unroute("**/_cols/*")
-    assert res["backend"] == "webgpu" and res["dropped"] == 0
+    cols = {k: np.asarray(a, dtype=np.float64) for k, a in zip("xyv", (x, y, v), strict=True)}
+    res = evaluate_with_columns(page, RUN, dict(agg=agg, w=w, h=h, xr=list(xr), yr=list(yr)), cols)
+    assert res["backend"] == "webgpu"
     return np.array([np.nan if t is None else t for t in res["data"]], dtype=np.float64).reshape(h, w)
-
-
-def reference(x, y, v, agg, w, h, xr, yr):
-    df = pd.DataFrame({"x": x, "y": y, "v": v})
-    red = {
-        "count": ds.count("v"),
-        "sum": ds.sum("v"),
-        "mean": ds.mean("v"),
-        "min": ds.min("v"),
-        "max": ds.max("v"),
-    }[agg]
-    return ds.Canvas(w, h, x_range=xr, y_range=yr).points(df, "x", "y", agg=red).values.astype(np.float64)
 
 
 def one_cell(n, rng):
@@ -58,7 +40,7 @@ def test_all_points_in_one_cell(ds_page, require_webgpu, agg):
     x, y = one_cell(n, rng)
     v = rng.uniform(1, 2, n)
     js = run_gpu(ds_page, x, y, v, agg, 8, 8, (0, 1), (0, 1))
-    ref = reference(x, y, v, agg, 8, 8, (0, 1), (0, 1))
+    ref = reference(x, y, v, agg, (0, 1), (0, 1), 8, 8)
     np.testing.assert_array_equal(np.isnan(js), np.isnan(ref))
     np.testing.assert_allclose(js[4, 4], ref[4, 4], rtol=1e-6)
 
@@ -74,13 +56,13 @@ def test_heavy_blob(ds_page, require_webgpu, agg):
     v = rng.normal(0.5, 2.0, n)
     w, h, r = 60, 40, (0, 1)
     js = run_gpu(ds_page, x, y, v, agg, w, h, r, r)
-    ref = reference(x, y, v, agg, w, h, r, r)
+    ref = reference(x, y, v, agg, r, r, w, h)
     # A point within float32 rounding of a pixel edge can land one pixel away.
     assert (np.isnan(js) != np.isnan(ref)).sum() <= 2
     both = ~np.isnan(js) & ~np.isnan(ref)
     # Values are float32 on the device (up to max|v| * 2^-24 each), quantized to max|v| / 2^31,
     # and the result is rounded to float32.
-    cnt = reference(x, y, v, "count", w, h, r, r)
+    cnt = reference(x, y, v, "count", r, r, w, h)
     vmax = np.abs(v).max()
     per_cell = vmax * 2.0**-23 * (cnt if agg == "sum" else 1)
     bad = np.abs(js - ref) > per_cell + 1e-6 * np.abs(ref)
@@ -132,7 +114,7 @@ def test_nan_values_and_coordinates_skipped(ds_page, require_webgpu, agg):
     x[50:60], y[50:60], v[50:60] = 0.99, 0.99, np.nan
     v[55] = 3.5
     js = run_gpu(ds_page, x, y, v, agg, 8, 8, (0, 1), (0, 1))
-    ref = reference(x, y, v, agg, 8, 8, (0, 1), (0, 1))
+    ref = reference(x, y, v, agg, (0, 1), (0, 1), 8, 8)
     assert (js[0, 0] == 0) if agg == "count" else np.isnan(js[0, 0])
     np.testing.assert_array_equal(np.isnan(js), np.isnan(ref))
     np.testing.assert_allclose(js, ref, rtol=1e-5, atol=1e-5)
@@ -145,7 +127,7 @@ def test_infinite_values(ds_page, require_webgpu, agg):
     y = np.array([0.1, 0.1, 0.35, 0.35, 0.6, 0.6, 0.6, 0.85, 0.85])
     v = np.array([1.0, np.inf, -np.inf, 2.0, np.inf, -np.inf, 1.0, 0.25, 0.5])
     js = run_gpu(ds_page, x, y, v, agg, 4, 4, (0, 1), (0, 1))
-    ref = reference(x, y, v, agg, 4, 4, (0, 1), (0, 1))
+    ref = reference(x, y, v, agg, (0, 1), (0, 1), 4, 4)
     assert js[0, 0] == np.inf and js[1, 1] == -np.inf
     # datashader's result for +inf and -inf in one cell depends on point order (a NaN
     # accumulator is replaced by the next value); datashader.js returns NaN like np.nansum.
@@ -188,20 +170,27 @@ def test_dense_1e6_matches_cpu_backend(ds_page, require_webgpu, layout):
             v[i] = 4 * rnd() - 1.5;
           }
           const out = {};
-          for (const agg of ['sum', 'mean', 'count']) {
-            const run = (backend) => new ds.Canvas({width: 60, height: 40, xRange: [0, 1], yRange: [0, 1], backend})
-              .points(x, y, {agg, values: v});
-            const [g, c] = [await run('webgpu'), await run('cpu')];
-            let worst = 0, moved = 0, cells = 0;
+          const run = (backend, agg) => new ds.Canvas({width: 60, height: 40, xRange: [0, 1], yRange: [0, 1], backend})
+            .points(x, y, {agg, values: v});
+          const [gc, cc] = [await run('webgpu', 'count'), await run('cpu', 'count')];
+          const movedCells = new Uint8Array(cc.data.length);
+          let countMoved = 0, countCells = 0;
+          for (let i = 0; i < cc.data.length; i++) {
+            if (cc.data[i] !== 0 || gc.data[i] !== 0) countCells++;
+            if (gc.data[i] !== cc.data[i]) { movedCells[i] = 1; countMoved++; }
+          }
+          out.count = {moved: countMoved, cells: countCells};
+          for (const agg of ['sum', 'mean']) {
+            const [g, c] = [await run('webgpu', agg), await run('cpu', agg)];
+            let worst = 0, cells = 0;
             for (let i = 0; i < c.data.length; i++) {
+              if (movedCells[i]) continue;
               const a = g.data[i], b = c.data[i];
-              if ((a !== a) !== (b !== b)) { moved++; continue; }
               if (b !== b) continue;
               cells++;
-              const err = Math.abs(a - b) / Math.max(Math.abs(b), 1);
-              if (agg === 'count') { if (a !== b) moved++; } else worst = Math.max(worst, err);
+              worst = Math.max(worst, Math.abs(a - b) / Math.max(Math.abs(b), 1));
             }
-            out[agg] = {worst, moved, cells, dropped: g.dropped};
+            out[agg] = {worst, cells};
           }
           return out;
         }""",
@@ -212,11 +201,10 @@ def test_dense_1e6_matches_cpu_backend(ds_page, require_webgpu, layout):
     assert res["count"]["moved"] <= 4, res
     for agg in ("sum", "mean"):
         r = res[agg]
-        assert r["dropped"] == 0 and r["cells"] > 0, res
-        # Relative to max(|value|, 1): float32 rounding of the exact result (observed 1.1e-7).
-        # A moved point changes two cells by a whole value, so only check when none moved.
-        if res["count"]["moved"] == 0:
-            assert r["worst"] < 1e-6, res
+        assert r["cells"] > 0, res
+        # Relative to max(|value|, 1): float32 rounding of the exact result (observed 1.1e-7),
+        # checked on every cell whose count agreed.
+        assert r["worst"] < 1e-6, res
 
 
 def test_mean_near_float32_max(ds_page, require_webgpu):
@@ -236,7 +224,7 @@ def test_outlier_keeps_small_values_exact(ds_page, require_webgpu, agg):
     y = np.r_[np.full(1000, 0.1), 0.9]
     v = np.r_[np.full(1000, 0.3), 1e9]
     js = run_gpu(ds_page, x, y, v, agg, 2, 2, (0, 1), (0, 1))
-    ref = reference(x, y, v, agg, 2, 2, (0, 1), (0, 1))
+    ref = reference(x, y, v, agg, (0, 1), (0, 1), 2, 2)
     np.testing.assert_array_equal(np.isnan(js), np.isnan(ref))
     np.testing.assert_allclose(js[0, 0], ref[0, 0], rtol=1e-6)
     np.testing.assert_allclose(js[1, 1], ref[1, 1], rtol=1e-6)

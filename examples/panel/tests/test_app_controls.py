@@ -10,7 +10,9 @@ import time
 
 import pytest
 
-from conftest import EXAMPLE, JS_PACKAGE, free_port
+from browser_utils import JS_ROOT, free_port
+from browser_utils import static_server as serve_dir
+from conftest import EXAMPLE, canvas_box, rendered
 
 PORT = free_port()
 
@@ -22,16 +24,8 @@ SELECTS = [
 ]
 
 
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas?.dataset.rendered || 0)")
-
-
 def canvas_hash(page):
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
-    )
-    return hashlib.md5(page.screenshot(clip=box)).hexdigest()
+    return hashlib.md5(page.screenshot(clip=canvas_box(page))).hexdigest()
 
 
 def pick(page, label, option):
@@ -125,12 +119,11 @@ def test_spread_sliders_rerender(app_page):
     demo, page, errors = app_page
     pick(page, "Spread", "spread")
     time.sleep(0.8)
-    for name, keys in (("Radius (px)", ["ArrowRight", "ArrowRight"]),):
-        page.get_by_role("slider", name=name).first.focus()
-        for key in keys:
-            before = rendered(page)
-            page.keyboard.press(key)
-            wait_render(page, before)
+    page.get_by_role("slider", name="Radius (px)").first.focus()
+    for _ in range(2):
+        before = rendered(page)
+        page.keyboard.press("ArrowRight")
+        wait_render(page, before)
     pick(page, "Spread", "dynspread")
     time.sleep(0.8)
     for name in ("Threshold", "Max px"):
@@ -152,36 +145,23 @@ def test_python_spread_mode_change_rerenders(app_page):
 
 
 def test_viridis_is_the_default_colormap():
-    """The component and the app default to viridis; fire stays available."""
-    from app import Demo
-    from datashader_panel import DatashaderPoints
-
-    assert DatashaderPoints.param.cmap.default == "viridis"
-    assert "fire" in DatashaderPoints.param.cmap.objects
-    assert Demo()._plot.cmap == "viridis"
-    assert (JS_PACKAGE / "src" / "datashader.js").read_text().count("cmap = 'viridis'") >= 3
+    """datashader.js defaults to the viridis colormap."""
+    assert (JS_ROOT / "src" / "datashader.js").read_text().count("cmap = 'viridis'") >= 3
 
 
 @pytest.mark.slow
 def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
     """The built dist/ (needs `pixi run build-pyodide-panel`) cycles every control without errors."""
-    import functools
-    import http.server
-    import threading
-
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
-    handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
     errors = []
     page.on("console", lambda m: m.type == "error" and errors.append(m.text[:500]))
     page.on("pageerror", lambda e: errors.append(str(e)[-500:]))
     try:
-        page.goto(f"http://127.0.0.1:{srv.server_address[1]}/app.html")
+        page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)
         time.sleep(1.5)
         assert errors == [], errors

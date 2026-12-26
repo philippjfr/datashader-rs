@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from datashader_rs import Selection, select
+from datashader_rs import Selection, assign_label, select
 
 FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "selections.json"
 
@@ -181,8 +181,6 @@ def test_decode_bounds_the_length():
 
 
 def test_assign_label_in_place():
-    import datashader_rs
-
     rng = np.random.default_rng(3)
     n = 1000
     codes = rng.integers(-1, 4, n).astype(np.int32)
@@ -190,15 +188,15 @@ def test_assign_label_in_place():
     sel = Selection.from_bools(flags)
     want = codes.copy()
     want[flags] = 7
-    changed = datashader_rs.assign_label(codes, sel, 7)
+    changed = assign_label(codes, sel, 7)
     np.testing.assert_array_equal(codes, want)
     assert changed == int(flags.sum())
-    assert datashader_rs.assign_label(codes, sel, 7) == 0
+    assert assign_label(codes, sel, 7) == 0
     with pytest.raises(ValueError):
-        datashader_rs.assign_label(codes[:-1].copy(), sel, 1)
+        assign_label(codes[:-1].copy(), sel, 1)
     with pytest.raises((TypeError, ValueError)):
-        datashader_rs.assign_label(codes.astype(np.int64), sel, 1)
+        assign_label(codes.astype(np.int64), sel, 1)
     frozen = codes.copy()
     frozen.flags.writeable = False
     with pytest.raises(TypeError, match="writeable"):
-        datashader_rs.assign_label(frozen, sel, 1)
+        assign_label(frozen, sel, 1)

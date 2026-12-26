@@ -147,7 +147,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
     assert.equal(withoutN[0], 21);
     assert.equal(withoutN[withoutN.length - 1], 59);
 
-    // Unsorted x and invalid options reject, including out-of-window inversions (Finding 7).
+    // Unsorted x and invalid options reject, including out-of-window inversions.
     await assert.rejects(
       ds.downsample(Float64Array.of(0, 2, 1, 3), Float64Array.of(1, 2, 3, 4), 3, { backend }),
       /sorted/,
@@ -159,7 +159,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
       /sorted/,
     );
     await assert.rejects(ds.downsample(x, y, 0, { backend }), /integer|positive/);
-    // Finding 12: consistent option validation across CPU, WASM and worker.
+    // Consistent option validation across CPU, WASM and worker.
     await assert.rejects(
       ds.downsample(Float64Array.of(0, 1, 2), Float64Array.of(0, 1, 2), 2 ** 32, { backend }),
       /integer/,
@@ -181,7 +181,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
       /integer|positive/,
     );
 
-    // Finding 11: collinear LTTB, f32 bin precision, and x=i**4 MinMaxLTTB golden parity.
+    // Collinear LTTB, f32 bin precision, and x=i**4 MinMaxLTTB golden parity.
     const x8 = Float64Array.from({ length: 8 }, (_, i) => i);
     const y8 = Float64Array.from({ length: 8 }, (_, i) => i * 0.1);
     assert.deepEqual(
@@ -211,7 +211,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
       `${backend} minmax-lttb i**4`,
     );
 
-    // Finding 3: rounded-tail interior NaN and inf/-inf without panicking.
+    // Rounded-tail interior NaN and inf/-inf without panicking.
     const yTail = Float64Array.from({ length: 17 }, (_, i) => (i === 15 ? NaN : i));
     const tailGot = Array.from(await ds.downsample(null, yTail, 13, { algorithm: 'lttb', backend }));
     const tailRef = Array.from(await ds.downsample(null, yTail, 13, { algorithm: 'lttb', backend: 'cpu' }));
@@ -240,7 +240,7 @@ for (const backend of ['cpu', 'wasm', 'worker', 'auto']) {
       `${backend} tie parity`,
     );
 
-    // Finding 6: boundary golden cases.
+    // Boundary golden cases.
     const sinN = (m) => ({
       xs: Float64Array.from({ length: m }, (_, i) => i),
       ys: Float64Array.from({ length: m }, (_, i) => Math.sin(i)),
@@ -286,7 +286,7 @@ test('downsample: x bins follow tsdownsample edges and ties on every backend', a
   }
 });
 
-test('downsample: 400k alternating value/NaN does not wrap in WASM/worker (Finding 4)', async () => {
+test('downsample: 400k alternating value/NaN does not wrap in WASM/worker', async () => {
   const n = 400_000;
   const y = new Float64Array(n);
   for (let i = 0; i < n; i++) y[i] = i % 2 === 0 ? 1.0 : NaN;

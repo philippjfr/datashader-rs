@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-pytestmark = pytest.mark.gpu
+from conftest import evaluate_with_columns
 
 RUN = """async ({agg, w, h, xr, yr, write}) => {
   const get = async (k) => new Float64Array(await (await fetch(`/_cols/${k}`)).arrayBuffer());
@@ -32,12 +32,8 @@ RUN = """async ({agg, w, h, xr, yr, write}) => {
 
 
 def run_gpu(page, x, y, w, h, xr, yr, write=False):
-    cols = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in zip("xy", (x, y), strict=True)}
-    page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = page.evaluate(RUN, dict(agg="count", w=w, h=h, xr=list(xr), yr=list(yr), write=write))
-    finally:
-        page.unroute("**/_cols/*")
+    cols = {k: np.asarray(a, dtype=np.float64) for k, a in zip("xy", (x, y), strict=True)}
+    res = evaluate_with_columns(page, RUN, dict(agg="count", w=w, h=h, xr=list(xr), yr=list(yr), write=write), cols)
     assert res["backend"] == "webgpu"
     return np.array(res["data"], dtype=np.int64).reshape(h, w)
 

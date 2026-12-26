@@ -8,7 +8,8 @@ import threading
 
 import pytest
 
-from conftest import ROOT, WASM_PKG, enable_wasm, enable_worker, open_ds_page
+from browser_utils import JsHandler
+from conftest import enable_wasm, enable_worker, open_ds_page
 
 DATA = """
   window.mk = (n, seed = 5) => {
@@ -96,40 +97,18 @@ def test_main_thread_stays_free(ds_page):
     ds_page.evaluate("() => ds.upload([0, 1], [0, 1], null, {backend: 'worker'})")
     wasm = ds_page.evaluate(BLOCKING, "wasm")
     worker = ds_page.evaluate(BLOCKING, "worker")
-    # Loose bounds for shared CI machines; the measured gaps are in the PR.
+    # Loose bounds for shared CI machines.
     assert worker["gap"] < wasm["gap"], (worker, wasm)
     assert worker["gap"] < 100, (worker, wasm)
 
 
-class _Isolated(http.server.SimpleHTTPRequestHandler):
+class _Isolated(JsHandler):
     """Serves the package and the datashader-wasm pkg with COOP/COEP headers."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(ROOT), **kwargs)
-
-    def translate_path(self, path):
-        if path.startswith("/_wasm/"):
-            return str(WASM_PKG / path.split("?")[0].removeprefix("/_wasm/"))
-        return super().translate_path(path)
 
     def end_headers(self):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         super().end_headers()
-
-    def do_GET(self):
-        if self.path.split("?")[0] == "/blank.html":
-            from conftest import PAGE
-
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-            self.wfile.write(PAGE)
-        else:
-            super().do_GET()
-
-    def log_message(self, *args):
-        pass
 
 
 @pytest.fixture

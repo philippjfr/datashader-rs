@@ -23,16 +23,14 @@ BOOT_TIMEOUT = 300_000
 
 pytestmark = pytest.mark.slow
 
-# Whether the plot drew its labels: smart labels (a renderer of its own) or the per-group text
-# glyphs the app falls back to.
+# Whether the plot drew its smart labels renderer.
 LABELS_JS = """() => {
   const {view} = window.__ds()
   const counts = []
   for (const rv of view.renderer_views.values()) {
     const m = rv.model
     if (!m.visible) continue
-    if (m.glyph?.type == "Text") counts.push(m.data_source.get_length() ?? 0)
-    else if (/Label/.test(m.type)) counts.push(1)
+    if (/Label/.test(m.type)) counts.push(1)
   }
   return counts.reduce((a, b) => a + b, 0)
 }"""
@@ -108,10 +106,8 @@ def set_view(page, xr, yr):
 
 
 def check_zoom_to_points(page):
-    """With zoom-to-points, a small view around one cell shows markers and zooming out brings the
-    aggregate back. Returns the number of markers, or None without the feature."""
-    if not page.evaluate("() => window.__ds().r.model.points_threshold !== undefined"):
-        return None
+    """A small view around one cell shows markers and zooming out brings the aggregate back.
+    Returns the number of markers."""
     geo = page.evaluate(FRAME_JS)
     x, y = page.evaluate(
         "() => { const {r} = window.__ds(), s = r.model.source;"
@@ -156,9 +152,8 @@ def test_atlas_draws_switches_colour_and_labels(browser, site, backend):
         print(f"{backend}: zoom frames {ms[len(ms) // 2]:.0f} ms median, {ms[-1]:.0f} ms max over {len(ms)}")
 
         markers = check_zoom_to_points(page)
-        if markers is not None:
-            print(f"{backend}: {markers} markers around one cell")
-            assert 0 < markers <= 50_000
+        print(f"{backend}: {markers} markers around one cell")
+        assert 0 < markers <= 50_000
 
         # Colour by tissue: 15 categories instead of 77 clusters.
         uploads = geo["stats"]["uploads"]

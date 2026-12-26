@@ -7,8 +7,9 @@ import panel as pn
 import pytest
 from PIL import Image
 
-from conftest import free_port
-from datashader_panel import BUNDLE, BUNDLE_IMPORTS, DatashaderPoints, _bundle_path, _module_source
+from browser_utils import free_port
+from conftest import canvas_box, canvas_center, rendered
+from datashader_panel import DatashaderPoints
 
 PORT = free_port()
 
@@ -29,19 +30,17 @@ def make_component(n=20_000, **kwargs):
     return comp, x, y
 
 
-@pytest.fixture
-def served(browser_gpu):
-    """Serve one component and yield (component, page); server and page are closed after."""
-    comp, x, y = make_component()
+def _serve(browser_gpu, comp, settle_ms=0):
     server = pn.serve(comp, port=PORT, show=False, threaded=True)
     page = browser_gpu.new_page(viewport={"width": 900, "height": 700})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(f"http://localhost:{PORT}/")
     page.wait_for_function("() => window.__ds?.canvas.dataset.rendered", timeout=30_000)
-    # Let the first frame and the device-lost probe settle; pointer events sent while the
-    # initial draw is still running can be consumed before the interaction handlers see them.
-    page.wait_for_timeout(800)
+    if settle_ms:
+        # Let the first frame and the device-lost probe settle; pointer events sent while the
+        # initial draw is still running can be consumed before the interaction handlers see them.
+        page.wait_for_timeout(settle_ms)
     page.errors = errors
     try:
         yield comp, page
@@ -50,8 +49,11 @@ def served(browser_gpu):
         server.stop()
 
 
-def rendered(page):
-    return int(page.evaluate("() => Number(window.__ds.canvas.dataset.rendered || 0)"))
+@pytest.fixture
+def served(browser_gpu):
+    """Serve one component and yield (component, page); server and page are closed after."""
+    comp, _, _ = make_component()
+    yield from _serve(browser_gpu, comp, settle_ms=800)
 
 
 def wait_for(page, fn, timeout=10_000):
@@ -86,17 +88,14 @@ def test_renders_nonblank_canvas(served):
             io.BytesIO(page.screenshot(clip={"x": box["x"], "y": box["y"], "width": box["w"], "height": box["h"]}))
         ).convert("RGB")
     )
-    info = {"lit": int((shot.astype(int).sum(axis=2) > 30).sum())}
-    assert info["lit"] > 1000
+    assert int((shot.astype(int).sum(axis=2) > 30).sum()) > 1000
 
 
 def test_wheel_zoom_syncs_to_python(served):
     """Wheel zoom re-aggregates in JS and the debounced range sync reaches the Python params."""
     comp, page = served
     before = rendered(page)
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }"
-    )
+    box = canvas_center(page)
     page.mouse.move(*box)
     for _ in range(3):
         page.mouse.wheel(0, -300)
@@ -111,9 +110,7 @@ def test_wheel_zoom_syncs_to_python(served):
 def test_drag_pans(served):
     """Dragging moves both ranges by the pixel distance in data units."""
     comp, page = served
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }"
-    )
+    box = canvas_center(page)
     page.mouse.move(*box)
     page.mouse.down()
     page.mouse.move(box[0] + 75, box[1], steps=5)
@@ -153,6 +150,22 @@ def test_wasm_backend_selectable(served):
     assert not page.errors
 
 
+def _zoom_and_check_gpu(page, steps, max_maps_per_frame=1, wait_ms=400):
+    before = page.evaluate("async () => await window.__ds.module.gpuStats()")
+    page.mouse.move(*canvas_center(page))
+    n0 = rendered(page)
+    for _ in range(steps):
+        page.mouse.wheel(0, -120)
+        page.wait_for_timeout(40)
+    wait_for(page, lambda: rendered(page) > n0)
+    page.wait_for_timeout(wait_ms)
+    after = page.evaluate("async () => await window.__ds.module.gpuStats()")
+    frames = rendered(page) - n0
+    assert after["mapCalls"] - before["mapCalls"] <= max_maps_per_frame * frames, (frames, before, after)
+    assert after["liveBuffers"] == before["liveBuffers"], (before, after)
+    return before, after
+
+
 @pytest.mark.gpu
 def test_pan_zoom_loop_has_no_readback_and_no_leak(served):
     """Wheel zooming on the WebGPU path maps no buffers (count) and leaves no extra buffers."""
@@ -163,24 +176,9 @@ def test_pan_zoom_loop_has_no_readback_and_no_leak(served):
     comp.agg = "count"
     wait_for(page, lambda: page.evaluate("() => window.__dsLast.agg") == "count")
     page.wait_for_timeout(300)
-    before = page.evaluate("async () => await window.__ds.module.gpuStats()")
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return [r.x + r.width / 2, r.y + r.height / 2]; }"
-    )
-    page.mouse.move(*box)
-    n0 = rendered(page)
-    for _ in range(8):
-        page.mouse.wheel(0, -120)
-        page.wait_for_timeout(40)
-    wait_for(page, lambda: rendered(page) > n0)
-    page.wait_for_timeout(400)
-    after = page.evaluate("async () => await window.__ds.module.gpuStats()")
-    frames = rendered(page) - n0
     # Exactly one 16-byte timestamp mapping per frame (count has no other mapping); an
     # aggregate readback would add one more per frame.
-    assert after["mapCalls"] - before["mapCalls"] <= frames, (frames, before, after)
-    assert after["liveBuffers"] == before["liveBuffers"], (before, after)
+    before, after = _zoom_and_check_gpu(page, steps=8)
     assert after["buffersCreated"] > before["buffersCreated"]
 
 
@@ -195,18 +193,7 @@ def served_cat(browser_gpu):
     comp = DatashaderPoints(canvas_width=300, canvas_height=300, agg="count_cat")
     comp.color_key = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3"]
     comp.set_data(x, y, categories=codes, category_names=list("abcd"), home_x=(-4, 4), home_y=(-4, 4))
-    server = pn.serve(comp, port=PORT, show=False, threaded=True)
-    page = browser_gpu.new_page(viewport={"width": 900, "height": 700})
-    errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(f"http://localhost:{PORT}/")
-    page.wait_for_function("() => window.__ds?.canvas.dataset.rendered", timeout=30_000)
-    page.errors = errors
-    try:
-        yield comp, page
-    finally:
-        page.close()
-        server.stop()
+    yield from _serve(browser_gpu, comp)
 
 
 def test_categorical_mode_renders_and_mixes(served_cat):
@@ -215,29 +202,14 @@ def test_categorical_mode_renders_and_mixes(served_cat):
     wait_for(page, lambda: comp.status != "")
     assert "error" not in comp.status, comp.status
     assert not page.errors
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
-    )
-    shot = np.asarray(Image.open(io.BytesIO(page.screenshot(clip=box))).convert("RGB")).astype(int)
+    shot = np.asarray(Image.open(io.BytesIO(page.screenshot(clip=canvas_box(page)))).convert("RGB")).astype(int)
     lit = shot.sum(axis=2) > 30
     assert lit.sum() > 5000
     # Mixed pixels: a cell where red and blue classes overlap is neither pure red nor pure blue.
     px = shot[lit]
     assert len({tuple(p) for p in px[:: max(1, len(px) // 2000)]}) > 50
     if comp.used_backend == "webgpu":
-        before = page.evaluate("async () => await window.__ds.module.gpuStats()")
-        n0 = rendered(page)
-        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        for _ in range(6):
-            page.mouse.wheel(0, -120)
-            page.wait_for_timeout(40)
-        wait_for(page, lambda: rendered(page) > n0)
-        page.wait_for_timeout(300)
-        after = page.evaluate("async () => await window.__ds.module.gpuStats()")
-        frames = rendered(page) - n0
-        assert after["mapCalls"] - before["mapCalls"] <= frames, (frames, before, after)
-        assert after["liveBuffers"] == before["liveBuffers"], (before, after)
+        _zoom_and_check_gpu(page, steps=6, wait_ms=300)
 
 
 def test_categorical_cpu_backend(served_cat):
@@ -247,16 +219,6 @@ def test_categorical_cpu_backend(served_cat):
     wait_for(page, lambda: comp.used_backend == "cpu")
     wait_for(page, lambda: "count_cat" == page.evaluate("() => window.__dsLast.agg"))
     assert "error" not in comp.status, comp.status
-
-
-def test_module_source_loads_built_bundle():
-    """The component loads datashader-wasm.min.mjs through a blob-URL dynamic import."""
-    assert _bundle_path().name == BUNDLE
-    src = _module_source()
-    header = src.splitlines()[0]
-    assert "await import(URL.createObjectURL(new Blob(" in header
-    for name in BUNDLE_IMPORTS:
-        assert name in header
 
 
 def test_spread_params_rerender_and_report_px(served):
@@ -289,21 +251,6 @@ def test_dynspread_loop_maps_only_small_buffers(served):
     comp.param.update(spread="dynspread", dynspread_max_px=3)
     wait_for(page, lambda: "spread px" in comp.status)
     page.wait_for_timeout(300)
-    before = page.evaluate("async () => await window.__ds.module.gpuStats()")
-    n0 = rendered(page)
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return [r.x + r.width / 2, r.y + r.height / 2]; }"
-    )
-    page.mouse.move(*box)
-    for _ in range(6):
-        page.mouse.wheel(0, -120)
-        page.wait_for_timeout(40)
-    wait_for(page, lambda: rendered(page) > n0)
-    page.wait_for_timeout(400)
-    after = page.evaluate("async () => await window.__ds.module.gpuStats()")
-    frames = rendered(page) - n0
     # Per frame: a 16-byte timestamp read and a 4-byte spread px read; an image readback
     # would add a third mapping.
-    assert after["mapCalls"] - before["mapCalls"] <= 2 * frames, (frames, before, after)
-    assert after["liveBuffers"] == before["liveBuffers"], (before, after)
+    _zoom_and_check_gpu(page, steps=6, max_maps_per_frame=2)

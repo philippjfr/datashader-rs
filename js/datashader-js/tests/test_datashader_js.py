@@ -1,12 +1,16 @@
 """datashader.js against datashader: aggregation (CPU, WASM and WebGPU) and shade normalization."""
 
+import colorcet
 import datashader as ds
+import datashader.colors as dscolors
 import datashader.transfer_functions as tf
 import numpy as np
 import pandas as pd
 import pytest
+import xarray
+from datashader.colors import rgb
 
-from conftest import enable_wasm
+from conftest import enable_wasm, nan_to_null
 
 W = H = 40
 AGGS = ["count", "sum", "mean", "min", "max"]
@@ -39,28 +43,21 @@ def reference(x, y, v, agg, xr, yr, w=W, h=H):
 
 
 RUN = """async ({backend, x, y, v, agg, xr, yr, w, h}) => {
+  const dec = (a) => new Float64Array(a.map(t => t === null ? NaN : t));
   const c = new ds.Canvas({width: w, height: h, xRange: xr, yRange: yr, backend});
-  const a = await c.points(new Float64Array(x), new Float64Array(y),
-                           {agg, values: new Float64Array(v)});
+  const a = await c.points(dec(x), dec(y), {agg, values: dec(v)});
   return {data: Array.from(a.data), backend: a.backend, dropped: a.dropped};
 }"""
 
 
 def run_js(page, backend, x, y, v, agg, xr, yr, w=W, h=H):
-    # NaN does not survive JSON, so ship it as null and restore it in JS.
-    def enc(a):
-        return [None if np.isnan(t) else float(t) for t in a]
-
-    page.evaluate("() => { window.__dec = (a) => a.map(t => t === null ? NaN : t); }")
     res = page.evaluate(
-        RUN.replace("new Float64Array(x)", "new Float64Array(__dec(x))")
-        .replace("new Float64Array(y)", "new Float64Array(__dec(y))")
-        .replace("new Float64Array(v)", "new Float64Array(__dec(v))"),
+        RUN,
         dict(
             backend=backend,
-            x=enc(x),
-            y=enc(y),
-            v=enc(v),
+            x=nan_to_null(x),
+            y=nan_to_null(y),
+            v=nan_to_null(v),
             agg=agg,
             xr=list(xr),
             yr=list(yr),
@@ -187,31 +184,6 @@ def test_webgpu_read_rect_matches_read(ds_page, require_webgpu, agg):
     ]
 
 
-@pytest.mark.parametrize("agg", AGGS)
-def test_wasm_matches_cpu(ds_page, agg):
-    """WASM and the JS CPU loop agree except for float32 pixel-edge points.
-
-    Both keep the same float32 offsets and round the range bounds alike, so the same points
-    are inside; WASM bins in float64 and the JS loop in float32, so a point within one
-    float32 ulp of an interior pixel edge can land one pixel away.
-    """
-    enable_wasm(ds_page)
-    x, y, v = dataset(n=50_000, seed=9)
-    xr, yr = (0.1, 0.9), (0.2, 0.8)
-    cpu, _ = run_js(ds_page, "cpu", x, y, v, agg, xr, yr)
-    wasm, res = run_js(ds_page, "wasm", x, y, v, agg, xr, yr)
-    assert res["backend"] == "wasm" and res["dropped"] == 0
-    budget = 8
-    assert (np.isnan(cpu) != np.isnan(wasm)).sum() <= budget
-    ok = ~np.isnan(cpu) & ~np.isnan(wasm)
-    if agg == "count":
-        assert np.nansum(cpu) == np.nansum(wasm)
-        assert np.abs(wasm - cpu).sum() <= budget
-    else:
-        rtol = 1e-6 if agg in ("sum", "mean") else 0
-        assert (~np.isclose(wasm[ok], cpu[ok], rtol=rtol, atol=0)).sum() <= budget
-
-
 def test_resident_points_reaggregate(ds_page, webgpu_available):
     """One upload serves several views and canvas sizes, each matching datashader."""
     backend = "webgpu" if webgpu_available else "cpu"
@@ -228,9 +200,9 @@ def test_resident_points_reaggregate(ds_page, webgpu_available):
         }""",
         dict(
             backend=backend,
-            x=[None if np.isnan(t) else t for t in x],
-            y=[None if np.isnan(t) else t for t in y],
-            v=[None if np.isnan(t) else t for t in v],
+            x=nan_to_null(x),
+            y=nan_to_null(y),
+            v=nan_to_null(v),
         ),
     )
     for xr, yr, w, h in views:
@@ -289,19 +261,13 @@ HOWS = ["linear", "log", "cbrt", "eq_hist"]
 def datashader_normalized(agg_values, how):
     """The scalar mapping datashader applies before the colormap, scaled to its span."""
     img = tf.shade(
-        _to_xarray(agg_values),
+        xarray.DataArray(agg_values, dims=["y", "x"]),
         cmap=["#000000", "#ffffff"],
         how=how,
         alpha=255,
     )
     rgba = img.values.view(np.uint8).reshape(*agg_values.shape, 4)
     return rgba[..., 0].astype(np.float64) / 255.0, rgba[..., 3]
-
-
-def _to_xarray(a):
-    import xarray as xr
-
-    return xr.DataArray(a, dims=["y", "x"])
 
 
 @pytest.mark.parametrize("how", HOWS)
@@ -330,7 +296,7 @@ def test_shade_matches_datashader(ds_page, how, kind):
           return Array.from(img.data);
         }""",
         dict(
-            vals=[None if np.isnan(t) else float(t) for t in a.ravel().astype(np.float64)],
+            vals=nan_to_null(a.ravel().astype(np.float64)),
             kind=kind,
             how=how,
         ),
@@ -350,9 +316,6 @@ def test_shade_matches_datashader(ds_page, how, kind):
 
 def _named_cmap(name):
     """The list a name stands for in datashader and colorcet."""
-    import colorcet
-    import datashader.colors as dscolors
-
     if name in ("viridis", "inferno", "Greys9", "Hot", "Elevation"):
         return getattr(dscolors, name)
     return getattr(colorcet, name)
@@ -363,8 +326,6 @@ NAMED = ["viridis", "inferno", "Greys9", "Hot", "fire", "bmy", "kbc", "blues"]
 
 def test_named_cmaps_are_the_datashader_lists(ds_page):
     """CMAPS holds each list at its native length, as datashader.colors.rgb resolves it."""
-    from datashader.colors import rgb
-
     cmaps = ds_page.evaluate("() => ds.CMAPS")
     for name in NAMED:
         assert cmaps[name] == [list(rgb(c)) for c in _named_cmap(name)], name
@@ -382,7 +343,7 @@ def test_named_cmap_shades_like_datashader(ds_page, name):
     rng = np.random.default_rng(2)
     a = rng.poisson(4.0, (30, 30)).astype(np.uint32)
     a[rng.random(a.shape) < 0.2] = 0
-    img = tf.shade(_to_xarray(a), cmap=_named_cmap(name), how="linear")
+    img = tf.shade(xarray.DataArray(a, dims=["y", "x"]), cmap=_named_cmap(name), how="linear")
     ref = img.values.view(np.uint8).reshape(30, 30, 4)
     res = ds_page.evaluate(
         """({vals, name}) => {

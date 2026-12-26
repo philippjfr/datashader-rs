@@ -6,17 +6,15 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from conftest import MK_AGG_JS, decode_rgba, nan_to_null
+
 pytestmark = pytest.mark.usefixtures("require_webgpu")
 
-PCT_JS = """async ({vals, kind, w, h, how, percentiles, images}) => {
-  const ctx = await ds.gpuContextForTests();
-  const data = kind === 'count' ? Uint32Array.from(vals.map(t => t ?? 0))
-                                : Float32Array.from(vals.map(t => t ?? NaN));
-  const buf = ctx.buffer({size: Math.max(16, data.byteLength),
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-  ctx.device.queue.writeBuffer(buf, 0, data);
-  const agg = new ds.Aggregate({width: w, height: h, data: null,
-    gpu: {buffer: buf, ctx, type: kind === 'count' ? 'u32' : 'f32', destroy: () => buf.destroy()}});
+PCT_JS = (
+    "async ({vals, kind, w, h, how, percentiles, images}) => {"
+    + MK_AGG_JS
+    + """
+  const {ctx, data, agg} = await mkAgg(vals, kind, w, h);
   const opts = {cmap: [[0, 0, 0], [255, 255, 255]], how, percentiles};
   const g = await ds.shadeGpuToImageData(agg, opts);
   const gpuSpan = await ctx.shader.readPercentileSpan();
@@ -27,22 +25,19 @@ PCT_JS = """async ({vals, kind, w, h, how, percentiles, images}) => {
   return {gpu: Array.from(g.data), cpu: Array.from(c.data), gpuSpan,
           cpuSpan: ds.percentileSpan(cpuAgg, percentiles)};
 }"""
+)
 
 
 def run(page, a, kind, how="linear", percentiles=(1, 99), images=True):
     h, w = a.shape
-    vals = [None if np.isnan(t) else float(t) for t in a.ravel().astype(np.float64)]
+    vals = nan_to_null(a.ravel().astype(np.float64))
     res = page.evaluate(
         PCT_JS,
         dict(vals=vals, kind=kind, w=w, h=h, how=how, percentiles=list(percentiles), images=images),
     )
     if not images:
         return res, None, None
-
-    def decode(flat):
-        return np.array(flat, dtype=np.uint8).reshape(h, w, 4)[::-1].astype(np.int32)
-
-    return res, decode(res["gpu"]), decode(res["cpu"])
+    return res, decode_rgba(res["gpu"], h, w), decode_rgba(res["cpu"], h, w)
 
 
 def numpy_span(a, percentiles):
@@ -123,4 +118,6 @@ def test_percentiles_errors(ds_page):
       return msgs;
     }"""
     )
-    assert all(err), err
+    assert "eq_hist" in err[0], err
+    assert "span" in err[1], err
+    assert "between 0 and 100" in err[2], err

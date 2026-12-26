@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from conftest import enable_wasm
+from conftest import decode_rgba, enable_wasm, nan_to_null
 
 W, H = 40, 30
 COLORS = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00", "#ffff33", "#a65628", "#f781bf"]
@@ -31,7 +31,6 @@ def reference(x, y, c, ncat, w=W, h=H, xr=(0.0, 1.0), yr=(0.0, 1.0)):
     return ds.Canvas(w, h, x_range=xr, y_range=yr).points(df, "x", "y", ds.by("cat", ds.count()))
 
 
-ENC = "(a) => a.map(t => t === null ? NaN : t)"
 AGG_JS = """async ({backend, x, y, c, ncat, w, h, xr, yr, memoryLimit}) => {
   const dec = (a) => new Float64Array(a.map(t => t === null ? NaN : t));
   const opts = {width: w, height: h, xRange: xr, yRange: yr, backend};
@@ -47,8 +46,8 @@ def run_agg(page, backend, x, y, c, ncat, w=W, h=H, xr=(0, 1), yr=(0, 1), memory
         AGG_JS,
         dict(
             backend=backend,
-            x=[None if np.isnan(t) else float(t) for t in x],
-            y=[None if np.isnan(t) else float(t) for t in y],
+            x=nan_to_null(x),
+            y=nan_to_null(y),
             c=c.tolist(),
             ncat=ncat,
             w=w,
@@ -155,7 +154,7 @@ def test_ncat_validation(ds_page):
 
 # --- shading ----------------------------------------------------------------
 
-SHADE_JS = """async ({vals, h, w, ncat, how, colors, opts, mode}) => {
+SHADE_JS = """async ({vals, h, w, ncat, how, colors, opts}) => {
   const ctx = await ds.gpuContextForTests();
   const data = Uint32Array.from(vals);
   const buf = ctx.buffer({size: Math.max(16, data.byteLength),
@@ -164,9 +163,10 @@ SHADE_JS = """async ({vals, h, w, ncat, how, colors, opts, mode}) => {
   const o = {how, colorKey: colors, ...opts};
   const agg = new ds.Aggregate({width: w, height: h, ncat, data: null,
     gpu: {buffer: buf, ctx, type: 'u32', ncat, destroy: () => buf.destroy()}});
-  const out = {};
-  if (mode !== 'cpu') out.gpu = Array.from((await ds.shadeGpuToImageData(agg, o)).data);
-  out.cpu = Array.from(ds.shade(new ds.Aggregate({width: w, height: h, ncat, data}), o).data);
+  const out = {
+    gpu: Array.from((await ds.shadeGpuToImageData(agg, o)).data),
+    cpu: Array.from(ds.shade(new ds.Aggregate({width: w, height: h, ncat, data}), o).data),
+  };
   agg.destroy();
   return out;
 }"""
@@ -184,14 +184,9 @@ def js_shade(page, a, how, colors=COLORS, **opts):
             how=how,
             colors=colors[:ncat],
             opts=opts,
-            mode="both",
         ),
     )
-
-    def decode(flat):
-        return np.array(flat, np.uint8).reshape(h, w, 4)[::-1].astype(int)
-
-    return decode(res["gpu"]), decode(res["cpu"])
+    return decode_rgba(res["gpu"], h, w), decode_rgba(res["cpu"], h, w)
 
 
 def ds_shade(a, how, colors=COLORS, **kw):

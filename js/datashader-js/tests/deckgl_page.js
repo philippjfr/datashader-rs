@@ -15,7 +15,7 @@ export async function fetchArray(url, Type = Float64Array) {
 }
 
 /** A Deck of `width` x `height` CSS pixels on #map with one layer. */
-export function createDeck({ viewState, layers, width = 800, height = 600, controller = true, ortho = false, getTooltip = null }) {
+export function createDeck({ viewState, layers, width = 800, height = 600, ortho = false, getTooltip = null }) {
   const parent = document.getElementById('map');
   parent.style.width = `${width}px`;
   parent.style.height = `${height}px`;
@@ -24,7 +24,7 @@ export function createDeck({ viewState, layers, width = 800, height = 600, contr
       parent,
       width,
       height,
-      views: ortho ? new OrthographicView({ id: 'ortho', controller }) : new MapView({ id: 'map', controller, repeat: false }),
+      views: ortho ? new OrthographicView({ id: 'ortho', controller: true }) : new MapView({ id: 'map', controller: true, repeat: false }),
       initialViewState: viewState,
       layers,
       getTooltip,
@@ -47,13 +47,13 @@ export function layerOf(dk, id = 'ds') {
 const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
 /** Waits until the layer has drawn at least `n` frames and nothing is in flight, then two more animation frames. */
-export async function settle(dk, { n = 1, id = 'ds', timeout = 30000 } = {}) {
+export async function settle(dk, { n = 1, timeout = 30000 } = {}) {
   const t0 = performance.now();
   let stable = 0;
   let last = -1;
   while (performance.now() - t0 < timeout) {
     await frame();
-    const layer = layerOf(dk, id);
+    const layer = layerOf(dk);
     const stats = layer?.getStats();
     if (stats && stats.frames >= n && stats.idle && !dk.needsRedraw({ clearRedrawFlags: false })) {
       stable = stats.frames === last ? stable + 1 : 0;
@@ -67,7 +67,7 @@ export async function settle(dk, { n = 1, id = 'ds', timeout = 30000 } = {}) {
       stable = 0;
     }
   }
-  throw new Error(`no frame within ${timeout} ms: ${JSON.stringify(layerOf(dk, id)?.getStats())}`);
+  throw new Error(`no frame within ${timeout} ms: ${JSON.stringify(layerOf(dk)?.getStats())}`);
 }
 
 /** The deck.gl canvas as straight-alpha RGBA, top row first. */
@@ -83,36 +83,23 @@ export function readCanvas(dk) {
 }
 
 /** The RGBA texels of a texture of the layer's current frame, top row first. */
-export function readFrameImage(dk, index = -1, id = 'ds') {
-  const layer = layerOf(dk, id);
+export function readFrameImage(dk) {
+  const layer = layerOf(dk);
   const layers = layer.state.frame.layers.filter((l) => l.image != null);
-  const texture = layers.at(index).image;
+  const texture = layers.at(-1).image;
   const data = dk.device.readPixelsToArrayWebGL(texture);
   return { width: texture.width, height: texture.height, data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength) };
 }
 
 /** The view the layer's frame covers and its shape. */
-export function frameInfo(dk, id = 'ds') {
-  const f = layerOf(dk, id).state.frame;
+export function frameInfo(dk) {
+  const f = layerOf(dk).state.frame;
   return { xRange: f.xRange, yRange: f.yRange, width: f.width, height: f.height, backend: f.backend, layers: f.layers.map((l) => (l.image ? { alpha: l.alpha, width: l.image.width, height: l.image.height } : { color: l.color })) };
-}
-
-/** Compare two RGBA arrays: the share of pixels whose channels differ by more than `tol`. */
-export function mismatch(a, b, tol = 2) {
-  if (a.length !== b.length) return { share: 1, max: 255, note: `lengths ${a.length} and ${b.length}` };
-  let bad = 0, max = 0;
-  for (let i = 0; i < a.length; i += 4) {
-    let d = 0;
-    for (let c = 0; c < 4; c++) d = Math.max(d, Math.abs(a[i + c] - b[i + c]));
-    max = Math.max(max, d);
-    if (d > tol) bad++;
-  }
-  return { share: bad / (a.length / 4), max };
 }
 
 // The aggregate wire format, uncompressed (codec 0, no filters): what a server sends.
 const REDUCTION = { count: 0, sum: 1, min: 2, max: 3, mean: 4, count_cat: 5 };
-export function encodeWire(agg, id) {
+function encodeWire(agg, id) {
   const data = agg.data;
   const dtype = data instanceof Uint32Array ? 0 : 1;
   const raw = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -155,7 +142,7 @@ export function encodeWire(agg, id) {
  * An aggregate source answering from points held here (CPU), as a server would: requests in
  * Web Mercator metres, selections combined by mode on the server side.
  */
-export function fakeSource({ x, y, values = null, categories = null, ncat = 0, delay = 0, order = null }) {
+export function fakeSource({ x, y, categories = null, ncat = 0, delay = 0 }) {
   const log = { requests: [], selects: [] };
   let current = null;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -172,7 +159,7 @@ export function fakeSource({ x, y, values = null, categories = null, ncat = 0, d
       const take = (col) => (rows == null || col == null ? col : Float64Array.from(rows, (i) => col[i]));
       const takeCats = (col) => (rows == null || col == null ? col : Int32Array.from(rows, (i) => col[i]));
       const cvs = new ds.Canvas({ width: req.width, height: req.height, xRange: req.x_range, yRange: req.y_range, backend: 'cpu' });
-      const agg = await cvs.points(take(x), take(y), { agg: req.agg, values: take(values), categories: takeCats(categories), ncat });
+      const agg = await cvs.points(take(x), take(y), { agg: req.agg, categories: takeCats(categories), ncat });
       return encodeWire(agg, req.id);
     },
     async select(req) {
@@ -185,11 +172,8 @@ export function fakeSource({ x, y, values = null, categories = null, ncat = 0, d
       }
       return current == null ? { count: 0 } : { count: current.count(), selection: current.encode() };
     },
-    get current() {
-      return current;
-    },
   };
   return source;
 }
 
-export { MapView, OrthographicView, Deck };
+export { MapView, Deck };

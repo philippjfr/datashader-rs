@@ -3,15 +3,12 @@ dequantized offsets with datashader-core, and refined deep-zoom views against a 
 WebGPU upload with the same origin."""
 
 import numpy as np
-import pytest
 
-from conftest import enable_wasm, enable_worker
-
-pytestmark = pytest.mark.gpu
+from conftest import enable_wasm, enable_worker, evaluate_with_columns
 
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "predominance", "entropy_count"]
 
-RUN = """async ({views, deep, aggs}) => {
+PRELUDE = """
   const get = async (k, T) => new T(await (await fetch(`/_cols/${k}`)).arrayBuffer());
   const [x, y, v] = [await get('x', Float64Array), await get('y', Float64Array), await get('v', Float64Array)];
   const c = await get('c', Int32Array);
@@ -19,6 +16,22 @@ RUN = """async ({views, deep, aggs}) => {
   const meta = await get('m', Float64Array);
   const q = {codes, origin: [meta[0], meta[1]], step: [meta[2], meta[3]]};
   const opts = {categories: c, ncat: 5};
+  const tileRows = (tiles) => {
+    const want = new Set(tiles);
+    const rows = [];
+    for (let i = 0; i < codes.length; i++) {
+      const w = codes[i], qx = w & 0xffff, qy = w >>> 16;
+      if (qx === 0xffff || qy === 0xffff) continue;
+      if (want.has((qy >> 8) * 256 + (qx >> 8))) rows.push(i);
+    }
+    return {rows, x: rows.map((r) => x[r]), y: rows.map((r) => y[r])};
+  };
+"""
+
+RUN = (
+    "async ({views, deep, aggs}) => {"
+    + PRELUDE
+    + """
   const gq = await ds.uploadQuantized(q, v, {backend: 'webgpu', ...opts});
   const wq = await ds.uploadQuantized(q, v, {backend: 'wasm', ...opts});
   const cq = await ds.uploadQuantized(q, v, {backend: 'cpu', ...opts});
@@ -28,14 +41,7 @@ RUN = """async ({views, deep, aggs}) => {
   let fetched = 0;
   const fetchTiles = async (tiles) => {
     fetched += tiles.length;
-    const want = new Set(tiles);
-    const rows = [];
-    for (let i = 0; i < codes.length; i++) {
-      const w = codes[i], qx = w & 0xffff, qy = w >>> 16;
-      if (qx === 0xffff || qy === 0xffff) continue;
-      if (want.has((qy >> 8) * 256 + (qx >> 8))) rows.push(i);
-    }
-    return {rows, x: rows.map((r) => x[r]), y: rows.map((r) => y[r])};
+    return tileRows(tiles);
   };
   // Compared here: the grids are too large to send back whole. Sums and means may differ by
   // the GPU's fixed-point rounding, and the 12-bit entropy of entropy_count by one step (float32
@@ -92,11 +98,12 @@ RUN = """async ({views, deep, aggs}) => {
       tile: await err(() => gq.refine([65536], [], [], [])),
       step: await err(() => ds.uploadQuantized({...q, step: [0.1, 1]}, null, {backend: 'cpu'})),
     };
-    return {out, refined, fetched, errors, live: (await ds.gpuStats()).liveBuffers};
+    return {out, refined, fetched, errors};
   } finally {
     for (const p of [gq, wq, cq, kq, full]) p.destroy();
   }
 }"""
+)
 
 
 def quantize(x, y):
@@ -138,21 +145,16 @@ def columns(n, seed):
     return x, y, v, c
 
 
+def quantized_columns(n=200_003, seed=5):
+    x, y, v, c = columns(n, seed)
+    codes, (ox, oy), (sx, sy) = quantize(x, y)
+    return {"x": x, "y": y, "v": v, "c": c, "q": codes, "m": np.array([ox, oy, sx, sy])}, ox, oy
+
+
 def test_quantized_webgpu_matches_wasm_and_refines_exactly(ds_page, require_webgpu):
     enable_wasm(ds_page)
     enable_worker(ds_page)
-    x, y, v, c = columns(200_003, 5)
-    codes, (ox, oy), (sx, sy) = quantize(x, y)
-    cols = {
-        "x": x,
-        "y": y,
-        "v": v,
-        "c": c,
-        "q": codes,
-        "m": np.array([ox, oy, sx, sy]),
-    }
-    cols = {k: np.ascontiguousarray(a).tobytes() for k, a in cols.items()}
-    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
+    cols, ox, oy = quantized_columns()
     views = [
         [[ox, ox + 36.0], [oy, oy + 16.0], 300, 200],
         [[ox + 7.1, ox + 7.6], [oy + 2.0, oy + 2.3], 64, 48],
@@ -163,10 +165,7 @@ def test_quantized_webgpu_matches_wasm_and_refines_exactly(ds_page, require_webg
         # Bins narrow enough for the offsets that the kernels read the residuals.
         [[ox + 30.0, ox + 30.2], [oy + 10.0, oy + 10.2], 64, 64],
     ]
-    try:
-        res = ds_page.evaluate(RUN, dict(views=views, deep=deep, aggs=AGGS))
-    finally:
-        ds_page.unroute("**/_cols/*")
+    res = evaluate_with_columns(ds_page, RUN, dict(views=views, deep=deep, aggs=AGGS), cols)
     assert ds_page.errors == []
     assert len(res["out"]) == (len(views) + len(deep)) * len(AGGS) + 1
     for r in res["out"]:
@@ -186,25 +185,15 @@ def test_quantized_webgpu_matches_wasm_and_refines_exactly(ds_page, require_webg
     assert "row" in errors["row"] and "tile" in errors["tile"] and "step" in errors["step"]
 
 
-REFINE_STATE = """async ({deep}) => {
-  const get = async (k, T) => new T(await (await fetch(`/_cols/${k}`)).arrayBuffer());
-  const [x, y, v] = [await get('x', Float64Array), await get('y', Float64Array), await get('v', Float64Array)];
-  const c = await get('c', Int32Array);
-  const codes = await get('q', Uint32Array);
-  const meta = await get('m', Float64Array);
-  const q = {codes, origin: [meta[0], meta[1]], step: [meta[2], meta[3]]};
-  const opts = {categories: c, ncat: 5};
+REFINE_STATE = (
+    "async ({deep}) => {"
+    + PRELUDE
+    + """
   const full = await ds.upload(x, y, v, {backend: 'webgpu', origin: q.origin, ...opts});
   const fetchTiles = async (tiles) => {
-    const want = new Set(tiles);
-    const rows = [];
-    for (let i = 0; i < codes.length; i++) {
-      const w = codes[i], qx = w & 0xffff, qy = w >>> 16;
-      if (qx === 0xffff || qy === 0xffff) continue;
-      if (want.has((qy >> 8) * 256 + (qx >> 8))) rows.push(i);
-    }
+    const out = tileRows(tiles);
     await new Promise((r) => setTimeout(r, 20));  // let a second call start meanwhile
-    return {rows, x: rows.map((r) => x[r]), y: rows.map((r) => y[r])};
+    return out;
   };
   const sum = (a) => a.reduce((s, t) => s + (t === t ? t : 0), 0);
   const [xr, yr, w, h] = deep;
@@ -234,18 +223,14 @@ REFINE_STATE = """async ({deep}) => {
   for (const p of [full, a, b, d]) p.destroy();
   return res;
 }"""
+)
 
 
 def test_refinement_keeps_rows_across_calls(ds_page, require_webgpu):
-    x, y, v, c = columns(200_003, 5)
-    codes, (ox, oy), (sx, sy) = quantize(x, y)
-    cols = {"x": x, "y": y, "v": v, "c": c, "q": codes, "m": np.array([ox, oy, sx, sy])}
-    cols = {k: np.ascontiguousarray(a).tobytes() for k, a in cols.items()}
-    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = ds_page.evaluate(REFINE_STATE, dict(deep=[[ox + 9.0, ox + 9.2], [oy + 4.0, oy + 4.1], 120, 80]))
-    finally:
-        ds_page.unroute("**/_cols/*")
+    cols, ox, oy = quantized_columns()
+    res = evaluate_with_columns(
+        ds_page, REFINE_STATE, dict(deep=[[ox + 9.0, ox + 9.2], [oy + 4.0, oy + 4.1], 120, 80]), cols
+    )
     assert ds_page.errors == []
     assert res["ref"] > 0
     assert res["selBad"] == 0 and res["selTotal"] > 0

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from datashader.colors import Hot, Sets1to3, inferno, viridis
+from datashader.colors import Hot, Sets1to3, inferno, rgb, viridis
 from datashader_rs import tf
 
 HOWS = ["linear", "log", "cbrt", "eq_hist"]
@@ -248,8 +248,6 @@ def test_normalize():
 
 
 def test_rgb():
-    from datashader.colors import rgb
-
     for c in ("plum", "#A0b1C2", "lightblue", "darkblue"):
         assert tf.rgb(c) == rgb(c)
     with pytest.raises(ValueError):

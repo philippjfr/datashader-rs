@@ -7,9 +7,7 @@ rule of datashader-core when it is within float32 rounding of the boundary.
 import numpy as np
 import pytest
 
-from conftest import enable_wasm
-
-pytestmark = pytest.mark.gpu
+from conftest import enable_wasm, evaluate_with_columns
 
 RUN = """async ({shapes, wasm}) => {
   const get = async (k) => new Float64Array(await (await fetch(`/_cols/${k}`)).arrayBuffer());
@@ -42,12 +40,8 @@ RUN = """async ({shapes, wasm}) => {
 
 
 def run(page, x, y, shapes, wasm=False):
-    cols = {k: np.ascontiguousarray(a, dtype=np.float64).tobytes() for k, a in zip("xy", (x, y), strict=True)}
-    page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = page.evaluate(RUN, dict(shapes=shapes, wasm=wasm))
-    finally:
-        page.unroute("**/_cols/*")
+    cols = {k: np.asarray(a, dtype=np.float64) for k, a in zip("xy", (x, y), strict=True)}
+    res = evaluate_with_columns(page, RUN, dict(shapes=shapes, wasm=wasm), cols)
     assert res["backend"] == "webgpu"
     masks = []
     for r in res["out"]:
@@ -305,12 +299,12 @@ def test_where_matches_core_and_wasm(ds_page, require_webgpu):
             ]
         },
     ]
-    cols = {"x": x.tobytes(), "y": y.tobytes(), "v": v.tobytes(), "c": c.tobytes()}
-    ds_page.route("**/_cols/*", lambda route: route.fulfill(body=cols[route.request.url[-1]]))
-    try:
-        res = ds_page.evaluate(WHERE, dict(n=n, preds=where_predicates(), queries=queries))
-    finally:
-        ds_page.unroute("**/_cols/*")
+    res = evaluate_with_columns(
+        ds_page,
+        WHERE,
+        dict(n=n, preds=where_predicates(), queries=queries),
+        {"x": x, "y": y, "v": v, "c": c},
+    )
     assert res["backend"] == "webgpu"
     for r in res["out"]["preds"]:
         assert (r["values"], r["categories"], r["wasm"]) == (0, 0, 0), r
