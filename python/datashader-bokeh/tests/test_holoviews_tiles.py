@@ -10,12 +10,9 @@ import pytest
 
 hv = pytest.importorskip("holoviews")
 
-from bokeh.embed import file_html  # noqa: E402
-from bokeh.resources import INLINE  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from datashader_bokeh import DatashaderRenderer  # noqa: E402
-from helpers import BACKENDS, grab_frame, open_page  # noqa: E402
+from helpers import BACKENDS, grab_frame, open_page, render_holoviews_page  # noqa: E402
 
 TILE_RGB = (40, 40, 160)
 RADIUS = 1e6
@@ -60,26 +57,17 @@ def tile_server(pages_dir):
 
 @pytest.fixture(params=BACKENDS)
 def built(request, tile_server, pages_dir):
-    # Imported here, not at collection: see test_holoviews.py.
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import register, unregister
-
     url, release = tile_server
     release.clear()
     rng = np.random.default_rng(5)
     r, t = RADIUS * np.sqrt(rng.random(N)), rng.random(N) * 2 * np.pi
     df = pd.DataFrame({"x": r * np.cos(t), "y": r * np.sin(t)})
     lim = (-3 * RADIUS, 3 * RADIUS)
-    register()
-    try:
-        el = hv.Tiles(url + "/tiles/{Z}/{X}/{Y}.png") * hv.Points(df, ["x", "y"]).opts(cmap=["#ff0000", "#ff0000"])
-        fig = hv.render(el.opts(width=600, height=600, xlim=lim, ylim=lim, show_grid=False))
-    finally:
-        unregister()
-    (renderer,) = [r for r in fig.renderers if isinstance(r, DatashaderRenderer)]
-    renderer.backend = request.param
+    el = (hv.Tiles(url + "/tiles/{Z}/{X}/{Y}.png") * hv.Points(df, ["x", "y"]).opts(cmap=["#ff0000", "#ff0000"])).opts(
+        width=600, height=600, xlim=lim, ylim=lim, show_grid=False
+    )
     name = f"holoviews_tiles_{request.param}.html"
-    (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
+    render_holoviews_page(el, request.param, name, pages_dir)
     return f"{url}/{name}", release
 
 

@@ -12,7 +12,7 @@ from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 from demo import make_data
-from helpers import BACKENDS, FRAME_JS, WAIT_FRAMES_GT, open_page
+from helpers import BACKENDS, FRAME_JS, WAIT_FRAMES_GT, WAIT_HOVER, open_page, set_and_wait
 
 N = 300_000
 NAMES = ["a", "b", "c", "d"]
@@ -33,11 +33,6 @@ HOVER_JS = """() => {
     stats: {...tv.stats},
     reading: tv.reading || tv.pending != null,
   }
-}"""
-WAIT_HOVER = """(n) => {
-  const {view} = window.__ds()
-  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
-  return tv.stats.shown + tv.stats.hidden > n && !tv.reading && tv.pending == null
 }"""
 
 
@@ -122,19 +117,20 @@ def pick_cells(arr, unsure, agg, k=6, seed=0):
     return picks
 
 
+def _move_and_read(page, sx, sy):
+    n0 = page.evaluate(HOVER_JS)["stats"]
+    box = page.locator(".bk-Figure").first.bounding_box()
+    page.mouse.move(box["x"] + sx, box["y"] + sy)
+    page.wait_for_function(WAIT_HOVER, arg=n0["shown"] + n0["hidden"], timeout=10000)
+    return page.evaluate(HOVER_JS)
+
+
 def hover(page, col, row):
     """Move the mouse over device cell (col, row) of the aggregate and return the tooltip."""
     geo = page.evaluate(FRAME_JS)
     dpr = geo["dpr"]
     h = round(geo["height"] * dpr)
-    n0 = page.evaluate(HOVER_JS)["stats"]
-    n0 = n0["shown"] + n0["hidden"]
-    sx = geo["left"] + (col + 0.5) / dpr
-    sy = geo["top"] + (h - 1 - row + 0.5) / dpr
-    box = page.locator(".bk-Figure").first.bounding_box()
-    page.mouse.move(box["x"] + sx, box["y"] + sy)
-    page.wait_for_function(WAIT_HOVER, arg=n0, timeout=10000)
-    return page.evaluate(HOVER_JS)
+    return _move_and_read(page, geo["left"] + (col + 0.5) / dpr, geo["top"] + (h - 1 - row + 0.5) / dpr)
 
 
 def check_cells(page, built, agg):
@@ -160,9 +156,7 @@ def check_cells(page, built, agg):
 
 
 def set_agg(page, agg):
-    s0 = page.evaluate(FRAME_JS)["stats"]
-    page.evaluate("(agg) => { window.__ds().r.model.agg = agg }", agg)
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    set_and_wait(page, "(agg) => { window.__ds().r.model.agg = agg }", agg, settle_ms=0)
 
 
 @pytest.fixture(params=[1, 2], ids=["dpr1", "dpr2"])
@@ -344,11 +338,7 @@ def dpr(request):
 def hover_at(page, x, y):
     """Move the mouse to data point (x, y) of the sparse frame and return the tooltip."""
     geo = page.evaluate(FRAME_JS)
-    n0 = page.evaluate(HOVER_JS)["stats"]
-    box = page.locator(".bk-Figure").first.bounding_box()
-    page.mouse.move(box["x"] + geo["left"] + x, box["y"] + geo["top"] + geo["height"] - y)
-    page.wait_for_function(WAIT_HOVER, arg=n0["shown"] + n0["hidden"], timeout=10000)
-    return page.evaluate(HOVER_JS)
+    return _move_and_read(page, geo["left"] + x, geo["top"] + geo["height"] - y)
 
 
 def cell_of(name, dpr):

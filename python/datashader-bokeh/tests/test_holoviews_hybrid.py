@@ -7,6 +7,7 @@ dataset rows, box and lasso selections reaching Selection1D as dataset rows, res
 between the three modes on element updates.
 """
 
+import gc
 import logging
 import os
 import textwrap
@@ -16,6 +17,7 @@ import weakref
 import numpy as np
 import pandas as pd
 import pytest
+import server_stub
 
 hv = pytest.importorskip("holoviews")
 
@@ -23,65 +25,22 @@ from bokeh.document import Document  # noqa: E402
 
 from datashader_bokeh import DatashaderRenderer  # noqa: E402
 from helpers import POINTS_STATE_JS, bokeh_serve, in_view, isolated_rows, zoom  # noqa: E402
+from test_holoviews import frame  # noqa: E402
+from test_holoviews_curve import served_plot  # noqa: E402
 from test_points import hover_at  # noqa: E402
 from test_server_aggregation import WAIT_SETTLED, open_raw, set_view  # noqa: E402
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROW_COLUMN = "_ds_row"
+pytestmark = pytest.mark.usefixtures("registered")
 # Hybrid mode needs datashader_rs on the server; without it the plot falls back to client mode.
 needs_rs = pytest.mark.datashader_rs
-
-
-@pytest.fixture(scope="module")
-def dsh():
-    hv.extension("bokeh")
-    import datashader_bokeh.holoviews as dsh
-
-    return dsh
-
-
-@pytest.fixture(autouse=True)
-def registered(dsh):
-    dsh.register()
-    yield
-    dsh.unregister()
-
-
-class Session:
-    pass
-
-
-@pytest.fixture
-def session_doc():
-    """A document as a Bokeh server session's: it has a session context."""
-    doc = Document()
-    session = Session()
-    doc._session_context = weakref.ref(session)
-    doc._test_session = session
-    return doc
-
-
-def frame(n, seed=0):
-    rng = np.random.default_rng(seed)
-    return pd.DataFrame(
-        {
-            "x": rng.normal(size=n),
-            "y": rng.normal(size=n),
-            "v": rng.random(n),
-            "c": rng.choice(["a", "b", "c"], n),
-        }
-    )
-
 
 OPTS = {"server_threshold": 5000, "datashade_threshold": 1000, "hybrid_options": {"preview_frames": False}}
 
 
 def points(n, seed=0, **opts):
     return hv.Points(frame(n, seed), ["x", "y"], ["v", "c"]).opts(**{**OPTS, **opts})
-
-
-def served_plot(obj, doc):
-    return hv.renderer("bokeh").instance(mode="server").get_plot(obj, doc=doc)
 
 
 def ds_renderer(plot):
@@ -222,24 +181,27 @@ def test_a_jupyter_comm_gets_the_rows_to_the_kernel_without_a_swap(monkeypatch, 
 @needs_rs
 def test_the_current_session_document_decides_while_building(session_doc, monkeypatch, dsh):
     monkeypatch.setattr(dsh, "_current_document", lambda: session_doc)
-    built = []
-    original = dsh.DatashaderPointPlot._swap
-    monkeypatch.setattr(dsh.DatashaderPointPlot, "_swap", lambda self, *a: built.append(a) or original(self, *a))
+    counts = _count_builds(monkeypatch, dsh)
     plot = served_plot(points(20_000), session_doc)
-    assert mode(plot) == "hybrid" and not built
+    assert mode(plot) == "hybrid" and counts["swaps"] == 0
 
 
 class FakeComm:
     id = "comm-1"
 
 
-@needs_rs
-def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monkeypatch):
+@pytest.fixture
+def pushed(monkeypatch):
     import panel.io.notebook
 
-    pushed = []
-    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: pushed.append((comm, msg)))
-    comm, doc = FakeComm(), Document()
+    calls = []
+    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: calls.append((comm, msg)))
+    return calls, FakeComm(), Document()
+
+
+@needs_rs
+def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(pushed):
+    calls, comm, doc = pushed
     el = points(20_000, hybrid_options={"preview_frames": False, "budget": 100})
     plot = hv.renderer("bokeh").get_plot(el, doc=doc, comm=comm)
     assert mode(plot) == "hybrid"
@@ -251,18 +213,14 @@ def test_a_jupyter_comm_keeps_the_rows_in_the_kernel_and_pushes_the_answers(monk
     r.set_from_json("aggregate_request", request, setter=comm.id)
     assert r.aggregate_response is not None
     # The answer time goes first, then the frame it times.
-    assert len(pushed) == 2 and all(c is comm for c, _ in pushed)
-    events = [e for _, msg in pushed for e in msg.content["events"]]
+    assert len(calls) == 2 and all(c is comm for c, _ in calls)
+    events = [e for _, msg in calls for e in msg.content["events"]]
     assert [(e["attr"], e["model"]["id"]) for e in events] == [("aggregate_timing", r.id), ("aggregate_response", r.id)]
 
 
 @needs_rs
-def test_a_jupyter_comm_pushes_the_label_answers(monkeypatch):
-    import panel.io.notebook
-
-    pushed = []
-    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: pushed.append((comm, msg)))
-    comm, doc = FakeComm(), Document()
+def test_a_jupyter_comm_pushes_the_label_answers(pushed):
+    calls, comm, doc = pushed
     el = points(20_000, color="c", labels=True, hybrid_options={"preview_frames": False, "budget": 100})
     plot = hv.renderer("bokeh").get_plot(el, doc=doc, comm=comm)
     doc.add_root(plot.state)
@@ -271,7 +229,7 @@ def test_a_jupyter_comm_pushes_the_label_answers(monkeypatch):
     request = {"id": 0, "x_range": [-4, 4], "y_range": [-4, 4], "width": 50, "height": 40, "previous": []}
     labels.set_from_json("label_request", request, setter=comm.id)
     assert labels.label_response["id"] == 0
-    events = [e for _, msg in pushed for e in msg.content["events"]]
+    events = [e for _, msg in calls for e in msg.content["events"]]
     assert [(e["attr"], e["model"]["id"]) for e in events] == [("label_response", labels.id)]
 
 
@@ -419,8 +377,6 @@ def test_session_end_closes_the_hybrid(session_doc):
 
 
 def _collected(ref):
-    import gc
-
     gc.collect()
     return ref() is None
 
@@ -448,12 +404,9 @@ def test_a_cleaned_up_overlay_lets_its_hybrid_layer_go(session_doc, dsh):
 
 
 @needs_rs
-def test_cleanup_stops_the_comm_pushes(monkeypatch):
-    import panel.io.notebook
-
-    monkeypatch.setattr(panel.io.notebook, "push", lambda doc, comm, msg=None: None)
-    doc = Document()
-    plot = hv.renderer("bokeh").get_plot(points(20_000), doc=doc, comm=FakeComm())
+def test_cleanup_stops_the_comm_pushes(pushed):
+    _, comm, doc = pushed
+    plot = hv.renderer("bokeh").get_plot(points(20_000), doc=doc, comm=comm)
     hooks = len(doc.callbacks._change_callbacks)
     ref = weakref.ref(plot)
     plot.cleanup()
@@ -472,8 +425,7 @@ def test_selection1d_gets_dataset_rows(session_doc):
     hybrid = plot._hybrid
     mask = np.asarray(hybrid.service.select({"type": "box", "x_range": (0.5, 1.0), "y_range": (0.5, 1.0)}).to_bools())
     r.set_selection(mask)
-    x, y = el.dimension_values("x").astype(np.float32), el.dimension_values("y").astype(np.float32)
-    expected = np.flatnonzero((x >= 0.5) & (x <= 1.0) & (y >= 0.5) & (y <= 1.0))
+    expected = expected_rect(el.data, 0.5, 1.0, 0.5, 1.0)
     assert sel.index == expected.tolist()
     r.selection = None
     assert sel.index == []
@@ -503,8 +455,7 @@ def test_a_source_file_is_served_with_dataset_rows(session_doc, parquet_frame):
     assert r.data_bounds == (df.x.min(), df.x.max(), df.y.min(), df.y.max())
     mask = np.asarray(hybrid.service.select({"type": "box", "x_range": (0.5, 1.0), "y_range": (0.5, 1.0)}).to_bools())
     r.set_selection(mask)
-    x, y = df.x.to_numpy(), df.y.to_numpy()
-    expected = np.flatnonzero((x >= 0.5) & (x <= 1.0) & (y >= 0.5) & (y <= 1.0))
+    expected = expected_rect(df, 0.5, 1.0, 0.5, 1.0)
     assert len(expected) and sel.index == expected.tolist()
     # Server frames come from the file, under the plot's own column names.
     request = {"id": 1, "x_range": [-1, 1], "y_range": [-1, 1], "width": 30, "height": 20}
@@ -684,10 +635,7 @@ APP = textwrap.dedent(
 
 
 def served_data():
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     return pd.DataFrame({"x": pts[:, 0], "y": pts[:, 1], "cat": pd.Categorical(np.array(["a", "b", "c"])[idx])})
 
 

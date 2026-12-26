@@ -3,8 +3,6 @@ not fit max_client_bytes is made smaller than the device pixels and drawn scaled
 colour mixing it aggregates colour sums, four words per pixel; the shadings that need every
 category's count aggregate ncat words per pixel."""
 
-import base64
-
 import colorcet
 import numpy as np
 import pytest
@@ -18,12 +16,11 @@ from datashader_bokeh.renderer import capped_frame_size
 from helpers import (
     BACKENDS,
     FRAME_JS,
-    HELPER_JS,
-    WAIT_FRAME,
-    WAIT_FRAMES_GT,
     compare,
+    grab_frame,
     open_page,
     reference,
+    set_and_wait,
 )
 
 N = 400_000
@@ -86,27 +83,6 @@ def page(browser, built):
     pg.close()
 
 
-def grab_frame(page):
-    """helpers.grab_frame, with the pixels sent as base64: at pixel ratio 3 a frame has 15M bytes."""
-    geo = page.evaluate(FRAME_JS)
-    data = page.evaluate(
-        """() => {
-      const {view} = window.__ds()
-      const fb = view.frame.bbox, dpr = view.canvas_view.pixel_ratio
-      const ctx = view.canvas_view.primary.ctx
-      const [x, y, w, h] = [fb.left, fb.top, fb.width, fb.height].map(v => Math.round(v*dpr))
-      const bytes = new Uint8Array(ctx.getImageData(x, y, w, h).data.buffer)
-      let s = ""
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-      }
-      return {w, h, data: btoa(s)}
-    }"""
-    )
-    arr = np.frombuffer(base64.b64decode(data["data"]), dtype=np.uint8).reshape(data["h"], data["w"], 4)
-    return arr, geo
-
-
 def device_size(geo):
     return round(geo["width"] * geo["dpr"]), round(geo["height"] * geo["dpr"])
 
@@ -116,13 +92,6 @@ def upscaled(img, h, w):
     rows = ((np.arange(h) + 0.5) * img.shape[0] / h).astype(int)
     cols = ((np.arange(w) + 0.5) * img.shape[1] / w).astype(int)
     return img[rows][:, cols]
-
-
-def set_and_wait(page, script, arg=None):
-    s0 = page.evaluate(FRAME_JS)["stats"]
-    page.evaluate(script, arg)
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
-    page.wait_for_timeout(200)
 
 
 def check_drawn(page, built, budget, bpp=SUMS, shrunk=True, min_inked=0.05, mix=True):
@@ -196,23 +165,18 @@ def test_counts_fallback_fits_the_budget(page, built):
 
 
 def test_device_memory_lowers_the_default(browser, built):
-    ctx = browser.new_context(viewport={"width": 1000, "height": 800}, device_scale_factor=DPR)
-    ctx.add_init_script("Object.defineProperty(Navigator.prototype, 'deviceMemory', {get: () => 2})")
+    pg = open_page(
+        browser,
+        built["url"],
+        dpr=DPR,
+        init_script="Object.defineProperty(Navigator.prototype, 'deviceMemory', {get: () => 2})",
+    )
     try:
-        pg = ctx.new_page()
-        errors = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-        pg.goto(built["url"])
-        pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=30000)
-        pg.evaluate(HELPER_JS)
-        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
         pg.wait_for_timeout(200)
-        pg.errors = errors
         assert pg.evaluate(FRAME_JS)["stats"]["client_limit"] == 48 * 2**20
         check_drawn(pg, built, 48 * 2**20, min_inked=0.02)
     finally:
-        ctx.close()
+        pg.close()
 
 
 def test_budget_below_one_pixel_per_css_pixel(page, built):
@@ -237,15 +201,13 @@ def test_hover_and_selection_at_reduced_resolution(page, built):
     assert cell is not None and [cell["w"], cell["h"]] == size
     assert 0 <= cell["col"] < size[0] and 0 <= cell["row"] < size[1]
 
-    s0 = geo["stats"]
-    page.evaluate(
+    s0 = set_and_wait(
+        page,
         """async () => {
       const {r} = window.__ds()
       await r.select_geometry({type: "rect", x0: 0, x1: 3.5, y0: -3, y1: 3})
-    }"""
+    }""",
     )
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
-    page.wait_for_timeout(200)
     after = page.evaluate(FRAME_JS)["stats"]
     assert not page.errors, page.errors
     assert after["local_selections"] > s0["local_selections"]
@@ -286,23 +248,13 @@ def test_webgpu_buffer_limit_caps_the_size(browser, server, built):
     if built["backend"] != "webgpu":
         pytest.skip("WebGPU only")
     limit = 32 * 2**20
-    ctx = browser.new_context(viewport={"width": 1000, "height": 800}, device_scale_factor=DPR)
-    ctx.add_init_script(f"({SMALL_GPU_JS % limit})()")
+    pg = open_page(browser, built["url"], dpr=DPR, init_script=f"({SMALL_GPU_JS % limit})()")
     try:
-        pg = ctx.new_page()
-        errors = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-        pg.goto(built["url"])
-        pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=30000)
-        pg.evaluate(HELPER_JS)
-        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
         pg.wait_for_timeout(200)
         assert pg.evaluate("async () => (await navigator.gpu.requestAdapter()).limits.maxBufferSize") == limit
-        pg.errors = errors
         geo = pg.evaluate(FRAME_JS)
         assert geo["active_backend"] == "webgpu"
         assert geo["stats"]["client_limit"] == limit
         check_drawn(pg, built, limit)
     finally:
-        ctx.close()
+        pg.close()

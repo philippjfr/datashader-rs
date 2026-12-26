@@ -5,7 +5,6 @@ Bokeh server test checks that the frame and aggregate drawn from the server befo
 identical to the ones the browser draws after it.
 """
 
-import importlib.util
 import os
 import textwrap
 
@@ -13,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from conftest import HAS_RS
 from datashader_bokeh import DatashaderRenderer, ProgressiveStart
 from datashader_bokeh.resolver import Limits
 from helpers import BACKENDS, bokeh_serve, grab_frame
@@ -21,9 +21,6 @@ from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, se
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 N = 1000
-# The app aggregates with the default AggregationService when datashader_rs is importable,
-# otherwise with server_stub.
-HAS_RS = importlib.util.find_spec("datashader_rs") is not None
 
 
 def make(n=N, seed=0):
@@ -222,10 +219,7 @@ APP = textwrap.dedent(
         aggregate = server_stub.aggregate
 
     N = 200_000
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     data = {{"x": pts[:, 0], "y": pts[:, 1], "v": np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0), "cat": idx}}
 
     args = curdoc().session_context.request.arguments

@@ -13,13 +13,14 @@ adds its script to every page Bokeh renders afterwards.
 
 import asyncio
 import contextvars
-import socket
 import threading
 import time
 import urllib.request
 
 import numpy as np
 import pytest
+
+from browser_utils import free_port
 
 pytest.importorskip("holoviews")
 
@@ -35,12 +36,6 @@ def wait_until(predicate, timeout=10):
         if time.monotonic() > deadline:
             raise TimeoutError("condition not met")
         time.sleep(0.01)
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class FakeSocket:

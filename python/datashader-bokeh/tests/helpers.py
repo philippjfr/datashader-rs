@@ -1,6 +1,7 @@
 """Page helpers, the Bokeh server runner and the datashader reference shared by the browser tests."""
 
 import asyncio
+import base64
 import contextlib
 import math
 import socket
@@ -9,11 +10,29 @@ import sys
 import threading
 import time
 import urllib.request
+import weakref
+from pathlib import Path
 
+import colorcet
 import datashader as ds
+import datashader.colors as dscolors
+import datashader.transfer_functions as tf
 import numpy as np
 import pandas as pd
 import pytest
+from bokeh.document import Document
+from bokeh.embed import file_html
+from bokeh.models import ColumnDataSource, ResetTool
+from bokeh.plotting import figure
+from bokeh.resources import INLINE
+
+from datashader_bokeh import DatashaderRenderer
+
+_TESTS_ROOT = str(Path(__file__).resolve().parents[3] / "tests")
+if _TESTS_ROOT not in sys.path:
+    sys.path.insert(0, _TESTS_ROOT)
+
+from browser_utils import free_port  # noqa: E402
 
 BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "wasm", "cpu"]
 
@@ -53,35 +72,53 @@ WAIT_FRAMES_GT = WAIT_FRAME.replace(">= n", "> n")
 WAIT_UPLOADS_GT = (
     f"(n) => {{ const d = window.__ds(); return d.r.stats.uploads > n && d.r.stats.frames > 0 && {_IDLE} }}"
 )
+WAIT_HOVER = """(n) => {
+  const {view} = window.__ds()
+  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
+  return tv.stats.shown + tv.stats.hidden > n && !tv.reading && tv.pending == null
+}"""
 
 
-def open_page(browser, url, dpr=1, requests=None, init_script=None):
-    """Open `url`, wait for the first frame and collect console and page errors in page.errors.
+def open_page(browser, url, dpr=1, requests=None, init_script=None, *, wait_frame=True, sent=None, timeout=30000):
+    """Open `url`, collect console and page errors in page.errors, and wait for the renderer.
 
-    If `requests` is a list, every URL the page requests is appended to it. `init_script` runs
-    in the page before its own scripts.
+    Waits for the first frame when `wait_frame` is True, or just for `window.__ds()` otherwise.
+    If `requests` is a list, every URL the page requests is appended to it. If `sent` is a list,
+    every websocket frame the page sends is appended to it. `init_script` runs before page scripts.
     """
     pg = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=dpr)
     if init_script is not None:
         pg.add_init_script(init_script)
     if requests is not None:
         pg.on("request", lambda r: requests.append(r.url))
+    if sent is not None:
+        pg.on("websocket", lambda ws: ws.on("framesent", sent.append))
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     pg.goto(url)
-    pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=30000)
+    pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=timeout)
     pg.evaluate(HELPER_JS)
-    pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
+    if wait_frame:
+        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=timeout)
+    else:
+        pg.wait_for_function("() => window.__ds() != null", timeout=timeout)
     pg.errors = errors
     return pg
 
 
+def set_and_wait(page, script, arg=None, settle_ms=200):
+    """Run `script` on `page`, wait for the next idle frame, and return the pre-change stats."""
+    s0 = page.evaluate(FRAME_JS)["stats"]
+    page.evaluate(script, arg)
+    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    if settle_ms:
+        page.wait_for_timeout(settle_ms)
+    return s0
+
+
 def ds_cmap(name):
     """The list a colormap name stands for in datashader and colorcet (cmaps.js holds the same)."""
-    import colorcet
-    import datashader.colors as dscolors
-
     if not isinstance(name, str):
         return list(name)
     return list(getattr(dscolors, name, None) or getattr(colorcet, name))
@@ -108,8 +145,6 @@ def reference(
     For count_cat, `data[category]` holds int codes named by `categories`. `spread` is the
     keyword dict of tf.spread, or of tf.dynspread when it has a `threshold` or `max_px`.
     """
-    import datashader.transfer_functions as tf
-
     df = pd.DataFrame({k: np.asarray(v) for k, v in data.items()})
     cvs = ds.Canvas(plot_width=w, plot_height=h, x_range=xr, y_range=yr)
     if agg == "count_cat":
@@ -131,7 +166,7 @@ def grab_frame(page):
 
     Reading the canvas avoids sub-pixel offsets of a page screenshot; the 2D canvas is opaque
     white under the image only where Bokeh painted its background, so transparent cells read
-    back as the plot background.
+    back as the plot background. Pixels are sent as base64 so high-DPR frames stay compact.
     """
     geo = page.evaluate(FRAME_JS)
     data = page.evaluate(
@@ -140,10 +175,27 @@ def grab_frame(page):
       const fb = view.frame.bbox, dpr = view.canvas_view.pixel_ratio
       const ctx = view.canvas_view.primary.ctx
       const [x, y, w, h] = [fb.left, fb.top, fb.width, fb.height].map(v => Math.round(v*dpr))
-      return {w, h, data: Array.from(ctx.getImageData(x, y, w, h).data)}
+      const bytes = new Uint8Array(ctx.getImageData(x, y, w, h).data.buffer)
+      let s = ""
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      }
+      return {w, h, data: btoa(s)}
     }"""
     )
-    arr = np.array(data["data"], dtype=np.uint8).reshape(data["h"], data["w"], 4)
+    arr = np.frombuffer(base64.b64decode(data["data"]), dtype=np.uint8).reshape(data["h"], data["w"], 4)
+    return arr, geo
+
+
+def assert_matches_reference(page, data, label=None, inked=False, **ref_kw):
+    """Grab the current frame, compare it with datashader's reference and assert > 0.99 match."""
+    arr, geo = grab_frame(page)
+    assert not page.errors, page.errors
+    w, h = round(geo["width"]), round(geo["height"])
+    same, mae = compare(arr, reference(data, geo["xr"], geo["yr"], w, h, **ref_kw), inked=inked)
+    if label is not None:
+        print(f"{label}: {same:.4f} within 8/255, mean abs err {mae:.2f}")
+    assert same > 0.99
     return arr, geo
 
 
@@ -301,10 +353,7 @@ def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh", args=()):
     the fixture's teardown would otherwise race the shutdown.
     """
     log = log or app_dir / "bokeh.log"
-    if not port:
-        with socket.socket() as s:
-            s.bind(("localhost", 0))
-            port = s.getsockname()[1]
+    port = port or free_port()
     url = f"http://localhost:{port}/{app_dir.name}"
     proc = subprocess.Popen(
         [sys.executable, "-m", command, "serve", str(app_dir), "--port", str(port), *args],
@@ -338,10 +387,65 @@ def bokeh_serve(app_dir, probe="", port=0, log=None, command="bokeh", args=()):
     assert "Traceback" not in text, text
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+class _Session:
+    """Stands in for a Bokeh server session."""
+
+
+def in_session(*roots):
+    """A Document with a live weakref session context and optional roots, returning (doc, session)."""
+    doc = Document()
+    session = _Session()
+    doc._session_context = weakref.ref(session)
+    doc._test_session = session
+    for root in roots:
+        doc.add_root(root)
+    return doc, session
+
+
+def halves(frame):
+    """Mean RGB of the left and right halves of a selection-styled frame."""
+    _, w = frame.shape[:2]
+    pad = w // 10
+    left = frame[:, pad : w // 2 - pad, :3].reshape(-1, 3).mean(axis=0)
+    right = frame[:, w // 2 + pad : w - pad, :3].reshape(-1, 3).mean(axis=0)
+    return left, right
+
+
+def styled_selection_page(pages_dir, server, name, backend, reset_policy=None, **kw):
+    """Write a 500k-point page with x < 0.5 selected and optional ResetTool."""
+    rng = np.random.default_rng(3)
+    x = rng.uniform(0, 1, 500_000)
+    y = rng.uniform(0, 1, 500_000)
+    fig_kw = {"reset_policy": reset_policy} if reset_policy is not None else {}
+    fig = figure(width=400, height=300, x_range=(0, 1), y_range=(0, 1), tools="", **fig_kw)
+    if reset_policy is not None:
+        fig.add_tools(ResetTool())
+    r = DatashaderRenderer(
+        source=ColumnDataSource({"x": x, "y": y}), x="x", y="y", backend=backend, cmap=["green", "green"], **kw
+    )
+    r.set_selection(x < 0.5)
+    fig.renderers.append(r)
+    (pages_dir / f"{name}.html").write_text(file_html(fig, INLINE, "test"))
+    return f"{server}/{name}.html"
+
+
+def render_holoviews_page(el, backend, name, pages_dir):
+    """Render a HoloViews element with datashader_bokeh registered and write standalone HTML."""
+    # Imported here, not at collection: see test_holoviews.py.
+    import holoviews as hv
+
+    from datashader_bokeh.holoviews import register, unregister
+
+    hv.extension("bokeh")
+    register()
+    try:
+        fig = hv.render(el)
+    finally:
+        unregister()
+    (renderer,) = [r for r in fig.renderers if isinstance(r, DatashaderRenderer)]
+    renderer.backend = backend
+    (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
+    return renderer
 
 
 class ThrottledProxy:

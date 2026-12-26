@@ -13,7 +13,6 @@ Needs `datashader_rs`: installed into the environment (`pixi run build`). DATASH
 """
 
 import base64
-import os
 import sys
 import textwrap
 from pathlib import Path
@@ -31,12 +30,7 @@ FIXTURES = REPO / "tests" / "fixtures" / "parity"
 sys.path.insert(0, str(FIXTURES))
 import parity  # noqa: E402
 
-try:
-    import datashader_rs  # noqa: F401
-except ImportError:
-    if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
-        raise
-    pytest.skip("datashader_rs is not built (pixi run build)", allow_module_level=True)
+pytestmark = pytest.mark.datashader_rs
 
 # count_cat_sums: count_cat with the server sending colour sums (server_color_sum_categories=1).
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "count_cat_sums"]
@@ -141,13 +135,13 @@ def drawn(pg):
     return arr.reshape(shape), a
 
 
+def _diff(a, b):
+    return ~((a == b) | (np.isnan(a) & np.isnan(b))) if a.dtype.kind == "f" else a != b
+
+
 def same(a, b):
     """Cell-for-cell equality, NaN equal to NaN and the sign of zero ignored."""
-    if a.dtype != b.dtype or a.shape != b.shape:
-        return False
-    if a.dtype.kind == "f":
-        return bool(((a == b) | (np.isnan(a) & np.isnan(b))).all())
-    return bool((a == b).all())
+    return a.dtype == b.dtype and a.shape == b.shape and not bool(_diff(a, b).any())
 
 
 def gpu_precise(xr, yr, width, height, origin):
@@ -183,7 +177,7 @@ def near(a, b, agg, cells=WEBGPU_EDGE_CELLS):
 def describe(a, b):
     if a.shape != b.shape or a.dtype != b.dtype:
         return f"client {a.dtype}{a.shape} vs server {b.dtype}{b.shape}"
-    diff = ~((a == b) | (np.isnan(a) & np.isnan(b))) if a.dtype.kind == "f" else a != b
+    diff = _diff(a, b)
     idx = np.argwhere(diff)[:3].tolist()
     return f"{int(diff.sum())} cells differ, first at {idx}: client {[a[tuple(i)] for i in idx]}, server {[b[tuple(i)] for i in idx]}"
 
@@ -212,8 +206,9 @@ def test_server_and_client_draw_the_same(browser, parity_server, name, agg, back
                 set_view(srv, xr, yr)
             (a, ma), (b, mb) = drawn(client), drawn(srv)
             if agg == "count_cat_sums":
-                assert srv.evaluate("() => window.__ds().r.aggregate.agg") in ("color_sum", "count_cat")
-                sums_seen += srv.evaluate("() => window.__ds().r.aggregate.agg") == "color_sum"
+                kind = srv.evaluate("() => window.__ds().r.aggregate.agg")
+                assert kind in ("color_sum", "count_cat")
+                sums_seen += kind == "color_sum"
             assert ma["xRange"] == mb["xRange"] and ma["yRange"] == mb["yRange"], (i, ma, mb)
             if not same(a, b):
                 precise = gpu_precise(xr, yr, a.shape[1], a.shape[0], origin[2])

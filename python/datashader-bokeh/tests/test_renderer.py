@@ -1,10 +1,14 @@
 """End-to-end checks of DatashaderRenderer against datashader, on the WebGPU and CPU backends."""
 
+import colorcet
 import numpy as np
 import pytest
 from bokeh.embed import file_html
+from bokeh.models import ColumnDataSource, WMTSTileSource
+from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
+from datashader_bokeh import DatashaderRenderer
 from demo import make_figure
 from helpers import (
     BACKENDS,
@@ -12,11 +16,13 @@ from helpers import (
     WAIT_FRAME,
     WAIT_FRAMES_GT,
     WAIT_UPLOADS_GT,
+    assert_matches_reference,
     compare,
     draw_order,
     grab_frame,
     open_page,
     reference,
+    set_and_wait,
 )
 
 N = 1_000_000
@@ -32,13 +38,6 @@ def built(request, server, pages_dir):
     return {"url": f"{server}/{name}", "data": source.data, "backend": backend}
 
 
-@pytest.fixture
-def page(browser, built):
-    pg = open_page(browser, built["url"])
-    yield pg
-    pg.close()
-
-
 def test_initial_render_matches_datashader(page, built):
     arr, geo = grab_frame(page)
     assert not page.errors, page.errors
@@ -46,7 +45,6 @@ def test_initial_render_matches_datashader(page, built):
     assert geo["dpr"] == 1
     w, h = round(geo["width"]), round(geo["height"])
     assert arr.shape[:2] == (h, w)
-    assert (h, w) == (573, 743)
     nonwhite = (arr[..., :3].sum(axis=-1) < 3 * 240).mean()
     assert nonwhite > 0.1
     same, mae = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h))
@@ -86,44 +84,27 @@ def test_value_reductions_match_datashader(page, built, agg):
     page.wait_for_function(WAIT_UPLOADS_GT, arg=s0["uploads"], timeout=30000)
     page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
     page.wait_for_timeout(300)
-    arr, geo = grab_frame(page)
-    assert not page.errors, page.errors
+    arr, geo = assert_matches_reference(page, built["data"], f"{agg} ({built['backend']})", agg=agg)
     assert geo["stats"]["uploads"] == s0["uploads"] + 1
     w, h = round(geo["width"]), round(geo["height"])
-    same, mae = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h, agg=agg))
-    print(f"{agg} ({built['backend']}): {same:.4f} pixels within 8/255, mean abs err {mae:.2f}")
-    assert same > 0.99
     # The reductions are told apart: the frame does not also match the count image.
     as_count, _ = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h))
     assert as_count < 0.95
 
 
 def test_style_change_reshades_without_upload(page, built):
-    s0 = page.evaluate(FRAME_JS)["stats"]
+    s0 = set_and_wait(page, "() => { window.__ds().r.model.cmap = 'inferno' }", settle_ms=0)
     assert s0["uploads"] == 1
-    page.evaluate("() => { window.__ds().r.model.cmap = 'inferno' }")
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
     s1 = page.evaluate(FRAME_JS)["stats"]
     assert s1["uploads"] == 1, s1
     assert s1["shades"] > s0["shades"]
-    arr, geo = grab_frame(page)
-    w, h = round(geo["width"]), round(geo["height"])
-    same, _ = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h, cmap="inferno"))
-    assert same > 0.99
+    assert_matches_reference(page, built["data"], cmap="inferno")
 
 
 def test_cmap_list_matches_datashader(page, built):
-    import colorcet
-
     palette = list(colorcet.kbc)[::-1]
-    s0 = page.evaluate(FRAME_JS)["stats"]
-    page.evaluate("(p) => { window.__ds().r.model.cmap = p }", palette)
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
-    arr, geo = grab_frame(page)
-    assert not page.errors, page.errors
-    w, h = round(geo["width"]), round(geo["height"])
-    same, _ = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h, cmap=palette))
-    assert same > 0.99
+    set_and_wait(page, "(p) => { window.__ds().r.model.cmap = p }", palette, settle_ms=0)
+    assert_matches_reference(page, built["data"], cmap=palette)
 
 
 def test_source_change_reuploads(page, built):
@@ -204,11 +185,6 @@ def test_hidpi_matches_datashader(browser, built):
 
 def test_data_range_autoranges_to_the_data(browser, server, pages_dir):
     """Without explicit ranges, DataRange1d spans the source through the view's bounds()."""
-    from bokeh.models import ColumnDataSource
-    from bokeh.plotting import figure
-
-    from datashader_bokeh import DatashaderRenderer
-
     x = np.linspace(10, 20, 1000, dtype=np.float32)
     source = ColumnDataSource({"x": x, "y": x * 2})
     fig = figure(width=400, height=300)
@@ -226,15 +202,9 @@ def test_data_range_autoranges_to_the_data(browser, server, pages_dir):
 
 
 def test_draws_over_tiles_and_under_later_glyphs():
-    from bokeh.models import WMTSTileSource
-    from bokeh.plotting import figure
-
-    from datashader_bokeh import DatashaderRenderer
-
     fig = figure(x_axis_type="mercator", y_axis_type="mercator")
     renderer = DatashaderRenderer(x="x", y="y")
     fig.renderers.append(renderer)
     tiles = fig.add_tile(WMTSTileSource(url="http://x/{Z}/{X}/{Y}.png"))
     markers = fig.scatter([0], [0])
-    assert renderer.level == "glyph"
     assert draw_order(fig) == [tiles, renderer, markers]

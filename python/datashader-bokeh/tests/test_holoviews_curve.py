@@ -1,49 +1,36 @@
 """Unit and Playwright tests for DatashaderCurvePlot and DatashaderCurve."""
 
+import gc
+import re
+import sys
 import textwrap
+import threading
+import time
+import types
 import weakref
 
 import numpy as np
 import pandas as pd
 import pytest
-from bokeh.document import Document
+from bokeh.models import DataRange1d, Range1d
+from bokeh.plotting import figure
 
 hv = pytest.importorskip("holoviews")
 
+import datashader_bokeh.curve as curve_mod  # noqa: E402
 from datashader_bokeh import DatashaderCurve  # noqa: E402
-from datashader_bokeh.curve import ParquetCurveSource  # noqa: E402
-from helpers import bokeh_serve  # noqa: E402
+from datashader_bokeh.curve import (  # noqa: E402
+    CurveDataSource,
+    ParquetCurveSource,
+    _check_request,
+    _convert_x_range,
+    add_curve,
+)
+from helpers import bokeh_serve, in_session  # noqa: E402
 from test_server_aggregation import open_raw  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("registered")
 needs_rs = pytest.mark.datashader_rs
-
-
-@pytest.fixture(scope="module")
-def dsh():
-    hv.extension("bokeh")
-    import datashader_bokeh.holoviews as dsh
-
-    return dsh
-
-
-@pytest.fixture(autouse=True)
-def registered(dsh):
-    dsh.register()
-    yield
-    dsh.unregister()
-
-
-class _Session:
-    pass
-
-
-@pytest.fixture
-def session_doc():
-    doc = Document()
-    session = _Session()
-    doc._session_context = weakref.ref(session)
-    doc._test_session = session
-    return doc
 
 
 def served_plot(obj, doc):
@@ -149,7 +136,8 @@ def test_datetime_x_and_nan_gaps(session_doc):
 
 @needs_rs
 def test_parquet_source_reads_only_visible_row_groups(session_doc, tmp_path):
-    rs = pytest.importorskip("datashader_rs")
+    import datashader_rs as rs
+
     n = 50_000
     x = np.linspace(0.0, 1000.0, n, dtype=np.float64)
     y = np.sin(x * 0.1) + 0.2 * np.cos(x * 3.0)
@@ -340,8 +328,9 @@ def test_browser_zoom_replaces_line_with_denser_one_and_threshold_fallback(brows
 
 @needs_rs
 def test_holomap_distinct_parquet_files_both_directions(session_doc, tmp_path):
-    # Finding 1: HoloMap with per-frame Parquet sources must render and serve the active frame's file.
-    rs = pytest.importorskip("datashader_rs")
+    # HoloMap with per-frame Parquet sources must render and serve the active frame's file.
+    import datashader_rs as rs
+
     frames = {}
     for i in range(2):
         x = np.arange(128.0, dtype=np.float64)
@@ -375,8 +364,9 @@ def test_holomap_distinct_parquet_files_both_directions(session_doc, tmp_path):
 
 @needs_rs
 def test_streamed_parquet_straddling_windows_gaps_and_bounded_extras(tmp_path):
-    # Findings 2, 7, 13: batch boundaries must not drop segments, join across gaps, or over-read extras.
-    rs = pytest.importorskip("datashader_rs")
+    # Batch boundaries must not drop segments, join across gaps, or over-read extras.
+    import datashader_rs as rs
+
     n = 10_240
     x = np.arange(n, dtype=np.float64)
     y = np.sin(x)
@@ -433,10 +423,9 @@ def test_streamed_parquet_straddling_windows_gaps_and_bounded_extras(tmp_path):
 
 @needs_rs
 def test_minmax_preserves_viewport_edges_and_hover_alignment(tmp_path):
-    # Finding 8: MinMax must not leave viewport edges blank on flat or non-monotone edge bins.
-    from datashader_bokeh.curve import CurveDataSource
+    # MinMax must not leave viewport edges blank on flat or non-monotone edge bins.
+    import datashader_rs as rs
 
-    rs = pytest.importorskip("datashader_rs")
     n = 10_240
     x = np.arange(n, dtype=np.float64)
     hover = np.arange(n, dtype=np.int64) * 7
@@ -468,23 +457,18 @@ def test_minmax_preserves_viewport_edges_and_hover_alignment(tmp_path):
     np.testing.assert_array_equal(out_lead["x"], [3.0, 4.0, 5.0, 6.0])
 
 
-def test_old_or_absent_datashader_rs_does_not_break_curves(monkeypatch, session_doc, tmp_path):
-    # Finding 9: register() must retain CurvePlot when datashader_rs.downsample is missing/absent,
+def test_old_or_absent_datashader_rs_does_not_break_curves(monkeypatch, session_doc, tmp_path, dsh):
+    # register() must retain CurvePlot when datashader_rs.downsample is missing/absent,
     # and explicit Parquet requests must raise a clear version requirement.
-    import sys
-    import types
-
     from holoviews.core.options import Store
     from holoviews.plotting.bokeh.chart import CurvePlot
 
-    import datashader_bokeh.holoviews as dsh_mod
-
-    dsh_mod.unregister()
+    dsh.unregister()
     try:
         # 1. Old datashader_rs without downsample attribute.
         fake_old = types.ModuleType("datashader_rs")
         monkeypatch.setitem(sys.modules, "datashader_rs", fake_old)
-        dsh_mod.register()
+        dsh.register()
         assert Store.registry["bokeh"][hv.Curve] is CurvePlot
 
         # Normal 100,001-row ascending curve renders without ImportError.
@@ -493,26 +477,22 @@ def test_old_or_absent_datashader_rs_does_not_break_curves(monkeypatch, session_
         plot = served_plot(curve, session_doc)
         assert len(plot.handles["source"].data["x"]) == n
 
-        # Explicit Parquet request via DatashaderCurvePlot or add_curve raises clear version requirement.
-        from bokeh.plotting import figure
-
-        from datashader_bokeh.curve import add_curve
-
+        # Explicit Parquet request via add_curve raises clear version requirement.
         with pytest.raises(ImportError, match="datashader-rs"):
             add_curve(figure(), str(tmp_path / "missing.parquet"), "x", "y")
 
         # 2. Absent datashader_rs.
-        dsh_mod.unregister()
+        dsh.unregister()
         monkeypatch.setitem(sys.modules, "datashader_rs", None)
-        dsh_mod.register()
+        dsh.register()
         assert Store.registry["bokeh"][hv.Curve] is CurvePlot
     finally:
-        dsh_mod.unregister()
+        dsh.unregister()
 
 
 @needs_rs
 def test_invert_axes_steps_and_holomap_zoomed_frame_change(session_doc):
-    # Finding 10: invert_axes tracks independent axis, steps-post preserved, HoloMap keeps active zoom + generation.
+    # invert_axes tracks independent axis, steps-post preserved, HoloMap keeps active zoom + generation.
     n = 10_000
     x = np.arange(n, dtype=np.float64)
     y = np.sin(x)
@@ -567,19 +547,9 @@ def test_invert_axes_steps_and_holomap_zoomed_frame_change(session_doc):
 
 @needs_rs
 def test_add_curve_worker_lifecycle_gc_and_reattach():
-    # Finding 11: root removal + GC, session teardown, and callback replacement during in-flight call.
-    import gc
-    import threading
-    import time
-
-    from bokeh.plotting import figure
-
-    from datashader_bokeh.curve import add_curve
-
+    # Root removal + GC, session teardown, and callback replacement during in-flight call.
     # 1. Root removal stops worker immediately, and flushing synced models + GC collects controller.
-    doc1 = Document()
-    s1 = _Session()
-    doc1._session_context = weakref.ref(s1)
+    doc1, _s1 = in_session()
     p1 = figure(width=400, height=200)
     x = np.arange(2000.0)
     y = np.sin(x)
@@ -602,9 +572,7 @@ def test_add_curve_worker_lifecycle_gc_and_reattach():
     # 2. Two sessions closing stop both workers.
     workers = []
     for _ in range(2):
-        doc = Document()
-        sess = _Session()
-        doc._session_context = weakref.ref(sess)
+        doc, sess = in_session()
         p = figure(width=400, height=200)
         _, ctrl = add_curve(p, {"x": x, "y": y}, "x", "y", server_threshold=100, n_out=50)
         doc.add_root(p)
@@ -619,9 +587,7 @@ def test_add_curve_worker_lifecycle_gc_and_reattach():
         assert not w.alive
 
     # 3. Reattaching callback during an in-flight call stops old worker without resurrecting it.
-    doc3 = Document()
-    s3 = _Session()
-    doc3._session_context = weakref.ref(s3)
+    doc3, _s3 = in_session()
     p3 = figure(width=400, height=200)
     _, ctrl3 = add_curve(p3, {"x": x, "y": y}, "x", "y", server_threshold=100, n_out=50)
     doc3.add_root(p3)
@@ -663,11 +629,7 @@ def test_add_curve_worker_lifecycle_gc_and_reattach():
 
 @needs_rs
 def test_unified_budget_bounds_and_datetime_prepared_once():
-    # Findings 12 & 14: unified [2, 16384] budget contract; datetime CurveDataSource prepares once.
-    from bokeh.plotting import figure
-
-    from datashader_bokeh.curve import CurveDataSource, _check_request, add_curve
-
+    # Unified [2, 16384] budget contract; datetime CurveDataSource prepares once.
     assert _check_request(dict(id=1, x_range=[0, 1], n_out=1)) is None
     assert _check_request(dict(id=1, x_range=[0, 1], n_out=16385)) is None
     assert _check_request(dict(id=1, x_range=[0, 1], n_out=2)) is not None
@@ -697,7 +659,7 @@ def test_unified_budget_bounds_and_datetime_prepared_once():
 
 @needs_rs
 def test_browser_invert_axes_queries_y_range(browser, tmp_path):
-    # Finding 10 browser check: invert_axes=True queries vertical y_range, not horizontal signal range.
+    # invert_axes=True queries vertical y_range, not horizontal signal range.
     app = tmp_path / "invert_app"
     app.mkdir()
     (app / "main.py").write_text(
@@ -762,9 +724,10 @@ def test_browser_invert_axes_queries_y_range(browser, tmp_path):
 
 @needs_rs
 def test_mixed_holomap_inmemory_and_parquet_both_orders(session_doc, tmp_path):
-    # Finding 1: mixed HoloMap (small in-memory frame + Parquet frame) must not inherit
+    # Mixed HoloMap (small in-memory frame + Parquet frame) must not inherit
     # the other frame's Parquet source in either frame order, without needing source=None.
-    rs = pytest.importorskip("datashader_rs")
+    import datashader_rs as rs
+
     x = np.arange(100.0, dtype=np.float64)
     p = tmp_path / "mixed.parquet"
     rs.write_parquet(p, x, x + 101.0, names=("x", "y"), order="none")
@@ -827,9 +790,8 @@ def test_mixed_holomap_inmemory_and_parquet_both_orders(session_doc, tmp_path):
 @needs_rs
 def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
     # The MinMax edge-preserving adapter never connects finite points across a NaN.
-    from datashader_bokeh.curve import CurveDataSource
+    import datashader_rs as rs
 
-    rs = pytest.importorskip("datashader_rs")
     x = np.arange(5.0, dtype=np.float64)
     y = np.array([0.0, 1.0, np.nan, 3.0, 4.0], dtype=np.float64)
     mem = CurveDataSource({"x": x, "y": y}, "x", "y")
@@ -876,15 +838,14 @@ def test_minmax_adapter_never_bridges_nans_budgets_2_to_5(tmp_path):
 
 @needs_rs
 def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
-    # Findings 3 & 4: boundary NaNs must not retain batch arrays; streamed Parquet must match
+    # Boundary NaNs must not retain batch arrays; streamed Parquet must match
     # unsplit exactly across concentrated gaps, uneven row groups, and all 4 algorithms.
-    import gc
+    import datashader_rs as rs
 
-    rs = pytest.importorskip("datashader_rs")
     n = 10_240
     x = np.arange(n, dtype=np.float64)
 
-    # 1. Finding 3: boundary NaNs at every batch edge must keep peak live read buffers bounded.
+    # 1. Boundary NaNs at every batch edge must keep peak live read buffers bounded.
     y_bnd = np.sin(x)
     y_bnd[1023::1024] = np.nan
     p_bnd = tmp_path / "bnd_nan.parquet"
@@ -899,9 +860,6 @@ def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
         nonlocal peak_live
         arr = orig_read(name, groups)
 
-        # Wrap returned array in a trackable subclass or track base array via weakref.
-        # numpy.ndarray doesn't support weakrefs directly; track a tiny wrapper referencing arr
-        # only through a sidecar or check gc.get_referrers? Even simpler: subclass ndarray!
         class _TrackedArray(np.ndarray):
             pass
 
@@ -919,7 +877,7 @@ def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
     # 10 batches = 20 x/y reads per pass; peak live read buffers must stay <= 4 (never 20).
     assert peak_live <= 4, f"boundary NaNs retained {peak_live} batch buffers simultaneously"
 
-    # 2. Finding 4: concentrated gaps (300 breaks in first 600 rows) retain all 300 breaks and
+    # 2. Concentrated gaps (300 breaks in first 600 rows) retain all 300 breaks and
     # match unsplit output index-for-index across all four algorithms.
     y_conc = np.sin(x)
     y_conc[1:601:2] = np.nan
@@ -936,7 +894,7 @@ def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
         np.testing.assert_array_equal(got["x"], want["x"])
         np.testing.assert_array_equal(np.isnan(got["y"]), np.isnan(want["y"]))
 
-    # 3. Finding 4: gap-free series with uneven row groups matches unsplit exactly for all 4 algorithms.
+    # 3. Gap-free series with uneven row groups matches unsplit exactly for all 4 algorithms.
     y_clean = np.sin(x * 0.03) + 0.4 * np.cos(x * 0.17)
     p_clean = tmp_path / "clean_uneven.parquet"
     rs.write_parquet(p_clean, x, y_clean, names=("x", "y"), row_group_rows=700, order="none")
@@ -951,9 +909,10 @@ def test_streamed_parquet_peak_live_buffers_and_exact_parity(tmp_path):
 
 @needs_rs
 def test_descending_curve_falls_back_cleanly_after_register(session_doc, tmp_path):
-    # Finding 7: registering DatashaderCurvePlot must not break existing large descending/unsorted
+    # Registering DatashaderCurvePlot must not break existing large descending/unsorted
     # in-memory curves; raw kernels and explicit unsorted Parquet remain strict.
-    rs = pytest.importorskip("datashader_rs")
+    import datashader_rs as rs
+
     n = 100_001
     x_desc = np.arange(n, 0, -1, dtype=np.float64)
     y = np.sin(x_desc * 0.01)
@@ -977,10 +936,8 @@ def test_descending_curve_falls_back_cleanly_after_register(session_doc, tmp_pat
 
 @needs_rs
 def test_hover_sanitized_fields_and_overlay_dims(session_doc):
-    # Finding 8: tooltip fields needing sanitization and NdOverlay dims must exist in CDS on
+    # Tooltip fields needing sanitization and NdOverlay dims must exist in CDS on
     # both initial render and live zoom responses.
-    import re
-
     n = 10_000
     x = np.arange(n, dtype=np.float64)
     y = np.sin(x * 0.05)
@@ -1084,10 +1041,7 @@ def test_parquet_categorical_hover_shows_labels(session_doc, tmp_path):
 
 @needs_rs
 def test_temporal_bounds_precision_and_inverted_holomap_switch(session_doc):
-    # Finding 9:
     # 1. 1 ms datetime64[ns] samples starting at 2025-01-01 preserve both neighbours from Bokeh ms floats.
-    from datashader_bokeh.curve import CurveDataSource, _convert_x_range
-
     t0 = np.datetime64("2025-01-01T00:00:00", "ns")
     ts_ns = t0 + np.arange(30, dtype=np.int64) * np.timedelta64(1, "ms")
     y_ns = np.arange(30, dtype=np.float64)
@@ -1119,7 +1073,6 @@ def test_temporal_bounds_precision_and_inverted_holomap_switch(session_doc):
 
 @needs_rs
 def test_browser_late_response_dropped_and_no_cds_upload(browser, tmp_path):
-    # Findings 5 & 6:
     # - A late response for [10000, 20000] arriving during the debounce of a pan to [90000, 100000]
     #   must be dropped as stale without blanking the new viewport.
     # - Accepted responses must repaint the line without uploading source.data back to Python.
@@ -1156,15 +1109,9 @@ def test_browser_late_response_dropped_and_no_cds_upload(browser, tmp_path):
         """)
     )
     with bokeh_serve(app) as (url, _):
-        page = open_raw(browser, url)
         outbound_frames = []
-
-        def on_ws(ws):
-            ws.on("framesent", lambda payload: outbound_frames.append(payload))
-
-        page.on("websocket", on_ws)
+        page = open_raw(browser, url, sent=outbound_frames)
         try:
-            page.goto(url, wait_until="domcontentloaded")
             page.wait_for_function(
                 """() => {
                     const pv = Object.values(window.Bokeh?.index?.roots ?? {})[0]
@@ -1221,10 +1168,10 @@ def test_browser_late_response_dropped_and_no_cds_upload(browser, tmp_path):
             assert result["saw_wrong"] == [], f"Late response overwrote viewport: {result}"
             assert result["stale"] >= 1, f"Late response was not counted as stale: {result}"
             assert result["first_x"] == pytest.approx(89999.0)
-            assert result["last_x"] == pytest.approx(100000.0) or result["last_x"] == pytest.approx(99999.0)
+            assert result["last_x"] == pytest.approx(99999.0)
             assert result["len"] == 200
 
-            # Finding 6: verify no outbound PATCH-DOC uploaded ColumnDataSource.data back to Python.
+            # Verify no outbound PATCH-DOC uploaded ColumnDataSource.data back to Python.
             text_frames = [f for f in outbound_frames if isinstance(f, str)]
             binary_frames = [f for f in outbound_frames if isinstance(f, (bytes, bytearray))]
             cds_uploads = [f for f in text_frames if '"attr":"data"' in f or '"attr": "data"' in f]
@@ -1241,32 +1188,24 @@ def test_streamed_lttb_non_finite_areas_independent_of_batch_size(tmp_path):
     # not depend on where batches split.
     import datashader_rs as rs
 
-    from datashader_bokeh.curve import CurveDataSource
-
     x = np.arange(1026.0)
     y = np.sin(x)
     y[0] = np.inf
     p = tmp_path / "inf.parquet"
     rs.write_parquet(p, x, y, names=("x", "y"), row_group_rows=512, order="none")
     pts = rs.read_parquet(p)
-    want = rs.lttb(x, y, 4)
     for n_out in (4, 7, 30):
         ref = CurveDataSource({"x": x, "y": y}, "x", "y").downsample(x_range=None, n_out=n_out)["x"]
         np.testing.assert_array_equal(ref, x[rs.lttb(x, y, n_out)])
         for batch_rows in (512, 1024, 2000):
             got = ParquetCurveSource(pts, "x", "y", batch_rows=batch_rows).downsample(x_range=None, n_out=n_out)
             np.testing.assert_array_equal(got["x"], ref, err_msg=f"n_out={n_out} batch_rows={batch_rows}")
-    np.testing.assert_array_equal(
-        ParquetCurveSource(pts, "x", "y", batch_rows=1024).downsample(x_range=None, n_out=4)["x"], x[want]
-    )
 
 
 @needs_rs
 def test_streamed_minmax_lttb_offset_golden(tmp_path):
     # tsdownsample 0.1.5.1 golden on epoch-scale x, where an expanded triangle area cancels.
     import datashader_rs as rs
-
-    from datashader_bokeh.curve import CurveDataSource
 
     i = np.arange(400.0)
     x = 1.7e12 + i
@@ -1305,8 +1244,6 @@ def test_streamed_lttb_matches_native_in_column_precision(tmp_path, dtype):
 def test_tight_gap_budget_draws_segments_on_every_path(tmp_path, algorithm):
     import datashader_rs as rs
 
-    from datashader_bokeh.curve import CurveDataSource
-
     x = np.arange(1200.0)
     y = np.sin(x)
     y[99::100] = np.nan
@@ -1337,9 +1274,7 @@ def test_tight_gap_budget_draws_segments_on_every_path(tmp_path, algorithm):
 def test_minmax_lttb_candidates_capped_on_server(tmp_path, monkeypatch):
     import datashader_rs as rs
 
-    import datashader_bokeh.curve as curve
-
-    monkeypatch.setattr(curve, "MAX_MINMAX_CANDIDATES", 1000)
+    monkeypatch.setattr(curve_mod, "MAX_MINMAX_CANDIDATES", 1000)
     n = 10_240
     x = np.arange(n, dtype=np.float64)
     y = np.sin(x * 0.01) + np.cos(x * 0.37)
@@ -1356,20 +1291,20 @@ def test_minmax_lttb_candidates_capped_on_server(tmp_path, monkeypatch):
 
     pts.take = take
     bins: list[int] = []
-    orig_init = curve._BinScanTask.__init__
+    orig_init = curve_mod._BinScanTask.__init__
 
     def init(self, *args, **kw):
         orig_init(self, *args, **kw)
         bins.append(self.nb_bins)
 
-    monkeypatch.setattr(curve._BinScanTask, "__init__", init)
+    monkeypatch.setattr(curve_mod._BinScanTask, "__init__", init)
     src = ParquetCurveSource(pts, "x", "y", batch_rows=1024)
     out = src.downsample(x_range=None, n_out=100, algorithm="minmax-lttb", minmax_ratio=99)
     assert len(out["x"]) == 100
     # Ratio 99 asks for 9,900 candidates; the cap of 1,000 allows ratio 10 at n_out=100.
     assert bins and max(bins) <= 500
     assert taken and max(taken) <= 1002
-    want = curve.CurveDataSource({"x": x, "y": y}, "x", "y").downsample(
+    want = curve_mod.CurveDataSource({"x": x, "y": y}, "x", "y").downsample(
         x_range=None, n_out=100, algorithm="minmax-lttb", minmax_ratio=99
     )
     np.testing.assert_array_equal(out["x"], want["x"])
@@ -1546,11 +1481,6 @@ def test_unsupported_int64_y_falls_back_after_register(session_doc):
 @needs_rs
 @pytest.mark.parametrize("invert_axes", [False, True])
 def test_add_curve_follows_named_ranges(invert_axes):
-    from bokeh.models import DataRange1d, Range1d
-    from bokeh.plotting import figure
-
-    from datashader_bokeh.curve import add_curve
-
     x = np.arange(1000.0)
     y = np.sin(x)
     p = figure(x_range=(0, 1), y_range=(0, 1))
@@ -1588,10 +1518,6 @@ def test_add_curve_follows_named_ranges(invert_axes):
     ],
 )
 def test_add_curve_temporal_y_autorange(values, lo, hi):
-    from bokeh.plotting import figure
-
-    from datashader_bokeh.curve import add_curve
-
     y = np.resize(np.array(values, dtype="datetime64[D]"), 400)
     x = np.arange(400.0)
     p = figure()

@@ -8,6 +8,15 @@ ones cell for cell, so the parity tests can ask for identical pixels.
 import numpy as np
 
 
+def blobs(n=200_000, seed=5):
+    """Three Gaussian blobs with float64 coordinates and category indices, returning (idx, pts)."""
+    rng = np.random.default_rng(seed)
+    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
+    idx = rng.integers(0, 3, n)
+    pts = centers[idx] + rng.normal(0, 1, (n, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    return idx, pts
+
+
 def aggregate(data, request, x="x", y="y"):
     """The aggregate a DatashaderRenderer request asks for, as a (height, width[, ncat]) array."""
     f = np.float32

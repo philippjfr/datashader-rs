@@ -2,16 +2,13 @@
 times each frame's transfer with it and asks for frames that arrive in about
 ``server_move_transfer_ms`` while the view moves and ``server_rest_transfer_ms`` once it rests.
 
-The estimator itself is unit-tested in tests/js/frame_budget.test.mjs, run here with Node.
+The estimator itself is unit-tested in tests/js/frame_budget.test.mjs (run by test_js_units.py).
 """
 
 import base64
 import importlib.util
-import shutil
-import subprocess
 import textwrap
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,21 +19,8 @@ from bokeh.resources import INLINE
 from datashader_bokeh import DatashaderRenderer
 from datashader_bokeh.renderer import capped_frame_size
 from datashader_bokeh.wire import encode_aggregate
-from helpers import HELPER_JS, ThrottledProxy, bokeh_serve, free_port
+from helpers import ThrottledProxy, bokeh_serve, free_port
 from test_server_aggregation import STATE_JS, TickDoc, open_raw, request
-
-HERE = Path(__file__).resolve().parent
-
-
-def test_estimator_units():
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("needs Node.js")
-    out = subprocess.run(
-        [node, "--test", str(HERE / "js" / "frame_budget.test.mjs")], capture_output=True, text=True, timeout=120
-    )
-    assert out.returncode == 0, out.stdout + out.stderr
-
 
 # ---------------------------------------------------------------- the server's answer time (no browser)
 
@@ -172,11 +156,9 @@ def wait_requests(pg, n):
     return pg.evaluate(STATE_JS)
 
 
-def page(pages_dir, server, name, dpr_ratio=None, **kw):
+def page(pages_dir, server, name, **kw):
     fig = figure(width=400, height=300, x_range=(0, 4), y_range=(0, 3), tools="pan,wheel_zoom")
     r = DatashaderRenderer(aggregation="server", x="x", y="y", values="v", agg="mean", data_bounds=(0, 4, 0, 3), **kw)
-    if dpr_ratio is not None:
-        r.server_pixel_ratio = dpr_ratio
     fig.renderers.append(r)
     (pages_dir / f"{name}.html").write_text(file_html(fig, INLINE, "test"))
     return f"{server}/{name}.html"
@@ -308,7 +290,7 @@ def test_no_targets_no_cap(browser, pages_dir, server):
 def test_the_cap_joins_server_pixel_ratio_and_max_server_pixels(browser, pages_dir, server):
     # A 2x display moving at server_pixel_ratio=1 under a cap of 100,000 pixels: the moving frame
     # is the smallest of the three, and the resting one is under both caps.
-    url = page(pages_dir, server, "budget_ratio", dpr_ratio=1, max_server_pixels=100_000)
+    url = page(pages_dir, server, "budget_ratio", server_pixel_ratio=1, max_server_pixels=100_000)
     pg = open_raw(browser, url, dpr=2)
     try:
         css = css_size(pg)
@@ -427,14 +409,8 @@ PANS = [(0.1, 5.1), (0.2, 5.2), (0.3, 5.3)]
 
 def drive(browser, url):
     """Loads the app, pans three times waiting for each view to settle, and returns the requests."""
-    pg = browser.new_page(viewport={"width": 1000, "height": 800})
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg = open_raw(browser, url, timeout=60000)
     try:
-        pg.goto(url)
-        pg.wait_for_function("window.Bokeh && Bokeh.index && Object.keys(Bokeh.index).length > 0", timeout=60000)
-        pg.evaluate(HELPER_JS)
         pg.evaluate(
             """() => {
           window.__requests = []
@@ -449,7 +425,7 @@ def drive(browser, url):
             pg.wait_for_timeout(100)
             pg.wait_for_function(settled, timeout=60000)
         stats = pg.evaluate("() => window.__ds().r.stats")
-        return pg.evaluate("() => window.__requests"), stats, errors
+        return pg.evaluate("() => window.__requests"), stats, pg.errors
     finally:
         pg.close()
 

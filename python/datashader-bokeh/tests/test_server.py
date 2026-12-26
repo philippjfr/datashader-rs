@@ -1,7 +1,5 @@
 """The bokeh serve example: the server serves the extension and the app renders and round-trips."""
 
-import os
-
 import numpy as np
 import pytest
 
@@ -12,9 +10,8 @@ from helpers import FRAME_JS, WAIT_UPLOADS_GT, bokeh_serve, grab_frame, open_pag
 @pytest.fixture(scope="module")
 def bokeh_server(tmp_path_factory):
     """Serves the example app; stops the server and checks its log afterwards."""
-    port = int(os.environ.get("DSB_TEST_PORT", "0"))
     log = tmp_path_factory.mktemp("server") / "bokeh.log"
-    with bokeh_serve(EXAMPLES / "server_app", port=port, log=log) as (url, _):
+    with bokeh_serve(EXAMPLES / "server_app", log=log) as (url, _):
         yield url
 
 
@@ -58,9 +55,8 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         assert state["stats"]["frames"] > geo["stats"]["frames"]
         # The app's DatashaderHoverTool shows the mean of the pixel under the cursor; data
         # (1.2, 0.8) is the centre of a blob.
-        frame = state
-        sx = frame["left"] + (1.2 - frame["xr"][0]) / (frame["xr"][1] - frame["xr"][0]) * frame["width"]
-        sy = frame["top"] + (frame["yr"][1] - 0.8) / (frame["yr"][1] - frame["yr"][0]) * frame["height"]
+        sx = state["left"] + (1.2 - state["xr"][0]) / (state["xr"][1] - state["xr"][0]) * state["width"]
+        sy = state["top"] + (state["yr"][1] - 0.8) / (state["yr"][1] - state["yr"][0]) * state["height"]
         box = pg.locator(".bk-Figure").first.bounding_box()
         pg.mouse.move(box["x"] + sx, box["y"] + sy)
         pg.wait_for_function(

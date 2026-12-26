@@ -10,16 +10,17 @@ browser; and a HoloViews plot above server_threshold labels its wide views.
 import importlib.util
 import os
 import textwrap
-import weakref
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
 import pytest
-from bokeh.document import Document
 from bokeh.models import ColumnDataSource
 
 from datashader_bokeh import DatashaderLabels, DatashaderRenderer, ViewportHybrid
-from helpers import BACKENDS, bokeh_serve
+from helpers import BACKENDS, bokeh_serve, in_session
 from test_labels import LABELS_JS, NAMES, WAIT_LABELS, check_layout, make_data, placed
 
 pytest.importorskip("datashader_rs")
@@ -139,17 +140,9 @@ def test_serve_labels_checks_its_columns():
         h.serve_labels(DatashaderLabels(points=DatashaderRenderer(x="x", y="y")))
 
 
-class Session:
-    pass
-
-
 def test_background_answers_go_out_on_the_session_thread_and_latest_wins():
     h, labels, _ = hybrid(n=20_000, background=True)
-    doc = Document()
-    session = Session()
-    doc._session_context = weakref.ref(session)
-    doc.add_root(h.renderer)
-    doc.add_root(labels)
+    doc, _session = in_session(h.renderer, labels)
     ticks = []
     doc.add_next_tick_callback = lambda cb: ticks.append(cb)
     h.serve_labels(labels)
@@ -159,8 +152,6 @@ def test_background_answers_go_out_on_the_session_thread_and_latest_wins():
     state = labels._label_worker
     assert state["busy"]
     # The first is computed; the second is replaced by the third while it runs.
-    import time
-
     deadline = time.monotonic() + 30
     while not ticks and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -176,17 +167,10 @@ def test_background_answers_go_out_on_the_session_thread_and_latest_wins():
 
 
 def test_a_job_queued_before_new_data_does_not_cache_its_parents_for_it():
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
     from datashader_rs import label_parents
 
     h, labels, _ = hybrid(n=20_000, background=True)
-    doc = Document()
-    session = Session()
-    doc._session_context = weakref.ref(session)
-    doc.add_root(h.renderer)
-    doc.add_root(labels)
+    doc, _session = in_session(h.renderer, labels)
     doc.add_next_tick_callback = lambda cb: None
     h.serve_labels(labels)
     # The worker is busy, so the job waits in its queue while new data is served.
@@ -414,7 +398,6 @@ def test_hybrid_labels_come_from_the_server_until_a_box_holds_the_view(browser, 
         stats = pg.evaluate("() => window.__labels().l.label_stats")
         assert stats["errors"] == 0, stats
         assert not pg.errors, pg.errors
-        print(f"server labels ({backend}): {stats['last_ms']}")
     finally:
         pg.close()
 
