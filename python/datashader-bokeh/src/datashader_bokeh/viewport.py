@@ -152,7 +152,7 @@ def _parquet_column(points, name, dtype=None):
     from datashader_rs.parquet import ParquetColumn
 
     if name not in points.names:
-        raise ValueError(f"no column {name!r} in {points.path}")
+        raise ValueError(f"no column {name!r} in {getattr(points, 'path', points)}")
     return ParquetColumn(points, name, dtype)
 
 
@@ -175,7 +175,7 @@ def _parquet_columns(renderer, points, aliases):
     if renderer.category is not None:
         category = file(renderer.category)
         if points.dtype(category) != "dictionary":
-            raise ValueError(f"category column {category!r} is not categorical in {points.path}")
+            raise ValueError(f"category column {category!r} is not categorical in {getattr(points, 'path', points)}")
         names = points.categories(category)
         if renderer.categories is not None and list(renderer.categories) != names:
             raise ValueError(f"the renderer's categories differ from the file's {names}")

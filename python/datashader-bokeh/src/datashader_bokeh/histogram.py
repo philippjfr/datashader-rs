@@ -28,21 +28,28 @@ _NEEDS_RS = "server-mode histograms need datashader-rs 0.2.0 or later (histogram
 
 def _require_rs(points=None):
     try:
-        from datashader_rs import histogram_bins  # noqa: F401
+        from datashader_rs import ParquetPoints, histogram_bins  # noqa: F401
     except ImportError as error:
         raise ImportError(_NEEDS_RS) from error
-    if points is not None and not hasattr(points, "file_id"):
+    if isinstance(points, ParquetPoints) and not hasattr(points, "file_id"):
         raise ImportError(_NEEDS_RS)
 
 
 def _project(points, name, dtype):
-    key = (points.file_id, name, dtype)
+    def read_column():
+        values = points.read_offsets(name, np.arange(points.row_groups), origin=None)
+        column = np.ascontiguousarray(values, dtype=dtype)
+        column.flags.writeable = False
+        return column
+
+    file_id = getattr(points, "file_id", None)
+    if file_id is None:
+        return read_column()
+    key = (file_id, name, dtype)
     with _projection_lock:
         column = _projections.get(key)
         if column is None:
-            values = points.read_offsets(name, np.arange(points.row_groups), origin=None)
-            column = np.ascontiguousarray(values, dtype=dtype)
-            column.flags.writeable = False
+            column = read_column()
             _projections[key] = column
         return column
 

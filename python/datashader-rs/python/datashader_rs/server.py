@@ -815,16 +815,19 @@ class AggregationService:
                 del self._pyramids[next(iter(self._pyramids))]
             held = sum(p.nbytes for p in self._pyramids.values() if p is not None)
             budget = max(0, min(need, self.pyramid_budget - held - busy))
+            reduced_budget = budget < min(need, self.pyramid_budget)
             self._pyramid_reserved[key] = budget
         p = None
+        cache_failure = False
         try:
             p = self._new_pyramid(reduction, values, codes, ncat, budget)
         except ValueError:
-            pass
+            cache_failure = not reduced_budget
         finally:
             with self._pyramid_lock:
                 del self._pyramid_reserved[key]
-                self._pyramids[key] = p
+                if p is not None or cache_failure:
+                    self._pyramids[key] = p
         return p
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget) -> Pyramid:

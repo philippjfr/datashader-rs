@@ -868,34 +868,99 @@ def test_markers_inside_the_resident_region(browser, app_url, agg, backend):
 
 def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
     rs = pytest.importorskip("datashader_rs")
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from bokeh.plotting import figure
+
+    from datashader_bokeh.histogram import _projections, add_histogram
     from datashader_bokeh.holoviews import histogram
     from datashader_bokeh.viewport import ViewportHybrid, _parquet_points
+    from datashader_bokeh.wire import decode_aggregate
 
     class SubclassReader(rs.ParquetPoints):
         pass
 
-    class ProxyReader:
+    class InterfaceReader:
+        """Exposes only the documented ParquetPoints reader interface, with no file_id or path."""
+
         def __init__(self, inner):
+            self.x_name = inner.x_name
+            self.y_name = inner.y_name
+            self.row_ids = inner.row_ids
+            self.names = inner.names
+            self.bounds = inner.bounds
+            self.group_rows = inner.group_rows
+            self.group_start = inner.group_start
+            self.row_groups = inner.row_groups
+            self.extent = inner.extent
             self._inner = inner
 
         def __len__(self):
             return len(self._inner)
 
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
+        def dtype(self, name):
+            return self._inner.dtype(name)
+
+        def categories(self, name):
+            return self._inner.categories(name)
+
+        def column_range(self, name):
+            return self._inner.column_range(name)
+
+        def groups_box(self, x_range, y_range):
+            return self._inner.groups_box(x_range, y_range)
+
+        def read(self, name, groups):
+            return self._inner.read(name, groups)
+
+        def read_offsets(self, name, groups, origin=None):
+            return self._inner.read_offsets(name, groups, origin=origin)
+
+        def take(self, name, rows):
+            return self._inner.take(name, rows)
+
+        def original_rows(self, rows):
+            return self._inner.original_rows(rows)
+
+        def batches(self, groups, max_rows):
+            return self._inner.batches(groups, max_rows)
 
     path = tmp_path / "pts.parquet"
-    rs.write_parquet(path, np.linspace(0, 1, 200), np.linspace(0, 1, 200))
-    for reader in (SubclassReader(path), ProxyReader(rs.read_parquet(path))):
+    rs.write_parquet(path, np.linspace(0, 1, 128), np.linspace(0, 1, 128))
+    req = dict(id=1, width=4, height=1, x_range=[0.0, 1.0], y_range=[0.0, 1.0], agg="count")
+    for reader in (SubclassReader(path), InterfaceReader(rs.read_parquet(path))):
         assert _parquet_points(reader) is reader
         r = DatashaderRenderer(x="lon", y="lat")
         hybrid = ViewportHybrid(r, reader, aliases={"lon": "x", "lat": "y"}, preview_frames=False)
         try:
-            assert hybrid.points is reader and hybrid.rows == 200
+            assert hybrid.points is reader and hybrid.rows == 128
         finally:
             hybrid.close()
+
+        before_keys = set(_projections.keys())
+        direct = add_histogram(figure(), reader, "x")
+        assert direct.aggregation == "server" and not direct.source.data
+        direct._answer(req)
+        _, counts = decode_aggregate(direct.aggregate_response)
+        assert int(counts.sum()) == 128
+
         h = histogram(source=reader, dimension="x")
         assert h.kdims[0].name == "x"
+        rendered = hv.render(h)
+        (hv_renderer,) = rendered.renderers
+        assert hv_renderer.aggregation == "server" and not hv_renderer.source.data
+        hv_renderer._answer(req)
+        _, hv_counts = decode_aggregate(hv_renderer.aggregate_response)
+        assert int(hv_counts.sum()) == 128
+
+        if not hasattr(reader, "file_id"):
+            assert set(_projections.keys()) == before_keys
+
+    # A ParquetPoints instance without file_id still triggers the datashader-rs version guard.
+    stale = SubclassReader(path)
+    del stale.file_id
+    with pytest.raises(ImportError, match=r"datashader-rs 0\.2\.0 or later"):
+        add_histogram(figure(), stale, "x")
 
 
 def test_dataframe_with_reader_like_columns_stays_in_memory():

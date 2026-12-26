@@ -813,3 +813,51 @@ def test_preview_works_after_column_added_later(df):
     svc.add_columns({"v": df["v"]})
     assert svc.pyramid("sum", "v") is not None
     assert svc.preview(req, min_rows=0) is not None
+
+
+def test_transient_budget_shortage_does_not_permanently_disable_preview(df, monkeypatch):
+    budget = server.Pyramid.nbytes_for("count", 1 << 20)
+    svc = AggregationService(df["x"], df["y"], pyramid_budget=budget)
+    req = request("sum", "v")
+    assert svc.pyramid("sum", "v") is None
+    svc.add_columns({"v": df["v"]})
+
+    started, release = threading.Event(), threading.Event()
+    orig_new_pyramid = svc._new_pyramid
+
+    def paused_new_pyramid(reduction, values, codes, ncat, b):
+        if reduction == "count":
+            started.set()
+            assert release.wait(5)
+        return orig_new_pyramid(reduction, values, codes, ncat, b)
+
+    monkeypatch.setattr(svc, "_new_pyramid", paused_new_pyramid)
+    svc._build_in_background("count", None)
+    assert started.wait(5)
+    try:
+        # The in-flight count build reserves the full budget, so sum/v gets 0 and fails transiently.
+        assert svc.pyramid("sum", "v") is None
+        assert ("sum", "v") not in svc._pyramids
+        assert ("sum", "v") not in svc._pyramid_reserved
+    finally:
+        release.set()
+
+    assert svc.pyramid("count") is not None
+    assert svc.pyramid("sum", "v") is not None
+    assert svc.preview(req, min_rows=0) is not None
+
+    # Deterministic budget failures (even with nothing else running) still stay cached.
+    tiny = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=4)
+    calls = 0
+    orig_tiny = tiny._new_pyramid
+
+    def counting_new_pyramid(*args):
+        nonlocal calls
+        calls += 1
+        return orig_tiny(*args)
+
+    monkeypatch.setattr(tiny, "_new_pyramid", counting_new_pyramid)
+    assert tiny.pyramid("sum", "v") is None
+    assert tiny.pyramid("sum", "v") is None
+    assert calls == 1
+    assert tiny._pyramids[("sum", "v")] is None

@@ -88,3 +88,140 @@ def test_server_app_renders_and_round_trips(bokeh_server, browser):
         assert not pg.errors, pg.errors
     finally:
         pg.close()
+
+
+def _load_bench_transport():
+    import importlib.util
+
+    from conftest import REPO
+
+    path = REPO / "benchmarks" / "bokeh" / "bench_transport.py"
+    spec = importlib.util.spec_from_file_location("bench_transport_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_bench_transport_times_property_set_on_both_send_paths():
+    import threading
+    import weakref
+
+    from bokeh.document import Document
+
+    from datashader_bokeh import DatashaderRenderer
+    from datashader_bokeh.wire import encode_aggregate
+
+    mod = _load_bench_transport()
+    recorded: dict[int, dict[str, float]] = {}
+    trace_events: list[tuple[str, int]] = []
+    tracked: weakref.WeakSet[DatashaderRenderer] = weakref.WeakSet()
+
+    def record(rid, **kw):
+        recorded.setdefault(rid, {}).update(kw)
+
+    restore = mod.install_response_timing(
+        DatashaderRenderer,
+        tracked,
+        record=record,
+        on_before=lambda rid, _buf: trace_events.append(("before", rid)),
+        on_after=lambda rid, _buf: trace_events.append(("after", rid)),
+    )
+    try:
+        grid = np.ones((4, 4), dtype=np.uint32)
+
+        def callback(req):
+            return encode_aggregate(grid, "count", req["x_range"], req["y_range"], id=req["id"])
+
+        # 1. Foreground path (background=False -> _send_answer -> _set_frame).
+        fg = DatashaderRenderer(aggregation="server", x="x", y="y")
+        tracked.add(fg)
+        fg.on_aggregate_request(callback, background=False)
+        fg._answer({"id": 11, "width": 4, "height": 4, "x_range": [0.0, 1.0], "y_range": [0.0, 1.0], "agg": "count"})
+        assert 11 in recorded
+        assert recorded[11]["s_prop_set_end"] >= recorded[11]["s_prop_set_start"] > 0
+        assert trace_events == [("before", 11), ("after", 11)]
+
+        # 2. Background path (background=True -> done() sets aggregate_timing, then send() sets aggregate_response).
+        trace_events.clear()
+        doc = Document()
+        session_ctx = object()
+        doc._session_context = lambda: session_ctx
+        ticks = []
+        tick_ready = threading.Event()
+
+        def enqueue_tick(cb):
+            ticks.append(cb)
+            tick_ready.set()
+
+        doc.add_next_tick_callback = enqueue_tick
+        bg = DatashaderRenderer(aggregation="server", x="x", y="y")
+        doc.add_root(bg)
+        tracked.add(bg)
+        bg.on_aggregate_request(callback, background=True)
+        try:
+            bg._answer(
+                {"id": 22, "width": 4, "height": 4, "x_range": [0.0, 1.0], "y_range": [0.0, 1.0], "agg": "count"}
+            )
+            assert tick_ready.wait(5)
+            # Tick 1 runs done(): sets aggregate_timing and queues send(); must not record s_prop_set_*.
+            tick_ready.clear()
+            ticks.pop(0)()
+            assert bg.aggregate_timing["id"] == 22
+            assert 22 not in recorded
+            assert trace_events == []
+            # Tick 2 runs send(): assigns aggregate_response and must record s_prop_set_* and trace hooks.
+            assert ticks
+            ticks.pop(0)()
+            assert 22 in recorded
+            assert recorded[22]["s_prop_set_end"] >= recorded[22]["s_prop_set_start"] > 0
+            assert trace_events == [("before", 22), ("after", 22)]
+        finally:
+            bg.on_aggregate_request(None)
+    finally:
+        restore()
+
+
+@pytest.mark.datashader_rs
+def test_bench_transport_direct_render_smoke(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    from conftest import REPO
+
+    out = tmp_path / "frames.json"
+    cmd = [
+        sys.executable,
+        str(REPO / "benchmarks" / "bokeh" / "bench_transport.py"),
+        "--sizes",
+        "10000",
+        "--frames",
+        "200x150",
+        "--reductions",
+        "count",
+        "--mbits",
+        "0",
+        "--repeats",
+        "2",
+        "--driver",
+        "playwright",
+        "--skip-wire",
+        "--skip-server-costs",
+        "--frames-out",
+        str(out),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    assert res.returncode == 0, res.stdout + "\n" + res.stderr
+    data = json.loads(out.read_text())
+    assert len(data["runs"]) == 1
+    run = data["runs"][0]
+    for key in ("bokeh", "bokeh_direct"):
+        assert key in run
+        frames = run[key]["frames"]
+        assert len(frames) == 2
+        for frame in frames:
+            assert frame["prop_set_ms"] >= 0
+            assert frame["total_ms"] > 0
+            assert frame["shades"] == 1
+    direct_frames = run["bokeh_direct"]["frames"]
+    assert direct_frames[1]["frame_n"] - direct_frames[0]["frame_n"] == 1
