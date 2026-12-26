@@ -229,9 +229,10 @@ class ParquetPoints:
 
     `ParquetAggregationService` reads a dataset through this class's interface only: ``len``,
     ``x_name``, ``y_name``, ``row_ids``, ``names``, `dtype`, `categories`, `column_range`,
-    `finite_min`, ``bounds``, ``group_rows``, ``group_start``, ``row_groups``, ``extent``,
-    `groups_box`, `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
-    groups (pyarrow's, for compressed files) can stand in for it by providing the same.
+    ``bounds``, ``group_rows``, ``group_start``, ``row_groups``, ``extent``, `groups_box`,
+    `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
+    groups (pyarrow's, for compressed files) can stand in for it by providing the same, and
+    may add `finite_min` to find ``origin="min"`` without reading every row group.
 
     ``file_id`` identifies the mapped file by device, inode, size and modification time
     in nanoseconds at open, so readers can share projections across sessions.
@@ -346,18 +347,14 @@ class ParquetPoints:
         """The smallest finite value of a float column, or None when it has none.
 
         Taken from the statistics of each row group whose minimum is finite; groups whose
-        minimum is missing or ``-inf`` are read, since that hides their finite minimum.
+        minimum is missing or ``-inf`` are read, since that hides their finite minimum. A
+        ``+inf`` minimum means the group has no finite value.
         """
-        f = self._field(name)
-        lo = np.asarray(f["min"], dtype=np.float64)
+        lo = np.asarray(self._field(name)["min"], dtype=np.float64)
         known = np.isfinite(lo)
         m = float(lo[known].min()) if known.any() else np.inf
-        for g in np.flatnonzero(~known & (self.group_rows > 0)):
-            col = self.read(name, [g])
-            col = col[np.isfinite(col)]
-            if col.size:
-                m = min(m, float(col.min()))
-        return m if np.isfinite(m) else None
+        hidden = (np.isnan(lo) | (lo == -np.inf)) & (self.group_rows > 0)
+        return _finite_min_of_groups(self, name, np.flatnonzero(hidden), m)
 
     def _field(self, name: str) -> dict:
         try:
@@ -491,6 +488,21 @@ class ParquetPoints:
             held += n
         if start < len(groups):
             yield groups[start:]
+
+
+def _finite_min_of_groups(points, name, groups, m=np.inf):
+    for g in groups:
+        col = points.read(name, [int(g)])
+        m = min(m, float(np.min(col, where=np.isfinite(col), initial=np.inf)))
+    return m if np.isfinite(m) else None
+
+
+def _finite_min(points, name):
+    """`ParquetPoints.finite_min` of a reader, or of a reader without it from its row groups."""
+    finite_min = getattr(points, "finite_min", None)
+    if finite_min is not None:
+        return finite_min(name)
+    return _finite_min_of_groups(points, name, np.flatnonzero(np.asarray(points.group_rows) > 0))
 
 
 def read_parquet(path, *, x: str | None = None, y: str | None = None) -> ParquetPoints:
@@ -677,7 +689,7 @@ class ParquetAggregationService(AggregationService):
     ``aliases`` maps names that requests use to the file's columns, for clients that name
     the columns differently. The other keywords are `AggregationService`'s; ``origin="min"``
     takes the finite minimum from the row group statistics, reading only the groups whose
-    statistics do not give it.
+    statistics do not give it (all of them for a reader without `ParquetPoints.finite_min`).
     """
 
     def __init__(
@@ -704,7 +716,7 @@ class ParquetAggregationService(AggregationService):
             if origin != "min":
                 raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
             # `data_origin`'s rule: each column's finite minimum, or 0 when it has none.
-            lo = [p.finite_min(p.x_name), p.finite_min(p.y_name)]
+            lo = [_finite_min(p, p.x_name), _finite_min(p, p.y_name)]
             origin = tuple(0.0 if v is None else v for v in lo)
         empty = np.empty(0, dtype)
         super().__init__(

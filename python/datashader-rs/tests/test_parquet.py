@@ -515,3 +515,46 @@ def test_min_origin_skips_infinite_coordinates(tmp_path):
     req = {"x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
     np.testing.assert_array_equal(pq.aggregate(req), mem.aggregate(req))
     np.testing.assert_array_equal(pq.aggregate(req), [[286, 286, 286, 285, 286, 286, 285]])
+
+
+class _ReaderWithoutFiniteMin:
+    """A stand-in reader with the interface `ParquetPoints` documented before `finite_min`."""
+
+    def __init__(self, points):
+        self._points = points
+
+    def __len__(self):
+        return len(self._points)
+
+    def __getattr__(self, name):
+        if name == "finite_min":
+            raise AttributeError(name)
+        return getattr(self._points, name)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["finite", "inf-hides-min"])
+def test_min_origin_of_a_reader_without_finite_min(tmp_path, hidden):
+    """A reader without `finite_min` gets the finite minimum by reading its row groups."""
+    n = 2000
+    x, y = 1e7 + np.arange(n) / n, np.full(n, 0.5)
+    if hidden:
+        x, y = np.append(x, [-np.inf, 1e7 - 3]), np.append(y, [0.5, np.nan])
+    write_parquet(tmp_path / "p.parquet", x, y, row_group_rows=512)
+    reader = _ReaderWithoutFiniteMin(read_parquet(tmp_path / "p.parquet"))
+    pq = AggregationService.from_parquet(reader, origin="min")
+    mem = AggregationService(x, y, origin="min")
+    assert pq.origin == mem.origin == ((1e7 - 3, 0.5) if hidden else (1e7, 0.5))
+    req = {"x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    np.testing.assert_array_equal(pq.aggregate(req), mem.aggregate(req))
+    np.testing.assert_array_equal(pq.aggregate(req), [[286, 286, 286, 285, 286, 286, 285]])
+
+
+def test_finite_min_skips_groups_of_positive_infinity(tmp_path):
+    """A row group whose minimum is +inf has no finite value, so it is not read."""
+    x = np.append(np.arange(4.0), np.full(4, np.inf))
+    write_parquet(tmp_path / "p.parquet", x, np.zeros(8), row_group_rows=4)
+    p = read_parquet(tmp_path / "p.parquet")
+    assert p.row_groups == 2
+    before = p.groups_read
+    assert p.finite_min("x") == 0.0
+    assert p.groups_read == before
