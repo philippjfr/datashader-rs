@@ -237,6 +237,19 @@ def test_ineligible_calls_fall_through(calls, case):
     xr.testing.assert_identical(got, want)
 
 
+@pytest.mark.parametrize("agg_cls", [ds.count, ds.any, ds.sum, ds.min, ds.max, ds.mean])
+def test_virtual_row_index_falls_through(calls, agg_cls):
+    from datashader.reductions import SpecialColumn
+
+    df = pd.DataFrame({"x": [0.0, 1.0, 2.0, 3.0], "y": [0.0, 1.0, 2.0, 3.0]})
+    canvas = ds.Canvas(plot_width=1, plot_height=1)
+    agg = agg_cls(SpecialColumn.RowIndex)
+    want = _reference(lambda: canvas.points(df, "x", "y", agg))
+    got = canvas.points(df, "x", "y", agg)
+    assert calls == {"original": 1, "rust": 0}
+    xr.testing.assert_identical(got, want)
+
+
 def test_register_and_unregister_restore_the_pipeline():
     dsr.unregister()
     lookup = bypixel.pipeline._lookup

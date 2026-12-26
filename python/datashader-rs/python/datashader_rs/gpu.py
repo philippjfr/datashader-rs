@@ -136,7 +136,7 @@ def _resident(x, y, values=None, codes=None, origin=None):
         pts = Points(x, y, values=values, codes=codes, origin=origin)
     except ValueError:
         # Retry once after clearing cached uploads in case the upload hit the memory limit
-        # (all GPU errors currently surface as ValueError).
+        # (memory, validation and unsupported-operation errors share ValueError).
         with _resident_lock:
             _resident_cache.clear()
         pts = Points(x, y, values=values, codes=codes, origin=origin)

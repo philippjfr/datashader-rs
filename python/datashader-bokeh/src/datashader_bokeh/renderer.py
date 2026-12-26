@@ -598,6 +598,19 @@ class DatashaderRenderer(Renderer):
     # the renderers were added. HoloViews puts its tiles at "glyph", above any "image" renderer.
     level = Override(default="glyph")
 
+    # Class defaults so Bokeh's JSON deserialization (which skips __init__) sees the same initial state.
+    _aggregate_callback = None
+    _aggregate_background = False
+    _preview_callback = None
+    _unlocked = None
+    _overlay_callback = None
+    _overlay_base = None
+    _pending_base = None
+    _overlay_request = None
+    _selection_callback = None
+    _hover_callback = None
+    _cells_callback = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._attach_points()
@@ -605,18 +618,6 @@ class DatashaderRenderer(Renderer):
         self._answer_seconds = OrderedDict()
         self._request_times = OrderedDict()
         self._transfers = OrderedDict()
-        self._aggregate_callback = None
-        self._aggregate_background = False
-        self._preview_callback = None
-        self._unlocked = None
-        self._overlay_callback = None
-        self._overlay_base = None
-        self._pending_base = None
-        self._overlay_request = None
-        self._selection_callback = None
-        self._hover_callback = None
-        self._cells_callback = None
-        self._answered_callbacks = []
 
     # Not on_change: a Python callback makes every standalone output (save, file_html,
     # json_item) warn that Python callbacks cannot work there.
@@ -782,6 +783,8 @@ class DatashaderRenderer(Renderer):
         answer written with ``unlocked`` (see :meth:`on_aggregate_request`) runs it once the
         socket has written the response, in a locked callback of its own.
         """
+        if not hasattr(self, "_answered_callbacks"):
+            self._answered_callbacks = []
         self._answered_callbacks.append(callback)
 
     def clear_selection_geometry(self):
@@ -1154,7 +1157,7 @@ class DatashaderRenderer(Renderer):
         if self._overlay_callback is not None and request is self._pending_base:
             self._overlay_base = request
             self._update_overlay()
-        for callback in self._answered_callbacks:
+        for callback in getattr(self, "_answered_callbacks", ()):
             callback(request)
 
     @staticmethod

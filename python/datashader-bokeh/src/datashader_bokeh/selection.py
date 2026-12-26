@@ -244,19 +244,21 @@ def check_hover_request(request, columns):
     return {"id": rid, "x": x, "y": y, "max_dist": max_dist, "k": k, "columns": list(columns or [])}
 
 
-def _check_ranges(request):
-    x_range = [_finite(v) for v in request["x_range"]]
-    y_range = [_finite(v) for v in request["y_range"]]
+def _parse_ranges(request):
+    return [_finite(v) for v in request["x_range"]], [_finite(v) for v in request["y_range"]]
+
+
+def _validate_range_pairs(x_range, y_range):
     if len(x_range) != 2 or len(y_range) != 2 or x_range[0] == x_range[1] or y_range[0] == y_range[1]:
         raise ValueError("the ranges must be non-empty pairs")
-    return x_range, y_range
 
 
 def _check_view(request, max_px):
     """Validate ``id``, ``width``, ``height``, ``x_range`` and ``y_range`` for aggregate/label requests."""
     rid = request["id"]
     width, height = request["width"], request["height"]
-    x_range, y_range = _check_ranges(request)
+    x_range, y_range = _parse_ranges(request)
+    _validate_range_pairs(x_range, y_range)
     if not (
         isinstance(rid, int)
         and 0 <= rid < 2**53
@@ -273,10 +275,11 @@ def check_cell_request(request, max_px):
     try:
         rid = _request_id(request["id"])
         cell = request["cell"]
-        x_range, y_range = _check_ranges(cell)
+        x_range, y_range = _parse_ranges(cell)
         width, height, col, row = (cell[k] for k in ("width", "height", "col", "row"))
         if not all(isinstance(n, int) and not isinstance(n, bool) for n in (width, height, col, row)):
             raise ValueError("width, height, col and row must be integers")
+        _validate_range_pairs(x_range, y_range)
         if not (0 < width <= max_px and 0 < height <= max_px and 0 <= col < width and 0 <= row < height):
             raise ValueError("the cell must lie in a frame of at most max_px pixels a side")
     except (KeyError, TypeError, ValueError) as e:
