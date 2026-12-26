@@ -301,3 +301,38 @@ def test_overlapping_frames_on_one_context(ds_page, require_webgpu):
     assert res["live"] == 0, res
     if res["ts"]:
         assert all(ms is not None and ms >= 0 for ms in res["gpu_ms"]), res
+
+
+@pytest.mark.parametrize("sizes", [((48, 64), (48, 64)), ((48, 64), (80, 96))])
+def test_overlapping_spread_frames_draw_their_own_pixels(ds_page, require_webgpu, sizes):
+    """Frames on one context share the shader's and spreader's scratch buffers (and
+    shadeGpuToImageData its target texture): shaded concurrently, each must still draw its own
+    aggregate. shadeToCanvas takes the same path; reading a WebGPU canvas back is unreliable
+    in headless Chromium, so this reads the image instead."""
+    aggs = []
+    for i, (h, w) in enumerate(sizes):
+        a = sparse_counts((h, w), seed=10 + i)
+        # The first in the left half, the second in the right half.
+        if i == 0:
+            a[:, w // 2 :] = 0
+        else:
+            a[:, : w // 2] = 0
+        aggs.append(dict(vals=[float(t) for t in a.ravel()], w=w, h=h))
+    res = ds_page.evaluate(
+        "async (aggs) => {"
+        + PREAMBLE
+        + """
+          const opts = {how: 'eq_hist', spread: {mode: 'dynspread', maxPx: 3}};
+          const made = await Promise.all(aggs.map(({vals, w, h}) => mkAgg(vals, 'count', w, h, 0)));
+          const image = async ({agg}) => Array.from((await ds.shadeGpuToImageData(agg, opts)).data);
+          const alone = [];
+          for (const m of made) alone.push(await image(m));
+          const together = await Promise.all(made.map(image));
+          for (const m of made) m.agg.destroy();
+          return {alone, together};
+        }""",
+        aggs,
+    )
+    for i in range(2):
+        assert any(res["alone"][i]), i
+        assert res["together"][i] == res["alone"][i], i

@@ -1498,6 +1498,17 @@ class GpuContext {
     return this.guard(() => this.device.queue.onSubmittedWorkDone());
   }
 
+  /**
+   * Run `fn` after every earlier call on this context has settled. Shading frames share the
+   * shader's and spreader's uniforms and scratch buffers, and spread awaits the GPU between
+   * its submissions, so two frames that overlapped would draw each other's pixels.
+   */
+  exclusive(fn) {
+    const run = (this._exclusive ?? Promise.resolve()).then(fn);
+    this._exclusive = run.catch(() => {});
+    return run;
+  }
+
   get shader() {
     this._shader ??= new GpuShader(this);
     return this._shader;
@@ -3260,7 +3271,11 @@ function spreadOptions(spread) {
   return { how: 'over', shape: 'circle', threshold: 0.5, maxPx: 3, px: 1, ...spread };
 }
 
-async function encodeAny(ctx, agg, tex, opts) {
+function encodeAny(ctx, agg, tex, opts) {
+  return ctx.exclusive(() => encodeAnyNow(ctx, agg, tex, opts));
+}
+
+async function encodeAnyNow(ctx, agg, tex, opts) {
   checkPercentiles(agg, opts);
   if (agg.ncat > 0) {
     const colors =
@@ -3395,14 +3410,18 @@ export async function shadeGpuToImageData(agg, opts = {}) {
   const { ctx } = agg.gpu;
   const { device } = ctx;
   const { width, height } = agg;
-  const tex = ctx.shader.target(width, height);
-  await encodeAny(ctx, agg, tex, { ...opts, cmap, how, span, background, timing: null });
   // Rows must be padded to 256 bytes for texture to buffer copies.
   const bpr = Math.ceil((width * 4) / 256) * 256;
-  const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const enc = device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [width, height]);
-  device.queue.submit([enc.finish()]);
+  // The target texture is shared too: copy it out before the next frame on the context.
+  const rb = await ctx.exclusive(async () => {
+    const tex = ctx.shader.target(width, height);
+    await encodeAnyNow(ctx, agg, tex, { ...opts, cmap, how, span, background, timing: null });
+    const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [width, height]);
+    device.queue.submit([enc.finish()]);
+    return rb;
+  });
   await ctx.map(rb);
   const raw = new Uint8Array(rb.getMappedRange().slice(0));
   rb.unmap();
