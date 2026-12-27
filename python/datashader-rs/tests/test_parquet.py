@@ -444,8 +444,7 @@ def test_pyarrow_reads_the_files(path):
 
 
 def test_files_written_by_other_tools(tmp_path):
-    """Uncompressed files with nullable columns without nulls, as pyarrow writes them, open;
-    compressed ones are refused with the reason."""
+    """The reader accepts uncompressed v1 data pages without nulls and rejects compressed files."""
     pa = pytest.importorskip("pyarrow")
     pq = pytest.importorskip("pyarrow.parquet")
     rng = np.random.default_rng(0)
@@ -457,14 +456,21 @@ def test_files_written_by_other_tools(tmp_path):
             "c": pa.array(rng.choice(["a", "b"], n)).dictionary_encode(),
         }
     )
-    pq.write_table(t, tmp_path / "plain.parquet", compression="none", use_dictionary=["c"], row_group_size=1000)
+    pq.write_table(
+        t,
+        tmp_path / "plain.parquet",
+        compression="none",
+        use_dictionary=["c"],
+        row_group_size=1000,
+        data_page_version="1.0",
+    )
     p = read_parquet(tmp_path / "plain.parquet", x="lon", y="lat")
     np.testing.assert_array_equal(p.read("lon"), t["lon"].to_numpy())
     np.testing.assert_array_equal(np.asarray(p.categories("c"))[p.read("c")], t["c"].to_pylist())
     svc = AggregationService.from_parquet(p)
     agg = svc.aggregate({"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8})
     assert agg.sum() == n
-    pq.write_table(t, tmp_path / "snappy.parquet")
+    pq.write_table(t, tmp_path / "snappy.parquet", data_page_version="1.0")
     with pytest.raises(ValueError, match="compressed"):
         read_parquet(tmp_path / "snappy.parquet", x="lon", y="lat")
     with pytest.raises(ValueError, match="x="):
@@ -477,6 +483,7 @@ def test_files_written_by_other_tools(tmp_path):
         use_dictionary=False,
         write_statistics=False,
         row_group_size=1000,
+        data_page_version="1.0",
     )
     p = read_parquet(tmp_path / "nostats.parquet", x="lon", y="lat")
     agg = AggregationService.from_parquet(p).aggregate({"x_range": (0, 1), "y_range": (0, 1), "width": 8, "height": 8})
