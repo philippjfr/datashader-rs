@@ -2,7 +2,7 @@
 
 ``register()`` wraps the pandas and xarray pipelines of ``datashader.core.bypixel``, so every
 point or line call, including the ones HoloViews and hvPlot make,
-checks whether the Rust kernels can produce exactly what datashader would. If they can, the
+checks whether the Rust kernels support the glyph and reduction. If they do, the
 aggregate is computed in Rust (multi-threaded, with the GIL released) and finalized by
 datashader into the same ``xarray.DataArray``; otherwise the call goes to datashader's own
 pipeline unchanged. ``unregister()`` puts the original pipeline back.

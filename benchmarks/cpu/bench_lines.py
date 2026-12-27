@@ -14,45 +14,63 @@ from datashader.datatypes import RaggedArray
 from datashader_rs.datashader import accelerated
 
 
-def bench(label, df, x, y, xs, ys, offsets=None):
+def bench(reduction, label, df, x, y, xs, ys, offsets=None):
     canvas = ds.Canvas(800, 600, (0.0, 1.0), (0.0, 1.0))
 
-    def line():
-        return canvas.line(df, x, y, ds.count(), axis=1).values
+    values = None
+    agg = ds.count()
+    if reduction != "count":
+        values = np.random.default_rng(7).normal(size=len(df))
+        df["v"] = values
+        agg = getattr(ds, reduction)("v")
 
-    def direct():
-        return rs.lines_aggregate(xs, ys, (0.0, 1.0), (0.0, 1.0), 800, 600, axis=1, offsets=offsets, parallel=True)
+    def line():
+        return canvas.line(df, x, y, agg, axis=1).values
+
+    def direct(parallel=True):
+        return rs.lines_aggregate(
+            xs, ys, (0.0, 1.0), (0.0, 1.0), 800, 600, reduction, values, axis=1, offsets=offsets, parallel=parallel
+        )
+
+    def check(grid):
+        if reduction == "count":
+            np.testing.assert_array_equal(grid, expected)
+        else:
+            np.testing.assert_allclose(grid, expected, rtol=1e-12, atol=1e-12)
 
     def best(f):
         return min(repeat(f, number=1, repeat=3)) * 1000
 
     expected = line()
     reference = best(line)
-    np.testing.assert_array_equal(direct(), expected)
+    check(direct(False))
+    serial = best(lambda: direct(False))
+    check(direct())
     native = best(direct)
     with accelerated():
-        np.testing.assert_array_equal(line(), expected)
+        check(line())
         registered = best(line)
     print(
-        f"{label}: datashader {reference:.1f} ms, registered {registered:.1f} ms ({reference / registered:.1f}x), NumPy {native:.1f} ms",
+        f"{label}: datashader {reference:.1f} ms, registered {registered:.1f} ms ({reference / registered:.1f}x), "
+        f"NumPy serial {serial:.1f} ms, parallel {native:.1f} ms ({serial / native:.1f}x)",
         flush=True,
     )
 
 
-def series(rng, n):
+def series(rng, n, reduction):
     x = np.linspace(0, 1, 1000)
     y = rng.normal(0, 0.004, (n, x.size)).cumsum(axis=1) + 0.5
     df = pd.DataFrame(y)
-    bench(f"{n} x {x.size} series", df, x, list(df.columns), x, y)
+    bench(reduction, f"{n} x {x.size} series", df, x, list(df.columns), x, y)
 
 
-def segments(rng, n):
+def segments(rng, n, reduction):
     data = rng.random((n, 4))
     df = pd.DataFrame(data, columns=["x0", "x1", "y0", "y1"])
-    bench(f"{n} segments", df, ["x0", "x1"], ["y0", "y1"], data[:, :2].copy(), data[:, 2:].copy())
+    bench(reduction, f"{n} segments", df, ["x0", "x1"], ["y0", "y1"], data[:, :2].copy(), data[:, 2:].copy())
 
 
-def ragged(rng, n):
+def ragged(rng, n, reduction):
     offsets = np.r_[0, rng.integers(30, 151, n).cumsum()]
 
     def tracks():
@@ -62,6 +80,7 @@ def ragged(rng, n):
 
     x, y = tracks(), tracks()
     bench(
+        reduction,
         f"{n} tracks ({offsets[-1]} vertices)",
         pd.DataFrame(dict(x=x, y=y)),
         "x",
@@ -77,8 +96,9 @@ if __name__ == "__main__":
     parser.add_argument("--series", type=int, default=10000)
     parser.add_argument("--segments", type=int, default=5000000)
     parser.add_argument("--tracks", type=int, default=100000)
+    parser.add_argument("--reduction", choices=["count", "sum", "mean"], default="count")
     args = parser.parse_args()
-    print(f"datashader {ds.__version__}, count, 800x600, best of 3 after warmup")
-    series(np.random.default_rng(42), args.series)
-    segments(np.random.default_rng(42), args.segments)
-    ragged(np.random.default_rng(42), args.tracks)
+    print(f"datashader {ds.__version__}, {args.reduction}, 800x600, best of 3 after warmup")
+    series(np.random.default_rng(42), args.series, args.reduction)
+    segments(np.random.default_rng(42), args.segments, args.reduction)
+    ragged(np.random.default_rng(42), args.tracks, args.reduction)

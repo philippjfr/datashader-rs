@@ -5,7 +5,7 @@ use std::ops::Range;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::layout::{CountU32, Element, Layout, MeanSeparate, Op, Values};
+use crate::layout::{CountU32, Element, Layout, MaxOp, MeanSeparate, MinOp, SumOp, Values};
 use crate::selection::Selection;
 use crate::{check_len, Canvas, CategoricalGrid, Error, Float, Grid, Options, Reduction};
 
@@ -16,7 +16,7 @@ pub trait Glyph: Sync {
     /// Number of rows in the value or category column.
     fn rows(&self) -> usize;
 
-    /// Upper bound on contributions to any single cell. Also used to size chunks.
+    /// Work estimate for sizing parallel chunks, e.g. the number of vertices.
     fn work(&self) -> usize;
 
     /// Call `emit(row, row_major_cell)` in draw order for the requested input rows.
@@ -53,56 +53,6 @@ fn grids<L: Layout>(
     L::finish(vec![accumulate(0..rows)], cells, false)
 }
 
-// The CPU reference restarts a NaN sum at the next value and keeps the
-// first of two equal zeros. The point/GPU ops intentionally do neither.
-struct CpuSum;
-impl Op for CpuSum {
-    fn apply(acc: f64, v: f64) -> f64 {
-        if acc.is_nan() {
-            v
-        } else {
-            acc + v
-        }
-    }
-}
-
-struct Extremum<const MIN: bool>;
-impl<const MIN: bool> Op for Extremum<MIN> {
-    fn apply(acc: f64, v: f64) -> f64 {
-        if acc.is_nan() || (if MIN { v < acc } else { v > acc }) {
-            v
-        } else {
-            acc
-        }
-    }
-}
-
-// Only regroup sums if every partial sum is exact in f64. In units of the
-// smallest significant bit in the column, even work copies of the largest
-// value must fit in the significand. Otherwise preserve datashader's order.
-fn exact_sums<T: Float>(values: &[T], work: usize) -> bool {
-    let growth = (usize::BITS - work.saturating_sub(1).leading_zeros()) as i32;
-    let mut low = i32::MAX;
-    let mut high = i32::MIN;
-    for &value in values {
-        let v = value.to_f64();
-        if v == 0.0 || v.is_nan() {
-            continue;
-        }
-        if !v.is_normal() {
-            return false;
-        }
-        let bits = v.abs().to_bits();
-        let exponent = (bits >> 52) as i32;
-        high = high.max(exponent);
-        low = low.min(exponent - 52 + bits.trailing_zeros().min(52) as i32);
-        if high - low + growth >= 53 || high + growth >= 2047 {
-            return false;
-        }
-    }
-    true
-}
-
 /// Reduce a glyph into a scalar grid. Selection and values refer to input
 /// rows, not individual pixels. Glyphs use grids regardless of point strategy.
 pub fn aggregate<T: Float>(
@@ -116,19 +66,8 @@ pub fn aggregate<T: Float>(
     if let Some(s) = selection {
         check_len("selection", s.len(), glyph.rows())?;
     }
-    let mut parallel = options.parallel && cfg!(feature = "parallel");
     if let Some(v) = values {
         check_len("values", v.len(), glyph.rows())?;
-        if parallel {
-            parallel = match reduction {
-                Reduction::Sum | Reduction::Mean => exact_sums(v, glyph.work()),
-                // A row split can interleave the columns of a multi-path.
-                Reduction::Min | Reduction::Max => !v
-                    .iter()
-                    .any(|a| a.to_f64().to_bits() == (-0.0f64).to_bits()),
-                Reduction::Count => true,
-            };
-        }
     } else if reduction.needs_values() {
         return Err(Error::MissingValues(reduction));
     }
@@ -156,15 +95,12 @@ pub fn aggregate<T: Float>(
         );
         L::Out::wrap(out)
     }
+    let parallel = options.parallel;
     let data = match reduction {
         Reduction::Count => run::<CountU32, _>(glyph, canvas, parallel, values, selection),
-        Reduction::Sum => run::<Values<CpuSum>, _>(glyph, canvas, parallel, values, selection),
-        Reduction::Min => {
-            run::<Values<Extremum<true>>, _>(glyph, canvas, parallel, values, selection)
-        }
-        Reduction::Max => {
-            run::<Values<Extremum<false>>, _>(glyph, canvas, parallel, values, selection)
-        }
+        Reduction::Sum => run::<Values<SumOp>, _>(glyph, canvas, parallel, values, selection),
+        Reduction::Min => run::<Values<MinOp>, _>(glyph, canvas, parallel, values, selection),
+        Reduction::Max => run::<Values<MaxOp>, _>(glyph, canvas, parallel, values, selection),
         Reduction::Mean => run::<MeanSeparate, _>(glyph, canvas, parallel, values, selection),
     };
     Ok(Grid {

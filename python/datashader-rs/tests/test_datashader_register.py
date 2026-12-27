@@ -190,12 +190,13 @@ def _check_line(calls, df, **kwargs):
     before = dict(calls)
     got = canvas.line(df, **kwargs)
     assert calls == {"original": before["original"], "rust": before["rust"] + 1}
-    xr.testing.assert_identical(got, want)
+    _assert_same(got, want, type(kwargs.get("agg")).__name__)
 
 
 @pytest.mark.parametrize("name", REDUCTIONS)
 def test_line_reductions(calls, name):
-    _check_line(calls, _frame(n=600), x="x", y="y", agg=REDUCTIONS[name]())
+    n = 140_000 if name in INEXACT else 600
+    _check_line(calls, _frame(n=n), x="x", y="y", agg=REDUCTIONS[name]())
 
 
 @pytest.mark.parametrize(
@@ -213,12 +214,15 @@ def test_line_layouts(calls, axis, x, y):
 
 
 @pytest.mark.parametrize("name", ["min", "max", "sum", "mean"])
-def test_line_infinities_and_signed_zero(calls, name):
-    df = pd.DataFrame(dict(x=[0.25] * 6, y=[0.25] * 6, v=[np.inf, -np.inf, 3.0, 4.0, 5.0, 6.0]))
-    _check_line(calls, df, x="x", y="y", agg=REDUCTIONS[name]())
-    df["v"] = [0.0, -0.0, 0.0, -0.0, 0.0, -0.0]
-    result = ds.Canvas(1, 1).line(df, "x", "y", agg=REDUCTIONS[name]())
-    assert not np.signbit(result.item())
+@pytest.mark.parametrize("values", [[np.inf, -np.inf, 3.0], [0.0, -0.0, 0.0], [-0.0, 0.0, -0.0]])
+def test_line_edge_values_match_points(calls, name, values):
+    """Coincident segments contribute once each, with the point kernels' rules for infinities and zeros."""
+    df = pd.DataFrame(dict(x=0.25, y=0.25, v=[*values, 0.0]))
+    canvas = ds.Canvas(1, 1, (0, 1), (0, 1))
+    want = canvas.points(df.iloc[:-1], "x", "y", REDUCTIONS[name]()).item()
+    got = canvas.line(df, "x", "y", REDUCTIONS[name]()).item()
+    assert calls == {"original": 0, "rust": 2}
+    np.testing.assert_equal(got, want)
 
 
 def test_line_ragged(calls):

@@ -113,6 +113,45 @@ fn line_chunk_boundaries() {
     }
 }
 
+#[test]
+fn line_float_grids_match_points() {
+    use datashader_core::{
+        glyph,
+        line::{Lines, Offsets},
+    };
+    // One subpixel segment per row contributes exactly one value, like a point.
+    // Adding 0.1 rounds differently in two grids than in a single serial pass.
+    let n = 2 * 65536;
+    let coords = vec![0.25; 4 * n];
+    let vertices = &coords[..2 * n];
+    let points = &coords[..n];
+    let offsets: Vec<_> = (0..=n).map(|i| (2 * i) as i32).collect();
+    let offsets = Offsets::I32(&offsets);
+    let values = vec![0.1; n];
+    let canvas = Canvas::new((0., 1.), (0., 1.), 1, 1).unwrap();
+    let options = Options::parallel().with_strategy("grid".parse().unwrap());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        for reduction in [Reduction::Sum, Reduction::Mean] {
+            let want =
+                aggregate(reduction, points, points, Some(&values), &canvas, &options).unwrap();
+            for lines in [
+                Lines::matrix(vertices, vertices, n, 2).unwrap(),
+                Lines::ragged(vertices, vertices, offsets).unwrap(),
+                Lines::interleaved(&coords, offsets, None).unwrap(),
+            ] {
+                let got =
+                    glyph::aggregate(&lines, reduction, Some(&values), &canvas, &options, None)
+                        .unwrap();
+                assert_eq!(got, want);
+            }
+        }
+    });
+}
+
 fn strategies() -> Vec<Strategy> {
     [
         "auto",

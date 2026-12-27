@@ -37,7 +37,7 @@ Internal workspace crates (`publish = false`):
 
 For columns, each worker owns segments starting in its row range. It reads one vertex before the range to distinguish a join from a break and one after it to finish the last segment. For matrix and ragged inputs, a worker owns whole paths. Liang-Barsky clipping precedes integer pixel mapping. A clipped start contributes even at a join, and an unclipped segment contained in one pixel contributes once.
 
-Workers merge private grids. Before splitting sums and means, the reducer checks whether the range of significant bits and the maximum contributions per cell fit in a float64 significand. If not, it uses a single grid in draw order to preserve datashader's rounding.
+Workers merge private grids using the point reductions. Parallel sums and means can round differently from a serial pass because each worker sums its own contributions first. A cell containing both infinities has a NaN sum and mean. Min and max order negative zero below positive zero.
 
 ## Specifications and cross-language verification
 

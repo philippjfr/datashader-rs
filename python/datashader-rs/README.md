@@ -40,7 +40,7 @@ counts = rs.lines_aggregate(x, y, (0, 1), (0, 1), 800, 600, axis=1, parallel=Tru
 - With `axis=1` each row is a path. A 1D array on either axis supplies coordinates shared by all rows.
 - For ragged rows pass flat x and y arrays and `offsets=` with the start of each row and a final stop, in vertices. For an interleaved `(n, 2)` array pass `y=None`. Two non-null PyArrow List or LargeList arrays with matching offsets, or a GeoArrow linestring with `y=None`, supply their own offsets. Matching float32 or float64 buffers are borrowed without copying.
 
-Lines use per-thread grids rather than point tiling. Sums and means run in input order when regrouping additions could change the result.
+Lines use per-thread grids rather than point tiling. As with points, parallel sums and means can round differently from serial ones. Pass `parallel=False` to sum in draw order.
 
 ## Accelerating datashader's Canvas
 
@@ -57,7 +57,9 @@ with datashader_rs.datashader.accelerated():  # or only for a block
     ...
 ```
 
-Each call is checked first. Calls the kernels can answer exactly are aggregated in Rust on all cores and finalized by datashader, so the result is the same `xarray.DataArray` (dims, coords, the category coordinate of `by`, dtype, `x_range`/`y_range` attrs) with the same handling of NaN coordinates, points on the upper range edge and empty frames. Counts, minima, maxima, `any` and `by` are identical; sums and means differ only in summation order. Every other call goes to datashader unchanged. So do small point calls that datashader's own loop answers as fast: `by(cat, count())` below 4e6 rows, and `sum` and `any` with fewer than 3 points per pixel (`BY_MIN_ROWS` and `MIN_POINTS_PER_PIXEL` in `datashader_rs.datashader`). `unregister()` restores datashader's own pipeline.
+Rust aggregates supported calls and datashader finalizes the result, preserving the `xarray.DataArray` dimensions, coordinates, dtype and range attributes. Counts, `any` and `by` match exactly. Parallel sums and means can round differently. For both points and lines, min and max rank -0.0 below +0.0, and a cell containing both infinities has a NaN sum and mean. Datashader's CPU loop can give different results for these edge cases depending on row order.
+
+Unsupported calls go to datashader unchanged. So do small point calls that datashader's own loop answers as fast: `by(cat, count())` below 4e6 rows, and `sum` and `any` with fewer than 3 points per pixel (`BY_MIN_ROWS` and `MIN_POINTS_PER_PIXEL` in `datashader_rs.datashader`). `unregister()` restores datashader's own pipeline.
 
 - Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
 - `Canvas.line` supports the same reductions on columns, column lists, matrices with a shared x or y, paired ragged columns with matching offsets, NumPy-backed xarray datasets with a common x, and spatialpandas or GeoPandas line strings and multilines.
