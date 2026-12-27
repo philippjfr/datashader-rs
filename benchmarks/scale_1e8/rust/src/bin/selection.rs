@@ -4,18 +4,13 @@
 
 use bench_1e8::*;
 use core_selection::selection::{select, Predicate, Selection};
-use rayon::prelude::*;
 
 fn ellipse_mask(x: &[f64], y: &[f64], (cx, cy, rx, ry): (f64, f64, f64, f64)) -> Selection {
     let n = x.len();
     let mut words = vec![0u64; n.div_ceil(64)];
-    words.par_iter_mut().enumerate().for_each(|(w, word)| {
-        for i in w * 64..((w + 1) * 64).min(n) {
-            let (dx, dy) = ((x[i] - cx) / rx, (y[i] - cy) / ry);
-            if dx * dx + dy * dy <= 1.0 {
-                *word |= 1 << (i - w * 64);
-            }
-        }
+    par_mask(n, &mut words, |i| {
+        let (dx, dy) = ((x[i] - cx) / rx, (y[i] - cy) / ry);
+        dx * dx + dy * dy <= 1.0
     });
     Selection::from_words(n, words).unwrap()
 }

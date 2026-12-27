@@ -39,11 +39,8 @@ def generate(path, n):
 
 
 def sha256(path):
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        while chunk := f.read(1 << 24):
-            h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def best(fn, repeat=7):
@@ -71,7 +68,7 @@ def main():
     from datashader_rs import points_aggregate, points_count_cat, read_ipc
 
     data = path.read_bytes()
-    ms, table = best(lambda: read_ipc(data))
+    table = read_ipc(data)
     print(f"rows {table.num_rows:.0e}, {len(data) / 2**20:.0f} MB")
     print(f"read_ipc(bytes) + x/y/v/codes: {best(lambda: cols(read_ipc(data)))[0]:.3f} ms")
     print(f"read_ipc(path, mmap) + x/y/v/codes: {best(lambda: cols(read_ipc(path)))[0]:.3f} ms")

@@ -14,41 +14,17 @@ from playwright.sync_api import sync_playwright
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "examples" / "panel"
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS  # noqa: E402
+from browser_utils import GPU_ARGS, canvas_hash, rendered, wait_rendered
+from browser_utils import pick_option as pick
 
 
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas?.dataset.rendered || 0)")
-
-
-def settle(page, before, timeout=120_000, expect_render=True):
-    """Wait for a re-render (or a short pause when none is expected)."""
-    if expect_render:
-        try:
-            page.wait_for_function(
-                f"() => Number(window.__ds?.canvas?.dataset.rendered || 0) > {before}",
-                timeout=timeout,
-            )
-        except Exception:
-            return False
-    time.sleep(0.4)
+def settle(page, before):
+    """Wait for a re-render."""
+    try:
+        wait_rendered(page, before, timeout=120_000, settle=0.4)
+    except Exception:
+        return False
     return True
-
-
-def pick(page, label, option):
-    page.get_by_label(label, exact=True).first.click()
-    page.get_by_role("option", name=option, exact=True).click()
-
-
-def canvas_hash(page):
-    """Hash of the canvas as the page shows it, via a screenshot clip."""
-    import hashlib
-
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
-    )
-    return hashlib.md5(page.screenshot(clip=box)).hexdigest()
 
 
 def run(url, gpu=True, prefix=None):
@@ -65,12 +41,12 @@ def run(url, gpu=True, prefix=None):
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=300_000)
         time.sleep(1.5)
 
-        def step(name, action, expect_render=True):
+        def step(name, action):
             n_err = len(errors)
             before = rendered(page)
             h0 = canvas_hash(page)
             action()
-            ok = settle(page, before, expect_render=expect_render)
+            ok = settle(page, before)
             h1 = canvas_hash(page)
             results.append(dict(step=name, rendered=ok, changed=h0 != h1, new_errors=errors[n_err:]))
 

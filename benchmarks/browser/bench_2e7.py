@@ -20,7 +20,7 @@ from app import Demo  # noqa: E402
 
 OUT = ROOT / "screenshots"
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS, free_port  # noqa: E402
+from browser_utils import GPU_ARGS, free_port, rendered, wait_rendered
 
 PORT = free_port()
 
@@ -42,13 +42,8 @@ def free_gb():
     return (vm.free + vm.inactive) / 2**30
 
 
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas.dataset.rendered || 0)")
-
-
 def wait_after(page, n, timeout=240):
-    page.wait_for_function(f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=timeout * 1000)
-    time.sleep(0.5)
+    wait_rendered(page, n, timeout=timeout * 1000, settle=0.5)
 
 
 def main():
@@ -79,10 +74,7 @@ def main():
                 root = psutil.Process(browser._impl_obj._connection._transport._proc.pid)
                 return [root, *root.children(recursive=True)]
 
-            try:
-                bp = browser_procs()
-            except Exception:
-                bp = []
+            bp = []
 
             def record(label):
                 sample(bp)
@@ -94,8 +86,8 @@ def main():
                 nonlocal bp
                 try:
                     bp = browser_procs()
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"warning: browser RSS lookup failed: {e}", file=sys.stderr, flush=True)
 
             # Load 2e7 points on the default (webgpu/auto, count) view.
             n0 = rendered(page)

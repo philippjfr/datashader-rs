@@ -1,8 +1,8 @@
 """Shared parity fixtures: datasets and views every aggregation path is held to.
 
 Each dataset is generated from a fixed seed with numpy and checked against a pinned SHA-256
-of its bytes before use, so a bit flipped while generating it (known failure 24 on the
-desktop) fails the fixture instead of showing up as a parity difference.
+of its bytes before use, so a generator that no longer reproduces the pinned bytes fails the
+fixture instead of showing up as a parity difference.
 
     from parity import dataset, DATASETS, VIEWS
     data = dataset("edges")   # {"x", "y", "v", "cat"}; x, y float64, v float32, cat int16

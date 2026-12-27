@@ -28,10 +28,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests"))
-sys.path.insert(0, str(REPO / "js" / "datashader-js" / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import sync_playwright
 
-from browser_utils import GPU_ARGS, js_static_server  # noqa: E402
+from browser_utils import GPU_ARGS, js_static_server
 
 PAGE = (
     b"<!doctype html><html><head><script type='importmap'>"

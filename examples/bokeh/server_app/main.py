@@ -128,8 +128,8 @@ def describe_client(caps):
     return ", ".join(parts)
 
 
-def update_status(n=None):
-    n = len(source.data["x"]) if n is None else n
+def update_status():
+    n = len(source.data["x"])
     status.text = (
         f"<b>backend:</b> {renderer.active_backend or 'pending'}<br><b>points:</b> {n:,}<br><b>agg:</b> {renderer.agg}"
         f"<br><b>client:</b> {describe_client(renderer.client_capabilities)}"
@@ -160,7 +160,7 @@ def on_points(attr, old, new):
     n = int(round(new * 1e6))
     # A single assignment is one change event, so the view uploads x, y and v together.
     source.data = make_data(n)
-    update_status(n)
+    update_status()
 
 
 def on_spread(attr, old, new):

@@ -69,24 +69,13 @@ def shoot(out):
     from bokeh.resources import INLINE
     from playwright.sync_api import sync_playwright
 
-    from browser_utils import GPU_ARGS
+    from browser_utils import GPU_ARGS, static_server
     from datashader_bokeh import DatashaderRenderer
     from helpers import HELPER_JS
 
     meta = json.loads((out / "frames.json").read_text())
     names = meta.pop("names")
-    import http.server
-    import threading
-
-    class H(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *a, **k):
-            super().__init__(*a, directory=str(out), **k)
-
-        def log_message(self, *a):
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url, _, srv = static_server(out)
     with sync_playwright() as p:
         browser = p.chromium.launch(args=GPU_ARGS)
         for city, m in meta.items():
@@ -120,7 +109,7 @@ def shoot(out):
                 pg = browser.new_page(viewport={"width": m["width"] + 40, "height": m["height"] + 40})
                 errors = []
                 pg.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
-                pg.goto(f"http://127.0.0.1:{srv.server_address[1]}/{page}")
+                pg.goto(f"{url}/{page}")
                 pg.wait_for_function("window.Bokeh && Object.keys(Bokeh.index).length > 0", timeout=30000)
                 pg.evaluate(HELPER_JS)
                 pg.wait_for_function("() => window.__ds()?.r.model.aggregate_request != null", timeout=30000)

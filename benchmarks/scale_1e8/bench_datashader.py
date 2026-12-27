@@ -4,7 +4,8 @@ python bench_datashader.py [--n N] [--dask] [--mem]
 
 Median of 5 after a warm-up, per canvas, on f64 and f32 coordinates. With --dask the same
 frame is split into one partition per core and run on dask's threaded scheduler. With --mem
-(run with MALLOC_MMAP_THRESHOLD_=65536) each call runs once and its extra peak RSS is printed.
+(run with MALLOC_MMAP_THRESHOLD_=65536) each call is measured once after a warm-up and its
+extra peak RSS is printed.
 """
 
 import argparse

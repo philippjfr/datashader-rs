@@ -9,15 +9,14 @@ and zstd frames. Best of 5 after one warmup decode.
 """
 
 import argparse
-import http.server
 import sys
-import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import sync_playwright
 
-from browser_utils import JsHandler, gpu_args  # noqa: E402
+from browser_utils import gpu_args, js_static_server, open_ds_page
 
 JS = """async ({files, reps}) => {
   await import(new URL('/src/wasm.js', location.href).href);
@@ -56,29 +55,15 @@ def main():
     if not files:
         raise SystemExit(f"no .dsag files in {sample_dir}")
 
-    class Handler(JsHandler):
-        def do_GET(self):
-            if self.path.startswith("/_samples/"):
-                target = sample_dir / Path(self.path[len("/_samples/") :]).name
-                if target.is_file():
-                    data = target.read_bytes()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
-                    return
-            super().do_GET()
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    base, srv = js_static_server()
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args=gpu_args())
-            page = browser.new_page()
-            page.goto(f"{base}/blank.html")
-            page.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
+            page = open_ds_page(browser, base)
+            page.route(
+                "**/_samples/*",
+                lambda r: r.fulfill(path=sample_dir / Path(urlsplit(r.request.url).path).name),
+            )
             rows = page.evaluate(JS, {"files": files, "reps": args.repeat})
             browser.close()
     finally:

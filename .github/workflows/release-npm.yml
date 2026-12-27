@@ -1,8 +1,7 @@
 # Publishes one npm package for a tag <package>-v<version>, with provenance. The npm names are
 # scoped (@holoviz/<package>); tags, environments and CDN directories use the unscoped name.
 # Order: datashader-wasm before datashader-js, which depends on the published version.
-# Authentication is npm trusted publishing (OIDC). A package's first version is published by
-# hand, after which its trusted publisher can be configured on npmjs.com.
+# Authentication is npm trusted publishing (OIDC).
 # After npm, release-cdn.yml uploads the package's files to cdn.holoviz.org/<package>/<version>/.
 name: Release npm
 
@@ -46,8 +45,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      # Trusted publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@^11.5.1
       - name: Check versions
         if: github.event_name == 'workflow_dispatch'
         run: python3 scripts/check_versions.py

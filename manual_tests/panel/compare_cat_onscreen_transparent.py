@@ -4,11 +4,8 @@ Drives shadeToCanvas directly on a canvas sitting on a white page (what the brow
 for a transparent plot area) and compares the screenshot with datashader composited over white.
 """
 
-import base64
-import http.server
 import io
 import sys
-import threading
 from pathlib import Path
 
 import datashader as ds
@@ -20,21 +17,16 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "examples" / "panel"
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(REPO / "tests"))
-from app import CLASSES, make_classes  # noqa: E402
-from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
-from datashader_panel import SETS1TO3  # noqa: E402
+sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(REPO / "tests")]
+from app import make_classes
+from browser_utils import GPU_ARGS, js_static_server
+from test_demo_render import KEY, NAMES, W, b64, over_white
 
-NAMES = [n for n, _ in CLASSES]
-KEY = dict(zip(NAMES, SETS1TO3, strict=False))
-b64 = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()  # noqa: E731
-
-JS = """async ({x64, y64, c64, how, colors}) => {
+JS = """async ({x64, y64, c64, ncat, w, how, colors}) => {
   const bytes = (s) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
   const x = new Float32Array(bytes(x64).buffer), y = new Float32Array(bytes(y64).buffer);
-  const pts = await ds.upload(x, y, null, {backend: 'webgpu', categories: bytes(c64), ncat: 4});
-  const cv = new ds.Canvas({width: 600, height: 600, xRange: [-3, 3], yRange: [-3, 3], backend: 'webgpu'});
+  const pts = await ds.upload(x, y, null, {backend: 'webgpu', categories: bytes(c64), ncat});
+  const cv = new ds.Canvas({width: w, height: w, xRange: [-3, 3], yRange: [-3, 3], backend: 'webgpu'});
   const a = await cv.points(pts, null, {agg: 'count_cat', keepOnGpu: true});
   document.body.style.cssText = 'margin:0;background:#fff';
   const canvas = document.getElementById('c');
@@ -46,10 +38,8 @@ JS = """async ({x64, y64, c64, how, colors}) => {
 def main():
     x, y, c, _ = make_classes(1_000_000)
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
-    agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", agg=ds.by("cat", ds.count()))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    agg = ds.Canvas(W, W, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", agg=ds.by("cat", ds.count()))
+    base, srv = js_static_server()
     with sync_playwright() as p:
         b = p.chromium.launch(args=GPU_ARGS)
         page = b.new_page(viewport={"width": 700, "height": 700})
@@ -62,15 +52,15 @@ def main():
                     x64=b64(x.astype(np.float32)),
                     y64=b64(y.astype(np.float32)),
                     c64=b64(c),
+                    ncat=len(NAMES),
+                    w=W,
                     how=how,
                     colors=[KEY[n] for n in NAMES],
                 ),
             )
             shot = np.asarray(Image.open(io.BytesIO(page.locator("#c").screenshot())).convert("RGB")).astype(int)
             img = tf.shade(agg, color_key=KEY, how=how)
-            rgba = img.values.view(np.uint8).reshape(600, 600, 4)[::-1].astype(float)
-            a = rgba[..., 3:4] / 255
-            ref = rgba[..., :3] * a + 255 * (1 - a)
+            ref = over_white(img.values.view(np.uint8).reshape(W, W, 4)[::-1])
             d = np.abs(shot - ref)
             print(
                 f"{how} transparent, premultiplied swapchain over white: max {d.max():.0f}, "
