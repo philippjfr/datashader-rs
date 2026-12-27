@@ -130,13 +130,20 @@ def _covers(box, bounds):
 
 
 def _parquet_points(data):
-    """``data`` as a ``datashader_rs.ParquetPoints`` when it is one or the path of a Parquet file,
-    else None."""
+    """``data`` as a ``datashader_rs.ParquetPoints``-compatible reader when it is one or the path
+    of a Parquet file, else None."""
     if isinstance(data, (str, os.PathLike)):
         from datashader_rs import read_parquet
 
         return read_parquet(data)
-    if type(data).__name__ == "ParquetPoints" and hasattr(data, "take"):
+    if (
+        callable(getattr(data, "read", None))
+        and callable(getattr(data, "take", None))
+        and isinstance(getattr(data, "x_name", None), str)
+        and isinstance(getattr(data, "y_name", None), str)
+        and hasattr(data, "row_groups")
+        and hasattr(data, "bounds")
+    ):
         return data
     return None
 
@@ -145,7 +152,7 @@ def _parquet_column(points, name, dtype=None):
     from datashader_rs.parquet import ParquetColumn
 
     if name not in points.names:
-        raise ValueError(f"no column {name!r} in {points.path}")
+        raise ValueError(f"no column {name!r} in {getattr(points, 'path', points)}")
     return ParquetColumn(points, name, dtype)
 
 
@@ -168,7 +175,7 @@ def _parquet_columns(renderer, points, aliases):
     if renderer.category is not None:
         category = file(renderer.category)
         if points.dtype(category) != "dictionary":
-            raise ValueError(f"category column {category!r} is not categorical in {points.path}")
+            raise ValueError(f"category column {category!r} is not categorical in {getattr(points, 'path', points)}")
         names = points.categories(category)
         if renderer.categories is not None and list(renderer.categories) != names:
             raise ValueError(f"the renderer's categories differ from the file's {names}")

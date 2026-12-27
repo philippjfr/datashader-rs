@@ -58,6 +58,80 @@ def test_server_stays_inside_its_roots():
         srv.server_close()
 
 
+def test_js_static_server_stays_inside_its_roots():
+    _, srv = targets.browser_utils.js_static_server()
+    try:
+        for path in (
+            "/_fixtures/" + "../" * 12 + "etc/hosts",
+            "/_wasm/" + "../" * 12 + "etc/hosts",
+            "/_fixtures/" + "%2e%2e/" * 12 + "etc/hosts",
+            "/_wasm/" + "%2e%2e/" * 12 + "etc/hosts",
+        ):
+            with socket.create_connection(srv.server_address) as s:
+                s.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+                status = s.makefile("rb").readline()
+            assert b" 404 " in status, (path, status)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_fold_runs_handles_subaggregate_error():
+    from types import SimpleNamespace
+
+    failed = {
+        "ncat": 10,
+        "width": 6000,
+        "height": 6000,
+        "summary_frame_ms": None,
+    }
+    for s, a in targets.SUMMARIES:
+        failed[f"{s}:{a}"] = {"error": "aggregate exceeds memory limit"}
+        failed[f"{s}:count_cat"] = {"error": "aggregate exceeds memory limit"}
+
+    class FakePage:
+        def set_default_timeout(self, _ms):
+            pass
+
+        def on(self, _event, _cb):
+            pass
+
+        def goto(self, _url):
+            pass
+
+        def evaluate(self, script, _arg=None):
+            return dict(failed) if "bench.summaries" in script else None
+
+        def close(self):
+            pass
+
+    class FakeBrowser:
+        def new_page(self):
+            return FakePage()
+
+    args = SimpleNamespace(runs=1, page_timeout=10, workers=1, width=6000, height=6000, frames=1, repeats=1)
+    ctx = {"ncat": 10, "extent": [0.0, 1.0, 0.0, 1.0]}
+    r = targets.run_scenario(FakeBrowser(), "http://127.0.0.1:1", "summaries", "wasm", 1_000_000, args, ctx)
+    assert r["status"] == "error"
+    assert "memory limit" in r["error"]
+    assert len(r["runs"]) == 1
+    assert r["runs"][0]["summary_frame_ms"] is None
+
+
+def test_synthetic_matches_gen_data(tmp_path):
+    import os
+    import subprocess
+
+    n = 5_000
+    gen = Path(__file__).resolve().parent / "scale_1e8" / "gen_data.py"
+    env = dict(os.environ)
+    env.pop("BENCH_DATA", None)
+    subprocess.run([sys.executable, str(gen), str(tmp_path), str(n)], check=True, env=env)
+    syn = targets.synthetic(n)
+    for col in targets.COLUMNS:
+        np.testing.assert_array_equal(syn[col], np.load(tmp_path / f"{col}.npy"))
+
+
 @pytest.fixture(scope="module")
 def doc(tmp_path_factory):
     if not (targets.WASM_PKG / "datashader_wasm_bg.wasm").exists():

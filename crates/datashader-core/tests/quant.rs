@@ -107,8 +107,7 @@ fn quantized_moves_points_at_most_one_bin_at_full_extent() {
                 assert!(a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1, "{i}");
                 moved += 1;
             }
-            (Some(_), Some(_)) | (None, None) => {}
-            // Only points on the canvas edge can leave or enter it.
+            // Unchanged cells, points off both canvases, and border points crossing the edge.
             _ => {}
         }
     }

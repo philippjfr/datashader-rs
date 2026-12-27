@@ -148,6 +148,18 @@ def changelog_section(path, version):
     return m.group(1).strip(), None
 
 
+# Matches both semver prereleases (0.3.0-rc.1) and PEP 440 prereleases (0.3.0rc1, 0.3.0.dev1).
+TAG_RE = re.compile(r"(datashader-[a-z]+)-v(\d+\.\d+\.\d+(?:[-.]?[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)")
+
+
+def parse_tag(tag):
+    """Return ``(package_prefix, version)`` for a release tag, or None if invalid."""
+    m = TAG_RE.fullmatch(tag.removeprefix("refs/tags/"))
+    if not m or m.group(1) not in TAGS:
+        return None
+    return m.group(1), m.group(2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tag", help="a release tag such as datashader-js-v0.1.0 (refs/tags/ allowed)")
@@ -183,11 +195,11 @@ def main():
 
     if args.tag:
         tag = args.tag.removeprefix("refs/tags/")
-        m = re.fullmatch(r"(datashader-[a-z]+)-v(\d+\.\d+\.\d+(?:-[\w.]+)?)", tag)
-        if not m or m.group(1) not in TAGS:
+        parsed = parse_tag(tag)
+        if not parsed:
             print(f"MISMATCH tag {tag!r} is not <package>-v<version> for one of {sorted(TAGS)}")
             return 1
-        prefix, version = m.groups()
+        prefix, version = parsed
         for package in TAGS[prefix]:
             match = versions[package] == version
             ok &= match

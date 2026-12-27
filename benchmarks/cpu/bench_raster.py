@@ -149,7 +149,7 @@ def bench_upsample(targets, repeats):
 
 
 def bench_wire(targets, repeats):
-    print("\nWire format (mean f32 from 4096x4096, default shuffle + deflate level 1):")
+    print("\nWire format (mean f32 from 4096x4096, default shuffle + deflate level 2):")
     da = make_grid(4096)
     x_range = (0.0, 4096.0)
     y_range = (0.0, 4096.0)

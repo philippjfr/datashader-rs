@@ -291,17 +291,14 @@ class PreparedX:
         minmax_ratio: int,
         parallel: bool,
         _y_prepared: bool = False,
-        check_empty_algorithm: bool = False,
     ) -> np.ndarray:
         win_start, win_end = self.visible_range(x_range, neighbors=neighbors, length=len(y_arr))
         win_len = win_end - win_start
-        if win_len <= 0:
-            if check_empty_algorithm:
-                _check_algorithm(algorithm)
-            return np.empty(0, dtype=np.int64)
-        if n_out >= win_len:
-            # Validate algorithm even on passthrough so invalid names still fail.
+        if win_len <= 0 or n_out >= win_len:
+            # Validate algorithm even on early returns so invalid names still fail.
             _check_algorithm(algorithm)
+            if win_len <= 0:
+                return np.empty(0, dtype=np.int64)
             return np.arange(win_start, win_end, dtype=np.int64)
 
         sub_x = self.slice_float(win_start, win_end)
@@ -381,7 +378,6 @@ def downsample(
         neighbors=neighbors,
         minmax_ratio=minmax_ratio,
         parallel=parallel,
-        check_empty_algorithm=True,
     )
 
 

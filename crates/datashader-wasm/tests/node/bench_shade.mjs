@@ -1,6 +1,6 @@
 // Shading and spreading, WASM vs datashader.js's CPU functions, in Node:
 // `node tests/node/bench_shade.mjs`. Aggregates are synthetic; median of several runs.
-import { ds, dsjs } from './load.mjs';
+import { ds, dsjs, lcg, median } from './load.mjs';
 
 if (!dsjs) throw new Error('datashader.js not found');
 // datashader.js returns ImageData, which Node does not have.
@@ -17,20 +17,8 @@ const SIZES = [
   [3000, 2000],
 ];
 
-function median(f) {
-  f();
-  const t = [];
-  for (let r = 0; r < REPS; r++) {
-    const t0 = performance.now();
-    f();
-    t.push(performance.now() - t0);
-  }
-  return t.sort((a, b) => a - b)[REPS >> 1];
-}
-
 function aggregates(w, h) {
-  let s = 12345;
-  const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32;
+  const rnd = lcg(12345);
   const counts = new Uint32Array(w * h);
   const mean = new Float32Array(w * h).fill(NaN);
   const cat = new Uint32Array(w * h * NCAT);
@@ -67,8 +55,8 @@ for (const [w, h] of SIZES) {
     ['dynspread sparse image', () => dsjs.dynspreadImage(sparseImg, w, h), () => ds.dynspreadImage(sparseImg, w, h)],
   ];
   for (const [name, js, wasm] of rows) {
-    const a = median(js);
-    const b = median(wasm);
+    const a = median(REPS, js, { warmup: true });
+    const b = median(REPS, wasm, { warmup: true });
     console.log(`${`${w}x${h}`.padStart(10)} ${name.padEnd(28)} ${a.toFixed(1).padStart(9)} ${b.toFixed(1).padStart(9)}`);
   }
 }

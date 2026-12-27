@@ -912,6 +912,33 @@ def test_pyramids_share_the_budget(df):
     assert svc.preview(request("mean", "nope"), min_rows=0) is None
 
 
+def test_preview_works_after_column_added_later(df):
+    svc = AggregationService(df["x"], df["y"])
+    req = request("sum", "v")
+    assert svc.pyramid("sum", "v") is None
+    assert svc.preview(req, min_rows=0) is None
+    svc.add_columns({"v": df["v"]})
+    assert svc.pyramid("sum", "v") is not None
+    assert svc.preview(req, min_rows=0) is not None
+
+
+def test_budget_failure_stays_cached(df, monkeypatch):
+    tiny = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=4)
+    calls = 0
+    orig_tiny = tiny._new_pyramid
+
+    def counting_new_pyramid(*args):
+        nonlocal calls
+        calls += 1
+        return orig_tiny(*args)
+
+    monkeypatch.setattr(tiny, "_new_pyramid", counting_new_pyramid)
+    assert tiny.pyramid("sum", "v") is None
+    assert tiny.pyramid("sum", "v") is None
+    assert calls == 1
+    assert tiny._pyramids[("sum", "v")] is None
+
+
 @pytest.mark.parametrize(
     "codes",
     [

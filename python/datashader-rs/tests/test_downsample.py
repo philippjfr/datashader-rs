@@ -655,10 +655,18 @@ def test_downsample_validation_order_and_prepared_api():
     assert px.origin == 0
     y = np.arange(4, dtype=np.float64)
     np.testing.assert_array_equal(px.downsample(y, 2, _y_prepared=True), px.downsample(y, 2))
-    assert len(dsr.PreparedX(None).downsample([], 2, algorithm="BAD")) == 0
+    assert len(dsr.PreparedX(None).downsample([], 2, algorithm="lttb")) == 0
+    with pytest.raises(ValueError, match="unknown downsampling algorithm"):
+        dsr.PreparedX(None).downsample([], 2, algorithm="BAD")
     with pytest.raises(TypeError):
         dsr.downsample(x, x, 2, algorithm=None)
     with pytest.raises(ValueError, match='"BAD"'):
         dsr.downsample(x, x, 2, algorithm="BAD")
     with pytest.raises(ValueError, match="y has length 1, expected 2"):
         dsr.downsample([1, 0], [1], 1)
+
+
+def test_prepared_x_rejects_unknown_algorithm_on_empty_window():
+    x = y = np.arange(10.0)
+    with pytest.raises(ValueError, match="unknown downsampling algorithm"):
+        dsr.PreparedX(x).downsample(y, 3, algorithm="bogus", x_range=(100.0, 200.0))
