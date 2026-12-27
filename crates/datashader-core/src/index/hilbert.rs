@@ -433,7 +433,8 @@ impl HilbertIndex {
         let key = |(xi, yi): (&T, &T)| {
             curve
                 .distance(xi.to_f64(), yi.to_f64())
-                .map_or(u32::MAX, |d| d >> shift)
+                // At level 0 the shift is 32, a u32's full width: every key is 0.
+                .map_or(u32::MAX, |d| d.checked_shr(shift).unwrap_or(0))
         };
         let ncells = 1usize << (2 * level);
         let unsorted = || {
@@ -1079,6 +1080,22 @@ mod tests {
         assert!(keys.windows(2).all(|w| w[0] < w[1]));
         let nan = x.iter().filter(|v| v.is_nan()).count();
         assert!(keys[keys.len() - nan..].iter().all(|k| k.0 == u64::MAX));
+    }
+
+    #[test]
+    fn level_zero_holds_every_point_in_one_cell() {
+        let x = vec![0.0f64, 1.0, 2.0];
+        let order = RowOrder::hilbert(&x, &x).unwrap();
+        let (xs, ys) = (order.apply(&x).unwrap(), order.apply(&x).unwrap());
+        for index in [
+            HilbertIndex::new(&xs, &ys).unwrap(),
+            HilbertIndex::with_level(&xs, &ys, 0).unwrap(),
+        ] {
+            let all = Rect::new(-1.0, -1.0, 3.0, 3.0);
+            assert_eq!(index.rows(&xs, &ys, &all).unwrap(), vec![0, 1, 2]);
+            let one = Rect::new(0.5, 0.5, 1.5, 1.5);
+            assert_eq!(index.count(&xs, &ys, &one, None).unwrap(), 1);
+        }
     }
 
     #[test]

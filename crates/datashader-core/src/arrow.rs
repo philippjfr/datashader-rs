@@ -399,6 +399,7 @@ pub struct Ipc {
 struct BatchCursor<'a> {
     body: usize,
     body_len: usize,
+    version: i16,
     nodes: (usize, usize),
     buffers: (usize, usize),
     variadic: (usize, usize),
@@ -446,6 +447,12 @@ impl BatchCursor<'_> {
     fn skip(&mut self, node: &Node) -> Result<(), Error> {
         self.node()?;
         let mut n = node.buffers;
+        if self.version < 4
+            && node.dictionary.is_none()
+            && matches!(node.data_type, DataType::Other("union"))
+        {
+            n += 1;
+        }
         if node.variadic {
             if self.next_variadic >= self.variadic.1 {
                 return Err(err("missing variadic buffer count"));
@@ -516,6 +523,7 @@ fn batch_cursor<'a>(
     rb: &Table<'a>,
     body: usize,
     body_len: usize,
+    version: i16,
 ) -> Result<BatchCursor<'a>, Error> {
     if rb.table(3)?.is_some() {
         return Err(err(
@@ -525,6 +533,7 @@ fn batch_cursor<'a>(
     Ok(BatchCursor {
         body,
         body_len,
+        version,
         nodes: rb.vector(1, 16)?.unwrap_or((0, 0)),
         buffers: rb.vector(2, 16)?.unwrap_or((0, 0)),
         variadic: rb.vector(4, 8)?.unwrap_or((0, 0)),
@@ -626,7 +635,7 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
                 let rb = d
                     .table(1)?
                     .ok_or_else(|| err("dictionary batch without data"))?;
-                let mut cursor = batch_cursor(&rb, body, body_len)?;
+                let mut cursor = batch_cursor(&rb, body, body_len, version)?;
                 let value_node = nodes
                     .iter()
                     .find(|n| n.dictionary.as_ref().is_some_and(|x| x.id == id))
@@ -657,7 +666,7 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
                     .ok_or_else(|| err("record batch before the schema"))?;
                 let rows =
                     usize::try_from(rb.i64(0, 0)?).map_err(|_| err("negative batch length"))?;
-                let mut cursor = batch_cursor(&rb, body, body_len)?;
+                let mut cursor = batch_cursor(&rb, body, body_len, version)?;
                 for (c, node) in nodes.iter().enumerate() {
                     match cursor.chunk(node)? {
                         Some(chunk) if chunk.len != rows => {

@@ -55,6 +55,23 @@ for (const entry of entries) {
     }
   });
 
+  test(`${entry}: the default origin skips infinite coordinates`, { skip: !existsSync(url) && 'not built' }, async () => {
+    const ds = await import(url);
+    const x = new Float64Array([1e7 + 0.3, 1e7 + 0.7, -Infinity, Infinity]);
+    const y = new Float64Array([-Infinity, 2, 3, Infinity]);
+    const pts = await ds.upload(x, y, null, { backend: 'cpu' });
+    assert.deepEqual([pts.ox, pts.oy], [1e7 + 0.3, 2]);
+    const none = await ds.upload(new Float64Array([-Infinity, NaN]), new Float64Array([Infinity, NaN]), null, { backend: 'cpu' });
+    assert.deepEqual([none.ox, none.oy], [0, 0]);
+    // test_server.py's test_default_origin_skips_infinite_coordinates expects the same bins.
+    const n = 2000;
+    const xs = new Float64Array(n + 1).map((_, i) => (i < n ? 1e7 + i / n : -Infinity));
+    const ys = new Float64Array(n + 1).fill(0.5);
+    const cv = new ds.Canvas({ width: 7, height: 1, xRange: [1e7, 1e7 + 1], yRange: [0, 1], backend: 'cpu' });
+    const agg = await cv.points(await ds.upload(xs, ys, null, { backend: 'cpu' }));
+    assert.deepEqual(Array.from(await agg.read()), [286, 286, 286, 285, 286, 286, 285]);
+  });
+
   test(`${entry}: cellAt and readCell`, { skip: !existsSync(url) && 'not built' }, async () => {
     const ds = await import(url);
     const x = new Float64Array([0, 0.25, 0.75, 1]);
@@ -180,4 +197,60 @@ test('Points without write support throw NotSupportedError', async () => {
   const ds = await import('../../src/datashader.js');
   const pts = new ds.Points({ backend: 'other', n: 0, ox: 0, oy: 0, hasValues: false, hasCats: false, ncat: 0 });
   assert.throws(() => pts.write(0, [0], [0]), { name: 'NotSupportedError', message: 'write is not supported on the other backend' });
+});
+
+test('CPU points copy values and categories on upload and handle negative codes', async () => {
+  const ds = await import('../../src/datashader.js');
+  const v = new Float32Array([1, 2]);
+  const c = new Int32Array([0, 1]);
+  const pts = await ds.upload([0, 1], [0, 1], v, { backend: 'cpu', categories: c, ncat: 2 });
+  pts.write(0, [0], [0], [9], [1]);
+  assert.deepEqual(Array.from(v), [1, 2]);
+  assert.deepEqual(Array.from(c), [0, 1]);
+
+  // Uint8Array categories must widen to Int32Array so writing -1 does not wrap to 255.
+  const u8 = new Uint8Array([0, 1]);
+  const pts2 = await ds.upload([0.5, 0.5], [0.5, 0.5], null, { backend: 'cpu', categories: u8, ncat: 256 });
+  pts2.write(0, [0.5], [0.5], null, [-1]);
+  assert.deepEqual(Array.from(u8), [0, 1]);
+  const cv = new ds.Canvas({ width: 1, height: 1, xRange: [0, 1], yRange: [0, 1], backend: 'cpu' });
+  const agg = await cv.points(pts2, null, { agg: 'count_cat' });
+  assert.equal(agg.data[255], 0);
+  assert.equal(agg.data.reduce((a, b) => a + b, 0), 1);
+
+  // Codes outside int32 (or non-integer/NaN) must map to -1 rather than wrapping modulo 2^32.
+  const wide = await ds.upload([0.5, 0.5], [0.5, 0.5], null, {
+    backend: 'cpu',
+    categories: Float64Array.of(4294967296, 1),
+    ncat: 2,
+  });
+  assert.deepEqual(Array.from((await cv.points(wide, null, { agg: 'count_cat' })).data), [0, 1]);
+  wide.write(0, [0.5], [0.5], null, [-4294967295]);
+  assert.deepEqual(Array.from((await cv.points(wide, null, { agg: 'count_cat' })).data), [0, 1]);
+
+  const nonInt = await ds.upload([0.5, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5], null, {
+    backend: 'cpu',
+    categories: Float64Array.of(NaN, Infinity, 0.5, 1),
+    ncat: 2,
+  });
+  assert.deepEqual(Array.from((await cv.points(nonInt, null, { agg: 'count_cat' })).data), [0, 1]);
+});
+
+test('CPU shade handles a one-stop cmap and rejects an empty cmap', async () => {
+  const ds = await import('../../src/datashader.js');
+  const prev = globalThis.ImageData;
+  globalThis.ImageData ??= class {
+    constructor(data, width, height) {
+      Object.assign(this, { data, width, height });
+    }
+  };
+  try {
+    const agg = new ds.Aggregate({ width: 2, height: 1, data: new Uint32Array([1, 3]), agg: 'count' });
+    const img = ds.shade(agg, { cmap: [[255, 10, 20]], how: 'linear' });
+    assert.deepEqual(Array.from(img.data), [255, 10, 20, 255, 255, 10, 20, 255]);
+    assert.throws(() => ds.shade(agg, { cmap: [], how: 'linear' }), /cmap/);
+  } finally {
+    if (prev === undefined) delete globalThis.ImageData;
+    else globalThis.ImageData = prev;
+  }
 });

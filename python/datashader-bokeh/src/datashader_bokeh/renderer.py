@@ -37,6 +37,7 @@ from .selection import (
     MAX_LEN,
     MAX_VERTICES,
     _bools,
+    _selection_rows,
     check_cell_request,
     check_hover_request,
     check_selection_request,
@@ -863,10 +864,16 @@ class DatashaderRenderer(Renderer):
             new = decode_selection(result, MAX_LEN) if raw else _bools(result)
             current = None
             if self.selection is not None:
-                try:
-                    current = decode_selection(self.selection, MAX_LEN)
-                except ValueError:
-                    current = None
+                # The browser sets these bytes, and a few of them can declare billions of
+                # rows: decode only a selection of new's length, and let new replace one of
+                # other rows, as combine_selections does.
+                if _selection_rows(self.selection) not in (None, len(new)):
+                    mode = "replace"
+                else:
+                    try:
+                        current = decode_selection(self.selection, len(new))
+                    except ValueError:
+                        current = None
             result = combine_selections(current, new, mode)
         if hasattr(result, "encode") and not isinstance(result, bytes | bytearray | memoryview):
             buf = result.encode()

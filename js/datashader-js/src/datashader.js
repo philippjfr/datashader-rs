@@ -307,15 +307,75 @@ function finiteMins(x, y) {
   for (let i = 0; i < x.length; i++) {
     const a = x[i];
     const b = y[i];
-    if (a < lx) lx = a;
-    if (b < ly) ly = b;
+    if (a < lx && a > -Infinity) lx = a;
+    if (b < ly && b > -Infinity) ly = b;
   }
   return [Number.isFinite(lx) ? lx : 0, Number.isFinite(ly) ? ly : 0];
 }
 
-// Codes may be Uint8Array, Int32Array or similar; negative or out-of-range codes mean
-// "missing" and are skipped. They wrap to large u32 values here, which the shader rejects
-// through `k >= ncat`.
+// Integer typed arrays whose every element already fits losslessly in int32.
+function isNarrowInt(a) {
+  return (
+    a instanceof Int8Array ||
+    a instanceof Uint8Array ||
+    a instanceof Uint8ClampedArray ||
+    a instanceof Int16Array ||
+    a instanceof Uint16Array ||
+    a instanceof Int32Array
+  );
+}
+
+const INT32_MIN_BIG = -0x80000000n;
+const INT32_MAX_BIG = 0x7fffffffn;
+
+/**
+ * Copy category codes from `src[start..end]` into `dst` starting at `offset`.
+ * Narrow integer typed arrays take the fast `TypedArray#set` path; wider inputs map any
+ * value that cannot fit losslessly in int32 (NaN, non-integers, < -2^31, >= 2^31, non-numbers)
+ * to -1 so narrowing never wraps missing codes into `[0, ncat)`.
+ * @param {CategoryCodes} src
+ * @param {Int32Array} dst
+ * @param {number} [offset=0]
+ * @param {number} [start=0]
+ * @param {number} [end=src.length]
+ */
+function writeCategoryCodes(src, dst, offset = 0, start = 0, end = src.length) {
+  if (end <= start) return;
+  if (isNarrowInt(src)) {
+    dst.set(start === 0 && end === src.length ? src : rows(src, start, end - start), offset);
+    return;
+  }
+  for (let i = start, j = offset; i < end; i++, j++) {
+    const v = src[i];
+    if (typeof v === 'number') {
+      const c = v | 0;
+      dst[j] = c === v ? c : -1;
+    } else if (typeof v === 'bigint') {
+      dst[j] = v >= INT32_MIN_BIG && v <= INT32_MAX_BIG ? Number(v) : -1;
+    } else {
+      dst[j] = -1;
+    }
+  }
+}
+
+/**
+ * Copy `src[start..end]` into a fresh transferable typed array: narrow integer typed arrays
+ * keep their compact element type, while wider inputs normalize to `Int32Array` with
+ * non-int32 codes mapped to -1.
+ * @param {CategoryCodes} src
+ * @param {number} start
+ * @param {number} end
+ * @returns {Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array | Int32Array}
+ */
+function sliceCategoryCodes(src, start, end) {
+  const a = Math.max(0, Math.min(start, src.length));
+  const b = Math.max(a, Math.min(end, src.length));
+  if (isNarrowInt(src)) return /** @type {any} */ (rows(src, a, b - a)).slice();
+  const out = new Int32Array(b - a);
+  writeCategoryCodes(src, out, 0, a, b);
+  return out;
+}
+
 const TypedArrayProto = Object.getPrototypeOf(Int8Array.prototype);
 
 // Rows i..i+k of a numeric array, as a view when it is typed. The view is made with the
@@ -476,6 +536,10 @@ export class Aggregate {
    * of one cell from the points, for readCell.
    */
   cellCounts;
+  /** Shades holding the device buffer (see `_retainGpu`). */
+  _retained = 0;
+  /** @type {{destroy: () => void} | null} The device buffer `destroy` left to the last shade. */
+  _orphan = null;
 
   /** @param {Partial<Aggregate>} fields */
   constructor(fields) {
@@ -587,8 +651,30 @@ export class Aggregate {
 
   /** Free the device buffer of a GPU-resident aggregate. */
   destroy() {
-    this.gpu?.destroy();
+    if (this._retained) this._orphan ??= this.gpu;
+    else this.gpu?.destroy();
     this.gpu = null;
+  }
+
+  /**
+   * Keep the device buffer alive across `destroy()` until `release` is called, for a shade
+   * that waits for other frames on the context before it reads the aggregate. Returns a view
+   * of the aggregate that keeps `gpu` and the release function.
+   * @returns {[Aggregate, () => void]}
+   */
+  _retainGpu() {
+    this._retained++;
+    const view = Object.create(this, { gpu: { value: this.gpu } });
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (--this._retained === 0 && this._orphan) {
+        this._orphan.destroy();
+        this._orphan = null;
+      }
+    };
+    return [view, release];
   }
 }
 
@@ -835,6 +921,28 @@ export class Points {
     return evaluateQuery(this, query);
   }
 
+  /**
+   * Copy category codes into an Int32Array without wrapping out-of-range values.
+   * @param {CategoryCodes} src
+   * @param {Int32Array} dst
+   * @param {number} [offset=0]
+   * @param {number} [start=0]
+   * @param {number} [end=src.length]
+   */
+  static _writeCategoryCodes(src, dst, offset = 0, start = 0, end = src.length) {
+    writeCategoryCodes(src, dst, offset, start, end);
+  }
+
+  /**
+   * Slice category codes into a fresh narrow-int or Int32Array copy for transfer.
+   * @param {CategoryCodes} src
+   * @param {number} start
+   * @param {number} end
+   */
+  static _sliceCategoryCodes(src, start, end) {
+    return sliceCategoryCodes(src, start, end);
+  }
+
   /** Free backend resources (device buffers, WASM memory). */
   destroy() {}
 }
@@ -844,19 +952,24 @@ export class Points {
 class CpuPoints extends Points {
   constructor(x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
     super({ backend: 'cpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
-    if (capacity > x.length) {
-      const grow = (a, Ctor) => {
-        if (a === null) return null;
-        const out = new Ctor(capacity);
-        out.set(a);
-        return out;
-      };
-      x = grow(x, Float32Array);
-      y = grow(y, Float32Array);
-      values = grow(values, Float32Array);
-      cats = cats && grow(Int32Array.from(cats), Int32Array);
-      this.capacity = capacity;
+    const cap = Math.max(x.length, capacity);
+    const copy = (a, Ctor) => {
+      if (a === null) return null;
+      const out = new Ctor(cap);
+      out.set(a);
+      return out;
+    };
+    if (cap > x.length) {
+      x = copy(x, Float32Array);
+      y = copy(y, Float32Array);
     }
+    values = copy(values, Float32Array);
+    if (cats !== null) {
+      const out = new Int32Array(cap);
+      writeCategoryCodes(cats, out);
+      cats = out;
+    }
+    this.capacity = cap;
     Object.assign(this, { x, y, values, cats });
   }
 
@@ -874,7 +987,7 @@ class CpuPoints extends Points {
     this.x.set(xf, start);
     this.y.set(yf, start);
     if (vf) this.values.set(vf, start);
-    if (cats) for (let i = 0; i < k; i++) this.cats[start + i] = cats[i];
+    if (cats) writeCategoryCodes(cats, this.cats, start);
     this.n = Math.max(this.n, start + k);
   }
 
@@ -914,7 +1027,7 @@ class GpuPoints extends Points {
     this.vBuf = make(values ? undefined : 16);
     // Category codes widen to u32 on upload: one 4-byte word per point keeps the shader
     // indexing trivial and costs 80 MB at 2e7 points.
-    this.cBuf = make(undefined, GPUBufferUsage.COPY_SRC);
+    this.cBuf = make(cats ? undefined : 16, GPUBufferUsage.COPY_SRC);
     // Residuals of the float32 offsets (see writeOffsets), allocated on the first non-zero
     // one; until then the kernels bind ctx.emptyStorage and never read them.
     this.rBuf = null;
@@ -968,7 +1081,7 @@ class GpuPoints extends Points {
       return rs;
     };
     const vs = values && !(values instanceof Float32Array) ? new Float32Array(chunk) : null;
-    const cs = cats && !(cats instanceof Uint32Array) ? new Uint32Array(chunk) : null;
+    const cs = cats && !(cats instanceof Int32Array) ? new Int32Array(chunk) : null;
     for (let i = 0; i < n; i += chunk) {
       const k = Math.min(chunk, n - i);
       const at = (start + i) * 4;
@@ -984,9 +1097,14 @@ class GpuPoints extends Points {
         this.maxAbs = Math.max(this.maxAbs, maxAbsFinite(v));
       }
       if (cats) {
-        // set() wraps negative codes to large u32s like Uint32Array.from.
-        if (cs) cs.set(rows(cats, i, k));
-        queue.writeBuffer(this.cBuf, at, cs ?? cats, cs ? 0 : i, k);
+        // Signed int32 two's complement words: negative codes (including -1 for out-of-range
+        // wide inputs) are >= 2^31 as u32 in the shaders, so `k >= ncat` skips them.
+        if (cs) {
+          writeCategoryCodes(cats, cs, 0, i, i + k);
+          queue.writeBuffer(this.cBuf, at, cs, 0, k);
+        } else {
+          queue.writeBuffer(this.cBuf, at, rows(cats, i, k));
+        }
       }
     }
   }
@@ -1209,7 +1327,15 @@ class QuantGpuPoints extends Points {
       device.queue.writeBuffer(this.vBuf, 0, vf);
       this.maxAbs = maxAbsFinite(vf);
     }
-    if (cats) device.queue.writeBuffer(this.cBuf, 0, cats instanceof Uint32Array ? cats : Uint32Array.from(cats));
+    if (cats) {
+      let c;
+      if (cats instanceof Int32Array) c = rows(cats, 0, n);
+      else {
+        c = new Int32Array(n);
+        writeCategoryCodes(cats, c);
+      }
+      device.queue.writeBuffer(this.cBuf, 0, c);
+    }
     /** Refined rows: {x, y, r, rows, n} buffers, or null. */
     this.refined = null;
     // The residuals of the refined rows; aggregateGpu reads PRECISE from it.
@@ -1496,6 +1622,17 @@ class GpuContext {
   /** queue.onSubmittedWorkDone() that reports a lost device as DeviceLostError. */
   workDone() {
     return this.guard(() => this.device.queue.onSubmittedWorkDone());
+  }
+
+  /**
+   * Run `fn` after every earlier call on this context has settled. Shading frames share the
+   * shader's and spreader's uniforms and scratch buffers, and spread awaits the GPU between
+   * its submissions, so two frames that overlapped would draw each other's pixels.
+   */
+  exclusive(fn) {
+    const run = (this._exclusive ?? Promise.resolve()).then(fn);
+    this._exclusive = run.catch(() => {});
+    return run;
   }
 
   get shader() {
@@ -2860,6 +2997,11 @@ function eqHist(src, out, isUint, isEmpty, vmin, vmax) {
 
 // Linear interpolation between adjacent LUT entries, t in [0, 1]; same math as the shader.
 function colorize(stops, t, out, o) {
+  if (stops.length === 1) {
+    for (let ch = 0; ch < 3; ch++) out[o + ch] = Math.round(stops[0][ch]);
+    out[o + 3] = 255;
+    return;
+  }
   const pos = t * (stops.length - 1);
   const k = Math.min(Math.floor(pos), stops.length - 2);
   const w = pos - k;
@@ -2976,6 +3118,9 @@ export function colorSumNeedsCounts(agg, colorBaseline = null) {
 
 // The colours a color_sum aggregate was summed with, checked against a shade's colorKey.
 function colorSumColors(agg, colorKey, categoryNames) {
+  if (!agg.colors || agg.colors.length < agg.ncat) {
+    throw new Error('color_sum aggregate needs the colors it was summed with; pass colors to aggregateFromWire()');
+  }
   if (colorKey == null) return agg.colors;
   const want = resolveColorKey(colorKey, agg.ncat, categoryNames);
   if (want.some((c, k) => c.some((v, j) => v !== agg.colors[k][j]))) {
@@ -3109,6 +3254,7 @@ function shadeSummary(agg, { colorKey, categoryNames, cmap, how, span, alpha, sh
 function resolveStops(cmap) {
   const stops = Array.isArray(cmap) ? cmap : CMAPS[cmap];
   if (!stops) throw new Error(`unknown cmap '${cmap}'`);
+  if (stops.length === 0) throw new Error('cmap must have at least one colour stop');
   return stops;
 }
 
@@ -3260,7 +3406,11 @@ function spreadOptions(spread) {
   return { how: 'over', shape: 'circle', threshold: 0.5, maxPx: 3, px: 1, ...spread };
 }
 
-async function encodeAny(ctx, agg, tex, opts) {
+function encodeAny(ctx, agg, tex, opts) {
+  return ctx.exclusive(() => encodeAnyNow(ctx, agg, tex, opts));
+}
+
+async function encodeAnyNow(ctx, agg, tex, opts) {
   checkPercentiles(agg, opts);
   if (agg.ncat > 0) {
     const colors =
@@ -3338,6 +3488,10 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
   const tsRead = ctx.device.features.has('timestamp-query')
     ? ctx.buffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     : null;
+  // The encode waits for earlier frames on the context, and the caller may destroy the
+  // aggregate meanwhile (a newer frame replacing it).
+  const [view, release] = agg._retainGpu();
+  agg = view;
   try {
     // The swapchain texture is only valid until the current task yields, and banded spread
     // awaits between submissions, so the texture is acquired lazily for the final present pass.
@@ -3359,6 +3513,7 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
     // (a 4-byte mapping), kept out of this path so frames stay free of readback.
     return { shade_ms: wall, gpu_ms, dynamic: post.dynamic };
   } finally {
+    release();
     tsRead?.destroy();
   }
 }
@@ -3395,14 +3550,21 @@ export async function shadeGpuToImageData(agg, opts = {}) {
   const { ctx } = agg.gpu;
   const { device } = ctx;
   const { width, height } = agg;
-  const tex = ctx.shader.target(width, height);
-  await encodeAny(ctx, agg, tex, { ...opts, cmap, how, span, background, timing: null });
   // Rows must be padded to 256 bytes for texture to buffer copies.
   const bpr = Math.ceil((width * 4) / 256) * 256;
-  const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const enc = device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [width, height]);
-  device.queue.submit([enc.finish()]);
+  // The target texture is shared too: copy it out before the next frame on the context.
+  const [view, release] = agg._retainGpu();
+  const rb = await ctx
+    .exclusive(async () => {
+      const tex = ctx.shader.target(width, height);
+      await encodeAnyNow(ctx, view, tex, { ...opts, cmap, how, span, background, timing: null });
+      const rb = ctx.buffer({ size: bpr * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const enc = device.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [width, height]);
+      device.queue.submit([enc.finish()]);
+      return rb;
+    })
+    .finally(release);
   await ctx.map(rb);
   const raw = new Uint8Array(rb.getMappedRange().slice(0));
   rb.unmap();
