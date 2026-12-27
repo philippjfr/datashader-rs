@@ -17,9 +17,7 @@
 import { PLANES } from './aggregate_wire.js';
 import { hueChroma } from './oklab.js';
 import { GpuValidationError, grid1d, readGpuBuffer } from './gpu_spread.js';
-import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL } from './wgsl.js';
-
-const WG = 256;
+import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL, WORKGROUP as WG } from './wgsl.js';
 
 const HOW = { linear: 0, log: 1, cbrt: 2, eq_hist: 3 };
 

@@ -1,9 +1,6 @@
 [package]
 name = "datashader-wasm"
 description = "WebAssembly bindings for datashader-core: datashader's 2D point aggregation in the browser"
-readme = "README.md"
-keywords = ["datashader", "wasm", "aggregation", "rasterization", "visualization"]
-categories = ["wasm", "visualization", "science"]
 version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +8,6 @@ license.workspace = true
 repository.workspace = true
 # Released on npm only (release-npm.yml); Rust users depend on datashader-core.
 publish = false
-exclude = ["pkg", "tests/node", "scripts", "package.json"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

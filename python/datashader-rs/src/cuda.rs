@@ -1,13 +1,13 @@
 //! Bindings for the datashader-cuda prototype, exposed as `datashader_rs._native._cuda`.
 
-use datashader_core::{Canvas, Error as CoreError};
+use datashader_core::Canvas;
 use datashader_cuda::{Error, Float, Gpu, Timings};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::grid_to_numpy;
+use crate::{canvas, grid_to_numpy};
 
 fn py_err(e: Error) -> PyErr {
     match &e {
@@ -20,10 +20,6 @@ fn py_err(e: Error) -> PyErr {
 
 fn gpu() -> PyResult<&'static Gpu> {
     Gpu::get().map_err(py_err)
-}
-
-fn canvas(x_range: (f64, f64), y_range: (f64, f64), w: usize, h: usize) -> PyResult<Canvas> {
-    Canvas::new(x_range, y_range, w, h).map_err(|e: CoreError| PyValueError::new_err(e.to_string()))
 }
 
 fn timings_dict<'py>(py: Python<'py>, upload: f64, t: &Timings) -> PyResult<Bound<'py, PyDict>> {
@@ -58,9 +54,7 @@ fn aggregate<'py, T: Float + numpy::Element>(
     reduction: &str,
     timings: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let red = reduction
-        .parse()
-        .map_err(|e: CoreError| PyValueError::new_err(e.to_string()))?;
+    let red = crate::reduction(reduction)?;
     let x = cols.0.extract::<PyReadonlyArray1<'py, T>>()?;
     let y = cols.1.extract::<PyReadonlyArray1<'py, T>>()?;
     let v = cols

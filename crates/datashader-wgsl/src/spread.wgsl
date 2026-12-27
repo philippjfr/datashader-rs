@@ -13,7 +13,6 @@
 // `out_tex` declaration with the target's format (see SPREAD_TEXTURE_DECL in the crate).
 
 const SPREAD_MAX_PX = 16;
-const SPREAD_WG = 256;
 
 struct SpP {
   n: u32,
@@ -83,10 +82,6 @@ fn in_stencil(dx: i32, dy: i32, px: i32) -> bool {
   if (SPP.square == 1u) { return true; }
   let lim = f32(px) + 0.5;
   return f32(dx * dx + dy * dy) <= lim * lim;
-}
-
-fn cell_index(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
-  return gid.y * nw.x * SPREAD_WG + gid.x;
 }
 
 // Gather spread: output (X, Y) composites the sources (y, x) with |dy|, |dx| <= px in row-major

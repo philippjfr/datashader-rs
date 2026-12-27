@@ -5,7 +5,8 @@ use datashader_core::selection::{self as core, Predicate};
 use js_sys::{BigUint64Array, Uint32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{core_err, js_err, to_usize, Coords, Points};
+use crate::stats::Col;
+use crate::{err, halves_to_words, js_err, to_usize, Points};
 
 /// A set of rows `0..length` as a bitmask in WASM memory: bit `i % 64` of 64-bit word
 /// `i / 64` is row `i`. Binary operations need selections of the same length. Call `free()`
@@ -62,7 +63,7 @@ impl Selection {
         let len = to_usize("length", length)?;
         core::Selection::from_indices(len, indices)
             .map(Self)
-            .map_err(|e| js_err(core_err(e)))
+            .map_err(err)
     }
 
     /// A selection from its words as 32-bit halves (`words()` of another selection, or a
@@ -79,13 +80,9 @@ impl Selection {
                 words.len()
             )));
         }
-        let words = words
-            .chunks_exact(2)
-            .map(|p| p[0] as u64 | (p[1] as u64) << 32)
-            .collect();
-        core::Selection::from_words(len, words)
+        core::Selection::from_words(len, halves_to_words(words))
             .map(Self)
-            .map_err(|e| js_err(core_err(e)))
+            .map_err(err)
     }
 
     /// Reads the bytes of `encode()`, from this or any other implementation. Throws, before
@@ -98,7 +95,7 @@ impl Selection {
         let max_len = to_usize("maxLength", max_length)?;
         core::Selection::decode(bytes, max_len)
             .map(Self)
-            .map_err(|e| js_err(core_err(e)))
+            .map_err(err)
     }
 
     /// The compressed wire format (`docs/selection-format.md`), byte for byte the same as
@@ -242,21 +239,16 @@ impl Points {
         #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] args: Option<Vec<f64>>,
     ) -> Result<Selection, JsError> {
         let args = args.unwrap_or_default();
-        let p = Predicate::from_op(op, &args).map_err(|e| js_err(core_err(e)))?;
+        let p = Predicate::from_op(op, &args).map_err(err)?;
         if matches!(column, "x" | "y") && matches!(p, Predicate::In(_)) {
             return Err(js_err(
                 "predicate 'in' applies to 'categories' or 'values'".into(),
             ));
         }
-        let origin = match column {
-            "x" => self.origin_x,
-            "y" => self.origin_y,
-            _ => 0.0,
-        };
+        let (col, o) = self.column(column)?;
         // Coordinates are stored as offsets from the origin, so shift the thresholds rather
         // than every value. For float32 offsets the shifted threshold is compared in f64
         // against the exact stored values, which is as exact as the storage allows.
-        let o = origin;
         let p = match p {
             p if o == 0.0 => p,
             Predicate::Gt(t) => Predicate::Gt(t - o),
@@ -266,27 +258,10 @@ impl Points {
             Predicate::Between(a, b) => Predicate::Between(a - o, b - o),
             p => p,
         };
-        let missing = |what: &str| js_err(format!("these points were created without {what}"));
-        Ok(match (column, &self.coords) {
-            ("x", Coords::F32(c)) => select_column(&c.x, &p),
-            ("x", Coords::F64(c)) => select_column(&c.x, &p),
-            ("y", Coords::F32(c)) => select_column(&c.y, &p),
-            ("y", Coords::F64(c)) => select_column(&c.y, &p),
-            ("values", Coords::F32(c)) => {
-                select_column(c.values.as_deref().ok_or_else(|| missing("values"))?, &p)
-            }
-            ("values", Coords::F64(c)) => {
-                select_column(c.values.as_deref().ok_or_else(|| missing("values"))?, &p)
-            }
-            ("categories", _) => select_column(
-                self.codes.as_deref().ok_or_else(|| missing("categories"))?,
-                &p,
-            ),
-            _ => {
-                return Err(js_err(format!(
-                    "unknown column {column:?}, expected x, y, values or categories"
-                )))
-            }
+        Ok(match col {
+            Col::F32(v) => select_column(v, &p),
+            Col::F64(v) => select_column(v, &p),
+            Col::I32(v) => select_column(v, &p),
         })
     }
 
@@ -303,6 +278,6 @@ impl Points {
             .ok_or_else(|| js_err("these points were created without categories".into()))?;
         core::assign_label(codes, &selection.0, label)
             .map(|n| n as f64)
-            .map_err(|e| js_err(core_err(e)))
+            .map_err(err)
     }
 }

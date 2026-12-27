@@ -11,6 +11,15 @@ use crate::{js_err, to_usize};
 /// Same 2 GiB cap as the aggregate wire format (`MAX_RAW_BYTES`).
 const MAX_RAW_BYTES: usize = 1 << 31;
 
+fn check_size(n: usize) -> Result<(), String> {
+    if n > MAX_RAW_BYTES {
+        return Err(format!(
+            "aggregate payload of {n} bytes exceeds the limit of {MAX_RAW_BYTES}"
+        ));
+    }
+    Ok(())
+}
+
 /// Decompresses a Zstandard payload (one or more RFC 8878 frames) into a `Uint8Array` of
 /// exactly `expectedBytes` bytes. Rejects corrupt, truncated, or oversized streams.
 #[wasm_bindgen(js_name = decompressZstd)]
@@ -19,11 +28,7 @@ pub fn decompress_zstd(
     #[wasm_bindgen(js_name = expectedBytes)] expected_bytes: f64,
 ) -> Result<Uint8Array, JsError> {
     let expected = to_usize("expectedBytes", expected_bytes)?;
-    if expected > MAX_RAW_BYTES {
-        return Err(js_err(format!(
-            "aggregate payload of {expected} bytes exceeds the limit of {MAX_RAW_BYTES}"
-        )));
-    }
+    check_size(expected).map_err(js_err)?;
     let mut out = Vec::new();
     out.try_reserve_exact(expected).map_err(|_| {
         js_err(format!(
@@ -81,12 +86,8 @@ pub unsafe extern "C" fn ds_zstd_decompress(
     err_ptr: *mut u8,
     err_cap: usize,
 ) -> i32 {
-    if dst_len > MAX_RAW_BYTES {
-        return write_err(
-            &format!("aggregate payload of {dst_len} bytes exceeds the limit of {MAX_RAW_BYTES}"),
-            err_ptr,
-            err_cap,
-        );
+    if let Err(msg) = check_size(dst_len) {
+        return write_err(&msg, err_ptr, err_cap);
     }
     // SAFETY: caller guarantees non-overlapping valid pointers for the given lengths.
     let src = if src_len == 0 {

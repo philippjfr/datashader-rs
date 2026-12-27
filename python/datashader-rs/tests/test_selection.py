@@ -85,6 +85,21 @@ def test_errors():
         select(np.zeros(3, dtype=np.uint64), "in", 2**63)
     with pytest.raises(ValueError, match="argument"):
         select(np.zeros(3), "between", 0)
+    with pytest.raises(ValueError, match="argument"):
+        select(np.arange(6.0)[::2], "between", 1)
+    with pytest.raises(TypeError):
+        select(np.arange(6.0)[::2], "between", 0, 4)
+
+
+def test_float_subclass_threshold():
+    class FloatWithIndex(float):
+        def __index__(self):
+            return 1
+
+        def __rshift__(self, n):
+            return 1 >> n
+
+    assert list(select(np.arange(4), "gt", FloatWithIndex(2.5)).to_indices()) == [3]
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

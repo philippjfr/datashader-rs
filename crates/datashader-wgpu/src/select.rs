@@ -15,7 +15,10 @@ use datashader_wgsl::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ms, now, Context, Error, Points, Report, CHUNK_POINTS, PARAMS_STRIDE};
+use crate::{
+    chunk_uniforms, compute_layout, compute_pipeline, dispatch_chunks, ms, now, Context, Error,
+    Points, Report,
+};
 
 /// A query shape for [`Selector::select`].
 #[derive(Clone, Copy, Debug)]
@@ -154,30 +157,18 @@ pub fn where_params(predicate: &Predicate, int: bool) -> Result<Option<WhereTest
                 b as f64
             };
             let lo = if lo.is_finite() && (lo as i128) < a {
-                next_up(lo)
+                lo.next_up()
             } else {
                 lo
             };
             let hi = if hi.is_finite() && (hi as i128) > b {
-                next_down(hi)
+                hi.next_down()
             } else {
                 hi
             };
             range(f32_key_range(lo, false, hi, false))
         }
     })
-}
-
-fn next_up(v: f64) -> f64 {
-    if v >= 0.0 {
-        f64::from_bits(v.to_bits() + 1)
-    } else {
-        f64::from_bits(v.to_bits() - 1)
-    }
-}
-
-fn next_down(v: f64) -> f64 {
-    -next_up(-v)
 }
 
 /// The selection pipelines of a [`Context`], compiled once.
@@ -212,37 +203,12 @@ impl Selector {
             label: Some("datashader-wgpu select"),
             source: wgpu::ShaderSource::Wgsl(datashader_wgsl::SELECT.into()),
         });
-        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("datashader-wgpu select"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<SelectParams>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, true),
-                storage(3, true),
-                storage(4, true),
-                storage(5, true),
-                storage(6, false),
-            ],
-        });
+        let layout = compute_layout::<SelectParams>(
+            device,
+            "datashader-wgpu select",
+            true,
+            &[true, true, true, true, true, false],
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("datashader-wgpu select"),
             bind_group_layouts: &[Some(&layout)],
@@ -262,38 +228,19 @@ impl Selector {
             label: Some("datashader-wgpu where"),
             source: wgpu::ShaderSource::Wgsl(datashader_wgsl::WHERE.into()),
         });
-        let where_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("datashader-wgpu where"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<WhereParams>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, true),
-                storage(3, false),
-            ],
-        });
-        let where_ = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("select_where"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("datashader-wgpu where"),
-                    bind_group_layouts: &[Some(&where_layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            module: &where_module,
-            entry_point: Some("select_where"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let where_layout = compute_layout::<WhereParams>(
+            device,
+            "datashader-wgpu where",
+            true,
+            &[true, true, false],
+        );
+        let where_ = compute_pipeline(
+            device,
+            "datashader-wgpu where",
+            &where_layout,
+            &where_module,
+            "select_where",
+        );
         Self {
             where_layout,
             where_,
@@ -378,167 +325,102 @@ impl Selector {
             }
         };
 
-        let n = pts.n as usize;
-        let words = 2 * n.div_ceil(64);
-        let bytes = words.max(2) * 4;
         let (ebytes, sbytes) = packed
             .as_ref()
             .map_or((0, 0), |p| (p.edges.len().max(8) * 4, p.strips.len() * 4));
-        ctx.check_budget(&[
-            (bytes, true),
-            (bytes, false),
-            (ebytes, true),
-            (sbytes, true),
-        ])?;
         let device = &ctx.device;
-        let mask = ctx.tracked(
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("datashader-wgpu select mask"),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            bytes,
-        );
-        let staging = ctx.tracked(
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("datashader-wgpu select staging"),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            bytes,
-        );
-        let poly_bufs = packed.as_ref().map(|p| {
-            let mut edges = p.edges.clone();
-            edges.resize(edges.len().max(8), 0.0);
-            let init = |label, contents: &[u8]| {
-                ctx.tracked(
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents,
-                        usage: wgpu::BufferUsages::STORAGE,
-                    }),
-                    contents.len(),
-                )
-            };
+        run_mask(
+            ctx,
             (
-                init("datashader-wgpu select edges", bytemuck::cast_slice(&edges)),
-                init(
-                    "datashader-wgpu select strips",
-                    bytemuck::cast_slice(&p.strips),
-                ),
-            )
-        });
-
-        // A multiple of the workgroup, so every chunk starts on a mask word.
-        let chunk = CHUNK_POINTS
-            .min(
-                ctx.limits
-                    .max_compute_workgroups_per_dimension
-                    .saturating_mul(WORKGROUP),
-            )
-            .max(WORKGROUP);
-        let nchunks = pts.n.div_ceil(chunk).max(1);
-        let mut uniforms = vec![0u8; nchunks as usize * PARAMS_STRIDE as usize];
-        for i in 0..nchunks {
-            let offset = i * chunk;
-            let p = SelectParams {
-                n: chunk.min(pts.n - offset.min(pts.n)),
-                offset,
-                ..params
-            };
-            let at = i as usize * PARAMS_STRIDE as usize;
-            uniforms[at..at + size_of::<SelectParams>()].copy_from_slice(bytemuck::bytes_of(&p));
-        }
-        let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("datashader-wgpu select params"),
-            contents: &uniforms,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
-        let (edges, strips) = poly_bufs
-            .as_ref()
-            .map_or((&self.placeholder, &self.placeholder), |(e, s)| {
-                (&e.buf, &s.buf)
-            });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("datashader-wgpu select"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &ubuf,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(size_of::<SelectParams>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: pts.x.buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: pts.y.buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: residuals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: edges.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: strips.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: mask.buf.as_entire_binding(),
-                },
-            ],
-        });
-
-        let t0 = now();
-        let mut enc = device.create_command_encoder(&Default::default());
-        enc.clear_buffer(&mask.buf, 0, None);
-        {
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            for i in 0..nchunks {
-                let n = chunk.min(pts.n - (i * chunk).min(pts.n));
-                if n == 0 {
-                    continue;
-                }
-                pass.set_bind_group(0, &bind, &[(i as u64 * PARAMS_STRIDE) as u32]);
-                pass.dispatch_workgroups(n.div_ceil(WORKGROUP), 1, 1);
-            }
-        }
-        ctx.queue.submit([enc.finish()]);
-        ctx.wait().await?;
-        let aggregate_ms = ms(t0);
-        let t1 = now();
-        let mask_words = ctx
-            .read(&mask.buf, &staging.buf, bytes, |w| {
-                w[..words]
-                    .chunks_exact(2)
-                    .map(|p| p[0] as u64 | (p[1] as u64) << 32)
-                    .collect::<Vec<u64>>()
-            })
-            .await?;
-        let sel = Selection::from_words(n, mask_words)?;
-        Ok((
-            sel,
-            Report {
-                aggregate_ms,
-                readback_ms: ms(t1),
-                kernel_ms: None,
+                "datashader-wgpu select mask",
+                "datashader-wgpu select staging",
+            ),
+            pts.n,
+            &[(ebytes, true), (sbytes, true)],
+            pipeline,
+            WORKGROUP,
+            |mask_buf| {
+                let poly_bufs = packed.as_ref().map(|p| {
+                    let mut edges = p.edges.clone();
+                    edges.resize(edges.len().max(8), 0.0);
+                    let init = |label, contents: &[u8]| {
+                        ctx.tracked(
+                            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some(label),
+                                contents,
+                                usage: wgpu::BufferUsages::STORAGE,
+                            }),
+                            contents.len(),
+                        )
+                    };
+                    (
+                        init("datashader-wgpu select edges", bytemuck::cast_slice(&edges)),
+                        init(
+                            "datashader-wgpu select strips",
+                            bytemuck::cast_slice(&p.strips),
+                        ),
+                    )
+                });
+                // A multiple of the workgroup, so every chunk starts on a mask word.
+                let (ubuf, chunk, nchunks) = chunk_uniforms(
+                    ctx,
+                    "datashader-wgpu select params",
+                    pts.n,
+                    WORKGROUP,
+                    |offset, n| SelectParams {
+                        n,
+                        offset,
+                        ..params
+                    },
+                );
+                let residuals = pts.residuals.as_ref().map_or(&ctx.no_residuals, |r| &r.buf);
+                let (edges, strips) = poly_bufs
+                    .as_ref()
+                    .map_or((&self.placeholder, &self.placeholder), |(e, s)| {
+                        (&e.buf, &s.buf)
+                    });
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("datashader-wgpu select"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ubuf,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(size_of::<SelectParams>() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: pts.x.buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: pts.y.buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: residuals.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: edges.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: strips.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: mask_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                ((poly_bufs, ubuf), bind, chunk, nchunks)
             },
-        ))
+        )
+        .await
     }
 
     /// The rows of `pts` whose `column` passes `predicate`, as datashader-core's
@@ -583,134 +465,137 @@ impl Selector {
         else {
             return Ok((Selection::new(n), Report::default()));
         };
-        let words = 2 * n.div_ceil(64);
-        let bytes = words.max(2) * 4;
         let mbytes = members.len().max(1) * 4;
-        ctx.check_budget(&[(bytes, true), (bytes, false), (mbytes, true)])?;
         let device = &ctx.device;
-        let mask = ctx.tracked(
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("datashader-wgpu where mask"),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            bytes,
-        );
-        let staging = ctx.tracked(
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("datashader-wgpu where staging"),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            bytes,
-        );
-        let mut keys = members.clone();
-        keys.resize(keys.len().max(1), 0);
-        let mbuf = ctx.tracked(
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("datashader-wgpu where members"),
-                contents: bytemuck::cast_slice(&keys),
-                usage: wgpu::BufferUsages::STORAGE,
-            }),
-            mbytes,
-        );
-
-        // Each thread covers 32 rows, so a chunk is a multiple of 32 workgroups' rows.
-        let chunk = CHUNK_POINTS
-            .min(
-                ctx.limits
-                    .max_compute_workgroups_per_dimension
-                    .saturating_mul(WORKGROUP * 32),
-            )
-            .max(WORKGROUP * 32);
-        let nchunks = pts.n.div_ceil(chunk).max(1);
-        let mut uniforms = vec![0u8; nchunks as usize * PARAMS_STRIDE as usize];
-        for i in 0..nchunks {
-            let offset = i * chunk;
-            let p = WhereParams {
-                n: chunk.min(pts.n - offset.min(pts.n)),
-                offset,
-                mode,
-                flags: if int { WHERE_FLAG_INT } else { 0 },
-                lo,
-                hi,
-                nmembers: members.len() as u32,
-                _pad: 0,
-            };
-            let at = i as usize * PARAMS_STRIDE as usize;
-            uniforms[at..at + size_of::<WhereParams>()].copy_from_slice(bytemuck::bytes_of(&p));
-        }
-        let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("datashader-wgpu where params"),
-            contents: &uniforms,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("datashader-wgpu where"),
-            layout: &self.where_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &ubuf,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(size_of::<WhereParams>() as u64),
+        run_mask(
+            ctx,
+            (
+                "datashader-wgpu where mask",
+                "datashader-wgpu where staging",
+            ),
+            pts.n,
+            &[(mbytes, true)],
+            &self.where_,
+            WORKGROUP * 32,
+            |mask_buf| {
+                let mut keys = members.clone();
+                keys.resize(keys.len().max(1), 0);
+                let mbuf = ctx.tracked(
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("datashader-wgpu where members"),
+                        contents: bytemuck::cast_slice(&keys),
+                        usage: wgpu::BufferUsages::STORAGE,
                     }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: col.buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: mbuf.buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: mask.buf.as_entire_binding(),
-                },
-            ],
-        });
-
-        let t0 = now();
-        let mut enc = device.create_command_encoder(&Default::default());
-        enc.clear_buffer(&mask.buf, 0, None);
-        {
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.where_);
-            for i in 0..nchunks {
-                let rows = chunk.min(pts.n - (i * chunk).min(pts.n));
-                if rows == 0 {
-                    continue;
-                }
-                pass.set_bind_group(0, &bind, &[(i as u64 * PARAMS_STRIDE) as u32]);
-                pass.dispatch_workgroups(rows.div_ceil(WORKGROUP * 32), 1, 1);
-            }
-        }
-        ctx.queue.submit([enc.finish()]);
-        ctx.wait().await?;
-        let aggregate_ms = ms(t0);
-        let t1 = now();
-        let mask_words = ctx
-            .read(&mask.buf, &staging.buf, bytes, |w| {
-                w[..words]
-                    .chunks_exact(2)
-                    .map(|p| p[0] as u64 | (p[1] as u64) << 32)
-                    .collect::<Vec<u64>>()
-            })
-            .await?;
-        let sel = Selection::from_words(n, mask_words)?;
-        Ok((
-            sel,
-            Report {
-                aggregate_ms,
-                readback_ms: ms(t1),
-                kernel_ms: None,
+                    mbytes,
+                );
+                // Each thread covers 32 rows, so a chunk is a multiple of 32 workgroups' rows.
+                let (ubuf, chunk, nchunks) = chunk_uniforms(
+                    ctx,
+                    "datashader-wgpu where params",
+                    pts.n,
+                    WORKGROUP * 32,
+                    |offset, n| WhereParams {
+                        n,
+                        offset,
+                        mode,
+                        flags: if int { WHERE_FLAG_INT } else { 0 },
+                        lo,
+                        hi,
+                        nmembers: members.len() as u32,
+                        _pad: 0,
+                    },
+                );
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("datashader-wgpu where"),
+                    layout: &self.where_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ubuf,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(size_of::<WhereParams>() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: col.buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: mbuf.buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: mask_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                ((mbuf, ubuf), bind, chunk, nchunks)
             },
-        ))
+        )
+        .await
     }
+}
+
+async fn run_mask<K>(
+    ctx: &Context,
+    labels: (&str, &str),
+    n_points: u32,
+    extra_budget: &[(usize, bool)],
+    pipeline: &wgpu::ComputePipeline,
+    rows_per_group: u32,
+    prepare: impl FnOnce(&wgpu::Buffer) -> (K, wgpu::BindGroup, u32, u32),
+) -> Result<(Selection, Report), Error> {
+    let n = n_points as usize;
+    let words = 2 * n.div_ceil(64);
+    let bytes = words.max(2) * 4;
+    let mut budget = Vec::with_capacity(2 + extra_budget.len());
+    budget.push((bytes, true));
+    budget.push((bytes, false));
+    budget.extend_from_slice(extra_budget);
+    ctx.check_budget(&budget)?;
+    let device = &ctx.device;
+    let mask = ctx.tracked(
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(labels.0),
+            size: bytes as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+        bytes,
+    );
+    let staging = ctx.staging(labels.1, bytes);
+    let (_keep, bind, chunk, nchunks) = prepare(&mask.buf);
+    let t0 = now();
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.clear_buffer(&mask.buf, 0, None);
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        dispatch_chunks(&mut pass, &bind, n_points, chunk, nchunks, rows_per_group);
+    }
+    ctx.queue.submit([enc.finish()]);
+    ctx.wait().await?;
+    let aggregate_ms = ms(t0);
+    let t1 = now();
+    let mask_words = ctx
+        .read(&mask.buf, &staging.buf, bytes, |w| {
+            w[..words]
+                .chunks_exact(2)
+                .map(|p| p[0] as u64 | (p[1] as u64) << 32)
+                .collect::<Vec<u64>>()
+        })
+        .await?;
+    let sel = Selection::from_words(n, mask_words)?;
+    Ok((
+        sel,
+        Report {
+            aggregate_ms,
+            readback_ms: ms(t1),
+            kernel_ms: None,
+        },
+    ))
 }

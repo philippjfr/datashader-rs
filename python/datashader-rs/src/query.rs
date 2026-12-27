@@ -43,8 +43,8 @@ macro_rules! columns {
                     }
                 )*
                 Err(PyTypeError::new_err(format!(
-                    "column {name:?} must be a 1D array of float32, float64, int8, int16, \
-                     int32, int64, uint8, uint16, uint32 or uint64"
+                    "column {name:?} must be {}",
+                    crate::stats::DTYPES
                 )))
             }
 
@@ -70,10 +70,6 @@ fn part<'py>(q: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
         .map_err(|_| PyTypeError::new_err("a query part must be a dict"))
 }
 
-fn get<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
-    d.get_item(key)
-}
-
 fn items<'py>(v: &Bound<'py, PyAny>, key: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
     if !(v.is_instance_of::<PyList>() || v.is_instance_of::<PyTuple>()) {
         return Err(PyTypeError::new_err(format!(
@@ -90,16 +86,16 @@ fn column_names(q: &Bound<'_, PyAny>, out: &mut Vec<String>, depth: usize) -> Py
     }
     let d = part(q)?;
     for key in ["and", "or"] {
-        if let Some(v) = get(&d, key)? {
+        if let Some(v) = d.get_item(key)? {
             for p in items(&v, key)? {
                 column_names(&p, out, depth + 1)?;
             }
         }
     }
-    if let Some(v) = get(&d, "not")? {
+    if let Some(v) = d.get_item("not")? {
         column_names(&v, out, depth + 1)?;
     }
-    if let Some(v) = get(&d, "where")? {
+    if let Some(v) = d.get_item("where")? {
         out.push(v.extract()?);
     }
     Ok(())
@@ -109,7 +105,7 @@ fn polygon(d: &Bound<'_, PyDict>, v: &Bound<'_, PyAny>) -> PyResult<Polygon> {
     // A flat list of interleaved coordinates with optional ring offsets, as datashader-js
     // takes it, or the nested rings SpatialIndex.select_polygon takes.
     if let Ok(coords) = v.extract::<Vec<f64>>() {
-        let offsets = match get(d, "ringOffsets")?.or(get(d, "ring_offsets")?) {
+        let offsets = match d.get_item("ringOffsets")?.or(d.get_item("ring_offsets")?) {
             Some(o) if !o.is_none() => o.extract::<Vec<u32>>()?,
             _ => Vec::new(),
         };
@@ -122,7 +118,7 @@ fn polygon(d: &Bound<'_, PyDict>, v: &Bound<'_, PyAny>) -> PyResult<Polygon> {
 
 fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<Query> {
     let d = part(q)?;
-    if let Some(v) = get(&d, "and")? {
+    if let Some(v) = d.get_item("and")? {
         let parts = items(&v, "and")?;
         return Ok(Query::And(
             parts
@@ -131,7 +127,7 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
                 .collect::<PyResult<_>>()?,
         ));
     }
-    if let Some(v) = get(&d, "or")? {
+    if let Some(v) = d.get_item("or")? {
         let parts = items(&v, "or")?;
         return Ok(Query::Or(
             parts
@@ -140,37 +136,38 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
                 .collect::<PyResult<_>>()?,
         ));
     }
-    if let Some(v) = get(&d, "not")? {
+    if let Some(v) = d.get_item("not")? {
         return Ok(Query::Not(Box::new(parse(&v, cols)?)));
     }
-    if let Some(v) = get(&d, "rows")? {
+    if let Some(v) = d.get_item("rows")? {
         let rows = v
             .extract::<PyRef<'_, Selection>>()
             .map_err(|_| PyTypeError::new_err("\"rows\" takes a datashader_rs.Selection"))?;
         return Ok(Query::Rows(rows.0.clone()));
     }
-    if let Some(v) = get(&d, "box")? {
+    if let Some(v) = d.get_item("box")? {
         let [x0, x1, y0, y1] = v
             .extract::<[f64; 4]>()
             .map_err(|_| PyValueError::new_err("\"box\" takes [x_min, x_max, y_min, y_max]"))?;
         return Ok(Query::Within(Shape::Box(Rect::new(x0, y0, x1, y1))));
     }
-    if let Some(v) = get(&d, "radius")? {
+    if let Some(v) = d.get_item("radius")? {
         let [cx, cy, r] = v
             .extract::<[f64; 3]>()
             .map_err(|_| PyValueError::new_err("\"radius\" takes [cx, cy, r]"))?;
         let c = Circle::new(cx, cy, r).map_err(value_error)?;
         return Ok(Query::Within(Shape::Radius(c)));
     }
-    if let Some(v) = get(&d, "polygon")? {
+    if let Some(v) = d.get_item("polygon")? {
         return Ok(Query::Within(Shape::Polygon(Box::new(polygon(&d, &v)?))));
     }
-    if let Some(v) = get(&d, "where")? {
+    if let Some(v) = d.get_item("where")? {
         let column: String = v.extract()?;
-        let op: String = get(&d, "op")?
+        let op: String = d
+            .get_item("op")?
             .ok_or_else(|| PyValueError::new_err("a \"where\" part needs an \"op\""))?
             .extract()?;
-        let args = match get(&d, "args")? {
+        let args = match d.get_item("args")? {
             Some(a) if !a.is_none() => a
                 .try_iter()?
                 .map(|a| Arg::extract(&a?))
@@ -220,6 +217,15 @@ pub fn query(
     names.sort();
     names.dedup();
     let np = py.import("numpy")?;
+    enum BoundCoords<'py> {
+        F32(PyReadonlyArray1<'py, f32>, PyReadonlyArray1<'py, f32>),
+        F64(PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>),
+    }
+    let coords = index.as_ref().map(|ix| match &ix.coords {
+        Coords::F32(x, y) => BoundCoords::F32(x.bind(py).readonly(), y.bind(py).readonly()),
+        Coords::F64(x, y) => BoundCoords::F64(x.bind(py).readonly(), y.bind(py).readonly()),
+    });
+    let (mut need_x, mut need_y) = (false, false);
     let mut cols = BTreeMap::new();
     for name in names {
         let found = match columns {
@@ -230,30 +236,16 @@ pub fn query(
             },
             None => None,
         };
-        let col = match (found, &index, name.as_str()) {
-            (Some(a), _, _) => Column::from_array(&name, &a)?,
-            (None, Some(ix), axis @ ("x" | "y")) => {
-                let pick = |a: usize| match &ix.coords {
-                    Coords::F32(x, y) => Column::F32([x, y][a].bind(py).readonly()),
-                    Coords::F64(x, y) => Column::F64([x, y][a].bind(py).readonly()),
-                };
-                pick(usize::from(axis == "y"))
+        match (found, &coords, name.as_str()) {
+            (Some(a), _, _) => {
+                cols.insert(name.clone(), Column::from_array(&name, &a)?);
             }
+            (None, Some(_), "x") => need_x = true,
+            (None, Some(_), "y") => need_y = true,
             _ => return Err(PyKeyError::new_err(format!("no column {name:?} to test"))),
-        };
-        cols.insert(name, col);
+        }
     }
 
-    let coords = index.as_ref().map(|ix| match &ix.coords {
-        Coords::F32(x, y) => (
-            Column::F32(x.bind(py).readonly()),
-            Column::F32(y.bind(py).readonly()),
-        ),
-        Coords::F64(x, y) => (
-            Column::F64(x.bind(py).readonly()),
-            Column::F64(y.bind(py).readonly()),
-        ),
-    });
     let len = match (&index, cols.values().next()) {
         (Some(ix), _) => ix.index.len(),
         (None, Some(c)) => c.as_ref()?.len(),
@@ -269,13 +261,25 @@ pub fn query(
     for (name, col) in &cols {
         table = table.column(name, col.as_ref()?).map_err(value_error)?;
     }
-    if let (Some(ix), Some((x, y))) = (&index, &coords) {
-        table = match (x.as_ref()?, y.as_ref()?) {
-            (ColumnRef::F32(x), ColumnRef::F32(y)) => table.coords(x, y, &ix.index),
-            (ColumnRef::F64(x), ColumnRef::F64(y)) => table.coords(x, y, &ix.index),
-            _ => unreachable!("an index holds two coordinate arrays of one type"),
+    if let (Some(ix), Some(c)) = (&index, &coords) {
+        let (rx, ry) = match c {
+            BoundCoords::F32(x, y) => {
+                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+                table = table.coords(xs, ys, &ix.index).map_err(value_error)?;
+                (ColumnRef::F32(xs), ColumnRef::F32(ys))
+            }
+            BoundCoords::F64(x, y) => {
+                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+                table = table.coords(xs, ys, &ix.index).map_err(value_error)?;
+                (ColumnRef::F64(xs), ColumnRef::F64(ys))
+            }
+        };
+        if need_x {
+            table = table.column("x", rx).map_err(value_error)?;
         }
-        .map_err(value_error)?;
+        if need_y {
+            table = table.column("y", ry).map_err(value_error)?;
+        }
     }
     let sel = py
         .detach(|| q.evaluate(&table, parallel))

@@ -1,14 +1,14 @@
 //! `Pyramid`: datashader-core's aggregate pyramid.
 
 use datashader_core::pyramid::{Pyramid as CorePyramid, PyramidKind};
-use datashader_core::{Options, Output};
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
+use datashader_core::Options;
+use numpy::PyReadonlyArray1;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::columns::{with_floats, Column};
-use crate::value_error;
+use crate::{grid_to_numpy, value_error};
 
 /// The whole dataset aggregated once onto a fine square grid and pooled 2x2 into every
 /// coarser level, so that the aggregate of a wide view is a copy of cells.
@@ -22,13 +22,7 @@ use crate::value_error;
 /// Every level equals ``points_aggregate`` or ``points_count_cat`` on that level's canvas:
 /// bit for bit for counts, min and max, up to summation order for sum and mean.
 #[pyclass(module = "datashader_rs", frozen)]
-pub struct Pyramid(CorePyramid);
-
-impl Pyramid {
-    pub(crate) fn from_core(p: CorePyramid) -> Self {
-        Self(p)
-    }
-}
+pub struct Pyramid(pub(crate) CorePyramid);
 
 #[pymethods]
 impl Pyramid {
@@ -135,10 +129,7 @@ impl Pyramid {
         } else {
             vec![f.height, f.width]
         };
-        let data = match f.data {
-            Output::U32(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
-            Output::F64(v) => PyArray1::from_vec(py, v).reshape(shape)?.into_any(),
-        };
+        let data = grid_to_numpy(py, f.data, shape)?;
         let out = PyDict::new(py);
         out.set_item("data", data)?;
         out.set_item("x_range", f.x_range)?;

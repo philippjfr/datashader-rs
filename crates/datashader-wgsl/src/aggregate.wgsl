@@ -69,23 +69,11 @@ const ORDER: u32 = 128u;
 // point() returns the row, which indexes vs, codes and mask.
 var<private> pc: u32;
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 const SKIP: u32 = 0xFFFFFFFFu;
 const SUM_STRIDE: u32 = 5u;
 const MISSING: u32 = 0xFFFFu;
 const TILE_SHIFT: u32 = 8u;
-
-// Order-preserving float -> u32 key: unsigned comparison of keys matches float comparison.
-fn f2key(f: f32) -> u32 {
-  let b = bitcast<u32>(f);
-  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
-}
-
-// `v != v` is not a reliable NaN test: compilers may assume floats are never NaN and fold it
-// away (NVIDIA's Vulkan driver does), so test the bits.
-fn is_nan(v: f32) -> bool {
-  return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
-}
 
 fn is_inf(v: f32) -> bool {
   return (bitcast<u32>(v) & 0x7fffffffu) == 0x7f800000u;
@@ -321,7 +309,7 @@ fn sum_fixed(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
 // as f32 bits, scratch.
 const PRED_SCRATCH: u32 = 3u;
 const ENT_SCRATCH: u32 = 2u;
-const SUMMARY_ENTROPY_SCALE: f32 = 4095.0;
+const ENTROPY_SCALE: u32 = 4095u;
 
 // The cell of this thread's point, or SKIP; n is the cells of the canvas.
 fn summary_cell(gid: vec3<u32>, nw: vec3<u32>, n: u32) -> u32 {
@@ -377,16 +365,16 @@ fn ent_merge(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
 }
 
 // Index of a one-thread-per-cell dispatch, or SKIP past the canvas.
-fn summary_index(gid: vec3<u32>, nw: vec3<u32>, planes: u32) -> u32 {
+fn summary_index(gid: vec3<u32>, nw: vec3<u32>) -> u32 {
   let i = gid.y * nw.x * WORKGROUP + gid.x;
   let n = P.width * P.height;
-  if (i >= n || (planes - 1u) * n + i >= arrayLength(&out)) { return SKIP; }
+  if (i >= n || n + i >= arrayLength(&out)) { return SKIP; }
   return i;
 }
 
 @compute @workgroup_size(WORKGROUP)
 fn pred_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = summary_index(gid, nw, 2u);
+  let i = summary_index(gid, nw);
   if (i == SKIP) { return; }
   let n = P.width * P.height;
   atomicStore(&out[n + i], atomicLoad(&out[i]) - atomicLoad(&out[n + i]));
@@ -394,13 +382,13 @@ fn pred_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
 
 @compute @workgroup_size(WORKGROUP)
 fn ent_finish(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let i = summary_index(gid, nw, 2u);
+  let i = summary_index(gid, nw);
   if (i == SKIP) { return; }
   let n = P.width * P.height;
   var e = 0.0;
   if (P.ncat >= 2u) {
     e = clamp(bitcast<f32>(atomicLoad(&out[n + i])) / log(f32(P.ncat)), 0.0, 1.0);
   }
-  let q = u32(floor(e * SUMMARY_ENTROPY_SCALE + 0.5));
+  let q = u32(floor(e * f32(ENTROPY_SCALE) + 0.5));
   atomicStore(&out[n + i], select(0u, q, atomicLoad(&out[i]) != 0u));
 }

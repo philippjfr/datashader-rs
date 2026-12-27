@@ -5,22 +5,14 @@
 //! `i >> 5` is row `i`, byte for byte the little-endian `u64` words of datashader-core's
 //! selection bitmask.
 
-use datashader_core::index::{words_for, Circle, Polygon, Rect, Region};
-use datashader_core::{Float, GridIndex};
+use datashader_core::index::{words_for, Circle, Polygon, Rect, Region, DEFAULT_POINTS_PER_CELL};
+use datashader_core::GridIndex;
 use js_sys::Uint32Array;
 use wasm_bindgen::prelude::*;
 
-use crate::{core_err, js_err, num, to_usize, Coords, Points};
-
-fn query_err(e: datashader_core::Error) -> String {
-    match e {
-        datashader_core::Error::InvalidQuery(msg) => msg,
-        e => core_err(e),
-    }
-}
+use crate::{core_err, halves_to_words, js_err, num, to_usize, Coords, Points};
 
 impl Points {
-    /// Builds the index if there is none.
     pub fn ensure_index(&mut self) -> Result<&GridIndex, String> {
         if self.index.is_none() {
             self.rebuild_index(None)?;
@@ -30,10 +22,18 @@ impl Points {
 
     pub fn rebuild_index(&mut self, cells: Option<usize>) -> Result<(), String> {
         let index = match &self.coords {
-            Coords::F32(c) => build(&c.x, &c.y, cells),
-            Coords::F64(c) => build(&c.x, &c.y, cells),
+            Coords::F32(c) => GridIndex::with_cells(
+                &c.x,
+                &c.y,
+                cells.unwrap_or(c.x.len() / DEFAULT_POINTS_PER_CELL),
+            ),
+            Coords::F64(c) => GridIndex::with_cells(
+                &c.x,
+                &c.y,
+                cells.unwrap_or(c.x.len() / DEFAULT_POINTS_PER_CELL),
+            ),
         }
-        .map_err(query_err)?;
+        .map_err(core_err)?;
         self.index = Some(index);
         Ok(())
     }
@@ -46,7 +46,7 @@ impl Points {
             Coords::F32(c) => index.select(&c.x, &c.y, region, words),
             Coords::F64(c) => index.select(&c.x, &c.y, region, words),
         }
-        .map_err(query_err)
+        .map_err(core_err)
     }
 
     /// A box in absolute coordinates, bounds included.
@@ -61,20 +61,17 @@ impl Points {
 
     /// A polygon from interleaved absolute coordinates and GeoArrow ring offsets.
     pub fn polygon_region(&self, coords: &[f64], ring_offsets: &[u32]) -> Result<Polygon, String> {
-        let rel: Vec<f64> = coords
-            .chunks(2)
-            .flat_map(|p| match p {
-                [x, y] => [x - self.origin_x, y - self.origin_y],
-                _ => [f64::NAN, f64::NAN],
-            })
-            .collect();
         if !coords.len().is_multiple_of(2) {
             return Err(format!(
                 "polygon coordinates have odd length {}",
                 coords.len()
             ));
         }
-        Polygon::from_interleaved(&rel, ring_offsets).map_err(query_err)
+        let rel: Vec<f64> = coords
+            .chunks_exact(2)
+            .flat_map(|p| [p[0] - self.origin_x, p[1] - self.origin_y])
+            .collect();
+        Polygon::from_interleaved(&rel, ring_offsets).map_err(core_err)
     }
 
     pub fn circle_region(&self, cx: f64, cy: f64, r: f64) -> Result<Circle, String> {
@@ -118,8 +115,7 @@ impl Points {
         out: Option<Uint32Array>,
     ) -> Result<Uint32Array, JsError> {
         let nwords = words_for(self.len);
-        let mut words = vec![0u64; nwords];
-        if let Some(out) = &out {
+        let mut words = if let Some(out) = &out {
             if out.length() as usize != 2 * nwords {
                 return Err(js_err(format!(
                     "out has length {}, expected {} for {} points",
@@ -130,10 +126,10 @@ impl Points {
             }
             let mut halves = vec![0u32; 2 * nwords];
             out.copy_to(&mut halves);
-            for (w, h) in words.iter_mut().zip(halves.chunks_exact(2)) {
-                *w = h[0] as u64 | (h[1] as u64) << 32;
-            }
-        }
+            halves_to_words(&halves)
+        } else {
+            vec![0u64; nwords]
+        };
         self.select_into(region, &mut words).map_err(js_err)?;
         let halves: Vec<u32> = words
             .iter()
@@ -142,17 +138,6 @@ impl Points {
         let out = out.unwrap_or_else(|| Uint32Array::new_with_length(halves.len() as u32));
         out.copy_from(&halves);
         Ok(out)
-    }
-}
-
-fn build<T: Float>(
-    x: &[T],
-    y: &[T],
-    cells: Option<usize>,
-) -> Result<GridIndex, datashader_core::Error> {
-    match cells {
-        Some(c) => GridIndex::with_cells(x, y, c),
-        None => GridIndex::new(x, y),
     }
 }
 

@@ -1,35 +1,46 @@
 //! Statistics over the rows of a `Selection`: `column_stats`, `category_counts`,
-//! `histogram`, `quantiles` and `column_percentile_span`. The per-pixel aggregates are the `selection` argument of `points_aggregate`
+//! `histogram`, `quantiles` and `column_percentile_span`, plus `histogram_bins` (unselected
+//! column binning). The per-pixel aggregates are the `selection` argument of `points_aggregate`
 //! and `points_count_cat`.
 
 use datashader_core::selection as core;
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
-use pyo3::exceptions::PyTypeError;
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::selection::Selection;
 use crate::value_error;
 
-const DTYPES: &str = "a 1D array of float32, float64, int8, int16, int32, int64, uint8, \
-                      uint16, uint32 or uint64";
+pub(crate) const DTYPES: &str = "a 1D array of float32, float64, int8, int16, int32, int64, \
+                                 uint8, uint16, uint32 or uint64";
 
-/// Evaluates `$body` with `$v` bound to the contiguous slice of `$values` for its dtype.
+/// Evaluates `$body` with `$v` bound to the contiguous slice of `$values` for its dtype,
+/// or with `readonly` binds the `PyReadonlyArray1` before calling `as_slice()`.
 macro_rules! with_column {
-    ($name:literal, $values:expr, |$v:ident| $body:expr) => {
+    (readonly $name:literal, $values:expr, |$ro:ident| $body:expr) => {
         (|| {
-            with_column!(@try $values, $v, $body, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
-            Err(PyTypeError::new_err(format!("{} must be {DTYPES}", $name)))
+            $crate::stats::with_column!(@try $values, $ro, $body, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
+            Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "{} must be {}",
+                $name,
+                $crate::stats::DTYPES
+            )))
         })()
     };
-    (@try $values:expr, $v:ident, $body:expr, $($t:ty),*) => {$(
-        if let Ok(a) = $values.cast::<PyArray1<$t>>() {
-            let ro = a.readonly();
+    ($name:literal, $values:expr, |$v:ident| $body:expr) => {
+        $crate::stats::with_column!(readonly $name, $values, |ro| {
             let $v = ro.as_slice()?;
+            $body
+        })
+    };
+    (@try $values:expr, $ro:ident, $body:expr, $($t:ty),*) => {$(
+        if let Ok(a) = $values.cast::<numpy::PyArray1<$t>>() {
+            let $ro = numpy::PyArrayMethods::readonly(a);
             return $body;
         }
     )*};
 }
+pub(crate) use with_column;
 
 /// Summary of ``values`` over the selected rows: a dict with ``count`` (selected non-NaN
 /// values), ``nan_count``, ``sum``, ``mean``, ``min`` and ``max``. Mean, min and max are NaN

@@ -15,6 +15,7 @@
 
 const HIST_BINS = 65536;
 const WG = 256;
+const ENTROPY_SCALE: u32 = 4095u;
 
 struct SP {
   n: u32,           // cells
@@ -73,14 +74,6 @@ const PCT_KEY = 12u;    // [4] key of each rank: lo prev, lo next, hi prev, hi n
 const PCT_SPAN = 16u;   // [2] f32 bits of the span
 const PCT_VALID = 18u;  // 1 when the span is finite with lo <= hi
 const SHADE_STATS_LEN = 20u; // u32 words of the stats buffer
-
-fn f2key(f: f32) -> u32 {
-  let b = bitcast<u32>(f);
-  return select(b ^ 0x80000000u, ~b, (b & 0x80000000u) != 0u);
-}
-fn key2f(k: u32) -> f32 {
-  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
-}
 
 // Raw value of cell i as f32 and whether it is masked (empty).
 fn is_masked(i: u32) -> bool {
@@ -438,14 +431,16 @@ fn pct_finish() {
 
 // Pass 4: shade each pixel. Row 0 of the aggregate (y_min) is drawn at the bottom.
 
+fn unpack_rgb(p: u32) -> vec3<f32> {
+  return vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+}
+
 fn lut_color(t: f32) -> vec3<f32> {
   let pos = clamp(t, 0.0, 1.0) * 255.0;
   let k = min(u32(floor(pos)), 254u);
   let w = pos - f32(k);
-  let a = lut[k];
-  let b = lut[k + 1u];
-  let ca = vec3<f32>(f32(a & 255u), f32((a >> 8u) & 255u), f32((a >> 16u) & 255u));
-  let cb = vec3<f32>(f32(b & 255u), f32((b >> 8u) & 255u), f32((b >> 16u) & 255u));
+  let ca = unpack_rgb(lut[k]);
+  let cb = unpack_rgb(lut[k + 1u]);
   return (ca + (cb - ca) * w) / 255.0;
 }
 
@@ -469,7 +464,6 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn cat_count(j: u32) -> u32 { return bitcast<u32>(agg_f[j]); }
 fn cat_len() -> u32 { return arrayLength(&agg_f); }
-fn ckey_at(k: u32) -> u32 { return lut[k]; }
 
 // Totals pass: one thread per cell sums its ncat counts. Loop bounded by ncat (<= 256).
 
@@ -535,10 +529,10 @@ fn cat_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (j >= cat_len()) { break; }
     // Explicit baseline clips negatives to 0 like datashader.
     let c = max(f32(cat_count(j)) - baseline, 0.0);
-    let p = ckey_at(k);
-    acc = acc + c * vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+    let col = unpack_rgb(lut[k]);
+    acc = acc + c * col;
     wsum = wsum + c;
-    pacc = pacc + vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+    pacc = pacc + col;
   }
   // Datashader casts rgb_sum / color_total to uint8 (truncation). Pixels whose weights all
   // vanish after the baseline fall back to the mean colour of the categories.
@@ -648,7 +642,7 @@ fn light_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (SP_.shading == 4u) {
       // Summary plane: the entropy in 12 bits.
       let q = select(0u, cat_count(SP_.n + i), SP_.n + i < cat_len());
-      e = f32(min(q, 4095u)) / 4095.0;
+      e = f32(min(q, ENTROPY_SCALE)) / f32(ENTROPY_SCALE);
     } else {
       var h = 0.0;
       let n = f32(total);

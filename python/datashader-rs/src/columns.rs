@@ -3,12 +3,29 @@
 use std::borrow::Cow;
 
 use datashader_core::arrow::{read_ipc, DataType};
-use numpy::{PyReadonlyArray1, PyUntypedArrayMethods};
+use numpy::{
+    ndarray::Dimension, PyReadonlyArray, PyReadonlyArray1, PyReadonlyArray3, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::value_error;
+
+/// The array's data, copied only when it is not C-contiguous.
+pub(crate) fn slice<'a, T: numpy::Element + Copy, D: Dimension>(
+    a: &'a PyReadonlyArray<'_, T, D>,
+) -> Cow<'a, [T]> {
+    match a.is_c_contiguous().then(|| a.as_slice().ok()).flatten() {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(a.as_array().iter().copied().collect()),
+    }
+}
+
+pub(crate) fn grid3<'a>(counts: &'a PyReadonlyArray3<'_, u32>) -> ([usize; 3], Cow<'a, [u32]>) {
+    let shape = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
+    (shape, slice(counts))
+}
 
 pub(crate) enum Column<'py> {
     F32(PyReadonlyArray1<'py, f32>),

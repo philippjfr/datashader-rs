@@ -2,8 +2,6 @@
 //! coarse parent of each fine category (`label_parents`), from datashader-core's
 //! `cluster_labels`. Placement needs measured text and stays in the browser.
 
-use std::borrow::Cow;
-
 use datashader_core::cluster_labels::{self as core, CategoryCounts, LabelOptions, PreviousAnchor};
 use numpy::{
     PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods,
@@ -12,16 +10,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::columns::grid3;
 use crate::value_error;
-
-fn grid<'a>(counts: &'a PyReadonlyArray3<'_, u32>) -> ([usize; 3], Cow<'a, [u32]>) {
-    let shape = <[usize; 3]>::try_from(counts.shape()).expect("3-d array");
-    let data = match counts.as_slice() {
-        Ok(s) => Cow::Borrowed(s),
-        Err(_) => Cow::Owned(counts.as_array().iter().copied().collect()),
-    };
-    (shape, data)
-}
 
 /// Anchors for labelling the categories of a ``(height, width, ncat)`` uint32 count grid (a
 /// coarse ``points_count_cat`` of the view), most rows first, as a dict of 1D arrays:
@@ -63,7 +53,7 @@ pub fn cluster_label_anchors<'py>(
         min_purity,
         fine_coverage,
     };
-    let ([h, w, k], data) = grid(&counts);
+    let ([h, w, k], data) = grid3(&counts);
     let coarse = CategoryCounts::new(&data, w, h, k).map_err(value_error)?;
     let prev: Vec<PreviousAnchor> = match &previous {
         None => Vec::new(),
@@ -88,7 +78,7 @@ pub fn cluster_label_anchors<'py>(
     let anchors = match (&fine, &parents) {
         (None, None) => py.detach(|| core::anchors(coarse, &options, &prev)),
         (Some(fine), Some(parents)) => {
-            let ([fh, fw, fk], fdata) = grid(fine);
+            let ([fh, fw, fk], fdata) = grid3(fine);
             let fine = CategoryCounts::new(&fdata, fw, fh, fk).map_err(value_error)?;
             let parents = parents.as_slice()?;
             py.detach(|| core::hierarchical_anchors(coarse, fine, parents, &options, &prev))

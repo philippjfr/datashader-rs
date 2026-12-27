@@ -6,7 +6,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::selection::Selection;
-use crate::{core_err, js_err, Points};
+use crate::{err, js_err, Points};
 
 /// A row permutation that sorts points by Morton-ordered grid cell, so spatial selections
 /// over the reordered rows are a few long runs and `Selection.encode()` stays small. Sorted
@@ -19,7 +19,7 @@ pub struct RowOrder(CoreOrder);
 macro_rules! gather {
     ($order:expr, $values:expr, $($arr:ty),*) => {$(
         if let Some(a) = $values.dyn_ref::<$arr>() {
-            let out = $order.apply(&a.to_vec()).map_err(|e| js_err(core_err(e)))?;
+            let out = $order.apply(&a.to_vec()).map_err(err)?;
             return Ok(<$arr>::from(&out[..]).into());
         }
     )*};
@@ -33,9 +33,7 @@ impl RowOrder {
     pub fn from_order(
         #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] order: Vec<u32>,
     ) -> Result<RowOrder, JsError> {
-        CoreOrder::from_order(order)
-            .map(Self)
-            .map_err(|e| js_err(core_err(e)))
+        CoreOrder::from_order(order).map(Self).map_err(err)
     }
 
     #[wasm_bindgen(getter)]
@@ -82,19 +80,13 @@ impl RowOrder {
     /// A selection over sorted rows as the same rows in original numbering.
     #[wasm_bindgen(js_name = toOriginal)]
     pub fn to_original(&self, selection: &Selection) -> Result<Selection, JsError> {
-        self.0
-            .to_original(&selection.0)
-            .map(Selection)
-            .map_err(|e| js_err(core_err(e)))
+        self.0.to_original(&selection.0).map(Selection).map_err(err)
     }
 
     /// A selection over original rows as the same rows in sorted numbering.
     #[wasm_bindgen(js_name = toSorted)]
     pub fn to_sorted(&self, selection: &Selection) -> Result<Selection, JsError> {
-        self.0
-            .to_sorted(&selection.0)
-            .map(Selection)
-            .map_err(|e| js_err(core_err(e)))
+        self.0.to_sorted(&selection.0).map(Selection).map_err(err)
     }
 }
 

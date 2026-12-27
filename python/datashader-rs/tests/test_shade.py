@@ -253,6 +253,12 @@ def test_rgb():
     with pytest.raises(ValueError):
         tf.rgb("notacolor")
 
+    class ReversedIterTuple(tuple):
+        def __iter__(self):
+            return reversed(super().__iter__())
+
+    assert tf.rgb(ReversedIterTuple((255, 0, 0))) == (255, 0, 0)
+
 
 def test_errors():
     a = canvas_aggs()["count"]
@@ -268,6 +274,17 @@ def test_errors():
         tf.spread(a, how="over")
     with pytest.raises(ValueError, match="threshold"):
         tf.dynspread(a, threshold=2)
+
+
+def test_native_shade_rejects_rank_before_copy():
+    from datashader_rs._native import _tf
+
+    with pytest.raises(ValueError, match="agg must be 2D"):
+        _tf.shade(np.broadcast_to(np.uint32(1), (2, 2, 2)), "red")
+    if int(np.__version__.split(".")[0]) >= 2:
+        x = np.broadcast_to(np.float64(1), (1,) * 32 + (2,))
+        with pytest.raises(ValueError, match="agg must be 2D"):
+            _tf.shade(x, "red")
 
 
 def test_infinite_values():

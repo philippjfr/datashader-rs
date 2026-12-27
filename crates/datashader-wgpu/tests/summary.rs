@@ -80,3 +80,11 @@ fn summary_refuses_too_many_categories() {
         "{r:?}"
     );
 }
+
+#[test]
+fn entropy_scale_matches_core() {
+    assert_eq!(
+        datashader_wgsl::ENTROPY_SCALE,
+        datashader_core::mixing::ENTROPY_SCALE
+    );
+}

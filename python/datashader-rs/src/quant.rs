@@ -2,7 +2,7 @@
 //! a point and serve full-precision tiles on deep zoom.
 
 use datashader_core::quant::{self, Quantized as CoreQuantized};
-use datashader_core::{Canvas, Options};
+use datashader_core::{Canvas, Float, Grid, Options, Reduction};
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -160,49 +160,66 @@ impl Quantized {
             Options::serial()
         };
         let grid = match values {
-            None => py.detach(|| quant::aggregate::<f32>(red, &self.0, None, &canvas, &opts)),
+            None => py
+                .detach(|| quant::aggregate::<f32>(red, &self.0, None, &canvas, &opts))
+                .map_err(value_error)?,
             Some(v) => {
-                if let Ok(a) = v.extract::<PyReadonlyArray1<'py, f32>>() {
-                    let s = a.as_slice()?;
-                    py.detach(|| quant::aggregate(red, &self.0, Some(s), &canvas, &opts))
-                } else if let Ok(a) = v.extract::<PyReadonlyArray1<'py, f64>>() {
-                    let s = a.as_slice()?;
-                    py.detach(|| quant::aggregate(red, &self.0, Some(s), &canvas, &opts))
+                if let Some(res) = try_aggregate::<f32>(py, red, &self.0, v, &canvas, &opts) {
+                    res?
+                } else if let Some(res) = try_aggregate::<f64>(py, red, &self.0, v, &canvas, &opts)
+                {
+                    res?
                 } else {
                     return Err(PyTypeError::new_err(
                         "values must be a contiguous 1D float32 or float64 array",
                     ));
                 }
             }
-        }
-        .map_err(value_error)?;
+        };
         let shape = grid.shape();
         grid_to_numpy(py, grid.data, shape)
     }
 }
 
+fn try_aggregate<T: Float + numpy::Element>(
+    py: Python<'_>,
+    red: Reduction,
+    q: &CoreQuantized,
+    v: &Bound<'_, PyAny>,
+    canvas: &Canvas,
+    opts: &Options,
+) -> Option<PyResult<Grid>> {
+    let a = v.extract::<PyReadonlyArray1<'_, T>>().ok()?;
+    Some((|| {
+        let s = a.as_slice()?;
+        py.detach(|| quant::aggregate(red, q, Some(s), canvas, opts))
+            .map_err(value_error)
+    })())
+}
+
+fn try_quantize<T: Float + numpy::Element>(
+    py: Python<'_>,
+    x: &Bound<'_, PyAny>,
+    y: &Bound<'_, PyAny>,
+) -> Option<PyResult<Quantized>> {
+    let x = x.extract::<PyReadonlyArray1<'_, T>>().ok()?;
+    let y = y.extract::<PyReadonlyArray1<'_, T>>().ok()?;
+    Some((|| {
+        let (xs, ys) = (x.as_slice()?, y.as_slice()?);
+        py.detach(|| quant::quantize(xs, ys))
+            .map(Quantized)
+            .map_err(value_error)
+    })())
+}
+
 /// Quantize ``x`` and ``y`` (contiguous float32 or float64 arrays) to 16 bits per axis.
 #[pyfunction]
 pub fn quantize(py: Python<'_>, x: &Bound<'_, PyAny>, y: &Bound<'_, PyAny>) -> PyResult<Quantized> {
-    if let (Ok(x), Ok(y)) = (
-        x.extract::<PyReadonlyArray1<'_, f64>>(),
-        y.extract::<PyReadonlyArray1<'_, f64>>(),
-    ) {
-        let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-        return py
-            .detach(|| quant::quantize(xs, ys))
-            .map(Quantized)
-            .map_err(value_error);
+    if let Some(res) = try_quantize::<f64>(py, x, y) {
+        return res;
     }
-    if let (Ok(x), Ok(y)) = (
-        x.extract::<PyReadonlyArray1<'_, f32>>(),
-        y.extract::<PyReadonlyArray1<'_, f32>>(),
-    ) {
-        let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-        return py
-            .detach(|| quant::quantize(xs, ys))
-            .map(Quantized)
-            .map_err(value_error);
+    if let Some(res) = try_quantize::<f32>(py, x, y) {
+        return res;
     }
     Err(PyTypeError::new_err(
         "x and y must be contiguous 1D arrays, both float32 or both float64",
