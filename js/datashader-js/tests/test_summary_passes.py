@@ -4,7 +4,7 @@ the summary of the count_cat aggregate on every backend, and shaded like it."""
 import numpy as np
 import pytest
 
-from conftest import enable_wasm, enable_worker
+from conftest import enable_wasm, enable_worker, nan_to_null
 
 W, H = 48, 32
 SHADINGS = {"predominance": "predominance", "entropy_count": "entropy"}
@@ -100,11 +100,10 @@ RUN_JS = """async ({backend, x, y, c, ncat, w, h, cells, gpu}) => {
 
 def run(page, backend, ncat, cells):
     x, y, c = dataset(ncat)
-    enc = lambda a: [None if np.isnan(t) else float(t) for t in a]  # noqa: E731
     args = dict(
         backend=backend,
-        x=enc(x),
-        y=enc(y),
+        x=nan_to_null(x),
+        y=nan_to_null(y),
         c=c.tolist(),
         ncat=ncat,
         w=W,

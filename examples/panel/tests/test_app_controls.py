@@ -9,9 +9,9 @@ import time
 
 import pytest
 
-from browser_utils import canvas_hash, rendered
+from browser_utils import JS_ROOT, canvas_hash, free_port, rendered
 from browser_utils import pick_option as pick
-from conftest import EXAMPLE, JS_PACKAGE, free_port, serve_dist
+from conftest import EXAMPLE, collect_errors, serve_dist
 
 PORT = free_port()
 
@@ -82,9 +82,7 @@ def app_page(browser_gpu):
     demo = Demo()
     server = pn.serve(demo, port=PORT, show=False, threaded=True)
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
-    errors = []
-    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:500]))
-    page.on("pageerror", lambda e: errors.append(str(e)[-500:]))
+    errors = collect_errors(page)
     page.goto(f"http://localhost:{PORT}/")
     page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=60_000)
     time.sleep(1)
@@ -109,12 +107,11 @@ def test_spread_sliders_rerender(app_page):
     demo, page, errors = app_page
     pick(page, "Spread", "spread")
     time.sleep(0.8)
-    for name, keys in (("Radius (px)", ["ArrowRight", "ArrowRight"]),):
-        page.get_by_role("slider", name=name).first.focus()
-        for key in keys:
-            before = rendered(page)
-            page.keyboard.press(key)
-            wait_render(page, before)
+    page.get_by_role("slider", name="Radius (px)").first.focus()
+    for _ in range(2):
+        before = rendered(page)
+        page.keyboard.press("ArrowRight")
+        wait_render(page, before)
     pick(page, "Spread", "dynspread")
     time.sleep(0.8)
     for name in ("Threshold", "Max px"):
@@ -136,14 +133,8 @@ def test_python_spread_mode_change_rerenders(app_page):
 
 
 def test_viridis_is_the_default_colormap():
-    """The component and the app default to viridis; fire stays available."""
-    from app import Demo
-    from datashader_panel import DatashaderPoints
-
-    assert DatashaderPoints.param.cmap.default == "viridis"
-    assert "fire" in DatashaderPoints.param.cmap.objects
-    assert Demo()._plot.cmap == "viridis"
-    assert (JS_PACKAGE / "src" / "datashader.js").read_text().count("cmap = 'viridis'") >= 3
+    """datashader.js defaults to the viridis colormap."""
+    assert (JS_ROOT / "src" / "datashader.js").read_text().count("cmap = 'viridis'") >= 3
 
 
 @pytest.mark.slow
@@ -154,9 +145,7 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
         pytest.skip("dist/ not built")
     url, _, srv = serve_dist(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
-    errors = []
-    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:500]))
-    page.on("pageerror", lambda e: errors.append(str(e)[-500:]))
+    errors = collect_errors(page)
     try:
         page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)

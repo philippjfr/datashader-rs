@@ -8,6 +8,8 @@ from datashader_rs import (
     ParquetPoints,
     Pyramid,
     Selection,
+    SpatialIndex,
+    decode_aggregate,
     read_ipc,
     read_parquet,
     write_parquet,
@@ -229,8 +231,6 @@ def test_points_with_one_coordinate_not_finite(tmp_path, origin):
 def test_row_groups_without_statistics(data, path, monkeypatch):
     """Row groups whose coordinates have no statistics get their bounds from their points
     rather than being skipped by every view."""
-    import datashader_rs.parquet as dsp
-
     with_stats = read_parquet(path)
 
     def no_stats(buf):
@@ -241,7 +241,7 @@ def test_row_groups_without_statistics(data, path, monkeypatch):
                 f["max"][:] = np.nan
         return layout
 
-    monkeypatch.setattr(dsp, "_parquet_layout", no_stats)
+    monkeypatch.setattr("datashader_rs.parquet._parquet_layout", no_stats)
     p = read_parquet(path)
     np.testing.assert_array_equal(p.bounds, with_stats.bounds)
     assert p.extent == with_stats.extent and p.bytes_read == 0
@@ -295,8 +295,6 @@ def test_index_answers_like_the_spatial_index(data, path):
     p = read_parquet(path)
     pq = AggregationService.from_parquet(p)
     xs, ys = p.read("x"), p.read("y")
-    from datashader_rs import SpatialIndex
-
     ref = SpatialIndex(xs, ys)
     for req in boxes(data):
         box = (req["x_range"], req["y_range"])
@@ -486,8 +484,6 @@ def test_files_written_by_other_tools(tmp_path):
 
 
 def test_parquet_service_zstd_codec(path):
-    from datashader_rs import decode_aggregate
-
     svc = ParquetAggregationService(path, codec="zstd")
     x0, x1, y0, y1 = svc.points.extent
     req = {"id": 5, "x_range": (x0, x1), "y_range": (y0, y1), "width": 32, "height": 24, "reduction": "count"}

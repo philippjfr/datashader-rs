@@ -57,15 +57,16 @@ def test_unavailable_backend(ds_page):
                              {auto: true});
           let err = null;
           try { await ds.upload([0], [0], null, {backend: 'absent'}); } catch (e) { err = e.message; }
+          const hasGpu = (await ds.gpuInfo()) !== null;
           const auto = await ds.upload([0, 1], [0, 1], null, {backend: 'auto'});
-          return {err, calls, auto: auto.backend};
+          return {err, calls, auto: auto.backend, hasGpu};
         }"""
     )
     assert res["err"] == "backend 'absent' is not available"
-    assert res["auto"] in ("webgpu", "cpu")
-    # Tried explicitly, then by 'auto' only if WebGPU was unavailable.
-    assert res["calls"][0] is True
-    assert all(c is False for c in res["calls"][1:])
+    if res["hasGpu"]:
+        assert res["auto"] == "webgpu" and res["calls"] == [True]
+    else:
+        assert res["auto"] == "cpu" and res["calls"] == [True, False]
 
 
 def test_auto_backends_run_before_cpu(ds_page):

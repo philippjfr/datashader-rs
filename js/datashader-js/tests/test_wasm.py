@@ -4,15 +4,17 @@ Comparisons with datashader run in test_datashader_js.py and test_categorical.py
 parametrised over 'wasm' too.
 """
 
-import functools
-import http.server
-import threading
+import json
 
 import pytest
 
-from conftest import FIXTURES, ROOT, enable_wasm, open_ds_page
+from browser_utils import FIXTURES, JS_ROOT
+from browser_utils import static_server as serve_dir
+from conftest import MODULE, enable_wasm, open_ds_page
 
 BUNDLE = "dist/datashader-wasm.mjs"
+WIRE_DIR = FIXTURES / "aggregate-wire"
+WIRE_MANIFEST = json.loads((WIRE_DIR / "manifest.json").read_text())
 
 
 @pytest.fixture
@@ -143,27 +145,16 @@ def test_device_loss_falls_back_to_wasm(ds_page, require_webgpu):
 @pytest.fixture
 def bundle_only_server(tmp_path):
     """Serves a directory holding only index.html and the bundle, logging every request."""
-    if not (ROOT / BUNDLE).exists():
+    if not (JS_ROOT / BUNDLE).exists():
         pytest.skip(f"{BUNDLE} is not built (npm run build)")
-    (tmp_path / "datashader-wasm.mjs").write_bytes((ROOT / BUNDLE).read_bytes())
+    (tmp_path / "datashader-wasm.mjs").write_bytes((JS_ROOT / BUNDLE).read_bytes())
     (tmp_path / "index.html").write_text(
         "<!doctype html><html><body><script type='module'>"
         "import * as ds from './datashader-wasm.mjs'; window.ds = ds; window.ready = true;"
         "</script></body></html>"
     )
-    seen = []
-
-    class Handler(http.server.SimpleHTTPRequestHandler):
-        def do_GET(self):
-            seen.append(self.path)
-            super().do_GET()
-
-        def log_message(self, *args):
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(tmp_path)))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}", seen
+    url, seen, srv = serve_dir(tmp_path)
+    yield url, seen
     srv.shutdown()
     srv.server_close()
 
@@ -219,13 +210,9 @@ def test_bundle_page_has_wasm(browser_gpu, static_server):
 
 def test_zstd_wire_decode_main_and_worker(ds_page):
     """zstd wire fixtures fail clearly without WASM, then decode identically on main thread and Worker."""
-    import json
-
-    wire_dir = FIXTURES / "aggregate-wire"
-    manifest = json.loads((wire_dir / "manifest.json").read_text())
-    zstd_cases = [c for c in manifest if c["options"].get("codec") == "zstd"]
+    zstd_cases = [c for c in WIRE_MANIFEST if c["options"].get("codec") == "zstd"]
     assert zstd_cases
-    sample = list((wire_dir / zstd_cases[0]["file"]).read_bytes())
+    sample = list((WIRE_DIR / zstd_cases[0]["file"]).read_bytes())
     no_wasm = ds_page.evaluate(
         """async (bytes) => {
           try {
@@ -240,7 +227,7 @@ def test_zstd_wire_decode_main_and_worker(ds_page):
     assert no_wasm is not None and "datashader-wasm" in no_wasm
     enable_wasm(ds_page)
     payloads = [
-        {"name": c["name"], "bytes": list((wire_dir / c["file"]).read_bytes()), "values": c["values"]}
+        {"name": c["name"], "bytes": list((WIRE_DIR / c["file"]).read_bytes()), "values": c["values"]}
         for c in zstd_cases
     ]
     res = ds_page.evaluate(
@@ -273,16 +260,10 @@ def test_zstd_wire_decode_main_and_worker(ds_page):
 
 def test_zstd_worker_init_failure_falls_back(ds_page):
     """A decode Worker that can't instantiate the zstd module decodes zstd on the main thread."""
-    import json
-
-    from conftest import MODULE
-
     if not MODULE.startswith("src/"):
         pytest.skip("needs the src/ modules to swap the wire WASM loader")
     enable_wasm(ds_page)
-    wire_dir = FIXTURES / "aggregate-wire"
-    manifest = json.loads((wire_dir / "manifest.json").read_text())
-    case = next(c for c in manifest if c["options"].get("codec") == "zstd")
+    case = next(c for c in WIRE_MANIFEST if c["options"].get("codec") == "zstd")
     res = ds_page.evaluate(
         """async (bytes) => {
           const wire = await import(new URL('/src/aggregate_wire.js', location.href).href);
@@ -305,7 +286,7 @@ def test_zstd_worker_init_failure_falls_back(ds_page):
             wire.setWireWasmLoader(ds.wasmModule);
           }
         }""",
-        list((wire_dir / case["file"]).read_bytes()),
+        list((WIRE_DIR / case["file"]).read_bytes()),
     )
     assert res == [case["values"], case["values"]]
     assert ds_page.errors == []
@@ -314,9 +295,7 @@ def test_zstd_worker_init_failure_falls_back(ds_page):
 def test_zstd_frames_rejected_on_main_thread_and_worker(ds_page):
     """The hand-built frames of zstd-frames.json: corrupt sizes and checksums are rejected by the
     WASM decoder on the main thread and in the decode Worker, and the controls decode."""
-    import json
-
-    cases = json.loads((FIXTURES / "aggregate-wire" / "zstd-frames.json").read_text())
+    cases = json.loads((WIRE_DIR / "zstd-frames.json").read_text())
     enable_wasm(ds_page)
     res = ds_page.evaluate(
         """async (cases) => {
@@ -350,13 +329,9 @@ def test_zstd_worker_transport_failure_falls_back(ds_page, failure):
     """A decode Worker the module can't be posted to (DataCloneError), whose reply can't be
     deserialized, or which can't deserialize a request: the job and later ones decode on the
     main thread, and deflate keeps working."""
-    import json
-
     enable_wasm(ds_page)
-    wire_dir = FIXTURES / "aggregate-wire"
-    manifest = json.loads((wire_dir / "manifest.json").read_text())
-    zcase = next(c for c in manifest if c["name"] == "count_cat_zstd")
-    dcase = next(c for c in manifest if c["name"] == "count_cat")
+    zcase = next(c for c in WIRE_MANIFEST if c["name"] == "count_cat_zstd")
+    dcase = next(c for c in WIRE_MANIFEST if c["name"] == "count_cat")
     res = ds_page.evaluate(
         """async ([failure, zbytes, dbytes]) => {
           const post = Worker.prototype.postMessage;
@@ -380,7 +355,7 @@ def test_zstd_worker_transport_failure_falls_back(ds_page, failure):
             Worker.prototype.postMessage = post;
           }
         }""",
-        [failure, list((wire_dir / zcase["file"]).read_bytes()), list((wire_dir / dcase["file"]).read_bytes())],
+        [failure, list((WIRE_DIR / zcase["file"]).read_bytes()), list((WIRE_DIR / dcase["file"]).read_bytes())],
     )
     assert res["out"] == [zcase["values"], zcase["values"], dcase["values"]]
     # The module is offered once: a failed send is not retried, and a worker whose messages

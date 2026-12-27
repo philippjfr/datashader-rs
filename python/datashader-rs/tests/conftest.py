@@ -1,4 +1,23 @@
+import os
+
 import pytest
+
+
+def gpu_skip_reason():
+    """Return a pytest skip reason if wgpu tests should skip, or None; fail if forced on CI."""
+    try:
+        import datashader_rs.gpu as dg
+    except ImportError:
+        return "datashader_rs.gpu not built"
+    forced = os.environ.get("DATASHADER_RS_TEST_GPU") == "1"
+    if not dg.is_available():
+        if forced:
+            raise RuntimeError("DATASHADER_RS_TEST_GPU=1 but no wgpu adapter is available")
+        return "no wgpu adapter"
+    # GitHub's macOS runners expose an "Apple Paravirtual device" that is not a real GPU.
+    if "Paravirtual" in dg.device_info()["name"] and not forced:
+        return "paravirtual GPU"
+    return None
 
 
 @pytest.fixture

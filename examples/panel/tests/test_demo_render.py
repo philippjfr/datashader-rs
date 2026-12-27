@@ -1,8 +1,7 @@
 """Full-size render of the demo 'classes' data against real datashader.
 
-Earlier categorical tests used tiny hand-built aggregates; this one renders 1e6 points at
-600x600 through the same generator and colour key the app uses and compares the composited
-images with tf.shade / tf.set_background.
+Renders 1e6 points at 600x600 through the same generator and colour key the app uses and
+compares the composited images with tf.shade / tf.set_background.
 """
 
 import base64

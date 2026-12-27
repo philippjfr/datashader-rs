@@ -15,10 +15,11 @@ import subprocess
 
 import numpy as np
 import pytest
+from datashader.utils import lnglat_to_meters
 
-from conftest import ROOT, WASM_PKG
+from browser_utils import JS_ROOT, WASM_PKG
 
-DECK_DIR = ROOT / "tests" / ".deck"
+DECK_DIR = JS_ROOT / "tests" / ".deck"
 W, H = 800, 600
 VIEW = {"longitude": -73.95, "latitude": 40.72, "zoom": 10}
 
@@ -31,14 +32,6 @@ PAGE = (
     b"</script><style>body{margin:0} #map{position:absolute;left:0;top:0}</style>"
     b"</head><body><div id='map'></div></body></html>"
 )
-
-ORIGIN_SHIFT = np.pi * 6378137
-
-
-def lnglat_to_meters(lng, lat):
-    """datashader.utils.lnglat_to_meters."""
-    lng, lat = np.asarray(lng, dtype=np.float64), np.asarray(lat, dtype=np.float64)
-    return lng * ORIGIN_SHIFT / 180.0, np.log(np.tan((90 + lat) * np.pi / 360.0)) * ORIGIN_SHIFT / np.pi
 
 
 def inside(x, y, geometry):
@@ -72,9 +65,9 @@ def to_meters(geometry):
 def deck_bundle():
     if not (DECK_DIR / "core.js").exists():
         node = shutil.which("node")
-        if node is None or not (ROOT / "scripts" / "build-deck-test.mjs").exists():
+        if node is None or not (JS_ROOT / "scripts" / "build-deck-test.mjs").exists():
             pytest.skip("node is needed to bundle deck.gl for the tests")
-        res = subprocess.run([node, "scripts/build-deck-test.mjs"], cwd=ROOT, capture_output=True, text=True)
+        res = subprocess.run([node, "scripts/build-deck-test.mjs"], cwd=JS_ROOT, capture_output=True, text=True)
         if res.returncode != 0:
             pytest.skip(f"deck.gl is not installed (npm ci): {res.stderr[-500:]}")
     return DECK_DIR
@@ -124,18 +117,22 @@ def page(browser_gpu, static_server, deck_bundle, points):
     page.close()
 
 
+def load_wasm(page):
+    if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
+        pytest.skip("datashader-wasm is not built (npm run build)")
+    page.evaluate("async () => { await import('/src/wasm.js'); }")
+
+
 @pytest.fixture(params=["webgpu", "wasm", "cpu"])
 def backend(request, page):
     if request.param == "wasm":
-        if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
-            pytest.skip("datashader-wasm is not built (npm run build)")
-        page.evaluate("async () => { await import('/src/wasm.js'); }")
+        load_wasm(page)
     if request.param == "webgpu":
         request.getfixturevalue("require_webgpu")
     return request.param
 
 
-def make_deck(page, layer="{}", view=VIEW, extra=""):
+def make_deck(page, layer="{}", view=VIEW):
     """A Deck with one DatashaderLayer 'ds' over the test points; `layer` is a JS object literal."""
     page.evaluate(
         f"""async () => {{
@@ -146,16 +143,39 @@ def make_deck(page, layer="{}", view=VIEW, extra=""):
             onSelect: (s) => selected.push(s), ...{layer}
           }};
           await T.createDeck({{viewState: {json.dumps(view)}, layers: [new T.DatashaderLayer(layerProps)],
-            getTooltip: (info) => {{ if (info.object) hovered.push(info.object); return null; }}, {extra}}});
+            getTooltip: (info) => {{ if (info.object) hovered.push(info.object); return null; }}}});
           await T.settle(dk);
         }}"""
     )
 
 
+def fake_source(page, opts=""):
+    extra = f", {opts}" if opts else ""
+    page.evaluate(
+        f"""async () => {{
+          const {{x, y}} = T.layerModule.projectLngLat(D.lng, D.lat);
+          window.src = T.fakeSource({{x, y{extra}}});
+        }}"""
+    )
+
+
+def assert_view_ranges(page, x_range, y_range):
+    bounds = page.evaluate("() => dk.getViewports()[0].getBounds()")
+    x, y = lnglat_to_meters([bounds[0], bounds[2]], [bounds[1], bounds[3]])
+    np.testing.assert_allclose(x_range, x, rtol=1e-12)
+    np.testing.assert_allclose(y_range, y, rtol=1e-12)
+
+
+def hover_cell(page, lng=-73.9, lat=40.75):
+    sx, sy = page.evaluate(f"() => dk.getViewports()[0].project([{lng}, {lat}]).map(Math.round)")
+    page.mouse.move(sx + 0.5, sy + 0.5)
+    page.wait_for_function("() => hovered.length > 0", timeout=10000)
+    return sx, sy, page.evaluate("() => hovered.at(-1)")
+
+
 def set_layer(page, props="{}"):
     page.evaluate(
         f"""async () => {{
-          const n = T.layerOf(dk).getStats().frames;
           layerProps = {{...layerProps, ...{props}}};
           dk.setProps({{layers: [new T.DatashaderLayer(layerProps)]}});
           await T.settle(dk);
@@ -214,10 +234,7 @@ def test_frame_matches_datashader_js(page, backend, agg):
     make_deck(page, f"{{backend: '{backend}', agg: '{agg}', values: 'v', cmap: 'fire', how: 'log'}}")
     info = page.evaluate("() => T.frameInfo(dk)")
     assert [info["width"], info["height"]] == [W, H]
-    bounds = page.evaluate("() => dk.getViewports()[0].getBounds()")
-    x, y = lnglat_to_meters([bounds[0], bounds[2]], [bounds[1], bounds[3]])
-    np.testing.assert_allclose(info["xRange"], x, rtol=1e-12)
-    np.testing.assert_allclose(info["yRange"], y, rtol=1e-12)
+    assert_view_ranges(page, info["xRange"], info["yRange"])
     got = page.evaluate("() => Array.from(T.readFrameImage(dk).data)")
     opts = {
         "cmap": "fire",
@@ -245,9 +262,6 @@ def test_categorical_matches_datashader_js(page, backend):
         page,
         f"{{backend: '{backend}', agg: 'count_cat', category: 'cat', color_key: ['#ff0000', 'lime', [0, 0, 255]]}}",
     )
-    if backend == "cpu":
-        # The frozen JS CPU backend has no colour sums; it says so instead of drawing.
-        return
     info = page.evaluate("() => T.frameInfo(dk)")
     got = page.evaluate("() => Array.from(T.readFrameImage(dk).data)")
     opts = {
@@ -289,10 +303,7 @@ def test_pitch_keeps_image_on_ground(page, backend):
     view = {"longitude": -73.95, "latitude": 40.74, "zoom": 11, "pitch": 50, "bearing": 30}
     make_deck(page, f"{{backend: '{backend}', background: null, cmap: ['#ffffff', '#ff0000']}}", view=view)
     info = page.evaluate("() => T.frameInfo(dk)")
-    bounds = page.evaluate("() => dk.getViewports()[0].getBounds()")
-    x, y = lnglat_to_meters([bounds[0], bounds[2]], [bounds[1], bounds[3]])
-    np.testing.assert_allclose(info["xRange"], x, rtol=1e-12)
-    np.testing.assert_allclose(info["yRange"], y, rtol=1e-12)
+    assert_view_ranges(page, info["xRange"], info["yRange"])
     assert info["width"] * info["height"] <= 4 * W * H
     # The densest cluster (lng -73.9, lat 40.75) is where the viewport projects it.
     sx, sy = page.evaluate("() => dk.getViewports()[0].project([-73.9, 40.75])")
@@ -363,7 +374,7 @@ def test_factory_builds_on_host_deck(page):
     """A host with its own deck.gl, such as a panel-deckgl layer module, builds the layer with
     createDatashaderLayer from the deck.gl classes it passes in; @holoviz/datashader-js/deckgl-layer
     imports no deck.gl."""
-    src = (ROOT / "src" / "deckgl_layer.js").read_text()
+    src = (JS_ROOT / "src" / "deckgl_layer.js").read_text()
     code = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S))
     assert "@deck.gl" not in code and "@luma.gl" not in code
     out = page.evaluate(
@@ -448,15 +459,10 @@ def test_same_columns_do_not_upload_again(page):
 def test_hover_reports_cell(page, backend, agg):
     """pickable and getTooltip get the hovered pixel's count, and per-category counts for
     count_cat, read back one cell at a time on the GPU."""
-    if backend == "cpu" and agg == "count_cat":
-        pytest.skip("the frozen JS CPU backend has no colour sums")
     make_deck(
         page, f"{{backend: '{backend}', agg: '{agg}', category: 'cat', categories: ['a', 'b', 'c'], pickable: true}}"
     )
-    sx, sy = page.evaluate("() => dk.getViewports()[0].project([-73.9, 40.75]).map(Math.round)")
-    page.mouse.move(sx + 0.5, sy + 0.5)
-    page.wait_for_function("() => hovered.length > 0", timeout=10000)
-    cell = page.evaluate("() => hovered.at(-1)")
+    sx, sy, cell = hover_cell(page)
     assert abs(cell["col"] - sx) <= 1 and abs(cell["row"] - (H - 1 - sy)) <= 1
     info = page.evaluate("() => T.frameInfo(dk)")
     want = page.evaluate(
@@ -493,20 +499,12 @@ def test_hover_empty_pixel_has_no_object(page):
 def test_server_source_draws_frames(page):
     """With aggregateSource the layer asks for each view in Web Mercator metres, decodes the
     aggregate wire format and draws it like a client frame."""
-    page.evaluate(
-        """async () => {
-          const {x, y} = T.layerModule.projectLngLat(D.lng, D.lat);
-          window.src = T.fakeSource({x, y});
-        }"""
-    )
+    fake_source(page)
     make_deck(page, "{aggregateSource: src, data: null, backend: 'cpu', cmap: 'fire'}")
     reqs = page.evaluate("() => src.log.requests")
     assert len(reqs) == 1
     req = reqs[0]
-    bounds = page.evaluate("() => dk.getViewports()[0].getBounds()")
-    x, y = lnglat_to_meters([bounds[0], bounds[2]], [bounds[1], bounds[3]])
-    np.testing.assert_allclose(req["x_range"], x, rtol=1e-12)
-    np.testing.assert_allclose(req["y_range"], y, rtol=1e-12)
+    assert_view_ranges(page, req["x_range"], req["y_range"])
     assert (req["width"], req["height"], req["agg"], req["codecs"]) == (W, H, "count", ["deflate"])
     info = page.evaluate("() => T.frameInfo(dk)")
     assert info["backend"] == "server"
@@ -522,19 +520,14 @@ def test_server_source_draws_frames(page):
 def test_switch_between_server_and_client(page):
     """Dropping aggregateSource draws the layer's own data again, including data that changed
     meanwhile; a selection does not survive the switch."""
-    page.evaluate(
-        """async () => {
-          const {x, y} = T.layerModule.projectLngLat(D.lng, D.lat);
-          window.src = T.fakeSource({x, y});
-        }"""
-    )
+    fake_source(page)
     make_deck(page, "{aggregateSource: src, backend: 'cpu'}")
     assert stats(page)["uploads"] == 0
     page.evaluate(
         "async () => { await T.layerOf(dk).select({type: 'box', x_range: [-74, -73.9], y_range: [40.7, 40.8]}); }"
     )
     assert last_selection(page)["source"] == "server"
-    half = len(page.evaluate("() => Array.from(D.lng)")) // 2
+    half = page.evaluate("() => D.lng.length") // 2
     set_layer(
         page, f"{{aggregateSource: null, data: {{lng: D.lng.subarray(0, {half}), lat: D.lat.subarray(0, {half})}}}}"
     )
@@ -577,22 +570,14 @@ def test_server_requests_are_debounced_and_stale_answers_dropped(page):
 
 
 def test_server_hover_counts(page):
-    page.evaluate(
-        """async () => {
-          const {x, y} = T.layerModule.projectLngLat(D.lng, D.lat);
-          window.src = T.fakeSource({x, y, categories: D.cat, ncat: 3});
-        }"""
-    )
+    fake_source(page, "categories: D.cat, ncat: 3")
     make_deck(
         page,
         "{aggregateSource: src, data: null, agg: 'count_cat', category: 'cat', categories: ['a', 'b', 'c'], pickable: true, backend: 'cpu'}",
     )
     # pickable asks for the full counts, not a summary, so hover can show them.
     assert "summary" not in page.evaluate("() => src.log.requests[0]")
-    sx, sy = page.evaluate("() => dk.getViewports()[0].project([-73.9, 40.75]).map(Math.round)")
-    page.mouse.move(sx + 0.5, sy + 0.5)
-    page.wait_for_function("() => hovered.length > 0", timeout=10000)
-    cell = page.evaluate("() => hovered.at(-1)")
+    _, _, cell = hover_cell(page)
     assert cell["count"] == sum(cell["counts"]) > 0 and set(cell["categories"]) == {"a", "b", "c"}
 
 
@@ -733,16 +718,12 @@ def test_mercator_coordinates_selection(page, points):
         "{backend: 'cpu', data: {x: D.mx, y: D.my}, x: 'x', y: 'y', coordinates: 'mercator', selectionTool: 'lasso', pickable: true}",
     )
     # Hover finds the cell under the pointer and reports it in metres too.
-    sx, sy = page.evaluate("() => dk.getViewports()[0].project([-73.9, 40.75]).map(Math.round)")
-    page.mouse.move(sx + 0.5, sy + 0.5)
-    page.wait_for_function("() => hovered.length > 0", timeout=10000)
-    cell = page.evaluate("() => hovered.at(-1)")
+    _, _, cell = hover_cell(page)
     assert cell["count"] > 0 and abs(cell["x"]) > 1e6
     drag(page, LASSO)
     sel = last_selection(page)
-    x, y = lnglat_to_meters(points["lng"], points["lat"])
     assert abs(sel["geometry"]["polygon"][0][0]) > 1e6
-    np.testing.assert_array_equal(sel["indices"], np.flatnonzero(inside(x, y, sel["geometry"])))
+    np.testing.assert_array_equal(sel["indices"], np.flatnonzero(reference(points, sel["geometry"], "mercator")))
 
 
 # A lasso in Web Mercator metres over the test view, with vertices off the float grid.
@@ -765,14 +746,9 @@ def edge_points(poly, n, seed=3):
     return np.ascontiguousarray(p[:, 0]), np.ascontiguousarray(p[:, 1])
 
 
-@pytest.mark.parametrize("index", ["js", "wasm"])
-def test_selection_on_edges_matches_core(page, index):
-    """Points on a lasso's edges are selected as datashader-core selects them, so as a server
-    does, both by the JS test and by datashader-wasm's index."""
+def _select_edge_points(page, index):
     if index == "wasm":
-        if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
-            pytest.skip("datashader-wasm is not built (npm run build)")
-        page.evaluate("async () => { await import('/src/wasm.js'); }")
+        load_wasm(page)
     x, y = edge_points(EDGE_POLY, 100_000)
     page.route("**/_data/ex.bin", serve_bytes(x.tobytes()))
     page.route("**/_data/ey.bin", serve_bytes(y.tobytes()))
@@ -782,15 +758,25 @@ def test_selection_on_edges_matches_core(page, index):
     make_deck(page, "{backend: 'cpu', data: {x: D.ex, y: D.ey}, coordinates: 'mercator', x: 'x', y: 'y'}")
     geometry = {"type": "polygon", "polygon": EDGE_POLY}
     got = page.evaluate(f"async () => Array.from((await T.layerOf(dk).select({json.dumps(geometry)})).indices())")
+    return x, y, geometry, got
+
+
+@pytest.mark.parametrize("index", ["js", "wasm"])
+def test_selection_on_edges_matches_core(page, index):
+    """Points on a lasso's edges follow datashader-core's crossing rule, both in JS and WASM."""
+    x, y, geometry, got = _select_edge_points(page, index)
     want = inside(x, y, geometry)
     assert 0 < want.sum() < len(x)
     np.testing.assert_array_equal(got, np.flatnonzero(want))
     assert page.evaluate("() => T.layerOf(dk).state.engine.index?.pts != null") == (index == "wasm")
-    try:
-        from datashader_rs.server import AggregationService
-    except ImportError:
-        return
-    server = AggregationService(x, y, {}, origin="min").select(geometry).to_bools()
+
+
+@pytest.mark.parametrize("index", ["js", "wasm"])
+def test_selection_on_edges_matches_server(page, index):
+    """Points on a lasso's edges match AggregationService (datashader-core) directly."""
+    server_mod = pytest.importorskip("datashader_rs.server")
+    x, y, geometry, got = _select_edge_points(page, index)
+    server = server_mod.AggregationService(x, y, {}, origin="min").select(geometry).to_bools()
     np.testing.assert_array_equal(np.flatnonzero(server), got)
 
 
@@ -798,26 +784,21 @@ def test_selection_on_edges_matches_core(page, index):
 def test_server_selection(page, points, tool):
     """In server mode the geometry goes to the source in metres with the mode, and the frames
     are asked for as the selected and the other rows."""
-    page.evaluate(
-        """async () => {
-          const {x, y} = T.layerModule.projectLngLat(D.lng, D.lat);
-          window.src = T.fakeSource({x, y});
-        }"""
-    )
+    fake_source(page)
     make_deck(page, f"{{aggregateSource: src, data: null, backend: 'cpu', selectionTool: '{tool}'}}")
     drag(page, [(250, 150), (550, 450)] if tool == "box" else LASSO)
     sel = last_selection(page)
     req = page.evaluate("() => src.log.selects.at(-1)")
     assert req["mode"] == "replace" and req["geometry"]["type"] == ("box" if tool == "box" else "polygon")
-    x, y = lnglat_to_meters(points["lng"], points["lat"])
-    want = np.flatnonzero(inside(x, y, to_meters(sel["geometry"])))
+    want = np.flatnonzero(reference(points, sel["geometry"]))
     assert sel["source"] == "server" and sel["count"] == len(want)
     np.testing.assert_array_equal(sel["indices"], want)
-    np.testing.assert_allclose(
-        np.asarray(json.loads(json.dumps(to_meters(sel["geometry"]).get("polygon", [[0, 0]])))),
-        np.asarray(req["geometry"].get("polygon", [[0, 0]])),
-        rtol=1e-12,
-    )
+    expected_geom = to_meters(sel["geometry"])
+    if tool == "box":
+        np.testing.assert_allclose(expected_geom["x_range"], req["geometry"]["x_range"], rtol=1e-12)
+        np.testing.assert_allclose(expected_geom["y_range"], req["geometry"]["y_range"], rtol=1e-12)
+    else:
+        np.testing.assert_allclose(expected_geom["polygon"], req["geometry"]["polygon"], rtol=1e-12)
     reqs = page.evaluate("() => src.log.requests.slice(-2)")
     assert [r.get("selection") for r in reqs] == ["selected", "unselected"]
     assert [layer.get("alpha") for layer in page.evaluate("() => T.frameInfo(dk).layers")] == [0.2, 1]
@@ -883,8 +864,7 @@ def test_python_server_matches_client(page, points, python_server):
     assert_close(server, client)
     drag(page, LASSO)
     sel = last_selection(page)
-    x, y = lnglat_to_meters(points["lng"], points["lat"])
-    want = np.flatnonzero(inside(x, y, to_meters(sel["geometry"])))
+    want = np.flatnonzero(reference(points, sel["geometry"]))
     assert sel["count"] == len(want)
     np.testing.assert_array_equal(sel["indices"], want)
     assert [layer.get("alpha") for layer in page.evaluate("() => T.frameInfo(dk).layers")] == [0.2, 1]
@@ -951,7 +931,7 @@ def test_device_loss_recovers(page):
 def test_bundle(browser_gpu, static_server, deck_bundle, points, bundle):
     """The deck.gl bundles carry datashader-js and createDatashaderLayer and import nothing, so a
     page builds the layer on its own deck.gl."""
-    path = ROOT / bundle
+    path = JS_ROOT / bundle
     if not path.exists():
         pytest.skip(f"{bundle} is not built (npm run build)")
     text = path.read_text()
