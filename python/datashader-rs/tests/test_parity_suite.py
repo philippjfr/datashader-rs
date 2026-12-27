@@ -118,6 +118,29 @@ def test_lines_arrow_views():
         np.testing.assert_array_equal(got, [[1, 1, 1]])
 
 
+@pytest.mark.parametrize("layout", ["fixed", "struct-x", "struct-y"])
+def test_lines_arrow_null_coordinates(layout):
+    pa = pytest.importorskip("pyarrow")
+    if layout == "fixed":
+        vertices = pa.FixedSizeListArray.from_arrays([0.0, 0.0, 1.0, None], 2)
+    else:
+        x, y = pa.array([0.0, None]), pa.array([0.0, 1.0])
+        fields = [x, y] if layout == "struct-x" else [y, x]
+        vertices = pa.StructArray.from_arrays(fields, names=["x", "y"])
+    lines = pa.ListArray.from_arrays([0, 2], vertices)
+    with pytest.raises(ValueError, match="null vertices"):
+        datashader_rs.lines_aggregate(lines, None, (0, 1), (0, 1), 2, 1)
+
+
+@pytest.mark.parametrize("names", [["x", "z"], ["z", "y"], ["x", "y", "z"]])
+def test_lines_arrow_invalid_fields(names):
+    pa = pytest.importorskip("pyarrow")
+    vertices = pa.StructArray.from_arrays([pa.array([0.0, 1.0])] * len(names), names=names)
+    lines = pa.ListArray.from_arrays([0, 2], vertices)
+    with pytest.raises(ValueError, match="xy pairs"):
+        datashader_rs.lines_aggregate(lines, None, (0, 1), (0, 1), 2, 1)
+
+
 def test_line_serial_value_order_and_selection():
     x = np.arange(5, dtype=float) % 2
     y = np.zeros_like(x)

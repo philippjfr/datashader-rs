@@ -10,14 +10,17 @@ def _arrow(x, y):
     # to the unsliced child. Reject nulls rather than drawing their backing data.
     import pyarrow as pa
 
+    def non_null(a):
+        if a.null_count:
+            raise ValueError("null vertices are not supported; use NaN")
+        return a
+
     def buffers(a):
         if isinstance(a, pa.ExtensionArray):
             a = a.storage
         if not (pa.types.is_list(a.type) or pa.types.is_large_list(a.type)) or a.null_count:
             raise ValueError("expected a non-null Arrow List or LargeList")
-        if a.values.null_count:
-            raise ValueError("null vertices are not supported; use NaN")
-        return a.offsets.to_numpy(), a.values
+        return a.offsets.to_numpy(), non_null(a.values)
 
     offsets, a = buffers(x)
     if y is not None:
@@ -25,10 +28,11 @@ def _arrow(x, y):
         if not np.array_equal(offsets, other):
             raise ValueError("x and y offsets differ")
         return a.to_numpy(), b.to_numpy(), offsets
-    if pa.types.is_struct(a.type):
-        return a.field("x").to_numpy(), a.field("y").to_numpy(), offsets
+    if pa.types.is_struct(a.type) and sorted(a.type.names) == ["x", "y"]:
+        return non_null(a.field("x")).to_numpy(), non_null(a.field("y")).to_numpy(), offsets
     if pa.types.is_fixed_size_list(a.type) and a.type.list_size == 2:
-        return a.values.slice(2 * a.offset, 2 * len(a)).to_numpy().reshape(-1, 2), None, offsets
+        coords = a.values.slice(2 * a.offset, 2 * len(a))
+        return non_null(coords).to_numpy().reshape(-1, 2), None, offsets
     raise ValueError("expected a GeoArrow linestring with xy pairs")
 
 

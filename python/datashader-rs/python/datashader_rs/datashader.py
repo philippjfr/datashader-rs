@@ -140,7 +140,8 @@ def _geometry(array, geopandas):
     else:
         from spatialpandas.geometry import LineArray, MultiLineArray, RingArray
 
-        if not isinstance(array, (LineArray, MultiLineArray, RingArray)):
+        # Null lists can have nonempty spans in the coordinate buffer.
+        if not isinstance(array, (LineArray, MultiLineArray, RingArray)) or array.isna().any():
             return None
         xy = array.buffer_values.reshape(-1, 2)
         if xy.dtype not in (np.float32, np.float64):

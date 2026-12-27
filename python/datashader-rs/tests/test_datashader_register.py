@@ -253,6 +253,26 @@ def test_line_geometry(calls):
     _check_line(calls, sp.GeoDataFrame(dict(g=g, v=[2.0, 4.0])), geometry="g", agg=ds.sum("v"))
 
 
+@pytest.mark.parametrize("kind", ["LineArray", "MultiLineArray", "RingArray"])
+def test_line_masked_geometry(calls, kind):
+    """A null list can still own vertices. Its row must not contribute to the grid."""
+    pa = pytest.importorskip("pyarrow")
+    sp = pytest.importorskip("spatialpandas")
+    mask = pa.array([False, True])
+    values = pa.array([0.25, 0.25, 4.25, 4.25, 0.25, 2.25, 4.25, 2.25])
+    offsets = [0, 4, 8]
+    if kind == "MultiLineArray":
+        values = pa.ListArray.from_arrays(offsets, values)
+        offsets = [0, 1, 2]
+    geometry = getattr(sp.geometry, kind)(pa.ListArray.from_arrays(offsets, values, mask=mask))
+    df = sp.GeoDataFrame(dict(g=geometry, v=[1.0, 10.0]))
+    canvas = ds.Canvas(5, 5, (0, 5), (0, 5))
+    want = _reference(lambda: canvas.line(df, geometry="g", agg=ds.sum("v")))
+    got = canvas.line(df, geometry="g", agg=ds.sum("v"))
+    xr.testing.assert_identical(got, want)
+    assert calls == {"original": 1, "rust": 0}
+
+
 def test_line_geopandas(calls):
     gp = pytest.importorskip("geopandas")
     shapely = pytest.importorskip("shapely", minversion="2")

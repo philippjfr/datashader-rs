@@ -38,7 +38,7 @@ counts = rs.lines_aggregate(x, y, (0, 1), (0, 1), 800, 600, axis=1, parallel=Tru
 
 - With `axis=0` (default), each column is a path. Segment `i` to `i+1` takes its value and selection from row `i`. A NaN in either coordinate breaks the path.
 - With `axis=1` each row is a path. A 1D array on either axis supplies coordinates shared by all rows.
-- For ragged rows pass flat x and y arrays and `offsets=` with the start of each row and a final stop, in vertices. For an interleaved `(n, 2)` array pass `y=None`. Two non-null PyArrow List or LargeList arrays with matching offsets, or a GeoArrow linestring with `y=None`, supply their own offsets. Matching float32 or float64 buffers are borrowed without copying.
+- For ragged rows pass flat x and y arrays and `offsets=` with the start of each row and a final stop, in vertices. For an interleaved `(n, 2)` array pass `y=None`. Two non-null PyArrow List or LargeList arrays with matching offsets, or a GeoArrow linestring with `y=None`, supply their own offsets. GeoArrow vertices must be non-null xy pairs (fixed-size lists of two coordinates or structs with just `x` and `y` fields). Use NaN instead of null coordinates to break a path. Matching float32 or float64 buffers are borrowed without copying.
 
 Lines use per-thread grids rather than point tiling. As with points, parallel sums and means can round differently from serial ones. Pass `parallel=False` to sum in draw order.
 
@@ -62,7 +62,7 @@ Rust aggregates supported calls and datashader finalizes the result, preserving 
 Unsupported calls go to datashader unchanged. So do small point calls that datashader's own loop answers as fast: `by(cat, count())` below 4e6 rows, and `sum` and `any` with fewer than 3 points per pixel (`BY_MIN_ROWS` and `MIN_POINTS_PER_PIXEL` in `datashader_rs.datashader`). `unregister()` restores datashader's own pipeline.
 
 - Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
-- `Canvas.line` supports the same reductions on columns, column lists, matrices with a shared x or y, paired ragged columns with matching offsets, NumPy-backed xarray datasets with a common x, and spatialpandas or GeoPandas line strings and multilines.
+- `Canvas.line` supports the same reductions on columns, column lists, matrices with a shared x or y, paired ragged columns with matching offsets, NumPy-backed xarray datasets with a common x, and spatialpandas or GeoPandas line strings and multilines. If a spatialpandas column contains null geometries, datashader handles the call.
 - Falls through to datashader: areas, trimeshes, rasters and quadmeshes, other geometries, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
 
 ## 1D downsampling and HoloViews `downsample1d`
