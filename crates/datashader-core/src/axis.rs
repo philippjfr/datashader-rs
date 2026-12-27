@@ -124,6 +124,24 @@ impl Axis {
         Some(((v * self.scale + self.translate) as usize).min(self.n - 1))
     }
 
+    // Clipping and pixel mapping must use the same coordinate system, including
+    // when the vertices are offsets rather than absolute coordinates.
+    pub(crate) fn clip_bounds(&self) -> (f64, f64) {
+        match self.browser {
+            Some(r) => (r.lo as f64, r.hi as f64),
+            None => (self.lo, self.hi),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clipped_pixel(&self, v: f64) -> usize {
+        // Clipping can leave an endpoint a few ulps outside the range.
+        match self.browser {
+            Some(r) => (((v as f32 - r.lo) * r.scale) as usize).min(self.n - 1),
+            None => ((v * self.scale + self.translate) as usize).min(self.n - 1),
+        }
+    }
+
     /// Lower bound of the range.
     pub fn lo(&self) -> f64 {
         self.lo

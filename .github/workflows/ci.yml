@@ -74,6 +74,11 @@ jobs:
       - name: datashader-wasm package
         if: runner.os == 'Linux'
         run: pixi run -e rust build-wasm
+      - name: Install optional line geometry dependencies
+        if: runner.os == 'Linux'
+        run: |
+          pixi run -e rust python -m pip install --only-binary=:all: pyarrow spatialpandas geopandas 'shapely>=2'
+          pixi run -e rust python -c 'import pyarrow, spatialpandas, geopandas, shapely'
       # The wgpu tests skip when there is no device, and on the paravirtual device of
       # GitHub's macOS VMs. On Linux the wgpu tests must run, on lavapipe, and so must the
       # comparisons with datashader-wasm.

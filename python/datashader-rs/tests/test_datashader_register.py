@@ -1,4 +1,4 @@
-"""`datashader_rs.datashader.register()`: ds.Canvas.points with and without the Rust kernels."""
+"""`datashader_rs.datashader.register()`: ds.Canvas.points and ds.Canvas.line with and without the Rust kernels."""
 
 import threading
 
@@ -182,8 +182,107 @@ def test_extra_columns_and_non_default_names(calls):
         assert got.dims[:2] == ("lat", "lon")
 
 
+def _check_line(calls, df, **kwargs):
+    canvas = ds.Canvas(31, 23)
+    dsr.unregister()
+    want = canvas.line(df, **kwargs)
+    dsr.register()
+    before = dict(calls)
+    got = canvas.line(df, **kwargs)
+    assert calls == {"original": before["original"], "rust": before["rust"] + 1}
+    _assert_same(got, want, type(kwargs.get("agg")).__name__)
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+def test_line_reductions(calls, name):
+    n = 140_000 if name in INEXACT else 600
+    _check_line(calls, _frame(n=n), x="x", y="y", agg=REDUCTIONS[name]())
+
+
+@pytest.mark.parametrize(
+    ("axis", "x", "y"),
+    [
+        (0, "x", ["y", "v"]),
+        (0, ["v", "x"], ["x", "y"]),
+        (1, ["x", "v"], ["v", "y"]),
+        (1, np.array([0.0, 1.0, 2.0]), ["x", "v", "y"]),
+        (1, ["v", "x"], np.array([3.0, 1.0])),
+    ],
+)
+def test_line_layouts(calls, axis, x, y):
+    _check_line(calls, _frame(n=100, dtype=np.float32), x=x, y=y, axis=axis)
+
+
+@pytest.mark.parametrize("name", ["min", "max", "sum", "mean"])
+@pytest.mark.parametrize("values", [[np.inf, -np.inf, 3.0], [0.0, -0.0, 0.0], [-0.0, 0.0, -0.0]])
+def test_line_edge_values_match_points(calls, name, values):
+    """Coincident segments contribute once each, with the point kernels' rules for infinities and zeros."""
+    df = pd.DataFrame(dict(x=0.25, y=0.25, v=[*values, 0.0]))
+    canvas = ds.Canvas(1, 1, (0, 1), (0, 1))
+    want = canvas.points(df.iloc[:-1], "x", "y", REDUCTIONS[name]()).item()
+    got = canvas.line(df, "x", "y", REDUCTIONS[name]()).item()
+    assert calls == {"original": 0, "rust": 2}
+    np.testing.assert_equal(got, want)
+
+
+def test_line_ragged(calls):
+    from datashader.datatypes import RaggedArray
+
+    df = pd.DataFrame(
+        dict(
+            x=RaggedArray([[0.0, 2.0], [], [1.0, 2.0, 3.0]]),
+            y=RaggedArray([[1.0, 2.0], [], [3.0, 2.0, 1.0]]),
+            v=[2.0, 0.0, 4.0],
+        )
+    )
+    _check_line(calls, df, x="x", y="y", axis=1, agg=ds.mean("v"))
+
+
+@pytest.mark.parametrize("transpose", [True, False])
+def test_line_xarray(calls, transpose):
+    data = xr.Dataset(
+        dict(y=(("r", "x"), [[0.125, 2.25, 1.0], [2.25, 2.0, 0.75]]), v=("r", [0.5, 2.0])),
+        coords={"x": [0.25, 1.25, 2.25], "r": [0, 1]},
+    )
+    _check_line(calls, data.transpose() if transpose else data, x="x", y="y", agg=ds.sum("v"))
+
+
+def test_line_geometry(calls):
+    sp = pytest.importorskip("spatialpandas")
+    g = sp.geometry.MultiLineArray([[[0.0, 0.0, 1.0, 2.0], [1.0, 1.0, 2.0, 3.0]], [[2.0, 2.0, 0.0, 0.0]]])
+    _check_line(calls, sp.GeoDataFrame(dict(g=g, v=[2.0, 4.0])), geometry="g", agg=ds.sum("v"))
+
+
+@pytest.mark.parametrize("kind", ["LineArray", "MultiLineArray", "RingArray"])
+def test_line_masked_geometry(calls, kind):
+    """A null list can still own vertices. Its row must not contribute to the grid."""
+    pa = pytest.importorskip("pyarrow")
+    sp = pytest.importorskip("spatialpandas")
+    mask = pa.array([False, True])
+    values = pa.array([0.25, 0.25, 4.25, 4.25, 0.25, 2.25, 4.25, 2.25])
+    offsets = [0, 4, 8]
+    if kind == "MultiLineArray":
+        values = pa.ListArray.from_arrays(offsets, values)
+        offsets = [0, 1, 2]
+    geometry = getattr(sp.geometry, kind)(pa.ListArray.from_arrays(offsets, values, mask=mask))
+    df = sp.GeoDataFrame(dict(g=geometry, v=[1.0, 10.0]))
+    canvas = ds.Canvas(5, 5, (0, 5), (0, 5))
+    want = _reference(lambda: canvas.line(df, geometry="g", agg=ds.sum("v")))
+    got = canvas.line(df, geometry="g", agg=ds.sum("v"))
+    xr.testing.assert_identical(got, want)
+    assert calls == {"original": 1, "rust": 0}
+
+
+def test_line_geopandas(calls):
+    gp = pytest.importorskip("geopandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    g = [shapely.LineString([(0, 0), (1, 2)]), shapely.LineString([(2, 2), (0, 0)])]
+    _check_line(calls, gp.GeoDataFrame(geometry=g), geometry="geometry", agg=ds.count())
+
+
 INELIGIBLE = {
-    "line": lambda cv, df: cv.line(df, "x", "y", ds.count()),
+    "line-log": lambda cv, df: ds.Canvas(20, 20, x_axis_type="log").line(df.assign(x=df.x.abs() + 1), "x", "y"),
+    "line-first": lambda cv, df: cv.line(df, "x", "y", ds.first("v")),
     "area": lambda cv, df: cv.area(df, "x", "y", ds.count()),
     "line-antialiased": lambda cv, df: cv.line(df, "x", "y", ds.count(), line_width=2),
     "log-axis": lambda cv, df: ds.Canvas(20, 20, x_axis_type="log").points(

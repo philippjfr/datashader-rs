@@ -1,4 +1,4 @@
-"""Datashader-compatible 2D point aggregation implemented in Rust.
+"""Datashader-compatible 2D point and line aggregation implemented in Rust.
 
 `points_aggregate` and `points_count_cat` give the same grids as ``ds.Canvas.points`` with
 explicit ranges and linear axes. `datashader_rs.gpu` runs the same aggregation on any GPU
@@ -25,7 +25,7 @@ live labeling followed by a `points_count_cat` re-render.
 `cluster_label_anchors` finds where to label the categories of a coarse count grid (one anchor
 per dense region, at its density peak), and `label_parents` maps fine categories to coarse
 ones for two-level labels.
-`datashader_rs.datashader.register()` runs datashader's own ``Canvas.points`` on these
+`datashader_rs.datashader.register()` runs datashader's own ``Canvas.points`` and ``Canvas.line`` on these
 kernels when it can, so existing datashader, HoloViews and hvPlot code speeds up unchanged.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 `write_parquet` writes points to Parquet sorted along a Hilbert curve, and `read_parquet` maps
@@ -69,6 +69,7 @@ from ._native import (
 )
 from .arrow import ArrowTable, read_ipc
 from .downsample import PreparedX, downsample, lttb, m4, minmax, minmax_lttb
+from .lines import lines_aggregate, lines_count_cat, lines_mixing
 from .parquet import ParquetPoints, read_parquet, write_parquet
 from .raster import raster
 from .server import AggregationService
@@ -98,6 +99,9 @@ __all__ = [
     "histogram",
     "histogram_bins",
     "label_parents",
+    "lines_aggregate",
+    "lines_count_cat",
+    "lines_mixing",
     "lttb",
     "m4",
     "minmax",
