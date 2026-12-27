@@ -500,6 +500,19 @@ def test_parquet_service_zstd_codec(path):
         np.testing.assert_array_equal(agg, agg2)
 
 
+def test_parquet_codes_checks_chunk_columns():
+    from datashader_rs._native import _parquet_codes
+
+    data = np.zeros(16, np.uint8)
+    out = np.zeros(0, np.int32)
+    with pytest.raises(ValueError, match="chunks do not match"):
+        _parquet_codes(data, np.zeros((1, 3), np.int64), out)
+    with pytest.raises(ValueError, match="chunks do not match"):
+        _parquet_codes(data, np.zeros((1, 5), np.int64), out)
+    with pytest.raises(ValueError, match="chunks do not match"):
+        _parquet_codes(data, np.array([[0, 0, -1, -1]], np.int64), out)
+
+
 def test_nearest_k_zero_returns_empty(data, path):
     x, y, v, cat = data
     pq = ParquetAggregationService(path)

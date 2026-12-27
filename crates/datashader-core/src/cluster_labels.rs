@@ -68,23 +68,30 @@ pub struct CategoryCounts<'a> {
 
 impl<'a> CategoryCounts<'a> {
     pub fn new(counts: &'a [u32], width: usize, height: usize, ncat: usize) -> Result<Self, Error> {
-        let expected = width
-            .checked_mul(height)
-            .and_then(|n| n.checked_mul(ncat))
-            .ok_or_else(|| Error::Invalid("label grid is too large".into()))?;
-        if counts.len() != expected {
-            return Err(Error::LengthMismatch {
-                name: "counts",
-                len: counts.len(),
-                expected,
-            });
-        }
-        Ok(Self {
+        let grid = Self {
             counts,
             width,
             height,
             ncat,
-        })
+        };
+        grid.check()?;
+        Ok(grid)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        let expected = self
+            .width
+            .checked_mul(self.height)
+            .and_then(|n| n.checked_mul(self.ncat))
+            .ok_or_else(|| Error::Invalid("label grid is too large".into()))?;
+        if self.counts.len() != expected {
+            return Err(Error::LengthMismatch {
+                name: "counts",
+                len: self.counts.len(),
+                expected,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -126,6 +133,7 @@ pub fn anchors(
     options: &LabelOptions,
     previous: &[PreviousAnchor],
 ) -> Result<Vec<Anchor>, Error> {
+    grid.check()?;
     check_options(options)?;
     let mut out = Vec::new();
     let mut used = vec![false; previous.len()];
@@ -158,6 +166,8 @@ pub fn hierarchical_anchors(
     options: &LabelOptions,
     previous: &[PreviousAnchor],
 ) -> Result<Vec<Anchor>, Error> {
+    coarse.check()?;
+    fine.check()?;
     check_options(options)?;
     if (coarse.width, coarse.height) != (fine.width, fine.height) {
         return Err(Error::Invalid(format!(
@@ -199,18 +209,21 @@ pub fn hierarchical_anchors(
             out.truncate(start);
         }
     }
-    for (f, &p) in parents.iter().enumerate() {
-        if p >= 0 && (p as usize) < coarse.ncat && expanded[p as usize] {
-            category_anchors(
-                fine,
-                f,
-                1,
-                options,
-                previous,
-                &mut used,
-                &mut scratch,
-                &mut out,
-            );
+    if expanded.iter().any(|&e| e) {
+        scratch.set_totals(fine);
+        for (f, &p) in parents.iter().enumerate() {
+            if p >= 0 && (p as usize) < coarse.ncat && expanded[p as usize] {
+                category_anchors(
+                    fine,
+                    f,
+                    1,
+                    options,
+                    previous,
+                    &mut used,
+                    &mut scratch,
+                    &mut out,
+                );
+            }
         }
     }
     sort(&mut out);
@@ -310,16 +323,8 @@ impl Scratch {
     fn new(grid: CategoryCounts<'_>) -> Self {
         let (w, h) = (grid.width, grid.height);
         let n = w * h;
-        let all = if grid.ncat == 0 {
-            vec![0; n]
-        } else {
-            grid.counts
-                .chunks_exact(grid.ncat)
-                .map(|cell| cell.iter().map(|&v| v as u64).sum())
-                .collect()
-        };
-        Self {
-            all,
+        let mut s = Self {
+            all: vec![0; n],
             w,
             h,
             raw: vec![0.0; n],
@@ -327,6 +332,18 @@ impl Scratch {
             tmp: vec![0.0; n],
             label: vec![0; n],
             stack: Vec::new(),
+        };
+        s.set_totals(grid);
+        s
+    }
+
+    fn set_totals(&mut self, grid: CategoryCounts<'_>) {
+        if grid.ncat == 0 {
+            self.all.fill(0);
+        } else {
+            for (dst, cell) in self.all.iter_mut().zip(grid.counts.chunks_exact(grid.ncat)) {
+                *dst = cell.iter().map(|&v| v as u64).sum();
+            }
         }
     }
 }
@@ -1068,5 +1085,48 @@ mod tests {
         .unwrap();
         assert_eq!(a1[0].previous, Some(0));
         assert_eq!(a1[0].x, a0[0].x + 1.0);
+    }
+
+    #[test]
+    fn hierarchical_fine_purity_uses_fine_totals() {
+        let (w, h) = (40, 30);
+        let mut coarse = vec![0u32; w * h];
+        let mut fine = vec![0u32; w * h];
+        for row in 5..22 {
+            for col in 5..22 {
+                coarse[row * w + col] = 10;
+                fine[row * w + col] = 1;
+            }
+        }
+        let cc = CategoryCounts::new(&coarse, w, h, 1).unwrap();
+        let cf = CategoryCounts::new(&fine, w, h, 1).unwrap();
+        let out = hierarchical_anchors(cc, cf, &[0], &LabelOptions::default(), &[]).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].level, 1);
+        assert_eq!(out[0].category, 0);
+        assert_eq!(out[0].count, 17 * 17);
+    }
+
+    #[test]
+    fn struct_literal_category_counts_is_validated() {
+        let short = [0u32; 3];
+        let bad = CategoryCounts {
+            counts: &short,
+            width: 2,
+            height: 2,
+            ncat: 1,
+        };
+        assert!(matches!(
+            anchors(bad, &LabelOptions::default(), &[]),
+            Err(Error::LengthMismatch {
+                name: "counts",
+                len: 3,
+                expected: 4
+            })
+        ));
+        let ok_buf = [0u32; 4];
+        let ok = CategoryCounts::new(&ok_buf, 2, 2, 1).unwrap();
+        assert!(hierarchical_anchors(bad, ok, &[0], &LabelOptions::default(), &[]).is_err());
+        assert!(hierarchical_anchors(ok, bad, &[0], &LabelOptions::default(), &[]).is_err());
     }
 }

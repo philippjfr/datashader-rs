@@ -128,3 +128,28 @@ fn shards_merge_to_the_same_summary() {
     bad.cells[0] = canvas.cells() as u32;
     assert!(summary_of_cells(&bad, canvas.cells(), KINDS[0]).is_err());
 }
+
+#[test]
+fn summary_of_cells_ignores_zero_counts() {
+    let with_zero = CategoryCells {
+        starts: vec![0, 1, 3],
+        cells: vec![0, 0, 0],
+        counts: vec![1, 0, 1],
+    };
+    let clean = CategoryCells {
+        starts: vec![0, 1, 2],
+        cells: vec![0, 0],
+        counts: vec![1, 1],
+    };
+    for kind in KINDS {
+        assert_eq!(
+            summary_of_cells(&with_zero, 1, kind).unwrap(),
+            summary_of_cells(&clean, 1, kind).unwrap(),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        summary_of_cells(&with_zero, 1, SummaryKind::Entropy).unwrap(),
+        vec![2, 4095]
+    );
+}
