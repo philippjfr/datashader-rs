@@ -1,6 +1,6 @@
 # Architecture
 
-`datashader-rs` is a monorepo implementing Datashader's 2D point and line aggregation, regular-grid raster resampling, 1D time-series downsampling, shading, spreading, spatial indexing, selection, and cluster labeling for native Rust, Python, WebAssembly, and WebGPU browsers.
+`datashader-rs` is a monorepo implementing Datashader's 2D point, line and polygon aggregation, regular-grid raster resampling, 1D time-series downsampling, shading, spreading, spatial indexing, selection, and cluster labeling for native Rust, Python, WebAssembly, and WebGPU browsers.
 
 ## Packages
 
@@ -8,10 +8,10 @@ Five packages are versioned and released independently:
 
 | Package | Path | Registry | Role |
 |---|---|---|---|
-| `datashader-core` | `crates/datashader-core` | crates.io | Pure Rust CPU kernels (points, paths, regular-grid rasters, 1D downsampling), optional `parallel` (rayon), `wire`, `arrow`, and `parquet` features |
+| `datashader-core` | `crates/datashader-core` | crates.io | Pure Rust CPU kernels (points, paths, polygons, regular-grid rasters, 1D downsampling), optional `parallel` (rayon), `wire`, `arrow`, and `parquet` features |
 | `@holoviz/datashader-wasm` | `crates/datashader-wasm` | npm | `wasm-bindgen` wrapper over `datashader-core` (`publish = false` on crates.io) |
 | `@holoviz/datashader-js` | `js/datashader-js` | npm | Browser/Node aggregation, 1D downsampling, shading, spreading, selection, and labeling (WebGPU, Worker/WASM, JS CPU); `@holoviz/datashader-js/deckgl` is a deck.gl layer (deck.gl as a peer dependency) |
-| `datashader-rs` | `python/datashader-rs` | PyPI | PyO3 bindings to `datashader-core` (points, paths, `raster`, 1D downsampling) and `datashader-wgpu`, plus server/wire helpers and HoloViews `downsample1d` acceleration |
+| `datashader-rs` | `python/datashader-rs` | PyPI | PyO3 bindings to `datashader-core` (points, paths, polygons, `raster`, 1D downsampling) and `datashader-wgpu`, plus server/wire helpers and HoloViews `downsample1d` acceleration |
 | `datashader-bokeh` | `python/datashader-bokeh` | PyPI | Bokeh extension (`DatashaderRenderer`, `DatashaderCurve`, `DatashaderLabels`, hybrid server/client viewport, HoloViews bridge) |
 
 Internal workspace crates (`publish = false`):
@@ -24,7 +24,7 @@ Internal workspace crates (`publish = false`):
 
 | Backend | Runs on | Kernels | Host | Notes |
 |---|---|---|---|---|
-| Rust CPU | Native (Rust, Python) | `crates/datashader-core` | Rust / PyO3 | Multi-threaded via rayon; f64 and f32 coordinates for points and paths (f64 sums) and regular-grid raster resampling |
+| Rust CPU | Native (Rust, Python) | `crates/datashader-core` | Rust / PyO3 | Multi-threaded via rayon; f64 and f32 coordinates for points, paths and polygons (f64 sums) and regular-grid raster resampling |
 | Native GPU | Native (Vulkan, Metal, DX12) | `crates/datashader-wgsl` | `crates/datashader-wgpu` (`datashader_rs.gpu`) | Resident f32 points with residual offsets; 96-bit fixed-point sums |
 | WebGPU | Browser | `crates/datashader-wgsl` (`wgsl.js`) | `js/datashader-js` | Primary browser backend; on-GPU shading, spreading, selection, labeling, device-loss recovery |
 | Worker WASM | Browser | `crates/datashader-core` via `@holoviz/datashader-wasm` | `js/datashader-js/src/worker.js` | Sharded Web Worker pool with pairwise grid merge (no `SharedArrayBuffer` required); `'auto'` tries it after WebGPU |
@@ -36,6 +36,8 @@ Internal workspace crates (`publish = false`):
 `glyph::Glyph::draw` takes a range of input rows and emits (row, cell) pairs. The reducer looks up the row's value or category and updates the same `Layout` accumulators used by the specialized point kernels. A scanline fill can emit consecutive cells with one row id. Shading, spreading and the aggregate wire format depend on the resulting grid, not the glyph.
 
 For columns, each worker owns segments starting in its row range. It reads one vertex before the range to distinguish a join from a break and one after it to finish the last segment. For matrix and ragged inputs, a worker owns whole paths. Liang-Barsky clipping precedes integer pixel mapping. A clipped start contributes even at a join, and an unclipped segment contained in one pixel contributes once.
+
+Polygons (`polygon.rs`) and point geometry (`multipoint.rs`) read GeoArrow-style offsets over borrowed vertices, and a worker owns whole geometries. A polygon fill scans each part's pixel bounding box one row at a time: it collects the edges spanning the row and, for each, the first pixel at which datashader's per-pixel test stops counting it, then emits the run of pixels whose nonzero winding number is nonzero. That reproduces datashader's edge-by-pixel loop, including its float32 edge coordinates and tie rules, at a cost of the box plus the edges per row.
 
 Workers merge private grids using the point reductions. Parallel sums and means can round differently from a serial pass because each worker sums its own contributions first. A cell containing both infinities has a NaN sum and mean. Min and max order negative zero below positive zero.
 
