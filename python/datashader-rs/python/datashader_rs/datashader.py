@@ -232,11 +232,10 @@ def _drawable(xy, offsets, mask):
         return False
     bounds = rings[polygons[multi[0] - multi[0][0]] if multi else polygons]
     lo, hi = int(bounds[0]), int(bounds[-1])
-    finite = np.isfinite(xy[lo:hi]).all(axis=1)
-    if finite.all():
+    if np.isfinite(xy[lo:hi]).all():
         return True
     bad = np.zeros(hi - lo + 1, np.int64)
-    np.cumsum(~finite, out=bad[1:])
+    np.cumsum(~np.isfinite(xy[lo:hi]).all(axis=1), out=bad[1:])
     per_row = bad[bounds[1:] - lo] - bad[bounds[:-1] - lo]
     return not (per_row if mask is None else per_row[~mask]).any()
 
