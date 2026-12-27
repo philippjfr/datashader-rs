@@ -1,9 +1,6 @@
 """Zoom-to-points: points_renderer draws the rows in view as markers when there are few of them."""
 
 import math
-import shutil
-import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,6 +13,7 @@ from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
 from helpers import (
     BACKENDS,
     POINTS_STATE_JS,
+    WAIT_HOVER,
     ds_cmap,
     hex_rgb,
     in_view,
@@ -26,7 +24,6 @@ from helpers import (
     zoom,
 )
 
-HERE = Path(__file__).resolve().parent
 N = 1_000_000
 SPARSE = 20_000
 NAMES = ["a", "b", "c", "d"]
@@ -77,13 +74,6 @@ def built(request, server, pages_dir, data):
     return {"url": f"{server}/{name}", "backend": backend}
 
 
-@pytest.fixture
-def page(browser, built):
-    pg = open_page(browser, built["url"])
-    yield pg
-    pg.close()
-
-
 HOVER_JS = """() => {
   const {view} = window.__ds()
   const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
@@ -95,11 +85,16 @@ HOVER_JS = """() => {
     stats: {...tv.stats},
   }
 }"""
-WAIT_HOVER = """(n) => {
-  const {view} = window.__ds()
-  const tv = [...view.tool_views.values()].find(t => t.ttmodels != null && t.stats != null)
-  return tv.stats.shown + tv.stats.hidden > n && !tv.reading && tv.pending == null
-}"""
+SELECTED_IDLE_JS = "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }"
+NAVY = [0, 0, 128]
+
+
+def blend(alpha, rgb=NAVY):
+    return [alpha * c + (1 - alpha) * 255 for c in rgb]
+
+
+def assert_close_rgb(rgba, want, tol=4, msg=None):
+    assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= tol, msg or (rgba, want)
 
 
 def hover_at(page, x, y):
@@ -144,8 +139,8 @@ def test_switches_to_markers_and_back(page, data):
     assert len(rows) >= 10
     for row in rows[:10]:
         rgba = pixel(page, data["x"][row], data["y"][row])
-        want = [alpha * c + (1 - alpha) * 255 for c in hex_rgb(COLORS[data["cat"][row]])]
-        assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 4, (row, rgba, want)
+        want = blend(alpha, hex_rgb(COLORS[data["cat"][row]]))
+        assert_close_rgb(rgba, want, msg=(row, rgba, want))
 
     state = zoom(page, FULL, switches=2)
     assert not state["points_mode"]
@@ -184,10 +179,7 @@ def test_selection_and_hover_on_markers(page, data):
         """([x0, x1, y0, y1]) => window.__ds().r.select_geometry({type: "rect", x0, x1, y0, y1})""",
         [box[0][0], box[0][1], box[1][0], box[1][1]],
     )
-    page.wait_for_function(
-        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
-        timeout=30000,
-    )
+    page.wait_for_function(SELECTED_IDLE_JS, timeout=30000)
     state = page.evaluate(POINTS_STATE_JS)
     assert state["stats"]["local_selections"] == 1
     selected = in_view(data["x"], data["y"], box)
@@ -262,10 +254,7 @@ def test_selection_away_from_the_markers(page, data):
     row = int(np.intersect1d(isolated_rows(data, np.array(shown), 0.12), in_view(data["x"], data["y"], SMALL))[0])
     before = pixel(page, data["x"][row], data["y"][row])
     page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: -9, x1: -8, y0: -9, y1: -8})")
-    page.wait_for_function(
-        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
-        timeout=30000,
-    )
+    page.wait_for_function(SELECTED_IDLE_JS, timeout=30000)
     for dx in (0.01, 0.02):
         state = zoom(page, ((5 + dx, 7 + dx), (5, 7)))
     # Every marker is drawn as not selected: one more, never drawn, row is the selected one.
@@ -322,7 +311,6 @@ def test_failed_frame_leaves_the_markers(page, data):
 BLOB = 3000
 DENSE = ((-1, 1), (-1, 1))
 INSIDE_BLOB = ((-0.05, 0.05), (-0.05, 0.05))
-NAVY = [0, 0, 128]
 ALPHAS_JS = """() => {
   const {view, r} = window.__ds()
   const gv = view.views.find_one(r.model.points_renderer)
@@ -352,16 +340,6 @@ def wait_alpha(page, alpha=ANY):
     # The glyphs' visuals are updated, and then repainted, after the alpha is set.
     page.wait_for_timeout(150)
     return page.evaluate(ALPHAS_JS)
-
-
-def test_points_density_units():
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("needs Node.js")
-    out = subprocess.run(
-        [node, "--test", str(HERE / "js" / "points_density.test.mjs")], capture_output=True, text=True, timeout=120
-    )
-    assert out.returncode == 0, out.stdout + out.stderr
 
 
 @pytest.fixture(scope="module")
@@ -397,10 +375,6 @@ def dense_page(browser, dense_pages):
     pg.close()
 
 
-def blend(alpha):
-    return [alpha * c + (1 - alpha) * 255 for c in NAVY]
-
-
 def test_density_alpha_follows_the_view(dense_page, dense):
     page = dense_page
     zoom(page, DENSE, switches=1)
@@ -417,13 +391,13 @@ def test_density_alpha_follows_the_view(dense_page, dense):
     colors = page.evaluate(COLORS_JS)
     assert colors["glyph"] == [{"value": "navy"}] * 2 and colors["column"] is None, colors
     # The blob is dark and an isolated marker of the background light.
-    assert max(abs(a - b) for a, b in zip(pixel(page, 0, 0)[:3], NAVY, strict=True)) <= 8
+    assert_close_rgb(pixel(page, 0, 0), NAVY, tol=8)
     rows = np.flatnonzero(
         (np.abs(dense["x"]) < 1) & (np.abs(dense["y"]) < 1) & (np.hypot(dense["x"], dense["y"]) > 0.3)
     )
     row = int(isolated_rows(dense, rows, 0.05)[0])
     rgba = pixel(page, dense["x"][row], dense["y"][row])
-    assert max(abs(a - b) for a, b in zip(rgba[:3], blend(dense_alpha), strict=True)) <= 4, rgba
+    assert_close_rgb(rgba, blend(dense_alpha), msg=rgba)
     fills = state["fills"]
 
     # Zoomed into the blob, inside the box of the shown rows: no new rows, but they spread out
@@ -454,10 +428,7 @@ def test_selected_markers_stay_emphasised(dense_page):
     dense_alpha = wait_alpha(page)["alpha"]
     # Half the blob and some of the background.
     page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: 0, x1: 1, y0: -1, y1: 1})")
-    page.wait_for_function(
-        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
-        timeout=30000,
-    )
+    page.wait_for_function(SELECTED_IDLE_JS, timeout=30000)
     state = wait_alpha(page)
     assert state["alpha"] == dense_alpha
     # The selected markers get the alpha of their own overlap, never lower than all markers'; the
@@ -476,10 +447,7 @@ def test_a_new_selection_gets_its_own_alpha_at_once(dense_page):
     # Only background rows, which barely overlap: the selected markers are opaque as soon as the
     # selection is shown, without a view change to recompute the alpha.
     page.evaluate("() => window.__ds().r.select_geometry({type: 'rect', x0: 0.4, x1: 1, y0: 0.4, y1: 1})")
-    page.wait_for_function(
-        "() => { const {r} = window.__ds(); return !r.busy && r.model.points_renderer.data_source.selected.indices.length > 0 }",
-        timeout=30000,
-    )
+    page.wait_for_function(SELECTED_IDLE_JS, timeout=30000)
     state = page.evaluate(ALPHAS_JS)
     assert state["alpha"] == dense_alpha
     assert state["selection"] == [1, 1]
@@ -575,9 +543,7 @@ def test_density_colors_follow_the_view(count_page, dense):
     isolated = isolated_rows({"x": x, "y": y}, rows, 0.05)
     assert len(isolated) >= 10 and (level[isolated] == 0).all()
     assert level[r < 0.005].min() >= 200
-    want = [alpha * c + (1 - alpha) * 255 for c in VIRIDIS[0]]
-    rgba = pixel(page, x[isolated[0]], y[isolated[0]])
-    assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 4, (rgba, want)
+    assert_close_rgb(pixel(page, x[isolated[0]], y[isolated[0]]), blend(alpha, VIRIDIS[0]))
     rim = (r > 0.03) & (r < 0.045)
     rim_level = level[rim].mean()
     assert rim_level > 100

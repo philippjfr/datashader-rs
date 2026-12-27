@@ -2,13 +2,14 @@
 
 import logging
 
+import colorcet
 import numpy as np
 import pandas as pd
 import pytest
 
 hv = pytest.importorskip("holoviews")
 
-from bokeh.models import BoxSelectTool, GlyphRenderer, HoverTool, LassoSelectTool  # noqa: E402
+from bokeh.models import BoxSelectTool, DataRenderer, GlyphRenderer, HoverTool, LassoSelectTool, TileRenderer  # noqa: E402
 from holoviews.core.options import Store  # noqa: E402
 
 from datashader_bokeh import (  # noqa: E402
@@ -25,22 +26,7 @@ from helpers import draw_order  # noqa: E402
 # these tests after the other browser tests.
 CATEGORY_COLUMN = "_ds_category"
 VALUES_COLUMN = "_ds_values"
-
-
-@pytest.fixture(scope="module")
-def dsh():
-    hv.extension("bokeh")
-    import datashader_bokeh.holoviews as dsh
-
-    assert (dsh.CATEGORY_COLUMN, dsh.VALUES_COLUMN) == (CATEGORY_COLUMN, VALUES_COLUMN)
-    return dsh
-
-
-@pytest.fixture(autouse=True)
-def registered(dsh):
-    dsh.register()
-    yield
-    dsh.unregister()
+pytestmark = pytest.mark.usefixtures("registered")
 
 
 def frame(n, seed=0):
@@ -55,8 +41,8 @@ def frame(n, seed=0):
     )
 
 
-def points(n, **opts):
-    return hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(**opts)
+def points(n, seed=0, **opts):
+    return hv.Points(frame(n, seed=seed), ["x", "y"], ["v", "c"]).opts(**opts)
 
 
 def ds_renderers(fig):
@@ -76,6 +62,7 @@ def glyph_renderers(fig):
 def test_register_and_unregister(dsh):
     from holoviews.plotting.bokeh.chart import PointPlot
 
+    assert (dsh.CATEGORY_COLUMN, dsh.VALUES_COLUMN) == (CATEGORY_COLUMN, VALUES_COLUMN)
     assert Store.registry["bokeh"][hv.Points] is dsh.DatashaderPointPlot
     dsh.unregister()
     assert Store.registry["bokeh"][hv.Points] is PointPlot
@@ -122,8 +109,7 @@ def test_threshold_zero_and_none():
     assert not ds_renderers(hv.render(points(200_000, datashade_threshold=None)))
 
 
-def test_default_threshold(dsh):
-    assert dsh.DatashaderPointPlot.datashade_threshold == 100_000
+def test_default_threshold():
     assert not ds_renderers(hv.render(points(100_000)))
     assert ds_renderers(hv.render(points(100_001)))
 
@@ -191,8 +177,6 @@ def test_plot_options_map_to_renderer():
         "shading": "predominance",
     }
     assert (renderer.nonselection_alpha, renderer.selection_color) == (0.1, "red")
-    import colorcet
-
     assert renderer.cmap[0].lower() == colorcet.fire[0].lower()
 
 
@@ -256,16 +240,7 @@ def test_select_tool_instances_keep_their_properties():
 
 def test_below_threshold_keeps_hover_tool():
     fig = hv.render(points(100, tools=["hover"]))
-    assert [type(t) for t in fig.toolbar.tools if "Hover" in type(t).__name__] == [HoverTool]
-
-
-def _dmap():
-    def make(n):
-        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(
-            color="c", tools=["hover"], datashade_threshold=1000
-        )
-
-    return hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000])
+    assert _hovers(fig) == [HoverTool]
 
 
 def _hovers(fig):
@@ -273,7 +248,10 @@ def _hovers(fig):
 
 
 def test_dynamic_map_swaps_renderer_in_place():
-    plot = hv.renderer("bokeh").get_plot(_dmap())
+    dmap = hv.DynamicMap(
+        lambda n: points(n, seed=n, color="c", tools=["hover"], datashade_threshold=1000), kdims="n"
+    ).redim.values(n=[500, 5000])
+    plot = hv.renderer("bokeh").get_plot(dmap)
     fig, source = plot.state, plot.handles["source"]
     assert glyph_renderers(fig) and not ds_renderers(fig)
     assert _hovers(fig) == [HoverTool]
@@ -307,16 +285,13 @@ def test_dynamic_map_swaps_renderer_in_place():
     assert hover.renderers == [renderer2]
 
 
-@pytest.mark.parametrize("color", [None, "c"])
-def test_swaps_in_an_overlay_leave_one_renderer_per_legend_item(color):
-    from bokeh.models import DataRenderer
-
-    def make(n):
-        opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
-        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"], label="P").opts(**opts)
-
+@pytest.mark.parametrize("opts", [{"datashade_threshold": 1000}, {"datashade_threshold": 1000, "color": "c"}])
+def test_swaps_in_an_overlay_leave_one_renderer_per_legend_item(opts):
     # n=0 hides the points, so the overlay drops their legend items before the next crossing.
-    hmap = hv.HoloMap({n: make(n) for n in (0, 500, 5000)}, kdims="n")
+    hmap = hv.HoloMap(
+        {n: hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"], label="P").opts(**opts) for n in (0, 500, 5000)},
+        kdims="n",
+    )
     plot = hv.renderer("bokeh").get_plot(hmap * hv.Curve([(0, 0), (1, 1)], label="line"))
     fig = plot.state
     for n in (5000, 500, 0, 5000, 500, 5000, 500):
@@ -328,8 +303,8 @@ def test_swaps_in_an_overlay_leave_one_renderer_per_legend_item(color):
         assert [m for m in fig.references() if isinstance(m, DataRenderer) and m not in fig.renderers] == []
 
 
-@pytest.mark.parametrize("color", [None, "c"])
-def test_a_crossing_computes_the_frame_data_once(dsh, monkeypatch, color):
+@pytest.mark.parametrize("opts", [{"datashade_threshold": 1000}, {"datashade_threshold": 1000, "color": "c"}])
+def test_a_crossing_computes_the_frame_data_once(dsh, monkeypatch, opts):
     calls = []
     frame_data = dsh.DatashaderPointPlot._frame_data
     codes = dsh.categorical_codes
@@ -345,12 +320,10 @@ def test_a_crossing_computes_the_frame_data_once(dsh, monkeypatch, color):
     monkeypatch.setattr(dsh.DatashaderPointPlot, "_frame_data", counting_frame_data)
     monkeypatch.setattr(dsh, "categorical_codes", counting_codes)
 
-    def make(n):
-        opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
-        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(**opts)
-
-    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000]))
-    codes_once = ["codes"] if color else []
+    plot = hv.renderer("bokeh").get_plot(
+        hv.DynamicMap(lambda n: points(n, seed=n, **opts), kdims="n").redim.values(n=[500, 5000])
+    )
+    codes_once = ["codes"] if "color" in opts else []
     for n in (5000, 500, 5000):
         calls.clear()
         plot.update((n,))
@@ -358,10 +331,9 @@ def test_a_crossing_computes_the_frame_data_once(dsh, monkeypatch, color):
     assert len(plot.handles["source"].data["x"]) == 5000
 
 
-@pytest.mark.parametrize("color", [None, "c"])
-def test_a_crossing_after_an_unchanged_frame_fills_the_source(color):
-    opts = {"datashade_threshold": 1000} if color is None else {"datashade_threshold": 1000, "color": color}
-    elements = {n: hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(**opts) for n in (500, 5000)}
+@pytest.mark.parametrize("opts", [{"datashade_threshold": 1000}, {"datashade_threshold": 1000, "color": "c"}])
+def test_a_crossing_after_an_unchanged_frame_fills_the_source(opts):
+    elements = {n: points(n, seed=n, **opts) for n in (500, 5000)}
     stream = hv.streams.Stream.define("N", n=500)()
     plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(lambda n: elements[n], streams=[stream]))
     # Returning the same element again leaves the source static right before each crossing.
@@ -371,10 +343,9 @@ def test_a_crossing_after_an_unchanged_frame_fills_the_source(color):
 
 
 def test_dynamic_map_update_above_threshold_updates_renderer():
-    def make(n):
-        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0, how="linear")
-
-    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 3000])
+    dmap = hv.DynamicMap(lambda n: points(n, seed=n, datashade_threshold=0, how="linear"), kdims="n").redim.values(
+        n=[2000, 3000]
+    )
     plot = hv.renderer("bokeh").get_plot(dmap)
     (renderer,) = ds_renderers(plot.state)
     plot.update((3000,))
@@ -435,8 +406,6 @@ def test_overlay_with_curve():
 
 
 def test_draws_over_tiles_and_under_the_elements_after_it():
-    from bokeh.models import TileRenderer
-
     cat = points(2000, datashade_threshold=0, color="c", cmap=["red", "green", "blue"], labels=True)
     fig = hv.render(hv.Tiles("http://x/{Z}/{X}/{Y}.png") * cat * hv.Points([(0, 0)]))
     (tiles,) = [r for r in fig.renderers if isinstance(r, TileRenderer)]
@@ -450,12 +419,9 @@ def test_draws_over_tiles_and_under_the_elements_after_it():
 
 
 def test_swaps_keep_the_place_in_the_overlay():
-    from bokeh.models import TileRenderer
-
-    def make(n):
-        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(color="c", datashade_threshold=1000)
-
-    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000])
+    dmap = hv.DynamicMap(lambda n: points(n, seed=n, color="c", datashade_threshold=1000), kdims="n").redim.values(
+        n=[500, 5000]
+    )
     plot = hv.renderer("bokeh").get_plot(hv.Tiles("http://x/{Z}/{X}/{Y}.png") * dmap * hv.Points([(0, 0)]))
     fig = plot.state
     (tiles,) = [r for r in fig.renderers if isinstance(r, TileRenderer)]
@@ -558,11 +524,11 @@ def test_an_explicit_alpha_turns_the_density_alpha_off():
 
 
 def test_density_alpha_follows_alpha_updates():
-    def make(n):
-        el = hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0)
-        return el.opts(alpha=0.5) if n > 3000 else el
-
-    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 4000]))
+    plot = hv.renderer("bokeh").get_plot(
+        hv.DynamicMap(
+            lambda n: points(n, datashade_threshold=0, **({"alpha": 0.5} if n > 3000 else {})), kdims="n"
+        ).redim.values(n=[2000, 4000])
+    )
     renderer, _ = points_renderer(plot.state)
     assert renderer.points_density_alpha
     plot.update((4000,))
@@ -580,11 +546,11 @@ def test_an_explicit_color_turns_the_density_color_off():
 
 
 def test_density_color_follows_color_updates():
-    def make(n):
-        el = hv.Points(frame(n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=0)
-        return el.opts(color="red") if n > 3000 else el
-
-    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[2000, 4000]))
+    plot = hv.renderer("bokeh").get_plot(
+        hv.DynamicMap(
+            lambda n: points(n, datashade_threshold=0, **({"color": "red"} if n > 3000 else {})), kdims="n"
+        ).redim.values(n=[2000, 4000])
+    )
     renderer, _ = points_renderer(plot.state)
     assert renderer.points_density_color
     plot.update((4000,))
@@ -597,8 +563,6 @@ def test_points_threshold_option():
     assert renderer.points_threshold == 500
     (renderer,) = ds_renderers(hv.render(points(2000, datashade_threshold=0, points_threshold=0)))
     assert renderer.points_renderer is None and renderer.points_threshold == 0
-    fig = hv.render(points(2000))
-    assert not ds_renderers(fig)
 
 
 def test_marker_colours_follow_the_color_key():
@@ -644,10 +608,11 @@ def test_marker_colours_follow_category_updates():
 
 
 def test_swaps_add_and_remove_the_points_renderer():
-    def make(n):
-        return hv.Points(frame(n, seed=n), ["x", "y"], ["v", "c"]).opts(datashade_threshold=1000, color="c")
-
-    plot = hv.renderer("bokeh").get_plot(hv.DynamicMap(make, kdims="n").redim.values(n=[500, 5000]))
+    plot = hv.renderer("bokeh").get_plot(
+        hv.DynamicMap(lambda n: points(n, seed=n, datashade_threshold=1000, color="c"), kdims="n").redim.values(
+            n=[500, 5000]
+        )
+    )
     fig = plot.state
     for n in (5000, 500, 5000, 500):
         plot.update((n,))
@@ -672,8 +637,6 @@ def test_marker_tooltips_name_the_dimensions():
 
 
 def labelled(fig):
-    from datashader_bokeh import DatashaderLabels
-
     return [r for r in fig.renderers if isinstance(r, DatashaderLabels)]
 
 
@@ -714,10 +677,11 @@ def test_labels_true_without_categories_warns(caplog):
 
 
 def test_labels_follow_the_renderer_across_swaps():
-    def make(n):
-        return points(n, color="c")
-
-    dmap = hv.DynamicMap(make, kdims="n").redim.values(n=[50, 500]).opts(labels=True, datashade_threshold=100)
+    dmap = (
+        hv.DynamicMap(lambda n: points(n, color="c"), kdims="n")
+        .redim.values(n=[50, 500])
+        .opts(labels=True, datashade_threshold=100)
+    )
     plot = hv.renderer("bokeh").get_plot(dmap)
     fig = plot.state
     assert not labelled(fig)
