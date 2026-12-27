@@ -56,9 +56,11 @@ mod color_names;
 pub mod color_sum;
 pub mod downsample;
 mod error;
+pub mod glyph;
 pub mod index;
 mod kernels;
 mod layout;
+pub mod line;
 pub mod mixing;
 #[cfg(feature = "parquet")]
 pub mod parquet;

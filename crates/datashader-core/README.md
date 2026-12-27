@@ -19,6 +19,21 @@ The `shade` and `spread` modules turn aggregates into images like datashader's `
 
 The `downsample` module provides 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax_lttb`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, with binary-search `x_range` slicing, NaN-gap preservation, `lttb` matching HoloViews' NumPy `_lttb` and the other three matching tsdownsample apart from two documented boundary rules, full-slice sortedness validation (`SortedSlice` to validate once across repeated zooms) and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
 
+## Paths
+
+Use `line::Lines` for non-antialiased paths on linear axes. For a path down a column, segment `i` to `i+1` takes its value from row `i`. A NaN in either coordinate breaks the path.
+
+```rust
+use datashader_core::{glyph, line::Lines, Canvas, Options, Reduction};
+
+let canvas = Canvas::new((0., 3.), (0., 1.), 3, 1)?;
+let lines = Lines::columns(&[0.25, 1.25, 2.25], &[0.5; 3], 3)?;
+let grid = glyph::aggregate::<f64>(&lines, Reduction::Count, None, &canvas, &Options::parallel(), None)?;
+assert_eq!(grid.data.as_u32().unwrap(), &[1, 1, 1]);
+```
+
+For one path per row, use `Lines::matrix(x, y, rows, cols)` with row-major slices. Either axis can be a single shared row. Use `Lines::ragged` for variable lengths or `Lines::interleaved` for xy pairs, with `Offsets::I32` or `Offsets::I64` counting vertices. All layouts accept one value or category code per input row and an optional row selection. `glyph::count_cat` returns the same categorical grid as for points.
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.
