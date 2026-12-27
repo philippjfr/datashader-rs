@@ -91,8 +91,8 @@ class Bandwidth:
 
     @classmethod
     def from_report(cls, report: Mapping[str, Any]) -> Bandwidth | None:
-        mbps = _num(report.get("mbps"))
-        if mbps is None or mbps <= 0:
+        mbps = _pos(report.get("mbps"))
+        if mbps is None:
             return None
         nbytes = _pos(report.get("bytes"))
         return cls(

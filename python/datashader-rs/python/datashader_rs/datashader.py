@@ -124,8 +124,6 @@ def _plan(df, canvas, glyph, agg):
         return None
     if type(canvas.x_axis) is not LinearAxis or type(canvas.y_axis) is not LinearAxis:
         return None
-    if glyph.x not in df.columns or glyph.y not in df.columns:
-        return None
 
     kind = type(agg)
     if kind.__name__ in MIN_POINTS_PER_PIXEL:

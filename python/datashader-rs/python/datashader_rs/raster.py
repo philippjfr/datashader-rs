@@ -48,11 +48,9 @@ def _normalize_agg(agg) -> str:
 def _to_contiguous_float(arr: np.ndarray) -> np.ndarray:
     if arr.ndim != 2:
         raise ValueError(f"Expected a 2D array, found {arr.ndim} dimensions")
-    if arr.dtype == np.float32:
-        return np.ascontiguousarray(arr, dtype=np.float32)
-    if arr.dtype == np.float64:
-        return np.ascontiguousarray(arr, dtype=np.float64)
-    raise TypeError(f"Expected float32 or float64 array, got {arr.dtype}")
+    if arr.dtype not in (np.float32, np.float64):
+        raise TypeError(f"Expected float32 or float64 array, got {arr.dtype}")
+    return np.ascontiguousarray(arr)
 
 
 def raster(
@@ -88,7 +86,7 @@ def raster(
         Outer bounds of ``source``. Either pair may be descending (``lo > hi``) to indicate
         a flipped axis; the output preserves the source's axis orientation. For a
         ``DataArray``, inferred from its 1D coordinates when omitted. For a NumPy array,
-        defaults to ``x_range``/``y_range`` if given, or ``(0, width)``/``(0, height)``.
+        defaults to ``x_range``/``y_range`` if given, or ``(0, source.shape[1])``/``(0, source.shape[0])``.
     agg : str or datashader Reduction, default ``"mean"``
         Downsampling reduction: ``mean``, ``min``, ``max``, ``first``, ``last``, ``mode``,
         ``std``, or ``var``. Like datashader, ``std`` and ``var`` of a ``float64`` grid are
@@ -126,8 +124,6 @@ def raster(
             yres = float((src_y_range[0] - src_y_range[1]) / src_h)
             left, right = min(src_x_range), max(src_x_range)
             bottom, top = min(src_y_range), max(src_y_range)
-            inferred_sx = src_x_range
-            inferred_sy = src_y_range
 
         sx_range = inferred_sx if src_x_range is None else (float(src_x_range[0]), float(src_x_range[1]))
         sy_range = inferred_sy if src_y_range is None else (float(src_y_range[0]), float(src_y_range[1]))

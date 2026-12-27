@@ -25,6 +25,7 @@ from datashader_bokeh.selection import (
     FULL,
     MAX_VERTICES,
     SELECT_MODES,
+    check_cell_request,
     check_hover_request,
     check_selection_request,
     combine_selections,
@@ -257,6 +258,26 @@ def test_hover_requests_and_responses():
     r.on_hover_request(lambda q: None)
     r._answer_hover({"id": 9, "x": 0, "y": 0, "max_dist": 1})
     assert r.hover_response == {"id": 9, "rows": [], "data": {}}
+
+
+def test_cell_request_validation_order():
+    # Pixel fields are checked before empty-range pair validation, after finite range parsing.
+    with pytest.raises(ValueError, match="invalid cell request: width, height, col and row must be integers"):
+        check_cell_request(
+            {
+                "id": 3,
+                "cell": {"x_range": [1, 1], "y_range": [1, 2], "width": False, "height": 2, "col": 0, "row": 0},
+            },
+            100,
+        )
+    with pytest.raises(ValueError, match="invalid cell request: the ranges must be non-empty pairs"):
+        check_cell_request(
+            {
+                "id": 3,
+                "cell": {"x_range": [1, 1], "y_range": [1, 2], "width": 2, "height": 2, "col": 0, "row": 0},
+            },
+            100,
+        )
 
 
 # ---------------------------------------------------------------- Bokeh server: client vs server mode

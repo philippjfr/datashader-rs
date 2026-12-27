@@ -1324,3 +1324,23 @@ def test_an_answer_overtaken_before_it_is_sent_is_dropped():
     doc.run_next()
     doc.run_next()
     assert calls == [1, 2] and decode_aggregate(r.aggregate_response)[0]["id"] == 2
+
+
+def test_deserialized_renderer_supports_callback_registration_and_refresh():
+    from bokeh.document import Document
+
+    def round_trip():
+        doc = Document()
+        r0 = DatashaderRenderer(aggregation="server", x="x", y="y")
+        r0.set_from_json("aggregate_request", request(agg="count", values=None, category=None, categories=None))
+        doc.add_root(r0)
+        return Document.from_json(doc.to_json()).roots[0]
+
+    r1, r2 = round_trip(), round_trip()
+    seen1, seen2 = [], []
+    r1.on_aggregate_answered(seen1.append)
+    r2.on_aggregate_answered(seen2.append)
+    assert r1._answered_callbacks is not r2._answered_callbacks
+    # Without an aggregate callback registered yet, refresh() is a no-op.
+    r1.refresh()
+    assert r1.aggregate_response is None and seen1 == [] and seen2 == []
