@@ -14,7 +14,8 @@ import panel as pn
 import pytest
 from PIL import Image
 
-from conftest import EXAMPLE, free_port
+from browser_utils import free_port
+from conftest import EXAMPLE, canvas_box, canvas_center, collect_errors, rendered, serve_dist
 from datashader_panel import DatashaderPoints
 
 pytestmark = pytest.mark.gpu
@@ -22,10 +23,6 @@ pytestmark = pytest.mark.gpu
 PORT = free_port()
 
 FORCE = "async () => await window.__ds.module.forceDeviceLoss()"
-
-
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas?.dataset.rendered || 0)")
 
 
 def wait_for(fn, timeout=30.0, step=0.1):
@@ -38,11 +35,7 @@ def wait_for(fn, timeout=30.0, step=0.1):
 
 
 def canvas_pixels(page):
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
-    )
-    return np.asarray(Image.open(io.BytesIO(page.screenshot(clip=box))).convert("RGB")).astype(int)
+    return np.asarray(Image.open(io.BytesIO(page.screenshot(clip=canvas_box(page)))).convert("RGB")).astype(int)
 
 
 def make_component(n=40_000, categorical=False, **kwargs):
@@ -67,6 +60,14 @@ def make_component(n=40_000, categorical=False, **kwargs):
     return comp
 
 
+def track_unhandled(page):
+    # Unhandled promise rejections are not console errors; record them too.
+    page.evaluate(
+        "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"
+        " (e) => window.__unhandled.push(String(e.reason).slice(0, 300))); }"
+    )
+
+
 @pytest.fixture
 def served(browser_gpu, webgpu_available):
     if not webgpu_available:
@@ -76,16 +77,10 @@ def served(browser_gpu, webgpu_available):
     def start(comp):
         state["server"] = pn.serve(comp, port=PORT, show=False, threaded=True)
         page = browser_gpu.new_page(viewport={"width": 900, "height": 700})
-        errors = []
-        page.on("console", lambda m: m.type == "error" and errors.append(m.text[:400]))
-        page.on("pageerror", lambda e: errors.append(str(e)[-400:]))
+        errors = collect_errors(page, limit=400)
         page.goto(f"http://localhost:{PORT}/")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=60_000)
-        # Unhandled promise rejections are not console errors; record them too.
-        page.evaluate(
-            "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"
-            " (e) => window.__unhandled.push(String(e.reason).slice(0, 300))); }"
-        )
+        track_unhandled(page)
         time.sleep(1.0)
         state["page"] = page
         return page, errors
@@ -95,10 +90,6 @@ def served(browser_gpu, webgpu_available):
         state["page"].close()
     if "server" in state:
         state["server"].stop()
-
-
-def force_loss(page):
-    return page.evaluate(FORCE)
 
 
 def assert_clean(page, errors):
@@ -113,7 +104,7 @@ def test_loss_while_idle_recovers_and_redraws(served):
     page, errors = served(comp)
     before = canvas_pixels(page)
     n0 = rendered(page)
-    assert force_loss(page) is True
+    assert page.evaluate(FORCE) is True
     wait_for(lambda: rendered(page) > n0)
     time.sleep(0.5)
     after = canvas_pixels(page)
@@ -146,11 +137,7 @@ def test_loss_during_pan_zoom_loop(served):
     """Wheel zooming continues across a loss; the final frame is drawn on the new device."""
     comp = make_component()
     page, errors = served(comp)
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return [r.x + r.width / 2, r.y + r.height / 2]; }"
-    )
-    page.mouse.move(*box)
+    page.mouse.move(*canvas_center(page))
     n0 = rendered(page)
     for i in range(10):
         page.mouse.wheel(0, -100)
@@ -182,7 +169,7 @@ def test_loss_with_count_cat_resident(served):
     page, errors = served(comp)
     before = canvas_pixels(page)
     n0 = rendered(page)
-    assert force_loss(page) is True
+    assert page.evaluate(FORCE) is True
     wait_for(lambda: rendered(page) > n0 and "recovered" in comp.status)
     time.sleep(0.5)
     assert np.abs(before - canvas_pixels(page)).max() <= 2
@@ -217,34 +204,22 @@ def test_repeated_losses_fall_back_off_the_gpu(served):
 @pytest.mark.slow
 def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
     """The built dist/ recovers from a forced loss and keeps responding to controls."""
-    import functools
-    import http.server
-    import threading
-
     if not webgpu_available:
         pytest.skip("no WebGPU adapter")
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
-    handler.log_message = lambda *a: None
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("DATASHADER_TEST_PORT", 0))), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url, _, srv = serve_dist(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
-    errors = []
-    page.on("console", lambda m: m.type == "error" and errors.append(m.text[:400]))
-    page.on("pageerror", lambda e: errors.append(str(e)[-400:]))
+    errors = collect_errors(page, limit=400)
     try:
-        page.goto(f"http://127.0.0.1:{srv.server_address[1]}/app.html")
+        page.goto(f"{url}/app.html")
         page.wait_for_function("() => window.__ds?.canvas?.dataset.rendered", timeout=240_000)
-        page.evaluate(
-            "() => { window.__unhandled = []; window.addEventListener('unhandledrejection',"
-            " (e) => window.__unhandled.push(String(e.reason).slice(0, 300))); }"
-        )
+        track_unhandled(page)
         time.sleep(1.5)
         before = hashlib.md5(canvas_pixels(page).tobytes()).hexdigest()
         n0 = rendered(page)
-        assert force_loss(page) is True
+        assert page.evaluate(FORCE) is True
         wait_for(lambda: rendered(page) > n0, timeout=60)
         time.sleep(0.8)
         assert hashlib.md5(canvas_pixels(page).tobytes()).hexdigest() == before

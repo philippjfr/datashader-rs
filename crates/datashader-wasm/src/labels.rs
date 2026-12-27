@@ -8,7 +8,7 @@ use datashader_core::cluster_labels::{
 use js_sys::{Float64Array, Int32Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{core_err, js_err, to_usize};
+use crate::{err, js_err, to_usize};
 
 /// Values per anchor returned by [`label_anchors`]: level, category, x, y, count, cells and
 /// the index of the previous anchor it kept (-1 for none).
@@ -51,7 +51,6 @@ pub fn label_anchors(
         to_usize("height", height)?,
         to_usize("ncat", ncat)?,
     );
-    let err = |e| js_err(core_err(e));
     let grid = CategoryCounts::new(counts, w, h, k).map_err(err)?;
     let options = LabelOptions {
         smooth: to_usize("smooth", smooth)?,
@@ -114,7 +113,7 @@ pub fn label_parents(
         to_usize("ncoarse", ncoarse)?,
         to_usize("nfine", nfine)?,
     )
-    .map_err(|e| js_err(core_err(e)))?;
+    .map_err(err)?;
     Ok(Int32Array::from(&p[..]))
 }
 

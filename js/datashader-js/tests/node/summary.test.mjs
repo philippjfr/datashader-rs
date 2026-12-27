@@ -3,14 +3,11 @@
 // counts they summarise. Node has no ImageData, so a minimal one stands in.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-
-globalThis.ImageData ??= class {
-  constructor(data, width, height) {
-    Object.assign(this, { data, width, height });
-  }
-};
+import { xorshift32 } from './helpers.mjs';
 
 const ds = await import('../../src/datashader.js');
+const { ENTROPY_SCALE } = await import('../../src/oklab.js');
+const { ENTROPY_SCALE: WGSL_ENTROPY_SCALE } = await import('../../src/wgsl.js');
 
 const q = (v) => Math.floor(Math.min(Math.max(v, 0), 1) * 4095 + 0.5);
 
@@ -48,13 +45,7 @@ function summarize(counts, n, ncat, kind) {
 }
 
 function counts(n, ncat, seed) {
-  let s = seed;
-  const next = () => {
-    s ^= s << 13;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    return s >>> 0;
-  };
+  const next = xorshift32(seed);
   return Uint32Array.from({ length: n * ncat }, (_, i) => {
     switch (next() % 7) {
       case 0:
@@ -105,4 +96,8 @@ test('a summary reads its totals as cell values', async () => {
   assert.equal(await agg.readCell(0, 1), 5);
   const rect = await agg.readRect(0, 0, 2, 2);
   assert.deepEqual(Array.from(rect.data), [3, 0, 5, 7]);
+});
+
+test('oklab ENTROPY_SCALE matches the generated WGSL constant', () => {
+  assert.equal(ENTROPY_SCALE, WGSL_ENTROPY_SCALE);
 });

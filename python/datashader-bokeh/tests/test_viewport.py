@@ -8,17 +8,16 @@ requests and that views outside it go back to the server.
 
 import os
 import textwrap
-import weakref
+import threading
 
 import numpy as np
 import pandas as pd
 import pytest
-from bokeh.document import Document
 from server_stub import ScanIndex
 
 from datashader_bokeh import DatashaderRenderer, ViewportHybrid
 from datashader_bokeh.resolver import Limits
-from helpers import BACKENDS, POINTS_STATE_JS, bokeh_serve, grab_frame, zoom
+from helpers import BACKENDS, POINTS_STATE_JS, bokeh_serve, grab_frame, in_session, zoom
 from test_capabilities import REPORT
 from test_server_aggregation import AGG_JS, STATE_JS, WAIT_SETTLED, open_raw, set_view
 
@@ -57,21 +56,22 @@ def hybrid(r, data=None, **kw):
     return ViewportHybrid(r, data, aggregate=agg, index=index, **kw), agg, index
 
 
+def request(r, rid):
+    return {
+        "id": rid,
+        "x_range": [0, 1],
+        "y_range": [0, 1],
+        "width": 40,
+        "height": 30,
+        "agg": r.agg,
+        "values": r.values,
+        "category": r.category,
+        "categories": r.categories,
+    }
+
+
 def ask(r, xr, yr, rid=0):
-    r.set_from_json(
-        "aggregate_request",
-        {
-            "id": rid,
-            "x_range": list(xr),
-            "y_range": list(yr),
-            "width": 40,
-            "height": 30,
-            "agg": r.agg,
-            "values": r.values,
-            "category": r.category,
-            "categories": r.categories,
-        },
-    )
+    r.set_from_json("aggregate_request", {**request(r, rid), "x_range": list(xr), "y_range": list(yr)})
 
 
 def in_box(h, box):
@@ -318,18 +318,6 @@ def test_leaving_the_region_ships_the_next_one():
     assert h.shipped == 2 and r.resident_region == (6.5, 8.5, 6.5, 8.5)
 
 
-class Session:
-    """Stands in for a Bokeh server session, so that boxes are streamed in chunks."""
-
-
-def in_session(r):
-    doc = Document()
-    doc.add_root(r)
-    session = Session()
-    doc._session_context = weakref.ref(session)
-    return doc, session
-
-
 def ack(r):
     """The browser acknowledges the rows its source holds (after a replace, also an unchanged count)."""
     r.set_from_json("received_rows", None)
@@ -408,8 +396,6 @@ def test_close_stops_answering_and_sending():
 
 
 def test_close_drops_a_background_answer_in_flight():
-    import threading
-
     r = renderer(agg="count")
     release = threading.Event()
 
@@ -417,8 +403,9 @@ def test_close_drops_a_background_answer_in_flight():
         release.wait(5)
         return np.zeros((request["height"], request["width"]), np.uint32)
 
-    index = ScanIndex(np.asarray(make()["x"], np.float32), np.asarray(make()["y"], np.float32))
-    h = ViewportHybrid(r, make(), aggregate=slow, index=index, background=True)
+    data = make()
+    index = ScanIndex(np.asarray(data["x"], np.float32), np.asarray(data["y"], np.float32))
+    h = ViewportHybrid(r, data, aggregate=slow, index=index, background=True)
     doc, _session = in_session(r)
     ticks = []
     doc.add_next_tick_callback = ticks.append
@@ -530,20 +517,6 @@ def test_panning_off_a_box_on_its_way_stops_it():
     assert h.cancelled == 1 and h._stream is None and h.shipped == 1
 
 
-def request(r, rid):
-    return {
-        "id": rid,
-        "x_range": [0, 1],
-        "y_range": [0, 1],
-        "width": 40,
-        "height": 30,
-        "agg": r.agg,
-        "values": r.values,
-        "category": r.category,
-        "categories": r.categories,
-    }
-
-
 def test_chunks_wait_while_a_request_is_answered():
     data = make(20_000, seed=1)
     r = renderer(agg="count")
@@ -646,10 +619,7 @@ APP = textwrap.dedent(
     import server_stub
 
     N = 200_000
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     data = {{"x": pts[:, 0], "y": pts[:, 1], "v": np.sin(pts[:, 0] * 1.5) + np.cos(pts[:, 1] * 2.0), "cat": idx}}
 
     args = curdoc().session_context.request.arguments
@@ -723,8 +693,8 @@ def test_zoom_into_region_is_invisible_and_local(browser, app_url, agg, backend)
             assert server_agg == pg.evaluate(AGG_JS)
             assert (diff == 0).all()
         else:
-            # As for a progressive start: WASM bins with core's float64 rule until H9, WebGPU
-            # shades count_cat on the GPU and rounds some colours 1/255 away.
+            # WebGPU may move a point within rounding of a cell edge and shades count_cat on the
+            # GPU, which rounds some colours 1/255 away from the CPU shading of the server aggregate.
             assert (diff > 1).mean() < 1e-3
 
         # Pans and zooms inside the region are aggregated here without a request.
@@ -822,8 +792,10 @@ ROWS_IN_VIEW = """([x0, x1, y0, y1]) => {
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_markers_inside_the_resident_region(browser, app_url, backend):
-    pg = open_raw(browser, f"{app_url}?agg=count_cat&backend={backend}&points=500")
+@pytest.mark.parametrize("agg", ["count_cat", "count"])
+def test_markers_inside_the_resident_region(browser, app_url, agg, backend):
+    sent = []
+    pg = open_raw(browser, f"{app_url}?agg={agg}&backend={backend}&points=500", sent=sent)
     try:
         pg.wait_for_function(WAIT_SETTLED, arg=0, timeout=30000)
         set_view(pg, (1.5, 3.0), (1.5, 2.6))
@@ -839,6 +811,20 @@ def test_markers_inside_the_resident_region(browser, app_url, backend):
         # The rows of a box around the view, all from the region's source.
         assert state["points_mode"] and set(rows) <= set(state["shown"])
         assert state["drawn_rows"] == len(state["shown"]) <= 500
+        # The markers are faded by their overlap, and for count coloured by it, in the browser
+        # only: no change of the glyphs' alphas or colours (or the markers' rows and colour
+        # column) goes back to the server.
+        zoom(pg, ((1.6, 1.9), (1.6, 1.9)))
+        glyph = pg.evaluate(
+            """() => { const {r} = window.__ds(); const g = r.model.points_renderer.glyph
+            return {alpha: r.stats.points_alpha, fill_alpha: g.fill_alpha.value, field: g.fill_color.field ?? null} }"""
+        )
+        assert glyph["alpha"] is not None and glyph["alpha"] < 1 and glyph["fill_alpha"] == glyph["alpha"]
+        assert glyph["field"] == ("__ds_density_color" if agg == "count" else "cat"), glyph
+        texts = [f for f in sent if isinstance(f, str)]
+        assert any("PATCH-DOC" in f for f in texts)
+        for attr in ("fill_alpha", "line_alpha", "fill_color", "line_color", "data"):
+            assert not [f for f in texts if f'"attr":"{attr}"' in f], attr
         requests = state["stats"]["requests"]
         # Out of the region the server aggregates again and the markers go.
         set_view(pg, (-4, 4), (-3, 4))
@@ -848,3 +834,148 @@ def test_markers_inside_the_resident_region(browser, app_url, backend):
         assert not pg.errors, pg.errors
     finally:
         pg.close()
+
+
+def test_parquet_points_accepts_subclasses_and_stand_in_readers(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    from bokeh.plotting import figure
+
+    from datashader_bokeh.histogram import _projections, add_histogram
+    from datashader_bokeh.holoviews import histogram
+    from datashader_bokeh.viewport import ViewportHybrid, _parquet_points
+    from datashader_bokeh.wire import decode_aggregate
+
+    class SubclassReader(rs.ParquetPoints):
+        pass
+
+    class InterfaceReader:
+        """Exposes only the documented ParquetPoints reader interface, with no file_id or path."""
+
+        def __init__(self, inner):
+            self.x_name = inner.x_name
+            self.y_name = inner.y_name
+            self.row_ids = inner.row_ids
+            self.names = inner.names
+            self.bounds = inner.bounds
+            self.group_rows = inner.group_rows
+            self.group_start = inner.group_start
+            self.row_groups = inner.row_groups
+            self.extent = inner.extent
+            self._inner = inner
+            self._cached_x = np.array(
+                inner.read_offsets("x", np.arange(inner.row_groups), origin=None),
+                copy=True,
+                order="C",
+            )
+            assert self._cached_x.flags.writeable
+
+        def __len__(self):
+            return len(self._inner)
+
+        def dtype(self, name):
+            return self._inner.dtype(name)
+
+        def categories(self, name):
+            return self._inner.categories(name)
+
+        def column_range(self, name):
+            return self._inner.column_range(name)
+
+        def groups_box(self, x_range, y_range):
+            return self._inner.groups_box(x_range, y_range)
+
+        def read(self, name, groups):
+            return self._inner.read(name, groups)
+
+        def read_offsets(self, name, groups, origin=None):
+            if name == "x" and origin is None and len(groups) == self.row_groups:
+                return self._cached_x
+            return self._inner.read_offsets(name, groups, origin=origin)
+
+        def take(self, name, rows):
+            return self._inner.take(name, rows)
+
+        def original_rows(self, rows):
+            return self._inner.original_rows(rows)
+
+        def batches(self, groups, max_rows):
+            return self._inner.batches(groups, max_rows)
+
+    path = tmp_path / "pts.parquet"
+    rs.write_parquet(path, np.linspace(0, 1, 128), np.linspace(0, 1, 128))
+    req = dict(id=1, width=4, height=1, x_range=[0.0, 1.0], y_range=[0.0, 1.0], agg="count")
+    for reader in (SubclassReader(path), InterfaceReader(rs.read_parquet(path))):
+        assert _parquet_points(reader) is reader
+        r = DatashaderRenderer(x="lon", y="lat")
+        h_vp = ViewportHybrid(r, reader, aliases={"lon": "x", "lat": "y"}, preview_frames=False)
+        try:
+            assert h_vp.points is reader and h_vp.rows == 128
+            ask(r, (0, 1), (0, 1), rid=1)
+            _, vp_counts = decode_aggregate(r.aggregate_response)
+            assert int(vp_counts.sum()) == 128
+            assert h_vp.shipped_rows == 128
+        finally:
+            h_vp.close()
+
+        before_keys = set(_projections.keys())
+        direct = add_histogram(figure(), reader, "x")
+        assert direct.aggregation == "server" and not direct.source.data
+        direct._answer(req)
+        _, counts = decode_aggregate(direct.aggregate_response)
+        assert int(counts.sum()) == 128
+
+        h = histogram(source=reader, dimension="x")
+        assert h.kdims[0].name == "x"
+        rendered = hv.render(h)
+        (hv_renderer,) = rendered.renderers
+        assert hv_renderer.aggregation == "server" and not hv_renderer.source.data
+        hv_renderer._answer(req)
+        _, hv_counts = decode_aggregate(hv_renderer.aggregate_response)
+        assert int(hv_counts.sum()) == 128
+
+        if not hasattr(reader, "file_id"):
+            assert set(_projections.keys()) == before_keys
+            assert reader._cached_x.flags.writeable
+            reader._cached_x[0] = reader._cached_x[0]
+
+    # A ParquetPoints instance without file_id still triggers the datashader-rs version guard.
+    stale = SubclassReader(path)
+    del stale.file_id
+    with pytest.raises(ImportError, match=r"datashader-rs 0\.2\.0 or later"):
+        add_histogram(figure(), stale, "x")
+
+
+def test_dataframe_with_reader_like_columns_stays_in_memory():
+    pd = pytest.importorskip("pandas")
+    from bokeh.plotting import figure
+
+    from datashader_bokeh.histogram import add_histogram
+    from datashader_bokeh.viewport import _parquet_points
+
+    n = 100
+    vals = np.linspace(0.0, 1.0, n)
+    df = pd.DataFrame(
+        {
+            "x": vals,
+            "y": vals,
+            "read": vals,
+            "bounds": vals,
+            "row_groups": vals,
+            "x_name": vals,
+            "y_name": vals,
+        }
+    )
+    assert _parquet_points(df) is None
+
+    r = DatashaderRenderer(x="x", y="y")
+    h, _, _ = hybrid(r, data=df, preview_frames=False)
+    try:
+        assert h.points is None
+        assert h.rows == n
+    finally:
+        h.close()
+
+    hist_renderer = add_histogram(figure(), df, "x")
+    assert hist_renderer is not None

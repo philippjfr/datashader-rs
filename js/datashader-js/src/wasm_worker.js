@@ -1,4 +1,4 @@
-// The script each worker of the 'worker' backend runs (see worker_backend.js): a
+// The script each worker of the 'worker' backend runs (see worker.js): a
 // datashader-wasm instance holding one shard of rows per resident Points, answering upload,
 // write, aggregate, select and merge requests. Runs as a browser module worker or a Node
 // worker_threads worker.
@@ -11,7 +11,7 @@ const port = typeof self === 'undefined' ? (await import('node:worker_threads'))
 
 /** @type {any} */
 let wasm = null;
-/** @type {Map<number, {pts: any, writes: number, indexedAt: number}>} */
+/** @type {Map<number, {pts: any}>} */
 const shards = new Map();
 /** @type {Map<number, any>} Ports to the other workers of the pool, by worker index. */
 const peers = new Map();
@@ -55,23 +55,14 @@ function writeColumns(s, start, { x, y, values, cats }) {
     p.setX(x.subarray(a, b), start + a);
     p.setY(y.subarray(a, b), start + a);
     if (values) p.setValues(values.subarray(a, b), start + a);
-    if (cats) p.setCategories(cats instanceof Int32Array ? cats.subarray(a, b) : Int32Array.from(cats.subarray(a, b)), start + a);
+    if (cats) p.setCategories(cats.subarray(a, b), start + a);
   }
-  s.writes++;
 }
 
 function shard(h) {
   const s = shards.get(h);
   if (!s) throw new Error(`no points with handle ${h} in this worker`);
   return s;
-}
-
-function indexed(s) {
-  if (s.indexedAt !== s.writes) {
-    s.pts.buildIndex();
-    s.indexedAt = s.writes;
-  }
-  return s.pts;
 }
 
 /** A copy of the words of a datashader-wasm Selection, which is then freed. */
@@ -98,11 +89,16 @@ const ops = {
     return { version: mod.version() };
   },
 
+  downsample({ algorithm, xF32, yF32, x, y, nOut, xMin, xMax, neighbors, minmaxRatio }) {
+    const name = xF32 === yF32 ? (xF32 ? 'downsampleF32' : 'downsampleF64') : xF32 ? 'downsampleX32Y64' : 'downsampleX64Y32';
+    return wasm[name](algorithm, x, y, nOut, xMin, xMax, neighbors, minmaxRatio);
+  },
+
   upload({ h, capacity, hasValues, ncat, ox, oy, cols }) {
     const pts = new wasm.Points(capacity, 'float32', hasValues, ncat);
     pts.originX = ox;
     pts.originY = oy;
-    const s = { pts, writes: 0, indexedAt: -1 };
+    const s = { pts };
     shards.set(h, s);
     try {
       writeColumns(s, 0, cols);
@@ -162,15 +158,15 @@ const ops = {
   },
 
   selectBox({ h, args }) {
-    return indexed(shard(h)).selectBox(...args).slice();
+    return shard(h).pts.selectBox(...args);
   },
 
   selectRadius({ h, args }) {
-    return indexed(shard(h)).selectRadius(...args).slice();
+    return shard(h).pts.selectRadius(...args);
   },
 
   selectPolygon({ h, coords, ringOffsets }) {
-    return indexed(shard(h)).selectPolygon(coords, ringOffsets ?? undefined).slice();
+    return shard(h).pts.selectPolygon(coords, ringOffsets);
   },
 
   selectWhere({ h, column, predicate, args }) {
@@ -406,9 +402,7 @@ function maxInto(a, b) {
 }
 
 function transferables(result) {
-  if (ArrayBuffer.isView(result)) return [result.buffer];
-  if (result && typeof result === 'object') return Object.values(result).filter((a) => ArrayBuffer.isView(a)).map((a) => a.buffer);
-  return [];
+  return ArrayBuffer.isView(result) ? [result.buffer] : [];
 }
 
 let queue = Promise.resolve();

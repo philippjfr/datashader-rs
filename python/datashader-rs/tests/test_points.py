@@ -189,13 +189,13 @@ def test_sorted_clustered_input(strategy, order):
 def test_parallel_chunks_match_datashader(parallel):
     # Large enough to be split across several threads.
     x, y, v = make_random(n=1_000_000, seed=3)
-    for reduction in ("count", "sum", "min", "max", "mean"):
+    for reduction in REDUCTIONS:
         expected = datashader_agg(x, y, v, reduction)
         values = None if reduction == "count" else v
         got = datashader_rs.points_aggregate(
             x, y, X_RANGE, Y_RANGE, WIDTH, HEIGHT, reduction, values, parallel=parallel
         )
-        np.testing.assert_allclose(got, expected, rtol=1e-9, equal_nan=True)
+        check(got, expected, reduction, parallel)
 
 
 @pytest.mark.parametrize("parallel", [False, True], ids=["serial", "parallel"])
@@ -247,6 +247,13 @@ def test_errors():
         datashader_rs.points_aggregate(
             x, y, *args, "count", parallel=True, strategy="tiled:round=100000,max_buffer_bytes=10"
         )
+    with pytest.raises(TypeError, match="arrays must be contiguous"):
+        datashader_rs.points_aggregate(np.arange(20, dtype="f4")[::2], y, *args, "count")
+    x32 = np.arange(10, dtype="f4")
+    y32 = x32.copy()
+    v_strided = np.broadcast_to(np.float64(1.0), (10,))
+    with pytest.raises(TypeError, match="arrays must be contiguous"):
+        datashader_rs.points_aggregate(x32, y32, *args, "sum", v_strided)
 
 
 def test_auto_strategy_follows_working_set():
@@ -276,3 +283,19 @@ def test_auto_strategy_follows_working_set():
     assert pick(*mid, *unit, 800, 600, "mean") == "grid_u8"
     # Serial calls keep grids while they fit the larger single-thread cache budget.
     assert pick(*uniform, *unit, 600, 600, "mean", parallel=False) == "grid_u8"
+
+
+def test_mixing_and_summary_fortran_order():
+    rng = np.random.default_rng(0)
+    c = rng.integers(0, 9, (3, 4, 3), dtype=np.uint32)
+    f = np.asfortranarray(c)
+    for measure in ("purity", "entropy"):
+        np.testing.assert_array_equal(
+            datashader_rs.mixing(f, measure),
+            datashader_rs.mixing(c, measure),
+        )
+    for kind in ("predominance", "entropy"):
+        np.testing.assert_array_equal(
+            datashader_rs.summary(f, kind),
+            datashader_rs.summary(c, kind),
+        )

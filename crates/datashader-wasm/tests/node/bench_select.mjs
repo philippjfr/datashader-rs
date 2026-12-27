@@ -1,16 +1,15 @@
 // Spatial selection in WASM vs a plain JavaScript scan, in Node:
 // `node tests/node/bench_select.mjs [maxPoints]`. Run scripts/check-mem.sh 8 first for more
 // than 1e6 points.
-import { upload } from './load.mjs';
+import { gauss, lcg, median, upload } from './load.mjs';
 
 const maxN = Number(process.argv[2] ?? 5e6);
 if (maxN > 5e6) throw new Error('at most 5e6 points');
 const sizes = [1e6, 5e6].filter((n) => n <= maxN);
 
 function data(n) {
-  let s = 12345;
-  const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32;
-  const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+  const rnd = lcg(12345);
+  const g = gauss(rnd);
   const cx = Array.from({ length: 20 }, () => rnd() * 20 - 10);
   const cy = Array.from({ length: 20 }, () => rnd() * 20 - 10);
   const sd = Array.from({ length: 20 }, () => 0.05 + rnd() * 1.45);
@@ -18,8 +17,8 @@ function data(n) {
   const y = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const k = Math.floor(rnd() * 20);
-    x[i] = cx[k] + sd[k] * gauss();
-    y[i] = cy[k] + sd[k] * gauss();
+    x[i] = cx[k] + sd[k] * g();
+    y[i] = cy[k] + sd[k] * g();
   }
   return { x, y };
 }
@@ -65,16 +64,6 @@ const popcount = (m) => m.reduce((a, w) => {
   v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
   return a + ((((v + (v >>> 4)) & 0xf0f0f0f) * 0x1010101) >>> 24);
 }, 0);
-
-function median(reps, fn) {
-  const t = [];
-  for (let r = 0; r < reps; r++) {
-    const t0 = performance.now();
-    fn();
-    t.push(performance.now() - t0);
-  }
-  return t.sort((a, b) => a - b)[reps >> 1];
-}
 
 console.log('| points | build ms | lasso | verts | selected | WASM index ms | JS scan ms |');
 console.log('|---|---|---|---|---|---|---|');

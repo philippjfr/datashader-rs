@@ -7,9 +7,11 @@
 //! stay where they are, so the next [`count_cat`](crate::count_cat) shows the new labels.
 
 use datashader_wgsl::WORKGROUP;
-use wgpu::util::DeviceExt;
 
-use crate::{ms, now, Context, Error, Mask, Points, Report, CHUNK_POINTS, PARAMS_STRIDE};
+use crate::{
+    chunk_uniforms, compute_layout, compute_pipeline, dispatch_chunks, ms, now, Context, Error,
+    Mask, Points, Report,
+};
 
 /// `Params` of label.wgsl.
 #[repr(C)]
@@ -40,47 +42,15 @@ impl Labeler {
             label: Some("datashader-wgpu label"),
             source: wgpu::ShaderSource::Wgsl(datashader_wgsl::LABEL.into()),
         });
-        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("datashader-wgpu label"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<LabelParams>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, false),
-            ],
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("assign_label"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("datashader-wgpu label"),
-                    bind_group_layouts: &[Some(&layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            module: &module,
-            entry_point: Some("assign_label"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let layout =
+            compute_layout::<LabelParams>(device, "datashader-wgpu label", true, &[true, false]);
+        let pipeline = compute_pipeline(
+            device,
+            "datashader-wgpu label",
+            &layout,
+            &module,
+            "assign_label",
+        );
         Self { layout, pipeline }
     }
 
@@ -110,41 +80,24 @@ impl Labeler {
     ) -> Result<Report, Error> {
         ctx.check()?;
         crate::check_len("mask", mask.len(), pts.len())?;
-        let Some(codes) = pts.codes.as_ref() else {
-            return Err(Error::Unsupported(
-                "assigning labels needs category codes (Points::with_codes)".into(),
-            ));
-        };
+        let codes = pts.codes_for("assigning labels")?;
         if pts.n == 0 {
             return Ok(Report::default());
         }
         let device = &ctx.device;
         // Each thread covers 32 rows, as in select_where.
-        let chunk = CHUNK_POINTS
-            .min(
-                ctx.limits
-                    .max_compute_workgroups_per_dimension
-                    .saturating_mul(WORKGROUP * 32),
-            )
-            .max(WORKGROUP * 32);
-        let nchunks = pts.n.div_ceil(chunk);
-        let mut uniforms = vec![0u8; nchunks as usize * PARAMS_STRIDE as usize];
-        for i in 0..nchunks {
-            let offset = i * chunk;
-            let p = LabelParams {
-                n: chunk.min(pts.n - offset),
+        let (ubuf, chunk, nchunks) = chunk_uniforms(
+            ctx,
+            "datashader-wgpu label params",
+            pts.n,
+            WORKGROUP * 32,
+            |offset, n| LabelParams {
+                n,
                 offset,
                 label: label as u32,
                 _pad: 0,
-            };
-            let at = i as usize * PARAMS_STRIDE as usize;
-            uniforms[at..at + size_of::<LabelParams>()].copy_from_slice(bytemuck::bytes_of(&p));
-        }
-        let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("datashader-wgpu label params"),
-            contents: &uniforms,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+            },
+        );
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("datashader-wgpu label"),
             layout: &self.layout,
@@ -172,11 +125,7 @@ impl Labeler {
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
-            for i in 0..nchunks {
-                let rows = chunk.min(pts.n - i * chunk);
-                pass.set_bind_group(0, &bind, &[(i as u64 * PARAMS_STRIDE) as u32]);
-                pass.dispatch_workgroups(rows.div_ceil(WORKGROUP * 32), 1, 1);
-            }
+            dispatch_chunks(&mut pass, &bind, pts.n, chunk, nchunks, WORKGROUP * 32);
         }
         ctx.queue.submit([enc.finish()]);
         ctx.wait().await?;
@@ -204,15 +153,7 @@ impl Points {
         let n = self.n as usize;
         let bytes = n.max(1) * 4;
         ctx.check_budget(&[(bytes, false)])?;
-        let staging = ctx.tracked(
-            ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("datashader-wgpu codes staging"),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            bytes,
-        );
+        let staging = ctx.staging("datashader-wgpu codes staging", bytes);
         let out = ctx
             .read(&codes.buf, &staging.buf, bytes, |w| {
                 w[..n].iter().map(|&c| c as i32).collect()

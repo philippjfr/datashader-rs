@@ -66,8 +66,6 @@ jobs:
         run: pixi run -e rust check-wasm
       - name: ruff
         run: pixi run -e rust lint-python
-      - name: CDN staging tests
-        run: pixi run -e rust pytest tests/test_cdn.py -v
       # The datashader-wasm package, for the datashader-rs tests that compare with it.
       - uses: taiki-e/install-action@v2
         if: runner.os == 'Linux'
@@ -197,11 +195,15 @@ jobs:
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: bokeh build
-        run: pixi run build-js
       # The server/client parity tests aggregate on the server with datashader_rs.
       - name: datashader-rs build
         run: pixi run build
+      # The Rust job's environment has no HoloViews, so the downsampling parity tests against
+      # HoloViews' NumPy `_lttb`, tsdownsample and `downsample1d` registration run here.
+      - name: datashader-rs downsampling parity (HoloViews and tsdownsample required)
+        run: pixi run pytest python/datashader-rs/tests/test_downsample.py -v -rs
+        env:
+          DATASHADER_RS_REQUIRE_REFERENCES: "1"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright

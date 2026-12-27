@@ -6,10 +6,8 @@ import pytest
 
 hv = pytest.importorskip("holoviews")
 
-from bokeh.embed import file_html  # noqa: E402
-from bokeh.resources import INLINE  # noqa: E402
+from PIL import ImageColor  # noqa: E402
 
-from datashader_bokeh import DatashaderRenderer  # noqa: E402
 from helpers import (  # noqa: E402
     BACKENDS,
     POINTS_STATE_JS,
@@ -21,6 +19,7 @@ from helpers import (  # noqa: E402
     pixel,
     points_rows,
     reference,
+    render_holoviews_page,
     zoom,
 )
 
@@ -48,20 +47,9 @@ def backend(request):
 
 
 @pytest.fixture(scope="module", params=list(CASES))
-def built(request, backend, server, pages_dir):
-    # Imported here, not at collection: see test_holoviews.py.
-    hv.extension("bokeh")
-    from datashader_bokeh.holoviews import register, unregister
-
-    register()
-    try:
-        fig = hv.render(make_points().opts(**CASES[request.param]))
-    finally:
-        unregister()
-    (renderer,) = [r for r in fig.renderers if isinstance(r, DatashaderRenderer)]
-    renderer.backend = backend
+def built(request, dsh, backend, server, pages_dir):
     name = f"holoviews_{request.param}_{backend}.html"
-    (pages_dir / name).write_text(file_html(fig, INLINE, "test"))
+    renderer = render_holoviews_page(dsh, make_points().opts(**CASES[request.param]), backend, name, pages_dir)
     return {"url": f"{server}/{name}", "renderer": renderer, "case": request.param, "backend": backend}
 
 
@@ -104,8 +92,6 @@ SPARSE_VIEW = ((2.5, 3.5), (2.5, 3.5))
 
 
 def test_zoomed_in_rows_are_drawn_as_markers(browser, built):
-    from PIL import ImageColor
-
     r = built["renderer"]
     glyph = r.points_renderer
     assert r.points_threshold == 50_000 and glyph is not None
@@ -126,7 +112,9 @@ def test_zoomed_in_rows_are_drawn_as_markers(browser, built):
                 want = color.transform.palette[r.source.data[r.category][row]]
                 assert want == r.color_key[r.source.data[r.category][row]]
             else:
-                want = color
+                # The colour of single-count pixels, the colormap's first.
+                assert r.points_density_color
+                want = r.cmap[0]
             rgba = pixel(page, x[row], y[row])
             want = ImageColor.getrgb(want)[:3]
             assert max(abs(a - b) for a, b in zip(rgba[:3], want, strict=True)) <= 3, (row, rgba, want)

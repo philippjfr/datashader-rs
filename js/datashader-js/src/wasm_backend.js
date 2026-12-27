@@ -3,7 +3,10 @@
 // entry passes its own loader, so a bundler that links dynamic imports statically only sees
 // the build that entry asked for.
 
+import { axisScale } from './aggregate_wire.js';
 import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './datashader.js';
+import { checkLabel } from './gpu_label.js';
+import { checkWhereColumn, clearTail } from './selection.js';
 
 /**
  * Points resident in WASM memory: the same float32 offset columns and float64 origin as the
@@ -36,8 +39,8 @@ export class WasmPoints extends Points {
     pts.x().set(x);
     pts.y().set(y);
     if (values) pts.values().set(values);
-    // Int32 storage: negative codes and Uint32 codes of 2^31 and above are both skipped.
-    if (cats) pts.categories().set(cats);
+    // Int32 storage: codes outside int32 map to -1 before narrowing so they never wrap into [0, ncat).
+    if (cats) Points._writeCategoryCodes(cats, pts.categories(), 0);
     /** @type {any} */
     this.wasm = pts;
     /** @type {any} */
@@ -65,7 +68,7 @@ export class WasmPoints extends Points {
     pts.x().set(xf, start);
     pts.y().set(yf, start);
     if (vf) pts.values().set(vf, start);
-    if (cats) pts.categories().set(cats, start);
+    if (cats) Points._writeCategoryCodes(cats, pts.categories(), start);
     this.n = Math.max(this.n, start + k);
     this._writes = (this._writes ?? 0) + 1;
   }
@@ -97,8 +100,8 @@ export class WasmPoints extends Points {
   aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null } = {}) {
     const pts = this.live();
     if (agg === 'color_sum') pts.setColorKey(Uint8Array.from(colors.flat()));
-    checkRange(xRange, width, 'x');
-    checkRange(yRange, height, 'y');
+    axisScale(xRange[0], xRange[1], width, 'x');
+    axisScale(yRange[0], yRange[1], height, 'y');
     // count_cat is checked against memoryLimit by Canvas.points; the cap here also covers the
     // float64 working grid of the other reductions, so a huge canvas fails with a message
     // instead of exhausting WASM memory.
@@ -116,8 +119,8 @@ export class WasmPoints extends Points {
 
   async cellCounts(width, height, xRange, yRange, col, row) {
     this._checkCell(width, height, col, row);
-    checkRange(xRange, width, 'x');
-    checkRange(yRange, height, 'y');
+    axisScale(xRange[0], xRange[1], width, 'x');
+    axisScale(yRange[0], yRange[1], height, 'y');
     return this.live().cellCounts(xRange[0], xRange[1], yRange[0], yRange[1], width, height, col, row);
   }
 
@@ -145,11 +148,7 @@ export class WasmPoints extends Points {
   _selection(words) {
     const out = new Selection(this.n);
     out.words.set(words.subarray(0, out.words.length));
-    const n = this.n;
-    for (let k = Math.floor(n / 32); k < out.words.length; k++) {
-      const bits = n - 32 * k;
-      out.words[k] &= bits <= 0 ? 0 : (1 << bits) - 1;
-    }
+    clearTail(out.words, this.n);
     return out;
   }
 
@@ -165,13 +164,11 @@ export class WasmPoints extends Points {
 
   async selectPolygon(coords, ringOffsets = null) {
     this._indexed();
-    return this._selection(this.live().selectPolygon(coords, ringOffsets ?? undefined));
+    return this._selection(this.live().selectPolygon(coords, ringOffsets));
   }
 
   async selectWhere(column, op, args = []) {
-    if (column !== 'values' && column !== 'categories') {
-      throw new RangeError(`unknown column ${JSON.stringify(column)}, expected values or categories`);
-    }
+    checkWhereColumn(column);
     const sel = this.live().select(column, op, Array.from(args));
     try {
       return this._selection(sel.words());
@@ -181,13 +178,7 @@ export class WasmPoints extends Points {
   }
 
   async assignLabel(selection, label) {
-    if (!Number.isInteger(label) || label < -(2 ** 31) || label >= 2 ** 31) {
-      throw new RangeError(`label ${label} is not an int32`);
-    }
-    if (!this.hasCats) throw new RangeError('these points were uploaded without categories');
-    if (selection.length !== this.n) {
-      throw new RangeError(`a selection of ${selection.length} rows cannot label ${this.n} points`);
-    }
+    checkLabel(this, selection, label);
     const sel = this.wasmSelection(selection);
     try {
       this.live().assignLabel(sel, label);
@@ -216,14 +207,6 @@ export class WasmPoints extends Points {
   destroy() {
     this.wasm?.free();
     this.wasm = null;
-  }
-}
-
-// Same check and message as the other backends.
-function checkRange([lo, hi], n, name) {
-  const scale = n / (hi - lo);
-  if (!(Number.isFinite(lo) && Number.isFinite(hi) && Number.isFinite(scale) && scale > 0)) {
-    throw new Error(`invalid ${name} range (${lo}, ${hi}): must be finite with lo < hi`);
   }
 }
 

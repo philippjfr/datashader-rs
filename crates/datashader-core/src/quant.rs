@@ -102,13 +102,7 @@ pub fn offset(q: u16, step: f32) -> f32 {
 
 /// Quantizes `x` and `y` over their finite extent. Fails if the slices differ in length.
 pub fn quantize<T: Float>(x: &[T], y: &[T]) -> Result<Quantized, Error> {
-    if y.len() != x.len() {
-        return Err(Error::LengthMismatch {
-            name: "y",
-            len: y.len(),
-            expected: x.len(),
-        });
-    }
+    crate::check_len("y", y.len(), x.len())?;
     let (xr, yr) = (finite_range(x), finite_range(y));
     let origin = (xr.map_or(0.0, |r| r.0), yr.map_or(0.0, |r| r.0));
     let step = (
@@ -275,9 +269,15 @@ pub fn tile_id(qx: u16, qy: u16) -> u32 {
 
 /// A set of tile ids as a bitmask: bit `t & 31` of word `t >> 5`, the layout the WGSL
 /// kernels read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileSet {
     words: Vec<u32>,
+}
+
+impl Default for TileSet {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TileSet {
@@ -410,5 +410,14 @@ mod tests {
         assert!(s.contains(0) && s.contains(33) && s.contains(TILES - 1));
         assert!(!s.contains(1) && !s.contains(TILES));
         assert_eq!(s.words()[1], 2);
+    }
+
+    #[test]
+    fn tile_set_default_matches_new() {
+        let mut s = TileSet::default();
+        assert_eq!(s, TileSet::new());
+        assert_eq!(s.words().len(), TileSet::WORDS);
+        s.insert(0);
+        assert!(s.contains(0));
     }
 }

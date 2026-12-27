@@ -189,6 +189,14 @@ impl Image {
     pub fn shape(&self) -> [usize; 2] {
         [self.height, self.width]
     }
+
+    pub(crate) fn transparent(height: usize, width: usize) -> Self {
+        Self {
+            data: vec![0; height * width],
+            height,
+            width,
+        }
+    }
 }
 
 /// Packs straight-alpha RGBA into the `u32` layout of [`Image`].
@@ -254,11 +262,7 @@ pub fn shade(
         }
     }
     let Some(t) = transform(cells, opts) else {
-        return Ok(Image {
-            data: vec![0; height * width],
-            height,
-            width,
-        });
+        return Ok(Image::transparent(height, width));
     };
     let data = match cmap {
         Colormap::Ramp(stops) => {
@@ -320,32 +324,15 @@ pub fn shade_categorical(
     opts.validate()?;
     let n = height * width;
     if ncat == 0 {
-        return Ok(Image {
-            data: vec![0; n],
-            height,
-            width,
-        });
+        return Ok(Image::transparent(height, width));
     }
-    if colors.len() < ncat {
-        return Err(Error::Invalid(format!(
-            "Insufficient colors provided ({}) for the categorical fields available ({ncat})",
-            colors.len()
-        )));
-    }
+    crate::color_sum::check_colors(colors, ncat)?;
     let colors = &colors[..ncat];
     let baseline = match color_baseline {
         Some(b) => b,
         None => counts.iter().copied().min().unwrap_or(0) as f64,
     };
-    // _colorize's float32 matmul: the products and sums of integer counts and colours are
-    // exact in f32 below 2**24, so the order of the sums does not matter there.
-    let mut mean = [0f32; 3];
-    for c in colors {
-        for k in 0..3 {
-            mean[k] += c[k] as f32;
-        }
-    }
-    let fallback: [u8; 3] = std::array::from_fn(|k| (mean[k] / ncat as f32) as u8);
+    let (_, fallback) = key_sum_and_fallback(colors);
     let mixed = pmap(n, opts.parallel, |i| {
         let px = &counts[i * ncat..(i + 1) * ncat];
         let (mut sum, mut total, mut count) = ([0f32; 3], 0f32, 0u64);
@@ -369,21 +356,46 @@ pub fn shade_categorical(
         (rgb, count)
     });
     let (rgb, totals): (Vec<[u8; 3]>, Vec<u64>) = mixed.into_iter().unzip();
-    let alpha = categorical_alpha(&totals, opts);
+    Ok(categorical_image(&rgb, &totals, opts, height, width))
+}
+
+/// Per-channel `f32` sum of `colors` and their mean fallback colour (truncated to `u8`).
+/// Matches `_colorize`'s float32 matmul: sums of integer counts and colours are exact in
+/// `f32` below `2^24`.
+pub(crate) fn key_sum_and_fallback(colors: &[Rgb]) -> ([f32; 3], [u8; 3]) {
+    let mut sum = [0f32; 3];
+    for c in colors {
+        for k in 0..3 {
+            sum[k] += c[k] as f32;
+        }
+    }
+    let fallback = std::array::from_fn(|k| (sum[k] / colors.len() as f32) as u8);
+    (sum, fallback)
+}
+
+/// Applies categorical alpha to `rgb` and packs the result into an [`Image`].
+pub(crate) fn categorical_image(
+    rgb: &[[u8; 3]],
+    totals: &[u64],
+    opts: &ShadeOptions,
+    height: usize,
+    width: usize,
+) -> Image {
+    let alpha = categorical_alpha(totals, opts);
     let data = rgb
         .iter()
         .zip(&alpha)
         .map(|(c, &a)| pack(c[0], c[1], c[2], a))
         .collect();
-    Ok(Image {
+    Image {
         data,
         height,
         width,
-    })
+    }
 }
 
 /// Datashader's `_interpolate_alpha` for per-pixel totals of counts.
-pub(crate) fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
+fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> {
     let Some((scaled, span)) = scaled_totals(totals, opts) else {
         return vec![0; totals.len()];
     };
@@ -397,11 +409,11 @@ pub(crate) fn categorical_alpha(totals: &[u64], opts: &ShadeOptions) -> Vec<u8> 
 /// Per-pixel totals transformed by `how` (NaN for empty pixels) and the span that maps onto
 /// the alpha range, as in `_interpolate_alpha`. `None` when every pixel is empty.
 pub(crate) fn scaled_totals(totals: &[u64], opts: &ShadeOptions) -> Option<(Vec<f64>, (f64, f64))> {
-    let any_zero = totals.contains(&0);
-    let mask: Vec<bool> = totals.iter().map(|&t| t == 0).collect();
-    if any_zero && mask.iter().all(|&m| m) {
+    if !totals.is_empty() && totals.iter().all(|&t| t == 0) {
         return None;
     }
+    let any_zero = totals.contains(&0);
+    let mask: Vec<bool> = totals.iter().map(|&t| t == 0).collect();
     let (scaled, span): (Vec<f64>, (f64, f64)) = match opts.span {
         None => {
             let offset = totals.iter().copied().filter(|&t| t > 0).min().unwrap_or(0);
@@ -420,14 +432,9 @@ pub(crate) fn scaled_totals(totals: &[u64], opts: &ShadeOptions) -> Option<(Vec<
                 transform_float(&d, &mask, opts.how, opts.parallel)
             } else {
                 let d: Vec<u64> = totals.iter().map(|&t| t - offset).collect();
-                transform_uint(&d, &vec![false; d.len()], opts.how, opts.parallel)
+                transform_uint(&d, &mask, opts.how, opts.parallel)
             };
-            let mut span = nan_min_max(&t.values);
-            if opts.rescale() {
-                if let Some(levels) = t.levels {
-                    span = rescale_discrete_levels(levels, span);
-                }
-            }
+            let span = maybe_rescale(t.span, t.levels, opts);
             (t.values, span)
         }
         Some((lo, hi)) => {
@@ -454,8 +461,7 @@ pub(crate) fn scaled_totals(totals: &[u64], opts: &ShadeOptions) -> Option<(Vec<
                 .collect();
             let mask: Vec<bool> = d.iter().map(|v| v.is_nan()).collect();
             let t = transform_float(&d, &mask, opts.how, opts.parallel);
-            let s = how_scalar(opts.how, hi - lo);
-            (t.values, (how_scalar(opts.how, 0.0), s))
+            (t.values, explicit_span(opts.how, lo, hi))
         }
     };
     Some((scaled, span))
@@ -575,11 +581,7 @@ fn transform(cells: Cells<'_>, opts: &ShadeOptions) -> Option<Transformed> {
         Cells::F32(d) => transform_real(d, opts)?,
         Cells::F64(d) => transform_real(d, opts)?,
     };
-    if opts.rescale() {
-        if let Some(levels) = t.levels {
-            t.span = rescale_discrete_levels(levels, t.span);
-        }
-    }
+    t.span = maybe_rescale(t.span, t.levels, opts);
     Some(t)
 }
 
@@ -608,7 +610,7 @@ fn transform_u32(data: &[u32], opts: &ShadeOptions) -> Option<Transformed> {
         .collect();
     let mut t = transform_uint(&shifted, &mask, opts.how, opts.parallel);
     if let Some((lo, hi)) = opts.span {
-        t.span = (how_scalar(opts.how, 0.0), how_scalar(opts.how, hi - lo));
+        t.span = explicit_span(opts.how, lo, hi);
     }
     Some(t)
 }
@@ -646,7 +648,7 @@ fn transform_float(d: &[f64], mask: &[bool], how: How, par: bool) -> Transformed
                 if mask[i] {
                     f64::NAN
                 } else {
-                    apply(how, d[i])
+                    d[i].apply(how)
                 }
             }),
             None,
@@ -708,10 +710,7 @@ fn transform_real<T: Real>(data: &[T], opts: &ShadeOptions) -> Option<Transforme
         }
     };
     let (span, single) = match (opts.span, span_t) {
-        (Some((lo, hi)), _) => (
-            (how_scalar(opts.how, 0.0), how_scalar(opts.how, hi - lo)),
-            false,
-        ),
+        (Some((lo, hi)), _) => (explicit_span(opts.how, lo, hi), false),
         (None, Some((a, b))) => ((a.to_f64(), b.to_f64()), T::SINGLE),
         (None, None) => (nan_min_max(&values), false),
     };
@@ -723,13 +722,17 @@ fn transform_real<T: Real>(data: &[T], opts: &ShadeOptions) -> Option<Transforme
     })
 }
 
-fn apply(how: How, v: f64) -> f64 {
-    v.apply(how)
+/// Span for an explicit `(lo, hi)`: `how` on a Python float (`f64`), as datashader
+/// transforms an explicit span even for `f32` aggregates.
+fn explicit_span(how: How, lo: f64, hi: f64) -> (f64, f64) {
+    (0.0_f64.apply(how), (hi - lo).apply(how))
 }
 
-/// `how` on a Python float, as datashader transforms an explicit span.
-fn how_scalar(how: How, v: f64) -> f64 {
-    v.apply(how)
+fn maybe_rescale(span: (f64, f64), levels: Option<usize>, opts: &ShadeOptions) -> (f64, f64) {
+    match levels {
+        Some(levels) if opts.rescale() => rescale_discrete_levels(levels, span),
+        _ => span,
+    }
 }
 
 /// `_rescale_discrete_levels`.
@@ -994,17 +997,7 @@ pub(crate) fn pmap<U: Send>(
 /// `np.nan_to_num(v).astype(np.uint8)` for values in `[0, 255]`.
 #[inline]
 pub(crate) fn to_u8(v: f64) -> u8 {
-    if v.is_nan() {
-        0
-    } else {
-        v as u8
-    }
-}
-
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for f32 {}
-    impl Sealed for f64 {}
+    v as u8
 }
 
 /// `f32` or `f64` arithmetic, so the transforms run in the aggregate's precision.
@@ -1017,7 +1010,6 @@ pub(crate) trait Real:
     + std::ops::Div<Output = Self>
     + Send
     + Sync
-    + sealed::Sealed
 {
     const SINGLE: bool;
     fn nan() -> Self;

@@ -1,8 +1,8 @@
 //! `SpatialIndex`: datashader-core's GridIndex over a pair of NumPy coordinate arrays.
 
-use datashader_core::index::{words_for, Circle, Polygon, Rect, Region};
+use datashader_core::index::{words_for, Circle, Polygon, Rect, Region, DEFAULT_POINTS_PER_CELL};
 use datashader_core::{Float, GridIndex};
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
+use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -11,6 +11,59 @@ use crate::value_error;
 pub(crate) enum Coords {
     F32(Py<PyArray1<f32>>, Py<PyArray1<f32>>),
     F64(Py<PyArray1<f64>>, Py<PyArray1<f64>>),
+}
+
+macro_rules! with_xy {
+    ($coords:expr, $py:expr, |$xs:ident, $ys:ident| $body:expr) => {
+        match $coords {
+            $crate::index::Coords::F32(xa, ya) => {
+                let (xr, yr) = (xa.bind($py).readonly(), ya.bind($py).readonly());
+                let ($xs, $ys) = (xr.as_slice()?, yr.as_slice()?);
+                $body
+            }
+            $crate::index::Coords::F64(xa, ya) => {
+                let (xr, yr) = (xa.bind($py).readonly(), ya.bind($py).readonly());
+                let ($xs, $ys) = (xr.as_slice()?, yr.as_slice()?);
+                $body
+            }
+        }
+    };
+}
+pub(crate) use with_xy;
+
+pub(crate) type Pair<'py, T> = (Bound<'py, PyArray1<T>>, Bound<'py, PyArray1<T>>);
+
+pub(crate) fn contiguous_pair<'py, T: numpy::Element>(
+    x: &Bound<'py, PyAny>,
+    y: &Bound<'py, PyAny>,
+) -> PyResult<Option<Pair<'py, T>>> {
+    match (x.cast::<PyArray1<T>>(), y.cast::<PyArray1<T>>()) {
+        (Ok(xa), Ok(ya)) => {
+            if !(xa.is_contiguous() && ya.is_contiguous()) {
+                return Err(PyValueError::new_err(
+                    "coordinate arrays must be contiguous",
+                ));
+            }
+            Ok(Some((xa.clone(), ya.clone())))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn out_words<'py>(
+    py: Python<'py>,
+    n: usize,
+    out: Option<Bound<'py, PyArray1<u64>>>,
+) -> PyResult<Bound<'py, PyArray1<u64>>> {
+    match out {
+        Some(o) if o.len() != words_for(n) => Err(PyValueError::new_err(format!(
+            "out has {} words, expected {} for {n} points",
+            o.len(),
+            words_for(n)
+        ))),
+        Some(o) => Ok(o),
+        None => Ok(PyArray1::zeros(py, words_for(n), false)),
+    }
 }
 
 /// Spatial index over point coordinates for box, polygon, radius and nearest-neighbour
@@ -30,70 +83,22 @@ pub struct SpatialIndex {
     pub(crate) coords: Coords,
 }
 
-fn contiguous<'py, T: numpy::Element>(
-    a: &Bound<'py, PyAny>,
-) -> PyResult<Option<Bound<'py, PyArray1<T>>>> {
-    match a.cast::<PyArray1<T>>() {
-        Ok(arr) if arr.is_contiguous() => Ok(Some(arr.clone())),
-        Ok(_) => Err(PyValueError::new_err(
-            "coordinate arrays must be contiguous",
-        )),
-        Err(_) => Ok(None),
-    }
-}
-
 fn query<'py, R: Region>(
     py: Python<'py>,
     me: &SpatialIndex,
     region: &R,
     out: Option<Bound<'py, PyArray1<u64>>>,
-) -> PyResult<(Bound<'py, PyArray1<u64>>, usize)> {
-    let n = me.index.len();
-    let out = match out {
-        Some(o) => {
-            if o.len() != words_for(n) {
-                return Err(PyValueError::new_err(format!(
-                    "out has {} words, expected {} for {n} points",
-                    o.len(),
-                    words_for(n)
-                )));
-            }
-            o
-        }
-        None => PyArray1::zeros(py, words_for(n), false),
-    };
-    let count = {
+) -> PyResult<Bound<'py, PyArray1<u64>>> {
+    let out = out_words(py, me.index.len(), out)?;
+    {
         let mut rw = out.readwrite();
         let words = rw.as_slice_mut()?;
-        match &me.coords {
-            Coords::F32(x, y) => run(
-                &me.index,
-                x.bind(py).readonly(),
-                y.bind(py).readonly(),
-                region,
-                words,
-            ),
-            Coords::F64(x, y) => run(
-                &me.index,
-                x.bind(py).readonly(),
-                y.bind(py).readonly(),
-                region,
-                words,
-            ),
-        }?
-    };
-    Ok((out, count))
-}
-
-fn run<T: Float + numpy::Element, R: Region>(
-    index: &GridIndex,
-    x: PyReadonlyArray1<'_, T>,
-    y: PyReadonlyArray1<'_, T>,
-    region: &R,
-    words: &mut [u64],
-) -> PyResult<usize> {
-    let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-    index.select(xs, ys, region, words).map_err(value_error)
+        with_xy!(&me.coords, py, |xs, ys| me
+            .index
+            .select(xs, ys, region, words)
+            .map_err(value_error)?);
+    }
+    Ok(out)
 }
 
 /// Rings from a polygon given as an `(n, 2)` array, a list of rings or a list of polygons
@@ -133,25 +138,28 @@ impl SpatialIndex {
         y: &Bound<'_, PyAny>,
         cells: Option<usize>,
     ) -> PyResult<Self> {
-        if let (Some(xa), Some(ya)) = (contiguous::<f64>(x)?, contiguous::<f64>(y)?) {
-            let index = {
-                let (xr, yr) = (xa.readonly(), ya.readonly());
-                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-                py.detach(|| build_index(xs, ys, cells))
-                    .map_err(value_error)?
-            };
+        fn build<T: Float + numpy::Element>(
+            py: Python<'_>,
+            xa: &Bound<'_, PyArray1<T>>,
+            ya: &Bound<'_, PyArray1<T>>,
+            cells: Option<usize>,
+        ) -> PyResult<GridIndex> {
+            let (xr, yr) = (xa.readonly(), ya.readonly());
+            let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
+            py.detach(|| {
+                GridIndex::with_cells(xs, ys, cells.unwrap_or(xs.len() / DEFAULT_POINTS_PER_CELL))
+            })
+            .map_err(value_error)
+        }
+        if let Some((xa, ya)) = contiguous_pair::<f64>(x, y)? {
+            let index = build(py, &xa, &ya, cells)?;
             return Ok(Self {
                 index,
                 coords: Coords::F64(xa.unbind(), ya.unbind()),
             });
         }
-        if let (Some(xa), Some(ya)) = (contiguous::<f32>(x)?, contiguous::<f32>(y)?) {
-            let index = {
-                let (xr, yr) = (xa.readonly(), ya.readonly());
-                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-                py.detach(|| build_index(xs, ys, cells))
-                    .map_err(value_error)?
-            };
+        if let Some((xa, ya)) = contiguous_pair::<f32>(x, y)? {
+            let index = build(py, &xa, &ya, cells)?;
             return Ok(Self {
                 index,
                 coords: Coords::F32(xa.unbind(), ya.unbind()),
@@ -190,7 +198,7 @@ impl SpatialIndex {
         out: Option<Bound<'py, PyArray1<u64>>>,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let rect = Rect::new(x_range.0, y_range.0, x_range.1, y_range.1);
-        Ok(query(py, self, &rect, out)?.0)
+        query(py, self, &rect, out)
     }
 
     /// Rows with ``x0 <= x <= x1`` and ``y0 <= y <= y1`` as a uint32 array, grouped by grid
@@ -202,18 +210,8 @@ impl SpatialIndex {
         y_range: (f64, f64),
     ) -> PyResult<Bound<'py, PyArray1<u32>>> {
         let rect = Rect::new(x_range.0, y_range.0, x_range.1, y_range.1);
-        let rows = match &self.coords {
-            Coords::F32(xa, ya) => {
-                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
-                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-                py.detach(|| self.index.rows(xs, ys, &rect))
-            }
-            Coords::F64(xa, ya) => {
-                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
-                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-                py.detach(|| self.index.rows(xs, ys, &rect))
-            }
-        }
+        let rows = with_xy!(&self.coords, py, |xs, ys| py
+            .detach(|| self.index.rows(xs, ys, &rect)))
         .map_err(value_error)?;
         Ok(PyArray1::from_vec(py, rows))
     }
@@ -232,18 +230,9 @@ impl SpatialIndex {
         limit: Option<usize>,
     ) -> PyResult<usize> {
         let rect = Rect::new(x_range.0, y_range.0, x_range.1, y_range.1);
-        match &self.coords {
-            Coords::F32(xa, ya) => {
-                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
-                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-                self.index.count(xs, ys, &rect, limit)
-            }
-            Coords::F64(xa, ya) => {
-                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
-                let (xs, ys) = (xr.as_slice()?, yr.as_slice()?);
-                self.index.count(xs, ys, &rect, limit)
-            }
-        }
+        with_xy!(&self.coords, py, |xs, ys| self
+            .index
+            .count(xs, ys, &rect, limit))
         .map_err(value_error)
     }
 
@@ -264,7 +253,7 @@ impl SpatialIndex {
         let mut rs = Vec::new();
         rings(polygon, 0, &mut rs)?;
         let poly = Polygon::from_rings(rs).map_err(value_error)?.strict(strict);
-        Ok(query(py, self, &poly, out)?.0)
+        query(py, self, &poly, out)
     }
 
     /// Rows within Euclidean distance ``r`` of ``(x, y)`` in data units, as a uint64 bitmask.
@@ -278,7 +267,7 @@ impl SpatialIndex {
         out: Option<Bound<'py, PyArray1<u64>>>,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let circle = Circle::new(x, y, r).map_err(value_error)?;
-        Ok(query(py, self, &circle, out)?.0)
+        query(py, self, &circle, out)
     }
 
     /// Rows of the ``k`` points nearest to ``(x, y)``, nearest first and ties by row, as a
@@ -292,30 +281,10 @@ impl SpatialIndex {
         k: usize,
         max_dist: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray1<u32>>> {
-        let rows = match &self.coords {
-            Coords::F32(xa, ya) => {
-                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
-                self.index
-                    .nearest(xr.as_slice()?, yr.as_slice()?, x, y, k, max_dist)
-            }
-            Coords::F64(xa, ya) => {
-                let (xr, yr) = (xa.bind(py).readonly(), ya.bind(py).readonly());
-                self.index
-                    .nearest(xr.as_slice()?, yr.as_slice()?, x, y, k, max_dist)
-            }
-        }
+        let rows = with_xy!(&self.coords, py, |xs, ys| self
+            .index
+            .nearest(xs, ys, x, y, k, max_dist))
         .map_err(value_error)?;
         Ok(PyArray1::from_vec(py, rows))
-    }
-}
-
-fn build_index<T: Float>(
-    x: &[T],
-    y: &[T],
-    cells: Option<usize>,
-) -> Result<GridIndex, datashader_core::Error> {
-    match cells {
-        Some(c) => GridIndex::with_cells(x, y, c),
-        None => GridIndex::new(x, y),
     }
 }

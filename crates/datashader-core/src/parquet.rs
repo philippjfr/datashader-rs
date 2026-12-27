@@ -549,27 +549,43 @@ fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
-fn page_header(kind: i32, size: usize, num_values: usize, encoding: i32) -> Vec<u8> {
+fn page_header(kind: i32, size: usize, num_values: usize, encoding: i32) -> Result<Vec<u8>, Error> {
+    let size = i32::try_from(size)
+        .map_err(|_| err("Parquet page exceeds 2^31 - 1 bytes; use smaller row groups"))?;
+    let num_values =
+        i32::try_from(num_values).map_err(|_| err("Parquet page holds at most 2^31 - 1 values"))?;
     let mut t = ThriftWriter::default();
     t.begin();
     t.i32(1, kind);
-    t.i32(2, size as i32);
-    t.i32(3, size as i32);
+    t.i32(2, size);
+    t.i32(3, size);
     if kind == PAGE_DICTIONARY {
         t.struct_field(7);
-        t.i32(1, num_values as i32);
+        t.i32(1, num_values);
         t.i32(2, encoding);
         t.end();
     } else {
         t.struct_field(5);
-        t.i32(1, num_values as i32);
+        t.i32(1, num_values);
         t.i32(2, encoding);
         t.i32(3, ENC_RLE);
         t.i32(4, ENC_RLE);
         t.end();
     }
     t.end();
-    t.buf
+    Ok(t.buf)
+}
+
+impl FieldType {
+    fn physical(&self) -> i32 {
+        match self {
+            Self::F32 => T_FLOAT,
+            Self::F64 => T_DOUBLE,
+            Self::I32 | Self::U32 => T_INT32,
+            Self::I64 => T_INT64,
+            Self::Dictionary(_) => T_BYTE_ARRAY,
+        }
+    }
 }
 
 impl<W: Write> Writer<W> {
@@ -635,6 +651,19 @@ impl<W: Write> Writer<W> {
                     c.len()
                 )));
             }
+            let plain_bytes = match c {
+                ColumnData::F32(v) => std::mem::size_of_val(*v),
+                ColumnData::F64(v) => std::mem::size_of_val(*v),
+                ColumnData::I32(v) => std::mem::size_of_val(*v),
+                ColumnData::I64(v) => std::mem::size_of_val(*v),
+                ColumnData::U32(v) => std::mem::size_of_val(*v),
+                ColumnData::Codes(_) => 0,
+            };
+            if plain_bytes > i32::MAX as usize {
+                return Err(err(format!(
+                    "column {name:?} page exceeds 2^31 - 1 bytes; use smaller row groups"
+                )));
+            }
         }
         let mut chunks = Vec::with_capacity(columns.len());
         for (f, col) in columns.iter().enumerate() {
@@ -647,14 +676,17 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    fn write_plain(
+    fn write_plain<T: Copy + PartialOrd>(
         &mut self,
         field: usize,
-        values: &[u8],
-        n: usize,
-        stats: Option<(Vec<u8>, Vec<u8>)>,
+        v: &[T],
+        keep: impl Fn(T) -> bool,
+        to_le: impl Fn(T) -> Vec<u8>,
     ) -> Result<ChunkMeta, Error> {
-        let header = page_header(PAGE_DATA, values.len(), n, ENC_PLAIN);
+        let stats = min_max(v, keep).map(|(a, b)| (to_le(a), to_le(b)));
+        let values = as_bytes(v);
+        let n = v.len();
+        let header = page_header(PAGE_DATA, values.len(), n, ENC_PLAIN)?;
         self.pad_for(header.len())?;
         let offset = self.pos as i64;
         self.write(&header)?;
@@ -681,29 +713,19 @@ impl<W: Write> Writer<W> {
         let n = col.len();
         match (ty, col) {
             (FieldType::F32, ColumnData::F32(v)) => {
-                let s = min_max(v, |x: f32| !x.is_nan())
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
+                self.write_plain(field, v, |x| !x.is_nan(), |x| x.to_le_bytes().to_vec())
             }
             (FieldType::F64, ColumnData::F64(v)) => {
-                let s = min_max(v, |x: f64| !x.is_nan())
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
+                self.write_plain(field, v, |x| !x.is_nan(), |x| x.to_le_bytes().to_vec())
             }
             (FieldType::I32, ColumnData::I32(v)) => {
-                let s = min_max(v, |_| true)
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
+                self.write_plain(field, v, |_| true, |x| x.to_le_bytes().to_vec())
             }
             (FieldType::I64, ColumnData::I64(v)) => {
-                let s = min_max(v, |_| true)
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
+                self.write_plain(field, v, |_| true, |x| x.to_le_bytes().to_vec())
             }
             (FieldType::U32, ColumnData::U32(v)) => {
-                let s = min_max(v, |_| true)
-                    .map(|(a, b)| (a.to_le_bytes().to_vec(), b.to_le_bytes().to_vec()));
-                self.write_plain(field, as_bytes(v), n, s)
+                self.write_plain(field, v, |_| true, |x| x.to_le_bytes().to_vec())
             }
             (FieldType::Dictionary(cats), ColumnData::Codes(codes)) => {
                 let ncat = cats.len();
@@ -714,10 +736,12 @@ impl<W: Write> Writer<W> {
                 }
                 let mut dict = Vec::new();
                 for c in cats {
-                    dict.extend_from_slice(&(c.len() as u32).to_le_bytes());
+                    let clen = u32::try_from(c.len())
+                        .map_err(|_| err("Parquet dictionary string exceeds 2^32 - 1 bytes"))?;
+                    dict.extend_from_slice(&clen.to_le_bytes());
                     dict.extend_from_slice(c.as_bytes());
                 }
-                let dict_header = page_header(PAGE_DICTIONARY, dict.len(), ncat, ENC_PLAIN);
+                let dict_header = page_header(PAGE_DICTIONARY, dict.len(), ncat, ENC_PLAIN)?;
 
                 let levels: Vec<u32> = codes.iter().map(|&c| (c >= 0) as u32).collect();
                 let present: Vec<u32> = codes
@@ -728,12 +752,14 @@ impl<W: Write> Writer<W> {
                 let null_count = (n - present.len()) as i64;
                 let mut body = vec![0u8; 4];
                 encode_hybrid(&mut body, &levels, 1);
-                let def_len = (body.len() - 4) as u32;
+                let def_len = u32::try_from(body.len() - 4).map_err(|_| {
+                    err("Parquet page exceeds 2^31 - 1 bytes; use smaller row groups")
+                })?;
                 body[..4].copy_from_slice(&def_len.to_le_bytes());
                 let width = bit_width(ncat);
                 body.push(width);
                 encode_hybrid(&mut body, &present, width);
-                let data_header = page_header(PAGE_DATA, body.len(), n, ENC_RLE_DICTIONARY);
+                let data_header = page_header(PAGE_DATA, body.len(), n, ENC_RLE_DICTIONARY)?;
 
                 let dict_offset = self.pos as i64;
                 self.write(&dict_header)?;
@@ -768,14 +794,7 @@ impl<W: Write> Writer<W> {
         t.end();
         for (name, ty) in &self.fields {
             t.begin();
-            let physical = match ty {
-                FieldType::F32 => T_FLOAT,
-                FieldType::F64 => T_DOUBLE,
-                FieldType::I32 | FieldType::U32 => T_INT32,
-                FieldType::I64 => T_INT64,
-                FieldType::Dictionary(_) => T_BYTE_ARRAY,
-            };
-            t.i32(1, physical);
+            t.i32(1, ty.physical());
             let dictionary = matches!(ty, FieldType::Dictionary(_));
             t.i32(3, if dictionary { OPTIONAL } else { REQUIRED });
             t.binary(4, name.as_bytes());
@@ -811,16 +830,12 @@ impl<W: Write> Writer<W> {
                 t.begin();
                 t.i64(2, start);
                 t.struct_field(3);
-                let (physical, encodings): (i32, &[i32]) = match ty {
-                    FieldType::F32 => (T_FLOAT, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::F64 => (T_DOUBLE, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::I32 | FieldType::U32 => (T_INT32, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::I64 => (T_INT64, &[ENC_PLAIN, ENC_RLE]),
-                    FieldType::Dictionary(_) => {
-                        (T_BYTE_ARRAY, &[ENC_PLAIN, ENC_RLE, ENC_RLE_DICTIONARY])
-                    }
+                let encodings: &[i32] = if matches!(ty, FieldType::Dictionary(_)) {
+                    &[ENC_PLAIN, ENC_RLE, ENC_RLE_DICTIONARY]
+                } else {
+                    &[ENC_PLAIN, ENC_RLE]
                 };
-                t.i32(1, physical);
+                t.i32(1, ty.physical());
                 t.i32_list(2, encodings);
                 t.list(3, CT_BINARY, 1);
                 t.raw_binary(name.as_bytes());
@@ -845,9 +860,8 @@ impl<W: Write> Writer<W> {
             let size: i64 = g.chunks.iter().map(|c| c.size).sum();
             t.i64(2, size);
             t.i64(3, g.num_rows);
-            if let Some(c) = g.chunks.first() {
-                t.i64(5, c.dictionary_page_offset.unwrap_or(c.data_page_offset));
-            }
+            let c = &g.chunks[0];
+            t.i64(5, c.dictionary_page_offset.unwrap_or(c.data_page_offset));
             t.i64(6, size);
             t.end();
         }
@@ -1027,22 +1041,24 @@ fn read_chunk(
             return Err("dictionary page is not PLAIN".into());
         }
         let n = dh.int(1).unwrap_or(0).max(0) as usize;
-        let len = h.int(3).unwrap_or(0).max(0) as usize;
-        let page = buf
-            .get(body..body + len)
+        let len = h.int(3).unwrap_or(-1);
+        let len = usize::try_from(len).map_err(|_| "bad dictionary page size".to_string())?;
+        let end = body
+            .checked_add(len)
             .ok_or("dictionary page out of bounds")?;
+        let page = buf.get(body..end).ok_or("dictionary page out of bounds")?;
         let mut cats = Vec::with_capacity(n.min(page.len() / 4));
         let mut at = 0usize;
         for _ in 0..n {
+            let l_end = at.checked_add(4).ok_or("dictionary page ends early")?;
             let l = page
-                .get(at..at + 4)
+                .get(at..l_end)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
                 .ok_or("dictionary page ends early")?;
-            let s = page
-                .get(at + 4..at + 4 + l)
-                .ok_or("dictionary page ends early")?;
+            let s_end = l_end.checked_add(l).ok_or("dictionary page ends early")?;
+            let s = page.get(l_end..s_end).ok_or("dictionary page ends early")?;
             cats.push(String::from_utf8_lossy(s).into_owned());
-            at += 4 + l;
+            at = s_end;
         }
         match kind {
             FieldKind::Dictionary(c) if c.is_empty() => *c = cats,
@@ -1070,10 +1086,13 @@ fn read_chunk(
     let (start, levels) = if optional {
         let dl = buf.get(body..body + 4).ok_or("data page ends early")?;
         let dl = u32::from_le_bytes(dl.try_into().unwrap()) as usize;
-        if dl + 4 > len {
+        let hdr = dl
+            .checked_add(4)
+            .ok_or("definition levels run past the page")?;
+        if hdr > len {
             return Err("definition levels run past the page".into());
         }
-        (body + 4 + dl, Some(body))
+        (body + hdr, Some(body))
     } else {
         (body, None)
     };
@@ -1090,7 +1109,11 @@ fn read_chunk(
             return Err("numeric columns with nulls are not supported".into());
         }
         let width = kind.width().unwrap_or(0);
-        if body + len < start + num_values * width {
+        let needed = num_values
+            .checked_mul(width)
+            .and_then(|b| start.checked_add(b))
+            .ok_or("data page is shorter than its values")?;
+        if body + len < needed {
             return Err("data page is shorter than its values".into());
         }
         start
@@ -1191,7 +1214,9 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
             first_row,
             chunks,
         });
-        first_row += rows;
+        first_row = first_row
+            .checked_add(rows)
+            .ok_or_else(|| err("row count overflow"))?;
     }
     if first_row != num_rows {
         return Err(err("row groups do not add up to the file's rows"));
@@ -1434,5 +1459,81 @@ mod tests {
         b.extend_from_slice(&(footer.len() as u32).to_le_bytes());
         b.extend_from_slice(MAGIC);
         assert!(read_layout(&b).is_err());
+    }
+
+    #[test]
+    fn page_header_rejects_sizes_over_i32_max() {
+        assert!(page_header(PAGE_DATA, i32::MAX as usize + 1, 1, ENC_PLAIN).is_err());
+        assert!(page_header(PAGE_DICTIONARY, i32::MAX as usize + 1, 1, ENC_PLAIN).is_err());
+        assert!(page_header(PAGE_DATA, i32::MAX as usize, 1, ENC_PLAIN).is_ok());
+    }
+
+    #[test]
+    fn read_layout_rejects_overflowing_num_values() {
+        // Craft a minimal F64 Parquet file with 1 value (8 bytes) but num_values = (1<<61)+1.
+        let fake_n: i64 = (1 << 61) + 1;
+        let mut buf = MAGIC.to_vec();
+        let data_offset = buf.len() as i64;
+        let mut ph = ThriftWriter::default();
+        ph.begin();
+        ph.i32(1, PAGE_DATA);
+        ph.i32(2, 8);
+        ph.i32(3, 8);
+        ph.struct_field(5);
+        ph.i64(1, fake_n);
+        ph.i32(2, ENC_PLAIN);
+        ph.i32(3, ENC_RLE);
+        ph.i32(4, ENC_RLE);
+        ph.end();
+        ph.end();
+        let chunk_size = (ph.buf.len() + 8) as i64;
+        buf.extend_from_slice(&ph.buf);
+        buf.extend_from_slice(&1.0f64.to_le_bytes());
+
+        let mut t = ThriftWriter::default();
+        t.begin();
+        t.i32(1, 1);
+        t.list(2, CT_STRUCT, 2);
+        t.begin();
+        t.binary(4, b"schema");
+        t.i32(5, 1);
+        t.end();
+        t.begin();
+        t.i32(1, T_DOUBLE);
+        t.i32(3, REQUIRED);
+        t.binary(4, b"v");
+        t.end();
+        t.i64(3, fake_n);
+        t.list(4, CT_STRUCT, 1);
+        t.begin();
+        t.list(1, CT_STRUCT, 1);
+        t.begin();
+        t.i64(2, data_offset);
+        t.struct_field(3);
+        t.i32(1, T_DOUBLE);
+        t.i32_list(2, &[ENC_PLAIN, ENC_RLE]);
+        t.list(3, CT_BINARY, 1);
+        t.raw_binary(b"v");
+        t.i32(4, 0);
+        t.i64(5, fake_n);
+        t.i64(6, chunk_size);
+        t.i64(7, chunk_size);
+        t.i64(9, data_offset);
+        t.end();
+        t.end();
+        t.i64(2, chunk_size);
+        t.i64(3, fake_n);
+        t.end();
+        t.end();
+        buf.extend_from_slice(&t.buf);
+        buf.extend_from_slice(&(t.buf.len() as u32).to_le_bytes());
+        buf.extend_from_slice(MAGIC);
+
+        let layout = read_layout(&buf).unwrap();
+        assert!(
+            matches!(layout.fields[0].1, FieldKind::Other(_)),
+            "expected FieldKind::Other for overflowing num_values, got {:?}",
+            layout.fields[0].1
+        );
     }
 }

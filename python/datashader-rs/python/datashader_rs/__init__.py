@@ -68,6 +68,7 @@ from ._native import (
     summary,
 )
 from .arrow import ArrowTable, read_ipc
+from .downsample import PreparedX, downsample, lttb, m4, minmax, minmax_lttb
 from .parquet import ParquetPoints, read_parquet, write_parquet
 from .raster import raster
 from .server import AggregationService
@@ -77,6 +78,7 @@ __all__ = [
     "ArrowTable",
     "HilbertIndex",
     "ParquetPoints",
+    "PreparedX",
     "Pyramid",
     "Quantized",
     "RowOrder",
@@ -91,10 +93,15 @@ __all__ = [
     "column_percentile_span",
     "column_stats",
     "decode_aggregate",
+    "downsample",
     "encode_aggregate",
     "histogram",
     "histogram_bins",
     "label_parents",
+    "lttb",
+    "m4",
+    "minmax",
+    "minmax_lttb",
     "mixing",
     "partitions",
     "points_aggregate",

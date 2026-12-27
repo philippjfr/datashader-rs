@@ -5,6 +5,28 @@ use std::io::Read;
 
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
+/// Reads up to `dst.len() - *written` bytes from `r` into `dst[*written..]`, failing if `r`
+/// yields more than `dst.len()` total bytes or returns an I/O error.
+pub(crate) fn read_bounded(
+    r: &mut impl Read,
+    dst: &mut [u8],
+    written: &mut usize,
+) -> Result<(), String> {
+    while *written < dst.len() {
+        match r.read(&mut dst[*written..]) {
+            Ok(0) => break,
+            Ok(n) => *written += n,
+            Err(e) => return Err(format!("corrupt zstd payload: {e}")),
+        }
+    }
+    let mut extra = [0u8; 1];
+    match r.read(&mut extra) {
+        Ok(0) => Ok(()),
+        Ok(_) => Err(format!("payload decodes to more than {} bytes", dst.len())),
+        Err(e) => Err(format!("corrupt zstd payload: {e}")),
+    }
+}
+
 /// Decompresses a Zstandard stream (one or more RFC 8878 frames) into `dst`, which must be
 /// sized to the exact expected byte length. Stops as soon as output would pass `dst.len()`.
 pub fn decompress_zstd_into(mut src: &[u8], dst: &mut [u8]) -> Result<(), String> {
@@ -36,21 +58,7 @@ pub fn decompress_zstd_into(mut src: &[u8], dst: &mut [u8]) -> Result<(), String
         let start = written;
         let mut dec = StreamingDecoder::new_with_decoder(src, &mut frame)
             .map_err(|e| format!("corrupt zstd payload: {e}"))?;
-        while written < dst.len() {
-            match dec.read(&mut dst[written..]) {
-                Ok(0) => break,
-                Ok(n) => written += n,
-                Err(e) => return Err(format!("corrupt zstd payload: {e}")),
-            }
-        }
-        let mut extra = [0u8; 1];
-        match dec.read(&mut extra) {
-            Ok(0) => {}
-            Ok(_) => {
-                return Err(format!("payload decodes to more than {} bytes", dst.len()));
-            }
-            Err(e) => return Err(format!("corrupt zstd payload: {e}")),
-        }
+        read_bounded(&mut dec, dst, &mut written)?;
         src = dec.into_inner();
         // ruzstd checks neither the declared content size nor the checksum; libzstd does.
         let produced = (written - start) as u64;

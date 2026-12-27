@@ -53,10 +53,7 @@ pub use datashader_core::{Canvas, CategoricalGrid, Float, Grid, Mixing, Output, 
 pub use label::Labeler;
 #[cfg(not(target_arch = "wasm32"))]
 pub use mask::{aggregate_filtered, count_cat_filtered, count_split, mixing_filtered};
-pub use mask::{
-    aggregate_filtered_async, count_cat_filtered_async, count_split_async, mixing_filtered_async,
-    Filter, Mask,
-};
+pub use mask::{count_cat_filtered_async, count_split_async, mixing_filtered_async, Filter, Mask};
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
 
 mod label;
@@ -142,15 +139,16 @@ struct MixParams {
     nan_bits: u32,
 }
 
-/// A second pass that turns the count_cat counters into one f32 per cell (mixing.wgsl) before
-/// readback, so only `cells` words come back.
+/// A second pass that reduces the count_cat counters into `words` `u32` words per cell
+/// (mixing.wgsl) before readback: 1 `f32` bit pattern for mixing, or `kind.planes()` planes for
+/// a summary (3 for predominance, 2 for entropy).
 #[derive(Clone, Copy, Debug)]
 struct MixPass {
     /// `MIX_*` of datashader-wgsl.
     mode: u32,
     ncat: u32,
     cells: usize,
-    /// Output words per cell: 1, or 2 for the summary.
+    /// Output `u32` words per cell: 1 for mixing, `kind.planes()` for a summary.
     words: usize,
 }
 
@@ -342,39 +340,12 @@ impl Context {
             label: Some("datashader-wgpu kernels"),
             source: wgpu::ShaderSource::Wgsl(datashader_wgsl::AGGREGATE.into()),
         });
-        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("datashader-wgpu"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<Params>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, true),
-                storage(3, true),
-                storage(4, true),
-                storage(5, false),
-                storage(6, true),
-                storage(7, true),
-                storage(8, true),
-            ],
-        });
+        let layout = compute_layout::<Params>(
+            &device,
+            "datashader-wgpu",
+            true,
+            &[true, true, true, true, false, true, true, true],
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("datashader-wgpu"),
             bind_group_layouts: &[Some(&layout)],
@@ -398,37 +369,15 @@ impl Context {
             label: Some("datashader-wgpu mixing"),
             source: wgpu::ShaderSource::Wgsl(datashader_wgsl::MIXING.into()),
         });
-        let mix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("datashader-wgpu mixing"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<MixParams>() as u64),
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, false),
-            ],
-        });
-        let mix_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("mix"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("datashader-wgpu mixing"),
-                    bind_group_layouts: &[Some(&mix_layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            module: &mix_module,
-            entry_point: Some("mix"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let mix_layout =
+            compute_layout::<MixParams>(&device, "datashader-wgpu mixing", false, &[true, false]);
+        let mix_pipeline = compute_pipeline(
+            &device,
+            "datashader-wgpu mixing",
+            &mix_layout,
+            &mix_module,
+            "mix",
+        );
 
         let no_residuals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("datashader-wgpu no residuals"),
@@ -522,9 +471,13 @@ impl Context {
     /// Refuses `sizes` (one new buffer each) when any exceeds the device's limits or all of
     /// them together, on top of what is allocated, exceed the memory limit.
     fn check_budget(&self, sizes: &[(usize, bool)]) -> Result<(), Error> {
+        self.check_budget_after_free(0, sizes)
+    }
+
+    fn check_budget_after_free(&self, freed: usize, sizes: &[(usize, bool)]) -> Result<(), Error> {
         let max_buffer = self.limits.max_buffer_size as usize;
         let max_binding = self.limits.max_storage_buffer_binding_size as usize;
-        let mut total = self.allocated();
+        let mut total = self.allocated().saturating_sub(freed);
         for &(bytes, bound) in sizes {
             if bytes > max_buffer {
                 return Err(Error::Memory(format!(
@@ -605,6 +558,18 @@ impl Context {
         Ok(buf)
     }
 
+    pub(crate) fn staging(&self, label: &str, bytes: usize) -> Tracked {
+        self.tracked(
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bytes,
+        )
+    }
+
     /// Output and staging buffers of at least `bytes`, taken out of the cache for the call so
     /// no lock is held across an await. A concurrent call that finds the cache empty or too
     /// small allocates its own.
@@ -622,15 +587,9 @@ impl Context {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("datashader-wgpu staging"),
-            size: bytes as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Ok(Scratch {
             out: self.tracked(out, bytes),
-            staging: self.tracked(staging, bytes),
+            staging: self.staging("datashader-wgpu staging", bytes),
         })
     }
 
@@ -897,15 +856,8 @@ impl Points {
         let bytes = x.len().max(1) * 4;
         let vbytes = if values.is_some() { bytes } else { 4 };
         let origin = origin.unwrap_or_else(|| (nanmin(x), nanmin(y)));
-        let residual = |v: &T, o: f64| datashader_wgsl::split(v.to_f64() - o).1;
-        let inexact = |s: &[T], o: f64| {
-            s.iter().any(|v| {
-                let r = residual(v, o);
-                r.is_finite() && r != 0.0
-            })
-        };
-        let has_residuals = inexact(x, origin.0) || inexact(y, origin.1);
-        let rbytes = if has_residuals { 2 * bytes } else { 0 };
+        let need_residuals = has_residuals(x, y, origin);
+        let rbytes = if need_residuals { 2 * bytes } else { 0 };
         ctx.check()?;
         ctx.check_budget(&[
             (bytes, true),
@@ -916,30 +868,12 @@ impl Points {
         ])?;
 
         let nan = f32::NAN.to_bits();
-        let shift = |o: f64| move |v: &T| ((v.to_f64() - o) as f32).to_bits();
         let to_f32 = |v: &T| (v.to_f64() as f32).to_bits();
-        let residuals = if has_residuals {
-            // Interleaved (x, y) as WGSL vec2<f32>; NaN and infinite coordinates are dropped by
-            // the kernels, so their residual is 0.
-            let finite = |r: f32| if r.is_finite() { r } else { 0.0 };
-            let pairs: Vec<[u32; 2]> = x
-                .iter()
-                .zip(y)
-                .map(|(a, b)| {
-                    [
-                        finite(residual(a, origin.0)).to_bits(),
-                        finite(residual(b, origin.1)).to_bits(),
-                    ]
-                })
-                .collect();
-            let words: &[u32] = bytemuck::cast_slice(&pairs);
-            Some(ctx.storage_from("residuals", words, 0, |&w| w)?)
-        } else {
-            None
-        };
+        let (x, y, residuals) =
+            upload_offsets(ctx, ("x", "y", "residuals"), x, y, origin, need_residuals)?;
         let pts = Self {
-            x: ctx.storage_from("x", x, nan, shift(origin.0))?,
-            y: ctx.storage_from("y", y, nan, shift(origin.1))?,
+            x,
+            y,
             values: ctx.storage_from("values", values.unwrap_or(&[]), nan, to_f32)?,
             codes: None,
             residuals,
@@ -1060,45 +994,55 @@ impl Points {
         if let Some(&t) = tiles.iter().find(|&&t| t >= datashader_core::quant::TILES) {
             return Err(Error::Unsupported(format!("tile {t} does not exist")));
         }
-        // Drop the old rows first so their memory counts as free.
-        q.refined = None;
         let tileset = TileSet::from_ids(tiles);
-        let refined = if rows.is_empty() {
-            None
-        } else {
+        let need_residuals = !rows.is_empty() && has_residuals(x, y, origin);
+        if !rows.is_empty() {
             let bytes = rows.len() * 4;
-            let residual = |v: &T, o: f64| datashader_wgsl::split(v.to_f64() - o).1;
-            let finite = |r: f32| if r.is_finite() { r } else { 0.0 };
-            let has_residuals = x.iter().zip(y).any(|(a, b)| {
-                finite(residual(a, origin.0)) != 0.0 || finite(residual(b, origin.1)) != 0.0
+            let rbytes = if need_residuals { 2 * bytes } else { 0 };
+            let old_bytes = q.refined.as_ref().map_or(0, |r| {
+                r.x.bytes + r.y.bytes + r.rows.bytes + r.residuals.as_ref().map_or(0, |b| b.bytes)
             });
-            let rbytes = if has_residuals { 2 * bytes } else { 0 };
-            ctx.check_budget(&[(bytes, true), (bytes, true), (bytes, true), (rbytes, true)])?;
-            let residuals = if has_residuals {
-                let pairs: Vec<[u32; 2]> = x
-                    .iter()
-                    .zip(y)
-                    .map(|(a, b)| {
-                        [
-                            finite(residual(a, origin.0)).to_bits(),
-                            finite(residual(b, origin.1)).to_bits(),
-                        ]
-                    })
-                    .collect();
-                let words: &[u32] = bytemuck::cast_slice(&pairs);
-                Some(ctx.storage_from("refined residuals", words, 0, |&w| w)?)
-            } else {
-                None
-            };
-            let nan = f32::NAN.to_bits();
-            let shift = |o: f64| move |v: &T| ((v.to_f64() - o) as f32).to_bits();
-            Some(Refined {
-                x: ctx.storage_from("refined x", x, nan, shift(origin.0))?,
-                y: ctx.storage_from("refined y", y, nan, shift(origin.1))?,
+            // Check the budget before dropping the old rows, counting their memory as free.
+            ctx.check_budget_after_free(
+                old_bytes,
+                &[(bytes, true), (bytes, true), (bytes, true), (rbytes, true)],
+            )?;
+        }
+        // Drop the old rows before allocating the replacements so peak GPU memory stays low.
+        q.refined = None;
+        let alloc = (|| -> Result<Option<Refined>, Error> {
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            let (x, y, residuals) = upload_offsets(
+                ctx,
+                ("refined x", "refined y", "refined residuals"),
+                x,
+                y,
+                origin,
+                need_residuals,
+            )?;
+            Ok(Some(Refined {
+                x,
+                y,
                 residuals,
                 rows: ctx.storage_from("refined rows", rows, 0, |&r| r)?,
                 n: rows.len() as u32,
-            })
+            }))
+        })();
+        let refined = match alloc {
+            Ok(r) => r,
+            Err(e) => {
+                // Keep the GPU bitmask consistent with q.refined == None so quantized points stay visible.
+                let empty = TileSet::new();
+                ctx.queue.write_buffer(
+                    &q.aux.buf,
+                    n as u64 * 4,
+                    bytemuck::cast_slice(empty.words()),
+                );
+                q.tiles = empty;
+                return Err(e);
+            }
         };
         ctx.queue.write_buffer(
             &q.aux.buf,
@@ -1120,6 +1064,12 @@ impl Points {
         self.codes = Some(ctx.storage_with("codes", codes, u32::MAX, usage, |&c| c as u32)?);
         ctx.check()?;
         Ok(self)
+    }
+
+    pub(crate) fn codes_for(&self, op: &str) -> Result<&Tracked, Error> {
+        self.codes.as_ref().ok_or_else(|| {
+            Error::Unsupported(format!("{op} needs category codes (Points::with_codes)"))
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -1187,6 +1137,166 @@ impl Points {
     }
 }
 
+fn has_residuals<T: Float>(x: &[T], y: &[T], origin: (f64, f64)) -> bool {
+    let inexact = |s: &[T], o: f64| {
+        s.iter().any(|v| {
+            let r = datashader_wgsl::split(v.to_f64() - o).1;
+            r.is_finite() && r != 0.0
+        })
+    };
+    inexact(x, origin.0) || inexact(y, origin.1)
+}
+
+fn upload_offsets<T: Float>(
+    ctx: &Context,
+    labels: (&str, &str, &str),
+    x: &[T],
+    y: &[T],
+    origin: (f64, f64),
+    need_residuals: bool,
+) -> Result<(Tracked, Tracked, Option<Tracked>), Error> {
+    let residuals = if need_residuals {
+        // Interleaved (x, y) as WGSL vec2<f32>; NaN and infinite coordinates are dropped by
+        // the kernels, so their residual is 0.
+        let finite = |v: &T, o: f64| {
+            let r = datashader_wgsl::split(v.to_f64() - o).1;
+            if r.is_finite() {
+                r
+            } else {
+                0.0
+            }
+        };
+        let pairs: Vec<[u32; 2]> = x
+            .iter()
+            .zip(y)
+            .map(|(a, b)| [finite(a, origin.0).to_bits(), finite(b, origin.1).to_bits()])
+            .collect();
+        let words: &[u32] = bytemuck::cast_slice(&pairs);
+        Some(ctx.storage_from(labels.2, words, 0, |&w| w)?)
+    } else {
+        None
+    };
+    let nan = f32::NAN.to_bits();
+    let shift = |o: f64| move |v: &T| ((v.to_f64() - o) as f32).to_bits();
+    Ok((
+        ctx.storage_from(labels.0, x, nan, shift(origin.0))?,
+        ctx.storage_from(labels.1, y, nan, shift(origin.1))?,
+        residuals,
+    ))
+}
+
+pub(crate) fn compute_layout<P>(
+    device: &wgpu::Device,
+    label: &str,
+    dynamic: bool,
+    storages: &[bool],
+) -> wgpu::BindGroupLayout {
+    let mut entries = Vec::with_capacity(1 + storages.len());
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: dynamic,
+            min_binding_size: wgpu::BufferSize::new(size_of::<P>() as u64),
+        },
+        count: None,
+    });
+    for (i, &read_only) in storages.iter().enumerate() {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: (i + 1) as u32,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+    }
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &entries,
+    })
+}
+
+pub(crate) fn compute_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&pipeline_layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+pub(crate) fn chunk_rows(ctx: &Context, rows_per_group: u32) -> u32 {
+    CHUNK_POINTS
+        .min(
+            ctx.limits
+                .max_compute_workgroups_per_dimension
+                .saturating_mul(rows_per_group),
+        )
+        .max(rows_per_group)
+}
+
+pub(crate) fn chunk_uniforms<P: bytemuck::Pod>(
+    ctx: &Context,
+    label: &str,
+    n: u32,
+    rows_per_group: u32,
+    mut make: impl FnMut(u32, u32) -> P,
+) -> (wgpu::Buffer, u32, u32) {
+    let chunk = chunk_rows(ctx, rows_per_group);
+    let nchunks = n.div_ceil(chunk).max(1);
+    let mut uniforms = vec![0u8; nchunks as usize * PARAMS_STRIDE as usize];
+    for i in 0..nchunks {
+        let offset = i * chunk;
+        let rows = chunk.min(n - offset.min(n));
+        let p = make(offset, rows);
+        let at = i as usize * PARAMS_STRIDE as usize;
+        uniforms[at..at + size_of::<P>()].copy_from_slice(bytemuck::bytes_of(&p));
+    }
+    let ubuf = ctx
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &uniforms,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+    (ubuf, chunk, nchunks)
+}
+
+pub(crate) fn dispatch_chunks(
+    pass: &mut wgpu::ComputePass<'_>,
+    bind: &wgpu::BindGroup,
+    n: u32,
+    chunk: u32,
+    nchunks: u32,
+    rows_per_group: u32,
+) {
+    for i in 0..nchunks {
+        let rows = chunk.min(n - (i * chunk).min(n));
+        if rows == 0 {
+            continue;
+        }
+        pass.set_bind_group(0, bind, &[(i as u64 * PARAMS_STRIDE) as u32]);
+        pass.dispatch_workgroups(rows.div_ceil(rows_per_group), 1, 1);
+    }
+}
+
 fn check_len(name: &'static str, len: usize, expected: usize) -> Result<(), Error> {
     if len == expected {
         Ok(())
@@ -1233,6 +1343,34 @@ struct Pass<'a> {
     flags: u32,
 }
 
+struct ScratchGuard<'a> {
+    ctx: &'a Context,
+    scratch: Option<Scratch>,
+}
+
+impl Drop for ScratchGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.scratch.take() {
+            s.staging.buf.unmap();
+            self.ctx.put_scratch(s);
+        }
+    }
+}
+
+struct TimerGuard<'a> {
+    ctx: &'a Context,
+    timer: Option<Timer>,
+}
+
+impl Drop for TimerGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(t) = self.timer.take() {
+            t.read.unmap();
+            *self.ctx.timer.lock().unwrap() = Some(t);
+        }
+    }
+}
+
 /// Runs `kernel` over all points into a zeroed output of `words` u32s and decodes it.
 #[allow(clippy::too_many_arguments)]
 async fn run<T>(
@@ -1247,15 +1385,16 @@ async fn run<T>(
 ) -> Result<(T, Report), Error> {
     ctx.check()?;
     let bytes = words.max(1) * 4;
-    let scratch = ctx.take_scratch(bytes)?;
-    // The mixing result: one f32 per cell, read back instead of the counters.
+    let scratch_guard = ScratchGuard {
+        ctx,
+        scratch: Some(ctx.take_scratch(bytes)?),
+    };
+    let scratch = scratch_guard.scratch.as_ref().unwrap();
+    // The mixing or summary result: `m.words` u32 words per cell, read back instead of the counters.
     let mixed = match mix {
         Some(m) => {
             let mbytes = m.out_bytes();
-            if let Err(e) = ctx.check_budget(&[(mbytes, true)]) {
-                ctx.put_scratch(scratch);
-                return Err(e);
-            }
+            ctx.check_budget(&[(mbytes, true)])?;
             let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("datashader-wgpu mixing"),
                 size: mbytes as u64,
@@ -1267,13 +1406,14 @@ async fn run<T>(
         None => None,
     };
     // Taken for the call like the scratch buffers, so concurrent calls never share it.
-    let timer = ctx.timer.lock().unwrap().take();
+    let timer_guard = TimerGuard {
+        ctx,
+        timer: ctx.timer.lock().unwrap().take(),
+    };
+    let timer = timer_guard.timer.as_ref();
 
-    let chunk = CHUNK_POINTS;
     let max_groups = ctx.limits.max_compute_workgroups_per_dimension;
-    let chunk = chunk
-        .min(max_groups.saturating_mul(WORKGROUP))
-        .max(WORKGROUP);
+    let chunk = chunk_rows(ctx, WORKGROUP);
     let codes = pts.codes.as_ref().unwrap_or(&pts.values);
     // Unread without a mask flag; any storage buffer satisfies the layout.
     let mask = mask.map_or(&pts.values.buf, |m| &m.buf.buf);
@@ -1472,14 +1612,14 @@ async fn run<T>(
         drop(pass);
         mix_uniform = Some(ubuf);
     }
-    if let Some(t) = &timer {
+    if let Some(t) = timer {
         enc.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
     }
     ctx.queue.submit([enc.finish()]);
     drop(mix_uniform);
     ctx.wait().await?;
     let aggregate_ms = ms(t0);
-    let kernel_ms = match &timer {
+    let kernel_ms = match timer {
         Some(t) => {
             let ticks = ctx
                 .read(&t.resolve, &t.read, 16, |w| {
@@ -1494,9 +1634,7 @@ async fn run<T>(
     };
 
     let t1 = now();
-    if let Some(t) = timer {
-        *ctx.timer.lock().unwrap() = Some(t);
-    }
+    drop(timer_guard);
     let data = match &mixed {
         Some((m, res)) => {
             ctx.read(&res.buf, &scratch.staging.buf, m.out_bytes(), decode)
@@ -1507,7 +1645,7 @@ async fn run<T>(
                 .await?
         }
     };
-    ctx.put_scratch(scratch);
+    drop(scratch_guard);
     let report = Report {
         aggregate_ms,
         readback_ms: ms(t1),
@@ -1545,10 +1683,11 @@ pub async fn aggregate_async(
     reduction: Reduction,
     canvas: &Canvas,
 ) -> Result<(Grid, Report), Error> {
-    aggregate_impl(ctx, pts, reduction, canvas, Filter::All).await
+    aggregate_filtered_async(ctx, pts, reduction, canvas, Filter::All).await
 }
 
-async fn aggregate_impl(
+/// See [`aggregate_filtered`].
+pub async fn aggregate_filtered_async(
     ctx: &Context,
     pts: &Points,
     reduction: Reduction,
@@ -1634,6 +1773,33 @@ pub async fn count_cat_async(
     count_cat_filtered_async(ctx, pts, ncat, canvas, Filter::All).await
 }
 
+fn cat_setup(
+    pts: &Points,
+    canvas: &Canvas,
+    ncat: usize,
+    max_ncat: usize,
+    summary: bool,
+    flags: u32,
+) -> Result<(usize, usize, Params), Error> {
+    if ncat == 0 || ncat > max_ncat {
+        let prefix = if summary {
+            "a summary needs ncat in"
+        } else {
+            "ncat must be in"
+        };
+        return Err(Error::Unsupported(format!(
+            "{prefix} 1..={max_ncat}, got {ncat}"
+        )));
+    }
+    let cells = canvas.cells();
+    check_cells(cells)?;
+    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
+    check_cells(words)?;
+    let mut params = pts.params(canvas, ncat as u32);
+    params.flags |= flags;
+    Ok((cells, words, params))
+}
+
 /// count_cat with the mask and flags already resolved: codes are checked by the callers that
 /// read them, [`count_split`] counts by the mask bit instead.
 async fn count_cat_impl(
@@ -1644,17 +1810,7 @@ async fn count_cat_impl(
     mask: Option<&Mask>,
     flags: u32,
 ) -> Result<(CategoricalGrid, Report), Error> {
-    if ncat == 0 || ncat > MAX_CATEGORIES {
-        return Err(Error::Unsupported(format!(
-            "ncat must be in 1..={MAX_CATEGORIES}, got {ncat}"
-        )));
-    }
-    let cells = canvas.cells();
-    check_cells(cells)?;
-    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
-    check_cells(words)?;
-    let mut params = pts.params(canvas, ncat as u32);
-    params.flags |= flags;
+    let (_, words, params) = cat_setup(pts, canvas, ncat, MAX_CATEGORIES, false, flags)?;
     let decode = |raw: &[u32]| copy_words(&raw[..words]);
     let (raw, report) = run(
         ctx,
@@ -1713,17 +1869,7 @@ async fn mixing_impl(
     mask: Option<&Mask>,
     flags: u32,
 ) -> Result<(Grid, Report), Error> {
-    if ncat == 0 || ncat > MAX_CATEGORIES {
-        return Err(Error::Unsupported(format!(
-            "ncat must be in 1..={MAX_CATEGORIES}, got {ncat}"
-        )));
-    }
-    let cells = canvas.cells();
-    check_cells(cells)?;
-    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
-    check_cells(words)?;
-    let mut params = pts.params(canvas, ncat as u32);
-    params.flags |= flags;
+    let (cells, words, params) = cat_setup(pts, canvas, ncat, MAX_CATEGORIES, false, flags)?;
     let mix = MixPass::measure(measure, ncat as u32, cells);
     let decode = |raw: &[u32]| {
         raw[..cells]
@@ -1776,21 +1922,15 @@ pub async fn summary_async(
     canvas: &Canvas,
     kind: SummaryKind,
 ) -> Result<(Vec<u32>, Report), Error> {
-    if pts.codes.is_none() {
-        return Err(Error::Unsupported(
-            "summary needs category codes (Points::with_codes)".into(),
-        ));
-    }
-    if ncat == 0 || ncat > datashader_core::mixing::SUMMARY_MAX_CATEGORIES {
-        return Err(Error::Unsupported(format!(
-            "a summary needs ncat in 1..=256, got {ncat}"
-        )));
-    }
-    let cells = canvas.cells();
-    check_cells(cells)?;
-    let words = cells.checked_mul(ncat).ok_or_else(too_big)?;
-    check_cells(words)?;
-    let params = pts.params(canvas, ncat as u32);
+    pts.codes_for("summary")?;
+    let (cells, words, params) = cat_setup(
+        pts,
+        canvas,
+        ncat,
+        datashader_core::mixing::SUMMARY_MAX_CATEGORIES,
+        true,
+        0,
+    )?;
     let planes = kind.planes();
     let mix = MixPass {
         mode: match kind {
@@ -1845,7 +1985,6 @@ mod tests {
         }
         for v in [-3.5_f32, -0.0, 0.0, 1e-30, 2.0, f32::MAX, f32::MIN] {
             assert_eq!(key_to_f64(f2key(v)), v as f64);
-            assert_eq!(key_to_f64(!!f2key(v)), v as f64);
         }
         assert!(f2key(-1.0) < f2key(0.5));
     }

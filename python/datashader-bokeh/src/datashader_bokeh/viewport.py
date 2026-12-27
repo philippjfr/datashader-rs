@@ -33,7 +33,7 @@ import os
 
 import numpy as np
 
-from .progressive import _finite_range, _service, extra_bytes_per_row, quantize
+from .progressive import _finite_range, _init_origin, _service, extra_bytes_per_row, quantize
 from .resolver import DEFAULT_LIMITS, client_budget
 
 log = logging.getLogger(__name__)
@@ -130,13 +130,20 @@ def _covers(box, bounds):
 
 
 def _parquet_points(data):
-    """``data`` as a ``datashader_rs.ParquetPoints`` when it is one or the path of a Parquet file,
-    else None."""
+    """``data`` as a ``datashader_rs.ParquetPoints``-compatible reader when it is one or the path
+    of a Parquet file, else None."""
     if isinstance(data, (str, os.PathLike)):
         from datashader_rs import read_parquet
 
         return read_parquet(data)
-    if type(data).__name__ == "ParquetPoints" and hasattr(data, "take"):
+    if (
+        callable(getattr(data, "read", None))
+        and callable(getattr(data, "take", None))
+        and isinstance(getattr(data, "x_name", None), str)
+        and isinstance(getattr(data, "y_name", None), str)
+        and hasattr(data, "row_groups")
+        and hasattr(data, "bounds")
+    ):
         return data
     return None
 
@@ -145,7 +152,7 @@ def _parquet_column(points, name, dtype=None):
     from datashader_rs.parquet import ParquetColumn
 
     if name not in points.names:
-        raise ValueError(f"no column {name!r} in {points.path}")
+        raise ValueError(f"no column {name!r} in {getattr(points, 'path', points)}")
     return ParquetColumn(points, name, dtype)
 
 
@@ -168,7 +175,7 @@ def _parquet_columns(renderer, points, aliases):
     if renderer.category is not None:
         category = file(renderer.category)
         if points.dtype(category) != "dictionary":
-            raise ValueError(f"category column {category!r} is not categorical in {points.path}")
+            raise ValueError(f"category column {category!r} is not categorical in {getattr(points, 'path', points)}")
         names = points.categories(category)
         if renderer.categories is not None and list(renderer.categories) != names:
             raise ValueError(f"the renderer's categories differ from the file's {names}")
@@ -341,14 +348,8 @@ class ViewportHybrid:
                 xr, yr = extent[:2], extent[2:]
         elif renderer.origin is None or renderer.data_bounds is None:
             xr, yr = _finite_range(self.columns[renderer.x]), _finite_range(self.columns[renderer.y])
-        if renderer.origin is not None:
-            self.origin = tuple(renderer.origin)
-        else:
-            # Every region's rows are uploaded from this origin, so the server bins them alike.
-            self.origin = None if xr is None or yr is None else (xr[0], yr[0])
-            renderer.origin = self.origin
-        if renderer.data_bounds is None and xr is not None and yr is not None:
-            renderer.data_bounds = (*xr, *yr)
+        # Every region's rows are uploaded from this origin, so the server bins them alike.
+        self.origin = _init_origin(renderer, xr, yr)
 
         service = None
         if aggregate is None or index is None:
@@ -371,8 +372,7 @@ class ViewportHybrid:
             preview = lambda request: service.preview(  # noqa: E731
                 {**request, "origin": self.origin}, min_rows=preview_min_rows
             )
-            column = renderer.category if renderer.agg == "count_cat" else renderer.values
-            service._build_in_background(renderer.agg, column)
+            service._build_in_background(renderer.agg, renderer._reduction_column)
         renderer.on_aggregate_request(self._answer, background=background, preview=preview, unlocked=unlocked)
         # The rows follow the aggregate that answers the same request.
         self._answered_callbacks = [lambda request: self._ship(), self._resume]
@@ -663,9 +663,7 @@ class ViewportHybrid:
             doc.add_timeout_callback(lambda: self._release(rid), HOLD_TIMEOUT_MS)
 
     def _resume(self, request):
-        rid = request.get("id")
-        if isinstance(rid, int):
-            self._answered = max(self._answered, rid)
+        self._answered = max(self._answered, request["id"])
         self._release(self._answered)
 
     def _release(self, rid):

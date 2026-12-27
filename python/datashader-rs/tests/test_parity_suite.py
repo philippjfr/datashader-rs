@@ -7,7 +7,6 @@ with the installed datashader, so a change in datashader or in the generator sho
 import functools
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +14,8 @@ from pathlib import Path
 import datashader_rs
 import numpy as np
 import pytest
+
+from conftest import gpu_skip_reason
 
 ROOT = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "parity"
 MANIFEST = json.loads((ROOT / "manifest.json").read_text())
@@ -109,22 +110,7 @@ def test_mixing_rejects_unknown_measures():
         datashader_rs.mixing(np.zeros((1, 1, 2), np.uint32), "count")
 
 
-def _gpu_skip_reason():
-    try:
-        import datashader_rs.gpu as dg
-    except ImportError:
-        return "datashader_rs.gpu not built"
-    forced = os.environ.get("DATASHADER_RS_TEST_GPU") == "1"
-    if not dg.is_available():
-        if forced:
-            raise RuntimeError("DATASHADER_RS_TEST_GPU=1 but no wgpu adapter is available")
-        return "no wgpu adapter"
-    if "Paravirtual" in dg.device_info()["name"] and not forced:
-        return "paravirtual GPU"
-    return None
-
-
-_GPU_SKIP = _gpu_skip_reason()
+_GPU_SKIP = gpu_skip_reason()
 
 
 @pytest.mark.skipif(_GPU_SKIP is not None, reason=_GPU_SKIP or "")

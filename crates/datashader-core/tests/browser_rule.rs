@@ -109,9 +109,8 @@ fn browser_canvas_same_for_every_strategy() {
         let strategy: Strategy = strategy.parse().unwrap();
         for parallel in [false, true] {
             let opts = Options { parallel, strategy };
-            let Ok(out) = aggregate(Reduction::Count, &xs, &ys, None, &canvas, &opts) else {
-                continue;
-            };
+            let out = aggregate(Reduction::Count, &xs, &ys, None, &canvas, &opts)
+                .unwrap_or_else(|e| panic!("{strategy:?} parallel={parallel}: {e}"));
             assert_eq!(
                 out.data,
                 Output::U32(want.clone()),

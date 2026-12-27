@@ -28,12 +28,6 @@ for (const entry of entries) {
         ncat: d.ncat,
       });
       const canvas = new ds.Canvas({ width: c.width, height: c.height, xRange: c.x_range, yRange: c.y_range, backend: 'cpu' });
-      // entropy and purity come from the CPU backend's count_cat aggregate.
-      if (!ds.CPU_REDUCTIONS.includes(c.agg) && !ds.MIXING_REDUCTIONS.includes(c.agg)) {
-        // The frozen CPU backend refuses other reductions added after 0.1.
-        await assert.rejects(canvas.points(resident[c.dataset], null, { agg: c.agg }), ds.NotSupportedError);
-        continue;
-      }
       const agg = await canvas.points(resident[c.dataset], null, { agg: c.agg });
       const err = compare(c, 'float32', agg.data, await suite.expected(c, 'float32'));
       if (err) failures.push(err);

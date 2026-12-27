@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use datashader_core::{Canvas, Error as CoreError, Float};
+use datashader_core::Float;
 use datashader_wgpu::{Context, Error, Report};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::grid_to_numpy;
 use crate::selection::Selection;
+use crate::{canvas, grid_to_numpy};
 
 /// The shared context, created on first use and dropped when its device is lost so that the
 /// next call opens a new one.
@@ -44,10 +44,6 @@ fn context(py: Python<'_>) -> PyResult<Arc<Context>> {
         Ok(ctx)
     })
     .map_err(py_err)
-}
-
-fn canvas(x_range: (f64, f64), y_range: (f64, f64), w: usize, h: usize) -> PyResult<Canvas> {
-    Canvas::new(x_range, y_range, w, h).map_err(|e: CoreError| PyValueError::new_err(e.to_string()))
 }
 
 fn timings_dict<'py>(
@@ -249,9 +245,7 @@ impl Points {
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let red = reduction
-            .parse()
-            .map_err(|e: CoreError| PyValueError::new_err(e.to_string()))?;
+        let red = crate::reduction(reduction)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
         let (grid, report) = py

@@ -5,12 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as ds from '../../src/datashader.js';
 import { entropyAt } from '../../src/oklab.js';
-
-globalThis.ImageData ??= class {
-  constructor(data, width, height) {
-    Object.assign(this, { data, width, height });
-  }
-};
+import './helpers.mjs';
 
 const KEY = [
   [230, 25, 75],

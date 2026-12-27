@@ -54,6 +54,7 @@ pub mod category_passes;
 pub mod cluster_labels;
 mod color_names;
 pub mod color_sum;
+pub mod downsample;
 mod error;
 pub mod index;
 mod kernels;
@@ -77,6 +78,45 @@ mod tiled;
 pub mod wire;
 #[cfg(feature = "zstd-decode")]
 pub mod zstd_decode;
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) mod test_rng {
+    /// Deterministic xorshift64 generator for unit tests.
+    pub(crate) struct Xorshift(pub(crate) u64);
+
+    impl Xorshift {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        pub(crate) fn uniform(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.uniform()
+        }
+
+        pub(crate) fn normal(&mut self) -> f64 {
+            let (u, v) = (self.uniform().max(1e-300), self.uniform());
+            (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+        }
+    }
+
+    /// Deterministic LCG returning uniform `f64`s in `[0, 1)`.
+    pub(crate) fn lcg(mut seed: u64) -> impl FnMut() -> f64 {
+        move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+}
 
 pub use crate::axis::{Axis, Canvas};
 pub use crate::error::Error;

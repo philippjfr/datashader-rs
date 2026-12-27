@@ -5,6 +5,7 @@ use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::index::contiguous_pair;
 use crate::selection::Selection;
 use crate::value_error;
 
@@ -44,22 +45,11 @@ fn build_any(
     cells: Option<usize>,
     hilbert: bool,
 ) -> PyResult<CoreOrder> {
-    let contiguous = |a: &Bound<'_, PyAny>| {
-        a.getattr("flags")
-            .and_then(|f| f.get_item("C_CONTIGUOUS"))
-            .and_then(|c| c.extract::<bool>())
-            .unwrap_or(false)
-    };
-    if !(contiguous(x) && contiguous(y)) {
-        return Err(PyValueError::new_err(
-            "x and y must be contiguous 1D numpy arrays",
-        ));
+    if let Some((xa, ya)) = contiguous_pair::<f64>(x, y)? {
+        return build(py, &xa, &ya, cells, hilbert);
     }
-    if let (Ok(xa), Ok(ya)) = (x.cast::<PyArray1<f64>>(), y.cast::<PyArray1<f64>>()) {
-        return build(py, xa, ya, cells, hilbert);
-    }
-    if let (Ok(xa), Ok(ya)) = (x.cast::<PyArray1<f32>>(), y.cast::<PyArray1<f32>>()) {
-        return build(py, xa, ya, cells, hilbert);
+    if let Some((xa, ya)) = contiguous_pair::<f32>(x, y)? {
+        return build(py, &xa, &ya, cells, hilbert);
     }
     Err(PyValueError::new_err(
         "x and y must be 1D numpy arrays, both float32 or both float64",

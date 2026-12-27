@@ -97,6 +97,59 @@ from datashader_rs import read_parquet
 histogram(source=read_parquet("census.parquet"), dimension="x", category="race")
 ~~~
 
+## Server-downsampled curves
+
+`datashader_bokeh.holoviews.register()` also registers `DatashaderCurvePlot` for `hv.Curve`
+when `datashader-rs` provides 1D downsampling (leaving the default `CurvePlot` in place
+otherwise). At or below `downsample_threshold` (100,000 rows by default), `hv.Curve` renders
+as a normal Bokeh curve; automatically intercepted in-memory curves with unsorted, NaN or
+non-numeric `x`, or 64-bit integer `y` spanning more than 2**53, also fall back to `CurvePlot`
+with a warning (explicit Parquet sources and raw kernels remain strict). Above the threshold,
+the server keeps the series in Python (or memory-mapped from a Parquet column pair via
+`source=`), downsamples the visible window to `n_out` points (`2..16384`, default: plot inner
+pixel extent along the independent axis), and pushes browser-only updates on every debounced
+range change while dropping stale responses by request id and data generation:
+
+~~~python
+import holoviews as hv
+import datashader_bokeh.holoviews as dsh
+
+hv.extension("bokeh")
+dsh.register()
+
+hv.Curve((x, y), "time", "signal").opts(algorithm="minmax-lttb", minmax_ratio=4)
+# Or backed by an ascending-x Parquet file (never loaded in full into memory or the browser):
+hv.Curve(([], []), "time", "signal").opts(source=("series.parquet", "time", "signal"))
+~~~
+
+A Parquet `source` must have its `x` column ascending through the whole file, with `x` and
+`y` as float32 or float64 columns (`y` is stored in `x`'s dtype); other columns in the file
+can be shown in hover. `write_parquet` sorts rows along a Hilbert curve by default, which
+scrambles a time series, so write the file with `order="none"` from sorted `x`:
+
+~~~python
+import numpy as np
+from datashader_rs import write_parquet
+
+order = np.argsort(t, kind="stable")
+write_parquet("series.parquet", t[order], v[order], names=("time", "signal"), order="none")
+~~~
+
+Only row groups overlapping the view (plus one neighbour on each side) are read, and wide
+views are streamed `batch_rows` rows at a time; a single row group larger than that is read
+whole, so keep `row_group_rows` well below it.
+
+Each sampled curve owns its `ColumnDataSource`, so it is left out of HoloViews'
+`shared_datasource` merging (as is a `DynamicMap` curve with a `downsample_threshold` or
+`source`, since any later frame may be sampled), and the curves of an `NdOverlay` are drawn as separate lines
+rather than one batched `MultiLine`. `steps-*` interpolation is applied after sampling, within
+each run of finite values, so a step never spans a gap. The server caps MinMaxLTTB at
+`n_out * minmax_ratio <= 262,144` candidates by lowering `minmax_ratio`.
+
+For plain Bokeh figures, `add_curve(plot, source, "x", "y", algorithm="lttb")` wires a
+`Line` glyph to a `DatashaderCurve` controller directly. Extra keywords go to `plot.line`;
+with `x_range_name` or `y_range_name`, the controller follows the same named ranges.
+
 ## Properties
 
 | property | default | |
@@ -244,7 +297,12 @@ fig.renderers.append(renderer)
 renderer.add_points(fig, threshold=50_000, size=6, marker="circle")
 ```
 
-Keyword arguments go to `fig.scatter`. Without a `color`, the markers take the category's `color_key` colour for `count_cat`, so they match the image, and otherwise the last colour of `cmap`. The glyph is `renderer.points_renderer` and the threshold `renderer.points_threshold` (0 turns it off); any glyph renderer whose fields name columns of `source` can be set there. Its source is a separate `ColumnDataSource` that the browser fills with the rows in view, never synced back to Python. Finding them is one pass over the x and y columns, about 2.5 ms for 3 million rows. The selection is drawn on the markers with the glyph's selection styling, and the Datashader select tools keep selecting the renderer's rows. Nothing is aggregated while the markers are shown: `DatashaderHoverTool` describes the marker under the cursor instead, with `point_tooltips` (by default x, y and `hover_columns`, or every column), category codes shown as names. This works in client mode and inside a `ViewportHybrid`'s `resident_region`; server aggregates stay images. Use `output_backend="webgl"` for thresholds in the tens of thousands: 42,000 markers pan at 60 fps with WebGL and about 30 fps on a 2D canvas.
+Keyword arguments go to `fig.scatter`. To keep the density the image showed, the markers are coloured and faded by it, both recomputed in the browser as you pan and zoom and never synced to Python:
+
+- Colour: without a `color`, the markers take the category's `color_key` colour for `count_cat`, so they match the image. For `count`, each marker takes the colour the image of the view has around it: the browser counts the rows in view per pixel and normalises the counts with `how`, as the image does, and gives each marker the `cmap` colour of the mean pixel count of the rows within about one and a half marker widths. An isolated marker has the colour of a single-count pixel and a dense cluster that of the dense pixels. Other reductions use the last colour of `cmap`. `renderer.points_density_color = False` keeps the glyph's colour, and so does a `color`, `fill_color` or `line_color` passed to `add_points`.
+- Alpha: the browser bins the rows in view on a grid of cells one marker wide, and picks the alpha at which the markers piled up in the densest cells (the 99th percentile of the non-empty cells) reach 90% opacity, between 0.15 and 1, times the glyph's own alpha. Dense areas read darker, and zooming in, as the markers spread out, raises the alpha again. Selected markers get the alpha of their own overlap, never less than the others, and Bokeh's nonselection alpha fades the rest further. `renderer.points_density_alpha = False` keeps the glyph's alpha, and so does an `alpha`, `fill_alpha` or `line_alpha` passed to `add_points`.
+
+The glyph is `renderer.points_renderer` and the threshold `renderer.points_threshold` (0 turns it off); any glyph renderer whose fields name columns of `source` can be set there. Its source is a separate `ColumnDataSource` that the browser fills with the rows in view, never synced back to Python. Finding them is one pass over the x and y columns, about 2.5 ms for 3 million rows. The selection is drawn on the markers with the glyph's selection styling, and the Datashader select tools keep selecting the renderer's rows. Nothing is aggregated while the markers are shown: `DatashaderHoverTool` describes the marker under the cursor instead, with `point_tooltips` (by default x, y and `hover_columns`, or every column), category codes shown as names. This works in client mode and inside a `ViewportHybrid`'s `resident_region`; server aggregates stay images. Use `output_backend="webgl"` for thresholds in the tens of thousands: 42,000 markers pan at 60 fps with WebGL and about 30 fps on a 2D canvas.
 
 ### Cluster labels
 
@@ -288,7 +346,7 @@ hv.Points(df, ["x", "y"], ["species"]).opts(color="species", cmap="Category10", 
 
 The colour decides the reduction: a categorical `color` dimension (a column name or a `dim` expression) is aggregated with `count_cat` and coloured from `cmap` (a list, a colormap name or a dict of category to colour), with a legend of the categories; a numeric one with `mean`; without one the points are counted and shaded with `cmap`. The plot options `agg`, `how`, `spread`, `dynspread`, `max_px`, `threshold` and `shading` have the `DatashaderRenderer` names and defaults, and `agg` overrides the reduction picked from the colour. `nonselection_alpha`, `selection_color` and `nonselection_color` carry over. Style options for markers (`size`, `marker`, `angle`, `line_*` and the like) apply to the markers drawn when zoomed in; `radius` and style options mapped to a dimension are ignored with one warning (all marker options are with `points_threshold=0`), and `colorbar` is not drawn.
 
-Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns it off), the rows are drawn as scatter markers with the element's style (`size`, `marker`, `alpha`, `line_*` and the like) instead of the aggregate, coloured as the aggregate is: per category with the same colours, by the colormap for a numeric colour, and in the element's `color` without one. Zooming out past 1.25 times the threshold brings the aggregate back (see [Zooming in to points](#zooming-in-to-points)). The legend keeps one entry per category in both states.
+Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns it off), the rows are drawn as scatter markers with the element's style (`size`, `marker`, `alpha`, `line_*` and the like) instead of the aggregate, coloured as the aggregate is: per category with the same colours, by the colormap for a numeric colour, and without a colour dimension with the colour the shaded counts have around each marker. An explicit `color` (or `fill_color` or `line_color`) style option gives the markers that colour instead. The markers are faded by how much they overlap in the view unless the element sets an `alpha` (or `fill_alpha` or `line_alpha`), which they then keep. Zooming out past 1.25 times the threshold brings the aggregate back (see [Zooming in to points](#zooming-in-to-points)). The legend keeps one entry per category in both states.
 
 `hover` becomes a `DatashaderHoverTool` showing the aggregate under the cursor, or the hovered marker's coordinates and colour dimension when zoomed in to markers, and `box_select` and `lasso_select` become `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool`. A `Selection1D` stream on the element receives the selected rows, and the `selected` plot option sets the selection.
 

@@ -1,11 +1,12 @@
 import {version} from "@bokehjs/version"
 import {register_models} from "@bokehjs/base"
+import {DatashaderCurve} from "./datashader_curve"
 import {DatashaderRenderer} from "./datashader_renderer"
 import {DatashaderHoverTool} from "./datashader_hover_tool"
 import {DatashaderLabels} from "./datashader_labels"
 import {DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool} from "./datashader_select_tools"
 
-const DatashaderBokeh = {DatashaderRenderer, DatashaderHoverTool, DatashaderLabels, DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool}
+const DatashaderBokeh = {DatashaderCurve, DatashaderRenderer, DatashaderHoverTool, DatashaderLabels, DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool}
 
 // Keep in sync with the bokeh pin in pyproject.toml and @bokeh/bokehjs in package.json. The
 // extension links against BokehJS internals, which change between minor releases.
@@ -16,4 +17,4 @@ if (version.split(".").slice(0, 2).join(".") != BOKEH_MINOR) {
 }
 
 export {DatashaderBokeh}
-register_models(DatashaderBokeh as unknown as {[key: string]: unknown})
+register_models(DatashaderBokeh)

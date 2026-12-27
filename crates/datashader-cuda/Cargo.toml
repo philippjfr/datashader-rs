@@ -16,6 +16,3 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 
 [dev-dependencies]
 datashader-core = { workspace = true, features = ["parallel"] }
-
-[[example]]
-name = "bench"

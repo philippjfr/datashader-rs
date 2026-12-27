@@ -9,6 +9,7 @@ import {
   Selection,
   aggregateFromWire,
   decodeAggregate,
+  downsample,
   dynspreadAggregate,
   gpuInfo,
   measureBandwidth,
@@ -27,6 +28,8 @@ import {
   type Backend,
   type BandwidthEstimate,
   type Capabilities,
+  type DownsampleAlgorithm,
+  type DownsampleOptions,
   type ShadeOptions,
 } from '@holoviz/datashader-js';
 import * as bundle from '@holoviz/datashader-js/bundle';
@@ -127,4 +130,13 @@ export async function labels(pts: Points, lasso: Selection): Promise<Int32Array>
   // @ts-expect-error labels are numbers
   await pts.assignLabel(lasso, 'tumor');
   return pts.readCategories();
+}
+
+export async function seriesDownsample(x: Float64Array, y: Float64Array): Promise<Uint32Array> {
+  const alg: DownsampleAlgorithm = 'minmax-lttb';
+  const opts: DownsampleOptions = { algorithm: alg, xRange: [0, 10], neighbors: true, minmaxRatio: 4, backend: 'wasm' };
+  const idx: Uint32Array = await downsample(x, y, 200, opts);
+  // @ts-expect-error no webgpu backend for downsample
+  await downsample(x, y, 200, { backend: 'webgpu' });
+  return idx;
 }

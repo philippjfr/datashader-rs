@@ -15,6 +15,7 @@ from bokeh.models import (
 
 from ._unlocked import _panel_unlocked
 from .hover import DatashaderHoverTool
+from .progressive import _finite_range
 from .renderer import MAX_CATEGORIES, MAX_REQUEST_PX, DatashaderRenderer, categorical_codes
 from .viewport import _parquet_points
 
@@ -28,21 +29,30 @@ _NEEDS_RS = "server-mode histograms need datashader-rs 0.2.0 or later (histogram
 
 def _require_rs(points=None):
     try:
-        from datashader_rs import histogram_bins  # noqa: F401
+        from datashader_rs import ParquetPoints, histogram_bins  # noqa: F401
     except ImportError as error:
         raise ImportError(_NEEDS_RS) from error
-    if points is not None and not hasattr(points, "file_id"):
+    if isinstance(points, ParquetPoints) and not hasattr(points, "file_id"):
         raise ImportError(_NEEDS_RS)
 
 
 def _project(points, name, dtype):
-    key = (points.file_id, name, dtype)
+    def read_column():
+        values = points.read_offsets(name, np.arange(points.row_groups), origin=None)
+        column = np.ascontiguousarray(values, dtype=dtype)
+        if column is values:
+            column = column.view()
+        column.flags.writeable = False
+        return column
+
+    file_id = getattr(points, "file_id", None)
+    if file_id is None:
+        return read_column()
+    key = (file_id, name, dtype)
     with _projection_lock:
         column = _projections.get(key)
         if column is None:
-            values = points.read_offsets(name, np.arange(points.row_groups), origin=None)
-            column = np.ascontiguousarray(values, dtype=dtype)
-            column.flags.writeable = False
+            column = read_column()
             _projections[key] = column
         return column
 
@@ -95,11 +105,10 @@ def _columns(source, x, category, weights, categories):
 
 
 def _extent(values, integer=False):
-    lo = float(np.fmin.reduce(values, initial=np.inf, dtype=np.float64))
-    hi = float(np.fmax.reduce(values, initial=-np.inf, dtype=np.float64))
-    if not np.isfinite([lo, hi]).all():
-        finite = values[np.isfinite(values)]
-        return _extent(finite, integer) if len(finite) else (0.0, 1.0)
+    span = _finite_range(values, dtype=np.float64)
+    if span is None:
+        return (0.0, 1.0)
+    lo, hi = span
     return (lo - 0.5, hi + 0.5) if lo == hi or integer else (lo, hi)
 
 
@@ -215,10 +224,6 @@ def _update_histogram(
 
         renderer.on_aggregate_request(answer, background=True, unlocked=_panel_unlocked())
         # A data-only update doesn't change the browser's request key.
-        last = renderer.aggregate_request
-        if last is not None and all(
-            last.get(k) == getattr(renderer, k) for k in ("agg", "values", "category", "categories")
-        ):
-            renderer.refresh()
-    elif getattr(renderer, "_aggregate_callback", None) is not None:
+        renderer._refresh_if_current()
+    elif renderer._aggregate_callback is not None:
         renderer.on_aggregate_request(None)

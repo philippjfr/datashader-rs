@@ -43,6 +43,21 @@ Each call is checked first. Calls the kernels can answer exactly are aggregated 
 - Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
 - Falls through to datashader: lines, areas, trimeshes, rasters and quadmeshes, geometry columns, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
 
+## 1D downsampling and HoloViews `downsample1d`
+
+`lttb`, `minmax`, `m4`, `minmax_lttb` and `downsample` downsample ascending 1D series (`x` may be `None` for implicit `0..n`, or float32, float64, integer or datetime64/timedelta64) and return `int64` row indices, so every other column follows the selection:
+
+```python
+import datashader_rs as dsr
+import datashader_rs.holoviews as dshv
+
+idx = dsr.minmax_lttb(x, y, 1000, x_range=(t0, t1), parallel=True)
+
+dshv.register()  # routes holoviews.operation.downsample.downsample1d to Rust
+```
+
+When `x_range` is set, raw calls validate the full `x` array and binary search selects the visible window (plus one neighbour on each side by default); use `PreparedX(x)` to convert, shift (for 64-bit integer and datetime axes) and validate once across repeated pan/zoom calls. Passthrough (`n_out >= len`) returns every index in the selected window verbatim; when downsampling, leading and trailing NaNs are dropped, all-NaN input returns empty indices, interior NaN gaps each keep their first NaN index with the remaining budget split proportionally across runs, and when the runs do not all fit as lines, single-sample runs are dropped first and evenly spaced runs are kept at two points each so the line still draws. `lttb` matches HoloViews' NumPy `_lttb` index for index for float32 and float64 inputs (float32 uses float32 arithmetic, like NumPy); `minmax`, `m4` and `minmax_lttb` match tsdownsample 0.1.5.1 (including epoch-scale `x`) apart from two boundary rules: the last bin always runs to the end of the window, where tsdownsample's float rounding can drop trailing rows, and implicit-x `m4` emits each index once. Unsorted `x` raises `ValueError`. `datashader_rs.holoviews.register()` (and `accelerated()` / `unregister()`) patches HoloViews' `downsample1d` in place for `lttb`, `minmax`, `m4` and `minmax-lttb`, falling back to HoloViews' own implementations for unsupported inputs.
+
 ## Arrow IPC
 
 `read_ipc(source)` reads an Arrow IPC stream or file (bytes, any buffer, or a path, which is memory-mapped) without pyarrow. Columns are numpy arrays that view the input when they are one record batch without nulls, so float32 coordinates go into `points_aggregate` with no copy at all:

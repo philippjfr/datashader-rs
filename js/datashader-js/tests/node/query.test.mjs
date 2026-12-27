@@ -167,10 +167,12 @@ test('wasm backend: query matches the JS evaluation of the same leaves', async (
     assert.equal(all.count(), d.x.length);
     // Written rows are picked up by the next spatial query.
     pts.write(5003, [1e6 + 0.5], [0.5], [7], [2]);
-    const s = await pts.query({ and: [{ radius: [1e6 + 0.5, 0.5, 1e-6] }, { where: 'values', op: 'eq_never', args: [] }] }).catch((e) => e);
-    assert.match(String(s), /unknown predicate/);
     const near = await pts.selectRadius(1e6 + 0.5, 0.5, 1e-6);
     assert.ok(near.get(5003));
+    await assert.rejects(
+      pts.query({ and: [{ radius: [1e6 + 0.5, 0.5, 1e-6] }, { where: 'values', op: 'eq_never', args: [] }] }),
+      /unknown predicate/,
+    );
     await assert.rejects(pts.selectWhere('x', 'gt', [0]), /expected values or categories/);
   } finally {
     pts.destroy();

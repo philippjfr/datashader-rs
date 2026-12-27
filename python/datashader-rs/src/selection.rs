@@ -3,8 +3,8 @@
 
 use datashader_core::selection::{self as core, Predicate};
 use numpy::ndarray::ArrayView1;
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
+use numpy::{PyArray1, PyReadonlyArray1, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -336,6 +336,19 @@ pub(crate) fn predicate(op: &str, args: &[Arg], integer_column: bool) -> PyResul
     Predicate::from_op(op, &floats).map_err(value_error)
 }
 
+fn select_typed<T: core::Column + numpy::Element + Sync>(
+    py: Python<'_>,
+    ro: PyReadonlyArray1<'_, T>,
+    op: &str,
+    args: &[Arg],
+    parallel: bool,
+) -> PyResult<Selection> {
+    let p = predicate(op, args, T::INTEGER)?;
+    check_len(ro.len())?;
+    let v = ro.as_slice()?;
+    Ok(Selection(py.detach(|| core::select(v, &p, parallel))))
+}
+
 /// The rows of ``values`` where a test holds. ``values`` is a contiguous 1D array of float32,
 /// float64, int8, int16, int32, int64, uint8, uint16, uint32 or uint64; ``op`` one of gt, ge,
 /// lt, le, between (inclusive), isnan, notnan or in, followed by its arguments (one
@@ -354,20 +367,7 @@ pub fn select(
         .iter()
         .map(Arg::extract)
         .collect::<PyResult<Vec<_>>>()?;
-    macro_rules! try_dtype {
-        ($($t:ty),*) => {$(
-            if let Ok(a) = values.cast::<PyArray1<$t>>() {
-                let p = predicate(op, &args, <$t as core::Column>::INTEGER)?;
-                let ro = a.readonly();
-                check_len(ro.len())?;
-                let v = ro.as_slice()?;
-                return Ok(Selection(py.detach(|| core::select(v, &p, parallel))));
-            }
-        )*};
-    }
-    try_dtype!(f32, f64, i8, i16, i32, i64, u8, u16, u32, u64);
-    Err(PyTypeError::new_err(
-        "values must be a 1D array of float32, float64, int8, int16, int32, int64, uint8, \
-         uint16, uint32 or uint64",
+    crate::stats::with_column!(readonly "values", values, |ro| select_typed(
+        py, ro, op, &args, parallel
     ))
 }

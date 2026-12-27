@@ -145,6 +145,9 @@ impl Fold {
 
     #[inline(always)]
     fn add(&mut self, cell: usize, count: u32) {
+        if count == 0 {
+            return;
+        }
         let s = &mut self.scratch[cell];
         if *s == 0 {
             self.touched.push(cell as u32);
@@ -223,14 +226,13 @@ fn for_each_cell<T: Float>(
     selection: Option<&Selection>,
     mut f: impl FnMut(usize),
 ) {
-    let (ax, ay) = (canvas.x(), canvas.y());
     for &r in rows {
         let r = r as usize;
         if selection.is_some_and(|s| !s.get(r)) {
             continue;
         }
-        if let (Some(px), Some(py)) = (ax.pixel(x[r].to_f64()), ay.pixel(y[r].to_f64())) {
-            f(py * ax.n + px);
+        if let Some(c) = canvas.cell(x[r].to_f64(), y[r].to_f64()) {
+            f(c);
         }
     }
 }

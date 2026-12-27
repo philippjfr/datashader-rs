@@ -52,6 +52,36 @@ fn columns<'py>(
     ))
 }
 
+/// Runs `$body` with `$xs`, `$ys` (and optionally `$vs`) bound to slices of the same float type.
+macro_rules! with_cols {
+    ($cols:expr, |$xs:ident, $ys:ident| $body:expr) => {
+        match $cols {
+            Columns::F32(x, y, _) => {
+                let ($xs, $ys) = (x.as_slice()?, y.as_slice()?);
+                $body
+            }
+            Columns::F64(x, y, _) => {
+                let ($xs, $ys) = (x.as_slice()?, y.as_slice()?);
+                $body
+            }
+        }
+    };
+    ($cols:expr, |$xs:ident, $ys:ident, $vs:ident| $body:expr) => {
+        match $cols {
+            Columns::F32(x, y, v) => {
+                let ($xs, $ys) = (x.as_slice()?, y.as_slice()?);
+                let $vs = v.as_ref().map(|v| v.as_slice()).transpose()?;
+                $body
+            }
+            Columns::F64(x, y, v) => {
+                let ($xs, $ys) = (x.as_slice()?, y.as_slice()?);
+                let $vs = v.as_ref().map(|v| v.as_slice()).transpose()?;
+                $body
+            }
+        }
+    };
+}
+
 fn canvas_for(
     x_range: (f64, f64),
     y_range: (f64, f64),
@@ -119,24 +149,9 @@ pub fn server_aggregate<'py>(
         };
         let colors = crate::shade::colors(colors)?;
         let cs = codes.as_slice()?;
-        let grid = match &cols {
-            Columns::F32(x, y, _) => {
-                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-                py.detach(|| {
-                    datashader_core::color_sum::color_sum(
-                        xs, ys, cs, ncat, &colors, &canvas, &options,
-                    )
-                })
-            }
-            Columns::F64(x, y, _) => {
-                let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-                py.detach(|| {
-                    datashader_core::color_sum::color_sum(
-                        xs, ys, cs, ncat, &colors, &canvas, &options,
-                    )
-                })
-            }
-        }
+        let grid = with_cols!(&cols, |xs, ys| py.detach(|| {
+            datashader_core::color_sum::color_sum(xs, ys, cs, ncat, &colors, &canvas, &options)
+        }))
         .map_err(value_error)?;
         let shape = grid.shape();
         return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
@@ -147,42 +162,18 @@ pub fn server_aggregate<'py>(
             _ => return Err(PyValueError::new_err("count_cat requires codes and ncat")),
         };
         let cs = codes.as_slice()?;
-        macro_rules! count {
-            ($x:expr, $y:expr) => {{
-                let (xs, ys) = ($x.as_slice()?, $y.as_slice()?);
-                py.detach(|| match sel {
-                    Some(s) => datashader_core::selection::count_cat_selected(
-                        xs, ys, cs, ncat, s, &canvas, &options,
-                    ),
-                    None => datashader_core::count_cat(xs, ys, cs, ncat, &canvas, &options),
-                })
-            }};
-        }
-        let grid = match &cols {
-            Columns::F32(x, y, _) => count!(x, y),
-            Columns::F64(x, y, _) => count!(x, y),
-        }
+        let grid = with_cols!(&cols, |xs, ys| py
+            .detach(|| { crate::count_cat_sel(xs, ys, cs, ncat, sel, &canvas, &options) }))
         .map_err(value_error)?;
         let shape = grid.shape();
         return Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any());
     }
     let red: Reduction = reduction.parse().map_err(value_error)?;
-    macro_rules! aggregate {
-        ($x:expr, $y:expr, $v:expr) => {{
-            let (xs, ys) = ($x.as_slice()?, $y.as_slice()?);
-            let vs = $v.as_ref().map(|v| v.as_slice()).transpose()?;
-            py.detach(|| match sel {
-                Some(s) => datashader_core::selection::aggregate_selected(
-                    red, xs, ys, vs, s, &canvas, &options,
-                ),
-                None => datashader_core::aggregate(red, xs, ys, vs, &canvas, &options),
-            })
-        }};
-    }
-    let grid = match &cols {
-        Columns::F32(x, y, v) => aggregate!(x, y, v),
-        Columns::F64(x, y, v) => aggregate!(x, y, v),
-    }
+    let grid = with_cols!(&cols, |xs, ys, vs| py.detach(|| match sel {
+        Some(s) =>
+            datashader_core::selection::aggregate_selected(red, xs, ys, vs, s, &canvas, &options,),
+        None => datashader_core::aggregate(red, xs, ys, vs, &canvas, &options),
+    }))
     .map_err(value_error)?;
     let shape = grid.shape();
     crate::grid_to_numpy(py, grid.data, shape)
@@ -210,20 +201,10 @@ pub fn server_cell_counts<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let canvas = canvas_for(x_range, y_range, width, height, origin)?;
     let cs = codes.as_slice()?;
-    let counts = match columns(x, y, None)? {
-        Columns::F32(x, y, _) => {
-            let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-            py.detach(|| {
-                datashader_core::color_sum::cell_counts(xs, ys, cs, ncat, &canvas, col, row)
-            })
-        }
-        Columns::F64(x, y, _) => {
-            let (xs, ys) = (x.as_slice()?, y.as_slice()?);
-            py.detach(|| {
-                datashader_core::color_sum::cell_counts(xs, ys, cs, ncat, &canvas, col, row)
-            })
-        }
-    }
+    let cols = columns(x, y, None)?;
+    let counts = with_cols!(&cols, |xs, ys| py.detach(|| {
+        datashader_core::color_sum::cell_counts(xs, ys, cs, ncat, &canvas, col, row)
+    }))
     .map_err(value_error)?;
     Ok(PyArray1::from_vec(py, counts).into_any())
 }
@@ -313,9 +294,12 @@ pub fn encode_aggregate<'py>(
         ($t:ty, $variant:ident) => {
             if let Ok(arr) = agg.extract::<PyReadonlyArrayDyn<'py, $t>>() {
                 let meta = meta_for(arr.shape(), reduction, id, x_range, y_range, ncat)?;
+                // as_slice also accepts Fortran order, whose memory is not row-major.
                 let data = arr
                     .as_slice()
-                    .map_err(|_| PyValueError::new_err("aggregate must be C-contiguous"))?;
+                    .ok()
+                    .filter(|_| arr.is_c_contiguous())
+                    .ok_or_else(|| PyValueError::new_err("aggregate must be C-contiguous"))?;
                 let bytes = py
                     .detach(|| wire::encode(&meta, DataRef::$variant(data), &options))
                     .map_err(wire_error)?;

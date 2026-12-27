@@ -97,21 +97,17 @@ export function entropyAt(data, i, ncat, total) {
 // entropy. Each distinct (total, hue key) is converted to sRGB once, up to this many.
 const MEMO_LIMIT = 1 << 18;
 
-/**
- * Shade a count_cat aggregate (data in cell-major order, ncat counts per cell) in OKLab.
- * `t(i)` is the normalised total of cell i in [0, 1] and must depend on totals[i] only;
- * `colors` the colour key ('predominance') or `stops` the colormap ('entropy'). Returns RGBA
- * bytes with row 0 at the bottom flipped to the top, as ImageData.
- * @returns {Uint8ClampedArray}
- */
-export function shadeLightness({ width, height, ncat, data }, totals, t, { shading, colors, stops, lightness, alpha }) {
-  const ncell = width * height;
-  const img = new Uint8ClampedArray(ncell * 4);
+// Shared OKLab lightness pixel loop for full count_cat counts and summaries.
+// `sampleAt(i, total, out)` fills `out` with `[key, k, val]`: for predominance, `k` is the
+// dominant category and `val` its count; for entropy, `val` is the normalised entropy in [0, 1].
+function shadeTotals(width, height, ncat, totals, t, { shading, colors, stops, lightness, alpha }, sampleAt) {
+  const img = new Uint8ClampedArray(width * height * 4);
   const [l0, l1] = lightness;
   if (!(l0 >= 0 && l0 <= 1 && l1 >= 0 && l1 <= 1)) throw new Error('lightness must be between 0 and 1');
   const hues = shading === 'predominance' ? colors.map(hueChroma) : null;
   const floorP = 1 / ncat;
   const px = [0, 0, 0];
+  const sample = [0, 0, 0];
   const memo = new Map();
   let memoSize = 0;
   let lastTotal = -1;
@@ -123,22 +119,8 @@ export function shadeLightness({ width, height, ncat, data }, totals, t, { shadi
       const i = row * width + col;
       const total = totals[i];
       if (total === 0) continue;
-      let best = 0;
-      let k = 0;
-      let e = 0;
-      let key;
-      if (hues) {
-        for (let j = 0; j < ncat; j++) {
-          const v = data[i * ncat + j];
-          if (v > best) {
-            best = v;
-            k = j;
-          }
-        }
-        key = best * ncat + k;
-      } else {
-        key = e = entropyAt(data, i, ncat, total);
-      }
+      sampleAt(i, total, sample);
+      const key = sample[0];
       if (total !== lastTotal || key !== lastKey) {
         let byKey = memo.get(total);
         if (byKey === undefined) {
@@ -151,11 +133,11 @@ export function shadeLightness({ width, height, ncat, data }, totals, t, { shadi
           let sin;
           let c;
           if (hues) {
-            const s = ncat < 2 ? 1 : Math.min(Math.max((best / total - floorP) / (1 - floorP), 0), 1);
-            [cos, sin, c] = hues[k];
+            const s = ncat < 2 ? 1 : Math.min(Math.max((sample[2] / total - floorP) / (1 - floorP), 0), 1);
+            [cos, sin, c] = hues[sample[1]];
             c *= s;
           } else {
-            rampAt(stops, e, px);
+            rampAt(stops, sample[2], px);
             [cos, sin, c] = hueChroma(px);
           }
           oklchToRgb(l0 + (l1 - l0) * t(i), cos, sin, c, px);
@@ -178,6 +160,35 @@ export function shadeLightness({ width, height, ncat, data }, totals, t, { shadi
     }
   }
   return img;
+}
+
+/**
+ * Shade a count_cat aggregate (data in cell-major order, ncat counts per cell) in OKLab.
+ * `t(i)` is the normalised total of cell i in [0, 1] and must depend on totals[i] only;
+ * `colors` the colour key ('predominance') or `stops` the colormap ('entropy'). Returns RGBA
+ * bytes with row 0 at the bottom flipped to the top, as ImageData.
+ * @returns {Uint8ClampedArray}
+ */
+export function shadeLightness({ width, height, ncat, data }, totals, t, opts) {
+  const pred = opts.shading === 'predominance';
+  return shadeTotals(width, height, ncat, totals, t, opts, (i, total, out) => {
+    if (pred) {
+      let best = 0;
+      let k = 0;
+      for (let j = 0; j < ncat; j++) {
+        const v = data[i * ncat + j];
+        if (v > best) {
+          best = v;
+          k = j;
+        }
+      }
+      out[0] = best * ncat + k;
+      out[1] = k;
+      out[2] = best;
+    } else {
+      out[0] = out[2] = entropyAt(data, i, ncat, total);
+    }
+  });
 }
 
 // A colormap at e in [0, 1], interpolated linearly in 8-bit sRGB and rounded (as
@@ -205,68 +216,22 @@ export const ENTROPY_SCALE = 4095;
  * `t(i)` is the normalised total of cell i and must depend on totals[i] only.
  * @returns {Uint8ClampedArray}
  */
-export function shadeSummaryLightness({ width, height, ncat, data }, t, { shading, colors, stops, lightness, alpha }) {
+export function shadeSummaryLightness({ width, height, ncat, data }, t, opts) {
   const n = width * height;
-  const img = new Uint8ClampedArray(n * 4);
-  const [l0, l1] = lightness;
-  if (!(l0 >= 0 && l0 <= 1 && l1 >= 0 && l1 <= 1)) throw new Error('lightness must be between 0 and 1');
   const totals = data.subarray(0, n);
   const second = data.subarray(n, 2 * n);
-  const dominant = shading === 'predominance' ? data.subarray(2 * n, 3 * n) : null;
-  const hues = dominant ? colors.map(hueChroma) : null;
-  const floorP = 1 / ncat;
-  const px = [0, 0, 0];
-  const memo = new Map();
-  let memoSize = 0;
-  let lastTotal = -1;
-  let lastKey = NaN;
-  let rgb = 0;
-  for (let row = 0; row < height; row++) {
-    const dst = (height - 1 - row) * width;
-    for (let col = 0; col < width; col++) {
-      const i = row * width + col;
-      const total = totals[i];
-      if (total === 0) continue;
-      const k = hues ? Math.min(dominant[i], ncat - 1) : 0;
-      const q = hues ? total - Math.min(second[i], total) : Math.min(second[i], ENTROPY_SCALE);
-      const key = q * ncat + k;
-      if (total !== lastTotal || key !== lastKey) {
-        let byKey = memo.get(total);
-        if (byKey === undefined) {
-          byKey = new Map();
-          memo.set(total, byKey);
-        }
-        const hit = byKey.get(key);
-        if (hit === undefined) {
-          let cos;
-          let sin;
-          let c;
-          if (hues) {
-            const s = ncat < 2 ? 1 : Math.min(Math.max((q / total - floorP) / (1 - floorP), 0), 1);
-            [cos, sin, c] = hues[k];
-            c *= s;
-          } else {
-            rampAt(stops, q / ENTROPY_SCALE, px);
-            [cos, sin, c] = hueChroma(px);
-          }
-          oklchToRgb(l0 + (l1 - l0) * t(i), cos, sin, c, px);
-          rgb = (px[0] << 16) | (px[1] << 8) | px[2];
-          if (memoSize < MEMO_LIMIT) {
-            byKey.set(key, rgb);
-            memoSize++;
-          }
-        } else {
-          rgb = hit;
-        }
-        lastTotal = total;
-        lastKey = key;
-      }
-      const o = (dst + col) * 4;
-      img[o] = rgb >> 16;
-      img[o + 1] = (rgb >> 8) & 255;
-      img[o + 2] = rgb & 255;
-      img[o + 3] = alpha;
+  const dominant = opts.shading === 'predominance' ? data.subarray(2 * n, 3 * n) : null;
+  return shadeTotals(width, height, ncat, totals, t, opts, (i, total, out) => {
+    if (dominant) {
+      const k = Math.min(dominant[i], ncat - 1);
+      const q = total - Math.min(second[i], total);
+      out[0] = q * ncat + k;
+      out[1] = k;
+      out[2] = q;
+    } else {
+      const q = Math.min(second[i], ENTROPY_SCALE);
+      out[0] = q;
+      out[2] = q / ENTROPY_SCALE;
     }
-  }
-  return img;
+  });
 }

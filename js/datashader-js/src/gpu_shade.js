@@ -1,7 +1,7 @@
 // GPU shading for datashader.js: transfer function, eq_hist and colormap lookup entirely on
 // the device, drawing to a WebGPU canvas. Imported by datashader.js, which owns the context.
 //
-// Pipeline per frame (all in one command buffer, no readback):
+// Pipeline per frame (no readback):
 //   1. reduce:   min / max of the unmasked cells (order-preserving u32 keys, atomic min/max)
 //   2. hist:     histogram of offset data into HIST_BINS bins (eq_hist only)
 //   3. scan:     one workgroup scans the bins, compacts non-empty bins into a CDF table and the
@@ -10,20 +10,16 @@
 //                normalize by the span, LUT lookup with interpolation, write rgba8unorm
 // With `percentiles`, pct_hist / pct_scan (five rounds) and pct_finish find the span on the
 // device between reduce and shade, so it needs no readback either.
-// The aggregate buffer is u32 (count) or f32 (NaN = empty). The layout is a flat
-// height x width array so a trailing category axis can be added later. The WGSL is
-// crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
+// The aggregate buffer is u32 (count) or f32 (NaN = empty) in a flat height x width array
+// (cell-major [cell][cat] for count_cat; planar [plane][cell] for summaries and color_sum).
+// The WGSL is crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
 
+import { PLANES } from './aggregate_wire.js';
 import { hueChroma } from './oklab.js';
-import { GpuValidationError } from './gpu_spread.js';
-import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL } from './wgsl.js';
-
-const WG = 256;
-const SHADE_MAX_DISPATCH_X = 65535;
+import { GpuValidationError, grid1d, readGpuBuffer } from './gpu_spread.js';
+import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL, WORKGROUP as WG } from './wgsl.js';
 
 const HOW = { linear: 0, log: 1, cbrt: 2, eq_hist: 3 };
-
-// ---------------------------------------------------------------------------
 
 function packLut(table) {
   const out = new Uint32Array(256);
@@ -31,29 +27,12 @@ function packLut(table) {
   return out;
 }
 
-function hexRgb(h) {
-  return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
-}
-
 /** Resources and pipelines for GPU shading, created lazily per GpuContext. */
-// `texture` is a GPUTexture or a function returning one; the format is known from the context
-// without acquiring a swapchain texture.
-function textureFormat(texture, ctx) {
-  return typeof texture === 'function' ? ctx.canvasFormat : texture.format;
-}
-
 export class GpuShader {
   constructor(ctx) {
     this.ctx = ctx;
-    const { device } = ctx;
-    const C = GPUShaderStage.COMPUTE;
-    const storage = (binding, type) => ({ binding, visibility: C, buffer: { type } });
-    this.layouts = new Map();
-    this.storage = storage;
-    this.C = C;
-    // Pipelines depend on the target texture format (the storage texture type is baked into
-    // the shader), so they are created on first use per format.
-    this.bundles = new Map();
+    this._layout = null;
+    this._pipelines = null;
     this.lutBuffers = new Map();
     this.paramBuf = ctx.buffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.statsBuf = ctx.buffer({
@@ -70,14 +49,13 @@ export class GpuShader {
     });
     this.dummy = ctx.buffer({ size: 16, usage: GPUBufferUsage.STORAGE });
     this.targets = new Map();
-    this.canvasCtx = new WeakMap();
   }
 
-  layoutFor(format) {
-    let l = this.layouts.get(format);
-    if (!l) {
+  layout() {
+    if (!this._layout) {
       const { device } = this.ctx;
-      const { C, storage } = this;
+      const C = GPUShaderStage.COMPUTE;
+      const storage = (binding, type) => ({ binding, visibility: C, buffer: { type } });
       const bind = device.createBindGroupLayout({
         entries: [
           { binding: 0, visibility: C, buffer: { type: 'uniform' } },
@@ -90,24 +68,23 @@ export class GpuShader {
           storage(7, 'storage'),
         ],
       });
-      l = { bind, pipeline: device.createPipelineLayout({ bindGroupLayouts: [bind] }) };
-      this.layouts.set(format, l);
+      this._layout = { bind, pipeline: device.createPipelineLayout({ bindGroupLayouts: [bind] }) };
     }
-    return l;
+    return this._layout;
   }
 
-  pipelinesFor(format) {
-    let p = this.bundles.get(format);
-    if (!p) {
+  pipelines() {
+    if (!this._pipelines) {
       const { device } = this.ctx;
-      // One module for every pass; the format does not enter the shading shaders.
-      this.shadeModule ??= device.createShaderModule({ code: SHADE_WGSL });
+      // One module for every pass; the target texture format does not enter the shading shaders.
+      const module = device.createShaderModule({ code: SHADE_WGSL });
+      const layout = this.layout().pipeline;
       const make = (entryPoint) =>
         device.createComputePipeline({
-          layout: this.layoutFor(format).pipeline,
-          compute: { module: this.shadeModule, entryPoint },
+          layout,
+          compute: { module, entryPoint },
         });
-      p = {
+      this._pipelines = {
         reduce: make('reduce'),
         hist: make('histogram'),
         scan: make('scan'),
@@ -119,10 +96,21 @@ export class GpuShader {
         pctScan: make('pct_scan'),
         pctFinish: make('pct_finish'),
       };
-
-      this.bundles.set(format, p);
     }
-    return p;
+    return this._pipelines;
+  }
+
+  _recorder(enc, bind) {
+    const pipelines = this.pipelines();
+    // Timestamps bracket the final present pass only (see encodePostPasses); shade and
+    // spread are separate submissions.
+    return (name, x, y = 1) => {
+      const pass = enc.beginComputePass();
+      pass.setPipeline(pipelines[name]);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(x, y, 1);
+      pass.end();
+    };
   }
 
   /** Packed colour-key buffer (r | g << 8 | b << 16 per category), cached by content. */
@@ -183,7 +171,7 @@ export class GpuShader {
     if (!(ncat >= 1) || agg.gpu.type !== 'u32') throw new Error('categorical shading needs a count_cat aggregate');
     // The predominance and entropy summaries and colour sums hold planes of n words instead
     // of the counts.
-    const planes = { predominance: 3, entropy_count: 2, color_sum: 4 }[agg.agg] ?? 0;
+    const planes = PLANES[agg.agg] ?? 0;
     const sums = agg.agg === 'color_sum';
     if (sums && shading !== 'mix') throw new Error(`a color_sum aggregate shades with 'mix', not '${shading}'`);
     if (sums && baseline !== null && baseline > 0) {
@@ -228,8 +216,6 @@ export class GpuShader {
     device.queue.writeBuffer(this.statsBuf, 0, freshStats());
     if (how === 'eq_hist') device.queue.writeBuffer(this.histBuf, 0, new Uint32Array(HIST_BINS));
 
-    const format = textureFormat(texture, ctx);
-    const pipelines = this.pipelinesFor(format);
     const bufs = this.ctx.spread.buffers(n);
     const ckey =
       shading === 'predominance'
@@ -238,7 +224,7 @@ export class GpuShader {
           ? this.lut(cmap, tables)
           : this.colorKeyBuffer(colors.slice(0, ncat));
     const bind = device.createBindGroup({
-      layout: this.layoutFor(format).bind,
+      layout: this.layout().bind,
       entries: [
         { binding: 0, resource: { buffer: this.paramBuf } },
         { binding: 1, resource: { buffer: totals } },
@@ -252,20 +238,10 @@ export class GpuShader {
     });
     const enc = device.createCommandEncoder();
     const ts = this.timestamps(timing);
-    const run = (name, x, y = 1) => {
-      // Timestamps bracket the final present pass only (see encodePostPasses); shade and
-      // spread are separate submissions.
-      const pass = enc.beginComputePass();
-      pass.setPipeline(pipelines[name]);
-      pass.setBindGroup(0, bind);
-      pass.dispatchWorkgroups(x, y, 1);
-      pass.end();
-    };
-    const groups = Math.ceil(n / WG);
-    const gx = Math.min(groups, SHADE_MAX_DISPATCH_X);
-    const gy = Math.ceil(groups / gx);
+    const run = this._recorder(enc, bind);
+    const [gx, gy] = grid1d(n, WG);
     run('totals', gx, gy);
-    if (!span || how === 'eq_hist') run('reduce', gx, gy);
+    if (!span) run('reduce', gx, gy);
     if (how === 'eq_hist') {
       run('hist', gx, gy);
       run('scan', 1);
@@ -299,6 +275,7 @@ export class GpuShader {
     if (!buf) {
       const table = typeof cmap === 'string' ? tables[cmap] : cmap;
       if (!table) throw new Error(`unknown cmap '${cmap}'`);
+      if (table.length === 0) throw new Error('cmap must have at least one colour stop');
       const packed = packLut(table.length === 256 ? table : resample(table));
       buf = this.ctx.buffer({ size: 1024, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       this.ctx.device.queue.writeBuffer(buf, 0, packed);
@@ -326,15 +303,15 @@ export class GpuShader {
   }
 
   /**
-   * Record and submit the shading passes for a GPU-resident aggregate into `texture`.
-   * Returns without waiting; the caller awaits `queue.onSubmittedWorkDone()` if it needs timing.
+   * Record and submit the shading and post passes for a GPU-resident aggregate into `texture`,
+   * awaiting completion of the post passes.
    */
   async encode(agg, texture, { cmap, how, span, percentiles = null, background, tables, timing = false, premultiplied = false, spread = null }) {
     const { ctx } = this;
     const { device } = ctx;
     if (!(how in HOW)) throw new Error(`unknown how '${how}'`);
     if (span && how === 'eq_hist') throw new Error('span is not (yet) valid to use with eq_hist');
-    const pct = percentiles ? quantileCodes(percentiles, span, how) : null;
+    const pct = percentiles ? quantileCodes(percentiles) : null;
     const isUint = agg.gpu.type === 'u32';
     const n = agg.width * agg.height;
     // The shaders index the aggregate by cell count only (a dummy buffer backs the unused
@@ -355,11 +332,9 @@ export class GpuShader {
     if (how === 'eq_hist') device.queue.writeBuffer(this.histBuf, 0, new Uint32Array(HIST_BINS));
 
     const aggBuf = agg.gpu.buffer;
-    const format = textureFormat(texture, ctx);
-    const pipelines = this.pipelinesFor(format);
     const bufs = this.ctx.spread.buffers(n);
     const bind = device.createBindGroup({
-      layout: this.layoutFor(format).bind,
+      layout: this.layout().bind,
       entries: [
         { binding: 0, resource: { buffer: this.paramBuf } },
         { binding: 1, resource: { buffer: isUint ? aggBuf : this.dummy } },
@@ -372,21 +347,10 @@ export class GpuShader {
       ],
     });
     const enc = device.createCommandEncoder();
-    // GPU time of the whole shade sequence, when the device has timestamp-query.
     const ts = this.timestamps(timing);
-    const run = (name, x, y = 1) => {
-      // Timestamps bracket the final present pass only (see encodePostPasses); shade and
-      // spread are separate submissions.
-      const pass = enc.beginComputePass();
-      pass.setPipeline(pipelines[name]);
-      pass.setBindGroup(0, bind);
-      pass.dispatchWorkgroups(x, y, 1);
-      pass.end();
-    };
-    const groups = Math.ceil(n / WG);
-    const gx = Math.min(groups, SHADE_MAX_DISPATCH_X);
-    const gy = Math.ceil(groups / gx);
-    if (!span || how === 'eq_hist') run('reduce', gx, gy);
+    const run = this._recorder(enc, bind);
+    const [gx, gy] = grid1d(n, WG);
+    if (!span) run('reduce', gx, gy);
     if (how === 'eq_hist') {
       run('hist', gx, gy);
       run('scan', 1);
@@ -411,23 +375,12 @@ export class GpuShader {
    * when it fell back to the data's min and max. For tests.
    */
   async readPercentileSpan() {
-    const { ctx } = this;
-    const rb = ctx.buffer({ size: SHADE_STATS_LEN * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = ctx.device.createCommandEncoder();
-    enc.copyBufferToBuffer(this.statsBuf, 0, rb, 0, SHADE_STATS_LEN * 4);
-    ctx.device.queue.submit([enc.finish()]);
-    await ctx.map(rb);
-    const words = new Uint32Array(rb.getMappedRange().slice(0));
-    rb.unmap();
-    rb.destroy();
-    const f = new Float32Array(words.buffer);
+    const raw = await readGpuBuffer(this.ctx, this.statsBuf, 0, SHADE_STATS_LEN * 4);
+    const words = new Uint32Array(raw);
+    const f = new Float32Array(raw);
     return words[18] === 1 ? [f[16], f[17]] : null;
   }
 
-  /**
-   * Spread / dynspread selection / present passes after shade, recorded into `enc`. The
-   * timestamp write ends on the last pass so gpu_ms covers shade, spread and present.
-   */
   /**
    * Spread, dynspread selection and present, each submitted on its own (spread in row bands)
    * so no submission runs long. The shade passes were submitted before this is called. The
@@ -491,9 +444,7 @@ function freshStats() {
  * Percentiles `[lo, hi]` (0 to 100) as the shader's fixed-point quantiles: [q_lo, q_hi,
  * q_full], with q = p / 100 as numpy.percentile computes it, times 2^32.
  */
-export function quantileCodes(percentiles, span, how) {
-  if (span) throw new Error('give span or percentiles, not both');
-  if (how === 'eq_hist') throw new Error('percentiles are not valid with eq_hist');
+export function quantileCodes(percentiles) {
   const [lo, hi] = percentiles;
   if (!(lo >= 0 && hi <= 100 && lo <= hi)) throw new Error('percentiles must be between 0 and 100 with lo <= hi');
   const code = (p) => Math.min(Math.round((p / 100) * 2 ** 32), 2 ** 32 - 1);
@@ -501,6 +452,10 @@ export function quantileCodes(percentiles, span, how) {
 }
 
 function resample(table) {
+  if (table.length === 1) {
+    const rgb = [0, 1, 2].map((c) => Math.round(table[0][c]));
+    return Array.from({ length: 256 }, () => rgb);
+  }
   const out = [];
   for (let i = 0; i < 256; i++) {
     const pos = (i / 255) * (table.length - 1);

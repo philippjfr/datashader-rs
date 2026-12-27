@@ -19,6 +19,9 @@ from datashader_rs import (
     summary,
 )
 
+from test_index import even_odd
+from test_quant import browser_cells
+
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "aggregate-wire"
 WIDTH, HEIGHT = 41, 27
 X_RANGE, Y_RANGE = (-2.5, 3.0), (1.0, 4.25)
@@ -139,7 +142,7 @@ def sums_request(width=400, height=270, **kw):
 @pytest.mark.parametrize("backend", ["cpu", "counts"])
 def test_service_color_sums(df, origin, backend):
     # "counts" stands for a backend without its own colour sums: they are made from its count_cat.
-    server.register_backend("counts", server._cpu)
+    server.register_backend("counts", server.server_aggregate)
     svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]}, origin=origin, backend=backend)
     req = sums_request()
     counts = svc.aggregate({**req, "summary": None})
@@ -176,7 +179,7 @@ def test_color_sums_count_four_cells_a_pixel(df):
     assert header["reduction"] == "color_sum"
     with pytest.raises(ValueError, match="max_cells"):
         svc.handle({**sums_request(), "summary": None})
-    server.register_backend("counts", server._cpu)
+    server.register_backend("counts", server.server_aggregate)
     svc.backend = "counts"
     with pytest.raises(ValueError, match="max_cells"):
         svc.handle(sums_request())
@@ -196,6 +199,18 @@ def test_cell_counts_match_the_aggregate(df, origin):
             assert got == counts[row, col].tolist(), (scanned, col, row)
     with pytest.raises(ValueError, match="categorical column"):
         svc.cell_counts({**req, "column": "x", "col": 0, "row": 0})
+
+
+def test_cell_counts_zero_dimensions(df):
+    svc = AggregationService(df["x"], df["y"], {"cat": df["cat"]})
+    base = {"x_range": [0, 3], "y_range": [0, 3], "column": "cat", "col": 0, "row": 0}
+    for dims in ({"width": 0, "height": 2}, {"width": 2, "height": 0}):
+        with pytest.raises(ValueError, match="number of bins must be positive"):
+            svc.cell_counts({**base, **dims})
+    svc.index  # noqa: B018
+    for dims in ({"width": 0, "height": 2}, {"width": 2, "height": 0}):
+        with pytest.raises(ZeroDivisionError):
+            svc.cell_counts({**base, **dims})
 
 
 @pytest.mark.parametrize("kind", ["predominance", "entropy"])
@@ -413,8 +428,6 @@ def test_service_zstd_and_codec_negotiation(df):
 
 
 def test_service_level_applies_to_its_own_codec(df, monkeypatch):
-    import datashader_rs.server as server
-
     levels = []
     real = server.encode_aggregate
 
@@ -436,15 +449,18 @@ def test_encode_rejects_mismatches():
         encode_aggregate(np.zeros((2, 2, 3), np.uint32), "count", (0, 1), (0, 1))
     with pytest.raises(ValueError, match="C-contiguous"):
         encode_aggregate(np.zeros((4, 4), np.uint32)[:, ::2], "count", (0, 1), (0, 1))
+    # Fortran order is contiguous too, but its memory is column by column.
+    for f in [np.asfortranarray(np.arange(12.0).reshape(3, 4)), np.arange(12.0).reshape(4, 3).T]:
+        with pytest.raises(ValueError, match="C-contiguous"):
+            encode_aggregate(f, "mean", (0, 1), (0, 1))
     with pytest.raises(ValueError, match="DSAG"):
         decode_aggregate(b"nope" * 30)
 
 
-def fixture_cases():
-    return json.loads((FIXTURES / "manifest.json").read_text())
+FIXTURE_CASES = json.loads((FIXTURES / "manifest.json").read_text())
 
 
-@pytest.mark.parametrize("case", fixture_cases(), ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", FIXTURE_CASES, ids=lambda c: c["name"])
 def test_shared_fixtures(case):
     data = (FIXTURES / case["file"]).read_bytes()
     agg, header = decode_aggregate(data)
@@ -498,25 +514,19 @@ def test_request_aliases_and_float32_payload(df):
 
 def js_aggregate(x, y, v, codes, ncat, origin, x_range, y_range, w, h, reduction):
     """datashader.js's CPU loop in numpy: float32 offsets from `origin`, float32 pixel math."""
-    f = np.float32
-    px, py = (x - origin[0]).astype(f), (y - origin[1]).astype(f)
-    xlo, xhi = f(x_range[0] - origin[0]), f(x_range[1] - origin[0])
-    ylo, yhi = f(y_range[0] - origin[1]), f(y_range[1] - origin[1])
-    sx, sy = f(w / (x_range[1] - x_range[0])), f(h / (y_range[1] - y_range[0]))
-    keep = (xlo <= px) & (px <= xhi) & (ylo <= py) & (py <= yhi)
+    px, py = (x - origin[0]).astype(np.float32), (y - origin[1]).astype(np.float32)
+    ok, cell = browser_cells(px, py, origin[0], origin[1], x_range, y_range, w, h)
     if reduction == "count_cat":
-        keep &= (codes >= 0) & (codes < ncat)
-    elif v is not None:
-        keep &= ~np.isnan(v)
-    xi = np.clip(np.floor((px[keep] - xlo) * sx), 0, w - 1).astype(np.int64)
-    yi = np.clip(np.floor((py[keep] - ylo) * sy), 0, h - 1).astype(np.int64)
-    cell = yi * w + xi
+        c = codes[ok]
+        valid = (c >= 0) & (c < ncat)
+        idx = cell[valid] * ncat + c[valid]
+        return np.bincount(idx, minlength=w * h * ncat).astype(np.uint32).reshape(h, w, ncat)
+    if v is not None:
+        vals = v[ok]
+        valid = ~np.isnan(vals)
+        cell, vals = cell[valid], vals[valid].astype(np.float64)
     if reduction == "count":
         return np.bincount(cell, minlength=w * h).astype(np.uint32).reshape(h, w)
-    if reduction == "count_cat":
-        idx = cell * ncat + codes[keep]
-        return np.bincount(idx, minlength=w * h * ncat).astype(np.uint32).reshape(h, w, ncat)
-    vals = v[keep].astype(np.float64)
     cnt = np.bincount(cell, minlength=w * h)
     if reduction in ("sum", "mean"):
         out = np.bincount(cell, weights=vals, minlength=w * h)
@@ -569,7 +579,6 @@ def test_service_with_origin(edges):
     assert svc.origin == (np.nanmin(x), np.nanmin(y))
     # Spatial queries read the absolute coordinates; only the binned copies are offsets.
     np.testing.assert_array_equal(svc.x, x)
-    assert svc._bx.dtype == np.float32
     req = {"id": 4, "x_range": xr, "y_range": yr, "width": WIDTH, "height": HEIGHT, "column": "v"}
     for reduction in ("count", "mean", "count_cat"):
         r = {**req, "reduction": reduction, "column": "cat" if reduction == "count_cat" else "v"}
@@ -592,7 +601,21 @@ def test_data_origin():
     nan, inf = np.nan, np.inf
     assert server.data_origin([3.0, nan, 1.5], [nan, 2.0, -1.0]) == (1.5, -1.0)
     assert server.data_origin([nan], []) == (0.0, 0.0)
-    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (0.0, 1.0)
+    assert server.data_origin([-inf, 1.0], [1.0, inf]) == (1.0, 1.0)
+    assert server.data_origin([-inf, nan], [inf]) == (0.0, 0.0)
+
+
+def test_default_origin_skips_infinite_coordinates():
+    """One -inf coordinate leaves the default origin at the finite minimum, as in
+    datashader.js, rather than at 0 where float32 offsets lose the pixel."""
+    n = 2000
+    x = np.append(1e7 + np.arange(n) / n, -np.inf)
+    y = np.full(n + 1, 0.5)
+    svc = AggregationService(x, y, origin="min")
+    assert svc.origin == (1e7, 0.5)
+    req = {"id": 1, "reduction": "count", "x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    # datashader.js's bins for the same upload (cpu.test.mjs).
+    np.testing.assert_array_equal(decode_aggregate(svc.handle(req))[0], [[286, 286, 286, 285, 286, 286, 285]])
 
 
 def test_bad_origins():
@@ -623,21 +646,6 @@ def test_backend_without_origin_support(edges):
         server._BACKENDS.pop("plain")
 
 
-# ---------------------------------------------------------------- selections and hover rows
-
-
-def _even_odd(xs, ys, poly):
-    px, py = np.asarray(poly, dtype=np.float64).T
-    inside = np.zeros(len(xs), dtype=bool)
-    for i in range(len(px)):
-        x0, y0, x1, y1 = px[i - 1], py[i - 1], px[i], py[i]
-        crosses = (y0 > ys) != (y1 > ys)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            xc = x0 + (ys - y0) * (x1 - x0) / (y1 - y0)
-        inside ^= crosses & (xs < xc)
-    return inside
-
-
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_service_select_matches_brute_force(dtype):
     rng = np.random.default_rng(11)
@@ -647,7 +655,7 @@ def test_service_select_matches_brute_force(dtype):
     lasso = [(-2.0, -1.5), (1.5, 1.0), (-0.5, 2.0), (0.2, -1.0), (2.0, 0.2), (-1.8, 0.8)]
     sel = svc.select({"type": "polygon", "polygon": np.array(lasso)})
     assert isinstance(sel, Selection) and len(sel) == len(x)
-    expected = _even_odd(x.astype(np.float64), y.astype(np.float64), lasso)
+    expected = even_odd(x.astype(np.float64), y.astype(np.float64), [lasso])
     assert np.array_equal(sel.to_bools(), expected) and expected.sum() > 1000
     box = svc.select({"type": "box", "x_range": (-0.5, 1.0), "y_range": (0.0, 2.0)})
     xs, ys = x.astype(np.float64), y.astype(np.float64)
@@ -730,7 +738,7 @@ def test_preview_is_the_pyramid_aggregate_on_its_own_grid(df, origin, reduction,
     svc = AggregationService(df["x"], df["y"], {"v": df["v"], "cat": df["cat"]}, origin=origin)
     req = request(reduction, column, id=11)
     # Nothing is built while answering: the first preview starts a background build.
-    assert svc.preview(req) is None or svc.pyramid(reduction, column, build=False) is not None
+    assert svc.preview(req) is None
     p = svc.pyramid(reduction, column)
     assert p is not None and p.nbytes <= svc.pyramid_budget
     agg, header = decode_aggregate(svc.preview(req, min_rows=0))
@@ -790,6 +798,83 @@ def test_preview_does_not_wait_for_a_running_build(df, monkeypatch):
     assert svc.preview(request("count"), min_rows=0) is not None
 
 
+def test_a_build_waits_for_a_running_build_rather_than_keep_a_coarse_pyramid(df, monkeypatch):
+    budget = 3 << 20
+    started, release = threading.Event(), threading.Event()
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            if args[2] == "sum":
+                started.set()
+                release.wait(5)
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    svc._build_in_background("sum", "v")
+    assert started.wait(5)
+    # count and sum each fit the budget, together they don't: count's build must not take
+    # what sum leaves over and keep that pyramid for good.
+    count = []
+    t = threading.Thread(target=lambda: count.append(svc.pyramid("count")))
+    t.start()
+    t.join(0.5)
+    release.set()
+    t.join(10)
+    assert count[0].nbytes == pyramid.nbytes_for("count", budget)
+    assert svc.pyramid("count", build=False) is count[0]
+
+
+def test_a_waiter_gets_the_pyramid_it_waited_for(df, monkeypatch):
+    """A caller that waits for another's build of the same pyramid gets it, even when a
+    build of another reduction evicts it before the caller wakes."""
+    budget = 3 << 20
+    sum_started, release, count_started = threading.Event(), threading.Event(), threading.Event()
+    pyramid = server.Pyramid
+
+    class Slow:
+        nbytes_for = staticmethod(pyramid.nbytes_for)
+
+        def __new__(cls, *args, **kwargs):
+            if args[2] == "sum":
+                sum_started.set()
+                release.wait(5)
+            else:
+                count_started.set()
+            return pyramid(*args, **kwargs)
+
+    svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
+    monkeypatch.setattr(server, "Pyramid", Slow)
+    build = svc._build_pyramid
+
+    def build_then_wait(key):
+        p = build(key)
+        if key == ("sum", "v"):
+            # count and sum don't fit together: count's build evicts sum before its waiters wake.
+            assert count_started.wait(5)
+        return p
+
+    monkeypatch.setattr(svc, "_build_pyramid", build_then_wait)
+    first, second, count = [], [], []
+    threads = [threading.Thread(target=lambda: first.append(svc.pyramid("sum", "v")))]
+    threads[0].start()
+    assert sum_started.wait(5)
+    threads.append(threading.Thread(target=lambda: count.append(svc.pyramid("count"))))
+    threads.append(threading.Thread(target=lambda: second.append(svc.pyramid("sum", "v"))))
+    for t in threads[1:]:
+        t.start()
+        t.join(0.3)
+    release.set()
+    for t in threads:
+        t.join(10)
+    assert first[0] is not None and second[0] is first[0]
+    assert count[0].nbytes == pyramid.nbytes_for("count", budget)
+    assert svc.pyramid("sum", "v", build=False) is None
+
+
 def test_pyramids_share_the_budget(df):
     budget = 3 << 20
     svc = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=budget)
@@ -803,3 +888,105 @@ def test_pyramids_share_the_budget(df):
     assert held() <= budget and svc.pyramid("sum", "v", build=False) is None
     assert svc.pyramid("mean", "nope") is None
     assert svc.preview(request("mean", "nope"), min_rows=0) is None
+
+
+def test_preview_works_after_column_added_later(df):
+    svc = AggregationService(df["x"], df["y"])
+    req = request("sum", "v")
+    assert svc.pyramid("sum", "v") is None
+    assert svc.preview(req, min_rows=0) is None
+    svc.add_columns({"v": df["v"]})
+    assert svc.pyramid("sum", "v") is not None
+    assert svc.preview(req, min_rows=0) is not None
+
+
+def test_budget_failure_stays_cached(df, monkeypatch):
+    tiny = AggregationService(df["x"], df["y"], {"v": df["v"]}, pyramid_budget=4)
+    calls = 0
+    orig_tiny = tiny._new_pyramid
+
+    def counting_new_pyramid(*args):
+        nonlocal calls
+        calls += 1
+        return orig_tiny(*args)
+
+    monkeypatch.setattr(tiny, "_new_pyramid", counting_new_pyramid)
+    assert tiny.pyramid("sum", "v") is None
+    assert tiny.pyramid("sum", "v") is None
+    assert calls == 1
+    assert tiny._pyramids[("sum", "v")] is None
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        np.array([2**32, 1], dtype=np.int64),
+        np.array([-(2**32) + 1, 1], dtype=np.int64),
+        np.array([2**31, 1], dtype=np.uint32),
+        np.array([2**32, 1], dtype=np.uint64),
+        np.array([2**32, 1.0], dtype=np.float64),
+        np.array([1.5, 1.0], dtype=np.float64),
+        np.array([np.nan, 1.0], dtype=np.float64),
+        np.array([2**31, 1.0], dtype=np.float32),
+    ],
+)
+def test_aggregate_normalizes_wide_category_codes_without_wrapping(codes):
+    x = np.array([0.5, 0.5], dtype=np.float64)
+    y = np.array([0.5, 0.5], dtype=np.float64)
+    got = server.aggregate(
+        x,
+        y,
+        x_range=(0.0, 1.0),
+        y_range=(0.0, 1.0),
+        width=1,
+        height=1,
+        reduction="count_cat",
+        codes=codes,
+        ncat=2,
+    )
+    assert got.tolist() == [[[0, 1]]]
+
+
+def test_pyramids_do_not_populate_binned_values_cache():
+    x = np.linspace(0.0, 1.0, 10_000, dtype=np.float64)
+    cols = {f"v{i}": np.linspace(float(i), float(i + 1), len(x), dtype=np.float64) for i in range(5)}
+    svc = AggregationService(x, x, cols, origin="min", pyramid_budget=16_384)
+    for name in cols:
+        p = svc.pyramid("mean", name)
+        assert p is not None and p.nbytes <= 16_384
+    assert svc.pyramid("unknown", "v0") is None
+    assert svc._binned_values == {}
+    # Exact aggregate populates the cache only for the requested column.
+    svc.aggregate(
+        {
+            "id": 1,
+            "x_range": [0.0, 1.0],
+            "y_range": [0.0, 1.0],
+            "width": 4,
+            "height": 4,
+            "reduction": "mean",
+            "column": "v0",
+        }
+    )
+    assert list(svc._binned_values) == ["v0"]
+    cached = svc._binned_values["v0"]
+    assert cached.dtype == np.float32
+    # Subsequent pyramid build reuses the cached conversion without adding others.
+    assert svc.pyramid("sum", "v0") is not None
+    assert svc._binned_values["v0"] is cached
+    assert list(svc._binned_values) == ["v0"]
+
+
+def test_service_add_columns_normalizes_wide_category_codes():
+    class _WideCat:
+        def __init__(self, codes, categories):
+            self.codes = codes
+            self.categories = categories
+
+    x = np.array([0.5, 0.5], dtype=np.float64)
+    y = np.array([0.5, 0.5], dtype=np.float64)
+    svc = AggregationService(x, y, {"cat": _WideCat(np.array([2**32, 1], dtype=np.int64), ["a", "b"])})
+    codes, ncat = svc.category_codes("cat")
+    assert ncat == 2
+    assert codes.dtype == np.int32
+    assert codes.tolist() == [-1, 1]

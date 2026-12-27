@@ -242,3 +242,100 @@ test('a crashed worker fails its requests and the next upload starts a new pool'
   same((await new ds.Canvas({ width: 2, height: 1 }).points(fresh)).data, [1, 1], 'count');
   fresh.destroy();
 });
+
+test('concurrent loads after a worker crash share one restarted pool', { skip }, async () => {
+  const pts = await ds.upload(data(5_000).x, data(5_000).y, null, { backend: 'worker' });
+  const brokenPool = pts.pool;
+  await pts.shards[0].ch.worker.terminate();
+  // Wait until the pool notices the dead worker.
+  await assert.rejects(new ds.Canvas({ width: 10, height: 10 }).points(pts), /worker failed|terminated/);
+  assert.equal(brokenPool.broken, true);
+  const [a, b] = await Promise.all([
+    ds.upload([0, 1], [0, 1], null, { backend: 'worker' }),
+    ds.upload([0, 1], [0, 1], null, { backend: 'worker' }),
+  ]);
+  try {
+    assert.notEqual(a.pool, brokenPool);
+    assert.equal(a.pool, b.pool, 'concurrent restarts must share one pool');
+  } finally {
+    a.destroy();
+    b.destroy();
+  }
+});
+
+test('missing .wasm URL reports HTTP status and fetches only once', { skip }, async () => {
+  const { createServer } = await import('node:http');
+  let hits = 0;
+  const server = createServer((req, res) => {
+    hits++;
+    res.writeHead(404, { 'content-type': 'text/html' });
+    res.end('<!doctype html><h1>Not Found</h1>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = /** @type {any} */ (server.address());
+  const url = `http://127.0.0.1:${port}/missing.wasm`;
+  const origCompileStreaming = WebAssembly.compileStreaming;
+  try {
+    for (const withStreaming of [true, false]) {
+      hits = 0;
+      WebAssembly.compileStreaming = withStreaming ? origCompileStreaming : undefined;
+      w.registerWorkerBackend({ workers: 1, wasm: url });
+      await assert.rejects(ds.upload([0], [0], null, { backend: 'worker' }), /404/);
+      assert.equal(hits, 1, `expected 1 fetch (compileStreaming=${withStreaming}), got ${hits}`);
+    }
+  } finally {
+    WebAssembly.compileStreaming = origCompileStreaming;
+    server.close();
+    w.registerWorkerBackend({ workers: 4, minShardRows: MIN_SHARD });
+  }
+});
+
+test('HTTP .wasm with parameterized or non-wasm Content-Type compiles in a single fetch', { skip }, async () => {
+  const { createServer } = await import('node:http');
+  const { readFileSync } = await import('node:fs');
+  const wasmBytes = readFileSync(new URL('../../../../crates/datashader-wasm/pkg/datashader_wasm_bg.wasm', import.meta.url));
+  let hits = 0;
+  let contentType = 'application/wasm';
+  const server = createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'content-type': contentType });
+    res.end(wasmBytes);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = /** @type {any} */ (server.address());
+  const url = `http://127.0.0.1:${port}/datashader_wasm_bg.wasm`;
+  try {
+    for (const ct of ['Application/Wasm', 'application/wasm; charset=utf-8', 'application/wasm', 'application/octet-stream']) {
+      hits = 0;
+      contentType = ct;
+      w.registerWorkerBackend({ workers: 1, wasm: url });
+      const pts = await ds.upload([0, 1], [0, 1], null, { backend: 'worker' });
+      try {
+        same((await new ds.Canvas({ width: 2, height: 1 }).points(pts)).data, [1, 1], ct);
+      } finally {
+        pts.destroy();
+      }
+      assert.equal(hits, 1, `expected 1 fetch for Content-Type '${ct}', got ${hits}`);
+    }
+  } finally {
+    await w.terminateWorkers();
+    server.close();
+    w.registerWorkerBackend({ workers: 4, minShardRows: MIN_SHARD });
+  }
+});
+
+test('worker backend maps wide out-of-range category codes to -1 on upload and write', { skip }, async () => {
+  const cv = new ds.Canvas({ width: 1, height: 1, xRange: [0, 1], yRange: [0, 1], backend: 'worker' });
+  const pts = await ds.upload([0.5, 0.5], [0.5, 0.5], null, {
+    backend: 'worker',
+    categories: Float64Array.of(4294967296, 1),
+    ncat: 2,
+  });
+  try {
+    same((await cv.points(pts, null, { agg: 'count_cat' })).data, [0, 1], 'upload');
+    pts.write(0, [0.5], [0.5], null, [-4294967295]);
+    same((await cv.points(pts, null, { agg: 'count_cat' })).data, [0, 1], 'write');
+  } finally {
+    pts.destroy();
+  }
+});

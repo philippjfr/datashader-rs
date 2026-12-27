@@ -26,6 +26,7 @@ use js_sys::{Float32Array, Float64Array, Int32Array, Uint32Array};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
+mod downsample;
 mod labels;
 mod order;
 mod select;
@@ -33,6 +34,7 @@ mod selection;
 mod stats;
 mod wire;
 
+pub use downsample::{downsample_f32, downsample_f64};
 pub use labels::{label_anchors, label_parents, place_labels};
 pub use order::RowOrder;
 pub use selection::Selection;
@@ -74,7 +76,7 @@ impl Dtype {
     }
 }
 
-/// What [`Points::run`] computes.
+/// What [`Points::run_selected`] computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agg {
     Reduce(Reduction),
@@ -119,13 +121,6 @@ impl Agg {
     }
 }
 
-/// An aggregate as computed by datashader-core: `u32` counts or `f64` values.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Cells {
-    U32(Vec<u32>),
-    F64(Vec<f64>),
-}
-
 struct Columns<T> {
     x: Vec<T>,
     y: Vec<T>,
@@ -140,9 +135,10 @@ enum Coords {
 fn alloc<T: Copy>(len: usize, fill: T) -> Result<Vec<T>, String> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| {
+        let bytes = (len as u64).saturating_mul(std::mem::size_of::<T>() as u64);
         format!(
             "could not allocate {} MB in WASM memory for {len} points",
-            (len * std::mem::size_of::<T>()) >> 20
+            bytes >> 20
         )
     })?;
     v.resize(len, fill);
@@ -172,7 +168,7 @@ fn check_write(name: &str, start: usize, src: usize, len: usize) -> Result<(), S
     }
 }
 
-fn finite_bounds<T: datashader_core::Float>(a: &[T]) -> (f64, f64) {
+fn non_nan_bounds<T: datashader_core::Float>(a: &[T]) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for v in a {
         let v = v.to_f64();
@@ -307,8 +303,8 @@ impl Points {
     /// `[x_min, x_max, y_min, y_max]` of the non-NaN coordinates, origin included.
     pub fn data_bounds(&self) -> [f64; 4] {
         let ((x0, x1), (y0, y1)) = match &self.coords {
-            Coords::F32(c) => (finite_bounds(&c.x), finite_bounds(&c.y)),
-            Coords::F64(c) => (finite_bounds(&c.x), finite_bounds(&c.y)),
+            Coords::F32(c) => (non_nan_bounds(&c.x), non_nan_bounds(&c.y)),
+            Coords::F64(c) => (non_nan_bounds(&c.x), non_nan_bounds(&c.y)),
         };
         [
             x0 + self.origin_x,
@@ -321,38 +317,15 @@ impl Points {
     /// Bytes of the resident columns.
     pub fn bytes(&self) -> usize {
         let per = self.dtype_kind().bytes();
-        let has_values = match &self.coords {
-            Coords::F32(c) => c.values.is_some(),
-            Coords::F64(c) => c.values.is_some(),
-        };
-        self.len * (per * (2 + has_values as usize) + if self.codes.is_some() { 4 } else { 0 })
+        self.len
+            * (per * (2 + self.has_values() as usize) + if self.codes.is_some() { 4 } else { 0 })
     }
 
-    pub fn has_values_column(&self) -> bool {
-        match &self.coords {
-            Coords::F32(c) => c.values.is_some(),
-            Coords::F64(c) => c.values.is_some(),
-        }
-    }
-
-    /// Aggregates onto a `width` by `height` canvas over absolute data ranges.
+    /// Aggregates onto a `width` by `height` canvas over absolute data ranges, over the rows
+    /// of `selection` only or all rows for `None`.
     ///
     /// `memory_limit` caps the bytes of the aggregate (4 per count cell and category, 8 per
     /// float cell, which datashader-core computes in `f64`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn run(
-        &self,
-        agg: Agg,
-        x_range: (f64, f64),
-        y_range: (f64, f64),
-        width: usize,
-        height: usize,
-        memory_limit: f64,
-    ) -> Result<Cells, String> {
-        self.run_selected(agg, None, x_range, y_range, width, height, memory_limit)
-    }
-
-    /// [`run`](Self::run) over the rows of `selection` only, or all rows for `None`.
     #[allow(clippy::too_many_arguments)]
     pub fn run_selected(
         &self,
@@ -363,21 +336,25 @@ impl Points {
         width: usize,
         height: usize,
         memory_limit: f64,
-    ) -> Result<Cells, String> {
-        let (per_cell, what) = match agg {
-            Agg::CountCat => {
-                if self.codes.is_none() {
-                    return Err("agg 'count_cat' needs points created with ncat > 0".into());
-                }
-                (
-                    4.0 * self.ncat as f64,
-                    format!("{height}x{width}x{}", self.ncat),
-                )
+    ) -> Result<Output, String> {
+        let needs_codes = match agg {
+            Agg::CountCat => Some("count_cat"),
+            Agg::ColorSum => Some("color_sum"),
+            Agg::Mixing(m) => Some(m.name()),
+            Agg::Summary(kind) => Some(summary_name(kind)),
+            Agg::CountSplit | Agg::Reduce(_) => None,
+        };
+        if let Some(name) = needs_codes {
+            if self.codes.is_none() {
+                return Err(format!("agg '{name}' needs points created with ncat > 0"));
             }
+        }
+        let (per_cell, what) = match agg {
+            Agg::CountCat => (
+                4.0 * self.ncat as f64,
+                format!("{height}x{width}x{}", self.ncat),
+            ),
             Agg::ColorSum => {
-                if self.codes.is_none() {
-                    return Err("agg 'color_sum' needs points created with ncat > 0".into());
-                }
                 if self.color_key.len() < self.ncat {
                     return Err(format!(
                         "agg 'color_sum' needs a colour per category: setColorKey with {} colours, got {}",
@@ -387,23 +364,12 @@ impl Points {
                 }
                 (16.0, format!("4x{height}x{width}"))
             }
-            Agg::Mixing(m) => {
-                if self.codes.is_none() {
-                    return Err(format!("agg '{m}' needs points created with ncat > 0"));
-                }
+            Agg::Mixing(_) => (
                 // The counts are built first, then reduced to one f64 per cell.
-                (
-                    4.0 * self.ncat as f64 + 8.0,
-                    format!("{height}x{width}x{}", self.ncat),
-                )
-            }
+                4.0 * self.ncat as f64 + 8.0,
+                format!("{height}x{width}x{}", self.ncat),
+            ),
             Agg::Summary(kind) => {
-                if self.codes.is_none() {
-                    return Err(format!(
-                        "agg '{}' needs points created with ncat > 0",
-                        summary_name(kind)
-                    ));
-                }
                 // The planes, the scratch plane and the list of touched cells, and for entropy
                 // the f64 entropy sums.
                 let words = kind.planes() + 2;
@@ -424,7 +390,7 @@ impl Points {
                 (8.0, format!("{height}x{width}x2"))
             }
             Agg::Reduce(r) => {
-                if r.needs_values() && !self.has_values_column() {
+                if r.needs_values() && !self.has_values() {
                     return Err(format!("agg '{r}' needs points created with values"));
                 }
                 let per = if r == Reduction::Count { 4.0 } else { 8.0 };
@@ -442,15 +408,11 @@ impl Points {
             ));
         }
         let canvas = self.canvas(x_range, y_range, width, height)?;
-        let out = match &self.coords {
+        match &self.coords {
             Coords::F32(c) => self.reduce(agg, c, selection, &canvas),
             Coords::F64(c) => self.reduce(agg, c, selection, &canvas),
         }
-        .map_err(core_err)?;
-        Ok(match out {
-            Output::U32(v) => Cells::U32(v),
-            Output::F64(v) => Cells::F64(v),
-        })
+        .map_err(core_err)
     }
 }
 
@@ -476,14 +438,14 @@ impl Points {
                 to_usize("height", height)?,
             )
             .map_err(js_err)?;
-        let order = self.category_order().map_err(|e| js_err(core_err(e)))?;
+        let order = self.category_order().map_err(err)?;
         let order = order.as_ref().expect("built by category_order");
         let sel = selection.map(|s| &s.0);
         let parts = match &self.coords {
             Coords::F32(c) => category_cells(&c.x, &c.y, order, &canvas, sel),
             Coords::F64(c) => category_cells(&c.x, &c.y, order, &canvas, sel),
         }
-        .map_err(|e| js_err(core_err(e)))?;
+        .map_err(err)?;
         let packed = [&parts.starts[..], &parts.cells, &parts.counts].concat();
         Ok(Uint32Array::from(&packed[..]))
     }
@@ -502,7 +464,7 @@ impl Points {
         &self,
     ) -> Result<std::cell::Ref<'_, Option<CategoryOrder>>, datashader_core::Error> {
         if self.order.borrow().is_none() {
-            let codes = self.codes.as_deref().unwrap_or_default();
+            let codes = self.codes.as_deref().expect("checked by caller");
             *self.order.borrow_mut() = Some(CategoryOrder::new(codes, self.ncat)?);
         }
         Ok(self.order.borrow())
@@ -542,8 +504,7 @@ impl Points {
     }
 
     /// The per-category counts of the pixel `(col, row)` of a view (row 0 at `y_range.0`),
-    /// binned as `run` bins them.
-    #[allow(clippy::too_many_arguments)]
+    /// binned as `run_selected` bins them.
     pub fn cell_counts(
         &self,
         x_range: (f64, f64),
@@ -577,18 +538,21 @@ impl Points {
         let opts = Options::serial();
         let values = c.values.as_deref();
         Ok(match (agg, selection) {
-            (Agg::CountCat, sel) => {
-                let codes = self.codes.as_deref().unwrap_or_default();
+            (Agg::CountCat | Agg::Mixing(_), sel) => {
+                let codes = self.codes.as_deref().expect("checked in run_selected");
                 let grid = match sel {
                     Some(s) => count_cat_selected(&c.x, &c.y, codes, self.ncat, s, canvas, &opts),
                     None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
                 }?;
-                Output::U32(grid.data)
+                match agg {
+                    Agg::Mixing(m) => grid.mixing(m).data,
+                    _ => Output::U32(grid.data),
+                }
             }
             (Agg::ColorSum, sel) => {
                 use datashader_core::color_sum::color_sum;
                 use datashader_core::selection::color_sum_selected;
-                let codes = self.codes.as_deref().unwrap_or_default();
+                let codes = self.codes.as_deref().expect("checked in run_selected");
                 let key = &self.color_key;
                 let grid = match sel {
                     Some(s) => {
@@ -597,14 +561,6 @@ impl Points {
                     None => color_sum(&c.x, &c.y, codes, self.ncat, key, canvas, &opts),
                 }?;
                 Output::U32(grid.data)
-            }
-            (Agg::Mixing(m), sel) => {
-                let codes = self.codes.as_deref().unwrap_or_default();
-                let grid = match sel {
-                    Some(s) => count_cat_selected(&c.x, &c.y, codes, self.ncat, s, canvas, &opts),
-                    None => datashader_core::count_cat(&c.x, &c.y, codes, self.ncat, canvas, &opts),
-                }?;
-                grid.mixing(m).data
             }
             (Agg::Summary(kind), sel) => {
                 use datashader_core::category_passes::summary_by_category;
@@ -664,6 +620,31 @@ fn js_err(msg: String) -> JsError {
     JsError::new(&msg)
 }
 
+fn err(e: datashader_core::Error) -> JsError {
+    js_err(core_err(e))
+}
+
+fn opt_pair<T>(a: Option<T>, b: Option<T>, msg: &str) -> Result<Option<(T, T)>, JsError> {
+    match (a, b) {
+        (Some(lo), Some(hi)) => Ok(Some((lo, hi))),
+        (None, None) => Ok(None),
+        _ => Err(JsError::new(msg)),
+    }
+}
+
+fn set_prop(o: &js_sys::Object, key: &str, v: impl Into<JsValue>) -> Result<(), JsError> {
+    js_sys::Reflect::set(o, &key.into(), &v.into())
+        .map(|_| ())
+        .map_err(|_| JsError::new("Reflect.set failed"))
+}
+
+fn halves_to_words(halves: &[u32]) -> Vec<u64> {
+    halves
+        .chunks_exact(2)
+        .map(|h| h[0] as u64 | (h[1] as u64) << 32)
+        .collect()
+}
+
 fn to_usize(name: &str, v: f64) -> Result<usize, JsError> {
     if v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f64 {
         Ok(v as usize)
@@ -705,7 +686,10 @@ impl Points {
 
     #[wasm_bindgen(getter, js_name = hasValues)]
     pub fn has_values(&self) -> bool {
-        self.has_values_column()
+        match &self.coords {
+            Coords::F32(c) => c.values.is_some(),
+            Coords::F64(c) => c.values.is_some(),
+        }
     }
 
     #[wasm_bindgen(getter)]
@@ -890,7 +874,6 @@ impl Points {
     /// `category_cells`), for a worker that merges these from several shards and builds a
     /// predominance or entropy summary with `summaryOfCells`. Packed into one array: the
     /// `ncat + 1` category starts, then the cells, then the counts.
-    #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = categoryCells)]
     pub fn category_cells_js(
         &self,
@@ -943,12 +926,10 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells = self.aggregate_cells(
-            agg,
-            x_min,
-            x_max,
-            y_min,
-            y_max,
+        let parsed = Agg::parse(agg).map_err(js_err)?;
+        let cells = self.aggregate_agg(
+            parsed,
+            [x_min, x_max, y_min, y_max],
             width,
             height,
             memory_limit,
@@ -972,12 +953,10 @@ impl Points {
         height: f64,
         #[wasm_bindgen(js_name = memoryLimit)] memory_limit: Option<f64>,
     ) -> Result<JsValue, JsError> {
-        let cells = self.aggregate_cells(
-            agg,
-            x_min,
-            x_max,
-            y_min,
-            y_max,
+        let parsed = Agg::parse(agg).map_err(js_err)?;
+        let cells = self.aggregate_agg(
+            parsed,
+            [x_min, x_max, y_min, y_max],
             width,
             height,
             memory_limit,
@@ -988,29 +967,6 @@ impl Points {
 }
 
 impl Points {
-    #[allow(clippy::too_many_arguments)]
-    fn aggregate_cells(
-        &self,
-        agg: &str,
-        x_min: f64,
-        x_max: f64,
-        y_min: f64,
-        y_max: f64,
-        width: f64,
-        height: f64,
-        memory_limit: Option<f64>,
-        selection: Option<&Selection>,
-    ) -> Result<Cells, JsError> {
-        self.aggregate_agg(
-            Agg::parse(agg).map_err(js_err)?,
-            [x_min, x_max, y_min, y_max],
-            width,
-            height,
-            memory_limit,
-            selection,
-        )
-    }
-
     pub(crate) fn aggregate_agg(
         &self,
         agg: Agg,
@@ -1019,7 +975,7 @@ impl Points {
         height: f64,
         memory_limit: Option<f64>,
         selection: Option<&Selection>,
-    ) -> Result<Cells, JsError> {
+    ) -> Result<Output, JsError> {
         let width = to_usize("width", width)?;
         let height = to_usize("height", height)?;
         let limit = memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT);
@@ -1038,27 +994,21 @@ impl Points {
 }
 
 /// Counts as a `Uint32Array`, values narrowed to a `Float32Array`.
-fn cells_f32(cells: Cells) -> JsValue {
+fn cells_f32(cells: Output) -> JsValue {
     match cells {
-        Cells::U32(v) => u32_copy(&v),
-        Cells::F64(v) => {
+        Output::U32(v) => Uint32Array::from(&v[..]).into(),
+        Output::F64(v) => {
             let narrow: Vec<f32> = v.iter().map(|&c| c as f32).collect();
-            let out = Float32Array::new_with_length(narrow.len() as u32);
-            out.copy_from(&narrow);
-            out.into()
+            Float32Array::from(&narrow[..]).into()
         }
     }
 }
 
 /// Counts as a `Uint32Array`, values as a `Float64Array`.
-fn cells_f64(cells: Cells) -> JsValue {
+fn cells_f64(cells: Output) -> JsValue {
     match cells {
-        Cells::U32(v) => u32_copy(&v),
-        Cells::F64(v) => {
-            let out = Float64Array::new_with_length(v.len() as u32);
-            out.copy_from(&v);
-            out.into()
-        }
+        Output::U32(v) => Uint32Array::from(&v[..]).into(),
+        Output::F64(v) => Float64Array::from(&v[..]).into(),
     }
 }
 
@@ -1070,12 +1020,6 @@ fn f32_view(v: &mut [f32]) -> JsValue {
 fn f64_view(v: &mut [f64]) -> JsValue {
     // SAFETY: see `Points::categories`.
     unsafe { Float64Array::view_mut_raw(v.as_mut_ptr(), v.len()) }.into()
-}
-
-fn u32_copy(v: &[u32]) -> JsValue {
-    let out = Uint32Array::new_with_length(v.len() as u32);
-    out.copy_from(v);
-    out.into()
 }
 
 /// The `predominance` or `entropy_count` summary planes of the merged `categoryCells` of
@@ -1109,7 +1053,7 @@ pub fn summary_of_cells_js(
         cells: packed[ncat + 1..ncat + 1 + m].to_vec(),
         counts: packed[ncat + 1 + m..].to_vec(),
     };
-    let out = summary_of_cells(&parts, cells, kind).map_err(|e| js_err(core_err(e)))?;
+    let out = summary_of_cells(&parts, cells, kind).map_err(err)?;
     Ok(Uint32Array::from(&out[..]))
 }
 
@@ -1130,8 +1074,8 @@ pub fn mixing_into(
     ncat: usize,
     measure: &str,
 ) -> Result<(), JsError> {
-    let m: Mixing = measure.parse().map_err(|e| js_err(format!("{e}")))?;
-    let cells = m.cells(counts, ncat).map_err(|e| js_err(e.to_string()))?;
+    let m: Mixing = measure.parse().map_err(err)?;
+    let cells = m.cells(counts, ncat).map_err(err)?;
     if out.len() != cells.len() {
         return Err(js_err(format!(
             "out has {} elements, the aggregate {}",
@@ -1173,8 +1117,9 @@ mod tests {
         for dtype in [Dtype::F32, Dtype::F64] {
             let p = filled(dtype, &x, &y, Some(&v));
             let c = p
-                .run(
+                .run_selected(
                     Agg::Reduce(Reduction::Count),
+                    None,
                     (0.0, 1.0),
                     (0.0, 1.0),
                     2,
@@ -1183,10 +1128,11 @@ mod tests {
                 )
                 .unwrap();
             // The point at (1, 1) has a NaN value and count with values skips it.
-            assert_eq!(c, Cells::U32(vec![2, 0, 0, 1]));
-            let Cells::F64(m) = p
-                .run(
+            assert_eq!(c, Output::U32(vec![2, 0, 0, 1]));
+            let Output::F64(m) = p
+                .run_selected(
                     Agg::Reduce(Reduction::Mean),
+                    None,
                     (0.0, 1.0),
                     (0.0, 1.0),
                     2,
@@ -1211,8 +1157,9 @@ mod tests {
         p.write_coords(0, &x, 0).unwrap();
         p.write_coords(1, &y, 0).unwrap();
         let c = p
-            .run(
+            .run_selected(
                 Agg::Reduce(Reduction::Count),
+                None,
                 (1e9, 1e9 + 1.0),
                 (-5.0, 5.0),
                 2,
@@ -1220,7 +1167,7 @@ mod tests {
                 1e9,
             )
             .unwrap();
-        assert_eq!(c, Cells::U32(vec![1, 1]));
+        assert_eq!(c, Output::U32(vec![1, 1]));
         assert_eq!(p.data_bounds(), [1e9 + 0.25, 1e9 + 0.75, -5.0, 5.0]);
     }
 
@@ -1231,10 +1178,10 @@ mod tests {
         p.write_coords(1, &[0.0, 0.0, 1.0], 0).unwrap();
         p.write_categories(&[0, 1, 5], 0).unwrap();
         let c = p
-            .run(Agg::CountCat, (0.0, 1.0), (0.0, 1.0), 1, 1, 1e9)
+            .run_selected(Agg::CountCat, None, (0.0, 1.0), (0.0, 1.0), 1, 1, 1e9)
             .unwrap();
         // Code 5 is out of range and the fourth point was never written.
-        assert_eq!(c, Cells::U32(vec![1, 1]));
+        assert_eq!(c, Output::U32(vec![1, 1]));
     }
 
     #[test]
@@ -1246,12 +1193,13 @@ mod tests {
             p.write_coords(1, &[0.5, 0.5, 0.5, 0.5, 0.5, 0.5], 0)
                 .unwrap();
             p.write_categories(&[0, 1, 1, 2, -1, 2], 0).unwrap();
-            let run = |p: &Points| p.run(Agg::ColorSum, (0.0, 1.0), (0.0, 1.0), 2, 1, 1e9);
+            let run =
+                |p: &Points| p.run_selected(Agg::ColorSum, None, (0.0, 1.0), (0.0, 1.0), 2, 1, 1e9);
             assert!(run(&p).unwrap_err().contains("setColorKey"));
             p.set_color_key(&[255, 0, 0, 0, 255, 0, 0, 0, 10]).unwrap();
             // Planes: totals, red, green, blue over the two pixels.
             let want = vec![3, 2, 255, 0, 510, 0, 0, 20];
-            assert_eq!(run(&p).unwrap(), Cells::U32(want));
+            assert_eq!(run(&p).unwrap(), Output::U32(want));
             let r = ((0.0, 1.0), (0.0, 1.0));
             assert_eq!(p.cell_counts(r.0, r.1, 2, 1, 0, 0).unwrap(), vec![1, 2, 0]);
             assert_eq!(p.cell_counts(r.0, r.1, 2, 1, 1, 0).unwrap(), vec![0, 0, 2]);
@@ -1272,20 +1220,24 @@ mod tests {
             let codes: Vec<i32> = (0..n).map(|i| (i * i % 7) as i32 - 2).collect();
             p.write_categories(&codes, 0).unwrap();
             let check = |p: &Points| {
-                let run = |agg| p.run(agg, (0.0, 1.0), (0.0, 1.0), 9, 7, 1e9).unwrap();
-                let Cells::U32(cube) = run(Agg::CountCat) else {
+                let run = |agg| {
+                    p.run_selected(agg, None, (0.0, 1.0), (0.0, 1.0), 9, 7, 1e9)
+                        .unwrap()
+                };
+                let Output::U32(cube) = run(Agg::CountCat) else {
                     panic!()
                 };
                 for kind in [SummaryKind::Predominance, SummaryKind::Entropy] {
                     let want = summary(&cube, 4, kind, false).unwrap();
-                    assert_eq!(run(Agg::Summary(kind)), Cells::U32(want), "{kind:?}");
+                    assert_eq!(run(Agg::Summary(kind)), Output::U32(want), "{kind:?}");
                 }
             };
             check(&p);
             p.write_categories(&[3; 50], 100).unwrap();
             check(&p);
-            let small = p.run(
+            let small = p.run_selected(
                 Agg::Summary(SummaryKind::Entropy),
+                None,
                 (0.0, 1.0),
                 (0.0, 1.0),
                 9,
@@ -1302,14 +1254,24 @@ mod tests {
         p.write_coords(0, &[0.1, 0.2, 0.9], 0).unwrap();
         p.write_coords(1, &[0.5, 0.5, 0.5], 0).unwrap();
         p.write_categories(&[0, 1, 1], 0).unwrap();
-        let run = |agg: &str| p.run(Agg::parse(agg).unwrap(), (0.0, 1.0), (0.0, 1.0), 3, 1, 1e9);
-        let Cells::F64(e) = run("entropy").unwrap() else {
+        let run = |agg: &str| {
+            p.run_selected(
+                Agg::parse(agg).unwrap(),
+                None,
+                (0.0, 1.0),
+                (0.0, 1.0),
+                3,
+                1,
+                1e9,
+            )
+        };
+        let Output::F64(e) = run("entropy").unwrap() else {
             panic!("entropy gives floats")
         };
         assert!((e[0] - 1.0).abs() < 1e-12);
         assert!(e[1].is_nan());
         assert_eq!(e[2], 0.0);
-        let Cells::F64(pu) = run("purity").unwrap() else {
+        let Output::F64(pu) = run("purity").unwrap() else {
             panic!("purity gives floats")
         };
         assert_eq!(pu[0], 0.5);
@@ -1334,7 +1296,7 @@ mod tests {
         assert!(p.write_coords(0, &[0.0], 2).is_err());
         assert!(p.write_values(&[0.0], 0).is_err());
         assert!(p.write_categories(&[0], 0).is_err());
-        let run = |agg, w, limit| p.run(agg, (0.0, 1.0), (0.0, 1.0), w, 1, limit);
+        let run = |agg, w, limit| p.run_selected(agg, None, (0.0, 1.0), (0.0, 1.0), w, 1, limit);
         assert!(run(Agg::Reduce(Reduction::Sum), 1, 1e9)
             .unwrap_err()
             .contains("values"));
@@ -1344,8 +1306,9 @@ mod tests {
             .unwrap_err()
             .contains("memory limit"));
         assert!(p
-            .run(
+            .run_selected(
                 Agg::Reduce(Reduction::Count),
+                None,
                 (1.0, 1.0),
                 (0.0, 1.0),
                 1,

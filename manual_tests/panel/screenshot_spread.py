@@ -1,9 +1,7 @@
 """Spread screenshots through the app (sparse points, blobs, categorical), GPU canvas
 pixel-compared with real datashader (tf.spread/tf.dynspread over tf.set_background)."""
 
-import io
 import sys
-import time
 from pathlib import Path
 
 import datashader as ds
@@ -11,47 +9,31 @@ import datashader.transfer_functions as tf
 import numpy as np
 import pandas as pd
 import panel as pn
-from PIL import Image
+from colorcet import fire
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "examples" / "panel"
 sys.path.insert(0, str(ROOT))
-from app import CLASSES, Demo, make_classes, make_points  # noqa: E402
-from datashader_panel import SETS1TO3  # noqa: E402
+from app import CLASSES, Demo, make_classes, make_points
+from datashader_panel import SETS1TO3
 
 OUT = ROOT / "screenshots"
 sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS, free_port  # noqa: E402
+from browser_utils import GPU_ARGS, canvas_pixels, free_port, rendered, wait_rendered
 
 PORT = free_port()
 
 NAMES = [n for n, _ in CLASSES]
 KEY = dict(zip(NAMES, SETS1TO3, strict=False))
-FIRE = None
-
-
-def rendered(page):
-    return page.evaluate("() => Number(window.__ds?.canvas.dataset.rendered || 0)")
 
 
 def wait_after(page, n):
-    page.wait_for_function(f"() => Number(window.__ds?.canvas.dataset.rendered || 0) > {n}", timeout=120_000)
-    time.sleep(0.6)
-
-
-def canvas_pixels(page):
-    box = page.evaluate(
-        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
-        " return {x: r.x, y: r.y, width: r.width, height: r.height}; }"
-    )
-    return np.asarray(Image.open(io.BytesIO(page.screenshot(clip=box))).convert("RGB")).astype(int)
+    wait_rendered(page, n, timeout=120_000, settle=0.6)
 
 
 def reference_count(x, y, how, spread, bg):
     """Datashader count image with fire colours, spread, then background."""
-    from colorcet import fire
-
     agg = ds.Canvas(600, 600, x_range=(-3, 3), y_range=(-3, 3)).points(
         pd.DataFrame({"x": x, "y": y}), "x", "y", ds.count()
     )

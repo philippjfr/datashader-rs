@@ -1,22 +1,20 @@
-"""Per-frame benchmark: aggregate + shade + present, GPU shade vs the old CPU shade path.
+"""Per-frame benchmark: aggregate + shade + present, GPU shade vs read-back + CPU shade.
 
 One browser, one data set at a time, inputs capped at 2e7 points. Each frame ends with
 `await queue.onSubmittedWorkDone()` so GPU work is included. CPU-shade frames read the
-aggregate back and putImageData into a 2d canvas (the pre-GPU-shade interactive path).
+aggregate back and putImageData into a 2d canvas.
 """
 
-import http.server
 import json
+import subprocess
 import sys
-import threading
 from pathlib import Path
 
-import psutil
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests"))
+from playwright.sync_api import sync_playwright
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
-
-from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
+from browser_utils import GPU_ARGS, js_static_server, open_ds_page
 
 SIZES = [1_000_000, 5_000_000, 20_000_000]
 CANVASES = [(600, 600), (1600, 1000)]
@@ -61,7 +59,7 @@ JS = """async ({n, canvases, aggs, hows, frames}) => {
         if (f >= 0) { g.push(t2 - t0); ga.push(t1 - t0); gs.push(t2 - t1); }
       }
       res.gpu_total = med(g); res.gpu_agg = med(ga); res.gpu_shade = med(gs);
-      // Old path with a GPU aggregate: read back, CPU shade, putImageData.
+      // GPU aggregate read back, CPU shade, putImageData.
       const o = [];
       for (let f = -1; f < frames; f++) {
         const k = 1 - 0.02 * Math.max(f, 0);
@@ -94,21 +92,14 @@ JS = """async ({n, canvases, aggs, hows, frames}) => {
 
 
 def main():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    base, srv = js_static_server()
     rows = []
     with sync_playwright() as p:
         b = p.chromium.launch(args=GPU_ARGS)
         for n in SIZES:
-            assert n <= 20_000_000
-            free = psutil.virtual_memory()
-            free_gb = (free.free + free.inactive) / 2**30
-            assert free_gb > 8, f"only {free_gb:.1f} GB free+inactive"
+            subprocess.run([str(REPO / "scripts" / "check-mem.sh"), "8"], stdout=sys.stderr, check=True)
             # A fresh page per size releases the previous arrays and GPU buffers.
-            pg = b.new_page()
-            pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
+            pg = open_ds_page(b, base)
             out = pg.evaluate(
                 JS,
                 dict(n=n, canvases=CANVASES, aggs=AGGS, hows=HOWS, frames=FRAMES),

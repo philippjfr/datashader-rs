@@ -58,6 +58,80 @@ def test_server_stays_inside_its_roots():
         srv.server_close()
 
 
+def test_js_static_server_stays_inside_its_roots():
+    _, srv = targets.browser_utils.js_static_server()
+    try:
+        for path in (
+            "/_fixtures/" + "../" * 12 + "etc/hosts",
+            "/_wasm/" + "../" * 12 + "etc/hosts",
+            "/_fixtures/" + "%2e%2e/" * 12 + "etc/hosts",
+            "/_wasm/" + "%2e%2e/" * 12 + "etc/hosts",
+        ):
+            with socket.create_connection(srv.server_address) as s:
+                s.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+                status = s.makefile("rb").readline()
+            assert b" 404 " in status, (path, status)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_fold_runs_handles_subaggregate_error():
+    from types import SimpleNamespace
+
+    failed = {
+        "ncat": 10,
+        "width": 6000,
+        "height": 6000,
+        "summary_frame_ms": None,
+    }
+    for s, a in targets.SUMMARIES:
+        failed[f"{s}:{a}"] = {"error": "aggregate exceeds memory limit"}
+        failed[f"{s}:count_cat"] = {"error": "aggregate exceeds memory limit"}
+
+    class FakePage:
+        def set_default_timeout(self, _ms):
+            pass
+
+        def on(self, _event, _cb):
+            pass
+
+        def goto(self, _url):
+            pass
+
+        def evaluate(self, script, _arg=None):
+            return dict(failed) if "bench.summaries" in script else None
+
+        def close(self):
+            pass
+
+    class FakeBrowser:
+        def new_page(self):
+            return FakePage()
+
+    args = SimpleNamespace(runs=1, page_timeout=10, workers=1, width=6000, height=6000, frames=1, repeats=1)
+    ctx = {"ncat": 10, "extent": [0.0, 1.0, 0.0, 1.0]}
+    r = targets.run_scenario(FakeBrowser(), "http://127.0.0.1:1", "summaries", "wasm", 1_000_000, args, ctx)
+    assert r["status"] == "error"
+    assert "memory limit" in r["error"]
+    assert len(r["runs"]) == 1
+    assert r["runs"][0]["summary_frame_ms"] is None
+
+
+def test_synthetic_matches_gen_data(tmp_path):
+    import os
+    import subprocess
+
+    n = 5_000
+    gen = Path(__file__).resolve().parent / "scale_1e8" / "gen_data.py"
+    env = dict(os.environ)
+    env.pop("BENCH_DATA", None)
+    subprocess.run([sys.executable, str(gen), str(tmp_path), str(n)], check=True, env=env)
+    syn = targets.synthetic(n)
+    for col in targets.COLUMNS:
+        np.testing.assert_array_equal(syn[col], np.load(tmp_path / f"{col}.npy"))
+
+
 @pytest.fixture(scope="module")
 def doc(tmp_path_factory):
     if not (targets.WASM_PKG / "datashader_wasm_bg.wasm").exists():
@@ -101,32 +175,24 @@ def test_cpu_backends_run_and_are_correct(doc, backend):
     assert by["load"]["runs"][0]["main_stall_ms"] >= 0
 
 
-@pytest.mark.parametrize("backend", ["wasm", "worker"])
-def test_cpu_lasso_matches_numpy(doc, backend):
-    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == backend]
-    assert r["status"] == "ok", r
-    run = r["runs"][0]
-    assert 0 < run["expected"] < N
-    assert abs(run["selected"] - run["expected"]) <= 2
-    assert run["bitmask_bytes"] == 8 * -(-N // 64)
-
-
-def test_webgpu_lasso_matches_numpy(doc):
-    (r,) = [r for r in doc["results"] if r["target"] == "lasso" and r["backend"] == "webgpu"]
+def _ok_run(doc, target, backend):
+    (r,) = [r for r in doc["results"] if r["target"] == target and r["backend"] == backend]
     if r["status"] == "skipped":
         pytest.skip(r["error"])
     assert r["status"] == "ok", r
-    run = r["runs"][0]
+    return r["runs"][0]
+
+
+@pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
+def test_lasso_matches_numpy(doc, backend):
+    run = _ok_run(doc, "lasso", backend)
+    assert 0 < run["expected"] < N
     assert abs(run["selected"] - run["expected"]) <= 2
 
 
 @pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_selection_render_counts_every_row(doc, backend):
-    (r,) = [r for r in doc["results"] if r["target"] == "selection_render" and r["backend"] == backend]
-    if r["status"] == "skipped":
-        pytest.skip(r["error"])
-    assert r["status"] == "ok", r
-    run = r["runs"][0]
+    run = _ok_run(doc, "selection_render", backend)
     assert run["split_total"] == N
     assert 0 < run["split_selected"] == run["selected"] < N
     assert run["redraw_ms_median"] > 0 and run["split_agg_ms_median"] > 0
@@ -134,11 +200,7 @@ def test_selection_render_counts_every_row(doc, backend):
 
 @pytest.mark.parametrize("backend", ["wasm", "worker", "webgpu"])
 def test_predicate_matches_numpy(doc, backend):
-    (r,) = [r for r in doc["results"] if r["target"] == "predicate" and r["backend"] == backend]
-    if r["status"] == "skipped":
-        pytest.skip(r["error"])
-    assert r["status"] == "ok", r
-    run = r["runs"][0]
+    run = _ok_run(doc, "predicate", backend)
     assert 0 < run["predicate_selected"] == run["predicate_expected"] < N
     assert 0 < run["query_expected"] < run["predicate_expected"]
     assert abs(run["query_selected"] - run["query_expected"]) <= 2

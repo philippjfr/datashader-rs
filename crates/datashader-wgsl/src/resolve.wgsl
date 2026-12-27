@@ -13,12 +13,8 @@ struct RP {
 @group(0) @binding(1) var<storage, read> raw: array<u32>;
 @group(0) @binding(2) var<storage, read_write> res: array<f32>;
 
-override WORKGROUP: u32 = 256u;
+const WORKGROUP: u32 = 256u;
 const SUM_STRIDE: u32 = 5u;
-
-fn key2f(k: u32) -> f32 {
-  return bitcast<f32>(select(~k, k ^ 0x80000000u, (k & 0x80000000u) != 0u));
-}
 
 // The 96-bit two's complement integer [w0, w1, w2] as f32. Converting the magnitude avoids the
 // cancellation of summing signed words for small negative sums.

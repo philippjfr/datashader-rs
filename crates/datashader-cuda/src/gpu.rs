@@ -316,6 +316,28 @@ impl Gpu {
         Ok(())
     }
 
+    /// Launches a point-aggregation kernel in chunks over `points` and `vs`, writing to `out`.
+    fn launch_points<T: Float, O: DeviceRepr>(
+        &self,
+        func: &CudaFunction,
+        points: &Points<T>,
+        vs: &CudaSlice<T>,
+        out: &mut CudaSlice<O>,
+        params: Params,
+    ) -> Result<(), Error> {
+        self.chunked(points.n, params, |p, r, cfg| {
+            let (x, y, v) = (
+                points.x.slice(r.clone()),
+                points.y.slice(r.clone()),
+                vs.slice(r),
+            );
+            let mut b = self.stream.launch_builder(func);
+            b.arg(&x).arg(&y).arg(&v).arg(&mut *out).arg(p);
+            unsafe { b.launch(cfg) }?;
+            Ok(())
+        })
+    }
+
     /// Aggregates uploaded points onto `canvas`. Matches [`datashader_core::aggregate`]:
     /// `Count` gives [`Output::U32`], the others [`Output::F64`] with NaN for empty cells.
     pub fn aggregate<T: Float>(
@@ -336,33 +358,13 @@ impl Gpu {
             Reduction::Count => {
                 self.check_memory("the count grid", cells * 4)?;
                 let mut out = self.stream.alloc_zeros::<u32>(cells)?;
-                self.chunked(points.n, params, |p, r, cfg| {
-                    let (x, y, v) = (
-                        points.x.slice(r.clone()),
-                        points.y.slice(r.clone()),
-                        vs.slice(r),
-                    );
-                    let mut b = self.stream.launch_builder(&k.count);
-                    b.arg(&x).arg(&y).arg(&v).arg(&mut out).arg(p);
-                    unsafe { b.launch(cfg) }?;
-                    Ok(())
-                })?;
+                self.launch_points(&k.count, points, vs, &mut out, params)?;
                 Acc::U32(out)
             }
             Reduction::Sum | Reduction::Mean => {
                 self.check_memory("the sum grid", cells * 24)?;
                 let mut acc = self.stream.alloc_zeros::<f64>(cells * 2)?;
-                self.chunked(points.n, params, |p, r, cfg| {
-                    let (x, y, v) = (
-                        points.x.slice(r.clone()),
-                        points.y.slice(r.clone()),
-                        vs.slice(r),
-                    );
-                    let mut b = self.stream.launch_builder(&k.sum);
-                    b.arg(&x).arg(&y).arg(&v).arg(&mut acc).arg(p);
-                    unsafe { b.launch(cfg) }?;
-                    Ok(())
-                })?;
+                self.launch_points(&k.sum, points, vs, &mut acc, params)?;
                 let mean = (red == Reduction::Mean) as u32;
                 let cells32 = cells as u32;
                 // SAFETY: finish_sum writes every cell.
@@ -384,17 +386,7 @@ impl Gpu {
                 let mut b = self.stream.launch_builder(&self.fill_u64);
                 b.arg(&mut keys).arg(&empty).arg(&cells32);
                 unsafe { b.launch(self.launch_config(cells)) }?;
-                self.chunked(points.n, params, |p, r, cfg| {
-                    let (x, y, v) = (
-                        points.x.slice(r.clone()),
-                        points.y.slice(r.clone()),
-                        vs.slice(r),
-                    );
-                    let mut b = self.stream.launch_builder(func);
-                    b.arg(&x).arg(&y).arg(&v).arg(&mut keys).arg(p);
-                    unsafe { b.launch(cfg) }?;
-                    Ok(())
-                })?;
+                self.launch_points(func, points, vs, &mut keys, params)?;
                 let mut b = self.stream.launch_builder(&self.finish_minmax);
                 b.arg(&mut keys).arg(&empty).arg(&cells32);
                 unsafe { b.launch(self.launch_config(cells)) }?;
@@ -521,16 +513,6 @@ pub struct Points<T: Float> {
     n: usize,
     /// Host to device copy time, including the synchronize.
     pub upload_time: Duration,
-}
-
-impl<T: Float> Points<T> {
-    pub fn len(&self) -> usize {
-        self.n
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
 }
 
 /// Category codes resident on the device.

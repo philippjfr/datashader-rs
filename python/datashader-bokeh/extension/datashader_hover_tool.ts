@@ -14,8 +14,9 @@ import type {Dict} from "@bokehjs/core/types"
 import {tool_icon_hover} from "@bokehjs/styles/icons.css"
 import * as styles from "@bokehjs/styles/tooltips.css"
 
-import {DatashaderRenderer} from "./datashader_renderer"
+import {DatashaderRenderer, plot_datashader_renderers} from "./datashader_renderer"
 import type {DatashaderRendererView, HoverCell} from "./datashader_renderer"
+import {SUMMARY_PLANES} from "@holoviz/datashader-js"
 import type {Aggregate} from "@holoviz/datashader-js"
 import {DEFAULT_ROW_RADIUS} from "./row_queries"
 import type {HoverRows} from "./row_queries"
@@ -38,12 +39,7 @@ export type HoverStats = {
 
 // Aggregates whose empty cells are 0 rather than NaN.
 function counts(agg: string): boolean {
-  return agg == "count" || agg == "count_cat" || agg == "color_sum" || summary(agg)
-}
-
-// The predominance and entropy summaries of count_cat: planes with the totals first.
-function summary(agg: string): boolean {
-  return agg == "predominance" || agg == "entropy_count"
+  return agg == "count" || agg == "count_cat" || agg == "color_sum" || agg in SUMMARY_PLANES
 }
 
 // Whether a cell's values hold data: 0 is empty for count, count_cat, color_sum and the
@@ -105,10 +101,7 @@ export class DatashaderHoverToolView extends InspectToolView {
 
   get computed_renderers(): DatashaderRenderer[] {
     const {renderers} = this.model
-    if (renderers != "auto") {
-      return renderers
-    }
-    return this.plot_view.model.renderers.filter((r): r is DatashaderRenderer => r instanceof DatashaderRenderer)
+    return renderers != "auto" ? renderers : plot_datashader_renderers(this.plot_view)
   }
 
   private async update_ttmodels(): Promise<void> {
@@ -183,9 +176,9 @@ export class DatashaderHoverToolView extends InspectToolView {
             tooltip.clear()
             continue
           }
-          const {x, i, counts, interval} = hit
+          const {x, i, counts, names, interval} = hit
           const rows = [{label: renderer.x, value: interval}, {label: "count", value: String(counts.reduce((a, b) => a+b, 0))}]
-          renderer.categories?.forEach((label, j) => rows.push({label, value: String(counts[j])}))
+          names?.forEach((label, j) => rows.push({label, value: String(counts[j])}))
           this.stats.last_cell = [i, 0]
           this.fill(tooltip, rows, {x, sx, sy, index: i}, sx, sy)
           continue
@@ -283,7 +276,7 @@ export class DatashaderHoverToolView extends InspectToolView {
     }
     // Colour sums and summaries read their totals; the categories of the chosen cell are
     // counted on demand.
-    const sums = aggregate.agg == "color_sum" || summary(aggregate.agg)
+    const sums = aggregate.agg == "color_sum" || aggregate.agg in SUMMARY_PLANES
     const k = sums ? 1 : Math.max(aggregate.ncat, 1)
     const at = (c: number, r: number) => ((r - win.row)*win.width + (c - win.col))*k
     const value_at = async (c: number, r: number): Promise<number | Uint32Array> => {
@@ -322,7 +315,7 @@ export class DatashaderHoverToolView extends InspectToolView {
                sx: number, sy: number, found: HoverRows | null = null): void {
     const renderer = view.model
     const {agg} = cell.aggregate
-    const data: Dict<number[]> = {}
+    const data: Dict<unknown[]> = {}
     let total: number
     let names: string[] = []
     if (value instanceof Uint32Array) {
@@ -346,7 +339,7 @@ export class DatashaderHoverToolView extends InspectToolView {
         if (name == renderer.category && typeof v == "number") {
           v = renderer.categories?.[v] ?? v
         }
-        data[name] = [v as number]
+        data[name] = [v]
         row_columns.push(name)
       }
     }
@@ -358,7 +351,7 @@ export class DatashaderHoverToolView extends InspectToolView {
       tooltip.clear()
       return
     }
-    this.source.data = data
+    this.source.data = data as Dict<number[]>
     const vars = {x: cell.x, y: cell.y, sx, sy, col: cell.col, row: cell.row, index: row ?? 0, name: renderer.name}
     const {tooltips} = this.model
     let rows: Row[] | string

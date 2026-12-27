@@ -20,8 +20,11 @@ from bokeh.io import curdoc
 from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
-from holoviews.element import Distribution, Points
-from holoviews.plotting.bokeh.chart import PointPlot
+from holoviews.core.spaces import DynamicMap
+from holoviews.core.util import dimension_sanitizer
+from holoviews.element import Curve, Distribution, Points
+from holoviews.operation import histogram as _hv_histogram
+from holoviews.plotting.bokeh.chart import CurvePlot, PointPlot
 from holoviews.plotting.bokeh.element import ElementPlot
 from holoviews.plotting.bokeh.styles import mpl_to_bokeh, validate
 from holoviews.plotting.util import dim_range_key, process_cmap
@@ -29,15 +32,30 @@ from holoviews.streams import Selection1D
 from holoviews.util.transform import dim
 
 from ._unlocked import _panel_unlocked
-from ._unlocked import _PanelUnlocked as _PanelUnlocked
+from .curve import ALGORITHMS as _CURVE_ALGORITHMS
+from .curve import (
+    MAX_CURVE_POINTS,
+    MIN_CURVE_POINTS,
+    CurveDataSource,
+    DatashaderCurve,
+    ParquetCurveSource,
+    _has_downsample_rs,
+    _is_temporal_value,
+    _require_rs,
+    _resolve_parquet_source,
+    _runs,
+    _split_source,
+    _validate_n_out,
+)
 from .histogram import _update_histogram, add_histogram
 from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
+from .progressive import _finite_range
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
 from .viewport import ViewportHybrid, _parquet_points
 
-__all__ = ["DatashaderPointPlot", "register", "unregister"]
+__all__ = ["DatashaderCurvePlot", "DatashaderPointPlot", "register", "unregister"]
 
 #: Source columns holding the category codes and the values of a ``color`` dimension.
 CATEGORY_COLUMN = "_ds_category"
@@ -47,8 +65,7 @@ LABEL_COLUMN = "_ds_label"
 FINE_LABEL_COLUMN = "_ds_fine_label"
 #: Column of a hybrid plot's boxes with each row's position in the element.
 ROW_COLUMN = "_ds_row"
-#: Fields of an aggregate request that must match the renderer for it to be answered.
-_REQUEST_KEYS = ("agg", "values", "category", "categories")
+_DEFAULT_CMAP = "kbc_r"
 
 #: Whether Selection1D takes a boolean ``mask``, so a selection need not become a list of rows.
 _SELECTION1D_MASK = "mask" in Selection1D.param
@@ -70,6 +87,10 @@ _DATASHADER_STYLE = {
 #: Style options of the scatter glyph that no longer apply to the markers drawn when zoomed in:
 #: the colour comes from the aggregate's colour mapping instead.
 _NOT_FOR_MARKERS = {"cmap", "palette", "color", "radius", "radius_dimension"}
+# Style options that give the markers an alpha or a colour of the user's, which they then keep
+# instead of the density alpha or colour.
+_MARKER_ALPHA = ("alpha", "fill_alpha", "line_alpha")
+_MARKER_COLOR = ("color", "fill_color", "line_color")
 
 
 class DatashaderPointPlot(PointPlot):
@@ -161,8 +182,11 @@ class DatashaderPointPlot(PointPlot):
         bounds=(0, None),
         doc="""
         Most rows in view that are drawn as scatter markers instead of the aggregate, with the
-        element's style (size, marker, alpha, ...) and the aggregate's colours. Zooming out
-        to more than 1.25 times as many rows brings the aggregate back. 0 always aggregates.""",
+        element's style (size, marker, alpha, ...) and the aggregate's colours. Without an
+        explicit alpha the markers are faded by how much they overlap in the view, and without a
+        colour dimension or an explicit colour they take the colour the aggregate has around
+        each, so they show the density the aggregate did. Zooming out to more than 1.25 times as many rows brings
+        the aggregate back. 0 always aggregates.""",
     )
 
     labels = param.ClassSelector(
@@ -193,7 +217,6 @@ class DatashaderPointPlot(PointPlot):
         self._categories = None
         self._label_names = {}
         self._label_by = False
-        self._selection_watched = False
         self._legend_items = []
         self._swap_data = None
         self._swapping = False
@@ -235,10 +258,7 @@ class DatashaderPointPlot(PointPlot):
         if extent is not None:
             # The element only names the dimensions: the data range of the coordinates is the
             # file's, so the plot opens on the data rather than on an empty frame's 0..1.
-            ranges = dict(ranges or {})
-            for d, span in zip(element.kdims[:2], (extent[:2], extent[2:]), strict=False):
-                entry = ranges.get(d.label) or {"soft": d.soft_range, "hard": d.range}
-                ranges[d.label] = {**entry, "data": span}
+            ranges = _with_data_spans(ranges, element.kdims[:2], (extent[:2], extent[2:]))
         return super()._get_range_extents(element, ranges, range_type, xdim, ydim, zdim)
 
     def _mode(self, element):
@@ -254,11 +274,17 @@ class DatashaderPointPlot(PointPlot):
         if self._live():
             if _has_datashader_rs():
                 return "hybrid"
-            self._warn_once(
-                "datashader_rs",
-                f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
-                "server needs datashader-rs; every row is sent to the browser instead.",
-            )
+            if self.source is not None:
+                msg = (
+                    f"source has {rows:,} rows and requires datashader-rs on the server; "
+                    "without it, no rows from the source are sent to the browser."
+                )
+            else:
+                msg = (
+                    f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
+                    "server needs datashader-rs; every row is sent to the browser instead."
+                )
+            self._warn_once("datashader_rs", msg)
         elif self._unplaced() and _has_datashader_rs():
             # HoloViews builds the plot before it hands it its comm and document, which say
             # whether Python will answer the browser. The rows wait for them rather than being
@@ -351,11 +377,18 @@ class DatashaderPointPlot(PointPlot):
 
     def _warn_no_server(self, element):
         if self._shown_mode() == "client" and self._above_server_threshold(element) and not self._live():
-            self._warn_once(
-                "server",
-                f"{len(element):,} rows is above server_threshold ({self.server_threshold:,}): in a Bokeh or "
-                "Panel server session they would stay on the server; here every row is sent to the browser.",
-            )
+            rows = self._element_rows(element)
+            if self.source is not None:
+                msg = (
+                    f"source has {rows:,} rows and requires a Bokeh or Panel server session; "
+                    "without one, no rows from the source are sent to the browser."
+                )
+            else:
+                msg = (
+                    f"{rows:,} rows is above server_threshold ({self.server_threshold:,}): in a Bokeh or "
+                    "Panel server session they would stay on the server; here every row is sent to the browser."
+                )
+            self._warn_once("server", msg)
 
     def _warn_once(self, key, msg):
         if key not in self._warned:
@@ -524,7 +557,7 @@ class DatashaderPointPlot(PointPlot):
 
     def _cmap(self, style):
         cmap = style.get("cmap", style.get("palette"))
-        return "kbc_r" if cmap is None else cmap
+        return _DEFAULT_CMAP if cmap is None else cmap
 
     def _color_dim(self, element, style):
         color = style.get("color")
@@ -547,10 +580,10 @@ class DatashaderPointPlot(PointPlot):
     def _color_props(self, element, ranges, style, data):
         cmap = self._cmap(style)
         color = self._color_dim(element, style)
-        if color is None:
-            return {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
         count = {"agg": "count", "cmap": self._palette(cmap), "values": None, "category": None}
-        mean = {"agg": "mean", "values": VALUES_COLUMN, "category": None, "cmap": self._palette(cmap)}
+        if color is None:
+            return count
+        mean = {"agg": "mean", "values": VALUES_COLUMN, "category": None, "cmap": count["cmap"]}
         points = self._points()
         if points is not None:
             name = getattr(color.dimension, "name", None)
@@ -603,7 +636,7 @@ class DatashaderPointPlot(PointPlot):
             "categories": names,
             "color_key": list(color_key),
             "values": None,
-            "cmap": self._palette(cmap if not isinstance(cmap, dict) else "kbc_r"),
+            "cmap": self._palette(cmap if not isinstance(cmap, dict) else _DEFAULT_CMAP),
         }
 
     @staticmethod
@@ -831,8 +864,24 @@ class DatashaderPointPlot(PointPlot):
             source=ColumnDataSource({name: [] for name in renderer._points_columns()}),
             **glyph_props,
         )
-        renderer.update(points_renderer=glyph, points_threshold=self.points_threshold)
+        renderer.update(
+            points_renderer=glyph,
+            points_threshold=self.points_threshold,
+            points_density_alpha=self._points_density_alpha(),
+            points_density_color=self._points_density_color(),
+        )
         self.handles["points_renderer"] = glyph
+
+    def _points_density_alpha(self):
+        """Whether the markers are faded by their overlap: not when the element sets an alpha."""
+        user = self._user_style(self.current_frame)
+        return not any(k in user for k in _MARKER_ALPHA)
+
+    def _points_density_color(self):
+        """Whether the markers of a count are coloured by how many are around each: not when the
+        element sets a colour."""
+        user = self._user_style(self.current_frame)
+        return not any(k in user for k in _MARKER_COLOR)
 
     def _points_color(self, renderer):
         """The markers' colour: the aggregate's colour per category, the colormap over the
@@ -846,9 +895,7 @@ class DatashaderPointPlot(PointPlot):
                 span = self._points().column_range(self._source_aliases[VALUES_COLUMN])
                 low, high = span or (0.0, 1.0)
             else:
-                finite = np.asarray(values if values is not None else [], dtype=float)
-                finite = finite[np.isfinite(finite)]
-                low, high = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+                low, high = _finite_range(np.asarray(values if values is not None else [], dtype=float)) or (0.0, 1.0)
             mapper = LinearColorMapper(palette=list(renderer.cmap), low=low, high=high)
             return {"field": renderer.values, "transform": mapper}
         color = self.style[self.cyclic_index].get("color")
@@ -875,6 +922,8 @@ class DatashaderPointPlot(PointPlot):
         if glyph is None:
             return
         renderer.points_threshold = self.points_threshold
+        renderer.points_density_alpha = self._points_density_alpha()
+        renderer.points_density_color = self._points_density_color()
         color = self._points_color(renderer)
         old = _color_spec(glyph.glyph.fill_color)
         if old == _color_spec(color):
@@ -943,10 +992,6 @@ class DatashaderPointPlot(PointPlot):
             plot.renderers = [*head, *added, *(r for r in kept if r not in before)]
         self.handles["previous_id"] = None
 
-    def _init_glyphs(self, plot, element, ranges, source):
-        self.current_frame = element
-        super()._init_glyphs(plot, element, ranges, source)
-
     def _update_glyphs(self, element, ranges, style):
         self._track_legend_items(self.handles["plot"])
         if self._datashaded is not None and self._mode(element) != self._shown_mode():
@@ -999,11 +1044,10 @@ class DatashaderPointPlot(PointPlot):
         self._hybrid_source = (_hybrid_key(renderer), columns)
         self._watch_session()
         self._push_over_comm(renderer)
-        request = renderer.aggregate_request
-        if restart and request is not None and all(request.get(k) == getattr(renderer, k) for k in _REQUEST_KEYS):
+        if restart:
             # The browser's last frame is of the previous rows. A request for other categories or
             # another reduction is not answered: the browser asks again for those.
-            renderer.refresh()
+            renderer._refresh_if_current()
 
     def _stop_hybrid(self):
         hybrid, self._hybrid = self._hybrid, None
@@ -1113,6 +1157,14 @@ class DatashaderPointPlot(PointPlot):
                 stream.event(**selection)
 
         renderer.on_change("selection", on_selection)
+
+
+def _with_data_spans(ranges, dims, spans):
+    ranges = dict(ranges or {})
+    for d, span in zip(dims, spans, strict=False):
+        entry = ranges.get(d.label) or {"soft": d.soft_range, "hard": d.range}
+        ranges[d.label] = {**entry, "data": span}
+    return ranges
 
 
 def _color_spec(color):
@@ -1263,15 +1315,13 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
     ``normalize=True`` requests a density. On the adaptive plot this is
     ``.opts(density=True)`` because HoloViews uses ``normalize`` for axis ranges.
     """
-    from holoviews.operation import histogram as fixed
-
     if "normalize" in options:
         options["density"] = options.pop("normalize")
     points = _parquet_points(source)
     if points is None:
         dim = element.get_dimension(dimension if dimension is not None else 0, strict=True)
         if not options.get("category") and (datashade_threshold is None or len(element) <= datashade_threshold):
-            return fixed(
+            return _hv_histogram(
                 element,
                 dimension=dim.name,
                 num_bins=options.get("bins") or 20,
@@ -1293,6 +1343,576 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
     return AdaptiveHistogram(data, kdims=[dim], vdims=[label]).opts(**options)
 
 
+class DatashaderCurvePlot(CurvePlot):
+    """A ``CurvePlot`` that downsamples large 1D series on the server on every x-range change.
+
+    At or below ``downsample_threshold`` rows (and without a Parquet ``source``), the plot is
+    a plain Bokeh ``CurvePlot``. Above it, the server keeps the full series in Python (or
+    memory-mapped from ``source``) and sends a downsampled line of about the plot's pixel width
+    on every debounced x-range change, dropping stale responses.
+    """
+
+    downsample_threshold = param.Integer(
+        default=100_000,
+        bounds=(0, None),
+        allow_None=True,
+        doc="""
+        Rows above which the curve is downsampled on the server; at or below it all rows are
+        sent to the browser as a normal CurvePlot. 0 always downsamples, None never.""",
+    )
+
+    algorithm = param.Selector(
+        default="lttb",
+        objects=list(_CURVE_ALGORITHMS),
+        doc="1D downsampling algorithm: lttb, minmax, m4 or minmax-lttb.",
+    )
+
+    n_out = param.Integer(
+        default=None,
+        bounds=(MIN_CURVE_POINTS, MAX_CURVE_POINTS),
+        allow_None=True,
+        doc="Target output point count (2..16384); None uses the plot's inner pixel extent.",
+    )
+
+    minmax_ratio = param.Integer(
+        default=4,
+        bounds=(1, None),
+        doc="Candidate multiplier for minmax-lttb.",
+    )
+
+    source = param.Parameter(
+        default=None,
+        doc="""
+        A Parquet column pair for series that do not need to live in memory or the browser:
+        a Parquet file path, a datashader_rs.ParquetPoints, or a ``(path_or_points, x, y)``
+        tuple. Only row groups overlapping each x range are read.""",
+    )
+
+    # HoloViews picks batched MultiLine rendering for an NdOverlay from the plot class before it
+    # looks at any element, and one MultiLine cannot be downsampled per curve, so each curve
+    # gets its own line (and its own controller when it is large).
+    _plot_methods = dict(single="line")
+
+    def __init__(self, element, plot=None, **params):
+        self._warned = set()
+        self._curve_backend = None
+        self._curve_controller = None
+        self._curve_parquet = None
+        self._curve_parquet_source = None
+        self._curve_generation = 0
+        self._undecided = False
+        self._session_watched = None
+        self._comm_pushing = None
+        # Distinguish a genuine plot-wide source default (passed directly via params or assigned
+        # on the plot) from a per-frame option HoloViews copied from hmap.last into params.
+        if "source" in params:
+            last_el = getattr(element, "last", element)
+            last_opts = self.lookup_options(last_el, "plot").kwargs if last_el is not None else {}
+            same_as_last = False
+            if "source" in last_opts:
+                try:
+                    same_as_last = last_opts["source"] is params["source"] or bool(
+                        last_opts["source"] == params["source"]
+                    )
+                except (TypeError, ValueError):
+                    same_as_last = False
+            self._plot_default_source = None if same_as_last else params["source"]
+        else:
+            self._plot_default_source = None
+        self._applying_frame_opts = False
+        super().__init__(element, plot=plot, **params)
+        self.param.watch(self._on_source_param, "source")
+        # A sampled curve owns its ColumnDataSource: HoloViews' sync_sources would merge it with
+        # other plots of the same data, pairing one curve's y with another's sampled x. Sources
+        # are merged once, before later frames are known, so a DynamicMap that could cross the
+        # threshold or name a Parquet source on any frame opts out up front.
+        if self.shared_datasource:
+            if isinstance(self.hmap, DynamicMap):
+                may_sample = (
+                    self.downsample_threshold is not None
+                    or self._plot_default_source is not None
+                    or any(self._above_threshold(el, check_batched=False) for el in self.hmap.values())
+                )
+            else:
+                may_sample = any(self._above_threshold(el, check_batched=False) for el in self.hmap.values())
+            if may_sample:
+                self.shared_datasource = False
+
+    def _on_source_param(self, event):
+        if not self._applying_frame_opts:
+            self._plot_default_source = event.new
+
+    def _apply_plot_opts(self, plot_opts):
+        self._applying_frame_opts = True
+        try:
+            super()._apply_plot_opts(plot_opts)
+            if "source" not in plot_opts and self.source is not self._plot_default_source:
+                self.source = self._plot_default_source
+        finally:
+            self._applying_frame_opts = False
+
+    def _source_for_element(self, element=None):
+        if element is not None:
+            opts = self.lookup_options(element, "plot").kwargs
+            if "source" in opts:
+                return opts["source"]
+        return self._plot_default_source
+
+    @staticmethod
+    def _parquet_cache_key(source, x_hint, y_hint):
+        target, xh, yh = _split_source(source, x_hint, y_hint)
+        if isinstance(target, (str, os.PathLike)):
+            return ("path", os.fspath(target), xh, yh), None
+        return ("obj", id(target), xh, yh), target
+
+    def _parquet(self, element=None):
+        src = self._source_for_element(element)
+        if src is None:
+            self._curve_parquet = None
+            self._curve_parquet_source = None
+            return None
+        x_hint = element.kdims[0].name if element is not None and element.kdims else None
+        y_hint = element.vdims[0].name if element is not None and element.vdims else None
+        key, ref = self._parquet_cache_key(src, x_hint, y_hint)
+        cached = self._curve_parquet
+        if cached is not None and cached[0] == key and (ref is None or cached[1] is ref):
+            return cached[2]
+        _require_rs()
+        resolved = _resolve_parquet_source(src, x_hint, y_hint)
+        if resolved is None:
+            raise ValueError(
+                "source must be a Parquet file path, ParquetPoints, or (path_or_points, x_col, y_col) tuple"
+            )
+        self._curve_parquet = (key, ref, resolved)
+        self._curve_parquet_source = None
+        return resolved
+
+    def _element_rows(self, element):
+        pq = self._parquet(element)
+        if pq is not None:
+            return len(pq[0])
+        return 0 if element is None else len(element)
+
+    def _get_range_extents(self, element, ranges, range_type, xdim, ydim, zdim):
+        pq = self._parquet(element)
+        if pq is not None and element is not None:
+            pts, x_col, y_col = pq
+            pq_key = (id(pts), x_col, y_col)
+            cached_src = self._curve_parquet_source
+            if cached_src is not None and cached_src[0] == pq_key:
+                src = cached_src[1]
+            else:
+                src = ParquetCurveSource(pts, x_col, y_col)
+                self._curve_parquet_source = (pq_key, src)
+            x0, x1, y0, y1 = src.extent
+            ranges = _with_data_spans(ranges, (element.kdims[0], element.vdims[0]), ((x0, x1), (y0, y1)))
+        return super()._get_range_extents(element, ranges, range_type, xdim, ydim, zdim)
+
+    def _unplaced(self):
+        return self.document is None and getattr(self, "comm", None) is None
+
+    def _live(self):
+        if getattr(self, "comm", None) is not None:
+            return not _in_pyodide() and not _embedded()
+        if getattr(self.renderer, "mode", None) != "server":
+            return False
+        doc = self.document if self.document is not None else _current_document()
+        return doc is not None and doc.session_context is not None
+
+    def _above_threshold(self, element, *, check_batched=True):
+        if element is None or (check_batched and self.batched):
+            return False
+        src = self._source_for_element(element)
+        if src is not None:
+            return True
+        threshold = self.downsample_threshold
+        if threshold is None:
+            return False
+        rows = self._element_rows(element)
+        return threshold == 0 or rows > threshold
+
+    def _mode(self, element):
+        """'curve' (normal Bokeh line), 'server' (live server downsampling), 'pending', or 'static'."""
+        if not self._above_threshold(element):
+            return "curve"
+        if not _has_downsample_rs():
+            if self._source_for_element(element) is not None:
+                _require_rs()
+            self._warn_once(
+                "datashader_rs",
+                "Server-side curve downsampling needs a newer datashader-rs; sending all rows to the browser instead.",
+            )
+            return "curve"
+        if self._live():
+            return "server"
+        if self._unplaced():
+            return "pending"
+        return "static"
+
+    def _warn_once(self, key, msg):
+        if key not in self._warned:
+            self._warned.add(key)
+            self.param.warning(msg)
+
+    @property
+    def document(self):
+        return self._document
+
+    @document.setter
+    def document(self, doc):
+        CurvePlot.document.fset(self, doc)
+        frame = getattr(self, "current_frame", None)
+        if doc is None or "plot" not in self.handles:
+            return
+        if self._undecided:
+            self._undecided = False
+            mode = "curve" if self._curve_backend is None else self._mode(frame)
+            if mode == "server":
+                self._attach_controller()
+            elif mode != "curve":
+                self._warn_no_server(frame)
+
+    def _warn_no_server(self, element):
+        if self._above_threshold(element) and not self._live():
+            self._warn_once(
+                "server",
+                f"{self._element_rows(element):,} rows is above downsample_threshold: the initial view is "
+                "downsampled, and live pan/zoom refinement requires a Bokeh or Panel server session.",
+            )
+
+    def _build_backend(self, element):
+        dims = element.dimensions()
+        x_name = dims[0].name
+        y_name = dims[1].name
+        pq = self._parquet(element)
+        if pq is not None:
+            pts, x_col, y_col = pq
+            aliases = {x_name: x_col, y_name: y_col}
+            extra = {}
+            for d in dims[2:]:
+                if d.name in aliases:
+                    continue
+                sanitized = dimension_sanitizer(d.name)
+                if d.name in pts.names:
+                    extra[d.name] = d.name
+                elif sanitized in pts.names:
+                    extra[d.name] = sanitized
+            return ParquetCurveSource(pts, x_col, y_col, aliases=aliases, extra_columns=extra)
+        cols = {d.name: _column_values(element, i) for i, d in enumerate(dims)}
+        return CurveDataSource(cols, x_name, y_name)
+
+    def _initial_n_out(self):
+        fallback = ((self.frame_height or self.height) if self.invert_axes else (self.frame_width or self.width)) or 800
+        return _validate_n_out(self.n_out, fallback=fallback)
+
+    def _active_x_range(self):
+        r = self.handles.get("y_range" if self.invert_axes else "x_range")
+        if r is None:
+            return None
+        start, end = r.start, r.end
+        if start is None or end is None:
+            return None
+        if _is_temporal_value(start) or _is_temporal_value(end):
+            if (isinstance(start, (np.datetime64, np.timedelta64)) and bool(np.isnat(start))) or (
+                isinstance(end, (np.datetime64, np.timedelta64)) and bool(np.isnat(end))
+            ):
+                return None
+            try:
+                if start == end:
+                    return None
+                return (start, end) if start <= end else (end, start)
+            except TypeError:
+                a = np.datetime64(start) if not isinstance(start, np.timedelta64) else start
+                b = np.datetime64(end) if not isinstance(end, np.timedelta64) else end
+                if bool(np.isnat(a)) or bool(np.isnat(b)) or a == b:
+                    return None
+                return (a, b) if a <= b else (b, a)
+        try:
+            lo, hi = float(start), float(end)
+        except (TypeError, ValueError):
+            return None
+        if not (np.isfinite(lo) and np.isfinite(hi) and lo != hi):
+            return None
+        return (lo, hi) if lo <= hi else (hi, lo)
+
+    @staticmethod
+    def _apply_step_interpolation(data, x_key, y_key, interpolation):
+        """Expand steps within each finite run and keep the gap rows between runs as breaks.
+
+        A sampled gap is a single NaN row, so expanding across it would draw a step from the
+        gap's first missing sample to the next observation.
+        """
+        if "steps" not in interpolation or len(data.get(x_key, ())) < 2:
+            return data
+        ys = np.asarray(data[y_key])
+        if ys.dtype.kind == "f":
+            missing = np.isnan(ys)
+        elif ys.dtype.kind in "Mm":
+            missing = np.isnat(ys)
+        else:
+            missing = None
+        if missing is None or not bool(missing.any()):
+            return DatashaderCurvePlot._expand_steps(data, x_key, interpolation)
+        cols = {k: np.asarray(v) for k, v in data.items()}
+        starts, ends = _runs(~missing)
+        pieces = []
+        pos = 0
+        for rs, re in zip(starts, ends, strict=True):
+            if rs > pos:
+                pieces.append({k: v[pos:rs] for k, v in cols.items()})
+            run = {k: v[rs:re] for k, v in cols.items()}
+            pieces.append(DatashaderCurvePlot._expand_steps(run, x_key, interpolation))
+            pos = re
+        if pos < len(ys):
+            pieces.append({k: v[pos:] for k, v in cols.items()})
+        return {k: np.concatenate([np.asarray(p[k]) for p in pieces]) for k in cols}
+
+    @staticmethod
+    def _expand_steps(data, x_key, interpolation):
+        if len(data.get(x_key, ())) < 2:
+            return data
+        xs = np.asarray(data[x_key])
+        n = len(xs)
+        if interpolation in ("steps-pre", "steps-post"):
+            ix = np.empty(2 * n - 1, dtype=np.int64)
+            iy = np.empty(2 * n - 1, dtype=np.int64)
+            ix[0::2] = iy[0::2] = np.arange(n)
+            lo, hi = np.arange(n - 1), np.arange(1, n)
+            ix[1::2], iy[1::2] = (lo, hi) if interpolation == "steps-pre" else (hi, lo)
+            out = {k: np.asarray(v)[iy] for k, v in data.items()}
+            out[x_key] = xs[ix]
+            return out
+        # steps-mid: preserve sub-unit midpoints for integers (float64) and datetimes (ns).
+        if xs.dtype.kind == "M":
+            xs = xs.astype("datetime64[ns]")
+            mids = xs[:-1] + (xs[1:] - xs[:-1]) // 2
+        else:
+            if xs.dtype.kind in "iu":
+                xs = xs.astype(np.float64)
+            mids = xs[:-1] + (xs[1:] - xs[:-1]) / 2
+        new_x = np.empty(2 * n, dtype=mids.dtype)
+        new_x[0] = xs[0]
+        new_x[1:-1:2] = mids
+        new_x[2:-1:2] = mids
+        new_x[-1] = xs[-1]
+        iy = np.repeat(np.arange(n, dtype=np.int64), 2)
+        out = {k: np.asarray(v)[iy] for k, v in data.items()}
+        out[x_key] = new_x
+        return out
+
+    def _finalize_curve_data(
+        self, data, x_name, y_name, dim_names, interpolation, *, has_hover=None, overlay_dims=None
+    ):
+        """Apply step interpolation and add HoloViews hover aliases and overlay_dims."""
+        data = self._apply_step_interpolation(data, x_name, y_name, interpolation)
+        out = {x_name: data[x_name], y_name: data[y_name]}
+        if has_hover is None:
+            has_hover = "hover" in self.handles
+        if overlay_dims is None:
+            overlay_dims = self.overlay_dims
+        if has_hover:
+            for d_name in dim_names:
+                if d_name not in data:
+                    continue
+                sanitized = dimension_sanitizer(d_name)
+                if sanitized not in out:
+                    out[sanitized] = data[d_name]
+        else:
+            for d_name in dim_names[2:]:
+                if d_name in data and d_name not in out:
+                    out[d_name] = data[d_name]
+        if overlay_dims and x_name in out:
+            n_rows = len(out[x_name])
+            for k, v in overlay_dims.items():
+                sanitized = dimension_sanitizer(k.name)
+                if sanitized not in out:
+                    out[sanitized] = [v] * n_rows
+        return self._postprocess_data(out)
+
+    def get_data(self, element, ranges, style):
+        mode = self._mode(element)
+        if mode == "curve":
+            self._curve_backend = None
+            self._curve_parquet = None
+            self._curve_parquet_source = None
+            self._undecided = False
+            self._curve_generation += 1
+            return super().get_data(element, ranges, style)
+        dims = element.dimensions()
+        dim_names = [d.name for d in dims]
+        xidx, yidx = (1, 0) if self.invert_axes else (0, 1)
+        mapping = {"x": dim_names[xidx], "y": dim_names[yidx]}
+        is_parquet = self._source_for_element(element) is not None
+        # DynamicMap frames are only known now; this still runs before the layout syncs sources.
+        self.shared_datasource = False
+        try:
+            backend = self._build_backend(element)
+        except (ValueError, TypeError) as err:
+            if is_parquet:
+                raise
+            # Keep automatically intercepted in-memory curves (e.g. descending/unsorted x or
+            # categorical axes) working by falling back to standard CurvePlot.
+            self._warn_once(
+                "curve_fallback",
+                f"Falling back to standard CurvePlot for this curve ({err}).",
+            )
+            self._curve_backend = None
+            self._undecided = False
+            self._curve_generation += 1
+            return super().get_data(element, ranges, style)
+        self._curve_backend = backend
+        self._curve_generation += 1
+        if mode == "static" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
+            self._warn_no_server(element)
+        active_range = self._active_x_range()
+        data = backend.downsample(
+            x_range=active_range,
+            n_out=self._initial_n_out(),
+            algorithm=self.algorithm,
+            minmax_ratio=self.minmax_ratio,
+        )
+        data = self._finalize_curve_data(data, dim_names[0], dim_names[1], dim_names, self.interpolation)
+        return data, mapping, style
+
+    def _init_glyph(self, plot, mapping, properties):
+        renderer, glyph = super()._init_glyph(plot, mapping, properties)
+        mode = "curve" if self._curve_backend is None else self._mode(self.current_frame)
+        self._undecided = mode == "pending"
+        if mode == "server":
+            self._attach_controller()
+        return renderer, glyph
+
+    def _attach_controller(self):
+        if self._curve_backend is None or "plot" not in self.handles or "source" not in self.handles:
+            return
+        plot = self.handles["plot"]
+        source = self.handles["source"]
+        xr = self.handles["x_range"]
+        yr = self.handles["y_range"]
+        xr_name = xr.name if xr.name in getattr(plot, "extra_x_ranges", {}) else "default"
+        yr_name = yr.name if yr.name in getattr(plot, "extra_y_ranges", {}) else "default"
+        props = dict(
+            source=source,
+            server=True,
+            algorithm=self.algorithm,
+            n_out=self.n_out,
+            minmax_ratio=self.minmax_ratio,
+            invert_axes=bool(self.invert_axes),
+            generation=self._curve_generation,
+            x_range_name=xr_name,
+            y_range_name=yr_name,
+        )
+        controller = self._curve_controller
+        if controller is None:
+            controller = DatashaderCurve(**props)
+            plot.renderers.append(controller)
+            self._curve_controller = controller
+            self.handles["curve_controller"] = controller
+        else:
+            controller.update(**props)
+
+        backend = self._curve_backend
+        interpolation = self.interpolation
+        dim_names = [d.name for d in self.current_frame.dimensions()]
+        x_key, y_key = dim_names[:2]
+        has_hover = "hover" in self.handles
+        overlay_dims = dict(self.overlay_dims)
+        plot_ref = weakref.ref(self)
+
+        def answer(req):
+            data = backend.downsample(
+                x_range=req["x_range"],
+                n_out=req["n_out"],
+                algorithm=req["algorithm"],
+                minmax_ratio=req["minmax_ratio"],
+            )
+            p_obj = plot_ref()
+            if p_obj is not None:
+                return p_obj._finalize_curve_data(
+                    data,
+                    x_key,
+                    y_key,
+                    dim_names,
+                    interpolation,
+                    has_hover=has_hover,
+                    overlay_dims=overlay_dims,
+                )
+            return DatashaderCurvePlot._apply_step_interpolation(data, x_key, y_key, interpolation)
+
+        controller.on_downsample_request(answer, background=True, unlocked=_panel_unlocked())
+        self._watch_session()
+        self._push_over_comm(controller)
+
+    def _detach_controller(self):
+        controller, self._curve_controller = self._curve_controller, None
+        self.handles.pop("curve_controller", None)
+        if controller is not None:
+            controller.close()
+            controller.server = False
+            plot = self.handles.get("plot")
+            if plot is not None and controller in plot.renderers:
+                plot.renderers = [r for r in plot.renderers if r is not controller]
+
+    def _update_glyph(self, renderer, properties, mapping, glyph, source, data):
+        super()._update_glyph(renderer, properties, mapping, glyph, source, data)
+        mode = "curve" if self._curve_backend is None else self._mode(self.current_frame)
+        self._undecided = mode == "pending"
+        if mode == "server":
+            self._attach_controller()
+        elif mode != "pending":
+            self._detach_controller()
+
+    def _watch_session(self):
+        doc = self.document if self.document is not None else _current_document()
+        if doc is None or doc.session_context is None or self._session_watched is doc:
+            return
+        self._session_watched = doc
+        ref = weakref.ref(self)
+
+        def destroyed(session_context):
+            plot = ref()
+            if plot is not None:
+                plot._detach_controller()
+
+        doc.on_session_destroyed(destroyed)
+
+    def _push_over_comm(self, controller):
+        comm, doc = getattr(self, "comm", None), self.document
+        pushing = self._comm_pushing
+        if comm is None or doc is None or (pushing is not None and pushing[:2] == (doc, comm)):
+            return
+        self._unpush_over_comm()
+        from panel.io.model import diff
+        from panel.io.notebook import push
+
+        ref = weakref.ref(self)
+
+        def changed(event):
+            plot = ref()
+            ctrl = None if plot is None else plot._curve_controller
+            model = getattr(event, "model", None)
+            if ctrl is None or getattr(event, "setter", None) == comm.id:
+                return
+            if model is not ctrl:
+                return
+            msg = diff(doc, events=[event])
+            if msg is not None:
+                push(doc, comm, msg=msg)
+
+        self._comm_pushing = (doc, comm, changed)
+        doc.on_change(changed)
+
+    def _unpush_over_comm(self):
+        pushing, self._comm_pushing = self._comm_pushing, None
+        if pushing is not None:
+            pushing[0].remove_on_change(pushing[2])
+
+    def cleanup(self):
+        self._detach_controller()
+        self._unpush_over_comm()
+        super().cleanup()
+
+
 def _has_datashader_rs():
     return importlib.util.find_spec("datashader_rs") is not None
 
@@ -1310,19 +1930,27 @@ _previous = {}
 
 
 def register(backend="bokeh"):
-    """Makes ``DatashaderPointPlot`` the plot class of ``hv.Points`` for ``backend``.
+    """Registers ``DatashaderPointPlot`` for ``hv.Points`` and (when ``datashader-rs`` provides
+    callable 1D downsampling) ``DatashaderCurvePlot`` for ``hv.Curve``.
 
-    The previous class is kept and restored by ``unregister()``. The new plot options
-    (``datashade_threshold``, ``agg``, ``how``, ...) become valid in ``.opts``.
+    The previous classes are kept and restored by ``unregister()``. When ``datashader-rs`` is
+    absent or older than 1D downsampling, the existing ``CurvePlot`` is left in place so
+    existing curve code keeps working unchanged.
     """
-    current = Store.registry.get(backend, {}).get(Points)
-    if current is not DatashaderPointPlot:
-        _previous[backend] = current
-    Store.register({Points: DatashaderPointPlot}, backend)
+    reg = Store.registry.get(backend, {})
+    prev = _previous.setdefault(backend, {})
+    to_register = {Points: DatashaderPointPlot}
+    if _has_downsample_rs():
+        to_register[Curve] = DatashaderCurvePlot
+    for element, cls in to_register.items():
+        current = reg.get(element)
+        if current is not cls and element not in prev:
+            prev[element] = current
+    Store.register(to_register, backend)
 
 
 def unregister(backend="bokeh"):
-    """Restores the plot class ``hv.Points`` had before ``register()``."""
+    """Restores the plot classes ``hv.Points`` and ``hv.Curve`` had before ``register()``."""
     previous = _previous.pop(backend, None)
-    if previous is not None:
-        Store.register({Points: previous}, backend)
+    if previous:
+        Store.register(previous, backend)

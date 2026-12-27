@@ -8,15 +8,11 @@
 use datashader_core::predominance;
 use datashader_core::shade::{self, Cells, Colormap, ShadeOptions};
 use datashader_core::spread::{self, ArrayOp, ImageOp, SpreadMask};
-use js_sys::{Float32Array, Float64Array, Object, Reflect, Uint32Array, Uint8Array};
+use js_sys::{Float32Array, Float64Array, Object, Uint32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::{core_err, to_usize};
-
-fn err(e: datashader_core::Error) -> JsError {
-    JsError::new(&core_err(e))
-}
+use crate::{err, opt_pair, set_prop, to_usize};
 
 fn dims(width: f64, height: f64) -> Result<(usize, usize), JsError> {
     Ok((to_usize("width", width)?, to_usize("height", height)?))
@@ -31,7 +27,6 @@ fn rgb_stops(cmap: &[u8]) -> Result<Vec<shade::Rgb>, JsError> {
     Ok(cmap.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn options(
     how: Option<String>,
     alpha: Option<f64>,
@@ -41,11 +36,11 @@ fn options(
     rescale: Option<bool>,
 ) -> Result<ShadeOptions, JsError> {
     let d = ShadeOptions::default();
-    let span = match (span_min, span_max) {
-        (Some(lo), Some(hi)) => Some((lo, hi)),
-        (None, None) => None,
-        _ => return Err(JsError::new("give both spanMin and spanMax, or neither")),
-    };
+    let span = opt_pair(
+        span_min,
+        span_max,
+        "give both spanMin and spanMax, or neither",
+    )?;
     Ok(ShadeOptions {
         how: match how {
             Some(h) => h.parse().map_err(err)?,
@@ -65,6 +60,49 @@ enum Agg {
     F64(Vec<f64>),
 }
 
+impl Agg {
+    fn cells(&self) -> Cells<'_> {
+        match self {
+            Agg::U32(v) => Cells::U32(v),
+            Agg::F32(v) => Cells::F32(v),
+            Agg::F64(v) => Cells::F64(v),
+        }
+    }
+
+    /// Spreads whichever dtype the aggregate holds.
+    fn run(
+        &self,
+        h: usize,
+        w: usize,
+        layers: usize,
+        mode: &Mode,
+        op: ArrayOp,
+    ) -> Result<(Agg, usize), datashader_core::Error> {
+        fn go<T: spread::SpreadValue>(
+            d: &[T],
+            h: usize,
+            w: usize,
+            layers: usize,
+            mode: &Mode,
+            op: ArrayOp,
+        ) -> Result<(Vec<T>, usize), datashader_core::Error> {
+            match mode {
+                Mode::Fixed(m) => {
+                    spread::spread(d, h, w, layers, m, op, false).map(|o| (o, m.px()))
+                }
+                Mode::Dynamic(t, max_px, shape) => {
+                    spread::dynspread(d, h, w, layers, *t, *max_px, shape, op, false)
+                }
+            }
+        }
+        Ok(match self {
+            Agg::U32(d) => go(d, h, w, layers, mode, op).map(|(o, p)| (Agg::U32(o), p))?,
+            Agg::F32(d) => go(d, h, w, layers, mode, op).map(|(o, p)| (Agg::F32(o), p))?,
+            Agg::F64(d) => go(d, h, w, layers, mode, op).map(|(o, p)| (Agg::F64(o), p))?,
+        })
+    }
+}
+
 fn agg_from(v: &JsValue) -> Result<Agg, JsError> {
     if let Some(a) = v.dyn_ref::<Uint32Array>() {
         Ok(Agg::U32(a.to_vec()))
@@ -79,33 +117,18 @@ fn agg_from(v: &JsValue) -> Result<Agg, JsError> {
     }
 }
 
-fn u32_array(v: &[u32]) -> Uint32Array {
-    let out = Uint32Array::new_with_length(v.len() as u32);
-    out.copy_from(v);
-    out
-}
-
 fn agg_array(a: Agg) -> JsValue {
     match a {
-        Agg::U32(v) => u32_array(&v).into(),
-        Agg::F32(v) => {
-            let out = Float32Array::new_with_length(v.len() as u32);
-            out.copy_from(&v);
-            out.into()
-        }
-        Agg::F64(v) => {
-            let out = Float64Array::new_with_length(v.len() as u32);
-            out.copy_from(&v);
-            out.into()
-        }
+        Agg::U32(v) => Uint32Array::from(&v[..]).into(),
+        Agg::F32(v) => Float32Array::from(&v[..]).into(),
+        Agg::F64(v) => Float64Array::from(&v[..]).into(),
     }
 }
 
 fn with_px(data: JsValue, px: usize) -> Result<JsValue, JsError> {
     let o = Object::new();
-    Reflect::set(&o, &"data".into(), &data).map_err(|_| JsError::new("Reflect.set failed"))?;
-    Reflect::set(&o, &"px".into(), &(px as f64).into())
-        .map_err(|_| JsError::new("Reflect.set failed"))?;
+    set_prop(&o, "data", data)?;
+    set_prop(&o, "px", px as f64)?;
     Ok(o.into())
 }
 
@@ -120,13 +143,8 @@ pub fn percentile_span(
     hi: f64,
 ) -> Result<JsValue, JsError> {
     let agg = agg_from(&agg)?;
-    let cells = match &agg {
-        Agg::U32(v) => Cells::U32(v),
-        Agg::F32(v) => Cells::F32(v),
-        Agg::F64(v) => Cells::F64(v),
-    };
     Ok(
-        match shade::percentile_span(cells, (lo, hi), false).map_err(err)? {
+        match shade::percentile_span(agg.cells(), (lo, hi), false).map_err(err)? {
             Some((a, b)) => js_sys::Array::of2(&a.into(), &b.into()).into(),
             None => JsValue::UNDEFINED,
         },
@@ -167,13 +185,8 @@ pub fn shade(
         Colormap::Ramp(stops)
     };
     let agg = agg_from(&agg)?;
-    let cells = match &agg {
-        Agg::U32(v) => Cells::U32(v),
-        Agg::F32(v) => Cells::F32(v),
-        Agg::F64(v) => Cells::F64(v),
-    };
-    let img = shade::shade(cells, h, w, &cmap, &opts).map_err(err)?;
-    Ok(u32_array(&img.data))
+    let img = shade::shade(agg.cells(), h, w, &cmap, &opts).map_err(err)?;
+    Ok(Uint32Array::from(&img.data[..]))
 }
 
 /// Shades per-category counts (`height * width * ncat`, categories of a pixel contiguous, as
@@ -201,7 +214,7 @@ pub fn shade_categorical(
     let colors = rgb_stops(colors)?;
     let img = shade::shade_categorical(counts, h, w, ncat, &colors, color_baseline, &opts)
         .map_err(err)?;
-    Ok(u32_array(&img.data))
+    Ok(Uint32Array::from(&img.data[..]))
 }
 
 /// Shades colour sums (`Points.aggregate('color_sum', ...)`: four `height * width` planes of
@@ -239,7 +252,7 @@ pub fn shade_color_sum(
         &opts,
     )
     .map_err(err)?;
-    Ok(u32_array(&img.data))
+    Ok(Uint32Array::from(&img.data[..]))
 }
 
 /// Shades per-category counts in OKLab (`datashader_core::predominance`): lightness from the
@@ -281,7 +294,7 @@ pub fn shade_lightness(
         }
     };
     let img = f(counts, h, w, ncat, &colors, lightness, &opts).map_err(err)?;
-    Ok(u32_array(&img.data))
+    Ok(Uint32Array::from(&img.data[..]))
 }
 
 /// Composites an image over an opaque colour (`'#rrggbb'` or a colour name), like
@@ -291,7 +304,7 @@ pub fn set_background(image: &[u32], color: &str) -> Result<Uint32Array, JsError
     let c = shade::parse_color(color).map_err(err)?;
     let mut out = image.to_vec();
     shade::set_background(&mut out, c);
-    Ok(u32_array(&out))
+    Ok(Uint32Array::from(&out[..]))
 }
 
 /// `[r, g, b]` of `'#rrggbb'` or a colour name from datashader's table.
@@ -321,19 +334,7 @@ pub fn spread_image(
     let m = mask(px, shape)?;
     let op: ImageOp = how.as_deref().unwrap_or("over").parse().map_err(err)?;
     let out = spread::spread_image(image, h, w, &m, op, false).map_err(err)?;
-    Ok(u32_array(&out))
-}
-
-/// Spreads whichever dtype the aggregate holds.
-trait SpreadAny {
-    fn run(
-        &self,
-        h: usize,
-        w: usize,
-        layers: usize,
-        mode: &Mode,
-        op: ArrayOp,
-    ) -> Result<(Agg, usize), datashader_core::Error>;
+    Ok(Uint32Array::from(&out[..]))
 }
 
 enum Mode<'a> {
@@ -341,44 +342,9 @@ enum Mode<'a> {
     Dynamic(f64, usize, &'a str),
 }
 
-impl SpreadAny for Agg {
-    fn run(
-        &self,
-        h: usize,
-        w: usize,
-        layers: usize,
-        mode: &Mode,
-        op: ArrayOp,
-    ) -> Result<(Agg, usize), datashader_core::Error> {
-        fn go<T: spread::SpreadValue>(
-            d: &[T],
-            h: usize,
-            w: usize,
-            layers: usize,
-            mode: &Mode,
-            op: ArrayOp,
-        ) -> Result<(Vec<T>, usize), datashader_core::Error> {
-            match mode {
-                Mode::Fixed(m) => {
-                    spread::spread(d, h, w, layers, m, op, false).map(|o| (o, m.px()))
-                }
-                Mode::Dynamic(t, max_px, shape) => {
-                    spread::dynspread(d, h, w, layers, *t, *max_px, shape, op, false)
-                }
-            }
-        }
-        Ok(match self {
-            Agg::U32(d) => go(d, h, w, layers, mode, op).map(|(o, p)| (Agg::U32(o), p))?,
-            Agg::F32(d) => go(d, h, w, layers, mode, op).map(|(o, p)| (Agg::F32(o), p))?,
-            Agg::F64(d) => go(d, h, w, layers, mode, op).map(|(o, p)| (Agg::F64(o), p))?,
-        })
-    }
-}
-
 /// Spreads an aggregate like `tf.spread` on a non-image array: `how` is add (default), max,
 /// min or source. With `ncat` the aggregate is `height * width * ncat` and each category is
 /// spread separately. Returns the same array type.
-#[allow(clippy::too_many_arguments)]
 #[wasm_bindgen(js_name = spreadAggregate, unchecked_return_type = "Uint32Array | Float32Array | Float64Array")]
 pub fn spread_aggregate(
     #[wasm_bindgen(unchecked_param_type = "Uint32Array | Float32Array | Float64Array")]
@@ -401,7 +367,6 @@ pub fn spread_aggregate(
 
 /// `tf.dynspread` on an image: `{data, px}` with the radius chosen in `0..=maxPx` (default 3)
 /// whose density stays at or below `threshold` (default 0.5).
-#[allow(clippy::too_many_arguments)]
 #[wasm_bindgen(js_name = dynspreadImage, unchecked_return_type = "{ data: Uint32Array, px: number }")]
 pub fn dynspread_image(
     image: &[u32],
@@ -427,7 +392,7 @@ pub fn dynspread_image(
         false,
     )
     .map_err(err)?;
-    with_px(u32_array(&out).into(), px)
+    with_px(Uint32Array::from(&out[..]).into(), px)
 }
 
 /// `tf.dynspread` on an aggregate: `{data, px}`, as `spreadAggregate` with the radius chosen

@@ -2,12 +2,13 @@
 
 In client mode a lasso or box runs in the browser on datashader-core's index (datashader-wasm);
 in server mode the geometry goes to the server. Both must give the same bitmask, byte for byte,
-and the same hover rows. The server answers with datashader_rs.AggregationService when the
-wheel is installed, and with the numpy stand-in in server_stub otherwise.
+and the same hover rows. Server aggregation uses server_stub; selection and hover are tested
+against both server_stub and (when datashader_rs is installed) datashader_rs.AggregationService.
 """
 
 import base64
 import json
+import struct
 import textwrap
 from pathlib import Path
 
@@ -19,9 +20,12 @@ from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderRenderer
+from datashader_bokeh import selection as selection_module
 from datashader_bokeh.selection import (
+    FULL,
     MAX_VERTICES,
     SELECT_MODES,
+    check_cell_request,
     check_hover_request,
     check_selection_request,
     combine_selections,
@@ -218,6 +222,24 @@ def test_selection_answers_replace_a_selection_of_other_rows(rows):
     assert r.selection_mask(4).tolist() == B.tolist()
 
 
+def test_selection_answers_decode_the_current_selection_at_the_new_length(monkeypatch):
+    # A few bytes from the browser can declare 2**32 - 1 rows of full chunks; the server
+    # must not allocate that many rows before finding the length does not match.
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    r.set_from_json("selection", struct.pack("<4sB3xQ", b"DSEL", 1, 2**32 - 1) + bytes([FULL]) * 65536)
+    zeros = np.zeros
+
+    def small_zeros(n, *args, **kwargs):
+        assert n <= 1 << 20, f"allocated {n} rows"
+        return zeros(n, *args, **kwargs)
+
+    monkeypatch.setattr(selection_module.np, "zeros", small_zeros)
+    r.on_selection_request(lambda req: B)
+    r._answer_selection({"id": 0, "geometry": POLY, "mode": "append"})
+    assert r.selection_id == 0
+    assert r.selection_mask(4).tolist() == B.tolist()
+
+
 def test_hover_requests_and_responses():
     req = check_hover_request({"id": 2, "x": 1, "y": 2, "max_dist": 0.5}, ["v"])
     assert req == {"id": 2, "x": 1.0, "y": 2.0, "max_dist": 0.5, "k": 1, "columns": ["v"]}
@@ -238,6 +260,26 @@ def test_hover_requests_and_responses():
     assert r.hover_response == {"id": 9, "rows": [], "data": {}}
 
 
+def test_cell_request_validation_order():
+    # Pixel fields are checked before empty-range pair validation, after finite range parsing.
+    with pytest.raises(ValueError, match="invalid cell request: width, height, col and row must be integers"):
+        check_cell_request(
+            {
+                "id": 3,
+                "cell": {"x_range": [1, 1], "y_range": [1, 2], "width": False, "height": 2, "col": 0, "row": 0},
+            },
+            100,
+        )
+    with pytest.raises(ValueError, match="invalid cell request: the ranges must be non-empty pairs"):
+        check_cell_request(
+            {
+                "id": 3,
+                "cell": {"x_range": [1, 1], "y_range": [1, 2], "width": 2, "height": 2, "col": 0, "row": 0},
+            },
+            100,
+        )
+
+
 # ---------------------------------------------------------------- Bokeh server: client vs server mode
 
 APP = textwrap.dedent(
@@ -253,10 +295,7 @@ APP = textwrap.dedent(
     import server_stub
 
     N = 200_000
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     data = {{"x": pts[:, 0], "y": pts[:, 1], "v": (pts[:, 0] * pts[:, 1]).astype(np.float32), "cat": idx.astype(np.int16)}}
 
     args = curdoc().session_context.request.arguments
@@ -288,10 +327,7 @@ N = 200_000
 
 
 def app_data():
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    idx = rng.integers(0, 3, N)
-    pts = centers[idx] + rng.normal(0, 1, (N, 2)) * np.array([0.5, 0.35, 0.25])[idx, None]
+    idx, pts = server_stub.blobs(N)
     return {"x": pts[:, 0], "y": pts[:, 1], "v": (pts[:, 0] * pts[:, 1]).astype(np.float32), "cat": idx}
 
 
@@ -536,3 +572,12 @@ def test_unanswered_hover_request_times_out(browser, static_url):
         assert not errors, errors
     finally:
         pg.close()
+
+
+def test_local_index_concurrent_invalidation():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node is not None
+    subprocess.run([node, "--test", TESTS / "js" / "row_queries.test.mjs"], check=True, timeout=30)

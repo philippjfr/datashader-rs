@@ -32,7 +32,6 @@ def make_grid(side: int, seed: int = 0) -> xr.DataArray:
     # Fast deterministic synthetic terrain-like float32 grid (avoids multi-second RNG on 268M cells).
     x = np.linspace(0.0, 20.0, side, dtype=np.float32)
     y = np.linspace(0.0, 20.0, side, dtype=np.float32)
-    # Broadcasted sin/cos + linear slope, plus a NaN strip.
     arr = np.sin(y[:, None]) * np.cos(x[None, :]) + 0.05 * x[None, :]
     arr = np.ascontiguousarray(arr, dtype=np.float32)
     arr[side // 10 : side // 10 + 4, :] = np.nan
@@ -55,26 +54,8 @@ def bench_downsample(sides, targets, methods, repeats):
             cvs = ds.Canvas(plot_width=w, plot_height=h, x_range=x_range, y_range=y_range)
             for method in methods:
                 run_ds = partial(cvs.raster, da, agg=method)
-                run_ser = partial(
-                    datashader_rs.raster,
-                    da,
-                    w,
-                    h,
-                    x_range,
-                    y_range,
-                    agg=method,
-                    parallel=False,
-                )
-                run_par = partial(
-                    datashader_rs.raster,
-                    da,
-                    w,
-                    h,
-                    x_range,
-                    y_range,
-                    agg=method,
-                    parallel=True,
-                )
+                run_rs = partial(datashader_rs.raster, da, w, h, x_range, y_range, agg=method)
+                run_ser, run_par = partial(run_rs, parallel=False), partial(run_rs, parallel=True)
 
                 # Warm up numba JIT and verify parity once.
                 want = run_ds().values
@@ -112,26 +93,8 @@ def bench_upsample(targets, repeats):
         cvs = ds.Canvas(plot_width=w, plot_height=h, x_range=x_range, y_range=y_range)
         for interp in ("nearest", "linear"):
             run_ds = partial(cvs.raster, da, interpolate=interp)
-            run_ser = partial(
-                datashader_rs.raster,
-                da,
-                w,
-                h,
-                x_range,
-                y_range,
-                interpolate=interp,
-                parallel=False,
-            )
-            run_par = partial(
-                datashader_rs.raster,
-                da,
-                w,
-                h,
-                x_range,
-                y_range,
-                interpolate=interp,
-                parallel=True,
-            )
+            run_rs = partial(datashader_rs.raster, da, w, h, x_range, y_range, interpolate=interp)
+            run_ser, run_par = partial(run_rs, parallel=False), partial(run_rs, parallel=True)
             want = run_ds().values
             got = run_par().values
             np.testing.assert_array_equal(np.isnan(got), np.isnan(want))
@@ -149,7 +112,7 @@ def bench_upsample(targets, repeats):
 
 
 def bench_wire(targets, repeats):
-    print("\nWire format (mean f32 from 4096x4096, default shuffle + deflate level 1):")
+    print("\nWire format (mean f32 from 4096x4096, default shuffle + deflate level 2):")
     da = make_grid(4096)
     x_range = (0.0, 4096.0)
     y_range = (0.0, 4096.0)

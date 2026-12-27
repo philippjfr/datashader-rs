@@ -31,10 +31,12 @@ fn shaders_validate() {
     validate("where.wgsl", datashader_wgsl::WHERE);
     validate("label.wgsl", datashader_wgsl::LABEL);
     for format in ["rgba8unorm", "bgra8unorm"] {
-        validate(
-            &format!("spread.wgsl ({format})"),
-            &datashader_wgsl::spread_for_format(format),
+        let src = datashader_wgsl::SPREAD.replacen(
+            datashader_wgsl::SPREAD_TEXTURE_DECL,
+            &format!("texture_storage_2d<{format}, write>"),
+            1,
         );
+        validate(&format!("spread.wgsl ({format})"), &src);
     }
 }
 
@@ -86,18 +88,23 @@ fn entry_points() {
     );
     assert_eq!(entries(WHERE), ["select_where"]);
     assert_eq!(entries(LABEL), ["assign_label"]);
-    assert!(spread_for_format("bgra8unorm").contains("texture_storage_2d<bgra8unorm, write>"));
+    assert!(SPREAD.contains(SPREAD_TEXTURE_DECL));
 }
 
 #[test]
 fn constants_match_shaders() {
     use datashader_wgsl::*;
     let has = |src: &str, decl: String| assert!(src.contains(&decl), "missing `{decl}`");
+    for src in [AGGREGATE, HISTOGRAM, RESOLVE, MIXING, SELECT, WHERE, LABEL] {
+        has(src, format!("const WORKGROUP: u32 = {WORKGROUP}u;"));
+    }
+    has(SHADE, format!("const WG = {WORKGROUP};"));
     for src in [AGGREGATE, RESOLVE] {
-        has(src, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
         has(src, format!("const SUM_STRIDE: u32 = {SUM_STRIDE}u;"));
     }
-    has(MIXING, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
+    for src in [AGGREGATE, MIXING, SHADE] {
+        has(src, format!("const ENTROPY_SCALE: u32 = {ENTROPY_SCALE}u;"));
+    }
     has(
         MIXING,
         format!("mode: u32,      // {MIX_ENTROPY} entropy, {MIX_PURITY} purity"),
@@ -112,7 +119,6 @@ fn constants_match_shaders() {
         SHADE,
         format!("const SHADE_STATS_LEN = {SHADE_STATS_LEN}u;"),
     );
-    has(WHERE, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
     has(WHERE, format!("const RANGE: u32 = {WHERE_RANGE}u;"));
     has(WHERE, format!("const IN: u32 = {WHERE_IN}u;"));
     has(WHERE, format!("const ISNAN: u32 = {WHERE_ISNAN}u;"));
@@ -122,7 +128,6 @@ fn constants_match_shaders() {
         WHERE,
         format!("const MAX_MEMBERS: u32 = {WHERE_MAX_MEMBERS}u;"),
     );
-    has(SELECT, format!("override WORKGROUP: u32 = {WORKGROUP}u;"));
     has(SELECT, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
     has(
         SELECT,

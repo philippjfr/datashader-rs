@@ -6,26 +6,44 @@
 //! `cargo run -p datashader-wgsl --bin gen_wgsl` after editing a shader. `cargo test`
 //! validates every module with naga and fails when the generated module is stale.
 
-/// Point aggregation: entry points `count`, `count_cat`, `min_key`, `max_key` and `sum_fixed`,
-/// optionally restricted to the selected or unselected rows of a mask (binding 7).
-pub const AGGREGATE: &str = include_str!("aggregate.wgsl");
+/// Point aggregation: entry points `count`, `count_cat`, `color_sum`, `cell_cat`, `max_key`,
+/// `min_key`, `sum_fixed`, `pred_count`, `ent_count`, `pred_merge`, `ent_merge`, `pred_finish`
+/// and `ent_finish`, optionally restricted to the selected or unselected rows of a mask
+/// (binding 7).
+pub const AGGREGATE: &str = concat!(
+    include_str!("aggregate.wgsl"),
+    "\n",
+    include_str!("common.wgsl")
+);
 /// Resident f64 column counts for browser histograms.
 pub const HISTOGRAM: &str = include_str!("histogram.wgsl");
 /// Raw accumulators of [`AGGREGATE`] to one f32 per cell: entry point `resolve`.
-pub const RESOLVE: &str = include_str!("resolve.wgsl");
+pub const RESOLVE: &str = concat!(
+    include_str!("resolve.wgsl"),
+    "\n",
+    include_str!("common.wgsl")
+);
 /// Mixing of a `count_cat` aggregate into one f32 per cell (entropy or purity, NaN = empty):
 /// entry point `mix`, modes [`MIX_ENTROPY`], [`MIX_PURITY`], [`MIX_PREDOMINANCE`] and
 /// [`MIX_ENTROPY_SUMMARY`].
 pub const MIXING: &str = include_str!("mixing.wgsl");
-/// Shading: entry points `reduce`, `histogram`, `scan`, `shade`, `totals`, `cat_shade`,
-/// `pct_hist`, `pct_scan` and `pct_finish`.
-pub const SHADE: &str = include_str!("shade.wgsl");
+/// Shading: entry points `reduce`, `histogram`, `scan`, `pct_hist`, `pct_scan`, `pct_finish`,
+/// `shade`, `totals`, `cat_shade` and `light_shade`.
+pub const SHADE: &str = concat!(
+    include_str!("shade.wgsl"),
+    "\n",
+    include_str!("common.wgsl")
+);
 /// Spread, dynspread and present: entry points `spread`, `density`, `choose_px` and `present`.
-/// The storage texture is declared as [`SPREAD_TEXTURE_DECL`]; see [`spread_for_format`].
+/// The storage texture is declared as [`SPREAD_TEXTURE_DECL`].
 pub const SPREAD: &str = include_str!("spread.wgsl");
 /// Spatial selection into a row bitmask: entry points `select_box`, `select_radius` and
 /// `select_polygon`. Polygons are packed by [`pack_polygon`].
-pub const SELECT: &str = include_str!("select.wgsl");
+pub const SELECT: &str = concat!(
+    include_str!("select.wgsl"),
+    "\n",
+    include_str!("common.wgsl")
+);
 /// Predicate selection on a resident f32 or i32 column into a row bitmask: entry point
 /// `select_where`. Thresholds become key ranges through [`f32_key_range`] and [`i32_key_range`].
 pub const WHERE: &str = include_str!("where.wgsl");
@@ -44,8 +62,12 @@ pub const MIX_PURITY: u32 = 1;
 /// (three words per cell) and the entropy planes (two).
 pub const MIX_PREDOMINANCE: u32 = 2;
 pub const MIX_ENTROPY_SUMMARY: u32 = 3;
-/// Workgroup size of [`AGGREGATE`] and [`RESOLVE`] (the default of their `WORKGROUP` override).
+/// Workgroup size of the 1D compute kernels (`AGGREGATE`, `HISTOGRAM`, `RESOLVE`, `MIXING`,
+/// `SHADE`, `SELECT`, `WHERE` and `LABEL`).
 pub const WORKGROUP: u32 = 256;
+/// Quantization scale of the 12-bit entropy summary plane in [`AGGREGATE`], [`MIXING`] and
+/// [`SHADE`] (matches `datashader_core::mixing::ENTROPY_SCALE`).
+pub const ENTROPY_SCALE: u32 = 4095;
 /// Words per cell of the `sum_fixed` accumulator: 96-bit sum, count, +-inf flags.
 pub const SUM_STRIDE: u32 = 5;
 /// `Params::flags` bit: `count` counts non-NaN values instead of points.
@@ -141,16 +163,6 @@ pub fn i32_key_range(lo: i128, hi: i128) -> Option<(u32, u32)> {
     let lo = lo.max(i32::MIN as i128);
     let hi = hi.min(i32::MAX as i128);
     (lo <= hi).then(|| (key_i32(lo as i32), key_i32(hi as i32)))
-}
-
-/// [`SPREAD`] with the present pass writing a storage texture of `format` (a WGSL texel
-/// format such as `bgra8unorm`).
-pub fn spread_for_format(format: &str) -> String {
-    SPREAD.replacen(
-        SPREAD_TEXTURE_DECL,
-        &format!("texture_storage_2d<{format}, write>"),
-        1,
-    )
 }
 
 /// Exponent `k` of the fixed-point sum for values with largest finite `|v| = max` (as f32):
@@ -354,6 +366,7 @@ pub fn js_module() -> String {
     s += "\n";
     for (name, v) in [
         ("WORKGROUP", WORKGROUP as i64),
+        ("ENTROPY_SCALE", ENTROPY_SCALE as i64),
         ("SUM_STRIDE", SUM_STRIDE as i64),
         ("MIX_ENTROPY", MIX_ENTROPY as i64),
         ("MIX_PURITY", MIX_PURITY as i64),

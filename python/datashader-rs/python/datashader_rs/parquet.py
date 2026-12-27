@@ -38,21 +38,22 @@ from ._native import (
     _parquet_codes,
     _parquet_floats,
     _parquet_layout,
-    color_sum,
     mixing,
     partitions,
     server_cell_counts,
-    summary,
 )
 from .server import (
-    COLOR_SUM,
     MIXING,
     AggregateRequest,
     AggregationService,
     CategorySummary,
+    _extract_categories,
     _float_column,
     _offsets,
-    _sums_need_counts,
+    _parse_cell_request,
+    _pixel_request,
+    _summarize,
+    _view_box,
 )
 
 __all__ = [
@@ -87,17 +88,11 @@ def _categories(col) -> tuple[np.ndarray, list[str]] | None:
     if isinstance(col, tuple) and len(col) == 2:
         codes, cats = col
         return np.asarray(codes), [str(c) for c in cats]
-    if hasattr(col, "cat"):
-        col = col.cat
-    if hasattr(col, "codes") and hasattr(col, "categories"):
-        return np.asarray(col.codes), [str(c) for c in col.categories]
-    if hasattr(col, "combine_chunks"):
-        col = col.combine_chunks()
-    if hasattr(col, "indices") and hasattr(col, "dictionary"):
-        idx = col.indices.to_numpy(zero_copy_only=False)
-        idx = np.where(np.isnan(idx), -1, idx) if idx.dtype.kind == "f" else idx
-        return idx, [str(c) for c in col.dictionary.to_pylist()]
-    return None
+    cat = _extract_categories(col)
+    if cat is None:
+        return None
+    codes, cats = cat
+    return codes, [str(c) for c in cats]
 
 
 def _field(name: str, col) -> tuple[tuple[str, str, list[str] | None], Any]:
@@ -130,24 +125,32 @@ def write_parquet(
     names: tuple[str, str] = ("x", "y"),
     row_ids: str | None = "row",
     row_group_rows: int = DEFAULT_GROUP_ROWS,
+    order: str = "hilbert",
 ) -> None:
-    """Writes points to ``path`` as Parquet sorted along a Hilbert curve (see the module).
+    """Writes points to ``path`` as Parquet, by default sorted along a Hilbert curve (see the module).
 
-    ``x`` and ``y`` are read into memory for the sort (float32 stays float32, anything else
-    becomes float64); ``columns`` maps further names to columns of the same length: numbers,
+    ``order="hilbert"`` reorders the rows for 2D views. ``order="none"`` keeps the input order
+    and cuts row groups of ``row_group_rows`` consecutive rows, which is what a 1D series for
+    datashader-bokeh's curve ``source=`` needs: pass ``x`` already sorted ascending.
+
+    ``x`` and ``y`` are read into memory (float32 stays float32, anything else becomes float64,
+    and ``y`` is stored in ``x``'s dtype); ``columns`` maps further names to columns of the same length: numbers,
     or categories as pandas Categoricals, Arrow dictionary arrays or ``(codes, categories)``
     pairs (codes -1 for missing). They are gathered a row group at a time, so they can be
     memory-mapped arrays (``numpy.load(mmap_mode="r")``, `read_ipc` columns) larger than
     memory. ``names`` names the coordinate columns; ``row_ids`` names the column of each
-    point's row in the input (None leaves it out). Points with a NaN or infinite coordinate
-    go last.
+    point's row in the input (None leaves it out). With the Hilbert order, points with a NaN or
+    infinite coordinate go last; ``order="none"`` writes them where they are.
 
-    Row groups hold at most ``row_group_rows`` rows: a quadtree cell of the curve with more
-    points is split among its four children, and consecutive children are merged while they
-    fit (`partitions` with ``aligned=True``), so sparse areas get smaller row groups.
+    Row groups hold at most ``row_group_rows`` rows. With the Hilbert order a quadtree cell of
+    the curve with more points is split among its four children, and consecutive children are
+    merged while they fit (`partitions` with ``aligned=True``), so sparse areas get smaller row
+    groups.
     """
     if row_group_rows < 1:
         raise ValueError(f"row_group_rows must be positive, got {row_group_rows}")
+    if order not in ("hilbert", "none"):
+        raise ValueError(f"order must be 'hilbert' or 'none', got {order!r}")
     x = _float_column(x)
     y = _float_column(y, x.dtype)
     n = len(x)
@@ -170,26 +173,32 @@ def write_parquet(
     if row_ids:
         fields.append((row_ids, "uint32", None))
         getters.append(lambda idx: idx)
-    finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
-    order = RowOrder.hilbert(x, y)
-    # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
-    # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
-    # have bounds that span both and are read for views of either.
-    spans, _ = partitions(order.apply(x), order.apply(y), row_group_rows, aligned=True)
-    order = np.asarray(order.order)
-    meta = {
+    meta: dict[str, Any] = {
         "version": FORMAT_VERSION,
         "x": names[0],
         "y": names[1],
         "row_ids": row_ids,
-        "order": "hilbert",
+        "order": order,
         "row_group_rows": int(row_group_rows),
-        "finite_rows": finite_rows,
     }
+    if order == "hilbert":
+        meta["finite_rows"] = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
+        hilb = RowOrder.hilbert(x, y)
+        # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
+        # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
+        # have bounds that span both and are read for views of either.
+        spans, _ = partitions(hilb.apply(x), hilb.apply(y), row_group_rows, aligned=True)
+        row_order = np.asarray(hilb.order)
+    else:
+        spans = [(s, min(s + row_group_rows, n)) for s in range(0, n, row_group_rows)]
+        row_order = None
     writer = ParquetWriter(os.fspath(path), fields, [(METADATA_KEY, json.dumps(meta))])
     try:
         for start, end in spans:
-            idx = order[int(start) : int(end)]
+            if row_order is not None:
+                idx = row_order[int(start) : int(end)]
+            else:
+                idx = np.arange(int(start), int(end), dtype=np.uint32)
             writer.write_row_group([get(idx) for get in getters])
     finally:
         writer.close()
@@ -208,7 +217,8 @@ class ParquetPoints:
     ``x_name``, ``y_name``, ``row_ids``, ``names``, `dtype`, `categories`, `column_range`,
     ``bounds``, ``group_rows``, ``group_start``, ``row_groups``, ``extent``, `groups_box`,
     `read`, `read_offsets`, `take`, `original_rows` and `batches`. Another reader of row
-    groups (pyarrow's, for compressed files) can stand in for it by providing the same.
+    groups (pyarrow's, for compressed files) can stand in for it by providing the same, and
+    may add `finite_min` to find ``origin="min"`` without reading every row group.
 
     ``file_id`` identifies the mapped file by device, inode, size and modification time
     in nanoseconds at open, so readers can share projections across sessions.
@@ -319,6 +329,19 @@ class ParquetPoints:
             return None
         return float(np.nanmin(f["min"])), float(np.nanmax(f["max"]))
 
+    def finite_min(self, name: str) -> float | None:
+        """The smallest finite value of a float column, or None when it has none.
+
+        Taken from the statistics of each row group whose minimum is finite; groups whose
+        minimum is missing or ``-inf`` are read, since that hides their finite minimum. A
+        ``+inf`` minimum means the group has no finite value.
+        """
+        lo = np.asarray(self._field(name)["min"], dtype=np.float64)
+        known = np.isfinite(lo)
+        m = float(lo[known].min()) if known.any() else np.inf
+        hidden = (np.isnan(lo) | (lo == -np.inf)) & (self.group_rows > 0)
+        return _finite_min_of_groups(self, name, np.flatnonzero(hidden), m)
+
     def _field(self, name: str) -> dict:
         try:
             f = self._fields[name]
@@ -399,8 +422,13 @@ class ParquetPoints:
         """The row group of each file row."""
         return np.searchsorted(self.group_start, np.asarray(rows, np.int64), side="right") - 1
 
-    def take(self, name: str, rows) -> np.ndarray:
-        """The values of a column at file rows, reading only their row groups."""
+    def take(self, name: str, rows, *, batch_rows: int | None = None) -> np.ndarray:
+        """The values of a column at file rows, reading only their row groups.
+
+        When ``batch_rows`` is set, touched row groups are read in batches of at most
+        ``batch_rows`` rows (a single larger group on its own) into an output-sized array so
+        sparse selections across many groups never materialize the full column at once.
+        """
         rows = np.asarray(rows, np.int64)
         if len(rows) == 0:
             return self.read(name, [])[:0]
@@ -408,18 +436,31 @@ class ParquetPoints:
             raise IndexError(f"rows out of range for {self.num_rows} rows")
         group = self.group_of(rows)
         groups, inverse = np.unique(group, return_inverse=True)
-        data = self.read(name, groups)
-        # Position of each group's first row within the concatenation.
-        starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
-        return data[starts[inverse] + rows - self.group_start[group]]
+        if batch_rows is None or int(self.group_rows[groups].sum()) <= batch_rows:
+            data = self.read(name, groups)
+            # Position of each group's first row within the concatenation.
+            starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
+            return data[starts[inverse] + rows - self.group_start[group]]
+        f = self._field(name)
+        dtype = np.int32 if f["type"] == "dictionary" else np.dtype(_DTYPES[f["type"]])
+        out = np.empty(len(rows), dtype=dtype)
+        for batch in self.batches(groups, batch_rows):
+            mask = (group >= batch[0]) & (group <= batch[-1])
+            b_rows = rows[mask]
+            b_group = group[mask]
+            data = self.read(name, batch)
+            starts = np.concatenate([[0], np.cumsum(self.group_rows[batch])[:-1]])
+            pos = np.searchsorted(batch, b_group)
+            out[mask] = data[starts[pos] + b_rows - self.group_start[b_group]]
+        return out
 
-    def original_rows(self, rows) -> np.ndarray:
+    def original_rows(self, rows, *, batch_rows: int | None = None) -> np.ndarray:
         """The input rows (int64) of file rows: their ``row_ids`` values, or the file rows
         themselves when the file has none."""
         rows = np.asarray(rows, np.int64)
         if self.row_ids is None:
             return rows
-        return self.take(self.row_ids, rows).astype(np.int64)
+        return self.take(self.row_ids, rows, batch_rows=batch_rows).astype(np.int64)
 
     def batches(self, groups, max_rows: int) -> Iterator[np.ndarray]:
         """``groups`` in runs of at most ``max_rows`` rows (a larger group on its own)."""
@@ -433,6 +474,21 @@ class ParquetPoints:
             held += n
         if start < len(groups):
             yield groups[start:]
+
+
+def _finite_min_of_groups(points, name, groups, m=np.inf):
+    for g in groups:
+        col = points.read(name, [int(g)])
+        m = min(m, float(np.min(col, where=np.isfinite(col), initial=np.inf)))
+    return m if np.isfinite(m) else None
+
+
+def _finite_min(points, name):
+    """`ParquetPoints.finite_min` of a reader, or of a reader without it from its row groups."""
+    finite_min = getattr(points, "finite_min", None)
+    if finite_min is not None:
+        return finite_min(name)
+    return _finite_min_of_groups(points, name, np.flatnonzero(np.asarray(points.group_rows) > 0))
 
 
 def read_parquet(path, *, x: str | None = None, y: str | None = None) -> ParquetPoints:
@@ -494,6 +550,12 @@ class RowGroupIndex:
         inside = (b[:, 0] >= x0) & (b[:, 1] <= x1) & (b[:, 2] >= y0) & (b[:, 3] <= y1)
         return groups, inside, (x0, x1, y0, y1)
 
+    def _batch_file_rows(self, batch: np.ndarray, hit: np.ndarray) -> np.ndarray:
+        p = self.points
+        first = np.concatenate([[0], np.cumsum(p.group_rows[batch])[:-1]])
+        g = np.searchsorted(first, hit, side="right") - 1
+        return p.group_start[batch][g] + hit - first[g]
+
     def _edge_rows(self, groups, box) -> Iterator[np.ndarray]:
         """File rows inside ``box`` of these row groups, one batch at a time."""
         p = self.points
@@ -502,10 +564,7 @@ class RowGroupIndex:
         for batch in p.batches(groups, self.batch_rows):
             xs, ys = p.read(p.x_name, batch), p.read(p.y_name, batch)
             hit = np.flatnonzero((xs >= x0) & (xs <= x1) & (ys >= y0) & (ys <= y1))
-            starts = np.repeat(p.group_start[batch], p.group_rows[batch])
-            first = np.concatenate([[0], np.cumsum(p.group_rows[batch])[:-1]])
-            local = hit - np.repeat(first, p.group_rows[batch])[hit]
-            yield starts[hit] + local
+            yield self._batch_file_rows(batch, hit)
 
     def count_box(self, x_range, y_range, limit: int | None = None) -> int:
         """Points inside the box; with ``limit``, any count above it once it is passed."""
@@ -546,15 +605,17 @@ class RowGroupIndex:
             xs, ys = p.read(p.x_name, batch), p.read(p.y_name, batch)
             words = SpatialIndex(xs, ys).select_polygon(polygon)
             hit = np.asarray(Selection.from_words(len(xs), words).to_indices(), np.int64)
-            first = np.concatenate([[0], np.cumsum(p.group_rows[batch])[:-1]])
-            g = np.searchsorted(first, hit, side="right") - 1
-            out.append(p.group_start[batch][g] + hit - first[g])
+            out.append(self._batch_file_rows(batch, hit))
         return np.concatenate(out) if out else np.empty(0, np.int64)
 
     def nearest(self, x: float, y: float, k: int = 1, max_dist: float | None = None) -> np.ndarray:
         """The file rows of the ``k`` points nearest to ``(x, y)`` within ``max_dist``,
         nearest first, reading row groups from the nearest bounds out until no farther group
         can hold a nearer point."""
+        if k < 0:
+            raise OverflowError("can't convert negative int to unsigned")
+        if k == 0:
+            return np.empty(0, np.int64)
         p = self.points
         d = _distance_to_boxes(p.bounds, float(x), float(y))
         order = np.argsort(d, kind="stable")
@@ -563,7 +624,7 @@ class RowGroupIndex:
         best_r = np.empty(0, np.int64)
         for g in order:
             kth = best_d[k - 1] if len(best_d) >= k else limit
-            if d[g] > kth or d[g] > limit or not np.isfinite(d[g]):
+            if d[g] > kth or not np.isfinite(d[g]):
                 break
             xs = p.read(p.x_name, [g]).astype(np.float64)
             ys = p.read(p.y_name, [g]).astype(np.float64)
@@ -618,7 +679,8 @@ class ParquetAggregationService(AggregationService):
 
     ``aliases`` maps names that requests use to the file's columns, for clients that name
     the columns differently. The other keywords are `AggregationService`'s; ``origin="min"``
-    takes the minimum from the row group statistics.
+    takes the finite minimum from the row group statistics, reading only the groups whose
+    statistics do not give it (all of them for a reader without `ParquetPoints.finite_min`).
     """
 
     def __init__(
@@ -644,11 +706,9 @@ class ParquetAggregationService(AggregationService):
         if isinstance(origin, str):
             if origin != "min":
                 raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
-            # `data_origin`'s rule: each column's minimum, from its statistics when it has them.
-            ext = p.extent
-            lo = [p.column_range(p.x_name), p.column_range(p.y_name)]
-            lo = [r[0] if r is not None else (ext[2 * i] if ext is not None else 0.0) for i, r in enumerate(lo)]
-            origin = tuple(v if np.isfinite(v) else 0.0 for v in lo)
+            # `data_origin`'s rule: each column's finite minimum, or 0 when it has none.
+            lo = [_finite_min(p, p.x_name), _finite_min(p, p.y_name)]
+            origin = tuple(0.0 if v is None else v for v in lo)
         empty = np.empty(0, dtype)
         super().__init__(
             empty,
@@ -687,7 +747,7 @@ class ParquetAggregationService(AggregationService):
             raise KeyError(f"no categorical column {name!r}")
         return self.points.read(name), self._category_names[name]
 
-    def _resolve(self, reduction: str, column: str | None):
+    def _columns_for(self, reduction: str, column: str | None):
         """``(values column, codes column, ncat)`` a reduction reads, by file column name."""
         column = self.aliases.get(column, column)
         if reduction == "count_cat" or reduction in MIXING:
@@ -726,20 +786,12 @@ class ParquetAggregationService(AggregationService):
         return x, y, v, c
 
     def _view_groups(self, req: AggregateRequest) -> np.ndarray:
-        (x0, x1), (y0, y1) = sorted(req.x_range), sorted(req.y_range)
-        ox, oy = self.origin or (0.0, 0.0)
-
-        def pad(lo, hi, n, o):
-            ulp = np.spacing(np.float32(max(abs(lo - o), abs(hi - o))))
-            return max((hi - lo) / n, 4.0 * float(ulp))
-
-        px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
-        return self.points.groups_box((x0 - px, x1 + px), (y0 - py, y1 + py))
+        return self.points.groups_box(*_view_box(req, self.origin))
 
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         """As `AggregationService.aggregate`; ``mask`` is over file rows."""
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
-        values, codes, ncat = self._resolve(req.reduction, req.column)
+        values, codes, ncat = self._columns_for(req.reduction, req.column)
         groups = self._view_groups(req)
         p = self.points
         if mask is not None:
@@ -782,16 +834,7 @@ class ParquetAggregationService(AggregationService):
         counts = np.ascontiguousarray(acc["count_cat"], dtype=np.uint32)
         if req.reduction in MIXING:
             return mixing(counts, req.reduction)
-        wanted = self._summary_reduction(req, ncat)
-        if wanted == COLOR_SUM:
-            sums = color_sum(counts, req.color_key[:ncat])
-            return counts if _sums_need_counts(sums[0], ncat) else CategorySummary(sums, wanted, ncat)
-        if wanted is not None:
-            return CategorySummary(summary(counts, req.summary), wanted, ncat)
-        return counts
-
-    def _columns_for(self, reduction: str, column: str | None):
-        return self._resolve(reduction, column)
+        return _summarize(counts, req, ncat)
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget):
         """Builds the pyramid a batch of row groups at a time (`PyramidBuilder`)."""
@@ -838,30 +881,15 @@ class ParquetAggregationService(AggregationService):
         if column not in self._category_names:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         ncat = self._category_names[column]
-        x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
-        y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
-        width, height = int(request["width"]), int(request["height"])
-        col, row = int(request["col"]), int(request["row"])
-        px0 = x_range[0] + (x_range[1] - x_range[0]) * col / width
-        py0 = y_range[0] + (y_range[1] - y_range[0]) * row / height
-        pixel = AggregateRequest(
-            x_range=(px0, px0 + (x_range[1] - x_range[0]) / width),
-            y_range=(py0, py0 + (y_range[1] - y_range[0]) / height),
-            width=1,
-            height=1,
-        )
+        x_range, y_range, width, height, col, row = _parse_cell_request(request)
+        pixel = _pixel_request(x_range, y_range, width, height, col, row)
         x, y, _, codes = self._read(self._view_groups(pixel), None, column)
         counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
 
     def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """See `AggregationService.nearest_rows`; ``rows`` are input rows."""
-        rows = self._index.nearest(
-            float(request["x"]),
-            float(request["y"]),
-            int(request.get("k", 1)),
-            request.get("max_dist"),
-        )
+        rows = self._nearest(request)
         p = self.points
         readable = {p.x_name, p.y_name, *self._value_names, *self._category_names}
         alias = {"x": p.x_name, "y": p.y_name, **self.aliases}

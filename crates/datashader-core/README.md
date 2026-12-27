@@ -17,6 +17,8 @@ let means: &[f64] = grid.data.as_f64().unwrap(); // row-major, NaN where empty
 
 The `shade` and `spread` modules turn aggregates into images like datashader's `tf.shade` (linear, log, cbrt and eq_hist with colormaps or alpha ramps, and categorical colour mixing), `tf.spread`, `tf.dynspread` and `tf.set_background`, following numpy's arithmetic so the pixels match datashader's.
 
+The `downsample` module provides 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax_lttb`) over ascending `f32`/`f64` `x` (or implicit `0..n`) and `y`, with binary-search `x_range` slicing, NaN-gap preservation, `lttb` matching HoloViews' NumPy `_lttb` and the other three matching tsdownsample apart from two documented boundary rules, full-slice sortedness validation (`SortedSlice` to validate once across repeated zooms) and rayon parallelism for `minmax`, `m4` and `minmax_lttb`.
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.

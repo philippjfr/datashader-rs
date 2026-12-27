@@ -67,6 +67,10 @@ For a single large column, [zoomable histograms](python/datashader-bokeh/README.
 recompute the bars over the visible x range. Try the [Panel example](examples/holoviews/histogram.py)
 with `pixi run panel serve examples/holoviews/histogram.py`.
 
+For large 1D time series, [server-downsampled curves](python/datashader-bokeh/README.md#server-downsampled-curves)
+keep `hv.Curve` as a real Bokeh line using LTTB, MinMax, M4 and MinMaxLTTB on every zoom and pan.
+Try the [Panel example](examples/holoviews/curve.py) with `pixi run panel serve examples/holoviews/curve.py`.
+
 ## Browser requirements
 
 WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Without it, datashader-js and datashader-bokeh run on the CPU, in WebAssembly where the WASM backend is loaded and in plain JavaScript otherwise, which needs only ES2022. Points per column are capped by the adapter's storage buffer size, commonly 32M to 1G points.

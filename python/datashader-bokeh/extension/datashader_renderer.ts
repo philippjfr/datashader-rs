@@ -5,12 +5,15 @@ import type {Aggregate, How, Points, Reduction, ShadeOptions} from "@holoviz/dat
 import "@holoviz/datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
+import type {PlotView} from "@bokehjs/models/plots/plot"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {GlyphRenderer, GlyphRendererView} from "@bokehjs/models/renderers/glyph_renderer"
+import type {Glyph} from "@bokehjs/models/glyphs/glyph"
 import {auto_ranged} from "@bokehjs/models/ranges/data_range1d"
 import type {Context2d} from "@bokehjs/core/util/canvas"
 import type {Color, Dict, Rect} from "@bokehjs/core/types"
 import {color2css, color2hexrgb, color2rgba} from "@bokehjs/core/util/color"
+import {ndarray} from "@bokehjs/core/util/ndarray"
 import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
@@ -19,12 +22,13 @@ import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 import type {PointGeometry} from "@bokehjs/core/geometry"
 import type {Fill, Line} from "@bokehjs/core/visuals"
 
-import {bar_layout, bin_plan, stale_response, y_extent} from "./histogram"
+import {REQUEST_DEBOUNCE_MS, bar_layout, bin_plan, stale_response, y_extent} from "./histogram"
 import type {Bars} from "./histogram"
 import {LogScale} from "@bokehjs/models/scales/log_scale"
 import {ordered_box, simplify_polygon, tap_bin} from "./selection_geometry"
 import type {SelectionReport} from "./selection_geometry"
 import {FrameBudget, MIN_CAP_GAIN, min_cap} from "./frame_budget"
+import {bin_rows, colormap_lut, density_alpha, density_levels, overlap, overlap_of, quantise_alpha} from "./points_density"
 import type {Stage} from "./frame_budget"
 import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
@@ -122,9 +126,35 @@ export type RenderStats = {
   points_rows: number
   points_pass_ms: number | null
   points_switch_ms: number | null
+  // The markers' density alpha for the last view (a factor on the glyph's own, null when off),
+  // the overlap it came from, and the ms of the pass that found it and the density colours.
+  points_alpha: number | null
+  points_overlap: number | null
+  points_density_ms: number | null
 }
 
+// The user's alpha of one property of a glyph and the one this view set on it last.
+type AlphaBase = {base: number, set: number}
+const ALPHA_PROPS = ["fill_alpha", "line_alpha"] as const
+// The column of the markers' density colours in the source of points_renderer, which the
+// browser fills; the glyph's colours point at it while they are on.
+const DENSITY_COLOR = "__ds_density_color"
+const COLOR_PROPS = ["fill_color", "line_color"] as const
+// A colour property's spec, as the glyph holds it.
+type ColorValue = {value?: unknown, field?: string, transform?: unknown}
+type PointsDensity = {alpha: number | null, selected_alpha: number | null, colors: Uint32Array | null}
+
 type StageTrace = {id: number, first_ms: number | null, exact_ms: number | null}
+type Sent = {
+  t: number
+  xr: [number, number]
+  yr: [number, number]
+  trace: StageTrace
+  colors: ds.RGB[] | null
+  wire_base: string
+  decoded_bpp: number
+  stage: Stage
+}
 
 export class DatashaderRendererView extends RendererView implements Record<typeof auto_ranged, true> {
   declare model: DatashaderRenderer
@@ -140,6 +170,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     link_mbps: null, frame_caps: {move: null, rest: null},
     client_size: null, client_limit: null,
     points_switches: 0, points_fills: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
+    points_alpha: null, points_overlap: null, points_density_ms: null,
   }
 
   busy = false
@@ -166,6 +197,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // The last aggregate is kept so that style changes re-shade it without aggregating again.
   private aggregate: Aggregate | null = null
   private histogram: Awaited<ReturnType<typeof ds.uploadHistogram>> | null = null
+  private histogram_ncat = 1
+  private histogram_names: string[] | null = null
   private bars: Bars | null = null
   private bar_extent: {start: number, end: number} | null = null
   private agg_key: string | null = null
@@ -187,8 +220,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private overview: (Frame & {key: string}) | null = null
   private overview_gen = 0
   // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
-  private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace,
-    colors: ds.RGB[] | null, wire_base: string, decoded_bpp: number, stage: Stage}>()
+  private readonly sent = new Map<number, Sent>()
   private last_key: string | null = null
   private _bounds: Rect | null = null
   // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
@@ -272,6 +304,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private points_fill_key: string | null = null
   // The box the shown rows cover: it holds no other rows.
   private points_box: Region | null = null
+  // The glyphs of points_renderer whose alphas the density alpha changed, to restore them.
+  private readonly alpha_bases = new Map<Glyph, Map<string, AlphaBase>>()
+  // The colours the density colours replaced, per glyph of points_renderer, to restore them.
+  private readonly color_bases = new Map<Glyph, Map<string, ColorValue>>()
+  private lut_cache: {key: string, lut: Uint32Array} | null = null
   private switch_t0: number | null = null
 
   override connect_signals(): void {
@@ -294,8 +331,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
-    for (const prop of [pr.points_renderer, pr.points_threshold]) {
+    for (const prop of [pr.points_renderer, pr.points_threshold, pr.points_density_alpha, pr.points_density_color]) {
       this.connect(prop.change, () => {
+        if (prop === pr.points_renderer) {
+          this.restore_points_density()
+        }
         this.last_key = null
         this.points_box = null
         this.request_paint()
@@ -541,9 +581,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.drop_handoff()
     if (local) {
       // The server's aggregate answers hover until the first local frame.
-      this.handoff = this.aggregate
-      this.aggregate = null
-      this.agg_key = null
+      this.hand_off()
       if (this.points != null && this.model.active_backend != this.points.backend) {
         this.model.active_backend = this.points.backend
       }
@@ -552,15 +590,31 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
-  private aggregation_changed(): void {
-    this.drop_overview()
-    this.local = false
-    this.local_index.invalidate()
+  private cancel_queries(): void {
     this.selections.cancel()
     this.taps.cancel()
     this.hovers.cancel()
     this.cell_hovers.cancel()
     this.cancel_request()
+  }
+
+  private drop_points(): void {
+    this.points?.destroy()
+    this.points = null
+    this.resident = null
+  }
+
+  private hand_off(): void {
+    this.handoff = this.aggregate
+    this.aggregate = null
+    this.agg_key = null
+  }
+
+  private aggregation_changed(): void {
+    this.drop_overview()
+    this.local = false
+    this.local_index.invalidate()
+    this.cancel_queries()
     this.request_key = null
     this.drop_handoff()
     if (this.server) {
@@ -568,9 +622,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     } else {
       // The last frame stays on screen until the first client frame replaces it; its aggregate
       // keeps answering hover meanwhile.
-      this.handoff = this.aggregate
-      this.aggregate = null
-      this.agg_key = null
+      this.hand_off()
       // Rows streamed in server mode are uploaded at once; only later streams grow the buffers.
       this.streams = []
       this.streaming = false
@@ -579,10 +631,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.server) {
       this.histogram?.destroy()
       this.histogram = null
+      this.histogram_names = null
       // Resident points are not used in server mode; free them, and upload again on return.
-      this.points?.destroy()
-      this.points = null
-      this.resident = null
+      this.drop_points()
     }
     this.data_changed()
   }
@@ -607,9 +658,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     if (this.server && !this.busy && this.points != null) {
       // New rows for a resident region: the old ones are not drawn again.
-      this.points.destroy()
-      this.points = null
-      this.resident = null
+      this.drop_points()
     }
     this.local_index.invalidate()
     this.data_dirty = true
@@ -636,27 +685,18 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private column(name: string): Float32Array | Float64Array {
-    const col = this.model.source.get_column(name)
-    if (col == null) {
-      throw new Error(`DatashaderRenderer: the source has no column '${name}'`)
-    }
-    return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
+    return float_column(this.model.source, name)
   }
 
-  // Integer codes and the number of categories. Python sends codes; string columns (from a
-  // JS-side change or a stream of names) are mapped through `categories`.
-  private category_codes(): {codes: CategoryCodes, ncat: number} {
+  // Integer codes, category count and names. Python sends codes; string columns (from a
+  // JS-side change or a stream of names) are mapped through `categories` (or sorted labels).
+  private category_codes(): {codes: CategoryCodes, ncat: number, names: string[] | null} {
     const {category, categories} = this.model
     const col = category == null ? null : this.model.source.get_column(category)
     if (col == null) {
       throw new Error(`DatashaderRenderer: the source has no category column '${category}'`)
     }
-    if (col.length > 0 && typeof col[0] == "string" && categories == null) {
-      const names = [...new Set(Array.from(col as ArrayLike<string>))].sort()
-      return {codes: to_codes(col, names), ncat: Math.max(names.length, 1)}
-    }
-    const codes = to_codes(col, categories)
-    return {codes, ncat: Math.max(categories?.length ?? max_code(codes) + 1, 1)}
+    return category_column(col, categories)
   }
 
   // The cell of the kept aggregate under screen point (sx, sy). The aggregate is the one drawn
@@ -996,7 +1036,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const i = Math.min(bins-1, Math.floor((x-xr[0])/step))
     const counts = Array.from({length: ncat}, (_, j) => data[i*ncat+j])
     const end = i == bins-1 ? xr[1]+"]" : (xr[0]+(i+1)*step)+")"
-    return {x, i, counts, interval: "["+(xr[0]+i*step)+", "+end}
+    const names = this.model.category == null
+      ? null
+      : (this.model.categories ?? bars.names ?? Array.from({length: ncat}, (_, j) => String(j)))
+    return {x, i, counts, names, interval: "["+(xr[0]+i*step)+", "+end}
   }
 
   private paint_histogram(ctx: Context2d): void {
@@ -1037,7 +1080,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {bins, ncat} = bars
     const {cmap} = this.shade_options()
     const palette = typeof cmap == "string" ? ds.CMAPS[cmap] : cmap
-    const colors = model.category != null ? this.color_key_rgb(ncat) : [palette?.[Math.floor(palette.length*0.65)]]
+    const colors = model.category != null ? this.color_key_rgb(ncat, model.categories ?? bars.names ?? null) : [palette?.[Math.floor(palette.length*0.65)]]
     const dx = (bars.xr[1]-bars.xr[0])/bins
     ctx.save()
     ctx.globalAlpha = model.alpha/255
@@ -1071,17 +1114,22 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.busy = true
     const {model} = this
     try {
-      const ncat = model.categories?.length ?? 1
       if (this.data_dirty || this.histogram == null) {
         this.histogram?.destroy()
         this.histogram = null
+        this.histogram_names = null
         this.data_dirty = false
-        const categories = model.category == null ? null : Int32Array.from(this.category_codes().codes)
+        const cat = model.category == null ? null : this.category_codes()
+        const ncat = cat?.ncat ?? 1
+        const names = cat?.names ?? null
+        const categories = cat == null ? null : Int32Array.from(cat.codes)
         const weights = model.values == null ? null : Float64Array.from(this.column(model.values))
         const backend = this.fallback_pending ? "wasm" : this.backend
         const h = await ds.uploadHistogram(this.column(model.x), {backend, categories, ncat, weights})
         if (this.torn_down || this.server) { h.destroy(); return }
         this.histogram = h
+        this.histogram_ncat = ncat
+        this.histogram_names = names
         this.gpu = h.backend == "webgpu"
         model.active_backend = h.backend
         this.stats.uploads++
@@ -1092,7 +1140,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.stats.stale++
         return
       }
-      this.bars = {xr, bins, data, ncat}
+      this.bars = {xr, bins, data, ncat: this.histogram_ncat, names: this.histogram_names}
       this.stats.aggregations++
       this.stats.frames++
       this.last_key = key
@@ -1295,11 +1343,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const {agg, values, category, categories} = this.model
     const view_key = JSON.stringify([view.xr, view.yr, view.w, view.h])
-    const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
+    const {server_color_sum_categories} = this.model
     const ncat = categories?.length ?? 0
     const counts = this.model.highlight_predicates != null
     const color_key = !this.model.histogram && !counts && this.offers_color_sums() &&
-      uses_color_sums(ncat, view.w, view.h, max_server_pixels, max_server_bytes, server_color_sum_categories)
+      uses_color_sums(ncat, server_color_sum_categories)
       ? this.color_key_rgb(ncat) : null
     const sums = color_key != null
     const summary = sums ? "color_sum" : !counts && this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
@@ -1404,10 +1452,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // The categories' colours as [r, g, b], what a colour-sum frame is summed with; null for a
   // color_key that does not name every category, which shading reports.
-  private color_key_rgb(ncat: number): ds.RGB[] | null {
+  private color_key_rgb(ncat: number, names: string[] | null = null): ds.RGB[] | null {
     const {colorKey, categoryNames} = this.shade_options()
     try {
-      return ds.resolveColorKey(colorKey ?? null, ncat, categoryNames ?? this.model.categories)
+      return ds.resolveColorKey(colorKey ?? null, ncat, names ?? categoryNames ?? this.model.categories)
     } catch {
       return null
     }
@@ -1567,7 +1615,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
       const aggregate = await ds.aggregateFromWire(buf, {worker: true, colors})
       if (aggregate.agg == "color_sum") {
-        aggregate.cellCounts = async (col, row) => await this.server_cell_counts(aggregate, col, row) as Uint32Array
+        // server_cell_counts falls back to the pixel total on timeout; Aggregate.readCell
+        // accepts either result while keeping the published cellCounts typedef as Uint32Array.
+        const target: {cellCounts?: ((col: number, row: number) => Promise<Uint32Array | number>) | null} = aggregate
+        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row)
       }
       this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
@@ -1587,7 +1638,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.stats.responses++
       if (this.model.histogram && aggregate.data != null) {
         const {width: bins, xRange: xr, yRange: yr, data} = aggregate
-        this.bars = {xr, bins, data, ncat: this.model.categories?.length ?? 1}
+        const ncat = aggregate.ncat > 0 ? aggregate.ncat : Math.max(1, Math.floor(aggregate.height / 2))
+        this.bars = {xr, bins, data, ncat, names: this.model.categories}
         this.stats.frames++
         this.note_drawn({xr, yr}, id)
       }
@@ -1604,8 +1656,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // time on the link with the answer time the server set in aggregate_timing just before it, and
   // for an exact frame (not a preview) its wire bytes per pixel. A frame without its answer time
   // (a push, an answer sent again after the request's exact frame was drawn) is only noted.
-  private time_frame(buf: ArrayBuffer, header_id: bigint, sent: {t: number, xr: [number, number],
-      yr: [number, number], wire_base: string, decoded_bpp: number, stage: Stage} | null, arrived: number): void {
+  private time_frame(buf: ArrayBuffer, header_id: bigint, sent: Sent | null, arrived: number): void {
     const dv = buf.byteLength >= 96 ? new DataView(buf) : null
     const timing = this.model.aggregate_timing
     const field = (name: string): unknown => timing instanceof Map ? timing.get(name) : timing?.[name]
@@ -1638,10 +1689,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private count_received_rows(): void {
     const id = this.rows_answer
     this.rows_answer = null
-    if (this.model.aggregation == "server") {
-      this.budget.link.note(performance.now())
+    if (this.model.aggregation != "server") {
+      return
     }
-    if (id == null || this.model.aggregation != "server") {
+    this.budget.link.note(performance.now())
+    if (id == null) {
       return
     }
     let bytes = 0
@@ -1717,9 +1769,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.fallback_pending = true
     this.gpu_frame_failed = true
-    this.points?.destroy()
-    this.points = null
-    this.resident = null
+    this.drop_points()
     if (this.server) {
       this.drop_gpu_frame()
       this.drop_sel_aggs()
@@ -2041,9 +2091,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!this.server) {
       this.drop_aggregate()
     }
-    this.points?.destroy()
-    this.points = null
-    this.resident = null
+    this.drop_points()
     this.data_dirty = false
     const x = this.column(model.x)
     const n = x.length
@@ -2149,11 +2197,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private slice(name: string, start: number, end: number): ArrayLike<number> {
-    const col = this.model.source.get_column(name)
-    if (col == null) {
-      throw new Error(`DatashaderRenderer: the source has no column '${name}'`)
-    }
-    return rows(col, start, end) as ArrayLike<number>
+    return rows(raw_column(this.model.source, name), start, end) as ArrayLike<number>
   }
 
   private slice_codes(start: number, end: number): CategoryCodes | null {
@@ -2229,7 +2273,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return found
   }
 
-  private show_points(rows: Int32Array, box: Region, started: number): void {
+  private show_points(rows: Int32Array, box: Region, view: View, size: [number, number], started: number): void {
     const target = this.points_source()!
     if (this.points_filled != null && this.points_filled !== target) {
       this.fill_points(this.points_filled, null)
@@ -2240,14 +2284,261 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.switch_t0 = started
     }
     const fill_key = JSON.stringify([target.id, this.selection_style_key()])
-    if (this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows)) {
+    const refill = !(this.points_filled === target && fill_key == this.points_fill_key && same_rows(this.points_shown, rows))
+    // The selected positions among `rows`: a refill selects them anew, otherwise the markers
+    // hold them (without the sentinel past the rows).
+    const selected = refill ? this.points_selection(rows) :
+      Array.from(target.selected.indices).filter((j) => j < rows.length)
+    // For every view, not once per fill: the shown rows are kept while zooming inside their box,
+    // and how much the markers overlap changes with the zoom.
+    const density = this.points_density(rows, view, size, selected)
+    if (refill) {
+      this.points_shown = rows
+      this.points_box = box
+      this.points_fill_key = fill_key
+      this.stats.points_rows = rows.length
+      this.fill_points(target, rows, density?.colors ?? null, selected)
+    }
+    this.apply_points_density(target, density, refill)
+  }
+
+  // How the markers show the density the image showed (points_density.ts), for the view: an
+  // alpha that fades them by how much they overlap in its dense parts, the alpha of the
+  // selected markers' own overlap (at least that of all, so they stay emphasised), and for a
+  // count aggregate a colour per marker, the one the image would have around it. Null when
+  // neither is on.
+  private points_density(rows: Int32Array, view: View, size: [number, number],
+                         selected: ArrayLike<number> | null): PointsDensity | null {
+    const renderer = this.model.points_renderer
+    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    const {model} = this
+    const stops = this.density_stops(gv)
+    if (gv == null || (!model.points_density_alpha && stops == null)) {
+      this.stats.points_alpha = this.stats.points_overlap = this.stats.points_density_ms = null
+      return null
+    }
+    const t0 = performance.now()
+    const {bbox} = this.plot_view.frame
+    const {x_scale, y_scale} = this.coordinates
+    const grid = {
+      width: bbox.width, height: bbox.height, marker: marker_size(gv), xr: view.xr, yr: view.yr,
+      log_x: x_scale instanceof LogScale, log_y: y_scale instanceof LogScale,
+      pixels: stops != null ? size : undefined,
+    }
+    const x = this.column(model.x), y = this.column(model.y)
+    const binned = bin_rows(x, y, rows, grid)
+    let alpha: number | null = null, selected_alpha: number | null = null, k: number | null = null
+    if (model.points_density_alpha) {
+      k = overlap_of(binned)
+      alpha = quantise_alpha(density_alpha(k))
+      selected_alpha = selected == null || selected.length == 0 ? alpha :
+        Math.max(alpha, quantise_alpha(density_alpha(overlap(x, y, rows, grid, selected).k)))
+    }
+    let colors: Uint32Array | null = null
+    if (stops != null) {
+      const how = model.how
+      const levels = density_levels(binned, (agg) => ds.normalize(agg, how))
+      const lut = this.density_lut(stops)
+      colors = new Uint32Array(levels.length)
+      for (let j = 0; j < levels.length; j++) {
+        colors[j] = lut[levels[j]]
+      }
+    }
+    this.stats.points_alpha = alpha
+    this.stats.points_overlap = k
+    this.stats.points_density_ms = performance.now() - t0
+    return {alpha, selected_alpha, colors}
+  }
+
+  // The colormap stops the markers are coloured with by their local count, or null to keep the
+  // glyph's colours: only for a count aggregate, and only while the glyph has one colour of its
+  // own (the default one; a colour the user picked turns points_density_color off in Python).
+  private density_stops(gv: GlyphRendererView | null): ArrayLike<ArrayLike<number>> | null {
+    const {model} = this
+    if (gv == null || !model.points_density_color || model.agg != "count") {
+      return null
+    }
+    if (this.base_color(gv.model.glyph) == null) {
+      return null
+    }
+    const {cmap} = model
+    return typeof cmap == "string" ? ds.CMAPS[cmap] ?? null :
+      cmap.length == 0 ? null : cmap.map((c) => color2rgba(c).slice(0, 3))
+  }
+
+  private density_lut(stops: ArrayLike<ArrayLike<number>>): Uint32Array {
+    const key = JSON.stringify(Array.from(stops, (s) => Array.from(s)))
+    if (this.lut_cache?.key != key) {
+      this.lut_cache = {key, lut: colormap_lut(stops)}
+    }
+    return this.lut_cache.lut
+  }
+
+  // Sets what points_density found on the glyphs of points_renderer, silently, and updates only
+  // their visuals: a change event would send the browser's values to the server and make Bokeh
+  // set the glyphs' data again. The hover glyph keeps the user's alpha and colour. `filled` says
+  // the colours came with new rows.
+  private apply_points_density(target: ColumnDataSource, density: PointsDensity | null, filled: boolean): void {
+    const renderer = this.model.points_renderer
+    const gv = renderer != null ? this.plot_view.views.find_one(renderer) : null
+    if (gv == null) {
+      this.restore_points_density()
       return
     }
-    this.points_shown = rows
-    this.points_box = box
-    this.points_fill_key = fill_key
-    this.stats.points_rows = rows.length
-    this.fill_points(target, rows)
+    const alpha = density?.alpha ?? null
+    const selected_alpha = density?.selected_alpha ?? null
+    let changed = false
+    for (const [glyph, factor] of [
+      [gv.glyph, alpha], [gv.nonselection_glyph, alpha], [gv.muted_glyph, alpha], [gv.selection_glyph, selected_alpha],
+    ] as const) {
+      changed = this.scale_alpha(glyph.model, factor) || changed
+    }
+    const colors = density?.colors ?? null
+    if (colors != null && !filled) {
+      changed = this.set_density_colors(target, colors) || changed
+    }
+    changed = this.swap_colors(gv, colors != null) || changed
+    if (changed) {
+      void gv.set_visuals().then(() => gv.request_paint())
+    }
+  }
+
+  // Replaces the markers' colour column with `colors` (one per shown row) unless it holds them
+  // already, without a change event, and says whether it did.
+  private set_density_colors(target: ColumnDataSource, colors: Uint32Array): boolean {
+    const n = target.get_length() ?? 0
+    const current = target.get_column(DENSITY_COLOR) as ArrayLike<number> | null
+    if (current != null && current.length == n && colors.every((c, j) => current[j] == c)) {
+      return false
+    }
+    target.set(DENSITY_COLOR, color_column(colors, n))
+    return true
+  }
+
+  // Points the colours of the glyphs of points_renderer that are the glyph's own colour at the
+  // markers' colour column (`on`), or back to that colour, and says whether any changed. A
+  // colour other than the column was set by the user (or Python) since, and becomes the user's.
+  private swap_colors(gv: GlyphRendererView, on: boolean): boolean {
+    const own = on ? this.base_color(gv.model.glyph) : null
+    let changed = false
+    for (const view of [gv.glyph, gv.nonselection_glyph, gv.muted_glyph, gv.selection_glyph]) {
+      const glyph = view.model
+      let bases = this.color_bases.get(glyph)
+      const attrs: Dict<unknown> = {}
+      for (const attr of COLOR_PROPS) {
+        if (!(attr in glyph.properties)) {
+          continue
+        }
+        const current = glyph.property(attr).get_value() as ColorValue | null
+        const density = is_density_color(current)
+        if (!density) {
+          bases?.delete(attr)
+        }
+        const base = density ? bases?.get(attr) : current
+        const want = own != null && base != null && same_color(base, own)
+        if (want && !density) {
+          bases ??= new Map()
+          bases.set(attr, current!)
+          this.color_bases.set(glyph, bases)
+          attrs[attr] = {field: DENSITY_COLOR}
+        } else if (!want && density && base !== undefined) {
+          bases?.delete(attr)
+          attrs[attr] = base
+        }
+      }
+      if (bases != null && bases.size == 0) {
+        this.color_bases.delete(glyph)
+      }
+      if (Object.keys(attrs).length > 0) {
+        glyph.setv(attrs, {silent: true})
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  // The single colour of `glyph`'s fill, the user's, or null for colours per marker.
+  private base_color(glyph: Glyph): ColorValue | null {
+    if (!("fill_color" in glyph.properties)) {
+      return null
+    }
+    const current = glyph.property("fill_color").get_value() as ColorValue | null
+    const base = is_density_color(current) ? this.color_bases.get(glyph)?.get("fill_color") ?? null : current
+    return base != null && "value" in base && base.transform == null ? base : null
+  }
+
+  // Sets the fill and line alphas of `glyph` to the user's times `factor`, or back to the user's
+  // with null, and says whether any changed. A numeric alpha other than the one set here last
+  // was set by the user (or Python) since, and becomes the user's.
+  private scale_alpha(glyph: Glyph, factor: number | null): boolean {
+    let bases = this.alpha_bases.get(glyph)
+    const attrs: Dict<number> = {}
+    for (const attr of ALPHA_PROPS) {
+      // A field, an expression or a transform is the user's alpha per marker: left alone.
+      const current = spec_number(glyph, attr)
+      if (current == null) {
+        bases?.delete(attr)
+        continue
+      }
+      let entry = bases?.get(attr)
+      if (entry == null || entry.set != current) {
+        entry = {base: current, set: current}
+      }
+      const want = factor == null ? entry.base : entry.base*factor
+      if (want != current) {
+        attrs[attr] = want
+        entry.set = want
+      }
+      if (factor == null) {
+        bases?.delete(attr)
+      } else {
+        bases ??= new Map()
+        bases.set(attr, entry)
+        this.alpha_bases.set(glyph, bases)
+      }
+    }
+    if (bases != null && bases.size == 0) {
+      this.alpha_bases.delete(glyph)
+    }
+    if (Object.keys(attrs).length == 0) {
+      return false
+    }
+    glyph.setv(attrs, {silent: true})
+    return true
+  }
+
+  // Gives the glyphs of points_renderer their user's colours back, without updating their
+  // visuals, and says whether any changed.
+  private restore_colors(): boolean {
+    let changed = false
+    for (const [glyph, bases] of this.color_bases) {
+      const attrs: Dict<unknown> = {}
+      for (const [attr, base] of bases) {
+        if (is_density_color(glyph.property(attr).get_value() as ColorValue | null)) {
+          attrs[attr] = base
+        }
+      }
+      if (Object.keys(attrs).length > 0) {
+        glyph.setv(attrs, {silent: true})
+        changed = true
+      }
+    }
+    this.color_bases.clear()
+    return changed
+  }
+
+  // Gives the glyphs the density alpha and colour changed their user's alphas and colours back.
+  private restore_points_density(): void {
+    let changed = this.restore_colors()
+    for (const glyph of [...this.alpha_bases.keys()]) {
+      changed = this.scale_alpha(glyph, null) || changed
+    }
+    this.alpha_bases.clear()
+    const renderer = this.model.points_renderer
+    const gv = changed && renderer != null && !this.torn_down ? this.plot_view.views.find_one(renderer) : null
+    if (gv != null) {
+      void gv.set_visuals().then(() => gv.request_paint())
+    }
   }
 
   // Back to the image once the frame that replaces the markers is ready (`started` is when its
@@ -2262,16 +2553,18 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.points_mode = false
     this.points_shown = null
     this.points_box = null
+    this.restore_points_density()
     this.stats.points_switches++
     this.stats.points_rows = 0
     this.switch_t0 = started
   }
 
   // Copies `rows` of every column of the source into `target`, with the selected ones as its
-  // selection; null empties it. Not synced: the rows follow the view, and Python has them.
-  private fill_points(target: ColumnDataSource, rows: Int32Array | null): void {
+  // selection and `colors` as the density colours; null empties it. Not synced: the rows follow
+  // the view, and Python has them.
+  private fill_points(target: ColumnDataSource, rows: Int32Array | null, colors: Uint32Array | null = null,
+                      selected: number[] | null = this.points_selection(rows)): void {
     const {source} = this.model
-    const selected = this.points_selection(rows)
     // Bokeh draws an empty selection as no selection. When none of the markers is selected, one
     // more row with NaN coordinates, which is never drawn, is selected so that every marker is
     // drawn as not selected.
@@ -2298,6 +2591,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           data[name] = coords
         }
       }
+    }
+    if (colors != null && rows != null) {
+      data[DENSITY_COLOR] = color_column(colors, taken.length)
+    } else {
+      // Before the glyphs read the new data, which has no colour column (the data change
+      // updates their visuals).
+      this.restore_colors()
     }
     this.points_filled = rows == null ? null : target
     if (rows != null) {
@@ -2338,7 +2638,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return col != null && col.length == (this.model.source.get_length() ?? 0) ? col as ArrayLike<number> : null
   }
 
-  // Not `render`, which DOMView already defines.
   // Client mode: the aggregate size for the view, its device pixels shrunk with their aspect
   // only as far as needed for `parts` aggregates to fit in max_client_bytes together (a shown
   // selection keeps three: all rows, selected and unselected) and, on WebGPU, for each to fit
@@ -2366,6 +2665,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return canvas
   }
 
+  // Not `render`, which DOMView already defines.
   private async ds_render(view: View, key: string): Promise<void> {
     this.busy = true
     const started = performance.now()
@@ -2383,7 +2683,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         if (model.show_selection && model.highlight_predicates?.length) {
           await this.matching(model.highlight_predicates)
         }
-        this.show_points(shown.rows, shown.box, started)
+        this.show_points(shown.rows, shown.box, view, size!, started)
         // The markers need no aggregate, and DatashaderHoverTool reads their rows instead.
         if (this.agg_key != agg_key) {
           this.drop_aggregate()
@@ -2442,18 +2742,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       } else if (this.sel_aggs != null) {
         const {selected, unselected} = this.sel_aggs
         for (const a of [selected, unselected]) {
-          const ctx = (a.gpu as unknown as {ctx?: {lost: unknown, generation: number}} | null)?.ctx
-          if (a.isGpu && ctx?.lost != null) {
-            throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
-          }
+          throw_if_lost(a)
         }
         bitmap = await this.shade_selection(selected, unselected, opts)
       } else if (aggregate.isGpu) {
-        const {ctx} = aggregate.gpu as unknown as {ctx: {lost: unknown, generation: number}}
-        if (ctx.lost != null) {
-          // A frame that was aggregated just before the loss landed after it.
-          throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
-        }
+        // A frame that was aggregated just before the loss landed after it.
+        throw_if_lost(aggregate)
         // Shade straight onto a WebGPU canvas, then snapshot it: the next frame overwrites the
         // canvas, and the snapshot can be redrawn stretched while that frame is in flight.
         const target = this.gpu_canvas
@@ -2501,11 +2795,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.torn_down = true
     this.histogram?.destroy()
     this.local_index.invalidate()
-    this.selections.cancel()
-    this.taps.cancel()
-    this.hovers.cancel()
-    this.cell_hovers.cancel()
-    this.cancel_request()
+    this.cancel_queries()
     if (this.received_timer != null) {
       clearTimeout(this.received_timer)
     }
@@ -2522,11 +2812,90 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 }
 
 const MAX_LOSSES = 3
+// Bokeh's default marker size, for a glyph whose size is not a single number of pixels.
+const DEFAULT_MARKER_SIZE = 4
+
+function throw_if_lost(agg: Aggregate): void {
+  const ctx = (agg.gpu as unknown as {ctx?: {lost: unknown, generation: number}} | null)?.ctx
+  if (agg.isGpu && ctx?.lost != null) {
+    throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
+  }
+}
+
+export function plot_datashader_renderers(plot_view: PlotView): DatashaderRenderer[] {
+  return plot_view.model.renderers.filter((r): r is DatashaderRenderer => r instanceof DatashaderRenderer)
+}
+
+function raw_column(source: ColumnDataSource, name: string, prefix = "DatashaderRenderer"): Arrayable<unknown> {
+  const col = source.get_column(name)
+  if (col == null) {
+    throw new Error(`${prefix}: the source has no column '${name}'`)
+  }
+  return col
+}
+
+export function float_column(source: ColumnDataSource, name: string, prefix = "DatashaderRenderer"): Float32Array | Float64Array {
+  const col = raw_column(source, name, prefix)
+  return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
+}
+
+export function category_column(col: ArrayLike<unknown>, names: string[] | null): {codes: CategoryCodes, ncat: number, names: string[] | null} {
+  let given = names
+  if (given == null && col.length > 0 && typeof col[0] == "string") {
+    given = [...new Set(Array.from(col as ArrayLike<string>))].sort()
+  }
+  const codes = to_codes(col, given)
+  const ncat = Math.max(given?.length ?? max_code(codes) + 1, 1)
+  return {codes, ncat, names: given}
+}
+
+function is_density_color(spec: ColorValue | null): boolean {
+  return spec != null && spec.field == DENSITY_COLOR
+}
+
+function same_color(a: ColorValue, b: ColorValue): boolean {
+  return a.transform == null && b.transform == null && "value" in a && "value" in b &&
+    JSON.stringify(a.value) == JSON.stringify(b.value)
+}
+
+// The packed colours `colors` as a column of `n` rows (a fill's never drawn sentinel row past
+// them takes the first colour), in the form Bokeh reads without converting each colour.
+function color_column(colors: Uint32Array, n: number): Arrayable<number> {
+  const column = new Uint32Array(n)
+  column.set(colors.subarray(0, n))
+  if (n > colors.length && colors.length > 0) {
+    column.fill(colors[0], colors.length)
+  }
+  return ndarray(column, {dtype: "uint32", shape: [n]})
+}
+
+// The number a glyph's property holds, or null for a field, an expression, a transform or none.
+function spec_number(glyph: Glyph, attr: string): number | null {
+  if (!(attr in glyph.properties)) {
+    return null
+  }
+  const prop = glyph.property(attr)
+  if (prop.is_unset) {
+    return null
+  }
+  const value = prop.get_value() as {value?: unknown, transform?: unknown} | null
+  return value != null && typeof value.value == "number" && value.transform == null ? value.value : null
+}
+
+// The markers' diameter in CSS pixels: the glyph's size, the largest of a size per marker, or
+// Bokeh's default.
+function marker_size(gv: GlyphRendererView): number {
+  const size = spec_number(gv.model.glyph, "size")
+  if (size != null) {
+    return size
+  }
+  const max = (gv.glyph as {max_size?: number}).max_size
+  return max != null && Number.isFinite(max) && max > 0 ? max : DEFAULT_MARKER_SIZE
+}
 const POINTS_HYSTERESIS = 1.25
 // How far the box of rows drawn as markers reaches past each side of the view, as a share of
 // the view's size: the first that holds at most points_threshold rows is used, else the view.
 const POINTS_PADDING = [0.5, 0.25]
-const REQUEST_DEBOUNCE_MS = 50
 // How long a view rests at server_pixel_ratio before it is asked for at full resolution.
 const REFINE_MS = 300
 const STAGE_TRACE = 200
@@ -2588,8 +2957,7 @@ function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
 // min_categories categories. Below that, counts are smaller on the wire, which matters more than
 // the larger frame sums would allow under max_bytes. DatashaderRenderer.uses_color_sums in Python
 // is the same rule.
-function uses_color_sums(ncat: number, _w: number, _h: number, _max_pixels: number | null, _max_bytes: number | null,
-    min_categories: number | null): boolean {
+function uses_color_sums(ncat: number, min_categories: number | null): boolean {
   return min_categories != null && ncat >= 1 && ncat >= min_categories
 }
 
@@ -2641,21 +3009,37 @@ function rows(col: Arrayable<unknown>, start: number, end: number): ArrayLike<un
   return Array.prototype.slice.call(col, start, end)
 }
 
-// Integer codes for a category column: int arrays as they are, labels through `names`
-// (unknown ones get -1, which is not counted), other numbers converted.
+const INT32_MIN_BIG = -0x80000000n
+const INT32_MAX_BIG = 0x7fffffffn
+
+function to_int32_code(v: unknown): number {
+  if (typeof v == "number") {
+    const c = v | 0
+    return c === v ? c : -1
+  }
+  if (typeof v == "bigint") {
+    return v >= INT32_MIN_BIG && v <= INT32_MAX_BIG ? Number(v) : -1
+  }
+  return -1
+}
+
+// Integer codes for a category column: narrow int arrays as they are, labels through `names`
+// (unknown ones get -1, which is not counted), wider numeric arrays normalized losslessly to
+// int32 (out-of-range, non-integer or non-finite values get -1 before narrowing).
 export function to_codes(col: ArrayLike<unknown>, names: string[] | null): CategoryCodes {
-  if (is_int_array(col)) {
+  if (is_narrow_int_array(col)) {
     return col
   }
   if (col.length > 0 && typeof col[0] == "string") {
     const index = new Map((names ?? []).map((name, i) => [name, i]))
     return Int32Array.from(col as ArrayLike<string>, (v) => index.get(v) ?? -1)
   }
-  // Plain number lists, float arrays and int64 (BigInt64Array) columns.
-  return Int32Array.from(col as ArrayLike<number | bigint>, (v) => {
-    const k = Number(v)
-    return Number.isFinite(k) ? k : -1
-  })
+  // Plain number lists, float arrays, Uint32Array and int64 (BigInt64Array/BigUint64Array) columns.
+  const out = new Int32Array(col.length)
+  for (let i = 0; i < col.length; i++) {
+    out[i] = to_int32_code(col[i])
+  }
+  return out
 }
 
 export function max_code(codes: CategoryCodes): number {
@@ -2664,9 +3048,9 @@ export function max_code(codes: CategoryCodes): number {
   return hi
 }
 
-function is_int_array(a: unknown): a is CategoryCodes {
-  return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Int16Array ||
-    a instanceof Uint16Array || a instanceof Int32Array || a instanceof Uint32Array
+function is_narrow_int_array(a: unknown): a is CategoryCodes {
+  return a instanceof Int8Array || a instanceof Uint8Array || a instanceof Uint8ClampedArray ||
+    a instanceof Int16Array || a instanceof Uint16Array || a instanceof Int32Array
 }
 
 // Whether the view lies within region (x0, x1, y0, y1).
@@ -2816,6 +3200,8 @@ export namespace DatashaderRenderer {
     hover_columns: p.Property<string[] | null>
     points_renderer: p.Property<GlyphRenderer | null>
     points_threshold: p.Property<number>
+    points_density_alpha: p.Property<boolean>
+    points_density_color: p.Property<boolean>
     row_column: p.Property<string | null>
   }
 }
@@ -2916,6 +3302,8 @@ export class DatashaderRenderer extends Renderer {
       hover_columns:  [ Nullable(List(Str)), null ],
       points_renderer: [ Nullable(Ref(GlyphRenderer)), null ],
       points_threshold: [ Int, 0 ],
+      points_density_alpha: [ Bool, true ],
+      points_density_color: [ Bool, true ],
       row_column:     [ Nullable(Str), null ],
     }))
 

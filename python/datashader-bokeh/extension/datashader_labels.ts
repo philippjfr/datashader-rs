@@ -8,7 +8,7 @@ import type {Color} from "@bokehjs/core/types"
 import {color2css} from "@bokehjs/core/util/color"
 import type * as p from "@bokehjs/core/properties"
 
-import {DatashaderRenderer, max_code, to_codes} from "./datashader_renderer"
+import {DatashaderRenderer, category_column, float_column} from "./datashader_renderer"
 import type {CategoryCodes, DatashaderRendererView} from "./datashader_renderer"
 
 // A placed label: its anchor in data coordinates and its box relative to the anchor in CSS
@@ -54,8 +54,10 @@ export type LabelStats = {
 
 // Shortest time between two layouts while the view keeps changing.
 const THROTTLE_MS = 80
-// Longest wait for the server's anchors before the layout gives up; the next paint asks again.
+// Longest wait for the server's anchors before the layout gives up and retries up to MAX_RETRIES times.
 const SERVER_TIMEOUT_MS = 15000
+// Consecutive retries for the same view after a transient layout error before waiting for a change.
+const MAX_RETRIES = 3
 
 export class DatashaderLabelsView extends RendererView {
   declare model: DatashaderLabels
@@ -83,46 +85,71 @@ export class DatashaderLabelsView extends RendererView {
   private running = false
   private timer: ReturnType<typeof setTimeout> | null = null
   private retry: ReturnType<typeof setTimeout> | null = null
+  private failed: {key: string, count: number} | null = null
   private last_run = 0
   private readonly measure = document.createElement("canvas").getContext("2d")!
 
   override connect_signals(): void {
     super.connect_signals()
     const {properties: pr} = this.model
-    const points = this.model.points
-    const data_changed = this._on_data
-    this.connect_source(points.source)
-    const props_changed = () => {
-      this.server_version++
-      data_changed()
-    }
-    this.connect(points.properties.source.change, () => {
-      this.connect_source(points.source)
-      props_changed()
+    this.connect_points(this.model.points)
+    this.connect(pr.points.change, () => {
+      this.connect_points(this.model.points)
+      this.color_version++
+      this._on_props()
     })
-    for (const prop of [points.properties.x, points.properties.y, points.properties.category,
-                        points.properties.categories, points.properties.aggregation, pr.by, pr.fine_by,
-                        pr.categories, pr.fine_categories, pr.server_labels]) {
-      this.connect(prop.change, props_changed)
+    for (const prop of [pr.by, pr.fine_by, pr.categories, pr.fine_categories, pr.server_labels]) {
+      this.connect(prop.change, this._on_props)
     }
     this.connect(pr.label_response.change, () => this.on_label_response())
     for (const prop of [pr.font_size, pr.min_font_size, pr.font_weight, pr.font_family, pr.max_labels, pr.cell_size, pr.smooth,
-                        pr.threshold, pr.min_share, pr.min_count, pr.min_purity, pr.fine_coverage, pr.gap]) {
+                        pr.threshold, pr.min_share, pr.min_count, pr.min_purity, pr.fine_coverage, pr.gap,
+                        pr.halo_color, pr.halo_width, pr.leader_lines]) {
       this.connect(prop.change, () => this.request_paint())
     }
-    for (const prop of [pr.text_color, pr.category_colors, points.properties.color_key]) {
-      this.connect(prop.change, () => {
-        this.color_version++
-        this.request_paint()
-      })
+    for (const prop of [pr.text_color, pr.category_colors]) {
+      this.connect(prop.change, this._on_color)
     }
   }
 
+  private _points: DatashaderRenderer | null = null
   private _source: ColumnDataSource | null = null
   private readonly _on_data = () => {
     this.drop_own()
     this.data_version++
     this.request_paint()
+  }
+  private readonly _on_props = () => {
+    this.server_version++
+    this._on_data()
+  }
+  private readonly _on_points_source = () => {
+    this.connect_source(this.model.points.source)
+    this._on_props()
+  }
+  private readonly _on_color = () => {
+    this.color_version++
+    this.request_paint()
+  }
+
+  private connect_points(points: DatashaderRenderer): void {
+    const old = this._points
+    if (old != null) {
+      this.disconnect(old.properties.source.change, this._on_points_source)
+      for (const prop of [old.properties.x, old.properties.y, old.properties.category,
+                          old.properties.categories, old.properties.aggregation]) {
+        this.disconnect(prop.change, this._on_props)
+      }
+      this.disconnect(old.properties.color_key.change, this._on_color)
+    }
+    this._points = points
+    this.connect_source(points.source)
+    this.connect(points.properties.source.change, this._on_points_source)
+    for (const prop of [points.properties.x, points.properties.y, points.properties.category,
+                        points.properties.categories, points.properties.aggregation]) {
+      this.connect(prop.change, this._on_props)
+    }
+    this.connect(points.properties.color_key.change, this._on_color)
   }
 
   private connect_source(source: ColumnDataSource): void {
@@ -171,12 +198,19 @@ export class DatashaderLabelsView extends RendererView {
       m.threshold, m.min_share, m.min_count, m.min_purity, m.fine_coverage, m.gap,
       m.points.agg, m.points.aggregation, this.color_version,
     ])
-    if (this.wanted != this.laid_out && !this.running && this.timer == null && this.retry == null) {
-      const wait = Math.max(0, this.last_run + THROTTLE_MS - performance.now())
-      this.timer = setTimeout(() => {
-        this.timer = null
-        void this.lay_out()
-      }, wait)
+    if (this.wanted != this.laid_out && !this.running && this.timer == null) {
+      if (this.retry != null && this.failed != null && this.failed.key != this.wanted) {
+        clearTimeout(this.retry)
+        this.retry = null
+        this.failed = null
+      }
+      if (this.retry == null) {
+        const wait = Math.max(0, this.last_run + THROTTLE_MS - performance.now())
+        this.timer = setTimeout(() => {
+          this.timer = null
+          void this.lay_out()
+        }, wait)
+      }
     }
   }
 
@@ -250,6 +284,7 @@ export class DatashaderLabelsView extends RendererView {
 
   private async lay_out(): Promise<void> {
     let key = this.wanted
+    let errored = false
     this.running = true
     const t0 = performance.now()
     try {
@@ -341,14 +376,29 @@ export class DatashaderLabelsView extends RendererView {
       this.label_stats.last_ms = {grid: t1 - t0, anchors: t2 - t1, place: t3 - t2, total: t3 - t0}
     } catch (error) {
       // Points destroyed by a new upload mid-layout, a lost device or no answer from the
-      // server: the next paint retries.
+      // server: retry a few times for the same view, then wait for a view or data change.
+      errored = true
       this.label_stats.errors++
       console.warn("DatashaderLabels: layout failed:", error)
+      const count = this.failed != null && this.failed.key == key ? this.failed.count + 1 : 1
+      if (key != null && count <= MAX_RETRIES) {
+        this.failed = {key, count}
+        key = null
+        this.retry = setTimeout(() => {
+          this.retry = null
+          this.request_paint()
+        }, THROTTLE_MS * (1 << (count - 1)))
+      } else {
+        this.failed = null
+      }
     } finally {
+      if (!errored) {
+        this.failed = null
+      }
       this.laid_out = key
       this.running = false
       this.last_run = performance.now()
-      if (key != null) {
+      if (!errored && key != null) {
         this.label_stats.layouts++
       }
       this.request_paint()
@@ -375,17 +425,24 @@ export class DatashaderLabelsView extends RendererView {
                                   yRange: [y_range.start, y_range.end], backend: resident.backend})
     const agg = await canvas.points(points, null, {agg: "count_cat"})
     const fine_agg = fine_points != null ? await canvas.points(fine_points, null, {agg: "count_cat"}) : null
-    let parents: Int32Array | null = null
-    if (fine_agg != null) {
-      const pkey = `${this.data_version}:${by}:${fine_by}`
-      if (this.parents?.key != pkey) {
-        this.parents = {key: pkey, value: await ds.labelParents(coarse.codes, fine!.codes, coarse.ncat, fine!.ncat)}
-      }
-      parents = this.parents.value
-    }
-    const t1 = performance.now()
     const {model} = this
     try {
+      let parents: Int32Array | null = null
+      if (fine_agg != null) {
+        if (version != this.data_version) {
+          return null
+        }
+        const pkey = `${version}:${by}:${fine_by}`
+        if (this.parents?.key == pkey) {
+          parents = this.parents.value
+        } else {
+          parents = await ds.labelParents(coarse.codes, fine!.codes, coarse.ncat, fine!.ncat)
+          if (version == this.data_version) {
+            this.parents = {key: pkey, value: parents}
+          }
+        }
+      }
+      const t1 = performance.now()
       const anchors = await ds.labelAnchors(agg, {
         fine: fine_agg, parents, previous: this.previous,
         smooth: model.smooth, threshold: model.threshold, minShare: model.min_share, minCount: model.min_count,
@@ -401,7 +458,6 @@ export class DatashaderLabelsView extends RendererView {
   // Asks the server for the anchors of the view on a gw x gh grid; rejects after
   // SERVER_TIMEOUT_MS without an answer, or when the server failed.
   private server_anchors(gw: number, gh: number, xr: [number, number], yr: [number, number]): Promise<LabelResponse> {
-    this.drop_pending("superseded")
     // Past the model's last request: a view made again over the same model would otherwise repeat
     // it, and an equal request is not sent (nor an equal answer sent back).
     const last = (this.model.label_request as {id?: number} | null)?.id ?? -1
@@ -482,13 +538,8 @@ export class DatashaderLabelsView extends RendererView {
     if (col == null) {
       throw new Error(`DatashaderLabels: the source has no column '${name}'`)
     }
-    let given = names ?? (name == points.category ? points.categories : null)
-    if (given == null && col.length > 0 && typeof col[0] == "string") {
-      given = [...new Set(Array.from(col as ArrayLike<string>))].sort()
-    }
-    const codes = to_codes(col, given)
-    const ncat = Math.max(given?.length ?? max_code(codes) + 1, 1)
-    return {codes, ncat, names: given ?? Array.from({length: ncat}, (_, k) => String(k))}
+    const {codes, ncat, names: resolved} = category_column(col, names ?? (name == points.category ? points.categories : null))
+    return {codes, ncat, names: resolved ?? Array.from({length: ncat}, (_, k) => String(k))}
   }
 
   // Null when the source changed during the upload: drop_own has run, so caching the points
@@ -500,16 +551,13 @@ export class DatashaderLabelsView extends RendererView {
     }
     cached?.points.destroy()
     const {points} = this.model
-    const xy = (c: string) => {
-      const v = points.source.get_column(c)
-      if (v == null) {
-        throw new Error(`DatashaderLabels: the source has no column '${c}'`)
-      }
-      return v instanceof Float32Array || v instanceof Float64Array ? v : Float64Array.from(v as ArrayLike<number>)
-    }
     const version = this.data_version
-    const uploaded = await ds.upload(xy(points.x), xy(points.y), null,
-                                     {backend, categories: col.codes, ncat: col.ncat, origin: points.origin})
+    const uploaded = await ds.upload(
+      float_column(points.source, points.x, "DatashaderLabels"),
+      float_column(points.source, points.y, "DatashaderLabels"),
+      null,
+      {backend, categories: col.codes, ncat: col.ncat, origin: points.origin},
+    )
     if (version != this.data_version) {
       uploaded.destroy()
       return null

@@ -8,6 +8,8 @@ from datashader_rs import (
     ParquetPoints,
     Pyramid,
     Selection,
+    SpatialIndex,
+    decode_aggregate,
     read_ipc,
     read_parquet,
     write_parquet,
@@ -229,8 +231,6 @@ def test_points_with_one_coordinate_not_finite(tmp_path, origin):
 def test_row_groups_without_statistics(data, path, monkeypatch):
     """Row groups whose coordinates have no statistics get their bounds from their points
     rather than being skipped by every view."""
-    import datashader_rs.parquet as dsp
-
     with_stats = read_parquet(path)
 
     def no_stats(buf):
@@ -241,7 +241,7 @@ def test_row_groups_without_statistics(data, path, monkeypatch):
                 f["max"][:] = np.nan
         return layout
 
-    monkeypatch.setattr(dsp, "_parquet_layout", no_stats)
+    monkeypatch.setattr("datashader_rs.parquet._parquet_layout", no_stats)
     p = read_parquet(path)
     np.testing.assert_array_equal(p.bounds, with_stats.bounds)
     assert p.extent == with_stats.extent and p.bytes_read == 0
@@ -295,8 +295,6 @@ def test_index_answers_like_the_spatial_index(data, path):
     p = read_parquet(path)
     pq = AggregationService.from_parquet(p)
     xs, ys = p.read("x"), p.read("y")
-    from datashader_rs import SpatialIndex
-
     ref = SpatialIndex(xs, ys)
     for req in boxes(data):
         box = (req["x_range"], req["y_range"])
@@ -486,8 +484,6 @@ def test_files_written_by_other_tools(tmp_path):
 
 
 def test_parquet_service_zstd_codec(path):
-    from datashader_rs import decode_aggregate
-
     svc = ParquetAggregationService(path, codec="zstd")
     x0, x1, y0, y1 = svc.points.extent
     req = {"id": 5, "x_range": (x0, x1), "y_range": (y0, y1), "width": 32, "height": 24, "reduction": "count"}
@@ -498,3 +494,99 @@ def test_parquet_service_zstd_codec(path):
         agg2, header2 = decode_aggregate(svc.handle(other))
         assert header2["codec"] == "deflate"
         np.testing.assert_array_equal(agg, agg2)
+
+
+def test_parquet_codes_checks_chunk_columns():
+    from datashader_rs._native import _parquet_codes
+
+    data = np.zeros(16, np.uint8)
+    out = np.zeros(0, np.int32)
+    with pytest.raises(ValueError, match="chunks do not match"):
+        _parquet_codes(data, np.zeros((1, 3), np.int64), out)
+    with pytest.raises(ValueError, match="chunks do not match"):
+        _parquet_codes(data, np.zeros((1, 5), np.int64), out)
+    with pytest.raises(ValueError, match="chunks do not match"):
+        _parquet_codes(data, np.array([[0, 0, -1, -1]], np.int64), out)
+
+
+def test_nearest_k_zero_returns_empty(data, path):
+    x, y, v, cat = data
+    pq = ParquetAggregationService(path)
+    mem = AggregationService(x, y, {"v": v, "cat": cat})
+    x0, x1, y0, y1 = pq.points.extent
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+
+    assert len(pq._index.nearest(cx, cy, k=0)) == 0
+    assert len(mem.index.nearest(cx, cy, k=0)) == 0
+    for req in (
+        {"x": cx, "y": cy, "k": 0},
+        {"x": cx, "y": cy, "k": 0, "columns": ["x", "v"]},
+    ):
+        assert pq.nearest_rows(req) == mem.nearest_rows(req)
+        assert pq.nearest_rows(req)["rows"] == []
+
+    for svc, idx in ((pq, pq._index), (mem, mem.index)):
+        with pytest.raises(OverflowError):
+            idx.nearest(cx, cy, k=-1)
+        with pytest.raises(OverflowError):
+            svc.nearest_rows({"x": cx, "y": cy, "k": -1, "columns": ["x", "v"]})
+
+
+def test_min_origin_skips_infinite_coordinates(tmp_path):
+    """An -inf coordinate hides its row group's finite minimum from the statistics, so that
+    group is read; the origin and the bins match the in-memory service and datashader.js."""
+    n = 2000
+    x = np.append(1e7 + np.arange(n) / n, [-np.inf, 1e7 - 3])
+    y = np.append(np.full(n, 0.5), [0.5, np.nan])
+    write_parquet(tmp_path / "p.parquet", x, y, row_group_rows=512)
+    p = read_parquet(tmp_path / "p.parquet")
+    pq = AggregationService.from_parquet(p, origin="min")
+    mem = AggregationService(x, y, origin="min")
+    assert pq.origin == mem.origin == (1e7 - 3, 0.5)
+    assert p.groups_read == 1
+    req = {"x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    np.testing.assert_array_equal(pq.aggregate(req), mem.aggregate(req))
+    np.testing.assert_array_equal(pq.aggregate(req), [[286, 286, 286, 285, 286, 286, 285]])
+
+
+class _ReaderWithoutFiniteMin:
+    """A stand-in reader with the interface `ParquetPoints` documented before `finite_min`."""
+
+    def __init__(self, points):
+        self._points = points
+
+    def __len__(self):
+        return len(self._points)
+
+    def __getattr__(self, name):
+        if name == "finite_min":
+            raise AttributeError(name)
+        return getattr(self._points, name)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["finite", "inf-hides-min"])
+def test_min_origin_of_a_reader_without_finite_min(tmp_path, hidden):
+    """A reader without `finite_min` gets the finite minimum by reading its row groups."""
+    n = 2000
+    x, y = 1e7 + np.arange(n) / n, np.full(n, 0.5)
+    if hidden:
+        x, y = np.append(x, [-np.inf, 1e7 - 3]), np.append(y, [0.5, np.nan])
+    write_parquet(tmp_path / "p.parquet", x, y, row_group_rows=512)
+    reader = _ReaderWithoutFiniteMin(read_parquet(tmp_path / "p.parquet"))
+    pq = AggregationService.from_parquet(reader, origin="min")
+    mem = AggregationService(x, y, origin="min")
+    assert pq.origin == mem.origin == ((1e7 - 3, 0.5) if hidden else (1e7, 0.5))
+    req = {"x_range": (1e7, 1e7 + 1), "y_range": (0, 1), "width": 7, "height": 1}
+    np.testing.assert_array_equal(pq.aggregate(req), mem.aggregate(req))
+    np.testing.assert_array_equal(pq.aggregate(req), [[286, 286, 286, 285, 286, 286, 285]])
+
+
+def test_finite_min_skips_groups_of_positive_infinity(tmp_path):
+    """A row group whose minimum is +inf has no finite value, so it is not read."""
+    x = np.append(np.arange(4.0), np.full(4, np.inf))
+    write_parquet(tmp_path / "p.parquet", x, np.zeros(8), row_group_rows=4)
+    p = read_parquet(tmp_path / "p.parquet")
+    assert p.row_groups == 2
+    before = p.groups_read
+    assert p.finite_min("x") == 0.0
+    assert p.groups_read == before

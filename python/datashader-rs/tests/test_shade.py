@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from datashader.colors import Hot, Sets1to3, inferno, viridis
+from datashader.colors import Hot, Sets1to3, inferno, rgb, viridis
 from datashader_rs import tf
 
 HOWS = ["linear", "log", "cbrt", "eq_hist"]
@@ -248,12 +248,16 @@ def test_normalize():
 
 
 def test_rgb():
-    from datashader.colors import rgb
-
     for c in ("plum", "#A0b1C2", "lightblue", "darkblue"):
         assert tf.rgb(c) == rgb(c)
     with pytest.raises(ValueError):
         tf.rgb("notacolor")
+
+    class ReversedIterTuple(tuple):
+        def __iter__(self):
+            return reversed(super().__iter__())
+
+    assert tf.rgb(ReversedIterTuple((255, 0, 0))) == (255, 0, 0)
 
 
 def test_errors():
@@ -272,6 +276,17 @@ def test_errors():
         tf.dynspread(a, threshold=2)
 
 
+def test_native_shade_rejects_rank_before_copy():
+    from datashader_rs._native import _tf
+
+    with pytest.raises(ValueError, match="agg must be 2D"):
+        _tf.shade(np.broadcast_to(np.uint32(1), (2, 2, 2)), "red")
+    if int(np.__version__.split(".")[0]) >= 2:
+        x = np.broadcast_to(np.float64(1), (1,) * 32 + (2,))
+        with pytest.raises(ValueError, match="agg must be 2D"):
+            _tf.shade(x, "red")
+
+
 def test_infinite_values():
     a = np.full((4, 4), np.nan)
     a[0, 0], a[1, 1], a[2, 2] = 1.0, np.inf, 3.0
@@ -281,3 +296,29 @@ def test_infinite_values():
         tf.shade(a, how="eq_hist")
     with pytest.raises(ValueError, match="finite"):
         tf.normalize(a, how="eq_hist")
+
+
+def test_native_tf_fortran_order():
+    from datashader_rs._native import _tf
+
+    u = np.arange(12.0).reshape(3, 4)
+    uf = np.asfortranarray(u)
+    np.testing.assert_array_equal(
+        _tf.normalize(uf, how="linear")[0],
+        _tf.normalize(u, how="linear")[0],
+    )
+    np.testing.assert_array_equal(
+        _tf.spread(uf, px=1),
+        _tf.spread(u, px=1),
+    )
+    np.testing.assert_array_equal(
+        _tf.shade(uf, cmap=[(0, 0, 0), (255, 255, 255)], how="linear"),
+        _tf.shade(u, cmap=[(0, 0, 0), (255, 255, 255)], how="linear"),
+    )
+    counts = np.arange(24, dtype=np.uint32).reshape(2, 4, 3)
+    counts_f = np.asfortranarray(counts)
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    np.testing.assert_array_equal(
+        _tf.shade_categorical(counts_f, colors, how="linear"),
+        _tf.shade_categorical(counts, colors, how="linear"),
+    )

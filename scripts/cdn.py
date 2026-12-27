@@ -62,6 +62,10 @@ REQUIRED = {
         "dist/datashader.min.mjs",
         "dist/datashader-wasm.mjs",
         "dist/datashader-wasm.min.mjs",
+        "dist/datashader-deckgl.mjs",
+        "dist/datashader-deckgl.min.mjs",
+        "dist/datashader-deckgl-wasm.mjs",
+        "dist/datashader-deckgl-wasm.min.mjs",
     ],
     "datashader-bokeh": ["dist/datashader_bokeh.js", "dist/datashader_bokeh.min.js", "dist/build-info.json"],
 }
@@ -117,8 +121,6 @@ def stage_wheel(package, wheel, out):
 
 
 def stage(args):
-    if args.package not in PACKAGES:
-        fail(f"unknown package {args.package!r}; one of {', '.join(PACKAGES)}")
     src = Path(args.archive)
     if src.suffix == ".tgz":
         dest = stage_npm(args.package, src, Path(args.out))
