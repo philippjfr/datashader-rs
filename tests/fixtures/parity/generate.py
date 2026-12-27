@@ -672,7 +672,27 @@ def _geometry_expected(kind, rows, v, codes):
     return expected
 
 
-def polygon_cases():
+def _recompute(kind, case):
+    """A committed geometry case with datashader's grids recomputed from its stored rows:
+    regenerating the rows can differ in the last bits across platforms, since the random
+    polygons go through libm."""
+    xy = np.array([np.nan if v is None else v for v in case["xy"]], dtype=np.float64).reshape(-1, 2)
+
+    def split(items, offsets):
+        return [items[a:b] for a, b in zip(offsets[:-1], offsets[1:], strict=True)]
+
+    if kind == "polygon":
+        groups = split(split(split(xy, case["rings"]), case["polygons"]), case["multipolygons"])
+    else:
+        groups = [list(pts) for pts in split(xy, case["offsets"])]
+    rows = [None if i in case["nulls"] else g for i, g in enumerate(groups)]
+    v = np.array([np.nan if x is None else x for x in case["v"]], dtype=np.float64)
+    return dict(case, expected=_geometry_expected(kind, rows, v, np.array(case["codes"], dtype=np.int32)))
+
+
+def polygon_cases(committed=False):
+    if committed:
+        return _recompute("polygon", json.loads((HERE / "polygons.json").read_text()))
     rng = np.random.default_rng(10)
     named = polygon_rows(rng)
     names = [n for n, _ in named]
@@ -702,7 +722,9 @@ def _safe_vertex(rng, lo=(-3.0, -2.0), hi=(15.0, 13.0)):
     raise RuntimeError("no tie-free vertex")
 
 
-def multipoint_cases():
+def multipoint_cases(committed=False):
+    if committed:
+        return [_recompute(c["kind"], c) for c in json.loads((HERE / "multipoints.json").read_text())]
     rng = np.random.default_rng(11)
     (x0, x1), (y0, y1), *_ = GEOMETRY_CANVASES[0]
     # The upper bounds take the previous pixel, the lower ones the first; just inside and
@@ -806,8 +828,8 @@ def build(committed=False):
     files["lines.json"] = (
         ("[\n" + ",\n".join(json.dumps(case) for case in line_cases()) + "\n]").replace("NaN", "null") + "\n"
     ).encode()
-    files["polygons.json"] = _json(polygon_cases())
-    files["multipoints.json"] = _json(multipoint_cases())
+    files["polygons.json"] = _json(polygon_cases(committed))
+    files["multipoints.json"] = _json(multipoint_cases(committed))
     return files
 
 
