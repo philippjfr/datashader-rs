@@ -940,3 +940,48 @@ def test_aggregate_normalizes_wide_category_codes_without_wrapping(codes):
         ncat=2,
     )
     assert got.tolist() == [[[0, 1]]]
+
+
+def test_pyramids_do_not_populate_binned_values_cache():
+    x = np.linspace(0.0, 1.0, 10_000, dtype=np.float64)
+    cols = {f"v{i}": np.linspace(float(i), float(i + 1), len(x), dtype=np.float64) for i in range(5)}
+    svc = AggregationService(x, x, cols, origin="min", pyramid_budget=16_384)
+    for name in cols:
+        p = svc.pyramid("mean", name)
+        assert p is not None and p.nbytes <= 16_384
+    assert svc.pyramid("unknown", "v0") is None
+    assert svc._binned_values == {}
+    # Exact aggregate populates the cache only for the requested column.
+    svc.aggregate(
+        {
+            "id": 1,
+            "x_range": [0.0, 1.0],
+            "y_range": [0.0, 1.0],
+            "width": 4,
+            "height": 4,
+            "reduction": "mean",
+            "column": "v0",
+        }
+    )
+    assert list(svc._binned_values) == ["v0"]
+    cached = svc._binned_values["v0"]
+    assert cached.dtype == np.float32
+    # Subsequent pyramid build reuses the cached conversion without adding others.
+    assert svc.pyramid("sum", "v0") is not None
+    assert svc._binned_values["v0"] is cached
+    assert list(svc._binned_values) == ["v0"]
+
+
+def test_service_add_columns_normalizes_wide_category_codes():
+    class _WideCat:
+        def __init__(self, codes, categories):
+            self.codes = codes
+            self.categories = categories
+
+    x = np.array([0.5, 0.5], dtype=np.float64)
+    y = np.array([0.5, 0.5], dtype=np.float64)
+    svc = AggregationService(x, y, {"cat": _WideCat(np.array([2**32, 1], dtype=np.int64), ["a", "b"])})
+    codes, ncat = svc.category_codes("cat")
+    assert ncat == 2
+    assert codes.dtype == np.int32
+    assert codes.tolist() == [-1, 1]

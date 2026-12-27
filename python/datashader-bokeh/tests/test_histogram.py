@@ -340,3 +340,22 @@ def test_bokeh_adapter_skips_wide_out_of_range_category_codes(browser, server, p
             assert not page.errors
         finally:
             page.close()
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (np.array([2, np.nan, 3], dtype=object), (2.0, 3.0)),
+        ([2, None, 3], (2.0, 3.0)),
+        (["2", "3"], (2.0, 3.0)),
+        (np.array([2.0, np.inf, 3.0], dtype=np.float64), (2.0, 3.0)),
+        (np.array([2.0, np.inf, 2.0], dtype=np.float64), (1.5, 2.5)),
+        (np.array([], dtype=np.int64), (0.0, 1.0)),
+        (np.array([np.nan, np.nan], dtype=np.float64), (0.0, 1.0)),
+    ],
+)
+def test_add_histogram_bounds_preserve_float64_reduction(values, expected):
+    p = figure()
+    r = add_histogram(p, {"x": values}, "x", server_threshold=None)
+    assert (p.x_range.start, p.x_range.end) == expected
+    assert r.data_bounds[:2] == expected

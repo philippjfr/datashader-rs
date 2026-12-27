@@ -79,9 +79,15 @@ def _coordinates(col):
     return f32
 
 
-def _finite_range(col):
+def _finite_range(col, *, dtype=None):
+    if not len(col):
+        return None
     with np.errstate(invalid="ignore"):
-        lo, hi = (float(np.fmin.reduce(col)), float(np.fmax.reduce(col))) if len(col) else (np.nan, np.nan)
+        if dtype is None:
+            lo, hi = float(np.fmin.reduce(col)), float(np.fmax.reduce(col))
+        else:
+            lo = float(np.fmin.reduce(col, initial=np.inf, dtype=dtype))
+            hi = float(np.fmax.reduce(col, initial=-np.inf, dtype=dtype))
     if np.isfinite(lo) and np.isfinite(hi):
         return (lo, hi)
     # Infinite values (or none at all): only now pay for a filtered copy.

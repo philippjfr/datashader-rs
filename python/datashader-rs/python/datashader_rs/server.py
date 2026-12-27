@@ -554,7 +554,7 @@ class AggregationService:
 
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
-        values, codes, ncat = self._columns_for(req.reduction, req.column)
+        values, codes, ncat = self._columns_for(req.reduction, req.column, cache=True)
         x, y, backend = self._bx, self._by, self.backend
         take = None if mask is not None else self._view_rows(req)
         if take is not None:
@@ -672,7 +672,7 @@ class AggregationService:
             level=self.level if codec == self.codec else None,
         )
 
-    def _columns_for(self, reduction: str, column: str | None):
+    def _columns_for(self, reduction: str, column: str | None, *, cache: bool = False):
         """The binned values or codes a reduction reads: ``(values, codes, ncat)``."""
         if reduction == "count_cat" or reduction in MIXING:
             if column not in self._categories:
@@ -684,10 +684,14 @@ class AggregationService:
                 raise ValueError(f"unknown values column {column!r}")
             values = self._values[column]
             if self.origin is not None and values.dtype != np.float32:
-                # Converted on first use and kept: the browser holds values as float32.
-                if column not in self._binned_values:
-                    self._binned_values[column] = values.astype(np.float32)
-                values = self._binned_values[column]
+                cached = self._binned_values.get(column)
+                if cached is not None:
+                    values = cached
+                else:
+                    values = values.astype(np.float32)
+                    if cache:
+                        # Converted on first exact aggregate and kept: the browser holds values as float32.
+                        self._binned_values[column] = values
             return values, None, None
         if reduction != "count":
             raise ValueError(f"{reduction} needs a values column")

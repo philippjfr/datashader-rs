@@ -96,7 +96,7 @@ def _columns(source, x, category, weights, categories):
 
 
 def _extent(values, integer=False):
-    span = _finite_range(values)
+    span = _finite_range(values, dtype=np.float64)
     if span is None:
         return (0.0, 1.0)
     lo, hi = span

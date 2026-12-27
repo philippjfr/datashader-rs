@@ -172,7 +172,7 @@ def _finite_span(arr: np.ndarray) -> tuple[float, float]:
         if len(valid) == 0:
             return (0.0, 1.0)
         return (valid.min().view(dtype), valid.max().view(dtype))
-    return _finite_range(arr) or (0.0, 1.0)
+    return _finite_range(arr, dtype=np.float64) or (0.0, 1.0)
 
 
 def _padded_bounds(lo, hi) -> tuple[float, float]:
