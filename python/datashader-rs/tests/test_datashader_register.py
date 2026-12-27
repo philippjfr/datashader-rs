@@ -1,4 +1,4 @@
-"""`datashader_rs.datashader.register()`: ds.Canvas.points with and without the Rust kernels."""
+"""`datashader_rs.datashader.register()`: ds.Canvas.points and ds.Canvas.line with and without the Rust kernels."""
 
 import threading
 
@@ -182,8 +182,83 @@ def test_extra_columns_and_non_default_names(calls):
         assert got.dims[:2] == ("lat", "lon")
 
 
+def _check_line(calls, df, **kwargs):
+    canvas = ds.Canvas(31, 23)
+    dsr.unregister()
+    want = canvas.line(df, **kwargs)
+    dsr.register()
+    before = dict(calls)
+    got = canvas.line(df, **kwargs)
+    assert calls == {"original": before["original"], "rust": before["rust"] + 1}
+    xr.testing.assert_identical(got, want)
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+def test_line_reductions(calls, name):
+    _check_line(calls, _frame(n=600), x="x", y="y", agg=REDUCTIONS[name]())
+
+
+@pytest.mark.parametrize(
+    ("axis", "x", "y"),
+    [
+        (0, "x", ["y", "v"]),
+        (0, ["v", "x"], ["x", "y"]),
+        (1, ["x", "v"], ["v", "y"]),
+        (1, np.array([0.0, 1.0, 2.0]), ["x", "v", "y"]),
+        (1, ["v", "x"], np.array([3.0, 1.0])),
+    ],
+)
+def test_line_layouts(calls, axis, x, y):
+    _check_line(calls, _frame(n=100, dtype=np.float32), x=x, y=y, axis=axis)
+
+
+@pytest.mark.parametrize("name", ["min", "max", "sum", "mean"])
+def test_line_infinities_and_signed_zero(calls, name):
+    df = pd.DataFrame(dict(x=[0.25] * 6, y=[0.25] * 6, v=[np.inf, -np.inf, 3.0, 4.0, 5.0, 6.0]))
+    _check_line(calls, df, x="x", y="y", agg=REDUCTIONS[name]())
+    df["v"] = [0.0, -0.0, 0.0, -0.0, 0.0, -0.0]
+    result = ds.Canvas(1, 1).line(df, "x", "y", agg=REDUCTIONS[name]())
+    assert not np.signbit(result.item())
+
+
+def test_line_ragged(calls):
+    from datashader.datatypes import RaggedArray
+
+    df = pd.DataFrame(
+        dict(
+            x=RaggedArray([[0.0, 2.0], [], [1.0, 2.0, 3.0]]),
+            y=RaggedArray([[1.0, 2.0], [], [3.0, 2.0, 1.0]]),
+            v=[2.0, 0.0, 4.0],
+        )
+    )
+    _check_line(calls, df, x="x", y="y", axis=1, agg=ds.mean("v"))
+
+
+@pytest.mark.parametrize("transpose", [True, False])
+def test_line_xarray(calls, transpose):
+    data = xr.Dataset(
+        dict(y=(("r", "x"), [[0.125, 2.25, 1.0], [2.25, 2.0, 0.75]]), v=("r", [0.5, 2.0])),
+        coords={"x": [0.25, 1.25, 2.25], "r": [0, 1]},
+    )
+    _check_line(calls, data.transpose() if transpose else data, x="x", y="y", agg=ds.sum("v"))
+
+
+def test_line_geometry(calls):
+    sp = pytest.importorskip("spatialpandas")
+    g = sp.geometry.MultiLineArray([[[0.0, 0.0, 1.0, 2.0], [1.0, 1.0, 2.0, 3.0]], [[2.0, 2.0, 0.0, 0.0]]])
+    _check_line(calls, sp.GeoDataFrame(dict(g=g, v=[2.0, 4.0])), geometry="g", agg=ds.sum("v"))
+
+
+def test_line_geopandas(calls):
+    gp = pytest.importorskip("geopandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    g = [shapely.LineString([(0, 0), (1, 2)]), shapely.LineString([(2, 2), (0, 0)])]
+    _check_line(calls, gp.GeoDataFrame(geometry=g), geometry="geometry", agg=ds.count())
+
+
 INELIGIBLE = {
-    "line": lambda cv, df: cv.line(df, "x", "y", ds.count()),
+    "line-log": lambda cv, df: ds.Canvas(20, 20, x_axis_type="log").line(df.assign(x=df.x.abs() + 1), "x", "y"),
+    "line-first": lambda cv, df: cv.line(df, "x", "y", ds.first("v")),
     "area": lambda cv, df: cv.area(df, "x", "y", ds.count()),
     "line-antialiased": lambda cv, df: cv.line(df, "x", "y", ds.count(), line_width=2),
     "log-axis": lambda cv, df: ds.Canvas(20, 20, x_axis_type="log").points(

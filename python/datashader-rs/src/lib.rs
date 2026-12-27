@@ -12,6 +12,7 @@ mod downsample;
 mod hilbert;
 mod index;
 mod labels;
+mod lines;
 mod order;
 mod parquet;
 mod pyramid;
@@ -354,6 +355,7 @@ fn auto_strategy(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(lines::_lines, m)?)?;
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;

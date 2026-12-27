@@ -23,9 +23,28 @@ means = datashader_rs.points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "mean", v
 - Inputs are contiguous float32 or float64 arrays; when x, y and values are all float32 they are aggregated without a conversion. NaN or out-of-range coordinates are dropped and NaN values skipped. The pixel mapping is datashader's, so counts, minima and maxima match exactly; parallel sums and means differ only by summation order.
 - The GIL is released while aggregating. `parallel=True` uses all cores; `strategy="auto"` then picks between per-thread canvases and a tiled pass. `auto_strategy(...)` reports its choice.
 
+## Paths on the CPU
+
+`lines_aggregate`, `lines_count_cat` and `lines_mixing` take the same reductions, category codes and selections as their point counterparts. For example, to draw two independent segments:
+
+```python
+import datashader_rs as rs
+import numpy as np
+
+x = np.array([[0.0, 1.0], [0.0, 1.0]])
+y = np.array([[0.0, 1.0], [1.0, 0.0]])
+counts = rs.lines_aggregate(x, y, (0, 1), (0, 1), 800, 600, axis=1, parallel=True)
+```
+
+- With `axis=0` (default), each column is a path. Segment `i` to `i+1` takes its value and selection from row `i`. A NaN in either coordinate breaks the path.
+- With `axis=1` each row is a path. A 1D array on either axis supplies coordinates shared by all rows.
+- For ragged rows pass flat x and y arrays and `offsets=` with the start of each row and a final stop, in vertices. For an interleaved `(n, 2)` array pass `y=None`. Two non-null PyArrow List or LargeList arrays with matching offsets, or a GeoArrow linestring with `y=None`, supply their own offsets. Matching float32 or float64 buffers are borrowed without copying.
+
+Lines use per-thread grids rather than point tiling. Sums and means run in input order when regrouping additions could change the result.
+
 ## Accelerating datashader's Canvas
 
-`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
+`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points` and `Canvas.line` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
 
 ```python
 import datashader as ds
@@ -38,10 +57,11 @@ with datashader_rs.datashader.accelerated():  # or only for a block
     ...
 ```
 
-Each call is checked first. Calls the kernels can answer exactly are aggregated in Rust on all cores and finalized by datashader, so the result is the same `xarray.DataArray` (dims, coords, the category coordinate of `by`, dtype, `x_range`/`y_range` attrs) with the same handling of NaN coordinates, points on the upper range edge and empty frames. Counts, minima, maxima, `any` and `by` are identical; sums and means differ only in summation order. Every other call goes to datashader unchanged. So do small calls that datashader's own loop answers as fast: `by(cat, count())` below 4e6 rows, and `sum` and `any` with fewer than 3 points per pixel (`BY_MIN_ROWS` and `MIN_POINTS_PER_PIXEL` in `datashader_rs.datashader`). `unregister()` restores datashader's own pipeline.
+Each call is checked first. Calls the kernels can answer exactly are aggregated in Rust on all cores and finalized by datashader, so the result is the same `xarray.DataArray` (dims, coords, the category coordinate of `by`, dtype, `x_range`/`y_range` attrs) with the same handling of NaN coordinates, points on the upper range edge and empty frames. Counts, minima, maxima, `any` and `by` are identical; sums and means differ only in summation order. Every other call goes to datashader unchanged. So do small point calls that datashader's own loop answers as fast: `by(cat, count())` below 4e6 rows, and `sum` and `any` with fewer than 3 points per pixel (`BY_MIN_ROWS` and `MIN_POINTS_PER_PIXEL` in `datashader_rs.datashader`). `unregister()` restores datashader's own pipeline.
 
 - Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
-- Falls through to datashader: lines, areas, trimeshes, rasters and quadmeshes, geometry columns, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
+- `Canvas.line` supports the same reductions on columns, column lists, matrices with a shared x or y, paired ragged columns with matching offsets, NumPy-backed xarray datasets with a common x, and spatialpandas or GeoPandas line strings and multilines.
+- Falls through to datashader: areas, trimeshes, rasters and quadmeshes, other geometries, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
 
 ## 1D downsampling and HoloViews `downsample1d`
 

@@ -67,6 +67,76 @@ def _check(case, got, want, tol=1e-12):
             np.testing.assert_array_equal(np.signbit(got[zero]), np.signbit(want[zero]), err_msg=case["id"])
 
 
+@pytest.mark.parametrize("case", json.loads((ROOT / "lines.json").read_text()), ids=lambda c: c["name"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("parallel", [False, True])
+def test_lines(case, dtype, parallel):
+    rows = case["rows"]
+    kw = dict(axis=case["axis"], parallel=parallel)
+
+    def coords(key):
+        a = np.array(case[key], dtype=dtype)
+        if case["offsets"] is not None:
+            kw["offsets"] = np.array(case["offsets"], np.int32 if dtype == np.float32 else np.int64)
+        elif case["axis"] == 1:
+            if a.size == rows * 6:
+                return a.reshape(rows, -1)
+        elif a.size != rows:
+            return a.reshape(-1, rows).T
+        return a
+
+    x, y = coords("x"), coords("y")
+    if case["name"] == "LineAxis1Geometry":
+        x, y = np.column_stack((x, y)), None
+    canvas = ((0.0, 6.0), (0.0, 5.0), 6, 5)
+    for name, expected in case["expected"].items():
+        if name == "count_cat":
+            got = datashader_rs.lines_count_cat(x, y, np.array(case["codes"], np.int32), 2, *canvas, **kw)
+        else:
+            v = None if name == "count" else np.array(case["v"], dtype=dtype)
+            got = datashader_rs.lines_aggregate(x, y, *canvas, "count" if name == "count_v" else name, v, **kw)
+        assert got.shape == ((5, 6, 2) if name == "count_cat" else (5, 6))
+        np.testing.assert_array_equal(got.ravel(), np.array(expected, dtype=float), err_msg=name)
+
+
+def test_lines_arrow_views():
+    """List slices keep their original offset into the child array."""
+    pa = pytest.importorskip("pyarrow")
+    from datashader_rs.lines import _prepare
+
+    x = pa.array([[0.0], [0.25, 2.25]], type=pa.list_(pa.float64())).slice(1)
+    y = pa.array([[0.0], [0.25, 0.25]], type=pa.large_list(pa.float64())).slice(1)
+    xy = pa.array([[[0.0, 0.0]], [[0.25, 0.25], [2.25, 0.25]]], type=pa.large_list(pa.list_(pa.float64(), 2))).slice(1)
+    struct = pa.ListArray.from_arrays(
+        [0, 1, 3], pa.StructArray.from_arrays([x.values, y.values], names=["x", "y"])
+    ).slice(1)
+    for a, b, child in [(x, y, x.values), (xy, None, xy.values.values), (struct, None, x.values)]:
+        xs, _, _, _, offsets = _prepare(a, b, 1, None)
+        assert np.shares_memory(xs, child.to_numpy())
+        assert np.shares_memory(offsets, a.offsets.to_numpy())
+        got = datashader_rs.lines_aggregate(a, b, (0.0, 3.0), (0.0, 1.0), 3, 1)
+        np.testing.assert_array_equal(got, [[1, 1, 1]])
+
+
+def test_line_value_order_and_selection():
+    x = np.arange(140_001, dtype=float) % 2
+    y = np.zeros_like(x)
+    v = np.resize([1.0e20, 1.0, -1.0e20, 1.0], len(x))
+    for parallel in (False, True):
+        got = datashader_rs.lines_aggregate(x, y, (0, 1), (0, 1), 1, 1, "sum", v, parallel=parallel)
+        np.testing.assert_array_equal(got, [[1.0]])
+    selected = datashader_rs.Selection.from_bools(np.array([False, True, False]))
+    got = datashader_rs.lines_aggregate(x[:3], y[:3], (0, 1), (0, 1), 2, 1, selection=selected)
+    np.testing.assert_array_equal(got, [[1, 0]])
+
+
+@pytest.mark.parametrize("offsets", [[], [-1, 1], [1, 0], [0, 3]])
+def test_line_invalid_offsets(offsets):
+    x = np.array([0.0, 1.0])
+    with pytest.raises(ValueError, match="offsets"):
+        datashader_rs.lines_aggregate(x, x, (0, 1), (0, 1), 2, 1, offsets=np.array(offsets, np.int64))
+
+
 def test_fixtures_match_datashader():
     """The committed fixtures are what the generator gives with the installed datashader."""
     pytest.importorskip("datashader")

@@ -2,6 +2,8 @@
 
 [Datashader](https://datashader.org)'s 2D point aggregation, rebuilt for the browser and for native code. Millions of points are binned onto a pixel grid with `count`, `sum`, `mean`, `min`, `max` or a per-category count and shaded with datashader's normalizations and colormaps, giving the same grid as `ds.Canvas(...).points(df, 'x', 'y', agg)`. The aggregation runs on the GPU through WebGPU in the browser or wgpu natively, and on the CPU in Rust, WebAssembly or plain JavaScript everywhere else.
 
+The [Rust](crates/datashader-core/README.md#paths) and [Python](python/datashader-rs/README.md#paths-on-the-cpu) CPU kernels also aggregate paths. In Python, `datashader_rs.datashader.register()` accelerates eligible `Canvas.points` and `Canvas.line` calls.
+
 This repository holds all of the packages, which are versioned and released independently.
 
 | Package | Registry | What it is | Install |

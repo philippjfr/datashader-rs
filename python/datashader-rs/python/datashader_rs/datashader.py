@@ -1,13 +1,13 @@
-"""Run datashader's own ``Canvas.points`` on the Rust kernels.
+"""Run datashader's own ``Canvas.points`` and ``Canvas.line`` on the Rust kernels.
 
-``register()`` wraps the pandas pipeline of ``datashader.core.bypixel``, so every
-``ds.Canvas.points`` call on a pandas DataFrame, including the ones HoloViews and hvPlot make,
+``register()`` wraps the pandas and xarray pipelines of ``datashader.core.bypixel``, so every
+point or line call, including the ones HoloViews and hvPlot make,
 checks whether the Rust kernels can produce exactly what datashader would. If they can, the
 aggregate is computed in Rust (multi-threaded, with the GIL released) and finalized by
 datashader into the same ``xarray.DataArray``; otherwise the call goes to datashader's own
 pipeline unchanged. ``unregister()`` puts the original pipeline back.
 
-Accelerated: ``Point`` glyphs (``Canvas.points`` with x and y columns) on linear axes without
+Accelerated: points and paths on linear axes without
 antialiasing, with float or integer coordinates, and the reductions ``count()``,
 ``count(col)``, ``any()``, ``any(col)``, ``sum``, ``min``, ``max``, ``mean`` and
 ``by(cat, count())`` (``count_cat``) on a categorical column. Everything else falls through.
@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ._native import points_aggregate, points_count_cat
+from .lines import lines_aggregate, lines_count_cat
 
 __all__ = ["accelerated", "is_registered", "register", "unregister"]
 
@@ -39,6 +40,7 @@ MIN_POINTS_PER_PIXEL = {"sum": 3, "any": 3}
 
 def _lookup():
     import datashader.data_libraries.pandas  # noqa: F401  (registers the pandas pipeline)
+    import datashader.data_libraries.xarray  # noqa: F401  (registers the xarray pipeline)
     from datashader.core import bypixel
 
     return bypixel.pipeline._lookup
@@ -58,27 +60,31 @@ class _Pipeline:
 
 
 def register():
-    """Route eligible ``Canvas.points`` calls on pandas DataFrames to the Rust kernels.
+    """Route eligible ``Canvas.points`` and ``Canvas.line`` calls to the Rust kernels.
 
     Idempotent. The pipeline datashader had is kept and restored by ``unregister()``.
     """
+    import xarray as xr
+
     lookup = _lookup()
     with _lock:
-        current = lookup.get(pd.DataFrame)
-        if isinstance(current, _Pipeline):
-            return
-        lookup[pd.DataFrame] = _Pipeline(current)
+        for source in (pd.DataFrame, xr.Dataset):
+            current = lookup.get(source)
+            if current is not None and not isinstance(current, _Pipeline):
+                lookup[source] = _Pipeline(current)
 
 
 def unregister():
-    """Restore datashader's own pandas pipeline."""
+    """Restore datashader's own pipelines."""
+    import xarray as xr
+
     lookup = _lookup()
     with _lock:
-        current = lookup.get(pd.DataFrame)
-        # Leave another wrapper on top untouched; the `_Pipeline` underneath stays bound to
-        # the callable it replaced so calls in flight or through that wrapper still fall through.
-        if isinstance(current, _Pipeline):
-            lookup[pd.DataFrame] = current.original
+        # Leave other wrappers on top untouched, including calls in flight.
+        for source in (pd.DataFrame, xr.Dataset):
+            current = lookup.get(source)
+            if isinstance(current, _Pipeline):
+                lookup[source] = current.original
 
 
 def is_registered():
@@ -114,28 +120,116 @@ def _numeric(series):
     return None
 
 
+def _geometry(array, geopandas):
+    if geopandas:
+        import shapely
+
+        try:
+            kind, xy, offsets = shapely.to_ragged_array(array)
+        except ValueError:
+            return None
+        if kind not in (shapely.GeometryType.LINESTRING, shapely.GeometryType.MULTILINESTRING) or xy.shape[1] != 2:
+            return None
+        inner = offsets[0]
+        outer = offsets[1] if len(offsets) == 2 else None
+        # Datashader 0.19 compares a scalar index to a pair offset. After
+        # the first part it therefore treats the first vertex as a join.
+        starts = inner[:-1] == 0
+        nonzero = inner[:-1] > 0
+        starts[nonzero] = ~np.isfinite(xy[inner[:-1][nonzero] - 1]).all(axis=1)
+    else:
+        from spatialpandas.geometry import LineArray, MultiLineArray, RingArray
+
+        if not isinstance(array, (LineArray, MultiLineArray, RingArray)):
+            return None
+        xy = array.buffer_values.reshape(-1, 2)
+        if xy.dtype not in (np.float32, np.float64):
+            xy = xy.astype(np.float64)
+        offsets = array.buffer_offsets
+        inner = np.floor_divide(offsets[-1], 2, dtype=np.int64)
+        outer = offsets[0] if len(offsets) == 2 else None
+        starts = np.zeros(len(inner) - 1, dtype=bool) if isinstance(array, RingArray) else None
+    parts = None
+    if outer is not None:
+        parts = np.repeat(np.arange(len(array)), np.diff(outer))
+        start, stop = outer[0], outer[-1]
+        inner = inner[start : stop + 1]
+        if starts is not None:
+            starts = starts[start:stop]
+    return xy, None, dict(offsets=inner, _starts=starts), parts
+
+
+def _line_data(df, glyph):
+    from datashader.glyphs import line
+
+    kind = type(glyph)
+    if kind in (line.LineAxis1Geometry, line.LineAxis1GeoPandas):
+        return _geometry(df[glyph.geometry].array, kind is line.LineAxis1GeoPandas)
+    if kind is line.LinesAxis1Ragged:
+        x, y = df[glyph.x].array, df[glyph.y].array
+        if not np.array_equal(x.start_indices, y.start_indices) or len(x.flat_array) != len(y.flat_array):
+            return None
+        offsets = np.append(x.start_indices.astype(np.int64), len(x.flat_array))
+        xs, ys = x.flat_array, y.flat_array
+        kw = dict(offsets=offsets)
+    elif kind is line.LinesXarrayCommonX:
+        if df.chunks:
+            return None
+        xs, ys = df[glyph.x].data, df[glyph.y].data
+        if not isinstance(xs, np.ndarray) or not isinstance(ys, np.ndarray):
+            return None
+        if glyph.x_dim_index == 0:
+            ys = ys.T
+        kw = dict(axis=1)
+    else:
+
+        def coordinates(spec):
+            if isinstance(spec, np.ndarray):
+                return spec
+            if isinstance(spec, tuple):
+                return df.loc[:, list(spec)].to_numpy()
+            return df[spec].to_numpy()
+
+        xs, ys = coordinates(glyph.x), coordinates(glyph.y)
+        kw = dict(axis=int(kind not in (line.LineAxis0, line.LineAxis0Multi)))
+    if xs.dtype.kind not in "fiu" or ys.dtype.kind not in "fiu":
+        return None
+    return tuple(a if a.dtype in (np.float32, np.float64) else a.astype(np.float64) for a in (xs, ys)) + (kw, None)
+
+
 def _plan(df, canvas, glyph, agg):
     """What to run in Rust for this call, or None when datashader must run it."""
     from datashader import reductions as rd
     from datashader.core import LinearAxis
-    from datashader.glyphs import Point
+    from datashader.glyphs import Point, line
 
-    if type(glyph) is not Point:
+    point = type(glyph) is Point
+    if not point and type(glyph) not in (
+        line.LineAxis0,
+        line.LineAxis0Multi,
+        line.LinesAxis1,
+        line.LinesAxis1XConstant,
+        line.LinesAxis1YConstant,
+        line.LinesAxis1Ragged,
+        line.LineAxis1Geometry,
+        line.LineAxis1GeoPandas,
+        line.LinesXarrayCommonX,
+    ):
         return None
     if type(canvas.x_axis) is not LinearAxis or type(canvas.y_axis) is not LinearAxis:
         return None
 
     kind = type(agg)
-    if kind.__name__ in MIN_POINTS_PER_PIXEL:
+    if point and kind.__name__ in MIN_POINTS_PER_PIXEL:
         pixels = canvas.plot_width * canvas.plot_height
         if len(df) < MIN_POINTS_PER_PIXEL[kind.__name__] * pixels:
             return None
     if kind in (rd.count, rd.any):
-        if agg.column is not None and agg.column not in df.columns:
+        if agg.column is not None and agg.column not in df:
             return None
         return ("count", agg.column, kind is rd.any)
     if kind in (rd.sum, rd.min, rd.max, rd.mean):
-        if agg.column not in df.columns:
+        if agg.column not in df:
             return None
         return (kind.__name__, agg.column, False)
     if kind in (rd.by, rd.count_cat):
@@ -144,18 +238,29 @@ def _plan(df, canvas, glyph, agg):
             return None
         if type(inner) is not rd.count or inner.column is not None:
             return None
-        if len(df) < BY_MIN_ROWS:
+        if not isinstance(df, pd.DataFrame) or (point and len(df) < BY_MIN_ROWS):
             return None
         return ("count_cat", agg.cat_column, False)
     return None
 
 
 def _run(plan, df, schema, canvas, glyph, agg, original):
+    from datashader.glyphs import Point
+
     reduction, column, any_ = plan
-    xs = _numeric(df[glyph.x])
-    ys = _numeric(df[glyph.y])
-    if xs is None or ys is None:
-        return original(df, schema, canvas, glyph, agg)
+    if type(glyph) is Point:
+        xs = _numeric(df[glyph.x])
+        ys = _numeric(df[glyph.y])
+        if xs is None or ys is None:
+            return original(df, schema, canvas, glyph, agg)
+        aggregate, count_cat = points_aggregate, points_count_cat
+        kw, parts = {}, None
+    else:
+        data = _line_data(df, glyph)
+        if data is None:
+            return original(df, schema, canvas, glyph, agg)
+        xs, ys, kw, parts = data
+        aggregate, count_cat = lines_aggregate, lines_count_cat
 
     values = codes = None
     ncat = 0
@@ -172,7 +277,12 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
         if (raw < 0).any():
             codes[codes < 0] += ncat
     elif column is not None:
-        values = _numeric(df[column])
+        if isinstance(df, pd.DataFrame):
+            values = _numeric(df[column])
+        else:
+            values = df[column].data
+            if not isinstance(values, np.ndarray) or values.ndim != 1 or values.dtype.kind not in "fiu":
+                return original(df, schema, canvas, glyph, agg)
         if values is None:
             return original(df, schema, canvas, glyph, agg)
 
@@ -183,9 +293,13 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
 
     try:
         if reduction == "count_cat":
-            data = points_count_cat(xs, ys, codes, ncat, x_range, y_range, width, height, parallel=True)
+            if parts is not None:
+                codes = codes[parts]
+            data = count_cat(xs, ys, codes, ncat, x_range, y_range, width, height, parallel=True, **kw)
         else:
-            data = points_aggregate(xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True)
+            if parts is not None and values is not None:
+                values = values[parts]
+            data = aggregate(xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True, **kw)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
         return original(df, schema, canvas, glyph, agg)

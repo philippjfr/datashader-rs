@@ -41,8 +41,8 @@ def calls(monkeypatch):
     dsr.unregister()
     lookup = bypixel.pipeline._lookup
     monkeypatch.setitem(lookup, pd.DataFrame, wrap("original", lookup[pd.DataFrame]))
-    monkeypatch.setattr(dsr, "points_aggregate", wrap("rust", dsr.points_aggregate))
-    monkeypatch.setattr(dsr, "points_count_cat", wrap("rust", dsr.points_count_cat))
+    for name in ("points_aggregate", "points_count_cat", "lines_aggregate", "lines_count_cat"):
+        monkeypatch.setattr(dsr, name, wrap("rust", getattr(dsr, name)))
     yield counts
     dsr.unregister()
 
