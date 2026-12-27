@@ -647,3 +647,9 @@ def test_non_native_byte_order_matches_native(algorithm, dtype):
             np.testing.assert_array_equal(
                 dsr.PreparedX(xa).downsample(ya, 50, algorithm=algorithm, x_range=(lo, hi)), want_r
             )
+
+
+def test_prepared_x_rejects_unknown_algorithm_on_empty_window():
+    x = y = np.arange(10.0)
+    with pytest.raises(ValueError, match="unknown downsampling algorithm"):
+        dsr.PreparedX(x).downsample(y, 3, algorithm="bogus", x_range=(100.0, 200.0))

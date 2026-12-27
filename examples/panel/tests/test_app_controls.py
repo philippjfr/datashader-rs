@@ -11,8 +11,7 @@ import time
 import pytest
 
 from browser_utils import JS_ROOT, free_port
-from browser_utils import static_server as serve_dir
-from conftest import EXAMPLE, canvas_box, collect_errors, rendered
+from conftest import EXAMPLE, canvas_box, collect_errors, rendered, serve_dist
 
 PORT = free_port()
 
@@ -153,7 +152,7 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
+    url, _, srv = serve_dist(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1100})
     errors = collect_errors(page)
     try:
@@ -168,3 +167,31 @@ def test_built_pyodide_app_cycles_controls(browser_gpu, tmp_path):
         page.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_static_server_silences_request_logs(tmp_path, capsys):
+    import ast
+    import urllib.request
+
+    (tmp_path / "a.txt").write_text("ok")
+    url, reqs, srv = serve_dist(tmp_path)
+    try:
+        assert urllib.request.urlopen(f"{url}/a.txt").read() == b"ok"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert reqs == ["/a.txt"]
+    assert capsys.readouterr().err == ""
+
+    # Both built-dist tests must use the shared quiet serve_dist helper rather than
+    # building their own SimpleHTTPRequestHandler partial.
+    tests_dir = EXAMPLE / "tests"
+    for filename, fn_name in (
+        ("test_app_controls.py", "test_built_pyodide_app_cycles_controls"),
+        ("test_device_loss.py", "test_built_pyodide_app_recovers_from_loss"),
+    ):
+        tree = ast.parse((tests_dir / filename).read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+        calls = {n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        assert "serve_dist" in calls
+        assert "SimpleHTTPRequestHandler" not in ast.unparse(fn)

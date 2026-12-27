@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -163,13 +164,12 @@ def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
 
 
 def data_origin(x, y) -> tuple[float, float]:
-    """The origin datashader.js picks on upload: the minimum of each column, NaN ignored, and
-    0 where that is not finite (no values, or -inf)."""
+    """The origin datashader.js picks on upload: the smallest finite value of each column, NaN
+    and infinities ignored, and 0 where there is none."""
 
     def lo(col):
         arr = np.asarray(col, dtype=np.float64)
-        with np.errstate(invalid="ignore"):
-            m = float(np.fmin.reduce(arr)) if arr.size else np.inf
+        m = float(np.min(arr, where=np.isfinite(arr), initial=np.inf))
         return m if np.isfinite(m) else 0.0
 
     return (lo(x), lo(y))
@@ -193,18 +193,37 @@ def _origin(origin, x, y) -> tuple[float, float] | None:
     return (ox, oy)
 
 
+def _int32_codes(codes: Any) -> np.ndarray:
+    """Convert category codes to contiguous int32, mapping values outside int32 or non-integers to -1."""
+    arr = np.asarray(codes)
+    if arr.dtype in (np.int8, np.uint8, np.int16, np.uint16, np.int32):
+        return np.ascontiguousarray(arr, dtype=np.int32)
+    i32 = np.iinfo(np.int32)
+    if arr.dtype.kind == "i":
+        valid = (arr >= i32.min) & (arr <= i32.max)
+    elif arr.dtype.kind == "u":
+        valid = arr <= i32.max
+    elif arr.dtype.kind == "f":
+        arr = arr.astype(np.float64, copy=False)
+        valid = np.isfinite(arr) & (arr >= i32.min) & (arr <= i32.max) & (np.floor(arr) == arr)
+    else:
+        raise TypeError(f"category codes must be numeric, got dtype {arr.dtype}")
+    out = np.full(arr.shape, -1, dtype=np.int32)
+    out[valid] = arr[valid]
+    return out
+
+
 def _codes(col: Any) -> tuple[np.ndarray, int]:
     """int32 category codes and the number of categories from a pandas or Arrow column."""
     if hasattr(col, "cat"):
         col = col.cat
     if hasattr(col, "codes") and hasattr(col, "categories"):
-        return np.ascontiguousarray(col.codes, dtype=np.int32), len(col.categories)
+        return _int32_codes(col.codes), len(col.categories)
     if hasattr(col, "combine_chunks"):
         col = col.combine_chunks()
     if hasattr(col, "indices") and hasattr(col, "dictionary"):
         idx = col.indices.to_numpy(zero_copy_only=False)
-        idx = np.where(np.isnan(idx), -1, idx) if idx.dtype.kind == "f" else idx
-        return np.ascontiguousarray(idx, dtype=np.int32), len(col.dictionary)
+        return _int32_codes(idx), len(col.dictionary)
     raise TypeError("categorical columns must be pandas Categorical or Arrow dictionary arrays")
 
 
@@ -313,7 +332,7 @@ def _dispatch(
     except KeyError:
         raise ValueError(f"unknown backend {backend!r}, registered: {backends()}") from None
     if codes is not None:
-        codes = np.ascontiguousarray(codes, dtype=np.int32)
+        codes = _int32_codes(codes)
     if isinstance(mask, Selection):
         # The selected kernels iterate set bits directly, without gathering row arrays.
         fn = server_aggregate
@@ -491,6 +510,12 @@ class AggregationService:
         self._values: dict[str, np.ndarray] = {}
         self._categories: dict[str, tuple[np.ndarray, int]] = {}
         self._category_labels: dict[str, list] = {}
+        self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
+        self._pyramid_lock = threading.Lock()
+        self._pyramid_freed = threading.Condition(self._pyramid_lock)
+        self._pyramid_builds: dict[tuple[str, str | None], Future] = {}
+        self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
+        self._columns_version = 0
         self.add_columns(columns or {})
         # Entity ids must not pass through the coordinate dtype (often float32).
         self._predicate_columns = {k: np.ascontiguousarray(v) for k, v in (predicate_columns or {}).items()}
@@ -516,10 +541,6 @@ class AggregationService:
             raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
         self.index_share = float(index_share)
         self.pyramid_budget = int(pyramid_budget)
-        self._pyramids: dict[tuple[str, str | None], Pyramid | None] = {}
-        self._pyramid_lock = threading.Lock()
-        self._pyramid_builds: dict[tuple[str, str | None], threading.Event] = {}
-        self._pyramid_reserved: dict[tuple[str, str | None], int] = {}
 
     @classmethod
     def from_parquet(cls, source, **kwargs) -> AggregationService:
@@ -551,9 +572,15 @@ class AggregationService:
         for name, arr in [*values.items(), *((k, c) for k, (c, _) in categories.items())]:
             if len(arr) != len(self.x):
                 raise ValueError(f"column {name!r} has length {len(arr)}, expected {len(self.x)}")
-        self._values.update(values)
-        self._categories.update(categories)
-        self._category_labels.update(labels)
+        added = set(values) | set(categories)
+        with self._pyramid_lock:
+            self._values.update(values)
+            self._categories.update(categories)
+            self._category_labels.update(labels)
+            if added:
+                self._columns_version += 1
+                for key in [k for k, p in self._pyramids.items() if p is None and k[1] in added]:
+                    del self._pyramids[key]
 
     def category_codes(self, name: str) -> tuple[np.ndarray, int]:
         """The int32 codes of a categorical column and its number of categories."""
@@ -773,31 +800,39 @@ class AggregationService:
             done = self._pyramid_builds.get(key)
             mine = done is None
             if mine:
-                done = self._pyramid_builds[key] = threading.Event()
+                done = self._pyramid_builds[key] = Future()
         if not mine:
-            done.wait()
-            return self._pyramids.get(key)
+            # The build's own result: another build may already have evicted it from the cache.
+            return done.result()
+        p = None
         try:
-            return self._build_pyramid(key)
+            p = self._build_pyramid(key)
+            return p
         finally:
             with self._pyramid_lock:
                 del self._pyramid_builds[key]
-            done.set()
+            done.set_result(p)
 
     def _build_pyramid(self, key: tuple[str, str | None]) -> Pyramid | None:
         """Builds and keeps the pyramid of ``key``, or None if its columns or the budget
         cannot make one."""
         reduction, column = key
+        with self._pyramid_lock:
+            col_ver = self._columns_version
         try:
             values, codes, ncat = self._columns_for(reduction, column)
             need = Pyramid.nbytes_for(reduction, self.pyramid_budget, ncat=ncat)
         except ValueError:
             with self._pyramid_lock:
-                self._pyramids[key] = None
+                if self._columns_version == col_ver:
+                    self._pyramids[key] = None
             return None
         with self._pyramid_lock:
-            # Builds of other reductions running now hold their share of the budget too.
-            busy = sum(self._pyramid_reserved.values())
+            # Builds of other reductions running now hold their share of the budget too. If
+            # this one does not fit beside them, wait for them: a pyramid built in what they
+            # leave over would be kept, too coarse to preview, after they free the budget.
+            while (busy := sum(self._pyramid_reserved.values())) and busy + need > self.pyramid_budget:
+                self._pyramid_freed.wait()
             while self._pyramids:
                 held = sum(p.nbytes for p in self._pyramids.values() if p is not None)
                 if held + busy + need <= self.pyramid_budget:
@@ -815,6 +850,7 @@ class AggregationService:
             with self._pyramid_lock:
                 del self._pyramid_reserved[key]
                 self._pyramids[key] = p
+                self._pyramid_freed.notify_all()
         return p
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget) -> Pyramid:

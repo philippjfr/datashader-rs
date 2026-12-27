@@ -161,10 +161,13 @@ def synthetic(n, seed=20261205):
         x[m] = rng.normal(cx, s, int(m.sum()))
         y[m] = rng.normal(cy, s, int(m.sum()))
     m = blob == 5
-    x[m] = rng.uniform(-8, 8, int(m.sum()))
-    y[m] = rng.uniform(-8, 8, int(m.sum()))
-    cat = (np.minimum(blob, 4) * 2 + rng.integers(0, 2, n)).astype(np.uint8)
-    cat[m] = rng.integers(0, 10, int(m.sum()))
+    c = int(m.sum())
+    x[m] = rng.uniform(-8, 8, c)
+    y[m] = rng.uniform(-8, 8, c)
+    # Match gen_data.py's RNG stream (it draws the value column before the category codes).
+    rng.normal(0.0, 10.0, n)
+    cat = (np.minimum(blob, 4).astype(np.int32) * 2 + rng.integers(0, 2, n, dtype=np.int32)).astype(np.uint8)
+    cat[m] = rng.integers(0, 10, c, dtype=np.int32)
     return {"x_f32": x, "y_f32": y, "cat_u8": cat}
 
 
@@ -564,7 +567,16 @@ def run_scenario(browser, base, scenario, backend, n, args, ctx):
         finally:
             with contextlib.suppress(Exception):
                 page.close()
+    return fold_runs(scenario, backend, n, name, unit, runs)
+
+
+def fold_runs(scenario, backend, n, name, unit, runs):
+    """Folds per-page run dicts into one scenario result, turning missing metrics into an error."""
     values = [r[name] for r in runs]
+    if any(v is None for v in values):
+        sub_errors = [sub["error"] for r in runs for sub in r.values() if isinstance(sub, dict) and "error" in sub]
+        msg = sub_errors[0] if sub_errors else f"missing metric {name}"
+        return result(scenario, backend, n, "error", error=msg, runs=runs)
     value = float(np.median(values))
     correct = all(r.get("correct", True) for r in runs)
     return result(

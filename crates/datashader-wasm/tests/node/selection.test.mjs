@@ -132,3 +132,16 @@ test('predicates over point columns', () => {
   assert.throws(() => p.select('x', 'in', [1]), /categories/);
   p.free();
 });
+
+test("predicate 'in' on x or y is rejected regardless of origin", () => {
+  const p = new ds.Points(3, 'float64');
+  p.setX([1, 2, 3]);
+  p.setY([1, 2, 3]);
+  assert.throws(() => p.select('x', 'in', [2]), /categories/);
+  assert.throws(() => p.select('y', 'in', [2]), /categories/);
+  p.originX = 5;
+  p.originY = 5;
+  assert.throws(() => p.select('x', 'in', [2]), /categories/);
+  assert.throws(() => p.select('y', 'in', [2]), /categories/);
+  p.free();
+});

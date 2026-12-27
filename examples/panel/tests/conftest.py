@@ -11,7 +11,14 @@ from browser_fixtures import (  # noqa: F401
     webgpu_available,
 )
 
+from browser_utils import static_server as _static_server
+
 EXAMPLE = Path(__file__).resolve().parent.parent
+
+
+def serve_dist(directory, port=0):
+    """Serve a built Pyodide app directory without logging every HTTP request to stderr."""
+    return _static_server(directory, port=port)
 
 
 def rendered(page):

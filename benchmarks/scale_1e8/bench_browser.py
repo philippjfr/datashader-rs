@@ -16,6 +16,7 @@ output shows where each path stops. Results go to results/browser.json next to t
 import argparse
 import http.server
 import json
+import math
 import os
 import re
 import subprocess
@@ -159,7 +160,11 @@ def chromium_rss_mb():
     Each page gets a fresh renderer, so its peak is that run's; the GPU process is shared, so
     its peak only grows over the run."""
     children = {}
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        proc_entries = os.listdir("/proc")
+    except OSError:
+        return {}
+    for pid in filter(str.isdigit, proc_entries):
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
             ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
@@ -187,13 +192,25 @@ def chromium_rss_mb():
 
 
 def gpu_used_mb():
-    out = subprocess.run(
-        ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return float(out.stdout.split()[0]) if out.returncode == 0 else float("nan")
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    parts = out.stdout.split()
+    if not parts:
+        return None
+    try:
+        val = float(parts[0])
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
 
 
 def main():
@@ -235,7 +252,7 @@ def main():
                     row["gpu_used_mb_before_run"] = gpu0
                 except PlaywrightError as e:
                     row["error"] = str(e).splitlines()[0]
-                print(json.dumps(row), flush=True)
+                print(json.dumps(row, allow_nan=False), flush=True)
                 results.append(row)
                 try:
                     page.close()
@@ -245,7 +262,7 @@ def main():
     srv.shutdown()
     out = DATA / "results" / "browser.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"chromium": version, "results": results}, indent=1))
+    out.write_text(json.dumps({"chromium": version, "results": results}, indent=1, allow_nan=False))
     print(f"wrote {out}")
 
 

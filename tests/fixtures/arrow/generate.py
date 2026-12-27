@@ -142,6 +142,22 @@ def main():
     )
     cases["int8_index.arrows"] = expected(write_stream(HERE / "int8_index.arrows", [small]))
 
+    # Metadata-V4 unions include a validity buffer that V5 omits; cover both top-level and nested
+    # sparse/dense unions before a readable float64 column.
+    sparse = pa.UnionArray.from_sparse(pa.array([0, 0], pa.int8()), [pa.array([1, 2], pa.int64())])
+    dense = pa.UnionArray.from_dense(
+        pa.array([0, 0], pa.int8()), pa.array([0, 1], pa.int32()), [pa.array([10, 20], pa.int64())]
+    )
+    for kind, union in [("sparse", sparse), ("dense", dense)]:
+        batch = {
+            "u": union,
+            "nested": pa.StructArray.from_arrays([union], ["inner"]),
+            "x": pa.array([1.5, 2.5], pa.float64()),
+        }
+        for ver_name, ver in [("v4", ipc.MetadataVersion.V4), ("v5", ipc.MetadataVersion.V5)]:
+            fname = f"union_{kind}_{ver_name}.arrows"
+            cases[fname] = expected(write_stream(HERE / fname, [batch], metadata_version=ver))
+
     errors = {}
     write_stream(HERE / "lz4.arrows", [frame(0, 40)], compression="lz4")
     errors["lz4.arrows"] = "compress"

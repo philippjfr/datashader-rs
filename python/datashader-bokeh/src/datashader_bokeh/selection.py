@@ -79,6 +79,15 @@ def encode_selection(mask):
     return b"".join(out)
 
 
+def _selection_rows(data):
+    """The row count in the header of selection bytes, or None if they have no valid header."""
+    data = bytes(data[: HEADER.size])
+    if len(data) < HEADER.size or data[:4] != MAGIC:
+        return None
+    _, version, n = HEADER.unpack_from(data)
+    return n if version == VERSION and data[5:8] == b"\0\0\0" else None
+
+
 def decode_selection(data, max_len):
     """The boolean mask of selection wire format v1 bytes.
 

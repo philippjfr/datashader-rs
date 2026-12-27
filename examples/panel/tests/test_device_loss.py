@@ -15,8 +15,7 @@ import pytest
 from PIL import Image
 
 from browser_utils import free_port
-from browser_utils import static_server as serve_dir
-from conftest import EXAMPLE, canvas_box, canvas_center, collect_errors, rendered
+from conftest import EXAMPLE, canvas_box, canvas_center, collect_errors, rendered, serve_dist
 from datashader_panel import DatashaderPoints
 
 pytestmark = pytest.mark.gpu
@@ -210,7 +209,7 @@ def test_built_pyodide_app_recovers_from_loss(browser_gpu, webgpu_available):
     dist = EXAMPLE / "dist"
     if not (dist / "app.html").exists():
         pytest.skip("dist/ not built")
-    url, _, srv = serve_dir(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
+    url, _, srv = serve_dist(dist, port=int(os.environ.get("DATASHADER_TEST_PORT", 0)))
     page = browser_gpu.new_page(viewport={"width": 1400, "height": 1000})
     errors = collect_errors(page, limit=400)
     try:

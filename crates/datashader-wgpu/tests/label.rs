@@ -1,35 +1,21 @@
 //! Live labeling on the GPU against datashader-core's assign_label. Skips without a GPU.
 
+mod common;
+
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use datashader_core::selection::{assign_label, Selection};
 use datashader_core::{self as core, Options};
 use datashader_wgpu::{count_cat, Canvas, Context, Error, Labeler, Mask, Points};
 
-/// The shared context and labeler, or `None` without a usable adapter (see tests/mask.rs). The
-/// guard serializes the tests so the allocation check is not raced by other tests' buffers.
+/// The shared context and labeler, or `None` without a usable adapter (see tests/common/mod.rs).
+/// The guard serializes the tests so the allocation check is not raced by other tests' buffers.
 fn gpu() -> Option<(MutexGuard<'static, ()>, &'static Context, &'static Labeler)> {
     static LOCK: Mutex<()> = Mutex::new(());
-    static GPU: OnceLock<Option<(Context, Labeler)>> = OnceLock::new();
+    static LABELER: OnceLock<Labeler> = OnceLock::new();
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ctx, labeler) = GPU
-        .get_or_init(|| match Context::new() {
-            Ok(c) => {
-                let forced = std::env::var_os("DATASHADER_WGPU_FORCE_TESTS").is_some();
-                if c.adapter_info().name.contains("Paravirtual") && !forced {
-                    eprintln!("skipping GPU tests on a paravirtual device");
-                    return None;
-                }
-                let l = Labeler::new(&c);
-                Some((c, l))
-            }
-            Err(e) => {
-                eprintln!("skipping GPU tests: {e}");
-                None
-            }
-        })
-        .as_ref()?;
-    Some((guard, ctx, labeler))
+    let ctx = common::ctx()?;
+    Some((guard, ctx, LABELER.get_or_init(|| Labeler::new(ctx))))
 }
 
 struct Rng(u64);
@@ -136,7 +122,13 @@ fn needs_codes_and_a_matching_mask() {
 
     let pts = plain.with_codes(ctx, &[0; 40]).unwrap();
     let short = Mask::new(ctx, &Selection::full(39)).unwrap();
-    assert!(labeler.assign(ctx, &pts, &short, 1).is_err());
+    assert!(matches!(
+        labeler.assign(ctx, &pts, &short, 1),
+        Err(Error::Core(core::Error::LengthMismatch {
+            name: "mask",
+            ..
+        }))
+    ));
     assert_eq!(pts.read_codes(ctx).unwrap().unwrap(), [0; 40]);
 
     let none = Points::new(ctx, &[] as &[f64], &[], None)
