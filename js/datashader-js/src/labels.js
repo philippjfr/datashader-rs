@@ -83,7 +83,7 @@ export async function labelAnchors(agg, { fine = null, parents = null, previous 
     agg.ncat,
     fineCounts,
     fine ? fine.ncat : undefined,
-    parents ?? undefined,
+    parents,
     o.smooth,
     o.threshold,
     o.minShare,

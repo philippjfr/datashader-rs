@@ -727,10 +727,9 @@ fn transform(v: f32, offset: f32) -> f32 {
   return d;
 }
 
-fn eq_lookup(v: f32) -> f32 {
+fn eq_lookup(x: f32) -> f32 {
   let n = u32(table[(2 * HIST_BINS)]);
   if (n == 0u) { return 0.0; }
-  let x = v;
   let first = table[HIST_BINS];
   let last = table[HIST_BINS + n - 1u];
   if (n == 1u || x <= first) { return table[0]; }

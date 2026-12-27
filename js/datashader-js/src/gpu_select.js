@@ -6,7 +6,7 @@
 // relative to the points' origin, and the points' residuals are read when they have them, so a
 // row can only disagree with core when it is within float32 rounding of the boundary.
 
-import { Selection } from './selection.js';
+import { Selection, checkPredicate, checkWhereColumn } from './selection.js';
 import {
   FLAG_PRECISE,
   SELECT_MAX_EDGES,
@@ -22,9 +22,15 @@ import {
   WORKGROUP,
 } from './wgsl.js';
 
-const SELECT_CHUNK = 1 << 22;
+export const SELECT_CHUNK = 1 << 22;
 const SELECT_PARAMS_BYTES = 64;
-const SELECT_PARAMS_STRIDE = 256;
+export const SELECT_PARAMS_STRIDE = 256;
+
+const storageBinding = (binding, type = 'read-only-storage') => ({
+  binding,
+  visibility: GPUShaderStage.COMPUTE,
+  buffer: { type },
+});
 
 /** @param {number} v */
 function splitQuery(v) {
@@ -129,20 +135,15 @@ export function packPolygon(edges, ox, oy) {
 class GpuSelect {
   constructor(ctx) {
     const { device } = ctx;
-    const storage = (binding, type = 'read-only-storage') => ({
-      binding,
-      visibility: GPUShaderStage.COMPUTE,
-      buffer: { type },
-    });
     this.layout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
-        storage(1),
-        storage(2),
-        storage(3),
-        storage(4),
-        storage(5),
-        storage(6, 'storage'),
+        storageBinding(1),
+        storageBinding(2),
+        storageBinding(3),
+        storageBinding(4),
+        storageBinding(5),
+        storageBinding(6, 'storage'),
       ],
     });
     const module = device.createShaderModule({ code: SELECT_WGSL });
@@ -171,7 +172,7 @@ export async function selectGpu(pts, shape) {
   const { ctx } = pts;
   ctx.assertAlive();
   const { device } = ctx;
-  if (ctx.select?.device !== device) ctx.select = Object.assign(new GpuSelect(ctx), { device });
+  ctx.select ??= new GpuSelect(ctx);
   const sel = ctx.select;
   const params = new ArrayBuffer(SELECT_PARAMS_BYTES);
   const u32 = new Uint32Array(params);
@@ -334,13 +335,7 @@ export function i32KeyRange(lo, hi) {
  * @param {boolean} int
  */
 export function whereTest(op, args, int) {
-  const arity = { gt: 1, ge: 1, lt: 1, le: 1, between: 2, isnan: 0, notnan: 0 }[op];
-  if (op !== 'in' && arity === undefined) {
-    throw new RangeError(`unknown predicate ${JSON.stringify(op)}, expected one of gt, ge, lt, le, between, isnan, notnan, in`);
-  }
-  if (arity !== undefined && args.length !== arity) {
-    throw new RangeError(`predicate ${JSON.stringify(op)} takes ${arity} argument(s), got ${args.length}`);
-  }
+  checkPredicate(op, args);
   const range = (r) => (r ? { mode: WHERE_RANGE, lo: r[0], hi: r[1], members: null } : null);
   const [a, b] = [args[0], args[1]];
   if (op === 'isnan') return int ? null : { mode: WHERE_ISNAN, lo: 0, hi: 0, members: null };
@@ -385,17 +380,12 @@ export function whereTest(op, args, int) {
 class GpuWhere {
   constructor(ctx) {
     const { device } = ctx;
-    const storage = (binding, type = 'read-only-storage') => ({
-      binding,
-      visibility: GPUShaderStage.COMPUTE,
-      buffer: { type },
-    });
     this.layout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
-        storage(1),
-        storage(2),
-        storage(3, 'storage'),
+        storageBinding(1),
+        storageBinding(2),
+        storageBinding(3, 'storage'),
       ],
     });
     this.pipeline = device.createComputePipeline({
@@ -416,8 +406,8 @@ class GpuWhere {
  * @returns {Promise<Selection>}
  */
 export async function selectWhereGpu(pts, column, op, args = []) {
+  checkWhereColumn(column);
   const int = column === 'categories';
-  if (column !== 'values' && !int) throw new RangeError(`unknown column ${JSON.stringify(column)}, expected values or categories`);
   if (int ? !pts.hasCats : !pts.hasValues) throw new RangeError(`these points were uploaded without ${column}`);
   const test = whereTest(op, args, int);
   const { ctx } = pts;
@@ -425,7 +415,7 @@ export async function selectWhereGpu(pts, column, op, args = []) {
   const n = pts.n;
   if (n === 0 || test === null) return new Selection(n);
   const { device } = ctx;
-  if (ctx.where?.device !== device) ctx.where = Object.assign(new GpuWhere(ctx), { device });
+  ctx.where ??= new GpuWhere(ctx);
   const kernel = ctx.where;
   const bytes = 8 * Math.ceil(n / 64);
   const { maxStorageBufferBindingSize: maxBind } = device.limits;

@@ -315,7 +315,7 @@ export function readArrow(source) {
   let pos = 0;
   let end = bytes.length;
   if (magic) {
-    const tail = bytes.length >= 6 && String.fromCharCode(...bytes.subarray(bytes.length - 6)) === 'ARROW1';
+    const tail = String.fromCharCode(...bytes.subarray(bytes.length - 6)) === 'ARROW1';
     if (bytes.length < 18 || !tail) fail('truncated Arrow IPC file');
     const footer = view.getUint32(bytes.length - 10, true);
     end = bytes.length - 10 - footer;

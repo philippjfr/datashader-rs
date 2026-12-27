@@ -5,6 +5,7 @@ import type {Aggregate, How, Points, Reduction, ShadeOptions} from "@holoviz/dat
 import "@holoviz/datashader-js/wasm-inline"
 
 import {Renderer, RendererView} from "@bokehjs/models/renderers/renderer"
+import type {PlotView} from "@bokehjs/models/plots/plot"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import {GlyphRenderer, GlyphRendererView} from "@bokehjs/models/renderers/glyph_renderer"
 import type {Glyph} from "@bokehjs/models/glyphs/glyph"
@@ -21,7 +22,7 @@ import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 import type {PointGeometry} from "@bokehjs/core/geometry"
 import type {Fill, Line} from "@bokehjs/core/visuals"
 
-import {bar_layout, bin_plan, stale_response, y_extent} from "./histogram"
+import {REQUEST_DEBOUNCE_MS, bar_layout, bin_plan, stale_response, y_extent} from "./histogram"
 import type {Bars} from "./histogram"
 import {LogScale} from "@bokehjs/models/scales/log_scale"
 import {ordered_box, simplify_polygon, tap_bin} from "./selection_geometry"
@@ -144,6 +145,16 @@ type ColorValue = {value?: unknown, field?: string, transform?: unknown}
 type PointsDensity = {alpha: number | null, selected_alpha: number | null, colors: Uint32Array | null}
 
 type StageTrace = {id: number, first_ms: number | null, exact_ms: number | null}
+type Sent = {
+  t: number
+  xr: [number, number]
+  yr: [number, number]
+  trace: StageTrace
+  colors: ds.RGB[] | null
+  wire_base: string
+  decoded_bpp: number
+  stage: Stage
+}
 
 export class DatashaderRendererView extends RendererView implements Record<typeof auto_ranged, true> {
   declare model: DatashaderRenderer
@@ -209,8 +220,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private overview: (Frame & {key: string}) | null = null
   private overview_gen = 0
   // Server mode: when each request was sent and the ranges it asked for, until its exact frame.
-  private readonly sent = new Map<number, {t: number, xr: [number, number], yr: [number, number], trace: StageTrace,
-    colors: ds.RGB[] | null, wire_base: string, decoded_bpp: number, stage: Stage}>()
+  private readonly sent = new Map<number, Sent>()
   private last_key: string | null = null
   private _bounds: Rect | null = null
   // Server mode. The request for the current view is sent REQUEST_DEBOUNCE_MS after the view
@@ -571,9 +581,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.drop_handoff()
     if (local) {
       // The server's aggregate answers hover until the first local frame.
-      this.handoff = this.aggregate
-      this.aggregate = null
-      this.agg_key = null
+      this.hand_off()
       if (this.points != null && this.model.active_backend != this.points.backend) {
         this.model.active_backend = this.points.backend
       }
@@ -582,15 +590,31 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
   }
 
-  private aggregation_changed(): void {
-    this.drop_overview()
-    this.local = false
-    this.local_index.invalidate()
+  private cancel_queries(): void {
     this.selections.cancel()
     this.taps.cancel()
     this.hovers.cancel()
     this.cell_hovers.cancel()
     this.cancel_request()
+  }
+
+  private drop_points(): void {
+    this.points?.destroy()
+    this.points = null
+    this.resident = null
+  }
+
+  private hand_off(): void {
+    this.handoff = this.aggregate
+    this.aggregate = null
+    this.agg_key = null
+  }
+
+  private aggregation_changed(): void {
+    this.drop_overview()
+    this.local = false
+    this.local_index.invalidate()
+    this.cancel_queries()
     this.request_key = null
     this.drop_handoff()
     if (this.server) {
@@ -598,9 +622,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     } else {
       // The last frame stays on screen until the first client frame replaces it; its aggregate
       // keeps answering hover meanwhile.
-      this.handoff = this.aggregate
-      this.aggregate = null
-      this.agg_key = null
+      this.hand_off()
       // Rows streamed in server mode are uploaded at once; only later streams grow the buffers.
       this.streams = []
       this.streaming = false
@@ -611,9 +633,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.histogram = null
       this.histogram_names = null
       // Resident points are not used in server mode; free them, and upload again on return.
-      this.points?.destroy()
-      this.points = null
-      this.resident = null
+      this.drop_points()
     }
     this.data_changed()
   }
@@ -638,9 +658,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     if (this.server && !this.busy && this.points != null) {
       // New rows for a resident region: the old ones are not drawn again.
-      this.points.destroy()
-      this.points = null
-      this.resident = null
+      this.drop_points()
     }
     this.local_index.invalidate()
     this.data_dirty = true
@@ -667,11 +685,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private column(name: string): Float32Array | Float64Array {
-    const col = this.model.source.get_column(name)
-    if (col == null) {
-      throw new Error(`DatashaderRenderer: the source has no column '${name}'`)
-    }
-    return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
+    return float_column(this.model.source, name)
   }
 
   // Integer codes, category count and names. Python sends codes; string columns (from a
@@ -682,12 +696,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (col == null) {
       throw new Error(`DatashaderRenderer: the source has no category column '${category}'`)
     }
-    if (col.length > 0 && typeof col[0] == "string" && categories == null) {
-      const names = [...new Set(Array.from(col as ArrayLike<string>))].sort()
-      return {codes: to_codes(col, names), ncat: Math.max(names.length, 1), names}
-    }
-    const codes = to_codes(col, categories)
-    return {codes, ncat: Math.max(categories?.length ?? max_code(codes) + 1, 1), names: categories}
+    return category_column(col, categories)
   }
 
   // The cell of the kept aggregate under screen point (sx, sy). The aggregate is the one drawn
@@ -1334,11 +1343,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const {agg, values, category, categories} = this.model
     const view_key = JSON.stringify([view.xr, view.yr, view.w, view.h])
-    const {max_server_pixels, max_server_bytes, server_color_sum_categories} = this.model
+    const {server_color_sum_categories} = this.model
     const ncat = categories?.length ?? 0
     const counts = this.model.highlight_predicates != null
     const color_key = !this.model.histogram && !counts && this.offers_color_sums() &&
-      uses_color_sums(ncat, view.w, view.h, max_server_pixels, max_server_bytes, server_color_sum_categories)
+      uses_color_sums(ncat, server_color_sum_categories)
       ? this.color_key_rgb(ncat) : null
     const sums = color_key != null
     const summary = sums ? "color_sum" : !counts && this.wants_summary() ? this.model.shading as "predominance" | "entropy" : undefined
@@ -1606,7 +1615,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       // Inflated in a worker: a large frame would block the main thread for 100 ms or more.
       const aggregate = await ds.aggregateFromWire(buf, {worker: true, colors})
       if (aggregate.agg == "color_sum") {
-        aggregate.cellCounts = async (col, row) => await this.server_cell_counts(aggregate, col, row) as Uint32Array
+        // server_cell_counts falls back to the pixel total on timeout; Aggregate.readCell
+        // accepts either result while keeping the published cellCounts typedef as Uint32Array.
+        const target: {cellCounts?: ((col: number, row: number) => Promise<Uint32Array | number>) | null} = aggregate
+        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row)
       }
       this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
@@ -1644,8 +1656,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // time on the link with the answer time the server set in aggregate_timing just before it, and
   // for an exact frame (not a preview) its wire bytes per pixel. A frame without its answer time
   // (a push, an answer sent again after the request's exact frame was drawn) is only noted.
-  private time_frame(buf: ArrayBuffer, header_id: bigint, sent: {t: number, xr: [number, number],
-      yr: [number, number], wire_base: string, decoded_bpp: number, stage: Stage} | null, arrived: number): void {
+  private time_frame(buf: ArrayBuffer, header_id: bigint, sent: Sent | null, arrived: number): void {
     const dv = buf.byteLength >= 96 ? new DataView(buf) : null
     const timing = this.model.aggregate_timing
     const field = (name: string): unknown => timing instanceof Map ? timing.get(name) : timing?.[name]
@@ -1678,10 +1689,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private count_received_rows(): void {
     const id = this.rows_answer
     this.rows_answer = null
-    if (this.model.aggregation == "server") {
-      this.budget.link.note(performance.now())
+    if (this.model.aggregation != "server") {
+      return
     }
-    if (id == null || this.model.aggregation != "server") {
+    this.budget.link.note(performance.now())
+    if (id == null) {
       return
     }
     let bytes = 0
@@ -1757,9 +1769,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.fallback_pending = true
     this.gpu_frame_failed = true
-    this.points?.destroy()
-    this.points = null
-    this.resident = null
+    this.drop_points()
     if (this.server) {
       this.drop_gpu_frame()
       this.drop_sel_aggs()
@@ -2078,9 +2088,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!this.server) {
       this.drop_aggregate()
     }
-    this.points?.destroy()
-    this.points = null
-    this.resident = null
+    this.drop_points()
     this.data_dirty = false
     const x = this.column(model.x)
     const n = x.length
@@ -2186,11 +2194,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private slice(name: string, start: number, end: number): ArrayLike<number> {
-    const col = this.model.source.get_column(name)
-    if (col == null) {
-      throw new Error(`DatashaderRenderer: the source has no column '${name}'`)
-    }
-    return rows(col, start, end) as ArrayLike<number>
+    return rows(raw_column(this.model.source, name), start, end) as ArrayLike<number>
   }
 
   private slice_codes(start: number, end: number): CategoryCodes | null {
@@ -2631,7 +2635,6 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return col != null && col.length == (this.model.source.get_length() ?? 0) ? col as ArrayLike<number> : null
   }
 
-  // Not `render`, which DOMView already defines.
   // Client mode: the aggregate size for the view, its device pixels shrunk with their aspect
   // only as far as needed for `parts` aggregates to fit in max_client_bytes together (a shown
   // selection keeps three: all rows, selected and unselected) and, on WebGPU, for each to fit
@@ -2659,6 +2662,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return canvas
   }
 
+  // Not `render`, which DOMView already defines.
   private async ds_render(view: View, key: string): Promise<void> {
     this.busy = true
     const started = performance.now()
@@ -2735,18 +2739,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       } else if (this.sel_aggs != null) {
         const {selected, unselected} = this.sel_aggs
         for (const a of [selected, unselected]) {
-          const ctx = (a.gpu as unknown as {ctx?: {lost: unknown, generation: number}} | null)?.ctx
-          if (a.isGpu && ctx?.lost != null) {
-            throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
-          }
+          throw_if_lost(a)
         }
         bitmap = await this.shade_selection(selected, unselected, opts)
       } else if (aggregate.isGpu) {
-        const {ctx} = aggregate.gpu as unknown as {ctx: {lost: unknown, generation: number}}
-        if (ctx.lost != null) {
-          // A frame that was aggregated just before the loss landed after it.
-          throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
-        }
+        // A frame that was aggregated just before the loss landed after it.
+        throw_if_lost(aggregate)
         // Shade straight onto a WebGPU canvas, then snapshot it: the next frame overwrites the
         // canvas, and the snapshot can be redrawn stretched while that frame is in flight.
         const target = this.gpu_canvas
@@ -2794,11 +2792,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.torn_down = true
     this.histogram?.destroy()
     this.local_index.invalidate()
-    this.selections.cancel()
-    this.taps.cancel()
-    this.hovers.cancel()
-    this.cell_hovers.cancel()
-    this.cancel_request()
+    this.cancel_queries()
     if (this.received_timer != null) {
       clearTimeout(this.received_timer)
     }
@@ -2818,7 +2812,40 @@ const MAX_LOSSES = 3
 // Bokeh's default marker size, for a glyph whose size is not a single number of pixels.
 const DEFAULT_MARKER_SIZE = 4
 
-// The number a glyph's property holds, or null for a field, an expression, a transform or none.
+function throw_if_lost(agg: Aggregate): void {
+  const ctx = (agg.gpu as unknown as {ctx?: {lost: unknown, generation: number}} | null)?.ctx
+  if (agg.isGpu && ctx?.lost != null) {
+    throw new ds.DeviceLostError("destroyed", "aggregate from a lost device", ctx.generation)
+  }
+}
+
+export function plot_datashader_renderers(plot_view: PlotView): DatashaderRenderer[] {
+  return plot_view.model.renderers.filter((r): r is DatashaderRenderer => r instanceof DatashaderRenderer)
+}
+
+function raw_column(source: ColumnDataSource, name: string, prefix = "DatashaderRenderer"): Arrayable<unknown> {
+  const col = source.get_column(name)
+  if (col == null) {
+    throw new Error(`${prefix}: the source has no column '${name}'`)
+  }
+  return col
+}
+
+export function float_column(source: ColumnDataSource, name: string, prefix = "DatashaderRenderer"): Float32Array | Float64Array {
+  const col = raw_column(source, name, prefix)
+  return col instanceof Float32Array || col instanceof Float64Array ? col : Float64Array.from(col as ArrayLike<number>)
+}
+
+export function category_column(col: ArrayLike<unknown>, names: string[] | null): {codes: CategoryCodes, ncat: number, names: string[] | null} {
+  let given = names
+  if (given == null && col.length > 0 && typeof col[0] == "string") {
+    given = [...new Set(Array.from(col as ArrayLike<string>))].sort()
+  }
+  const codes = to_codes(col, given)
+  const ncat = Math.max(given?.length ?? max_code(codes) + 1, 1)
+  return {codes, ncat, names: given}
+}
+
 function is_density_color(spec: ColorValue | null): boolean {
   return spec != null && spec.field == DENSITY_COLOR
 }
@@ -2839,6 +2866,7 @@ function color_column(colors: Uint32Array, n: number): Arrayable<number> {
   return ndarray(column, {dtype: "uint32", shape: [n]})
 }
 
+// The number a glyph's property holds, or null for a field, an expression, a transform or none.
 function spec_number(glyph: Glyph, attr: string): number | null {
   if (!(attr in glyph.properties)) {
     return null
@@ -2865,7 +2893,6 @@ const POINTS_HYSTERESIS = 1.25
 // How far the box of rows drawn as markers reaches past each side of the view, as a share of
 // the view's size: the first that holds at most points_threshold rows is used, else the view.
 const POINTS_PADDING = [0.5, 0.25]
-const REQUEST_DEBOUNCE_MS = 50
 // How long a view rests at server_pixel_ratio before it is asked for at full resolution.
 const REFINE_MS = 300
 const STAGE_TRACE = 200
@@ -2927,8 +2954,7 @@ function client_bytes_per_pixel(agg: Reduction, ncat: number): number {
 // min_categories categories. Below that, counts are smaller on the wire, which matters more than
 // the larger frame sums would allow under max_bytes. DatashaderRenderer.uses_color_sums in Python
 // is the same rule.
-function uses_color_sums(ncat: number, _w: number, _h: number, _max_pixels: number | null, _max_bytes: number | null,
-    min_categories: number | null): boolean {
+function uses_color_sums(ncat: number, min_categories: number | null): boolean {
   return min_categories != null && ncat >= 1 && ncat >= min_categories
 }
 

@@ -27,7 +27,7 @@ Internal workspace crates (`publish = false`):
 | Rust CPU | Native (Rust, Python) | `crates/datashader-core` | Rust / PyO3 | Multi-threaded via rayon; f64 and f32 point coordinates (f64 sums) and regular-grid raster resampling |
 | Native GPU | Native (Vulkan, Metal, DX12) | `crates/datashader-wgsl` | `crates/datashader-wgpu` (`datashader_rs.gpu`) | Resident f32 points with residual offsets; 96-bit fixed-point sums |
 | WebGPU | Browser | `crates/datashader-wgsl` (`wgsl.js`) | `js/datashader-js` | Primary browser backend; on-GPU shading, spreading, selection, labeling, device-loss recovery |
-| Worker WASM | Browser | `crates/datashader-core` via `@holoviz/datashader-wasm` | `js/datashader-js/src/worker_backend.js` | Sharded Web Worker pool with pairwise grid merge (no `SharedArrayBuffer` required); `'auto'` tries it after WebGPU |
+| Worker WASM | Browser | `crates/datashader-core` via `@holoviz/datashader-wasm` | `js/datashader-js/src/worker.js` | Sharded Web Worker pool with pairwise grid merge (no `SharedArrayBuffer` required); `'auto'` tries it after WebGPU |
 | WASM CPU | Browser, Node, Pyodide | `crates/datashader-core` via `@holoviz/datashader-wasm` | `js/datashader-js/src/wasm_backend.js` | Single-threaded WASM fallback |
 | JS CPU | Browser, Node | `js/datashader-js/src/datashader.js` | JavaScript | Frozen last-resort fallback for environments without WebGPU or WebAssembly |
 
