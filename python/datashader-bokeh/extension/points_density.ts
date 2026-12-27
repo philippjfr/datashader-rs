@@ -42,14 +42,14 @@ export function density_alpha(k: number, floor: number = ALPHA_FLOOR): number {
   return Math.min(1, Math.max(floor, alpha))
 }
 
-// `alpha` rounded to a power of ALPHA_STEP, and no lower than `floor`.
-export function quantise_alpha(alpha: number, floor: number = ALPHA_FLOOR): number {
+// `alpha` rounded to a power of ALPHA_STEP, and no lower than ALPHA_FLOOR.
+export function quantise_alpha(alpha: number): number {
   if (!(alpha < 1)) {
     return 1
   }
   const step = Math.log(ALPHA_STEP)
   const q = Math.exp(Math.round(Math.log(alpha)/step)*step)
-  return Math.min(1, Math.max(floor, q))
+  return Math.min(1, Math.max(ALPHA_FLOOR, q))
 }
 
 export type OverlapGrid = {
@@ -224,7 +224,7 @@ function box3(values: ArrayLike<number>, nx: number, ny: number): Float64Array {
 // counts in which 0 is empty.
 export type Normalize = (agg: {data: Uint32Array}) => {values: ArrayLike<number>, lo: number, hi: number}
 
-// The colormap level (0 to `levels` - 1) of each binned position (binned with grid.pixels):
+// The colormap level (0 to COLOR_LEVELS - 1) of each binned position (binned with grid.pixels):
 // the image's pixel counts are normalised with `normalize`, and placed in the span as `shade`
 // does. Unlike `shade`, which draws a flat aggregate in the last colour, a span of one value
 // takes level 0: in a view whose pixels all hold one row the markers keep the colour of sparse
@@ -233,7 +233,7 @@ export type Normalize = (agg: {data: Uint32Array}) => {values: ArrayLike<number>
 // those pixels), interpolated between the counts the image has. That is 1 for rows that do not
 // share a pixel, and the count of a stack of rows on one point. A position with no row in view
 // around it (outside the view) takes level 0.
-export function density_levels(b: Binned, normalize: Normalize, levels: number = COLOR_LEVELS): Uint16Array {
+export function density_levels(b: Binned, normalize: Normalize): Uint16Array {
   const {nx, ny, cells, cell, pixel} = b
   const out = new Uint16Array(cell.length)
   if (b.in_view == 0 || pixel == null) {
@@ -303,7 +303,7 @@ export function density_levels(b: Binned, normalize: Normalize, levels: number =
         const mean = Math.min(max, Math.max(min, squares_around[c]/n))
         const f = Math.floor(mean), w = mean - f
         const at = w > 0 ? t[f] + (t[f + 1] - t[f])*w : t[f]
-        level[c] = at == at ? Math.round(at*(levels - 1)) : 0
+        level[c] = at == at ? Math.round(at*(COLOR_LEVELS - 1)) : 0
       }
     }
     out[j] = level[c]

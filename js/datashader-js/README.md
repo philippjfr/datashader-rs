@@ -131,7 +131,7 @@ import { registerWorkerBackend, workerInfo } from '@holoviz/datashader-js/worker
 
 registerWorkerBackend({ workers: 4 }); // optional: defaults to the core count, at most 8
 const pts = await upload(x, y, values, { backend: 'worker' });
-(await workerInfo()).capability; // 'worker: datashader-wasm 0.1.0, 4 workers, sharded'
+(await workerInfo()).capability; // 'worker: datashader-wasm <version>, 4 workers, sharded'
 ```
 
 Workers do not see the page's import map, so the backend resolves `@holoviz/datashader-wasm` on the page (`import.meta.resolve`) and hands the URL to the workers; pass `module` (the datashader-wasm JS) and `wasm` (URL, bytes or `WebAssembly.Module`) to load them from elsewhere. The `.wasm` is compiled once and shared with every worker. The worker script, `wasm_worker.js` next to the module, has to be served as a module script; bundlers that handle `new Worker(new URL(..., import.meta.url))` copy it, others can pass `workerUrl`. The bundles do not include this backend.

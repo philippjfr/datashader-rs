@@ -4,16 +4,14 @@ Each scenario runs on a fresh shared context and reports whether `device.lost` f
 reason and message, plus uncaptured errors and per-submission wall time. One browser.
 """
 
-import http.server
 import json
 import sys
-import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import sync_playwright
 
-from browser_utils import GPU_ARGS, JsHandler  # noqa: E402
+from browser_utils import GPU_ARGS, js_static_server, open_ds_page
 
 JS = """async ({scenario}) => {
   const ctx = await ds.gpuContextForTests();
@@ -67,7 +65,7 @@ JS = """async ({scenario}) => {
     const pts = await ds.upload(x, y, null, {backend: 'webgpu'});
     const before = (await ds.gpuStats()).liveBuffers;
     const cv = new ds.Canvas({width: 600, height: 600, xRange: [0, 1], yRange: [0, 1], backend: 'webgpu'});
-    for (let i = 0; i < 200; i++) { const a = await cv.points(pts, null, {agg: i % 2 ? 'count' : 'count', keepOnGpu: true}); await ds.shadeToCanvas(a, canvas, {how: i % 2 ? 'eq_hist' : 'linear', spread: i % 3 ? {mode: 'dynspread', maxPx: 3} : null}); a.destroy(); }
+    for (let i = 0; i < 200; i++) { const a = await cv.points(pts, null, {agg: 'count', keepOnGpu: true}); await ds.shadeToCanvas(a, canvas, {how: i % 2 ? 'eq_hist' : 'linear', spread: i % 3 ? {mode: 'dynspread', maxPx: 3} : null}); a.destroy(); }
     out.live_before = before; out.live_after = (await ds.gpuStats()).liveBuffers;
   }
   await new Promise((r) => setTimeout(r, 800));
@@ -77,15 +75,11 @@ JS = """async ({scenario}) => {
 
 
 def main(scenarios):
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    base, srv = js_static_server()
     with sync_playwright() as p:
         b = p.chromium.launch(args=GPU_ARGS)
         for sc in scenarios:
-            pg = b.new_page()
-            pg.goto(base + "/blank.html")
-            pg.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
+            pg = open_ds_page(b, base)
             try:
                 print(json.dumps(pg.evaluate(JS, {"scenario": sc}), indent=1), flush=True)
             except Exception as e:

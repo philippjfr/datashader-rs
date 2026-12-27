@@ -17,4 +17,4 @@ if (version.split(".").slice(0, 2).join(".") != BOKEH_MINOR) {
 }
 
 export {DatashaderBokeh}
-register_models(DatashaderBokeh as unknown as {[key: string]: unknown})
+register_models(DatashaderBokeh)

@@ -81,3 +81,37 @@ def gpu_adapter(browser, server, pages_dir):
 def real_gpu(request):
     if request.node.get_closest_marker("gpu") is not None:
         check_real_gpu(request.getfixturevalue("gpu_adapter"))
+
+
+@pytest.fixture
+def page(browser, built):
+    from helpers import open_page
+
+    pg = open_page(browser, built["url"])
+    yield pg
+    pg.close()
+
+
+@pytest.fixture
+def session_doc():
+    """A document as a Bokeh server session's: it has a session context."""
+    from helpers import in_session
+
+    doc, _ = in_session()
+    return doc
+
+
+@pytest.fixture(scope="module")
+def dsh():
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+    import datashader_bokeh.holoviews as dsh_mod
+
+    return dsh_mod
+
+
+@pytest.fixture
+def registered(dsh):
+    dsh.register()
+    yield
+    dsh.unregister()

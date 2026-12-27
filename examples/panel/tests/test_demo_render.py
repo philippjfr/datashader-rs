@@ -22,11 +22,11 @@ KEY = {name: SETS1TO3[i] for i, name in enumerate(NAMES)}
 HOWS = ["eq_hist", "log", "linear", "cbrt"]
 BGS = {"transparent": None, "white": "#ffffff", "black": "#000000"}
 
-JS = """async ({x64, y64, c64, hows, bgs, colors, backend}) => {
+JS = """async ({x64, y64, c64, ncat, w, h, hows, bgs, colors, backend}) => {
   const bytes = (s) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
   const x = new Float32Array(bytes(x64).buffer), y = new Float32Array(bytes(y64).buffer);
-  const pts = await ds.upload(x, y, null, {backend, categories: bytes(c64), ncat: 4});
-  const cv = new ds.Canvas({width: 600, height: 600, xRange: [-3, 3], yRange: [-3, 3], backend});
+  const pts = await ds.upload(x, y, null, {backend, categories: bytes(c64), ncat});
+  const cv = new ds.Canvas({width: w, height: h, xRange: [-3, 3], yRange: [-3, 3], backend});
   const a = await cv.points(pts, null, {agg: 'count_cat', keepOnGpu: backend === 'webgpu'});
   const out = {};
   for (const how of hows) for (const [name, bg] of Object.entries(bgs)) {
@@ -51,9 +51,7 @@ def over_white(rgba):
     return rgba[..., :3] * a + 255 * (1 - a)
 
 
-@pytest.fixture(scope="module")
-def demo_data():
-    x, y, c, _ = make_classes(N)
+def ds_images(x, y, c):
     df = pd.DataFrame({"x": x, "y": y, "cat": pd.Categorical.from_codes(c, NAMES)})
     agg = ds.Canvas(W, W, x_range=(-3, 3), y_range=(-3, 3)).points(df, "x", "y", agg=ds.by("cat", ds.count()))
     ref = {}
@@ -62,6 +60,13 @@ def demo_data():
         for name, bg in BGS.items():
             shown = img if bg is None else tf.set_background(img, bg)
             ref[(how, name)] = shown.values.view(np.uint8).reshape(W, W, 4)[::-1].copy()
+    return agg, ref
+
+
+@pytest.fixture(scope="module")
+def demo_data():
+    x, y, c, _ = make_classes(N)
+    _, ref = ds_images(x, y, c)
     return x, y, c, ref
 
 
@@ -83,6 +88,9 @@ def test_demo_classes_match_datashader(ds_page, webgpu_available, demo_data, bac
             x64=b64(x.astype(np.float32)),
             y64=b64(y.astype(np.float32)),
             c64=b64(c),
+            ncat=len(NAMES),
+            w=W,
+            h=W,
             hows=HOWS,
             bgs=BGS,
             colors=[KEY[n] for n in NAMES],

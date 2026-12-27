@@ -38,21 +38,22 @@ from ._native import (
     _parquet_codes,
     _parquet_floats,
     _parquet_layout,
-    color_sum,
     mixing,
     partitions,
     server_cell_counts,
-    summary,
 )
 from .server import (
-    COLOR_SUM,
     MIXING,
     AggregateRequest,
     AggregationService,
     CategorySummary,
+    _extract_categories,
     _float_column,
     _offsets,
-    _sums_need_counts,
+    _parse_cell_request,
+    _pixel_request,
+    _summarize,
+    _view_box,
 )
 
 __all__ = [
@@ -87,17 +88,11 @@ def _categories(col) -> tuple[np.ndarray, list[str]] | None:
     if isinstance(col, tuple) and len(col) == 2:
         codes, cats = col
         return np.asarray(codes), [str(c) for c in cats]
-    if hasattr(col, "cat"):
-        col = col.cat
-    if hasattr(col, "codes") and hasattr(col, "categories"):
-        return np.asarray(col.codes), [str(c) for c in col.categories]
-    if hasattr(col, "combine_chunks"):
-        col = col.combine_chunks()
-    if hasattr(col, "indices") and hasattr(col, "dictionary"):
-        idx = col.indices.to_numpy(zero_copy_only=False)
-        idx = np.where(np.isnan(idx), -1, idx) if idx.dtype.kind == "f" else idx
-        return idx, [str(c) for c in col.dictionary.to_pylist()]
-    return None
+    cat = _extract_categories(col)
+    if cat is None:
+        return None
+    codes, cats = cat
+    return codes, [str(c) for c in cats]
 
 
 def _field(name: str, col) -> tuple[tuple[str, str, list[str] | None], Any]:
@@ -178,34 +173,25 @@ def write_parquet(
     if row_ids:
         fields.append((row_ids, "uint32", None))
         getters.append(lambda idx: idx)
+    meta: dict[str, Any] = {
+        "version": FORMAT_VERSION,
+        "x": names[0],
+        "y": names[1],
+        "row_ids": row_ids,
+        "order": order,
+        "row_group_rows": int(row_group_rows),
+    }
     if order == "hilbert":
-        finite_rows = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
+        meta["finite_rows"] = int(np.count_nonzero(np.isfinite(x) & np.isfinite(y)))
         hilb = RowOrder.hilbert(x, y)
         # Row groups follow the curve's quadtree (`partitions(aligned=True)`), so each covers a
         # few neighbouring cells: fixed-size groups that run from a dense cell into a sparse one
         # have bounds that span both and are read for views of either.
         spans, _ = partitions(hilb.apply(x), hilb.apply(y), row_group_rows, aligned=True)
         row_order = np.asarray(hilb.order)
-        meta = {
-            "version": FORMAT_VERSION,
-            "x": names[0],
-            "y": names[1],
-            "row_ids": row_ids,
-            "order": "hilbert",
-            "row_group_rows": int(row_group_rows),
-            "finite_rows": finite_rows,
-        }
     else:
         spans = [(s, min(s + row_group_rows, n)) for s in range(0, n, row_group_rows)]
         row_order = None
-        meta = {
-            "version": FORMAT_VERSION,
-            "x": names[0],
-            "y": names[1],
-            "row_ids": row_ids,
-            "order": "none",
-            "row_group_rows": int(row_group_rows),
-        }
     writer = ParquetWriter(os.fspath(path), fields, [(METADATA_KEY, json.dumps(meta))])
     try:
         for start, end in spans:
@@ -564,6 +550,12 @@ class RowGroupIndex:
         inside = (b[:, 0] >= x0) & (b[:, 1] <= x1) & (b[:, 2] >= y0) & (b[:, 3] <= y1)
         return groups, inside, (x0, x1, y0, y1)
 
+    def _batch_file_rows(self, batch: np.ndarray, hit: np.ndarray) -> np.ndarray:
+        p = self.points
+        first = np.concatenate([[0], np.cumsum(p.group_rows[batch])[:-1]])
+        g = np.searchsorted(first, hit, side="right") - 1
+        return p.group_start[batch][g] + hit - first[g]
+
     def _edge_rows(self, groups, box) -> Iterator[np.ndarray]:
         """File rows inside ``box`` of these row groups, one batch at a time."""
         p = self.points
@@ -572,10 +564,7 @@ class RowGroupIndex:
         for batch in p.batches(groups, self.batch_rows):
             xs, ys = p.read(p.x_name, batch), p.read(p.y_name, batch)
             hit = np.flatnonzero((xs >= x0) & (xs <= x1) & (ys >= y0) & (ys <= y1))
-            starts = np.repeat(p.group_start[batch], p.group_rows[batch])
-            first = np.concatenate([[0], np.cumsum(p.group_rows[batch])[:-1]])
-            local = hit - np.repeat(first, p.group_rows[batch])[hit]
-            yield starts[hit] + local
+            yield self._batch_file_rows(batch, hit)
 
     def count_box(self, x_range, y_range, limit: int | None = None) -> int:
         """Points inside the box; with ``limit``, any count above it once it is passed."""
@@ -616,9 +605,7 @@ class RowGroupIndex:
             xs, ys = p.read(p.x_name, batch), p.read(p.y_name, batch)
             words = SpatialIndex(xs, ys).select_polygon(polygon)
             hit = np.asarray(Selection.from_words(len(xs), words).to_indices(), np.int64)
-            first = np.concatenate([[0], np.cumsum(p.group_rows[batch])[:-1]])
-            g = np.searchsorted(first, hit, side="right") - 1
-            out.append(p.group_start[batch][g] + hit - first[g])
+            out.append(self._batch_file_rows(batch, hit))
         return np.concatenate(out) if out else np.empty(0, np.int64)
 
     def nearest(self, x: float, y: float, k: int = 1, max_dist: float | None = None) -> np.ndarray:
@@ -637,7 +624,7 @@ class RowGroupIndex:
         best_r = np.empty(0, np.int64)
         for g in order:
             kth = best_d[k - 1] if len(best_d) >= k else limit
-            if d[g] > kth or d[g] > limit or not np.isfinite(d[g]):
+            if d[g] > kth or not np.isfinite(d[g]):
                 break
             xs = p.read(p.x_name, [g]).astype(np.float64)
             ys = p.read(p.y_name, [g]).astype(np.float64)
@@ -760,7 +747,7 @@ class ParquetAggregationService(AggregationService):
             raise KeyError(f"no categorical column {name!r}")
         return self.points.read(name), self._category_names[name]
 
-    def _resolve(self, reduction: str, column: str | None):
+    def _columns_for(self, reduction: str, column: str | None):
         """``(values column, codes column, ncat)`` a reduction reads, by file column name."""
         column = self.aliases.get(column, column)
         if reduction == "count_cat" or reduction in MIXING:
@@ -799,20 +786,12 @@ class ParquetAggregationService(AggregationService):
         return x, y, v, c
 
     def _view_groups(self, req: AggregateRequest) -> np.ndarray:
-        (x0, x1), (y0, y1) = sorted(req.x_range), sorted(req.y_range)
-        ox, oy = self.origin or (0.0, 0.0)
-
-        def pad(lo, hi, n, o):
-            ulp = np.spacing(np.float32(max(abs(lo - o), abs(hi - o))))
-            return max((hi - lo) / n, 4.0 * float(ulp))
-
-        px, py = pad(x0, x1, req.width, ox), pad(y0, y1, req.height, oy)
-        return self.points.groups_box((x0 - px, x1 + px), (y0 - py, y1 + py))
+        return self.points.groups_box(*_view_box(req, self.origin))
 
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         """As `AggregationService.aggregate`; ``mask`` is over file rows."""
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
-        values, codes, ncat = self._resolve(req.reduction, req.column)
+        values, codes, ncat = self._columns_for(req.reduction, req.column)
         groups = self._view_groups(req)
         p = self.points
         if mask is not None:
@@ -855,16 +834,7 @@ class ParquetAggregationService(AggregationService):
         counts = np.ascontiguousarray(acc["count_cat"], dtype=np.uint32)
         if req.reduction in MIXING:
             return mixing(counts, req.reduction)
-        wanted = self._summary_reduction(req, ncat)
-        if wanted == COLOR_SUM:
-            sums = color_sum(counts, req.color_key[:ncat])
-            return counts if _sums_need_counts(sums[0], ncat) else CategorySummary(sums, wanted, ncat)
-        if wanted is not None:
-            return CategorySummary(summary(counts, req.summary), wanted, ncat)
-        return counts
-
-    def _columns_for(self, reduction: str, column: str | None):
-        return self._resolve(reduction, column)
+        return _summarize(counts, req, ncat)
 
     def _new_pyramid(self, reduction, values, codes, ncat, budget):
         """Builds the pyramid a batch of row groups at a time (`PyramidBuilder`)."""
@@ -911,30 +881,15 @@ class ParquetAggregationService(AggregationService):
         if column not in self._category_names:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         ncat = self._category_names[column]
-        x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
-        y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
-        width, height = int(request["width"]), int(request["height"])
-        col, row = int(request["col"]), int(request["row"])
-        px0 = x_range[0] + (x_range[1] - x_range[0]) * col / width
-        py0 = y_range[0] + (y_range[1] - y_range[0]) * row / height
-        pixel = AggregateRequest(
-            x_range=(px0, px0 + (x_range[1] - x_range[0]) / width),
-            y_range=(py0, py0 + (y_range[1] - y_range[0]) / height),
-            width=1,
-            height=1,
-        )
+        x_range, y_range, width, height, col, row = _parse_cell_request(request)
+        pixel = _pixel_request(x_range, y_range, width, height, col, row)
         x, y, _, codes = self._read(self._view_groups(pixel), None, column)
         counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
 
     def nearest_rows(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """See `AggregationService.nearest_rows`; ``rows`` are input rows."""
-        rows = self._index.nearest(
-            float(request["x"]),
-            float(request["y"]),
-            int(request.get("k", 1)),
-            request.get("max_dist"),
-        )
+        rows = self._nearest(request)
         p = self.points
         readable = {p.x_name, p.y_name, *self._value_names, *self._category_names}
         alias = {"x": p.x_name, "y": p.y_name, **self.aliases}

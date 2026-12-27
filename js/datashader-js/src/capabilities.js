@@ -38,7 +38,8 @@ const MIN_TIMED_BYTES = 64 * 1024;
  * @property {boolean} is_fallback_adapter True for a software adapter (SwiftShader).
  * @property {string[]} features
  * @property {Record<string, number>} limits Adapter limits in snake_case, e.g.
- *   max_storage_buffer_binding_size; datashader-js requests these maxima for its device.
+ *   max_storage_buffer_binding_size; datashader-js requests the binding and buffer size limits
+ *   as its device maxima.
  */
 
 /**

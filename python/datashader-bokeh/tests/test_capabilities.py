@@ -10,7 +10,7 @@ from bokeh.resources import INLINE
 
 from datashader_bokeh import ClientCapabilities, DatashaderRenderer
 from datashader_bokeh.capabilities import CAPABILITIES_VERSION
-from helpers import WAIT_FRAME, open_page
+from helpers import open_page
 
 # A report with a hardware adapter; the values are illustrative.
 REPORT = {
@@ -144,7 +144,6 @@ def test_page_reports_capabilities(browser, server, pages_dir):
     (pages_dir / "capabilities.html").write_text(file_html(fig, INLINE, "capabilities"))
     pg = open_page(browser, f"{server}/capabilities.html")
     try:
-        pg.wait_for_function(WAIT_FRAME, arg=1, timeout=30000)
         pg.wait_for_function("() => window.__ds().r.model.capabilities != null", timeout=30000)
         report = pg.evaluate("() => window.__ds().r.model.capabilities")
         caps = ClientCapabilities.from_report(report)

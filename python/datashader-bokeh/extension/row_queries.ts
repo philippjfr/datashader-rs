@@ -47,7 +47,7 @@ function load_wasm(): Promise<WasmModule> {
 export const MAX_HOVER_ROWS = 16
 export const DEFAULT_ROW_RADIUS = 5
 
-// The renderers a Datashader select tool is selecting on while its base tool runs; their
+// Every DatashaderRenderer of the plot while a Datashader select tool's base tool runs; their
 // views skip the base tool's SelectionGeometry event, which the tool forwards with its mode.
 export const tool_selecting: {renderers: Set<unknown> | null} = {renderers: null}
 
@@ -231,10 +231,6 @@ export class ServerQueries<T> {
       resolve(null)
     }
     this.waiting.clear()
-  }
-
-  get pending(): number {
-    return this.waiting.size
   }
 }
 

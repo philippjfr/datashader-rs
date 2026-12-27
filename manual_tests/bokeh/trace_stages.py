@@ -11,13 +11,10 @@ the server's previews, exact aggregates and skipped requests.
 """
 
 import json
-import socket
-import subprocess
 import sys
 import tempfile
 import textwrap
 import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -25,8 +22,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "python/datashader-bokeh/tests")]
-from browser_utils import GPU_ARGS  # noqa: E402
-from helpers import HELPER_JS  # noqa: E402
+from browser_utils import GPU_ARGS
+from helpers import HELPER_JS, bokeh_serve
 
 rows = next((a for a in sys.argv[1:] if not a.startswith("--")), "1e7")
 preview = "--no-preview" not in sys.argv
@@ -66,25 +63,11 @@ APP = textwrap.dedent(
 
 
 def main():
-    d = Path(tempfile.mkdtemp()) / "trace_app"
-    d.mkdir()
-    (d / "main.py").write_text(APP)
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
-    url = f"http://localhost:{port}/trace_app"
-    log = (d / "bokeh.log").open("w")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)], stdout=log, stderr=subprocess.STDOUT
-    )
-    try:
-        for _ in range(120):
-            try:
-                urllib.request.urlopen(url, timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        with sync_playwright() as p:
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp) / "trace_app"
+        d.mkdir()
+        (d / "main.py").write_text(APP)
+        with bokeh_serve(d, log=d / "bokeh.log") as (url, _), sync_playwright() as p:
             b = p.chromium.launch(args=GPU_ARGS)
             pg = b.new_page(viewport={"width": 1300, "height": 900})
             t0 = time.perf_counter()
@@ -134,10 +117,6 @@ def main():
             print(f"exact ms: median {pct(exact, 50)}, p90 {pct(exact, 90)}, max {pct(exact, 100)} (n={len(exact)})")
             print("server stage counts:", pg.evaluate("() => Bokeh.documents[0].get_model_by_name('stats').text"))
             b.close()
-    finally:
-        proc.terminate()
-        proc.wait(10)
-        log.close()
 
 
 main()

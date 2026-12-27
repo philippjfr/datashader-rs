@@ -9,9 +9,7 @@ from bokeh.resources import INLINE
 
 from datashader_bokeh import DatashaderRenderer
 from demo import make_data
-from helpers import FRAME_JS, WAIT_FRAMES_GT, compare, grab_frame, open_page, reference
-
-BACKENDS = [pytest.param("webgpu", marks=pytest.mark.gpu), "wasm", "cpu"]
+from helpers import BACKENDS, FRAME_JS, WAIT_FRAMES_GT, assert_matches_reference, set_and_wait
 
 N0 = 200_000
 CHUNK = 50_000
@@ -48,13 +46,6 @@ def built(request, server, pages_dir):
     return build_page(request.param, server, pages_dir)
 
 
-@pytest.fixture
-def page(browser, built):
-    pg = open_page(browser, built["url"])
-    yield pg
-    pg.close()
-
-
 def stream(page, chunk, rollover=None):
     f0 = page.evaluate(FRAME_JS)["stats"]["frames"]
     page.evaluate(
@@ -76,15 +67,10 @@ def apply(data, chunk, rollover=None):
 
 def check(page, data, label, **kw):
     page.wait_for_timeout(200)
-    arr, geo = grab_frame(page)
-    assert not page.errors, page.errors
     assert page.evaluate("() => window.__ds().r.model.source.get_length()") == len(data["x"])
-    w, h = round(geo["width"]), round(geo["height"])
     if kw.get("agg") == "count_cat":
         kw["categories"] = ["a", "b", "c"]
-    same, mae = compare(arr, reference(data, geo["xr"], geo["yr"], w, h, **kw))
-    print(f"{label}: {same:.4f} within 8/255, mean abs err {mae:.2f}")
-    assert same > 0.99
+    assert_matches_reference(page, data, label, **kw)
 
 
 def test_streams_append_without_a_full_upload(page, built):
@@ -146,9 +132,7 @@ def test_rollover_that_truncates_reuploads(page, built):
 
 
 def test_patch_reuploads(page, built):
-    s0 = page.evaluate(FRAME_JS)["stats"]
-    page.evaluate("() => { window.__ds().r.model.source.patch({x: [[0, 3.5]], y: [[0, 3.5]]}) }")
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
+    s0 = set_and_wait(page, "() => { window.__ds().r.model.source.patch({x: [[0, 3.5]], y: [[0, 3.5]]}) }", settle_ms=0)
     s = page.evaluate(FRAME_JS)["stats"]
     assert s["uploads"] == s0["uploads"] + 1
     data = {k: a.copy() for k, a in built["data"].items()}

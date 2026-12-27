@@ -10,16 +10,14 @@ through the browser lock, exclusively for runs above 1e6 points:
 """
 
 import hashlib
-import http.server
 import json
 import sys
-import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import sync_playwright
 
-from browser_utils import JsHandler, gpu_args  # noqa: E402
+from browser_utils import gpu_args, js_static_server, open_ds_page
 
 JS = """async ({reps}) => {
   await import(new URL('/src/wasm.js', location.href).href);
@@ -67,15 +65,11 @@ def main():
     if hashlib.sha256(data).hexdigest() != Path(f"{path}.sha256").read_text().strip():
         raise SystemExit(f"{path} does not match its sha256")
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JsHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    base, srv = js_static_server()
     with sync_playwright() as p:
         browser = p.chromium.launch(args=gpu_args())
-        page = browser.new_page()
+        page = open_ds_page(browser, base)
         page.route("**/_data/bench.arrows", lambda r: r.fulfill(body=data))
-        page.goto(f"{base}/blank.html")
-        page.evaluate(f"async () => {{ window.ds = await import('{base}/src/datashader.js'); }}")
         res = page.evaluate(JS, {"reps": 5})
         browser.close()
     srv.shutdown()

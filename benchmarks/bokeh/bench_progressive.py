@@ -14,12 +14,9 @@ importable, otherwise with the numpy stand-in from the datashader-bokeh tests.
 
 import argparse
 import json
-import subprocess
 import sys
 import tempfile
 import textwrap
-import time
-import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -27,8 +24,9 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
-sys.path.insert(0, str(REPO / "tests"))
-from browser_utils import GPU_ARGS, free_port
+sys.path[:0] = [str(REPO / "tests"), str(TESTS)]
+from browser_utils import GPU_ARGS, throttle_network
+from helpers import HELPER_JS, bokeh_serve
 
 APP = textwrap.dedent(
     """
@@ -97,78 +95,47 @@ def main():
     )
     opts = ap.parse_args()
 
-    sys.path.insert(0, str(TESTS))
-    from helpers import HELPER_JS
-
-    d = Path(tempfile.mkdtemp(prefix="progressive_bench_")) / "app"
-    d.mkdir()
-    (d / "main.py").write_text(APP.format(tests=str(TESTS)))
-    port = free_port()
-    log = d.parent / "bokeh.log"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "bokeh", "serve", str(d), "--port", str(port)],
-        stdout=log.open("w"),
-        stderr=subprocess.STDOUT,
-    )
-    url = f"http://localhost:{port}/app"
-    results = []
-    try:
-        for _ in range(60):
-            try:
-                urllib.request.urlopen(f"{url}?rows=10&mode=client&backend=cpu", timeout=5).close()
-                break
-            except OSError:
-                time.sleep(1)
-        with sync_playwright() as p:
-            browser = p.chromium.launch(args=GPU_ARGS)
-            for rows in opts.rows:
-                for backend in opts.backends:
-                    for mode in ("client", "progressive"):
-                        for rep in range(opts.repeat):
-                            pg = browser.new_page(viewport={"width": 1000, "height": 800})
-                            if opts.mbits:
-                                cdp = pg.context.new_cdp_session(pg)
-                                cdp.send("Network.enable")
-                                rate = opts.mbits * 1e6 / 8
-                                cdp.send(
-                                    "Network.emulateNetworkConditions",
-                                    {
-                                        "offline": False,
-                                        "latency": opts.latency_ms,
-                                        "downloadThroughput": rate,
-                                        "uploadThroughput": rate,
-                                    },
-                                )
-                            pg.goto(f"{url}?rows={rows}&mode={mode}&backend={backend}")
-                            pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=300_000)
-                            pg.evaluate(HELPER_JS)
-                            first = pg.wait_for_function(FIRST, timeout=300_000, polling=5).json_value()
-                            try:
-                                done = round(
-                                    pg.wait_for_function(CLIENT, timeout=opts.wait_s * 1000, polling=5).json_value()
-                                )
-                            except PlaywrightTimeout:
-                                # The resolver kept the plot on the server (see "decision:").
-                                done = None
-                            active = pg.evaluate("() => window.__ds().r.model.active_backend")
-                            row = {
-                                "rows": rows,
-                                "backend": backend,
-                                "active": active,
-                                "mode": mode,
-                                "rep": rep,
-                                "mbits": opts.mbits,
-                                "first_frame_ms": round(first),
-                                "client_ms": done,
-                            }
-                            print(json.dumps(row), flush=True)
-                            results.append(row)
-                            pg.close()
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(10)
-    print(log.read_text())
+    with tempfile.TemporaryDirectory(prefix="progressive_bench_") as tmp:
+        d = Path(tmp) / "app"
+        d.mkdir()
+        (d / "main.py").write_text(APP.format(tests=str(TESTS)))
+        log = Path(tmp) / "bokeh.log"
+        with bokeh_serve(d, probe="?rows=10&mode=client&backend=cpu", log=log) as (url, _):
+            with sync_playwright() as p:
+                browser = p.chromium.launch(args=GPU_ARGS)
+                for rows in opts.rows:
+                    for backend in opts.backends:
+                        for mode in ("client", "progressive"):
+                            for rep in range(opts.repeat):
+                                pg = browser.new_page(viewport={"width": 1000, "height": 800})
+                                if opts.mbits:
+                                    throttle_network(pg, opts.mbits, opts.latency_ms)
+                                pg.goto(f"{url}?rows={rows}&mode={mode}&backend={backend}")
+                                pg.wait_for_function("window.Bokeh && Bokeh.index", timeout=300_000)
+                                pg.evaluate(HELPER_JS)
+                                first = pg.wait_for_function(FIRST, timeout=300_000, polling=5).json_value()
+                                try:
+                                    done = round(
+                                        pg.wait_for_function(CLIENT, timeout=opts.wait_s * 1000, polling=5).json_value()
+                                    )
+                                except PlaywrightTimeout:
+                                    # The resolver kept the plot on the server (see "decision:").
+                                    done = None
+                                active = pg.evaluate("() => window.__ds().r.model.active_backend")
+                                row = {
+                                    "rows": rows,
+                                    "backend": backend,
+                                    "active": active,
+                                    "mode": mode,
+                                    "rep": rep,
+                                    "mbits": opts.mbits,
+                                    "first_frame_ms": round(first),
+                                    "client_ms": done,
+                                }
+                                print(json.dumps(row), flush=True)
+                                pg.close()
+                browser.close()
+        print(log.read_text())
 
 
 if __name__ == "__main__":
