@@ -12,7 +12,8 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::value_error;
 
-/// The array's data, copied only when it is not C-contiguous.
+/// Borrows the array's raw slice when `as_slice()` succeeds (any aligned contiguous layout,
+/// including Fortran order), or copies its elements in logical order otherwise.
 pub(crate) fn slice<'a, T: numpy::Element + Copy, D: Dimension>(
     a: &'a PyReadonlyArray<'_, T, D>,
 ) -> Cow<'a, [T]> {
@@ -44,6 +45,13 @@ impl<'py> Column<'py> {
             )))
         }
     }
+
+    fn contiguous(&self) -> bool {
+        match self {
+            Self::F32(a) => a.is_contiguous(),
+            Self::F64(a) => a.is_contiguous(),
+        }
+    }
 }
 
 /// Float columns as slices of one type: float32 when every column is float32, so float32
@@ -55,6 +63,11 @@ pub(crate) enum Floats<'a> {
 }
 
 pub(crate) fn floats<'a>(cols: &'a [Option<&'a Column<'_>>]) -> PyResult<Floats<'a>> {
+    for c in cols.iter().flatten() {
+        if !c.contiguous() {
+            return Err(PyTypeError::new_err("arrays must be contiguous"));
+        }
+    }
     let all_f32 = cols.iter().flatten().all(|c| matches!(c, Column::F32(_)));
     Ok(if all_f32 {
         Floats::F32(
