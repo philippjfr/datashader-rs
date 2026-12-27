@@ -1,6 +1,6 @@
 """Writes the 1e8-point benchmark dataset as .npy files.
 
-python gen_data.py [OUT_DIR] [N]   (defaults ~/scratch/bench-1e8 and 1e8)
+python gen_data.py [OUT_DIR] [N]   (defaults $BENCH_DATA or ~/scratch/bench-1e8, and 1e8)
 
 Five Gaussian blobs (90% of the points) plus uniform noise over [-8, 8]^2, in random order:
 x/y as f64 and f32, one value column (f64, plus an f32 copy) and category codes 0..9 (int32,
@@ -23,8 +23,15 @@ BLOBS = [
 ]
 
 
+def output_dir(argv=None, env=None):
+    args = sys.argv[1:] if argv is None else argv
+    environ = os.environ if env is None else env
+    raw = args[0] if len(args) > 0 else environ.get("BENCH_DATA", "~/scratch/bench-1e8")
+    return os.path.expanduser(raw)
+
+
 def main():
-    out = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/scratch/bench-1e8")
+    out = output_dir()
     n = int(float(sys.argv[2])) if len(sys.argv) > 2 else 100_000_000
     os.makedirs(out, exist_ok=True)
     t = time.perf_counter()

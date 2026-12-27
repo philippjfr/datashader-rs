@@ -164,6 +164,23 @@ def test_a_server_mode_render_into_a_plain_document_stays_in_the_browser(caplog)
     assert sum("server_threshold" in r.getMessage() for r in caplog.records) == 1
 
 
+@needs_rs
+@pytest.mark.parametrize("threshold", [5_000, None])
+def test_source_without_a_session_warns_with_file_rows_and_allows_none_threshold(tmp_path, caplog, threshold):
+    import datashader_rs as rs
+
+    path = tmp_path / "pts.parquet"
+    rs.write_parquet(path, np.linspace(0, 1, 1_234), np.linspace(0, 1, 1_234))
+    empty = pd.DataFrame({"x": pd.Series(dtype=float), "y": pd.Series(dtype=float)})
+    el = hv.Points(empty, ["x", "y"]).opts(source=path, datashade_threshold=0, server_threshold=threshold)
+    with caplog.at_level(logging.WARNING):
+        plot = hv.renderer("bokeh").get_plot(el)
+    assert mode(plot) == "client"
+    msgs = [r.getMessage() for r in caplog.records if "1,234" in r.getMessage()]
+    assert len(msgs) == 1, [r.getMessage() for r in caplog.records]
+    assert "every row is sent to the browser" not in msgs[0]
+
+
 def _count_builds(monkeypatch, dsh):
     """Counts the frames' columns made and the swaps between modes."""
     counts = {"frames": 0, "swaps": 0}

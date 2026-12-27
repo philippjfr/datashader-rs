@@ -1,7 +1,7 @@
 """Data for the server-frame benchmark app, made once per server process.
 
-``BENCH_DATA=census`` (default): ``BENCH_N`` (1e7) synthetic census-like points in Web Mercator
-over the US with 5 categories, densest around Manhattan. ``BENCH_DATA=atlas``: the fetal atlas
+``BENCH_DATASET=census`` (default): ``BENCH_N`` (1e7) synthetic census-like points in Web Mercator
+over the US with 5 categories, densest around Manhattan. ``BENCH_DATASET=atlas``: the fetal atlas
 (4,062,980 cells, 77 cell types) from ``BENCH_ATLAS``, a directory with ``x_f32.npy``,
 ``y_f32.npy`` and ``cat_u8.npy`` (UMAP1, UMAP2 and the cell type codes of
 https://datasets.holoviz.org/fetal_atlas_umap/v1/fetal_atlas_umap.parq).
@@ -14,8 +14,20 @@ import numpy as np
 import pandas as pd
 from datashader_rs.server import AggregationService, data_origin
 
-DATA = os.environ.get("BENCH_DATA", "census")
+DATASETS = ("census", "atlas")
 _cache = {}
+
+
+def dataset_name():
+    """The configured dataset name: ``BENCH_DATASET`` (or legacy ``BENCH_DATA`` when it names a
+    known dataset, ignoring directory paths exported for ``scale_1e8``)."""
+    name = os.environ.get("BENCH_DATASET")
+    if name is None:
+        legacy = os.environ.get("BENCH_DATA")
+        name = legacy if legacy in DATASETS else "census"
+    if name not in DATASETS:
+        raise ValueError(f"BENCH_DATASET must be one of {DATASETS}, got {name!r}")
+    return name
 
 
 def census_like(n, seed=0):
@@ -57,7 +69,7 @@ def atlas():
 def service():
     """``(AggregationService, category names, (x0, x1, y0, y1), origin)``."""
     if "svc" not in _cache:
-        if DATA == "census":
+        if dataset_name() == "census":
             x, y, cat, names, bounds = census_like(int(float(os.environ.get("BENCH_N", "1e7"))))
         else:
             x, y, cat, names, bounds = atlas()

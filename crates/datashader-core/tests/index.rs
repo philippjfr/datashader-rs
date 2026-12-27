@@ -374,19 +374,15 @@ fn nan_and_infinite_coordinates_are_dropped() {
     assert_eq!(index.indexed(), x.len() - dropped);
     let huge = Rect::new(-1e300, -1e300, 1e300, 1e300);
     assert_eq!(check(&index, &x, &y, &huge), index.indexed());
-    run_queries_skipping_nan(&index, &x, &y);
-}
-
-fn run_queries_skipping_nan(index: &GridIndex, x: &[f64], y: &[f64]) {
     let mut r = Rng(13);
     for _ in 0..20 {
         let cx = r.range(-0.5, 0.5);
         let ring = lasso(&mut r, cx, 0.0, 0.3, 60, false);
-        check(index, x, y, &Polygon::from_rings([ring]).unwrap());
+        check(&index, &x, &y, &Polygon::from_rings([ring]).unwrap());
         let (px, py) = (r.range(-1.0, 1.0), r.range(-0.5, 0.5));
         assert_eq!(
-            index.nearest(x, y, px, py, 20, None).unwrap(),
-            knn_scan(x, y, px, py, 20, None)
+            index.nearest(&x, &y, px, py, 20, None).unwrap(),
+            knn_scan(&x, &y, px, py, 20, None)
         );
     }
 }

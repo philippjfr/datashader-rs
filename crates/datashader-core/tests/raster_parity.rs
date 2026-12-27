@@ -1,33 +1,20 @@
 //! Raster parity tests against the golden fixtures in `tests/fixtures/parity/raster`.
 
-use std::path::PathBuf;
+#[path = "../../../tests/fixtures/parity/parity.rs"]
+mod parity;
 
 use datashader_core::raster::{resample, resample_f64_as_f32, Downsample, RasterOptions, Upsample};
 use datashader_core::Canvas;
-use serde_json::Value;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/parity/raster")
-}
+use parity::{f64s, pair, Value};
 
 fn read(rel: &str) -> Vec<u8> {
-    std::fs::read(root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    parity::read(&format!("raster/{rel}"))
 }
 
 fn f32s(b: &[u8]) -> Vec<f32> {
     b.chunks_exact(4)
         .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
         .collect()
-}
-
-fn f64s(b: &[u8]) -> Vec<f64> {
-    b.chunks_exact(8)
-        .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
-        .collect()
-}
-
-fn pair(v: &Value) -> (f64, f64) {
-    (v[0].as_f64().unwrap(), v[1].as_f64().unwrap())
 }
 
 fn check_slice(id: &str, got: &[f64], want: &[f64], tol: f64) {
@@ -59,7 +46,6 @@ fn raster_fixtures_match_datashader() {
     let cases = manifest["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
 
-    let mut runs = 0;
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let ds_name = case["dataset"].as_str().unwrap();
@@ -98,13 +84,11 @@ fn raster_fixtures_match_datashader() {
                 parallel,
             };
             let tag = format!("{id} parallel={parallel}");
-            match dtype {
+            let (shape, got) = match dtype {
                 "float32" => {
                     let src = f32s(&raw);
                     let grid = resample(&src, src_w, src_h, src_x, src_y, &canvas, &opts).unwrap();
-                    assert_eq!(grid.shape(), [height, width], "{tag}");
-                    let got: Vec<f64> = grid.data.into_iter().map(f64::from).collect();
-                    check_slice(&tag, &got, &want, tol);
+                    (grid.shape(), grid.data.into_iter().map(f64::from).collect())
                 }
                 "float64" if exp_dtype == "float32" => {
                     // datashader computes float64 var/std in float32.
@@ -112,22 +96,19 @@ fn raster_fixtures_match_datashader() {
                     let grid =
                         resample_f64_as_f32(&src, src_w, src_h, src_x, src_y, &canvas, &opts)
                             .unwrap();
-                    assert_eq!(grid.shape(), [height, width], "{tag}");
-                    let got: Vec<f64> = grid.data.into_iter().map(f64::from).collect();
-                    check_slice(&tag, &got, &want, tol);
+                    (grid.shape(), grid.data.into_iter().map(f64::from).collect())
                 }
                 "float64" => {
                     let src = f64s(&raw);
                     let grid = resample(&src, src_w, src_h, src_x, src_y, &canvas, &opts).unwrap();
-                    assert_eq!(grid.shape(), [height, width], "{tag}");
-                    check_slice(&tag, &grid.data, &want, tol);
+                    (grid.shape(), grid.data)
                 }
                 other => panic!("unexpected dtype {other}"),
-            }
-            runs += 1;
+            };
+            assert_eq!(shape, [height, width], "{tag}");
+            check_slice(&tag, &got, &want, tol);
         }
     }
-    assert_eq!(runs, cases.len() * 2);
 }
 
 #[test]
