@@ -1,4 +1,5 @@
-"""`datashader_rs.datashader.register()`: ds.Canvas.points and ds.Canvas.line with and without the Rust kernels."""
+"""`datashader_rs.datashader.register()`: ds.Canvas.points, ds.Canvas.line and ds.Canvas.polygons with and without
+the Rust kernels."""
 
 import threading
 
@@ -278,6 +279,131 @@ def test_line_geopandas(calls):
     shapely = pytest.importorskip("shapely", minversion="2")
     g = [shapely.LineString([(0, 0), (1, 2)]), shapely.LineString([(2, 2), (0, 0)])]
     _check_line(calls, gp.GeoDataFrame(geometry=g), geometry="geometry", agg=ds.count())
+
+
+def _geometry_frame(rows, source, seed):
+    """A GeoPandas or spatialpandas GeoDataFrame of the rows, with value and category columns."""
+    gp = pytest.importorskip("geopandas")
+    rng = np.random.default_rng(seed)
+    cols = dict(v=rng.normal(size=len(rows)), c=pd.Categorical(rng.choice(["a", "b", "c"], len(rows))))
+    gdf = gp.GeoDataFrame(cols, geometry=rows)
+    if source == "geopandas":
+        return gdf
+    sp = pytest.importorskip("spatialpandas")
+    return sp.GeoDataFrame(dict(cols, geometry=sp.GeoSeries(gdf.geometry)))
+
+
+def _random_polygons(n, seed, holes=True, lo=-3.0, hi=5.0):
+    shapely = pytest.importorskip("shapely", minversion="2")
+    rng = np.random.default_rng(seed)
+
+    def star(cx, cy, r):
+        k = rng.integers(3, 9)
+        a = np.sort(rng.uniform(0, 2 * np.pi, k))
+        rr = r * rng.uniform(0.4, 1.0, k)
+        return np.column_stack([cx + rr * np.cos(a), cy + rr * np.sin(a)])
+
+    rows = []
+    for i in range(n):
+        if i % 17 == 5:
+            rows.append(None)
+            continue
+        parts = []
+        for _ in range(1 if rng.random() < 0.8 else 2):
+            cx, cy = rng.uniform(lo - 1, hi + 1, 2)
+            r = rng.uniform(0.05, 1.5)
+            shell = star(cx, cy, r)
+            inner = [star(cx, cy, 0.3 * r)[::-1]] if holes and rng.random() < 0.3 else []
+            parts.append(shapely.Polygon(shell, inner))
+        rows.append(parts[0] if len(parts) == 1 and i % 2 else shapely.MultiPolygon(parts))
+    return rows
+
+
+def _check_glyph(calls, draw, df, name, rust=True):
+    want = _reference(lambda: draw(df, REDUCTIONS[name]()))
+    before = dict(calls)
+    got = draw(df, REDUCTIONS[name]())
+    assert calls == {"original": before["original"] + (not rust), "rust": before["rust"] + rust}
+    _assert_same(got, want, name)
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+@pytest.mark.parametrize("ranges", [((-3.0, 5.0), (-3.0, 5.0)), ((-1.3, 2.7), (0.5, 4.5)), (None, None)])
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+def test_polygons(calls, name, ranges, source):
+    rows = _random_polygons(3_000 if name in INEXACT else 400, seed=1)
+    df = _geometry_frame(rows, source, seed=2)
+    canvas = ds.Canvas(57, 31, x_range=ranges[0], y_range=ranges[1])
+    _check_glyph(calls, lambda df, agg: canvas.polygons(df, "geometry", agg), df, name)
+
+
+@pytest.mark.parametrize("name", ["count", "sum", "max", "by"])
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+def test_points_geometry(calls, name, source):
+    shapely = pytest.importorskip("shapely", minversion="2")
+    rng = np.random.default_rng(3)
+    xy = rng.uniform(-4, 6, (5_000, 2))
+    # The upper bounds, which geometry points move into the previous pixel.
+    xy[:3] = [(5.0, 1.0), (1.0, 5.0), (5.0, 5.0)]
+    points = [shapely.Point(p) for p in xy]
+    points[7] = None
+    if source == "geopandas":
+        points[8] = shapely.Point()
+    multi = [shapely.MultiPoint(xy[i : i + 3]) for i in range(0, len(xy), 3)]
+    multi[4] = None
+    canvas = ds.Canvas(57, 31, x_range=(-3.0, 5.0), y_range=(-3.0, 5.0))
+    for rows in (points, multi):
+        df = _geometry_frame(rows, source, seed=4)
+        _check_glyph(calls, lambda df, agg: canvas.points(df, geometry="geometry", agg=agg), df, name)
+
+
+def test_masked_spatialpandas_polygons(calls):
+    """A null polygon can still own vertices; its row must not contribute to the grid."""
+    pa = pytest.importorskip("pyarrow")
+    sp = pytest.importorskip("spatialpandas")
+    ring = [0.25, 0.25, 4.75, 0.25, 4.75, 4.75, 0.25, 4.75, 0.25, 0.25]
+    rings = pa.ListArray.from_arrays([0, 10, 20], pa.array(ring + ring))
+    geometry = sp.geometry.PolygonArray(pa.ListArray.from_arrays([0, 1, 2], rings, mask=pa.array([False, True])))
+    df = sp.GeoDataFrame(dict(geometry=geometry, v=[1.0, 10.0]))
+    canvas = ds.Canvas(5, 5, (0, 5), (0, 5))
+    _check_glyph(calls, lambda df, agg: canvas.polygons(df, "geometry", agg), df, "sum")
+
+
+def _polygon_fallback(case):
+    gp = pytest.importorskip("geopandas")
+    sp = pytest.importorskip("spatialpandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    tri = shapely.Polygon([(0.2, 0.3), (3.6, 0.8), (1.4, 3.7)])
+    canvas = ds.Canvas(8, 6, (0, 4), (0, 4))
+    agg = ds.first("v") if case == "first" else ds.count()
+    if case == "log axis":
+        canvas = ds.Canvas(8, 6, (1, 4), (1, 4), x_axis_type="log")
+    rows = {
+        "nan vertex": [tri, shapely.Polygon([(1, 1), (np.nan, 2), (2, 1)])],
+        "3d": [shapely.Polygon([(0.2, 0.3, 1), (3.6, 0.8, 1), (1.4, 3.7, 1)])],
+        "mixed types": [tri, shapely.Point(1, 1)],
+    }
+    if case == "empty spatialpandas polygon":
+        df = sp.GeoDataFrame(dict(geometry=sp.geometry.PolygonArray([[[0.2, 0.3, 3.6, 0.8, 1.4, 3.7, 0.2, 0.3]], []])))
+    else:
+        geometry = rows.get(case, [tri])
+        df = gp.GeoDataFrame(dict(v=np.ones(len(geometry))), geometry=geometry)
+    return lambda: canvas.polygons(df, "geometry", agg)
+
+
+@pytest.mark.parametrize(
+    "case", ["nan vertex", "3d", "mixed types", "empty spatialpandas polygon", "first", "log axis"]
+)
+def test_polygon_fallbacks(calls, case):
+    draw = _polygon_fallback(case)
+    try:
+        want = _reference(draw)
+    except ValueError as e:
+        with pytest.raises(ValueError, match=str(e)[:30]):
+            draw()
+    else:
+        xr.testing.assert_identical(draw(), want)
+    assert calls == {"original": 1, "rust": 0}
 
 
 INELIGIBLE = {

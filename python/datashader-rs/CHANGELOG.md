@@ -5,6 +5,7 @@ datashader-rs on PyPI.
 ## Unreleased
 
 - `lines_aggregate`, `lines_count_cat` and `lines_mixing` aggregate paths on the CPU. `datashader_rs.datashader.register()` now accelerates `Canvas.line` for pandas, NumPy-backed xarray and supported geometry columns. Antialiased lines and log axes stay with datashader.
+- `polygons_aggregate`, `polygons_count_cat` and `polygons_mixing` fill polygons and multipolygons, and `multipoints_aggregate`, `multipoints_count_cat` and `multipoints_mixing` bin point and multipoint geometry, from GeoArrow arrays (read in place), spatialpandas arrays, GeoPandas or shapely geometry and raw offset buffers. `register()` now also accelerates `Canvas.polygons` and `Canvas.points(geometry=...)` on spatialpandas and GeoPandas frames.
 
 - 1D time-series downsampling: `lttb`, `minmax`, `m4`, `minmax_lttb` and `downsample` accept numpy arrays (float32, float64, integers, datetime64/timedelta64, or `x=None` for implicit `0..n`) and return `int64` row indices (`lttb` matching HoloViews' NumPy `_lttb`, the others tsdownsample apart from two documented boundary rules), with binary-search `x_range` slicing, boundary neighbours, NaN-gap preservation and multi-threaded `parallel=True` for `minmax`, `m4` and `minmax_lttb`.
 - `datashader_rs.holoviews.register()` (and `unregister()`, `is_registered()`, `accelerated()`) routes HoloViews' `downsample1d` (`lttb`, `minmax`, `m4`, `minmax-lttb`) through the Rust kernels, falling back to HoloViews' original implementations for unsupported inputs.

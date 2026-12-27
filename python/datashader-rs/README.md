@@ -42,9 +42,28 @@ counts = rs.lines_aggregate(x, y, (0, 1), (0, 1), 800, 600, axis=1, parallel=Tru
 
 Lines use per-thread grids rather than point tiling. As with points, parallel sums and means can round differently from serial ones. Pass `parallel=False` to sum in draw order.
 
+## Polygons and point geometry on the CPU
+
+`polygons_aggregate`, `polygons_count_cat` and `polygons_mixing` fill polygons and multipolygons like `ds.Canvas.polygons`; `multipoints_aggregate`, `multipoints_count_cat` and `multipoints_mixing` bin point and multipoint geometry like `ds.Canvas.points(geometry=...)`. They take the same reductions, codes, selections and `parallel` flag as the line functions, with one value or code per geometry. The geometry can be:
+
+- a GeoArrow array from PyArrow (polygon, multipolygon, point or multipoint, with interleaved or `x`/`y` struct coordinates), read without copying. Null geometries, rings or coordinates raise a `ValueError`;
+- a spatialpandas `PolygonArray`, `MultiPolygonArray`, `PointArray` or `MultiPointArray`, whose null rows are skipped;
+- a GeoPandas `GeoSeries` or an array of shapely geometries, converted once with `shapely.to_ragged_array`;
+- a tuple `(coords, offsets)` with an `(n, 2)` array or an `(x, y)` pair and int32 or int64 offset arrays, innermost first, as `shapely.to_ragged_array` returns them.
+
+```python
+import geopandas as gpd
+import datashader_rs as rs
+
+counties = gpd.read_file("counties.gpkg")
+agg = rs.polygons_aggregate(counties.geometry, (-125, -66), (24, 50), 800, 600, "mean", counties["pop"].to_numpy(), parallel=True)
+```
+
+The fill is datashader's: a pixel is inside when its centre has a nonzero winding number over the rings of one polygon, so holes must wind the opposite way to their shell (spatialpandas orients rings that way; GeoPandas leaves them as given), and each part of a multipolygon is filled on its own, so overlapping parts count twice. Polygon edges are not drawn, except that a polygon whose bounding box is one pixel wide or high fills that row or column of its box. Parts with a non-finite vertex are skipped. A multipoint vertex with a NaN coordinate is dropped and only a vertex exactly on the upper bound of a range moves into the last pixel.
+
 ## Accelerating datashader's Canvas
 
-`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points` and `Canvas.line` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
+`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points`, `Canvas.line` and `Canvas.polygons` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
 
 ```python
 import datashader as ds
@@ -63,6 +82,7 @@ Unsupported calls go to datashader unchanged. So do small point calls that datas
 
 - Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
 - `Canvas.line` supports the same reductions on columns, column lists, matrices with a shared x or y, paired ragged columns with matching offsets, NumPy-backed xarray datasets with a common x, and spatialpandas or GeoPandas line strings and multilines. If a spatialpandas column contains null geometries, datashader handles the call.
+- `Canvas.polygons` and `Canvas.points(geometry=...)` support the same reductions on spatialpandas and GeoPandas polygons, multipolygons, points and multipoints, with null spatialpandas rows skipped. Polygons with a non-finite or z coordinate, empty spatialpandas polygons (which datashader rejects) and mixed geometry types go to datashader.
 - Falls through to datashader: areas, trimeshes, rasters and quadmeshes, other geometries, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
 
 ## 1D downsampling and HoloViews `downsample1d`

@@ -1,14 +1,15 @@
-"""Run datashader's own ``Canvas.points`` and ``Canvas.line`` on the Rust kernels.
+"""Run datashader's own ``Canvas.points``, ``Canvas.line`` and ``Canvas.polygons`` on the Rust kernels.
 
 ``register()`` wraps the pandas and xarray pipelines of ``datashader.core.bypixel``, so every
-point or line call, including the ones HoloViews and hvPlot make,
+point, line or polygon call, including the ones HoloViews and hvPlot make,
 checks whether the Rust kernels support the glyph and reduction. If they do, the
 aggregate is computed in Rust (multi-threaded, with the GIL released) and finalized by
 datashader into the same ``xarray.DataArray``; otherwise the call goes to datashader's own
 pipeline unchanged. ``unregister()`` puts the original pipeline back.
 
-Accelerated: points and paths on linear axes without
-antialiasing, with float or integer coordinates, and the reductions ``count()``,
+Accelerated: points, paths, polygons and point geometry on linear axes without
+antialiasing, with float or integer coordinates or spatialpandas and GeoPandas geometry, and
+the reductions ``count()``,
 ``count(col)``, ``any()``, ``any(col)``, ``sum``, ``min``, ``max``, ``mean`` and
 ``by(cat, count())`` (``count_cat``) on a categorical column. Everything else falls through.
 """
@@ -17,11 +18,20 @@ from __future__ import annotations
 
 import contextlib
 import threading
+from functools import partial
 
 import numpy as np
 import pandas as pd
 
-from ._native import points_aggregate, points_count_cat
+from ._native import Selection, points_aggregate, points_count_cat
+from .geometry import (
+    _shapely,
+    _spatialpandas,
+    multipoints_aggregate,
+    multipoints_count_cat,
+    polygons_aggregate,
+    polygons_count_cat,
+)
 from .lines import lines_aggregate, lines_count_cat
 
 __all__ = ["accelerated", "is_registered", "register", "unregister"]
@@ -60,7 +70,7 @@ class _Pipeline:
 
 
 def register():
-    """Route eligible ``Canvas.points`` and ``Canvas.line`` calls to the Rust kernels.
+    """Route eligible ``Canvas.points``, ``Canvas.line`` and ``Canvas.polygons`` calls to the Rust kernels.
 
     Idempotent. The pipeline datashader had is kept and restored by ``unregister()``.
     """
@@ -160,6 +170,59 @@ def _geometry(array, geopandas):
     return xy, None, dict(offsets=inner, _starts=starts), parts
 
 
+def _geometry_glyphs():
+    from datashader.glyphs import points, polygon
+
+    return {
+        polygon.PolygonGeom: ("polygon", False),
+        polygon.GeopandasPolygonGeom: ("polygon", True),
+        points.MultiPointGeometry: ("multipoint", False),
+        points.MultiPointGeoPandas: ("multipoint", True),
+    }
+
+
+def _geometry_data(df, glyph):
+    """Buffers of a polygon or point geometry column, or None where datashader must run.
+
+    datashader raises for an empty spatialpandas polygon and draws garbage for a polygon
+    with a non-finite vertex, so those stay with it.
+    """
+    kind, geopandas = _geometry_glyphs()[type(glyph)]
+    array = df[glyph.geometry].array
+    if geopandas:
+        try:
+            # 3D geometry keeps its z column here; datashader then misreads the
+            # coordinates, so leave it to datashader.
+            xy, _, offsets, mask = _shapely(array, kind, include_z=None)
+        except ValueError:
+            return None
+        if xy.shape[1] != 2:
+            return None
+    else:
+        from spatialpandas.geometry import MultiPointArray, MultiPolygonArray, PointArray, PolygonArray
+
+        expected = (PolygonArray, MultiPolygonArray) if kind == "polygon" else (PointArray, MultiPointArray)
+        if not isinstance(array, expected):
+            return None
+        xy, _, offsets, mask = _spatialpandas(array)
+        if kind == "polygon":
+            rings, polygons, *multi = offsets
+            if multi:
+                polygons = polygons[multi[0][0] : multi[0][-1] + 1]
+            vertices = np.diff(rings[polygons])
+            if mask is not None:
+                vertices = vertices[np.repeat(~mask, np.diff(multi[0])) if multi else ~mask]
+            if (vertices == 0).any():
+                return None
+    if kind == "polygon" and not np.isfinite(xy).all():
+        return None
+    if kind == "polygon":
+        functions = polygons_aggregate, polygons_count_cat
+    else:
+        functions = multipoints_aggregate, multipoints_count_cat
+    return functions, (xy, offsets), mask
+
+
 def _line_data(df, glyph):
     from datashader.glyphs import line
 
@@ -205,16 +268,21 @@ def _plan(df, canvas, glyph, agg):
     from datashader.glyphs import Point, line
 
     point = type(glyph) is Point
-    if not point and type(glyph) not in (
-        line.LineAxis0,
-        line.LineAxis0Multi,
-        line.LinesAxis1,
-        line.LinesAxis1XConstant,
-        line.LinesAxis1YConstant,
-        line.LinesAxis1Ragged,
-        line.LineAxis1Geometry,
-        line.LineAxis1GeoPandas,
-        line.LinesXarrayCommonX,
+    if (
+        not point
+        and type(glyph) not in _geometry_glyphs()
+        and type(glyph)
+        not in (
+            line.LineAxis0,
+            line.LineAxis0Multi,
+            line.LinesAxis1,
+            line.LinesAxis1XConstant,
+            line.LinesAxis1YConstant,
+            line.LinesAxis1Ragged,
+            line.LineAxis1Geometry,
+            line.LineAxis1GeoPandas,
+            line.LinesXarrayCommonX,
+        )
     ):
         return None
     if type(canvas.x_axis) is not LinearAxis or type(canvas.y_axis) is not LinearAxis:
@@ -249,19 +317,29 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
     from datashader.glyphs import Point
 
     reduction, column, any_ = plan
+    parts = None
     if type(glyph) is Point:
         xs = _numeric(df[glyph.x])
         ys = _numeric(df[glyph.y])
         if xs is None or ys is None:
             return original(df, schema, canvas, glyph, agg)
-        aggregate, count_cat = points_aggregate, points_count_cat
-        kw, parts = {}, None
+        aggregate = partial(points_aggregate, xs, ys)
+        count_cat = partial(points_count_cat, xs, ys)
+    elif type(glyph) in _geometry_glyphs():
+        data = _geometry_data(df, glyph)
+        if data is None:
+            return original(df, schema, canvas, glyph, agg)
+        (aggregate, count_cat), geometry, mask = data
+        kw = {} if mask is None else dict(selection=Selection.from_bools(~mask))
+        aggregate = partial(aggregate, geometry, **kw)
+        count_cat = partial(count_cat, geometry, **kw)
     else:
         data = _line_data(df, glyph)
         if data is None:
             return original(df, schema, canvas, glyph, agg)
         xs, ys, kw, parts = data
-        aggregate, count_cat = lines_aggregate, lines_count_cat
+        aggregate = partial(lines_aggregate, xs, ys, **kw)
+        count_cat = partial(lines_count_cat, xs, ys, **kw)
 
     values = codes = None
     ncat = 0
@@ -296,11 +374,11 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
         if reduction == "count_cat":
             if parts is not None:
                 codes = codes[parts]
-            data = count_cat(xs, ys, codes, ncat, x_range, y_range, width, height, parallel=True, **kw)
+            data = count_cat(codes, ncat, x_range, y_range, width, height, parallel=True)
         else:
             if parts is not None and values is not None:
                 values = values[parts]
-            data = aggregate(xs, ys, x_range, y_range, width, height, reduction, values=values, parallel=True, **kw)
+            data = aggregate(x_range, y_range, width, height, reduction, values=values, parallel=True)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
         return original(df, schema, canvas, glyph, agg)
