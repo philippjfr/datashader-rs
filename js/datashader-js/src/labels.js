@@ -121,7 +121,31 @@ export async function labelAnchors(agg, { fine = null, parents = null, previous 
  */
 export async function labelParents(coarse, fine, ncoarse, nfine) {
   const mod = await module();
-  const i32 = (/** @type {ArrayLike<number>} */ a) => (a instanceof Int32Array ? a : Int32Array.from(a));
+  const i32 = (/** @type {ArrayLike<number>} */ a) => {
+    if (a instanceof Int32Array) return a;
+    if (
+      a instanceof Int8Array ||
+      a instanceof Uint8Array ||
+      a instanceof Uint8ClampedArray ||
+      a instanceof Int16Array ||
+      a instanceof Uint16Array
+    ) {
+      return Int32Array.from(a);
+    }
+    const out = new Int32Array(a.length);
+    for (let i = 0; i < a.length; i++) {
+      const v = a[i];
+      if (typeof v === 'number') {
+        const c = v | 0;
+        out[i] = c === v ? c : -1;
+      } else if (typeof v === 'bigint') {
+        out[i] = v >= -0x80000000n && v <= 0x7fffffffn ? Number(v) : -1;
+      } else {
+        out[i] = -1;
+      }
+    }
+    return out;
+  };
   return mod.labelParents(i32(coarse), i32(fine), ncoarse, nfine);
 }
 

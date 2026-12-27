@@ -14,7 +14,7 @@ export function stale_response(id: number, received: number, minimum: number, pu
 // Bin-major counts followed by optional bin-major weight sums. Keep the raw
 // counts for hover even when the displayed heights are means or densities.
 export type Bars = {
-  xr: [number, number], bins: number, ncat: number, data: ArrayLike<number>
+  xr: [number, number], bins: number, ncat: number, data: ArrayLike<number>, names?: string[] | null
 }
 
 export function bar_layout(bars: Bars, mean: boolean, normalize: boolean, log: boolean) {

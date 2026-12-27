@@ -209,11 +209,12 @@ function parseNode(field, depth, budget) {
 const WIDTH = { int8: 1, uint8: 1, int16: 2, uint16: 2, int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
 
 class BatchCursor {
-  constructor(rb, body, bodyLen) {
+  constructor(rb, body, bodyLen, version = 4) {
     if (rb.table(3)) fail('compressed IPC bodies are not supported; write the data without compression');
     this.view = rb.view;
     this.body = body;
     this.bodyLen = bodyLen;
+    this.version = version;
     this.nodes = rb.vector(1, 16) ?? [0, 0];
     this.buffers = rb.vector(2, 16) ?? [0, 0];
     this.variadic = rb.vector(4, 8) ?? [0, 0];
@@ -247,6 +248,7 @@ class BatchCursor {
   skip(node) {
     this.node();
     let n = node.buffers;
+    if (this.version < 4 && node.type === 'union' && !node.dictionary) n += 1;
     if (node.variadic) {
       if (this.nextVariadic >= this.variadic[1]) fail('missing variadic buffer count');
       n += Math.max(0, this.i64(this.variadic[0] + 8 * this.nextVariadic++));
@@ -363,7 +365,7 @@ export function readArrow(source) {
       const delta = header.u8(2, 0) !== 0;
       const rb = header.table(1);
       if (!rb) fail('dictionary batch without data');
-      const cursor = new BatchCursor(rb, body - pos, bodyLen);
+      const cursor = new BatchCursor(rb, body - pos, bodyLen, version);
       const owner = nodes.find((n) => n.dictionary && n.dictionary.id === id);
       let chunk = null;
       if (owner && (owner.type === 'utf8' || owner.type === 'large_utf8')) {
@@ -382,7 +384,7 @@ export function readArrow(source) {
       if (!nodes) fail('record batch before the schema');
       const rows = header.i64(0, 0);
       if (rows < 0) fail('negative batch length');
-      const cursor = new BatchCursor(header, body - pos, bodyLen);
+      const cursor = new BatchCursor(header, body - pos, bodyLen, version);
       nodes.forEach((node, c) => {
         const chunk = cursor.chunk(node);
         if (chunk && chunk.len !== rows) fail('column length differs from the batch length');

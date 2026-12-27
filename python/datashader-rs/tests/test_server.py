@@ -898,3 +898,33 @@ def test_pyramids_share_the_budget(df):
     assert held() <= budget and svc.pyramid("sum", "v", build=False) is None
     assert svc.pyramid("mean", "nope") is None
     assert svc.preview(request("mean", "nope"), min_rows=0) is None
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        np.array([2**32, 1], dtype=np.int64),
+        np.array([-(2**32) + 1, 1], dtype=np.int64),
+        np.array([2**31, 1], dtype=np.uint32),
+        np.array([2**32, 1], dtype=np.uint64),
+        np.array([2**32, 1.0], dtype=np.float64),
+        np.array([1.5, 1.0], dtype=np.float64),
+        np.array([np.nan, 1.0], dtype=np.float64),
+        np.array([2**31, 1.0], dtype=np.float32),
+    ],
+)
+def test_aggregate_normalizes_wide_category_codes_without_wrapping(codes):
+    x = np.array([0.5, 0.5], dtype=np.float64)
+    y = np.array([0.5, 0.5], dtype=np.float64)
+    got = server.aggregate(
+        x,
+        y,
+        x_range=(0.0, 1.0),
+        y_range=(0.0, 1.0),
+        width=1,
+        height=1,
+        reduction="count_cat",
+        codes=codes,
+        ncat=2,
+    )
+    assert got.tolist() == [[[0, 1]]]

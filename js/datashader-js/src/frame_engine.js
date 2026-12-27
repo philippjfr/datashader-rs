@@ -208,18 +208,32 @@ function frameBytesPerPixel(agg, ncat, summary) {
 
 const COUNTED = new Set(['count', 'count_cat', 'color_sum', 'predominance', 'entropy_count']);
 
-/** A '#rrggbb' colour from a CSS colour string or an [r, g, b(, a)] array of 0-255 values. */
-export function hexColor(color) {
+function rgbToHex(r, g, b) {
+  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function parseColor(color) {
   if (color == null) return null;
   if (Array.isArray(color) || ArrayBuffer.isView(color)) {
     const c = /** @type {ArrayLike<number>} */ (color);
-    return `#${[c[0], c[1], c[2]].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+    return { hex: rgbToHex(c[0], c[1], c[2]), transparent: c.length >= 4 && Number(c[3]) === 0 };
   }
   const s = String(color).trim();
-  let m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
-  if (m) return `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase();
+  if (s.toLowerCase() === 'transparent') return { hex: '#000000', transparent: true };
+  let m = /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])?$/i.exec(s);
+  if (m) {
+    return {
+      hex: `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase(),
+      transparent: m[4] != null && parseInt(m[4], 16) === 0,
+    };
+  }
   m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s);
-  if (m) return `#${m[1]}`.toLowerCase();
+  if (m) {
+    return {
+      hex: `#${m[1]}`.toLowerCase(),
+      transparent: m[2] != null && parseInt(m[2], 16) === 0,
+    };
+  }
   if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
     // Named colours and rgb() through the browser's own parser.
     const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
@@ -227,11 +241,26 @@ export function hexColor(color) {
     ctx.fillStyle = '#000000';
     ctx.fillStyle = s;
     const v = String(ctx.fillStyle);
-    if (v.startsWith('#')) return v.toLowerCase();
-    const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(v);
-    if (rgb) return hexColor([+rgb[1], +rgb[2], +rgb[3]]);
+    if (v.startsWith('#')) return { hex: v.toLowerCase(), transparent: false };
+    const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(v);
+    if (rgb) {
+      return {
+        hex: rgbToHex(+rgb[1], +rgb[2], +rgb[3]),
+        transparent: rgb[4] != null && Number(rgb[4]) === 0,
+      };
+    }
   }
   throw new Error(`unknown colour '${s}'`);
+}
+
+/** A '#rrggbb' colour from a CSS colour string or an [r, g, b(, a)] array of 0-255 values. */
+export function hexColor(color) {
+  return parseColor(color)?.hex ?? null;
+}
+
+function backgroundColor(color) {
+  const parsed = parseColor(color);
+  return parsed == null || parsed.transparent ? null : parsed.hex;
 }
 
 const rgbOf = (color) => parseHexRgb(/** @type {string} */ (hexColor(color)));
@@ -412,7 +441,7 @@ export class FrameEngine {
     return {
       cmap,
       how: o.how,
-      background: hexColor(o.background),
+      background: backgroundColor(o.background),
       colorKey,
       categoryNames: this.categoryNames(),
       alpha: o.alpha,
@@ -493,10 +522,6 @@ export class FrameEngine {
     for (const agg of this.retiredFrames) agg.destroy();
     this.retiredFrames = [];
     try {
-      if (this.fallbackPending) {
-        this.fallbackPending = false;
-        this.fallback = await ds.fallbackBackend();
-      }
       const { layers, agg } = this.server ? await this.serverFrame() : await this.clientFrame();
       if (this.destroyed || this.epoch !== epoch) {
         for (const l of layers) if (l.image != null) this.host.release(l.image);
@@ -583,6 +608,10 @@ export class FrameEngine {
   }
 
   async serverFrame() {
+    if (this.fallbackPending) {
+      this.fallbackPending = false;
+      this.fallback = await ds.fallbackBackend();
+    }
     const aggs = /** @type {any} */ (this.serverAggs);
     const t0 = performance.now();
     const opts = this.shadeOptions();
@@ -609,9 +638,10 @@ export class FrameEngine {
     const layerOpts = (agg, color) => {
       let lo = { ...opts, background: null };
       if (color != null) {
-        const rgb = rgbOf(color);
+        const hex = /** @type {string} */ (hexColor(color));
+        const rgb = parseHexRgb(hex);
         lo = agg.agg === 'count_cat' || agg.agg in PLANES
-          ? { ...lo, colorKey: this.uniformKey(agg.ncat, color) }
+          ? { ...lo, colorKey: this.uniformKey(agg.ncat, hex) }
           : { ...lo, cmap: [rgb, rgb] };
       }
       return lo;
@@ -662,6 +692,10 @@ export class FrameEngine {
   // ---------------------------------------------------------------- client mode
 
   async ensurePoints() {
+    if (this.fallbackPending) {
+      this.fallbackPending = false;
+      this.fallback = await ds.fallbackBackend();
+    }
     const lost = /** @type {any} */ (this.points)?.ctx?.lost != null;
     if (this.points != null && this.pointsGen === this.dataGen && !lost) return this.points;
     this.dropAggregate();

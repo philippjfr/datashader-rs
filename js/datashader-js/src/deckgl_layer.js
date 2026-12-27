@@ -9,6 +9,7 @@
 // those bounds, so pitch, bearing and basemap interleaving behave like any other deck.gl layer.
 // The previous image stays up, on the ground where it was computed, until the next one is ready.
 
+import { MAX_CATEGORIES, Points } from './datashader.js';
 import { FrameEngine, RENDER_DEFAULTS, StaleError, selectRows, combineSelections, parseHexRgb } from './frame_engine.js';
 
 export { RENDER_DEFAULTS, selectRows, combineSelections };
@@ -65,7 +66,7 @@ export function projectLngLat(lng, lat) {
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const INT_ARRAYS = [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array];
+const NARROW_INT_ARRAYS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array];
 
 // A column of `data`: a plain object of columns, or deck.gl's binary form `{length, attributes:
 // {name: {value}}}` (what panel-deckgl sends), with columns as typed arrays, arrays or `{value}`.
@@ -95,17 +96,22 @@ function positions(data) {
   return { x, y };
 }
 
-// Integer category codes and their names: integer arrays as they are, labels through
-// `names` (sorted labels without them), other numbers converted; unknown ones get -1.
+// Integer category codes and their names: narrow integer arrays as they are, labels through
+// `names` (sorted labels without them), other numbers converted losslessly to int32; unknown
+// or out-of-range values get -1 before deriving ncat.
 function categoryCodes(col, names) {
   if (col.length > 0 && typeof col[0] === 'string') {
     const labels = names ?? [...new Set(Array.from(col))].sort();
     const index = new Map(labels.map((name, i) => [name, i]));
     return { codes: Int32Array.from(col, (v) => index.get(v) ?? -1), ncat: Math.max(labels.length, 1), names: labels };
   }
-  const codes = INT_ARRAYS.some((T) => col instanceof T)
-    ? col
-    : Int32Array.from(col, (v) => (Number.isFinite(Number(v)) ? Number(v) : -1));
+  let codes;
+  if (NARROW_INT_ARRAYS.some((T) => col instanceof T)) {
+    codes = col;
+  } else {
+    codes = new Int32Array(col.length);
+    Points._writeCategoryCodes(col, codes);
+  }
   let ncat = names?.length;
   if (ncat == null) {
     let hi = -1;
@@ -378,8 +384,8 @@ export function createDatashaderLayer(deck) {
         this.state.appliedGeometry = undefined;
       } else if (JSON.stringify(geom) !== JSON.stringify(this.state.appliedGeometry)) {
         this.state.appliedGeometry = geom;
-        if (geom == null) void this.clearSelection();
-        else void this.select(geom, props.selectionMode);
+        if (geom == null) this.clearSelection().catch((e) => this._onError(e));
+        else this.select(geom, props.selectionMode).catch((e) => this._onError(e));
       }
     }
 
@@ -419,14 +425,22 @@ export function createDatashaderLayer(deck) {
         return;
       }
       if (same) return;
-      this.state.columns = signature;
       if (x.length !== y.length) throw new Error(`DatashaderLayer: x has ${x.length} rows and y ${y.length}`);
-      let xs = x, ys = y;
-      if (props.coordinates === 'lnglat') ({ x: xs, y: ys } = projectLngLat(x, y));
-      else if (props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
+      if (values != null && values.length !== x.length) {
+        throw new Error(`DatashaderLayer: values has ${values.length} rows and x ${x.length}`);
+      }
+      if (cat != null && cat.length !== x.length) {
+        throw new Error(`DatashaderLayer: category has ${cat.length} rows and x ${x.length}`);
+      }
+      if (props.coordinates !== 'lnglat' && props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
         throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
       }
       const cats = cat != null ? categoryCodes(cat, props.categories) : null;
+      if (cats != null && !(cats.ncat >= 1 && cats.ncat <= MAX_CATEGORIES)) {
+        throw new Error(`DatashaderLayer: ncat must be between 1 and ${MAX_CATEGORIES}, got ${cats.ncat}`);
+      }
+      let xs = x, ys = y;
+      if (props.coordinates === 'lnglat') ({ x: xs, y: ys } = projectLngLat(x, y));
       this.state.engine.setData({
         x: xs,
         y: ys,
@@ -435,6 +449,7 @@ export function createDatashaderLayer(deck) {
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
       });
+      this.state.columns = signature;
     }
 
     // ---------------------------------------------------------------- view and frames
@@ -788,7 +803,7 @@ export function createDatashaderLayer(deck) {
         ground = points.map(([x, y]) => this._unproject(x, y));
       }
       geometry ??= this._fromGround({ type: 'polygon', polygon: ground.map((p) => [p[0], p[1]]) });
-      void this.select(geometry, mode);
+      this.select(geometry, mode).catch((e) => this._onError(e));
     }
 
     // A geometry in the viewport's coordinates (degrees on a map) in the layer's coordinates.
@@ -912,7 +927,8 @@ class SelectionGestures {
       this.layer()?.setState({ gesture: null });
       return;
     }
-    void this.layer()?.clearSelection();
+    const layer = this.layer();
+    if (layer != null) layer.clearSelection().catch((e) => layer._onError(e));
   }
 
   onTouch(event) {
