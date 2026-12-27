@@ -432,6 +432,315 @@ def line_cases():
         )
 
 
+# Polygon and multipoint fixtures: a canvas with one data unit per pixel, whose bounds are
+# exact in float32, and one with an irregular scale.
+GEOMETRY_CANVASES = [
+    ((0.0, 12.0), (0.0, 10.0), 12, 10, "12x10"),
+    ((-1.7, 13.1), (-0.9, 11.3), 17, 13, "17x13"),
+]
+GEOMETRY_REDUCTIONS = [*REDUCTIONS, "count_v", "count_cat"]
+GEOMETRY_NCAT = 3
+
+
+def _pixel(v, lo, hi, n):
+    return (np.asarray(v, dtype=np.float64) - lo) * (n / (hi - lo))
+
+
+def _near(f, margin=EDGE_MARGIN):
+    return np.abs(f - np.round(f)) < margin
+
+
+def _vertex_ties(xy, canvases=GEOMETRY_CANVASES):
+    """Vertices near a pixel edge or centre inside a canvas, except exactly on its bounds."""
+    for xr, yr, w, h, _ in canvases:
+        for v, (lo, hi), n in [(xy[:, 0], xr, w), (xy[:, 1], yr, h)]:
+            f = _pixel(v, lo, hi, n)
+            inside = (v > lo) & (v < hi)
+            if (inside & (_near(f) | _near(f - 0.5))).any():
+                return True
+            if (((v == lo) | (v == hi)) & _near(f - 0.5)).any():
+                return True
+    return False
+
+
+def _polygon_ties(rings):
+    """Whether float32 coordinates or float32 edge arithmetic could change a pixel of this
+    polygon: a vertex near a pixel edge or centre, an edge that float32 could make
+    horizontal, or an edge crossing a row of pixel centres near one of them."""
+    if rings and _vertex_ties(np.concatenate(rings)):
+        return True
+    for xr, yr, w, h, _ in GEOMETRY_CANVASES:
+        for ring in rings:
+            cx = _pixel(ring[:, 0], *xr, w) - 0.5
+            cy = _pixel(ring[:, 1], *yr, h) - 0.5
+            for x0, y0, x1, y1 in zip(cx[:-1], cy[:-1], cx[1:], cy[1:], strict=True):
+                if y0 != y1 and abs(y1 - y0) < 1e-5:
+                    return True
+                lo, hi = sorted((y0, y1))
+                for yi in range(max(0, int(np.ceil(lo))), min(h, int(np.floor(hi)) + 1)):
+                    # A shallow edge moves its crossing further when a vertex moves.
+                    slope = abs((x1 - x0) / (y1 - y0))
+                    xc = x0 + (yi - y0) * (x1 - x0) / (y1 - y0)
+                    if -1 <= xc <= w and _near(xc, EDGE_MARGIN * (1 + slope)):
+                        return True
+    return False
+
+
+def _ring(points, ccw=True):
+    """A closed ring with the requested orientation."""
+    r = np.array(points, dtype=np.float64)
+    area = np.sum(r[:, 0] * np.roll(r[:, 1], -1) - np.roll(r[:, 0], -1) * r[:, 1])
+    if (area > 0) != ccw:
+        r = r[::-1]
+    return np.vstack([r, r[:1]])
+
+
+def _placed(rng, parts, fixed=False):
+    """Move a multipolygon by a small random offset until no vertex or edge is near a tie."""
+    shift = np.zeros(2)
+    for _ in range(2000):
+        moved = [[ring + shift for ring in part] for part in parts]
+        if not _polygon_ties([ring for part in moved for ring in part]):
+            return moved
+        if fixed:
+            raise RuntimeError(f"polygon {parts} is near a pixel tie")
+        shift = rng.uniform(-0.05, 0.05, 2)
+    raise RuntimeError(f"no tie-free position for {parts}")
+
+
+def _star(rng, cx, cy, r, k):
+    angles = np.sort(rng.uniform(0, 2 * np.pi, k))
+    radii = r * rng.uniform(0.35, 1.0, k)
+    return np.column_stack([cx + radii * np.cos(angles), cy + radii * np.sin(angles)])
+
+
+def polygon_rows(rng):
+    """(name, parts) per row. Shells wind counterclockwise and holes clockwise unless the name
+    says otherwise; None is a null geometry."""
+
+    def poly(shell, *holes, ccw=True):
+        return [_ring(shell, ccw)] + [_ring(h, not ccw) for h in holes]
+
+    rows = [
+        ("convex", [poly([(1.3, 1.2), (4.6, 1.7), (2.2, 4.4)])]),
+        ("concave", [poly([(6.2, 0.6), (10.7, 0.9), (10.4, 3.8), (8.6, 2.3), (6.6, 3.6)])]),
+        (
+            "hole",
+            [poly([(0.6, 5.3), (5.7, 5.4), (5.4, 9.6), (0.7, 9.3)], [(1.8, 6.4), (3.3, 8.4), (4.2, 6.6)])],
+        ),
+        (
+            "multipolygon",
+            [poly([(7.3, 5.2), (8.7, 5.4), (8.1, 6.7)]), poly([(9.6, 7.2), (11.4, 7.6), (10.2, 9.3)])],
+        ),
+        (
+            "overlapping parts",
+            [
+                poly([(6.4, 4.3), (9.6, 4.6), (9.3, 8.8), (6.7, 8.4)]),
+                poly([(8.3, 6.2), (11.6, 6.4), (11.3, 9.7), (8.6, 9.4)]),
+            ],
+        ),
+        ("overlapping rows", [poly([(2.6, 3.3), (7.7, 2.6), (6.3, 6.8), (3.4, 6.1)])]),
+        ("clipped left", [poly([(-3.3, 2.6), (1.7, 3.2), (1.4, 5.7), (-2.2, 5.3)])]),
+        ("clipped right", [poly([(10.6, 3.3), (14.2, 2.8), (13.7, 6.6), (11.3, 5.7)])]),
+        ("clipped bottom", [poly([(4.3, -2.6), (7.7, -1.8), (6.6, 1.3), (4.7, 0.8)])]),
+        ("clipped top", [poly([(3.4, 8.6), (6.7, 8.3), (7.2, 12.6), (3.7, 13.3)])]),
+        ("clipped corner", [poly([(10.7, 8.2), (13.6, 8.6), (13.3, 11.8), (10.3, 11.4)])]),
+        ("covers canvas", [poly([(-5.3, -4.2), (17.4, -3.6), (16.7, 14.3), (-4.6, 13.7)])]),
+        (
+            "outside",
+            [
+                poly([(-6.3, 1.2), (-2.4, 1.6), (-3.2, 4.3)]),
+                poly([(14.6, 1.2), (18.4, 1.6), (17.2, 4.3)]),
+                poly([(3.6, -6.2), (8.4, -5.6), (7.2, -2.3)]),
+                poly([(3.6, 12.6), (8.4, 13.2), (7.2, 16.3)]),
+            ],
+        ),
+        ("diagonal sliver", [poly([(-2.3, 8.8), (1.15, 12.4), (1.25, 12.3)])]),
+        ("horizontal sliver", [poly([(2.2, 7.62), (9.4, 7.66), (9.3, 7.81), (2.3, 7.77)])]),
+        ("vertical sliver", [poly([(11.15, 0.3), (11.35, 0.4), (11.4, 4.6), (11.2, 4.5)])]),
+        ("one pixel", [poly([(5.2, 0.2), (5.7, 0.3), (5.6, 0.7)])]),
+        ("long sliver", [poly([(0.3, 0.15), (11.6, 9.55), (11.62, 9.6), (0.32, 0.2)])]),
+        (
+            "hole same winding",
+            [
+                poly([(1.1, 1.1), (6.9, 1.2), (6.8, 4.9), (1.2, 4.8)])[:1]
+                + [_ring([(2.1, 2.2), (4.9, 2.1), (4.8, 3.9), (2.2, 3.8)])]
+            ],
+        ),
+        ("clockwise shell", [poly([(7.2, 1.3), (11.3, 1.6), (10.6, 4.4)], ccw=False)]),
+        ("bowtie", [[np.array([(1.3, 5.2), (5.6, 9.3), (5.7, 5.3), (1.4, 9.4), (1.3, 5.2)])]]),
+        (
+            "island in hole",
+            [
+                poly(
+                    [(6.3, 5.3), (11.7, 5.4), (11.6, 9.7), (6.4, 9.6)],
+                    [(7.2, 6.2), (10.8, 6.3), (10.7, 8.8), (7.3, 8.7)],
+                )
+                + [_ring([(8.2, 7.1), (9.8, 7.2), (9.1, 8.1)])]
+            ],
+        ),
+        ("empty", []),
+        ("null", None),
+    ]
+    out = []
+    for name, parts in rows:
+        out.append((name, None if parts is None else _placed(rng, parts)))
+    # Exactly on the upper bounds of the 12x10 canvas, which are exact in float32 too.
+    out.append(("on bounds", _placed(rng, [poly([(9.3, 8.4), (12.0, 8.7), (12.0, 10.0), (9.6, 10.0)])], fixed=True)))
+    for i in range(200):
+        cx, cy = rng.uniform(-2.0, 14.0), rng.uniform(-2.0, 12.0)
+        parts = []
+        for _ in range(1 if rng.random() < 0.8 else int(rng.integers(2, 4))):
+            px, py = cx + rng.uniform(-2, 2), cy + rng.uniform(-2, 2)
+            r = rng.uniform(0.3, 2.5)
+            shell = _star(rng, px, py, r, int(rng.integers(3, 10)))
+            part = [_ring(shell)]
+            if rng.random() < 0.2:
+                part.append(_ring(_star(rng, px, py, 0.3 * r, int(rng.integers(3, 6))), ccw=False))
+            parts.append(part)
+        out.append((f"random {i}", _placed(rng, parts)))
+    return out
+
+
+def _ragged(rows):
+    """Interleaved vertices and GeoArrow multipolygon offsets (rings, polygons,
+    multipolygons) for rows of parts of rings."""
+    xy, rings, polygons, multi = [], [0], [0], [0]
+    for parts in rows:
+        for part in parts or []:
+            for ring in part:
+                xy.append(ring)
+                rings.append(rings[-1] + len(ring))
+            polygons.append(len(rings) - 1)
+        multi.append(len(polygons) - 1)
+    xy = np.concatenate(xy) if xy else np.empty((0, 2))
+    return xy, rings, polygons, multi
+
+
+def _values(rng, n):
+    v = rng.integers(-400, 800, n) / 8.0
+    v[rng.random(n) < 0.05] = np.nan
+    return v, rng.integers(0, GEOMETRY_NCAT, n).astype(np.int32)
+
+
+def _geometry_reference(kind, rows, v, codes, canvas, reduction):
+    """datashader's aggregate via GeoPandas, checked against the same rows via spatialpandas."""
+    import geopandas
+    import shapely
+    import spatialpandas
+    from spatialpandas.geometry import MultiPointArray, MultiPolygonArray
+
+    xr, yr, w, h, _ = canvas
+    cvs = ds.Canvas(w, h, xr, yr)
+    agg = {"count": ds.count(), "count_v": ds.count("v"), "count_cat": ds.by("c", ds.count())}.get(reduction)
+    if agg is None:
+        agg = getattr(ds, reduction)("v")
+    cols = dict(v=v, c=pd.Categorical.from_codes(codes, categories=list(range(GEOMETRY_NCAT))))
+    if kind == "polygon":
+        geoms = [
+            None if parts is None else shapely.MultiPolygon([shapely.Polygon(p[0], p[1:]) for p in parts])
+            for parts in rows
+        ]
+        flat = [None if parts is None else [[ring.ravel() for ring in p] for p in parts] for parts in rows]
+        sp = MultiPolygonArray(flat)
+        draw = lambda df: cvs.polygons(df, "geometry", agg=agg)  # noqa: E731
+    else:
+        points = kind == "point"
+        geoms = [
+            None if pts is None else (shapely.Point(pts[0]) if points else shapely.MultiPoint(pts)) for pts in rows
+        ]
+        sp = MultiPointArray([None if pts is None else np.asarray(pts).ravel() for pts in rows])
+        if points:
+            from spatialpandas.geometry import PointArray
+
+            sp = PointArray([None if pts is None else np.asarray(pts[0]) for pts in rows])
+        draw = lambda df: cvs.points(df, geometry="geometry", agg=agg)  # noqa: E731
+    want = draw(geopandas.GeoDataFrame(cols, geometry=geoms)).values
+    other = draw(spatialpandas.GeoDataFrame(dict(cols, geometry=sp))).values
+    assert np.array_equal(want, other, equal_nan=True), (kind, reduction, canvas[-1])
+    return want
+
+
+def _geometry_expected(kind, rows, v, codes):
+    expected = {}
+    for canvas in GEOMETRY_CANVASES:
+        out = {}
+        for reduction in GEOMETRY_REDUCTIONS:
+            grid = _geometry_reference(kind, rows, v, codes, canvas, reduction)
+            out[reduction] = np.where(np.isnan(grid), np.nan, grid).ravel().tolist()
+        expected[canvas[-1]] = out
+    return expected
+
+
+def polygon_cases():
+    rng = np.random.default_rng(10)
+    named = polygon_rows(rng)
+    names = [n for n, _ in named]
+    rows = [parts for _, parts in named]
+    v, codes = _values(rng, len(rows))
+    xy, rings, polygons, multi = _ragged(rows)
+    return dict(
+        canvases=[[list(xr), list(yr), w, h, label] for xr, yr, w, h, label in GEOMETRY_CANVASES],
+        names=names,
+        rows=len(rows),
+        nulls=[i for i, parts in enumerate(rows) if parts is None],
+        xy=xy.ravel().tolist(),
+        rings=rings,
+        polygons=polygons,
+        multipolygons=multi,
+        v=v.tolist(),
+        codes=codes.tolist(),
+        expected=_geometry_expected("polygon", rows, v, codes),
+    )
+
+
+def _safe_vertex(rng, lo=(-3.0, -2.0), hi=(15.0, 13.0)):
+    for _ in range(1000):
+        p = rng.uniform(lo, hi)
+        if not _vertex_ties(p[None]):
+            return p
+    raise RuntimeError("no tie-free vertex")
+
+
+def multipoint_cases():
+    rng = np.random.default_rng(11)
+    (x0, x1), (y0, y1), *_ = GEOMETRY_CANVASES[0]
+    # The upper bounds take the previous pixel, the lower ones the first; just inside and
+    # clearly outside each bound too.
+    bounds = [(x0, 4.3), (x1, 4.3), (6.3, y0), (6.3, y1), (x1, y1), (x0, y0), (x1 + 0.25, 4.3), (6.3, y0 - 0.25)]
+    multi = [[_safe_vertex(rng) for _ in range(int(rng.integers(1, 7)))] for _ in range(60)]
+    # No partly NaN multipoint: datashader's GeoPandas path drops it whole (its spatial index
+    # has no bounds for it) while the spatialpandas path draws the finite vertices.
+    multi += [bounds[:4], bounds[4:], [], None]
+    single = [[_safe_vertex(rng)] for _ in range(150)]
+    single += [[b] for b in bounds] + [[(np.nan, np.nan)], None]
+    cases = []
+    for kind, rows in [("multipoint", multi), ("point", single)]:
+        v, codes = _values(rng, len(rows))
+        offsets = [0]
+        for pts in rows:
+            offsets.append(offsets[-1] + len(pts or []))
+        xy = np.array([p for pts in rows for p in pts or []], dtype=np.float64).reshape(-1, 2)
+        cases.append(
+            dict(
+                kind=kind,
+                canvases=[[list(xr), list(yr), w, h, label] for xr, yr, w, h, label in GEOMETRY_CANVASES],
+                rows=len(rows),
+                nulls=[i for i, pts in enumerate(rows) if pts is None],
+                xy=xy.ravel().tolist(),
+                offsets=offsets,
+                v=v.tolist(),
+                codes=codes.tolist(),
+                expected=_geometry_expected(kind, rows, v, codes),
+            )
+        )
+    return cases
+
+
+def _json(obj):
+    return (json.dumps(obj) + "\n").replace("NaN", "null").encode()
+
+
 def build(committed=False):
     files = {}
     manifest = {
@@ -497,6 +806,8 @@ def build(committed=False):
     files["lines.json"] = (
         ("[\n" + ",\n".join(json.dumps(case) for case in line_cases()) + "\n]").replace("NaN", "null") + "\n"
     ).encode()
+    files["polygons.json"] = _json(polygon_cases())
+    files["multipoints.json"] = _json(multipoint_cases())
     return files
 
 

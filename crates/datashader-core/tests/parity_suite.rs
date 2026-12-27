@@ -152,6 +152,238 @@ fn line_float_grids_match_points() {
     });
 }
 
+fn json_floats<T: Float>(case: &Value, key: &str) -> Vec<T> {
+    let flat: Vec<Option<f64>> = serde_json::from_value(case[key].clone()).unwrap();
+    flat.into_iter()
+        .map(|n| T::from_f64(n.unwrap_or(f64::NAN)))
+        .collect()
+}
+
+fn json_offsets(case: &Value, key: &str) -> Vec<i64> {
+    serde_json::from_value(case[key].clone()).unwrap()
+}
+
+/// Every reduction of one geometry glyph against the expected grids of one canvas.
+fn check_glyph<T: Float>(
+    id: &str,
+    glyph: &impl datashader_core::glyph::Glyph,
+    case: &Value,
+    expected: &Value,
+    canvas: &Canvas,
+) {
+    use datashader_core::glyph;
+    let v = json_floats::<T>(case, "v");
+    let codes: Vec<i32> = serde_json::from_value(case["codes"].clone()).unwrap();
+    for options in [Options::serial(), Options::parallel()] {
+        for (agg, want) in expected.as_object().unwrap() {
+            let out = match agg.as_str() {
+                "count_cat" => Output::U32(
+                    glyph::count_cat(glyph, &codes, 3, canvas, &options, None)
+                        .unwrap()
+                        .data,
+                ),
+                name => {
+                    let red = if name == "count_v" {
+                        Reduction::Count
+                    } else {
+                        name.parse().unwrap()
+                    };
+                    let values = (name != "count").then_some(v.as_slice());
+                    glyph::aggregate(glyph, red, values, canvas, &options, None)
+                        .unwrap()
+                        .data
+                }
+            };
+            let bytes: Vec<_> = want
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|n| n.as_f64().unwrap_or(f64::NAN).to_le_bytes())
+                .collect();
+            check_f64(id, agg, &out.into_f64(), &bytes);
+        }
+    }
+}
+
+/// The fixture canvases: float64 as given, and float32 offsets, from 1e9 on the canvas whose
+/// bounds stay exact and from zero on the other.
+fn geometry_canvases(case: &Value) -> Vec<(String, Canvas, Canvas)> {
+    case["canvases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let range = |i: usize| (c[i][0].as_f64().unwrap(), c[i][1].as_f64().unwrap());
+            let (xr, yr) = (range(0), range(1));
+            let (w, h) = (
+                c[2].as_u64().unwrap() as usize,
+                c[3].as_u64().unwrap() as usize,
+            );
+            let label = c[4].as_str().unwrap().to_string();
+            let origin = if label == "12x10" {
+                (1e9, -1e9)
+            } else {
+                (0.0, 0.0)
+            };
+            let shift = |(lo, hi): (f64, f64), o: f64| (lo + o, hi + o);
+            let browser =
+                Canvas::browser(shift(xr, origin.0), shift(yr, origin.1), w, h, origin).unwrap();
+            (label, Canvas::new(xr, yr, w, h).unwrap(), browser)
+        })
+        .collect()
+}
+
+fn check_polygons<T: Float>(case: &Value, f32_view: bool) {
+    use datashader_core::geometry::{Offsets, Vertices};
+    use datashader_core::polygon::Polygons;
+    let xy = json_floats::<T>(case, "xy");
+    let (x, y): (Vec<T>, Vec<T>) = xy.chunks(2).map(|p| (p[0], p[1])).unzip();
+    let rings = json_offsets(case, "rings");
+    let polygons = json_offsets(case, "polygons");
+    let multi = json_offsets(case, "multipolygons");
+    let narrow: Vec<i32> = rings.iter().map(|&o| o as i32).collect();
+    for (label, canvas, browser) in geometry_canvases(case) {
+        let canvas = if f32_view { browser } else { canvas };
+        for (vertices, rings) in [
+            (Vertices::interleaved(&xy).unwrap(), Offsets::I64(&rings)),
+            (Vertices::separate(&x, &y).unwrap(), Offsets::I32(&narrow)),
+        ] {
+            let glyph = Polygons::multi(
+                vertices,
+                rings,
+                Offsets::I64(&polygons),
+                Offsets::I64(&multi),
+            )
+            .unwrap();
+            check_glyph::<T>(&label, &glyph, case, &case["expected"][&label], &canvas);
+        }
+    }
+}
+
+#[test]
+fn polygons_match_datashader() {
+    let case: Value = serde_json::from_slice(&parity::read("polygons.json")).unwrap();
+    check_polygons::<f64>(&case, false);
+    check_polygons::<f32>(&case, true);
+}
+
+#[test]
+fn multipoints_match_datashader() {
+    use datashader_core::geometry::{Offsets, Vertices};
+    use datashader_core::multipoint::MultiPoints;
+    let cases: Vec<Value> = serde_json::from_slice(&parity::read("multipoints.json")).unwrap();
+    fn check<T: Float>(case: &Value, f32_view: bool) {
+        let xy = json_floats::<T>(case, "xy");
+        let offsets = json_offsets(case, "offsets");
+        for (label, canvas, browser) in geometry_canvases(case) {
+            // The float32 rule folds a vertex on an upper bound like a point does, which
+            // agrees with datashader's geometry rule where that bound maps to exactly n.
+            if f32_view && label != "12x10" {
+                continue;
+            }
+            let canvas = if f32_view { browser } else { canvas };
+            let vertices = Vertices::interleaved(&xy).unwrap();
+            let expected = &case["expected"][&label];
+            let multi = MultiPoints::multi(vertices, Offsets::I64(&offsets)).unwrap();
+            check_glyph::<T>(&label, &multi, case, expected, &canvas);
+            if case["kind"] == "point" {
+                // Nulls are the only rows without a vertex; give them NaN.
+                let mut points = vec![T::from_f64(f64::NAN); 2 * offsets.len() - 2];
+                for (i, w) in offsets.windows(2).enumerate() {
+                    if w[1] > w[0] {
+                        points[2 * i..2 * i + 2]
+                            .copy_from_slice(&xy[2 * w[0] as usize..2 * w[1] as usize]);
+                    }
+                }
+                let single = MultiPoints::points(Vertices::interleaved(&points).unwrap());
+                check_glyph::<T>(&label, &single, case, expected, &canvas);
+            }
+        }
+    }
+    for case in &cases {
+        check::<f64>(case, false);
+        check::<f32>(case, true);
+    }
+}
+
+#[test]
+fn polygon_chunks_match_serial() {
+    use datashader_core::geometry::{Offsets, Vertices};
+    use datashader_core::glyph;
+    use datashader_core::polygon::Polygons;
+    // Enough copies of the fixture polygons that two threads split them into two grids.
+    let case: Value = serde_json::from_slice(&parity::read("polygons.json")).unwrap();
+    let xy = json_floats::<f64>(&case, "xy");
+    let v = json_floats::<f64>(&case, "v");
+    let codes: Vec<i32> = serde_json::from_value(case["codes"].clone()).unwrap();
+    let levels = ["rings", "polygons", "multipolygons"].map(|k| json_offsets(&case, k));
+    let copies = 2 * 65536 / (xy.len() / 2) + 2;
+    let (mut all_xy, mut all_v, mut all_codes): (Vec<f64>, Vec<f64>, Vec<i32>) =
+        (vec![], vec![], vec![]);
+    let mut all = [vec![0i64], vec![0i64], vec![0i64]];
+    for _ in 0..copies {
+        let base = [
+            all_xy.len() as i64 / 2,
+            all[0].len() as i64 - 1,
+            all[1].len() as i64 - 1,
+        ];
+        all_xy.extend(&xy);
+        all_v.extend(&v);
+        all_codes.extend(&codes);
+        for (out, (level, b)) in all.iter_mut().zip(levels.iter().zip(base)) {
+            out.extend(level[1..].iter().map(|o| o + b));
+        }
+    }
+    let polygons = Polygons::multi(
+        Vertices::interleaved(&all_xy).unwrap(),
+        Offsets::I64(&all[0]),
+        Offsets::I64(&all[1]),
+        Offsets::I64(&all[2]),
+    )
+    .unwrap();
+    let canvas = Canvas::new((0., 12.), (0., 10.), 12, 10).unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let run = |options: Options| {
+        let mut out: Vec<_> = ["count", "sum", "min", "max", "mean"]
+            .iter()
+            .map(|r| {
+                glyph::aggregate(
+                    &polygons,
+                    r.parse().unwrap(),
+                    Some(&all_v),
+                    &canvas,
+                    &options,
+                    None,
+                )
+                .unwrap()
+                .data
+                .into_f64()
+            })
+            .collect();
+        let cats = glyph::count_cat(&polygons, &all_codes, 3, &canvas, &options, None).unwrap();
+        out.push(Output::U32(cats.data).into_f64());
+        out
+    };
+    let serial = run(Options::serial());
+    let parallel = pool.install(|| run(Options::parallel()));
+    for (s, p) in serial.iter().zip(&parallel) {
+        assert!(s
+            .iter()
+            .zip(p)
+            .all(|(a, b)| a == b || (a.is_nan() && b.is_nan())));
+    }
+    let single: Vec<f64> = case["expected"]["12x10"]["count_v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_f64().unwrap() * copies as f64)
+        .collect();
+    assert_eq!(serial[0], single);
+}
+
 fn strategies() -> Vec<Strategy> {
     [
         "auto",

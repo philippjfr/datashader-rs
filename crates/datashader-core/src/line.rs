@@ -14,14 +14,16 @@ pub enum Offsets<'a> {
 }
 
 impl Offsets<'_> {
-    fn at(self, i: usize) -> usize {
+    #[inline]
+    pub(crate) fn at(self, i: usize) -> usize {
         match self {
             Self::I32(v) => v[i] as usize,
             Self::I64(v) => v[i] as usize,
         }
     }
 
-    fn validate(self, vertices: usize) -> Result<usize, Error> {
+    /// Number of lists, after checking the offsets index `0..=len`.
+    pub(crate) fn validate(self, len: usize) -> Result<usize, Error> {
         fn check<T: Copy + Ord + TryInto<usize>>(v: &[T], vertices: usize) -> Result<usize, Error> {
             if v.first().is_none_or(|i| (*i).try_into().is_err())
                 || !v.is_sorted()
@@ -34,8 +36,8 @@ impl Offsets<'_> {
             Ok(v.len() - 1)
         }
         match self {
-            Self::I32(v) => check(v, vertices),
-            Self::I64(v) => check(v, vertices),
+            Self::I32(v) => check(v, len),
+            Self::I64(v) => check(v, len),
         }
     }
 }
