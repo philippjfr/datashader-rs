@@ -161,6 +161,26 @@ def _origin(origin, x, y) -> tuple[float, float] | None:
     return (ox, oy)
 
 
+def _int32_codes(codes: Any) -> np.ndarray:
+    """Convert category codes to contiguous int32, mapping values outside int32 or non-integers to -1."""
+    arr = np.asarray(codes)
+    if arr.dtype in (np.int8, np.uint8, np.int16, np.uint16, np.int32):
+        return np.ascontiguousarray(arr, dtype=np.int32)
+    i32 = np.iinfo(np.int32)
+    if arr.dtype.kind == "i":
+        valid = (arr >= i32.min) & (arr <= i32.max)
+    elif arr.dtype.kind == "u":
+        valid = arr <= i32.max
+    elif arr.dtype.kind == "f":
+        arr = arr.astype(np.float64, copy=False)
+        valid = np.isfinite(arr) & (arr >= i32.min) & (arr <= i32.max) & (np.floor(arr) == arr)
+    else:
+        raise TypeError(f"category codes must be numeric, got dtype {arr.dtype}")
+    out = np.full(arr.shape, -1, dtype=np.int32)
+    out[valid] = arr[valid]
+    return out
+
+
 def _extract_categories(col: Any) -> tuple[np.ndarray, list] | None:
     """Raw category codes and labels from a pandas Categorical or Arrow dictionary column, or None."""
     if hasattr(col, "cat"):
@@ -284,7 +304,7 @@ def _dispatch(
     except KeyError:
         raise ValueError(f"unknown backend {backend!r}, registered: {backends()}") from None
     if codes is not None:
-        codes = np.ascontiguousarray(codes, dtype=np.int32)
+        codes = _int32_codes(codes)
     if isinstance(mask, Selection):
         # The selected kernels iterate set bits directly, without gathering row arrays.
         fn = server_aggregate
@@ -515,7 +535,7 @@ class AggregationService:
             cat = _extract_categories(col)
             if cat is not None:
                 codes, cats = cat
-                categories[name] = (np.ascontiguousarray(codes, dtype=np.int32), len(cats))
+                categories[name] = (_int32_codes(codes), len(cats))
                 labels[name] = cats
             else:
                 values[name] = _float_column(col, self.x.dtype)
