@@ -384,9 +384,6 @@ fn category_anchors(
         blur(&mut s.density, &mut s.tmp, w, h, options.smooth);
     }
     let peak = s.density.iter().copied().fold(0.0f32, f32::max);
-    if peak <= 0.0 {
-        return 0;
-    }
     // At least some density, so cells that blurring only grazed stay out.
     let cut = (options.threshold as f32 * peak).max(peak * 1e-6);
     s.label.fill(0);
@@ -415,18 +412,10 @@ fn category_anchors(
                 comp.peak = s.density[i];
                 comp.peak_cell = i;
             }
-            let (col, row) = ((i % w) as isize, (i / w) as isize);
-            for dr in -1..=1isize {
-                for dc in -1..=1isize {
-                    let (cc, rr) = (col + dc, row + dr);
-                    if cc < 0 || rr < 0 || cc >= w as isize || rr >= h as isize {
-                        continue;
-                    }
-                    let j = rr as usize * w + cc as usize;
-                    if s.label[j] == 0 && s.density[j] >= cut {
-                        s.label[j] = id;
-                        s.stack.push(j);
-                    }
+            for (_, _, j) in neighbours(i, w, h) {
+                if s.label[j] == 0 && s.density[j] >= cut {
+                    s.label[j] = id;
+                    s.stack.push(j);
                 }
             }
         }
@@ -472,31 +461,30 @@ fn category_anchors(
     covered
 }
 
+fn neighbours(i: usize, w: usize, h: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+    let (col, row) = (i % w, i / w);
+    let (c0, c1) = (col.saturating_sub(1), (col + 1).min(w - 1));
+    let (r0, r1) = (row.saturating_sub(1), (row + 1).min(h - 1));
+    (r0..=r1).flat_map(move |rr| (c0..=c1).map(move |cc| (cc, rr, rr * w + cc)))
+}
+
 /// The density-weighted centre of the peak cell's 3x3 neighbourhood within its component, so
 /// the anchor moves smoothly between cells instead of snapping to cell centres.
 fn refine(density: &[f32], label: &[u32], id: u32, peak: usize, w: usize, h: usize) -> (f64, f64) {
-    let (col, row) = ((peak % w) as isize, (peak / w) as isize);
     let (mut sx, mut sy, mut sw) = (0.0f64, 0.0f64, 0.0f64);
-    for dr in -1..=1isize {
-        for dc in -1..=1isize {
-            let (cc, rr) = (col + dc, row + dr);
-            if cc < 0 || rr < 0 || cc >= w as isize || rr >= h as isize {
-                continue;
-            }
-            let j = rr as usize * w + cc as usize;
-            if label[j] != id {
-                continue;
-            }
-            let d = density[j] as f64;
-            sx += d * (cc as f64 + 0.5);
-            sy += d * (rr as f64 + 0.5);
-            sw += d;
+    for (cc, rr, j) in neighbours(peak, w, h) {
+        if label[j] != id {
+            continue;
         }
+        let d = density[j] as f64;
+        sx += d * (cc as f64 + 0.5);
+        sy += d * (rr as f64 + 0.5);
+        sw += d;
     }
     if sw > 0.0 {
         (sx / sw, sy / sw)
     } else {
-        (col as f64 + 0.5, row as f64 + 0.5)
+        ((peak % w) as f64 + 0.5, (peak / w) as f64 + 0.5)
     }
 }
 
@@ -507,50 +495,29 @@ fn blur(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, r: usize) {
         return;
     }
     for row in 0..h {
-        let line = &data[row * w..(row + 1) * w];
-        let out = &mut tmp[row * w..(row + 1) * w];
-        box_line(line, out, w, r);
+        box_pass(data, tmp, row * w, 1, w, r);
     }
     for col in 0..w {
-        box_column(tmp, data, col, w, h, r);
+        box_pass(tmp, data, col, w, h, r);
     }
 }
 
-fn box_line(src: &[f32], dst: &mut [f32], n: usize, r: usize) {
+fn box_pass(src: &[f32], dst: &mut [f32], offset: usize, stride: usize, n: usize, r: usize) {
     let mut sum = 0.0f64;
     let mut lo = 0usize;
     let mut hi = 0usize;
-    for (i, d) in dst.iter_mut().enumerate().take(n) {
+    for i in 0..n {
         let want_hi = (i + r + 1).min(n);
         while hi < want_hi {
-            sum += src[hi] as f64;
+            sum += src[offset + hi * stride] as f64;
             hi += 1;
         }
         let want_lo = i.saturating_sub(r);
         while lo < want_lo {
-            sum -= src[lo] as f64;
+            sum -= src[offset + lo * stride] as f64;
             lo += 1;
         }
-        *d = (sum / (hi - lo) as f64) as f32;
-    }
-}
-
-fn box_column(src: &[f32], dst: &mut [f32], col: usize, w: usize, h: usize, r: usize) {
-    let mut sum = 0.0f64;
-    let mut lo = 0usize;
-    let mut hi = 0usize;
-    for i in 0..h {
-        let want_hi = (i + r + 1).min(h);
-        while hi < want_hi {
-            sum += src[hi * w + col] as f64;
-            hi += 1;
-        }
-        let want_lo = i.saturating_sub(r);
-        while lo < want_lo {
-            sum -= src[lo * w + col] as f64;
-            lo += 1;
-        }
-        dst[i * w + col] = (sum / (hi - lo) as f64) as f32;
+        dst[offset + i * stride] = (sum / (hi - lo) as f64) as f32;
     }
 }
 
@@ -692,7 +659,7 @@ pub fn place(boxes: &[LabelBox], options: &PlaceOptions) -> Vec<Placed> {
 mod tests {
     use super::*;
 
-    /// A `w x h x ncat` grid from per-category point lists `(col, row, count)`.
+    /// A `w x h x ncat` grid from per-category point lists `(category, col, row, count)`.
     fn grid(w: usize, h: usize, ncat: usize, cells: &[(usize, usize, usize, u32)]) -> Vec<u32> {
         let mut g = vec![0u32; w * h * ncat];
         for &(c, col, row, n) in cells {
@@ -938,21 +905,13 @@ mod tests {
             && (a.y - b.y).abs() * 2.0 < ba.height + bb.height
     }
 
-    /// A deterministic xorshift generator for the placement tests.
-    fn rng(seed: &mut u64) -> f64 {
-        *seed ^= *seed << 13;
-        *seed ^= *seed >> 7;
-        *seed ^= *seed << 17;
-        (*seed >> 11) as f64 / (1u64 << 53) as f64
-    }
-
     fn random_boxes(n: usize, seed: u64) -> Vec<LabelBox> {
-        let mut s = seed;
+        let mut r = crate::test_rng::Xorshift(seed);
         (0..n)
             .map(|_| LabelBox {
-                x: rng(&mut s) * 600.0,
-                y: rng(&mut s) * 400.0,
-                width: 30.0 + rng(&mut s) * 90.0,
+                x: r.uniform() * 600.0,
+                y: r.uniform() * 400.0,
+                width: 30.0 + r.uniform() * 90.0,
                 height: 14.0,
                 previous_offset: None,
             })

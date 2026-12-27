@@ -303,19 +303,16 @@ fn parse_node(field: &Table<'_>, depth: usize, budget: &mut usize) -> Result<Nod
         }
         5 => (DataType::Utf8 { large: false }, 3, false),
         20 => (DataType::Utf8 { large: true }, 3, false),
-        1 => (DataType::Other("null"), 0, false),
-        4 | 19 => (DataType::Other(TYPE_NAMES[type_id]), 3, false),
-        6..=11 | 15 | 18 => (DataType::Other(TYPE_NAMES[type_id]), 2, false),
-        12 | 21 | 17 => (DataType::Other(TYPE_NAMES[type_id]), 2, false),
+        1 | 22 => (DataType::Other(TYPE_NAMES[type_id]), 0, false),
         13 | 16 => (DataType::Other(TYPE_NAMES[type_id]), 1, false),
-        22 => (DataType::Other("run_end_encoded"), 0, false),
+        6..=12 | 15 | 17 | 18 | 21 => (DataType::Other(TYPE_NAMES[type_id]), 2, false),
+        4 | 19 | 25 | 26 => (DataType::Other(TYPE_NAMES[type_id]), 3, false),
         14 => {
             // Sparse unions have only type ids, dense ones also offsets (no validity since v5).
             let dense = ty.map(|t| t.i16(0, 0)).transpose()?.unwrap_or(0) == 1;
             (DataType::Other("union"), if dense { 2 } else { 1 }, false)
         }
         23 | 24 => (DataType::Other(TYPE_NAMES[type_id]), 2, true),
-        25 | 26 => (DataType::Other(TYPE_NAMES[type_id]), 3, false),
         t => return Err(err(format!("unknown Arrow type id {t}"))),
     };
     let dictionary = match field.table(4)? {

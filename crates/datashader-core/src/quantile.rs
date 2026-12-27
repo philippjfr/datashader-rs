@@ -276,7 +276,6 @@ impl<T: Sync, F: Fn(&T) -> f64 + Sync> Source for Slice<'_, T, F> {
         #[cfg(feature = "parallel")]
         if self.parallel && self.data.len() > BLOCK {
             use rayon::prelude::*;
-            let _ = acc_bytes;
             return self
                 .data
                 .par_chunks(BLOCK)
@@ -346,17 +345,6 @@ mod tests {
         }
     }
 
-    /// xorshift, so the tests need no dependencies.
-    fn rng(seed: u64) -> impl FnMut() -> f64 {
-        let mut s = seed;
-        move || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            (s >> 11) as f64 / (1u64 << 53) as f64
-        }
-    }
-
     const QS: [f64; 9] = [0.0, 0.001, 0.01, 0.25, 0.5, 0.75, 0.99, 0.999, 1.0];
 
     #[test]
@@ -380,23 +368,25 @@ mod tests {
 
     #[test]
     fn large_random_and_skewed_data_match_sorting() {
-        let mut r = rng(7);
+        let mut r = crate::test_rng::Xorshift(7);
         let n = 300_000;
-        let uniform: Vec<f64> = (0..n).map(|_| r()).collect();
+        let uniform: Vec<f64> = (0..n).map(|_| r.uniform()).collect();
         same(&q(&uniform, &QS), &reference(&uniform, &QS));
         // Heavy tail: a few huge outliers put nearly everything in the first bin.
         let skewed: Vec<f64> = (0..n)
             .map(|i| {
                 if i % 50_000 == 0 {
-                    1e12 * r()
+                    1e12 * r.uniform()
                 } else {
-                    10.0 * r()
+                    10.0 * r.uniform()
                 }
             })
             .collect();
         same(&q(&skewed, &QS), &reference(&skewed, &QS));
         // Values over hundreds of orders of magnitude exhaust MAX_DEPTH.
-        let spread: Vec<f64> = (0..n).map(|_| (r() * 600.0 - 300.0).exp2()).collect();
+        let spread: Vec<f64> = (0..n)
+            .map(|_| (r.uniform() * 600.0 - 300.0).exp2())
+            .collect();
         same(&q(&spread, &QS), &reference(&spread, &QS));
         let few: Vec<f64> = (0..n).map(|i| (i % 3) as f64).collect();
         same(&q(&few, &QS), &reference(&few, &QS));
@@ -405,7 +395,7 @@ mod tests {
                 if i % 2 == 0 {
                     f64::MAX
                 } else {
-                    -f64::MAX * r()
+                    -f64::MAX * r.uniform()
                 }
             })
             .collect();
@@ -426,8 +416,10 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn parallel_matches_serial() {
-        let mut r = rng(3);
-        let d: Vec<f64> = (0..1_000_000).map(|_| r() * r() * 1e4).collect();
+        let mut r = crate::test_rng::Xorshift(3);
+        let d: Vec<f64> = (0..1_000_000)
+            .map(|_| r.uniform() * r.uniform() * 1e4)
+            .collect();
         let p = quantiles(
             &Slice {
                 data: &d,
