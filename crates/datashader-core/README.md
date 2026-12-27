@@ -49,7 +49,7 @@ let grid = glyph::aggregate::<f64>(&polygons, Reduction::Count, None, &canvas, &
 assert_eq!(grid.data.as_u32().unwrap(), &[1, 1, 1, 1, 1, 1]);
 ```
 
-The fill reproduces datashader's `Canvas.polygons` pixel for pixel: pixel centres inside by the nonzero winding rule over all rings of one polygon, multipolygon parts filled separately, edge coordinates rounded to `f32` as datashader stores them, and a polygon one pixel wide or high filling that row or column of its bounding box. Each scanline counts its edges once instead of testing every edge at every pixel.
+The fill reproduces datashader's `Canvas.polygons` pixel for pixel on correctly oriented polygons: pixel centres inside by the nonzero winding rule over all rings of one polygon, with any hole whose signed area has the sign of its shell's reversed first (datashader fills such holes, [datashader#1580](https://github.com/holoviz/datashader/issues/1580); here they stay empty whichever way the rings wind), multipolygon parts filled separately, edge coordinates rounded to `f32` as datashader stores them, and a polygon one pixel wide or high filling that row or column of its bounding box. Each scanline counts its edges once instead of testing every edge at every pixel.
 
 ## Features
 

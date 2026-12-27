@@ -457,3 +457,56 @@ def test_parallel_sums_can_round_differently():
     assert parallel.item() in (0.0, 1.0)
     mean = datashader_rs.multipoints_aggregate(geometry, (0, 1), (0, 1), 1, 1, "mean", v)
     assert mean.item() == 1.0 / n
+
+
+SHELL = np.array([(1.1, 1.2), (8.9, 1.1), (8.8, 8.9), (1.2, 8.8), (1.1, 1.2)])
+HOLE = np.array([(3.1, 3.2), (6.9, 3.1), (6.8, 6.9), (3.2, 6.8), (3.1, 3.2)])
+SQUARE = (0, 10), (0, 10), 10, 10
+
+
+def _framed():
+    """The count grid of SHELL with HOLE cut out."""
+    want = np.zeros((10, 10))
+    want[1:9, 1:9] = 1
+    want[3:7, 3:7] = 0
+    return want
+
+
+def _windings():
+    """(shell, hole) pairs: every combination of the two orientations (SHELL and HOLE are
+    counterclockwise)."""
+    return [(s, h) for s in (SHELL, SHELL[::-1]) for h in (HOLE, HOLE[::-1])]
+
+
+def test_holes_cut_out_whichever_way_rings_wind():
+    """datashader fills a hole wound like its shell (holoviz/datashader#1580); every input
+    path here leaves it empty, as the fixture rows in `datashader_differs` do."""
+    assert POLYGONS["datashader_differs"] == [n for n in POLYGONS["names"] if "hole same winding" in n]
+    want = _framed()
+    for shell, hole in _windings():
+        offsets = [np.array([0, 5, 10]), np.array([0, 2])]
+        got = datashader_rs.polygons_aggregate((np.vstack([shell, hole]), offsets), *SQUARE)
+        np.testing.assert_array_equal(got, want)
+
+
+def test_holes_cut_out_from_every_input():
+    gpd = pytest.importorskip("geopandas")
+    pa = pytest.importorskip("pyarrow")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    pytest.importorskip("spatialpandas")
+    from spatialpandas.geometry import MultiPolygonArray, PolygonArray
+
+    want = _framed()
+    for shell, hole in _windings():
+        polygon = shapely.Polygon(shell, [hole])
+        series = gpd.GeoSeries([polygon, shapely.MultiPolygon([polygon])])
+        inputs = [
+            series,
+            pa.array(series.to_arrow(geometry_encoding="geoarrow")),
+            PolygonArray.from_geopandas(series[:1], orient=False),
+            PolygonArray([[shell.ravel(), hole.ravel()]] * 2),
+            MultiPolygonArray([[[shell.ravel(), hole.ravel()]]] * 2),
+        ]
+        for geometry in inputs:
+            got = datashader_rs.polygons_aggregate(geometry, *SQUARE)
+            np.testing.assert_array_equal(got, want * len(geometry))

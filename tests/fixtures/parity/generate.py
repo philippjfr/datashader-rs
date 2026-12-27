@@ -489,13 +489,34 @@ def _polygon_ties(rings):
     return False
 
 
+def _area(ring):
+    """Twice the signed shoelace area, positive when counterclockwise."""
+    r = np.asarray(ring, dtype=np.float64)
+    return np.sum(r[:, 0] * np.roll(r[:, 1], -1) - np.roll(r[:, 0], -1) * r[:, 1])
+
+
 def _ring(points, ccw=True):
     """A closed ring with the requested orientation."""
     r = np.array(points, dtype=np.float64)
-    area = np.sum(r[:, 0] * np.roll(r[:, 1], -1) - np.roll(r[:, 0], -1) * r[:, 1])
-    if (area > 0) != ccw:
+    if (_area(r) > 0) != ccw:
         r = r[::-1]
     return np.vstack([r, r[:1]])
+
+
+def _oriented(rows):
+    """The rows with every hole wound opposite to its shell. datashader fills a hole wound
+    like its shell (https://github.com/holoviz/datashader/issues/1580); datashader-rs cuts it
+    out whichever way it winds, which is datashader's result on these rows."""
+    out = []
+    for parts in rows:
+        if parts is not None:
+            parts = [[p[0]] + [r[::-1] if _area(p[0]) * _area(r) > 0 else r for r in p[1:]] for p in parts]
+        out.append(parts)
+    return out
+
+
+def _wound_like_shell(parts):
+    return any(_area(p[0]) * _area(r) > 0 for p in parts or [] for r in p[1:])
 
 
 def _placed(rng, parts, fixed=False):
@@ -602,6 +623,25 @@ def polygon_rows(rng):
                 part.append(_ring(_star(rng, px, py, 0.3 * r, int(rng.integers(3, 6))), ccw=False))
             parts.append(part)
         out.append((f"random {i}", _placed(rng, parts)))
+    # Holes wound like their shell, which datashader fills (see _oriented).
+    square = [(7.4, 5.3), (11.6, 5.2), (11.7, 9.6), (7.3, 9.7)]
+    inner = [(8.3, 6.4), (10.6, 6.3), (10.7, 8.6), (8.4, 8.7)]
+    out.append(("clockwise shell, hole same winding", _placed(rng, [[_ring(square, False), _ring(inner, False)]])))
+    out.append(
+        (
+            "multipolygon, hole same winding",
+            _placed(
+                rng,
+                [
+                    [
+                        _ring([(0.4, 0.3), (4.6, 0.4), (4.5, 4.6), (0.3, 4.4)]),
+                        _ring([(1.3, 1.4), (3.6, 1.2), (2.4, 3.3)]),
+                    ],
+                    poly([(5.3, 0.4), (9.6, 0.6), (9.4, 4.7), (5.4, 4.3)], [(6.3, 1.3), (8.6, 1.4), (7.4, 3.6)]),
+                ],
+            ),
+        )
+    )
     return out
 
 
@@ -640,6 +680,7 @@ def _geometry_reference(kind, rows, v, codes, canvas, reduction):
         agg = getattr(ds, reduction)("v")
     cols = dict(v=v, c=pd.Categorical.from_codes(codes, categories=list(range(GEOMETRY_NCAT))))
     if kind == "polygon":
+        rows = _oriented(rows)
         geoms = [
             None if parts is None else shapely.MultiPolygon([shapely.Polygon(p[0], p[1:]) for p in parts])
             for parts in rows
@@ -690,7 +731,39 @@ def _recompute(kind, case):
         groups = [list(pts) for pts in split(xy, case["offsets"])]
     rows = [None if i in case["nulls"] else g for i, g in enumerate(groups)]
     v = np.array([np.nan if x is None else x for x in case["v"]], dtype=np.float64)
-    return dict(case, expected=_geometry_expected(kind, rows, v, np.array(case["codes"], dtype=np.int32)))
+    out = dict(case, expected=_geometry_expected(kind, rows, v, np.array(case["codes"], dtype=np.int32)))
+    if kind == "polygon":
+        out["datashader_differs"] = _datashader_differs(case["names"], rows)
+    return out
+
+
+def _datashader_differs(names, rows):
+    """Names of the rows where datashader, from GeoPandas and from an unoriented spatialpandas
+    array, fills a hole wound like its shell that the expected grids leave empty."""
+    import geopandas
+    import shapely
+    import spatialpandas
+    from spatialpandas.geometry import MultiPolygonArray
+
+    xr, yr, w, h, _ = GEOMETRY_CANVASES[0]
+    cvs = ds.Canvas(w, h, xr, yr)
+    differs = []
+    for name, parts in zip(names, rows, strict=True):
+        if not _wound_like_shell(parts):
+            continue
+        want = _geometry_reference("polygon", [parts], np.ones(1), np.zeros(1, np.int32), GEOMETRY_CANVASES[0], "count")
+        geoms = [shapely.MultiPolygon([shapely.Polygon(p[0], p[1:]) for p in parts])]
+        sp = MultiPolygonArray([[[ring.ravel() for ring in p] for p in parts]])
+        got = [
+            cvs.polygons(df, "geometry", agg=ds.count()).values
+            for df in (geopandas.GeoDataFrame(geometry=geoms), spatialpandas.GeoDataFrame(dict(geometry=sp)))
+        ]
+        assert np.array_equal(*got), name
+        if not np.array_equal(got[0], want):
+            assert (got[0] >= want).all(), name
+            differs.append(name)
+    assert all(name in differs for name in names if "hole same winding" in name), differs
+    return differs
 
 
 def polygon_cases(committed=False):
@@ -714,6 +787,7 @@ def polygon_cases(committed=False):
         v=v.tolist(),
         codes=codes.tolist(),
         expected=_geometry_expected("polygon", rows, v, codes),
+        datashader_differs=_datashader_differs(names, rows),
     )
 
 

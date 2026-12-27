@@ -293,6 +293,10 @@ def _geometry_frame(rows, source, seed):
     return sp.GeoDataFrame(dict(cols, geometry=sp.GeoSeries(gdf.geometry)))
 
 
+def _area(ring):
+    return np.sum(ring[:, 0] * np.roll(ring[:, 1], -1) - np.roll(ring[:, 0], -1) * ring[:, 1])
+
+
 def _random_polygons(n, seed, holes=True, lo=-3.0, hi=5.0):
     shapely = pytest.importorskip("shapely", minversion="2")
     rng = np.random.default_rng(seed)
@@ -314,6 +318,10 @@ def _random_polygons(n, seed, holes=True, lo=-3.0, hi=5.0):
             r = rng.uniform(0.05, 1.5)
             shell = star(cx, cy, r)
             inner = [star(cx, cy, 0.3 * r)[::-1]] if holes and rng.random() < 0.3 else []
+            # datashader fills a hole wound like its shell (see test_holes_wound_like_their_shell).
+            # Signed areas decide, as in spatialpandas: shapely's is_ccw can disagree for
+            # self-intersecting rings.
+            inner = [h[::-1] if _area(h) * _area(shell) > 0 else h for h in inner]
             parts.append(shapely.Polygon(shell, inner))
         rows.append(parts[0] if len(parts) == 1 and i % 2 else shapely.MultiPolygon(parts))
     return rows
@@ -367,6 +375,39 @@ def test_masked_spatialpandas_polygons(calls):
     df = sp.GeoDataFrame(dict(geometry=geometry, v=[1.0, 10.0]))
     canvas = ds.Canvas(5, 5, (0, 5), (0, 5))
     _check_glyph(calls, lambda df, agg: canvas.polygons(df, "geometry", agg), df, "sum")
+
+
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize("name", ["count", "sum", "by"])
+def test_holes_wound_like_their_shell(calls, source, name):
+    """datashader fills a hole wound like its shell (holoviz/datashader#1580); registered
+    calls stay accelerated and leave it empty, which is datashader's result once the hole is
+    reversed."""
+    shapely = pytest.importorskip("shapely", minversion="2")
+    shell = [(0.6, 0.7), (4.4, 0.6), (4.3, 4.4), (0.7, 4.3)]
+    hole = [(1.6, 1.7), (3.4, 1.6), (3.3, 3.4), (1.7, 3.3)]
+    same = [shapely.Polygon(shell, [hole]), shapely.MultiPolygon([shapely.Polygon(shell[::-1], [hole[::-1]])])]
+    opposite = [shapely.Polygon(shell, [hole[::-1]]), shapely.MultiPolygon([shapely.Polygon(shell[::-1], [hole])])]
+    canvas = ds.Canvas(10, 10, (0, 5), (0, 5))
+    draw = lambda df: canvas.polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
+    if source == "geopandas":
+        df = _geometry_frame(same, source, seed=5)
+    else:
+        sp = pytest.importorskip("spatialpandas")
+        gdf = _geometry_frame(same, "geopandas", seed=5)
+        geometry = sp.geometry.MultiPolygonArray.from_geopandas(gdf.geometry, orient=False)
+        df = sp.GeoDataFrame(dict(gdf.drop(columns="geometry"), geometry=geometry))
+    want = _reference(lambda: draw(_geometry_frame(opposite, "geopandas", seed=5)))
+    filled = _reference(lambda: draw(df))
+    got = draw(df)
+    assert calls == {"original": 0, "rust": 1}
+    _assert_same(got, want, name)
+
+    def empty(agg):
+        hole = agg.values[4:6, 4:6]
+        return (np.isnan(hole) | (hole == 0)).all()
+
+    assert empty(want) and not empty(filled)
 
 
 def _polygon_fallback(case):

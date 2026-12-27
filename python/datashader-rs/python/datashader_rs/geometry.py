@@ -231,8 +231,9 @@ def polygons_aggregate(
     """Fill polygons or multipolygons onto a (height, width) grid with linear axes.
 
     Like ``ds.Canvas.polygons``: a pixel is inside when its centre has a nonzero winding
-    number over the rings of one polygon, so holes must wind opposite to their shell, and
-    each part of a multipolygon is filled on its own. A polygon whose bounding box is one
+    number over the rings of one polygon, and each part of a multipolygon is filled on its
+    own. Unlike datashader, a hole wound like its shell is reversed first, so holes stay
+    empty however the rings are wound (holoviz/datashader#1580). A polygon whose bounding box is one
     pixel wide or high draws that row or column of its box. Values and selection are per row.
     Parts with a non-finite vertex are skipped. The CPU kernel uses per-thread grids
     regardless of the point strategy.
