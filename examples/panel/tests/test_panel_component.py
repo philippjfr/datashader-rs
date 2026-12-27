@@ -307,3 +307,21 @@ def test_dynspread_loop_maps_only_small_buffers(served):
     # would add a third mapping.
     assert after["mapCalls"] - before["mapCalls"] <= 2 * frames, (frames, before, after)
     assert after["liveBuffers"] == before["liveBuffers"], (before, after)
+
+
+def test_emptying_data_clears_canvas(served):
+    """Emptying the data clears the displayed canvas on WebGPU as well as 2D backends."""
+    comp, page = served
+    wait_for(page, lambda: comp.used_backend != "")
+    comp.set_data(np.array([]), np.array([]), home_x=(-4, 4), home_y=(-4, 4))
+    wait_for(page, lambda: comp.status == "no data")
+    box = page.evaluate(
+        "() => { const r = window.__ds.canvas.getBoundingClientRect();"
+        " return {x: r.x, y: r.y, w: r.width, h: r.height}; }"
+    )
+    shot = np.asarray(
+        Image.open(
+            io.BytesIO(page.screenshot(clip={"x": box["x"], "y": box["y"], "width": box["w"], "height": box["h"]}))
+        ).convert("RGB")
+    )
+    assert (shot < 250).sum() == 0, f"stale pixels remained ({comp.used_backend}): {(shot < 250).sum()}"

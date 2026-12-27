@@ -193,18 +193,37 @@ def _origin(origin, x, y) -> tuple[float, float] | None:
     return (ox, oy)
 
 
+def _int32_codes(codes: Any) -> np.ndarray:
+    """Convert category codes to contiguous int32, mapping values outside int32 or non-integers to -1."""
+    arr = np.asarray(codes)
+    if arr.dtype in (np.int8, np.uint8, np.int16, np.uint16, np.int32):
+        return np.ascontiguousarray(arr, dtype=np.int32)
+    i32 = np.iinfo(np.int32)
+    if arr.dtype.kind == "i":
+        valid = (arr >= i32.min) & (arr <= i32.max)
+    elif arr.dtype.kind == "u":
+        valid = arr <= i32.max
+    elif arr.dtype.kind == "f":
+        arr = arr.astype(np.float64, copy=False)
+        valid = np.isfinite(arr) & (arr >= i32.min) & (arr <= i32.max) & (np.floor(arr) == arr)
+    else:
+        raise TypeError(f"category codes must be numeric, got dtype {arr.dtype}")
+    out = np.full(arr.shape, -1, dtype=np.int32)
+    out[valid] = arr[valid]
+    return out
+
+
 def _codes(col: Any) -> tuple[np.ndarray, int]:
     """int32 category codes and the number of categories from a pandas or Arrow column."""
     if hasattr(col, "cat"):
         col = col.cat
     if hasattr(col, "codes") and hasattr(col, "categories"):
-        return np.ascontiguousarray(col.codes, dtype=np.int32), len(col.categories)
+        return _int32_codes(col.codes), len(col.categories)
     if hasattr(col, "combine_chunks"):
         col = col.combine_chunks()
     if hasattr(col, "indices") and hasattr(col, "dictionary"):
         idx = col.indices.to_numpy(zero_copy_only=False)
-        idx = np.where(np.isnan(idx), -1, idx) if idx.dtype.kind == "f" else idx
-        return np.ascontiguousarray(idx, dtype=np.int32), len(col.dictionary)
+        return _int32_codes(idx), len(col.dictionary)
     raise TypeError("categorical columns must be pandas Categorical or Arrow dictionary arrays")
 
 
@@ -313,7 +332,7 @@ def _dispatch(
     except KeyError:
         raise ValueError(f"unknown backend {backend!r}, registered: {backends()}") from None
     if codes is not None:
-        codes = np.ascontiguousarray(codes, dtype=np.int32)
+        codes = _int32_codes(codes)
     if isinstance(mask, Selection):
         # The selected kernels iterate set bits directly, without gathering row arrays.
         fn = server_aggregate
