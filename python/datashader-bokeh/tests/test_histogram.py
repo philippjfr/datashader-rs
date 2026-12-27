@@ -206,3 +206,137 @@ curdoc().add_root(p)
             assert not page.errors
         finally:
             page.close()
+
+
+def test_histogram_derives_ncat_when_categories_is_none(browser, server, pages_dir):
+    from bokeh.models import ColumnDataSource
+
+    from datashader_bokeh import DatashaderHoverTool, DatashaderRenderer
+
+    p = figure(width=360, height=240, x_range=(0, 3), y_range=(0, 5))
+    r = DatashaderRenderer(
+        histogram=True,
+        x="v",
+        y="v",
+        category="c",
+        color_key={"a": "#ff0000", "b": "#0000ff"},
+        source=ColumnDataSource({"v": [0.5, 1.5, 2.5], "c": [0, 1, 1]}),
+        bins=3,
+        backend="cpu",
+    )
+    p.renderers.append(r)
+    p.add_tools(DatashaderHoverTool(renderers=[r]))
+    assert r.categories is None
+    (pages_dir / "hist_derived_ncat.html").write_text(file_html(p, INLINE))
+    page = open_page(browser, f"{server}/hist_derived_ncat.html")
+    try:
+        page.wait_for_function(WAIT_FRAME, arg=1)
+        out = page.evaluate("() => ({ncat: __ds().r.bars.ncat, data: [...__ds().r.bars.data]})")
+        assert out == {"ncat": 2, "data": [1, 0, 0, 1, 0, 1]}
+        # Derived string labels (in reversed input order) keep sorted names for colours and hover.
+        n = page.evaluate("() => __ds().r.stats.frames")
+        page.evaluate(
+            """() => {
+               const {r} = __ds()
+               r.model.source.data = {v: [0.5, 1.5, 2.5], c: ["b", "a", "b"]}
+            }"""
+        )
+        page.wait_for_function(WAIT_FRAME, arg=n + 1)
+        page.wait_for_function("() => __ds().r.stats.drawn === __ds().r.stats.frames")
+        out2 = page.evaluate(
+            "() => ({ncat: __ds().r.bars.ncat, names: __ds().r.bars.names, data: [...__ds().r.bars.data]})"
+        )
+        assert out2 == {"ncat": 2, "names": ["a", "b"], "data": [0, 1, 1, 0, 0, 1]}
+        image, _ = grab_frame(page)
+        w = image.shape[1]
+        mid_y = image.shape[0] - 20
+        # Bin 0 ("b") is blue, bin 1 ("a") is red, bin 2 ("b") is blue (not fallback default blue for both).
+        np.testing.assert_array_equal(image[mid_y, w // 6, :3], [0, 0, 255])
+        np.testing.assert_array_equal(image[mid_y, w // 2, :3], [255, 0, 0])
+        np.testing.assert_array_equal(image[mid_y, (5 * w) // 6, :3], [0, 0, 255])
+        assert hover(page, w // 6, mid_y)["rows"] == [["v", "[0, 1)"], ["count", "1"], ["a", "0"], ["b", "1"]]
+        assert hover(page, w // 2, mid_y)["rows"] == [["v", "[1, 2)"], ["count", "1"], ["a", "1"], ["b", "0"]]
+        assert not page.errors
+    finally:
+        page.close()
+
+
+def test_bokeh_adapter_skips_wide_out_of_range_category_codes(browser, server, pages_dir):
+    from bokeh.models import ColumnDataSource
+
+    from datashader_bokeh import DatashaderRenderer
+
+    p_hist = figure(width=240, height=180, x_range=(0, 1), y_range=(0, 5))
+    r_hist = DatashaderRenderer(
+        histogram=True,
+        x="v",
+        y="v",
+        category="c",
+        source=ColumnDataSource({"v": [0.5, 0.5], "c": [0, 1]}),
+        bins=1,
+        backend="cpu",
+    )
+    p_hist.renderers.append(r_hist)
+    (pages_dir / "hist_wide_codes.html").write_text(file_html(p_hist, INLINE))
+
+    p_2d = figure(width=20, height=20, x_range=(0, 1), y_range=(0, 1))
+    r_2d = DatashaderRenderer(
+        x="x",
+        y="y",
+        agg="count_cat",
+        category="c",
+        color_baseline=1,
+        source=ColumnDataSource({"x": [0.5, 0.5], "y": [0.5, 0.5], "c": [0, 1]}),
+        backend="cpu",
+    )
+    p_2d.renderers.append(r_2d)
+    (pages_dir / "agg_wide_codes.html").write_text(file_html(p_2d, INLINE))
+
+    for kind, html in (("hist", "hist_wide_codes.html"), ("2d", "agg_wide_codes.html")):
+        page = open_page(browser, f"{server}/{html}")
+        try:
+            page.wait_for_function(WAIT_FRAME, arg=1)
+            for names in (["a", "b"], None):
+                for expr in (
+                    "Float64Array.of(4294967296, 1)",
+                    "Float64Array.of(-4294967295, 1)",
+                    "BigInt64Array.of(4294967296n, 1n)",
+                    "Uint32Array.of(0x80000000, 1)",
+                    "[1.5, 1]",
+                    "[NaN, 1]",
+                ):
+                    n = page.evaluate("() => __ds().r.stats.frames")
+                    if kind == "hist":
+                        page.evaluate(
+                            f"""(names) => {{
+                                const {{r}} = __ds()
+                                r.model.categories = names
+                                r.model.source.data = {{v: Float64Array.of(0.5, 0.5), c: {expr}}}
+                            }}""",
+                            names,
+                        )
+                        page.wait_for_function(WAIT_FRAME, arg=n + 1)
+                        out = page.evaluate("() => ({ncat: __ds().r.bars.ncat, data: [...__ds().r.bars.data]})")
+                        assert out == {"ncat": 2, "data": [0, 1]}, (kind, names, expr, out)
+                    else:
+                        page.evaluate(
+                            f"""(names) => {{
+                                const {{r}} = __ds()
+                                r.model.categories = names
+                                r.model.source.data = {{x: Float64Array.of(0.5, 0.5), y: Float64Array.of(0.5, 0.5), c: {expr}}}
+                            }}""",
+                            names,
+                        )
+                        page.wait_for_function(WAIT_FRAME, arg=n + 1)
+                        out = page.evaluate(
+                            """() => {
+                                const agg = __ds().r.aggregate
+                                const sums = new Array(agg.ncat).fill(0)
+                                for (let i = 0; i < agg.data.length; i++) sums[i % agg.ncat] += agg.data[i]
+                                return {ncat: agg.ncat, sums}
+                            }"""
+                        )
+                        assert out == {"ncat": 2, "sums": [0, 1]}, (kind, names, expr, out)
+            assert not page.errors
+        finally:
+            page.close()

@@ -215,7 +215,7 @@ def main():
                 print(
                     "no first frame:",
                     page.evaluate(STATE),
-                    page.evaluate("() => window.__ds().r.model.aggregate_request"),
+                    page.evaluate("() => window.__ds()?.r?.model?.aggregate_request ?? null"),
                 )
                 print(
                     page.evaluate(

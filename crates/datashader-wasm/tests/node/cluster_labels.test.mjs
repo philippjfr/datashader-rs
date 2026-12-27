@@ -50,7 +50,10 @@ test('labelAnchors switches a group that fills the grid to its fine categories',
   const parents = Int32Array.of(1, 1, 0);
   const a = ds.labelAnchors(counts, 20, 20, 2, fine, 3, parents, 1, 0.15, 0.1, 1, 0.2, 0.2, new Float64Array());
   assert.deepEqual([a[0], a[1]], [1, 2]);
-  assert.throws(() => ds.labelAnchors(counts, 20, 20, 2, fine, 3, undefined, 1, 0.15, 0.1, 1, 0.2, 0.2, new Float64Array()));
+  assert.throws(
+    () => ds.labelAnchors(counts, 20, 20, 2, fine, 3, undefined, 1, 0.15, 0.1, 1, 0.2, 0.2, new Float64Array()),
+    /fine and parents go together/,
+  );
   pts.free();
 });
 
@@ -59,12 +62,10 @@ test('labelParents and placeLabels', () => {
   // Three boxes on one anchor: centred, then offsets, never overlapping.
   const boxes = Float64Array.of(100, 100, 60, 14, -1, 100, 100, 60, 14, -1, 300, 50, 40, 14, 3);
   const p = ds.placeLabels(boxes, 400, 200, 3, 10, true);
-  assert.equal(p.length % 4, 0);
+  assert.equal(p.length, 12);
   assert.deepEqual([p[0], p[1], p[2], p[3]], [0, 0, 100, 100]);
-  assert.ok(p.length >= 8);
   // The third keeps its previous offset (right of the anchor).
-  const third = p.length / 4 - 1;
-  assert.deepEqual([p[third * 4], p[third * 4 + 1]], [2, 3]);
+  assert.deepEqual([p[8], p[9]], [2, 3]);
   assert.equal(ds.placeLabels(boxes, 400, 200, 3, 1, true).length, 4);
-  assert.throws(() => ds.placeLabels(Float64Array.of(1, 2, 3), 10, 10, 1, 1, true));
+  assert.throws(() => ds.placeLabels(Float64Array.of(1, 2, 3), 10, 10, 1, 1, true), /boxes hold 5 values per label/);
 });

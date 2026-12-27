@@ -276,11 +276,17 @@ class DatashaderPointPlot(PointPlot):
         if self._live():
             if _has_datashader_rs():
                 return "hybrid"
-            self._warn_once(
-                "datashader_rs",
-                f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
-                "server needs datashader-rs; every row is sent to the browser instead.",
-            )
+            if self.source is not None:
+                msg = (
+                    f"source has {rows:,} rows and requires datashader-rs on the server; "
+                    "without it, no rows from the source are sent to the browser."
+                )
+            else:
+                msg = (
+                    f"{rows:,} rows is above server_threshold ({self.server_threshold:,}), but aggregating on the "
+                    "server needs datashader-rs; every row is sent to the browser instead."
+                )
+            self._warn_once("datashader_rs", msg)
         elif self._unplaced() and _has_datashader_rs():
             # HoloViews builds the plot before it hands it its comm and document, which say
             # whether Python will answer the browser. The rows wait for them rather than being
@@ -373,11 +379,18 @@ class DatashaderPointPlot(PointPlot):
 
     def _warn_no_server(self, element):
         if self._shown_mode() == "client" and self._above_server_threshold(element) and not self._live():
-            self._warn_once(
-                "server",
-                f"{len(element):,} rows is above server_threshold ({self.server_threshold:,}): in a Bokeh or "
-                "Panel server session they would stay on the server; here every row is sent to the browser.",
-            )
+            rows = self._element_rows(element)
+            if self.source is not None:
+                msg = (
+                    f"source has {rows:,} rows and requires a Bokeh or Panel server session; "
+                    "without one, no rows from the source are sent to the browser."
+                )
+            else:
+                msg = (
+                    f"{rows:,} rows is above server_threshold ({self.server_threshold:,}): in a Bokeh or "
+                    "Panel server session they would stay on the server; here every row is sent to the browser."
+                )
+            self._warn_once("server", msg)
 
     def _warn_once(self, key, msg):
         if key not in self._warned:

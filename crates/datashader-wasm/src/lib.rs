@@ -142,9 +142,10 @@ enum Coords {
 fn alloc<T: Copy>(len: usize, fill: T) -> Result<Vec<T>, String> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| {
+        let bytes = (len as u64).saturating_mul(std::mem::size_of::<T>() as u64);
         format!(
             "could not allocate {} MB in WASM memory for {len} points",
-            (len * std::mem::size_of::<T>()) >> 20
+            bytes >> 20
         )
     })?;
     v.resize(len, fill);

@@ -14,11 +14,17 @@ from browser_utils import (
     js_static_server,
     open_ds_page,
 )
+from browser_utils import static_server as _static_server
 
 EXAMPLE = Path(__file__).resolve().parent.parent
 JS_PACKAGE = JS_ROOT
 
-__all__ = ["EXAMPLE", "JS_PACKAGE", "free_port"]
+__all__ = ["EXAMPLE", "JS_PACKAGE", "free_port", "serve_dist"]
+
+
+def serve_dist(directory, port=0):
+    """Serve a built Pyodide app directory without logging every HTTP request to stderr."""
+    return _static_server(directory, port=port)
 
 
 @pytest.fixture(scope="session")

@@ -5,49 +5,12 @@
 //!
 //! Set DATASHADER_WGPU_REQUIRE_GPU to fail instead of skipping when there is no usable device.
 
-use std::sync::OnceLock;
+mod common;
 
+use common::{selector as gpu, Rng};
 use datashader_core::index::{Circle, GridIndex, Polygon, Rect, Region};
 use datashader_core::selection::Selection;
-use datashader_wgpu::{Context, Points, Selector, Shape};
-
-fn gpu() -> Option<&'static (Context, Selector)> {
-    static GPU: OnceLock<Option<(Context, Selector)>> = OnceLock::new();
-    let skip = |why: String| {
-        assert!(
-            std::env::var_os("DATASHADER_WGPU_REQUIRE_GPU").is_none(),
-            "DATASHADER_WGPU_REQUIRE_GPU is set but {why}"
-        );
-        eprintln!("skipping GPU tests: {why}");
-        None
-    };
-    GPU.get_or_init(|| match Context::new() {
-        Ok(c) => {
-            let info = c.adapter_info();
-            let forced = std::env::var_os("DATASHADER_WGPU_FORCE_TESTS").is_some();
-            if info.name.contains("Paravirtual") && !forced {
-                return skip("the device is paravirtual".into());
-            }
-            eprintln!("GPU tests on {} ({:?})", info.name, info.backend);
-            let s = Selector::new(&c);
-            Some((c, s))
-        }
-        Err(e) => skip(e.to_string()),
-    })
-    .as_ref()
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
+use datashader_wgpu::{Error, Points, Shape};
 
 /// `n` points in `[x0, x0 + w] x [y0, y0 + w]`, about 1 in 500 with a NaN coordinate.
 fn points(n: usize, x0: f64, y0: f64, w: f64, seed: u64) -> (Vec<f64>, Vec<f64>) {
@@ -136,10 +99,7 @@ fn star(cx: f64, cy: f64, r: f64, k: usize) -> Vec<[f64; 2]> {
 
 #[test]
 fn box_radius_polygon_match_core() {
-    if gpu().is_none() {
-        return;
-    }
-    let (ctx, _) = gpu().unwrap();
+    let Some((ctx, _)) = gpu() else { return };
     let n = 1_000_003;
     let (x, y) = points(n, X0, Y0, W, 7);
     let pts = Points::new(ctx, &x, &y, None).unwrap();
@@ -208,10 +168,7 @@ fn box_radius_polygon_match_core() {
 /// polygon rule must hold exactly, as in core.
 #[test]
 fn boundaries_are_exact() {
-    if gpu().is_none() {
-        return;
-    }
-    let (ctx, _) = gpu().unwrap();
+    let Some((ctx, _)) = gpu() else { return };
     // Integer grid offset by a value exact in f32, so there are no residuals.
     let (mut x, mut y) = (vec![], vec![]);
     for i in 0..64 {
@@ -247,10 +204,7 @@ fn boundaries_are_exact() {
 
 #[test]
 fn empty_and_degenerate_queries() {
-    if gpu().is_none() {
-        return;
-    }
-    let (ctx, _) = gpu().unwrap();
+    let Some((ctx, sel)) = gpu() else { return };
     let (x, y) = points(10_000, 0.0, 0.0, 1.0, 3);
     let pts = Points::new(ctx, &x, &y, None).unwrap();
     let empty = Polygon::from_rings(Vec::<Vec<[f64; 2]>>::new()).unwrap();
@@ -275,17 +229,17 @@ fn empty_and_degenerate_queries() {
     assert_eq!(select(&none, Shape::Box(all)).len(), 0);
     let edges = vec![[0.0, 0.0, 1.0, 1.0]; 65537];
     let big = Polygon::from_rings([edges.iter().map(|e| [e[0], e[1]])]).unwrap();
-    let (ctx, sel) = gpu().unwrap();
-    assert!(sel.select(ctx, &pts, &Shape::Polygon(&big)).is_err());
+    let r = sel.select(ctx, &pts, &Shape::Polygon(&big));
+    assert!(
+        matches!(r, Err(Error::Unsupported(ref m)) if m.contains("edges")),
+        "{r:?}"
+    );
 }
 
 /// More rows than one dispatch chunk (2^22), and a row count that is not a multiple of 64.
 #[test]
 fn several_chunks() {
-    if gpu().is_none() {
-        return;
-    }
-    let (ctx, _) = gpu().unwrap();
+    let Some((ctx, _)) = gpu() else { return };
     let n = 4_500_017;
     let (x, y) = points(n, -3.0, 7.0, 2.0, 11);
     let pts = Points::new(ctx, &x, &y, None).unwrap();
@@ -302,10 +256,7 @@ fn several_chunks() {
 /// that reassociates the kernels' `(p - q) + (r - q_lo)` (Metal's fast math did) fails here.
 #[test]
 fn residuals_decide_sub_ulp_boundaries() {
-    if gpu().is_none() {
-        return;
-    }
-    let (ctx, _) = gpu().unwrap();
+    let Some((ctx, _)) = gpu() else { return };
     // Offsets around 1e6 have an f32 ulp of 1/16; the points sit 1/250 to 1/50 from the boundary.
     let (ox, oy) = (-3.0e5 + 0.37, 4.0e5 - 0.61);
     let (bx0, bx1) = (ox + 1.0e6 + 0.3, ox + 1.0e6 + 200.7);
