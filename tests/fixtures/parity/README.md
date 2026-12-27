@@ -4,7 +4,9 @@ Datasets and the aggregates datashader computes for them, shared by every backen
 `generate.py` writes them with datashader from conda-forge; `manifest.json` lists the
 datasets, the cases (dataset, reduction, canvas size and ranges) and a sha256 for every file.
 
-Each case has two expected aggregates:
+The CPU line cases live in `lines.json`, separate from the point manifest. Each case stores flattened coordinates (series first for axis 0, row first for axis 1), values, codes, optional offsets and the expected grids on a 6 by 5 canvas over [0, 6] by [0, 5]. JSON null represents NaN. Binary fractions let both coordinate precisions use the same reference. With spatialpandas installed the generator uses `LineAxis1Geometry` directly; otherwise it verifies the same paths as ragged rows. The xarray category reference uses the equivalent constant-x DataFrame.
+
+Each point case has two expected aggregates:
 
 - `float64`: datashader on the float64 coordinates and ranges as given.
 - `float32`: datashader on float32 offsets from the finite minimum of each coordinate, with

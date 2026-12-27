@@ -331,6 +331,107 @@ def load_committed(name):
     return {k: np.fromfile(HERE / c["file"], dtype=dtypes[c["dtype"]]) for k, c in cols.items()}
 
 
+def line_cases():
+    import xarray as xr
+    from datashader.datatypes import RaggedArray
+
+    # Binary fractions keep both vertices and clipped intersections away from
+    # ambiguous pixel edges. The canvas covers [0, 6] x [0, 5].
+    nan = np.nan
+    x = np.array(
+        [
+            [-2.25, 2.25, 7.25, nan, 3.25, 3.25],
+            [5.75, 1.25, 1.125, 1.375, -2.25, -3.25],
+            [0.25, 4.25, 5.25, 3.25, 0.25, 0.25],
+        ]
+    )
+    y = np.array(
+        [
+            [1.25, 1.25, 1.25, 2.25, -2.25, 6.25],
+            [4.25, 2.25, 2.125, 2.375, 4.25, 2.25],
+            [0.25, 4.25, 2.25, 1.25, nan, 4.25],
+        ]
+    )
+    offsets = [0, 6, 6, 7, 12, 18]
+    for name in (
+        "LineAxis0",
+        "LineAxis0Multi",
+        "LinesAxis1",
+        "LinesAxis1XConstant",
+        "LinesAxis1YConstant",
+        "LinesAxis1Ragged",
+        "LineAxis1Geometry",
+        "LinesXarrayCommonX",
+    ):
+        axis = int(not name.startswith("LineAxis0"))
+        xs, ys = x, y
+        if name == "LineAxis0":
+            xs, ys = x.ravel(), y.ravel()
+        elif name in ("LinesAxis1XConstant", "LinesXarrayCommonX"):
+            xs = x[2]
+        elif name == "LinesAxis1YConstant":
+            ys = y[1]
+        ragged = name in ("LinesAxis1Ragged", "LineAxis1Geometry")
+        rows = len(offsets) - 1 if ragged else len(x) if axis else xs.shape[-1]
+        v = np.resize([1.25, -2.0, 4.125, nan, 0.75], rows)
+        codes = np.arange(rows) % 2
+        df = pd.DataFrame(dict(v=v, c=pd.Categorical(codes)))
+        kw = dict(axis=axis)
+        if ragged:
+            xs, ys = x.ravel(), y.ravel()
+            parts = [slice(a, b) for a, b in zip(offsets[:-1], offsets[1:], strict=True)]
+            if name == "LineAxis1Geometry" and ds.core.spatialpandas:
+                from spatialpandas import GeoDataFrame
+                from spatialpandas.geometry import LineArray
+
+                xy = np.column_stack((xs, ys))
+                df = GeoDataFrame(df.assign(g=LineArray([xy[p].ravel() for p in parts])))
+                kw = dict(geometry="g")
+            else:
+                for key, arr in [("x", xs), ("y", ys)]:
+                    df[key] = RaggedArray([arr[p] for p in parts])
+                    kw[key] = key
+        else:
+            for key, arr in [("x", xs), ("y", ys)]:
+                if arr.ndim == 1:
+                    if axis:
+                        kw[key] = arr
+                    else:
+                        df[key] = arr
+                        kw[key] = key
+                else:
+                    columns = arr.T if axis else arr
+                    kw[key] = [f"{key}{i}" for i in range(len(columns))]
+                    for col, values in zip(kw[key], columns, strict=True):
+                        df[col] = values
+        if name == "LinesXarrayCommonX":
+            dataset = xr.Dataset(dict(y=(("r", "x"), ys), v=("r", v)), coords=dict(x=xs, r=np.arange(rows)))
+        expected = {}
+        canvas = ds.Canvas(6, 5, (0.0, 6.0), (0.0, 5.0))
+        for reduction in [*REDUCTIONS, "count_v", "count_cat"]:
+            agg = {"count": ds.count(), "count_v": ds.count("v"), "count_cat": ds.count_cat("c")}.get(reduction)
+            if agg is None:
+                agg = getattr(ds, reduction)("v")
+            # xarray has no pandas categorical column. Use its equivalent
+            # XConstant layout for the category reference.
+            if name == "LinesXarrayCommonX" and reduction != "count_cat":
+                grid = canvas.line(dataset, "x", "y", agg)
+            else:
+                grid = canvas.line(df, agg=agg, **kw)
+            expected[reduction] = grid.values.ravel().tolist()
+        yield dict(
+            name=name,
+            rows=rows,
+            axis=axis,
+            x=xs.ravel().tolist(),
+            y=ys.ravel().tolist(),
+            v=v.tolist(),
+            codes=codes.tolist(),
+            offsets=offsets if ragged else None,
+            expected=expected,
+        )
+
+
 def build(committed=False):
     files = {}
     manifest = {
@@ -392,6 +493,10 @@ def build(committed=False):
                     }
                 manifest["cases"].append(case)
     files["manifest.json"] = (json.dumps(manifest, indent=1) + "\n").encode()
+    # Keep line inputs and answers separate from the point-only backend suites.
+    files["lines.json"] = (
+        ("[\n" + ",\n".join(json.dumps(case) for case in line_cases()) + "\n]").replace("NaN", "null") + "\n"
+    ).encode()
     return files
 
 
