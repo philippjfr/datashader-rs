@@ -5,6 +5,9 @@ Run from the repository root with datashader from conda-forge:
     pixi run -e rust python tests/fixtures/parity/generate.py          # rewrite
     pixi run -e rust python tests/fixtures/parity/generate.py --check  # recompute the aggregates of the committed data
 
+``--part points`` or ``--part geometry`` limits either to one part; the geometry cases need
+GeoPandas, shapely and spatialpandas, which the pixi environment does not install.
+
 Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
 the same files; see README.md for what each one is held to.
 
@@ -763,8 +766,19 @@ def _json(obj):
     return (json.dumps(obj) + "\n").replace("NaN", "null").encode()
 
 
-def build(committed=False):
+PARTS = {
+    "points": "the point datasets, their aggregates and the line cases",
+    "geometry": "the polygon and multipoint cases, which need GeoPandas, shapely and spatialpandas",
+}
+
+
+def build(committed=False, parts=tuple(PARTS)):
     files = {}
+    if "geometry" in parts:
+        files["polygons.json"] = _json(polygon_cases(committed))
+        files["multipoints.json"] = _json(multipoint_cases(committed))
+    if "points" not in parts:
+        return files
     manifest = {
         "version": 1,
         "generator": "tests/fixtures/parity/generate.py",
@@ -828,8 +842,6 @@ def build(committed=False):
     files["lines.json"] = (
         ("[\n" + ",\n".join(json.dumps(case) for case in line_cases()) + "\n]").replace("NaN", "null") + "\n"
     ).encode()
-    files["polygons.json"] = _json(polygon_cases(committed))
-    files["multipoints.json"] = _json(multipoint_cases(committed))
     return files
 
 
@@ -840,10 +852,17 @@ def main():
         action="store_true",
         help="recompute the aggregates of the committed datasets and compare instead of writing",
     )
+    p.add_argument(
+        "--part",
+        choices=["all", *PARTS],
+        default="all",
+        help="; ".join(f"{k}: {v}" for k, v in PARTS.items()),
+    )
     args = p.parse_args()
-    files = build(committed=args.check)
+    parts = tuple(PARTS) if args.part == "all" else (args.part,)
+    files = build(committed=args.check, parts=parts)
     # This machine has flipped bits in RAM before: build twice and require identical bytes.
-    again = build(committed=args.check)
+    again = build(committed=args.check, parts=parts)
     bad = [k for k in files if files[k] != again[k]]
     if bad:
         sys.exit(f"two builds differ in {bad[:5]}; rerun")
@@ -853,13 +872,16 @@ def main():
             sys.exit(f"{len(diff)} files differ from a fresh build, e.g. {diff[:5]}")
         print(f"{len(files)} files match")
         return
-    for sub in ["data", "expected"]:
+    for sub in ["data", "expected"] if "points" in parts else []:
         d = HERE / sub
         d.mkdir(exist_ok=True)
         for f in d.iterdir():
             f.unlink()
     for k, b in files.items():
         (HERE / k).write_bytes(b)
+    if "points" not in parts:
+        print(f"{len(files)} files written")
+        return
     m = json.loads(files["manifest.json"])
     print(f"{len(m['datasets'])} datasets, {len(m['cases'])} cases, {sum(map(len, files.values())) / 1e3:.0f} kB")
 

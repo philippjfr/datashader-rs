@@ -1,5 +1,7 @@
 """CPU polygon and multipoint aggregation for GeoArrow, spatialpandas and shapely geometry."""
 
+import sys
+
 import numpy as np
 
 from ._native import _geometry, mixing
@@ -24,42 +26,89 @@ def _arrow_list(a):
     return a.offsets.to_numpy(), a.values
 
 
-def _arrow_vertices(a):
-    """x and y, or (n, 2) xy pairs and None, of a GeoArrow coordinate array without copying."""
+def _floats(a):
+    """A float32 or float64 Arrow array's values without copying, whatever its validity
+    bitmap: callers check the nulls of the range they read."""
     import pyarrow as pa
 
-    _non_null(a)
+    if a.type in (pa.float32(), pa.float64()):
+        dtype = np.float32 if a.type == pa.float32() else np.float64
+        return np.frombuffer(a.buffers()[1], dtype, len(a), a.offset * np.dtype(dtype).itemsize)
+    return _non_null(a).to_numpy(zero_copy_only=False)
+
+
+def _arrow_vertices(a, start=0, stop=None):
+    """x and y, or (n, 2) xy pairs and None, of a GeoArrow coordinate array without copying.
+
+    Only vertices ``start:stop`` must be non-null; the arrays cover all of ``a``.
+    """
+    import pyarrow as pa
+
+    stop = len(a) if stop is None else stop
+    _non_null(a.slice(start, stop - start))
     if pa.types.is_struct(a.type) and sorted(a.type.names) == ["x", "y"]:
-        return _non_null(a.field("x")).to_numpy(), _non_null(a.field("y")).to_numpy()
+        x, y = a.field("x"), a.field("y")
+        for c in (x, y):
+            _non_null(c.slice(start, stop - start))
+        return _floats(x), _floats(y)
     if pa.types.is_fixed_size_list(a.type) and a.type.list_size == 2:
         coords = a.values.slice(2 * a.offset, 2 * len(a))
-        return _non_null(coords).to_numpy().reshape(-1, 2), None
+        _non_null(coords.slice(2 * start, 2 * (stop - start)))
+        return _floats(coords).reshape(-1, 2), None
     raise ValueError("expected GeoArrow coordinates with xy pairs")
 
 
-def _arrow(a):
-    """Coordinates and offsets (innermost first) of a GeoArrow array of any nesting."""
+_GEOARROW = {
+    "polygon": ("geoarrow.polygon", "geoarrow.multipolygon"),
+    "multipoint": ("geoarrow.point", "geoarrow.multipoint"),
+}
+
+
+def _is_arrow(a):
+    pa = sys.modules.get("pyarrow")
+    return pa is not None and isinstance(a, (pa.Array, pa.ChunkedArray))
+
+
+def _arrow(a, kind):
+    """Coordinates and offsets (innermost first) of a GeoArrow array of any nesting.
+
+    Offsets index the unsliced children, so only the reachable range of each level is
+    checked for nulls.
+    """
     import pyarrow as pa
 
     if isinstance(a, pa.ChunkedArray):
-        a = a.combine_chunks()
+        # One chunk is read in place; several are concatenated into a copy.
+        a = a.chunk(0) if a.num_chunks == 1 else a.combine_chunks()
     if isinstance(a, pa.ExtensionArray):
+        name = a.type.extension_name
+        if name.startswith("geoarrow.") and name not in _GEOARROW[kind]:
+            raise ValueError(f"expected {' or '.join(_GEOARROW[kind])} for {kind} geometry, got {name}")
         a = a.storage
     offsets = []
+    start, stop = 0, len(a)
     while pa.types.is_list(a.type) or pa.types.is_large_list(a.type):
-        o, a = _arrow_list(a)
+        if a.slice(start, stop - start).null_count:
+            raise ValueError("expected a non-null Arrow List or LargeList")
+        o = a.offsets.to_numpy()
         offsets.insert(0, o)
-    x, y = _arrow_vertices(a)
+        start, stop = int(o[start]), int(o[stop])
+        a = a.values
+    x, y = _arrow_vertices(a, start, stop)
     return x, y, offsets, None
 
 
-def _spatialpandas(a):
+def _spatialpandas(a, kind=None):
     """Coordinates, offsets and null mask of a spatialpandas geometry array.
 
     The outer offsets are reused in place; the innermost count values, two per vertex.
     """
-    from spatialpandas.geometry import PointArray
+    from spatialpandas.geometry import MultiPointArray, MultiPolygonArray, PointArray, PolygonArray
 
+    expected = {"polygon": (PolygonArray, MultiPolygonArray), "multipoint": (PointArray, MultiPointArray)}
+    if kind is not None and not isinstance(a, expected[kind]):
+        names = " or ".join(c.__name__ for c in expected[kind])
+        raise ValueError(f"expected a spatialpandas {names} for {kind} geometry, got {type(a).__name__}")
     if isinstance(a, PointArray):
         xy = a.flat_values
         offsets = []
@@ -79,12 +128,34 @@ _SHAPELY_KINDS = {"polygon": ("POLYGON", "MULTIPOLYGON"), "multipoint": ("POINT"
 
 
 def _shapely(geoms, kind, include_z=False):
-    """Coordinates and offsets of shapely geometries (a GeoSeries or array), copied once."""
+    """Coordinates and offsets of shapely geometries (a GeoSeries or array), copied once.
+
+    Missing geometries are empty rows. ``include_z=None`` keeps a z column when any
+    geometry has one.
+    """
     import shapely
 
-    geom_type, xy, offsets = shapely.to_ragged_array(np.asarray(geoms), include_z=include_z)
-    if geom_type.name not in _SHAPELY_KINDS[kind]:
-        raise ValueError(f"expected {' or '.join(_SHAPELY_KINDS[kind])} geometry, got {geom_type.name}")
+    geoms = np.asarray(geoms, dtype=object)
+    types = shapely.get_type_id(geoms)
+    names = _SHAPELY_KINDS[kind]
+    allowed = [getattr(shapely.GeometryType, n) for n in names]
+    wrong = ~np.isin(types, [-1, *allowed])
+    if wrong.any():
+        raise ValueError(f"expected {' or '.join(names)} geometry, got {shapely.GeometryType(types[wrong][0]).name}")
+    if include_z is None:
+        include_z = bool(shapely.has_z(geoms).any())
+    if kind == "multipoint":
+        # to_ragged_array gives an empty point of a mixed batch an offset span but no
+        # coordinate, so build the offsets from the coordinates' rows instead.
+        xy, rows = shapely.get_coordinates(geoms, include_z=include_z, return_index=True)
+        offsets = np.zeros(len(geoms) + 1, np.int64)
+        np.cumsum(np.bincount(rows, minlength=len(geoms)), out=offsets[1:])
+        return xy, None, [offsets], None
+    if (types == -1).all():
+        # to_ragged_array cannot infer a type without a geometry.
+        empty = np.zeros(1, np.int64)
+        return np.empty((0, 3 if include_z else 2)), None, [empty, empty, np.zeros(len(geoms) + 1, np.int64)], None
+    _, xy, offsets = shapely.to_ragged_array(geoms, include_z=include_z)
     return xy, None, list(offsets), None
 
 
@@ -94,11 +165,10 @@ def _buffers(geometry, kind):
         x, y = coords if isinstance(coords, tuple) else (coords, None)
         return x, y, list(offsets), None
     array = getattr(geometry, "array", geometry)
-    module = type(array).__module__
-    if module.startswith("pyarrow"):
-        return _arrow(array)
-    if module.startswith("spatialpandas"):
-        return _spatialpandas(array)
+    if _is_arrow(array):
+        return _arrow(array, kind)
+    if type(array).__module__.startswith("spatialpandas"):
+        return _spatialpandas(array, kind)
     return _shapely(geometry, kind)
 
 
@@ -138,6 +208,8 @@ def _aggregate(kind, geometry, x_range, y_range, width, height, reduction, value
 
 
 def _count_cat(kind, geometry, codes, ncat, x_range, y_range, width, height, parallel, selection):
+    if codes is None:
+        raise ValueError("count_cat needs one int32 category code per row")
     x, y, offsets, _, selection = _prepare(geometry, kind, None, selection)
     return _geometry(
         kind, x, y, offsets, x_range, y_range, width, height, "count", None, codes, ncat, parallel, "auto", selection
@@ -165,13 +237,19 @@ def polygons_aggregate(
     Parts with a non-finite vertex are skipped. The CPU kernel uses per-thread grids
     regardless of the point strategy.
 
+    Reductions follow the point kernels: a pixel holding both infinities has a NaN sum and
+    mean, and min and max rank -0.0 below 0.0. With ``parallel=True`` each worker sums its
+    own rows first, so sums and means can round differently from datashader's row-order
+    loop; ``parallel=False`` adds in row order.
+
     ``geometry`` is one of:
 
     - a GeoArrow polygon or multipolygon array from PyArrow: List levels over interleaved
-      ``FixedSizeList[2]`` or ``Struct<x, y>`` coordinates, read in place. Nulls are rejected.
+      ``FixedSizeList[2]`` or ``Struct<x, y>`` coordinates, as a storage or extension array,
+      read in place (a ChunkedArray of several chunks is concatenated). Nulls are rejected.
     - a spatialpandas ``PolygonArray`` or ``MultiPolygonArray``. Null rows are skipped.
-    - a GeoPandas ``GeoSeries`` or an array of shapely geometries, converted once with
-      ``shapely.to_ragged_array``.
+    - a GeoPandas ``GeoSeries`` or an array of shapely geometries, copied once into ragged
+      buffers. Missing geometries are empty rows.
     - a tuple ``(coords, offsets)``: ``coords`` an ``(n, 2)`` array or an ``(x, y)`` pair,
       ``offsets`` int32 or int64 arrays innermost first, as ``shapely.to_ragged_array``
       returns them.
@@ -207,15 +285,17 @@ def multipoints_aggregate(
 
     Like ``ds.Canvas.points(geometry=...)``: every vertex adds its row's value. Vertices with
     a NaN coordinate, such as empty points, are dropped. Only a vertex on the upper bound of
-    a range moves into the last pixel.
+    a range moves into the last pixel. Reductions and ``parallel`` behave as in
+    ``polygons_aggregate``.
 
     ``geometry`` is one of:
 
     - a GeoArrow point or multipoint array from PyArrow: List levels over interleaved
-      ``FixedSizeList[2]`` or ``Struct<x, y>`` coordinates, read in place. Nulls are rejected.
+      ``FixedSizeList[2]`` or ``Struct<x, y>`` coordinates, as a storage or extension array,
+      read in place (a ChunkedArray of several chunks is concatenated). Nulls are rejected.
     - a spatialpandas ``PointArray`` or ``MultiPointArray``. Null rows are skipped.
-    - a GeoPandas ``GeoSeries`` or an array of shapely geometries, converted once with
-      ``shapely.to_ragged_array``.
+    - a GeoPandas ``GeoSeries`` or an array of shapely geometries, copied once into ragged
+      buffers. Missing geometries are empty rows.
     - a tuple ``(coords, offsets)``: ``coords`` an ``(n, 2)`` array or an ``(x, y)`` pair,
       ``offsets`` int32 or int64 arrays innermost first, as ``shapely.to_ragged_array``
       returns them.

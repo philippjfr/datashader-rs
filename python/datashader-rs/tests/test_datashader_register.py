@@ -406,6 +406,58 @@ def test_polygon_fallbacks(calls, case):
     assert calls == {"original": 1, "rust": 0}
 
 
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize(
+    ("name", "values", "rust"),
+    [
+        ("sum", [np.inf, -np.inf, 5.0], False),
+        ("sum", [np.inf, np.inf, 5.0], True),
+        ("mean", [np.inf, -np.inf, 5.0], True),
+        ("min", [0.0, -0.0, 0.0], False),
+        ("max", [-0.0, 0.0, 0.0], False),
+        ("min", [-0.0, -0.0, 1.0], True),
+        ("max", [0.0, 0.0, -1.0], True),
+    ],
+)
+def test_geometry_order_dependent_values(calls, glyph, source, name, values, rust):
+    """datashader restarts a sum after +inf and -inf, and keeps the first of two zeros in a
+    min or max, unlike the shared accumulators, so those calls stay with datashader."""
+    shapely = pytest.importorskip("shapely", minversion="2")
+    geometry = shapely.box(-1, -1, 2, 2) if glyph == "polygon" else shapely.MultiPoint([(0.5, 0.5)])
+    df = _geometry_frame([geometry] * 3, source, seed=0).assign(v=values)
+    canvas = ds.Canvas(1, 1, (0, 1), (0, 1))
+    if glyph == "polygon":
+        draw = lambda: canvas.polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
+    else:
+        draw = lambda: canvas.points(df, geometry="geometry", agg=REDUCTIONS[name]())  # noqa: E731
+    want = _reference(draw)
+    got = draw()
+    assert calls == {"original": int(not rust), "rust": int(rust)}
+    xr.testing.assert_identical(got, want)
+    np.testing.assert_array_equal(np.signbit(got.values), np.signbit(want.values))
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("rows", [0, 2])
+def test_geopandas_without_geometries_falls_back(calls, glyph, rows):
+    """datashader rejects a GeoPandas column with no geometry; the error is its own."""
+    gp = pytest.importorskip("geopandas")
+    pytest.importorskip("shapely", minversion="2")
+    df = gp.GeoDataFrame(dict(v=np.ones(rows)), geometry=gp.GeoSeries([None] * rows))
+    canvas = ds.Canvas(4, 4, (0, 1), (0, 1))
+    if glyph == "polygon":
+        draw = lambda: canvas.polygons(df, "geometry", ds.sum("v"))  # noqa: E731
+    else:
+        draw = lambda: canvas.points(df, geometry="geometry", agg=ds.sum("v"))  # noqa: E731
+    with pytest.raises(ValueError) as want:
+        _reference(draw)
+    with pytest.raises(ValueError) as got:
+        draw()
+    assert str(got.value) == str(want.value)
+    assert calls == {"original": 1, "rust": 0}
+
+
 INELIGIBLE = {
     "line-log": lambda cv, df: ds.Canvas(20, 20, x_axis_type="log").line(df.assign(x=df.x.abs() + 1), "x", "y"),
     "line-first": lambda cv, df: cv.line(df, "x", "y", ds.first("v")),

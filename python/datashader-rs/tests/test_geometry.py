@@ -303,3 +303,157 @@ def test_wrong_geometry_type():
         datashader_rs.polygons_aggregate([shapely.Point(0, 0)], (0, 1), (0, 1), 2, 2)
     with pytest.raises(ValueError, match="POINT"):
         datashader_rs.multipoints_aggregate([shapely.box(0, 0, 1, 1)], (0, 1), (0, 1), 2, 2)
+
+
+def _extension(name, storage):
+    """A GeoArrow-named extension array of a class defined outside PyArrow, as
+    geoarrow-pyarrow's are."""
+    pa = pytest.importorskip("pyarrow")
+
+    class GeoArrowArray(pa.ExtensionArray):
+        pass
+
+    class GeoArrowType(pa.ExtensionType):
+        def __init__(self, storage_type):
+            super().__init__(storage_type, name)
+
+        def __arrow_ext_serialize__(self):
+            return b""
+
+        @classmethod
+        def __arrow_ext_deserialize__(cls, storage_type, serialized):
+            return cls(storage_type)
+
+        def __arrow_ext_class__(self):
+            return GeoArrowArray
+
+    array = pa.ExtensionArray.from_storage(GeoArrowType(storage.type), storage)
+    assert type(array) is GeoArrowArray
+    return array
+
+
+def _geoarrow_cases():
+    yield "polygon", "geoarrow.multipolygon", POLYGONS, _floats(POLYGONS, "xy").reshape(-1, 2), POLYGON_LEVELS
+    for kind, case in MULTIPOINTS.items():
+        if kind == "point":
+            yield "multipoint", "geoarrow.point", case, _points(case), []
+        else:
+            yield "multipoint", "geoarrow.multipoint", case, _floats(case, "xy").reshape(-1, 2), ["offsets"]
+
+
+@pytest.mark.parametrize("coords", ["fixed", "struct"])
+def test_geoarrow_extension_arrays(coords):
+    pa = pytest.importorskip("pyarrow")
+    for kind, name, case, xy, levels in _geoarrow_cases():
+        storage = _arrow(xy, [case[k] for k in levels], coords)
+        array = _extension(name, storage)
+        _check(case, _runner(kind, array, parallel=True))
+        child = storage
+        while hasattr(child.type, "value_type") and not pa.types.is_fixed_size_list(child.type):
+            child = child.values
+        x, _, _, _ = datashader_rs.geometry._buffers(pa.chunked_array([array]), kind)
+        assert np.shares_memory(x, (child.values if coords == "fixed" else child.field("x")).to_numpy())
+        # Several chunks are concatenated.
+        rows = len(array)
+        chunked = pa.chunked_array([array.slice(0, rows // 2), array.slice(rows // 2)])
+        _check(case, _runner(kind, chunked))
+        other = "geoarrow.linestring" if kind == "multipoint" else "geoarrow.point"
+        with pytest.raises(ValueError, match=other):
+            _runner(kind, _extension(other, storage))(case["canvases"][0][:4], "count", None)
+
+
+def test_geoarrow_extension_nulls():
+    pa = pytest.importorskip("pyarrow")
+    vertices = pa.FixedSizeListArray.from_arrays(pa.array([0.5, 0.5, None, 1.5]), 2)
+    points = pa.ListArray.from_arrays(pa.array([0, 1, 2]), vertices)
+    with pytest.raises(ValueError, match="null"):
+        datashader_rs.multipoints_aggregate(_extension("geoarrow.multipoint", points), (0, 2), (0, 2), 2, 2)
+    got = datashader_rs.multipoints_aggregate(
+        _extension("geoarrow.multipoint", points.slice(0, 1)), (0, 2), (0, 2), 2, 2
+    )
+    np.testing.assert_array_equal(got, [[1, 0], [0, 0]])
+
+
+@pytest.mark.parametrize("coords", ["fixed", "struct"])
+def test_geoarrow_slices_check_only_reachable_nulls(coords):
+    """Nulls in the backing children outside a slice's rows are never read."""
+    pa = pytest.importorskip("pyarrow")
+    if coords == "fixed":
+        vertex = pa.list_(pa.float64(), 2)
+        rows = [[None], [[0.4, 0.4]], [[1.4, 1.4]]]
+    else:
+        vertex = pa.struct([("x", pa.float64()), ("y", pa.float64())])
+        rows = [[{"x": None, "y": 0.4}], [{"x": 0.4, "y": 0.4}], [{"x": 1.4, "y": 1.4}]]
+    array = pa.array(rows, type=pa.list_(vertex))
+    got = datashader_rs.multipoints_aggregate(array.slice(1), (0, 2), (0, 2), 2, 2)
+    np.testing.assert_array_equal(got, [[1, 0], [0, 1]])
+    with pytest.raises(ValueError, match="null"):
+        datashader_rs.multipoints_aggregate(array.slice(0, 2), (0, 2), (0, 2), 2, 2)
+    # A null polygon or ring outside the slice.
+    ring = [[0.2, 0.2], [1.8, 0.2], [1.8, 1.8], [0.2, 0.2]]
+    polygons = pa.array([None, [ring], [None]], type=pa.list_(pa.list_(pa.list_(pa.float64(), 2))))
+    got = datashader_rs.polygons_aggregate(polygons.slice(1, 1), (0, 2), (0, 2), 2, 2)
+    np.testing.assert_array_equal(got, [[1, 1], [0, 1]])
+    with pytest.raises(ValueError, match="null"):
+        datashader_rs.polygons_aggregate(polygons.slice(1), (0, 2), (0, 2), 2, 2)
+
+
+@pytest.mark.parametrize("kind", ["polygon", "multipoint"])
+@pytest.mark.parametrize("rows", [0, 3])
+def test_geopandas_without_geometries(kind, rows):
+    """Empty and all-missing batches keep their rows and draw nothing."""
+    gpd = pytest.importorskip("geopandas")
+    pytest.importorskip("shapely", minversion="2")
+    geoms = gpd.GeoSeries([None] * rows)
+    canvas = ((0, 3), (0, 2), 3, 2)
+    run = _runner(kind, geoms)
+    np.testing.assert_array_equal(run(canvas, "count", None), np.zeros((2, 3)))
+    assert np.isnan(run(canvas, "sum", np.ones(rows))).all()
+    np.testing.assert_array_equal(run(canvas, None, np.zeros(rows, np.int32)), np.zeros((2, 3, NCAT)))
+
+
+def test_geopandas_empty_and_multi_points():
+    """An empty point in a batch promoted to multipoints contributes nothing."""
+    gpd = pytest.importorskip("geopandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    geoms = gpd.GeoSeries(
+        [shapely.Point(), shapely.MultiPoint([(1.5, 0.5), (0.5, 1.5)]), None, shapely.Point(2.5, 0.5)]
+    )
+    canvas = ((0, 3), (0, 2), 3, 2)
+    run = _runner("multipoint", geoms)
+    got = run(canvas, "sum", np.array([100.0, 2.0, 30.0, 4.0]))
+    np.testing.assert_array_equal(got, [[np.nan, 2, 4], [2, np.nan, np.nan]])
+    counts = run(canvas, None, np.array([0, 1, 2, 0], np.int32))
+    np.testing.assert_array_equal(counts.sum(axis=(0, 1)), [1, 2, 0])
+
+
+def test_wrong_spatialpandas_type():
+    sp = pytest.importorskip("spatialpandas")
+    lines = sp.geometry.LineArray([[0.5, 0.5, 1.5, 1.5]])
+    with pytest.raises(ValueError, match="PointArray"):
+        datashader_rs.multipoints_aggregate(lines, (0, 2), (0, 2), 2, 2)
+    multilines = sp.geometry.MultiLineArray([[[0.5, 0.5, 1.5, 1.5, 0.5, 1.5]]])
+    with pytest.raises(ValueError, match="PolygonArray"):
+        datashader_rs.polygons_aggregate(multilines, (0, 2), (0, 2), 2, 2)
+
+
+def test_count_cat_requires_codes():
+    geometry = (np.array([[0.5, 0.5]]), [])
+    with pytest.raises(ValueError, match="code"):
+        datashader_rs.multipoints_count_cat(geometry, None, 2, (0, 2), (0, 2), 2, 2)
+
+
+def test_parallel_sums_can_round_differently():
+    """Serial sums add in row order like datashader; parallel ones add per-worker partial sums,
+    so a cancellation across workers can round away a small value."""
+    n = 1 << 17
+    xy = np.full((n, 2), 0.5)
+    v = np.zeros(n)
+    v[0], v[n // 2], v[n // 2 + 1] = 1e16, -1e16, 1.0
+    geometry = (xy, [np.arange(n + 1, dtype=np.int64)])
+    serial = datashader_rs.multipoints_aggregate(geometry, (0, 1), (0, 1), 1, 1, "sum", v)
+    assert serial.item() == 1.0
+    parallel = datashader_rs.multipoints_aggregate(geometry, (0, 1), (0, 1), 1, 1, "sum", v, parallel=True)
+    assert parallel.item() in (0.0, 1.0)
+    mean = datashader_rs.multipoints_aggregate(geometry, (0, 1), (0, 1), 1, 1, "mean", v)
+    assert mean.item() == 1.0 / n

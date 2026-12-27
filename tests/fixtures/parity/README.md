@@ -54,14 +54,20 @@ The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixi
 fixtures and compare results; `parity.py` generates the shared Bokeh parity datasets and
 checks their pinned SHA-256 digests (and `parity.mjs` checks every manifest sha256).
 
-To change the fixtures, edit `generate.py` and run it from the repository root:
+To change the fixtures, edit `generate.py` and run it from the repository root. The polygon
+and multipoint cases need GeoPandas, shapely (2 or later) and spatialpandas, which the pixi
+environment does not install:
 
 ```sh
+pixi run -e rust python -m pip install pyarrow spatialpandas geopandas 'shapely>=2'
 pixi run -e rust python tests/fixtures/parity/generate.py
 ```
 
 `generate.py --check` recomputes datashader's aggregates of the committed datasets and
-compares them, and the manifest, with the committed files;
-`test_parity_suite.py::test_fixtures_match_datashader` runs it. The datasets themselves are
-not regenerated there, since numpy's normal sampler can differ in the last bits across
-platforms.
+compares them, and the manifest, with the committed files; `--part points` or
+`--part geometry` limits either to one part. `test_parity_suite.py::test_fixtures_match_datashader`
+checks the points part wherever datashader is installed, and
+`test_geometry_fixtures_match_datashader` the geometry part, skipping without the geometry
+libraries unless `DATASHADER_RS_TEST_GEOMETRY=1`, as on the Linux CI job. The datasets
+themselves are not regenerated there, since numpy's normal sampler and libm can differ in the
+last bits across platforms.

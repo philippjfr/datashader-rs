@@ -190,6 +190,11 @@ def _geometry_data(df, glyph):
     kind, geopandas = _geometry_glyphs()[type(glyph)]
     array = df[glyph.geometry].array
     if geopandas:
+        import shapely
+
+        # datashader cannot convert a column without a geometry.
+        if (shapely.get_type_id(np.asarray(array)) == -1).all():
+            return None
         try:
             # 3D geometry keeps its z column here; datashader then misreads the
             # coordinates, so leave it to datashader.
@@ -221,6 +226,20 @@ def _geometry_data(df, glyph):
     else:
         functions = multipoints_aggregate, multipoints_count_cat
     return functions, (xy, offsets), mask
+
+
+def _order_dependent(reduction, values):
+    """Whether datashader's loop can answer differently from the shared accumulators.
+
+    It restarts a sum that +inf and -inf turned into NaN at the next value, and a min or max
+    keeps whichever zero came first, so both depend on row order.
+    """
+    if reduction == "sum":
+        return bool(np.isposinf(values).any() and np.isneginf(values).any())
+    if reduction in ("min", "max"):
+        signs = np.signbit(values[values == 0])
+        return bool(signs.any() and not signs.all())
+    return False
 
 
 def _line_data(df, glyph):
@@ -362,7 +381,7 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
             values = df[column].data
             if not isinstance(values, np.ndarray) or values.ndim != 1 or values.dtype.kind not in "fiu":
                 return original(df, schema, canvas, glyph, agg)
-        if values is None:
+        if values is None or (type(glyph) in _geometry_glyphs() and _order_dependent(reduction, values)):
             return original(df, schema, canvas, glyph, agg)
 
     x_range = canvas.x_range or glyph.compute_x_bounds(df)
