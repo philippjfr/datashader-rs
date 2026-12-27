@@ -60,6 +60,8 @@ impl fmt::Display for Error {
             Self::MissingValues(r) => write!(f, "{r} requires values"),
             Self::UnknownReduction(name) => write!(f, "unknown reduction {name:?}"),
             Self::InvalidStrategy(msg)
+            | Self::Invalid(msg)
+            | Self::InvalidSelection(msg)
             | Self::InvalidQuery(msg)
             | Self::InvalidArrow(msg)
             | Self::InvalidParquet(msg) => f.write_str(msg),
@@ -72,9 +74,7 @@ impl fmt::Display for Error {
                 "tiled round of {round} points needs up to {needed} bytes of buffers, \
                  above the limit of {limit}"
             ),
-            Self::Invalid(msg) => f.write_str(msg),
             Self::InvalidColor(c) => write!(f, "unknown color {c:?}"),
-            Self::InvalidSelection(msg) => f.write_str(msg),
         }
     }
 }

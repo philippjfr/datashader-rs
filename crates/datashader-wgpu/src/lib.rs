@@ -471,9 +471,13 @@ impl Context {
     /// Refuses `sizes` (one new buffer each) when any exceeds the device's limits or all of
     /// them together, on top of what is allocated, exceed the memory limit.
     fn check_budget(&self, sizes: &[(usize, bool)]) -> Result<(), Error> {
+        self.check_budget_after_free(0, sizes)
+    }
+
+    fn check_budget_after_free(&self, freed: usize, sizes: &[(usize, bool)]) -> Result<(), Error> {
         let max_buffer = self.limits.max_buffer_size as usize;
         let max_binding = self.limits.max_storage_buffer_binding_size as usize;
-        let mut total = self.allocated();
+        let mut total = self.allocated().saturating_sub(freed);
         for &(bytes, bound) in sizes {
             if bytes > max_buffer {
                 return Err(Error::Memory(format!(
@@ -990,16 +994,26 @@ impl Points {
         if let Some(&t) = tiles.iter().find(|&&t| t >= datashader_core::quant::TILES) {
             return Err(Error::Unsupported(format!("tile {t} does not exist")));
         }
-        // Drop the old rows first so their memory counts as free.
-        q.refined = None;
         let tileset = TileSet::from_ids(tiles);
-        let refined = if rows.is_empty() {
-            None
-        } else {
+        let need_residuals = !rows.is_empty() && has_residuals(x, y, origin);
+        if !rows.is_empty() {
             let bytes = rows.len() * 4;
-            let need_residuals = has_residuals(x, y, origin);
             let rbytes = if need_residuals { 2 * bytes } else { 0 };
-            ctx.check_budget(&[(bytes, true), (bytes, true), (bytes, true), (rbytes, true)])?;
+            let old_bytes = q.refined.as_ref().map_or(0, |r| {
+                r.x.bytes + r.y.bytes + r.rows.bytes + r.residuals.as_ref().map_or(0, |b| b.bytes)
+            });
+            // Check the budget before dropping the old rows, counting their memory as free.
+            ctx.check_budget_after_free(
+                old_bytes,
+                &[(bytes, true), (bytes, true), (bytes, true), (rbytes, true)],
+            )?;
+        }
+        // Drop the old rows before allocating the replacements so peak GPU memory stays low.
+        q.refined = None;
+        let alloc = (|| -> Result<Option<Refined>, Error> {
+            if rows.is_empty() {
+                return Ok(None);
+            }
             let (x, y, residuals) = upload_offsets(
                 ctx,
                 ("refined x", "refined y", "refined residuals"),
@@ -1008,13 +1022,27 @@ impl Points {
                 origin,
                 need_residuals,
             )?;
-            Some(Refined {
+            Ok(Some(Refined {
                 x,
                 y,
                 residuals,
                 rows: ctx.storage_from("refined rows", rows, 0, |&r| r)?,
                 n: rows.len() as u32,
-            })
+            }))
+        })();
+        let refined = match alloc {
+            Ok(r) => r,
+            Err(e) => {
+                // Keep the GPU bitmask consistent with q.refined == None so quantized points stay visible.
+                let empty = TileSet::new();
+                ctx.queue.write_buffer(
+                    &q.aux.buf,
+                    n as u64 * 4,
+                    bytemuck::cast_slice(empty.words()),
+                );
+                q.tiles = empty;
+                return Err(e);
+            }
         };
         ctx.queue.write_buffer(
             &q.aux.buf,
@@ -1315,6 +1343,34 @@ struct Pass<'a> {
     flags: u32,
 }
 
+struct ScratchGuard<'a> {
+    ctx: &'a Context,
+    scratch: Option<Scratch>,
+}
+
+impl Drop for ScratchGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.scratch.take() {
+            s.staging.buf.unmap();
+            self.ctx.put_scratch(s);
+        }
+    }
+}
+
+struct TimerGuard<'a> {
+    ctx: &'a Context,
+    timer: Option<Timer>,
+}
+
+impl Drop for TimerGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(t) = self.timer.take() {
+            t.read.unmap();
+            *self.ctx.timer.lock().unwrap() = Some(t);
+        }
+    }
+}
+
 /// Runs `kernel` over all points into a zeroed output of `words` u32s and decodes it.
 #[allow(clippy::too_many_arguments)]
 async fn run<T>(
@@ -1329,15 +1385,16 @@ async fn run<T>(
 ) -> Result<(T, Report), Error> {
     ctx.check()?;
     let bytes = words.max(1) * 4;
-    let scratch = ctx.take_scratch(bytes)?;
+    let scratch_guard = ScratchGuard {
+        ctx,
+        scratch: Some(ctx.take_scratch(bytes)?),
+    };
+    let scratch = scratch_guard.scratch.as_ref().unwrap();
     // The mixing or summary result: `m.words` u32 words per cell, read back instead of the counters.
     let mixed = match mix {
         Some(m) => {
             let mbytes = m.out_bytes();
-            if let Err(e) = ctx.check_budget(&[(mbytes, true)]) {
-                ctx.put_scratch(scratch);
-                return Err(e);
-            }
+            ctx.check_budget(&[(mbytes, true)])?;
             let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("datashader-wgpu mixing"),
                 size: mbytes as u64,
@@ -1349,7 +1406,11 @@ async fn run<T>(
         None => None,
     };
     // Taken for the call like the scratch buffers, so concurrent calls never share it.
-    let timer = ctx.timer.lock().unwrap().take();
+    let timer_guard = TimerGuard {
+        ctx,
+        timer: ctx.timer.lock().unwrap().take(),
+    };
+    let timer = timer_guard.timer.as_ref();
 
     let max_groups = ctx.limits.max_compute_workgroups_per_dimension;
     let chunk = chunk_rows(ctx, WORKGROUP);
@@ -1551,14 +1612,14 @@ async fn run<T>(
         drop(pass);
         mix_uniform = Some(ubuf);
     }
-    if let Some(t) = &timer {
+    if let Some(t) = timer {
         enc.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
     }
     ctx.queue.submit([enc.finish()]);
     drop(mix_uniform);
     ctx.wait().await?;
     let aggregate_ms = ms(t0);
-    let kernel_ms = match &timer {
+    let kernel_ms = match timer {
         Some(t) => {
             let ticks = ctx
                 .read(&t.resolve, &t.read, 16, |w| {
@@ -1573,9 +1634,7 @@ async fn run<T>(
     };
 
     let t1 = now();
-    if let Some(t) = timer {
-        *ctx.timer.lock().unwrap() = Some(t);
-    }
+    drop(timer_guard);
     let data = match &mixed {
         Some((m, res)) => {
             ctx.read(&res.buf, &scratch.staging.buf, m.out_bytes(), decode)
@@ -1586,7 +1645,7 @@ async fn run<T>(
                 .await?
         }
     };
-    ctx.put_scratch(scratch);
+    drop(scratch_guard);
     let report = Report {
         aggregate_ms,
         readback_ms: ms(t1),

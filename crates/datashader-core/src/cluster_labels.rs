@@ -68,23 +68,30 @@ pub struct CategoryCounts<'a> {
 
 impl<'a> CategoryCounts<'a> {
     pub fn new(counts: &'a [u32], width: usize, height: usize, ncat: usize) -> Result<Self, Error> {
-        let expected = width
-            .checked_mul(height)
-            .and_then(|n| n.checked_mul(ncat))
-            .ok_or_else(|| Error::Invalid("label grid is too large".into()))?;
-        if counts.len() != expected {
-            return Err(Error::LengthMismatch {
-                name: "counts",
-                len: counts.len(),
-                expected,
-            });
-        }
-        Ok(Self {
+        let grid = Self {
             counts,
             width,
             height,
             ncat,
-        })
+        };
+        grid.check()?;
+        Ok(grid)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        let expected = self
+            .width
+            .checked_mul(self.height)
+            .and_then(|n| n.checked_mul(self.ncat))
+            .ok_or_else(|| Error::Invalid("label grid is too large".into()))?;
+        if self.counts.len() != expected {
+            return Err(Error::LengthMismatch {
+                name: "counts",
+                len: self.counts.len(),
+                expected,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -126,6 +133,7 @@ pub fn anchors(
     options: &LabelOptions,
     previous: &[PreviousAnchor],
 ) -> Result<Vec<Anchor>, Error> {
+    grid.check()?;
     check_options(options)?;
     let mut out = Vec::new();
     let mut used = vec![false; previous.len()];
@@ -158,6 +166,8 @@ pub fn hierarchical_anchors(
     options: &LabelOptions,
     previous: &[PreviousAnchor],
 ) -> Result<Vec<Anchor>, Error> {
+    coarse.check()?;
+    fine.check()?;
     check_options(options)?;
     if (coarse.width, coarse.height) != (fine.width, fine.height) {
         return Err(Error::Invalid(format!(
@@ -199,18 +209,21 @@ pub fn hierarchical_anchors(
             out.truncate(start);
         }
     }
-    for (f, &p) in parents.iter().enumerate() {
-        if p >= 0 && (p as usize) < coarse.ncat && expanded[p as usize] {
-            category_anchors(
-                fine,
-                f,
-                1,
-                options,
-                previous,
-                &mut used,
-                &mut scratch,
-                &mut out,
-            );
+    if expanded.iter().any(|&e| e) {
+        scratch.set_totals(fine);
+        for (f, &p) in parents.iter().enumerate() {
+            if p >= 0 && (p as usize) < coarse.ncat && expanded[p as usize] {
+                category_anchors(
+                    fine,
+                    f,
+                    1,
+                    options,
+                    previous,
+                    &mut used,
+                    &mut scratch,
+                    &mut out,
+                );
+            }
         }
     }
     sort(&mut out);
@@ -310,16 +323,8 @@ impl Scratch {
     fn new(grid: CategoryCounts<'_>) -> Self {
         let (w, h) = (grid.width, grid.height);
         let n = w * h;
-        let all = if grid.ncat == 0 {
-            vec![0; n]
-        } else {
-            grid.counts
-                .chunks_exact(grid.ncat)
-                .map(|cell| cell.iter().map(|&v| v as u64).sum())
-                .collect()
-        };
-        Self {
-            all,
+        let mut s = Self {
+            all: vec![0; n],
             w,
             h,
             raw: vec![0.0; n],
@@ -327,6 +332,18 @@ impl Scratch {
             tmp: vec![0.0; n],
             label: vec![0; n],
             stack: Vec::new(),
+        };
+        s.set_totals(grid);
+        s
+    }
+
+    fn set_totals(&mut self, grid: CategoryCounts<'_>) {
+        if grid.ncat == 0 {
+            self.all.fill(0);
+        } else {
+            for (dst, cell) in self.all.iter_mut().zip(grid.counts.chunks_exact(grid.ncat)) {
+                *dst = cell.iter().map(|&v| v as u64).sum();
+            }
         }
     }
 }
@@ -367,9 +384,6 @@ fn category_anchors(
         blur(&mut s.density, &mut s.tmp, w, h, options.smooth);
     }
     let peak = s.density.iter().copied().fold(0.0f32, f32::max);
-    if peak <= 0.0 {
-        return 0;
-    }
     // At least some density, so cells that blurring only grazed stay out.
     let cut = (options.threshold as f32 * peak).max(peak * 1e-6);
     s.label.fill(0);
@@ -398,18 +412,10 @@ fn category_anchors(
                 comp.peak = s.density[i];
                 comp.peak_cell = i;
             }
-            let (col, row) = ((i % w) as isize, (i / w) as isize);
-            for dr in -1..=1isize {
-                for dc in -1..=1isize {
-                    let (cc, rr) = (col + dc, row + dr);
-                    if cc < 0 || rr < 0 || cc >= w as isize || rr >= h as isize {
-                        continue;
-                    }
-                    let j = rr as usize * w + cc as usize;
-                    if s.label[j] == 0 && s.density[j] >= cut {
-                        s.label[j] = id;
-                        s.stack.push(j);
-                    }
+            for (_, _, j) in neighbours(i, w, h) {
+                if s.label[j] == 0 && s.density[j] >= cut {
+                    s.label[j] = id;
+                    s.stack.push(j);
                 }
             }
         }
@@ -455,31 +461,30 @@ fn category_anchors(
     covered
 }
 
+fn neighbours(i: usize, w: usize, h: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+    let (col, row) = (i % w, i / w);
+    let (c0, c1) = (col.saturating_sub(1), (col + 1).min(w - 1));
+    let (r0, r1) = (row.saturating_sub(1), (row + 1).min(h - 1));
+    (r0..=r1).flat_map(move |rr| (c0..=c1).map(move |cc| (cc, rr, rr * w + cc)))
+}
+
 /// The density-weighted centre of the peak cell's 3x3 neighbourhood within its component, so
 /// the anchor moves smoothly between cells instead of snapping to cell centres.
 fn refine(density: &[f32], label: &[u32], id: u32, peak: usize, w: usize, h: usize) -> (f64, f64) {
-    let (col, row) = ((peak % w) as isize, (peak / w) as isize);
     let (mut sx, mut sy, mut sw) = (0.0f64, 0.0f64, 0.0f64);
-    for dr in -1..=1isize {
-        for dc in -1..=1isize {
-            let (cc, rr) = (col + dc, row + dr);
-            if cc < 0 || rr < 0 || cc >= w as isize || rr >= h as isize {
-                continue;
-            }
-            let j = rr as usize * w + cc as usize;
-            if label[j] != id {
-                continue;
-            }
-            let d = density[j] as f64;
-            sx += d * (cc as f64 + 0.5);
-            sy += d * (rr as f64 + 0.5);
-            sw += d;
+    for (cc, rr, j) in neighbours(peak, w, h) {
+        if label[j] != id {
+            continue;
         }
+        let d = density[j] as f64;
+        sx += d * (cc as f64 + 0.5);
+        sy += d * (rr as f64 + 0.5);
+        sw += d;
     }
     if sw > 0.0 {
         (sx / sw, sy / sw)
     } else {
-        (col as f64 + 0.5, row as f64 + 0.5)
+        ((peak % w) as f64 + 0.5, (peak / w) as f64 + 0.5)
     }
 }
 
@@ -490,50 +495,29 @@ fn blur(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, r: usize) {
         return;
     }
     for row in 0..h {
-        let line = &data[row * w..(row + 1) * w];
-        let out = &mut tmp[row * w..(row + 1) * w];
-        box_line(line, out, w, r);
+        box_pass(data, tmp, row * w, 1, w, r);
     }
     for col in 0..w {
-        box_column(tmp, data, col, w, h, r);
+        box_pass(tmp, data, col, w, h, r);
     }
 }
 
-fn box_line(src: &[f32], dst: &mut [f32], n: usize, r: usize) {
+fn box_pass(src: &[f32], dst: &mut [f32], offset: usize, stride: usize, n: usize, r: usize) {
     let mut sum = 0.0f64;
     let mut lo = 0usize;
     let mut hi = 0usize;
-    for (i, d) in dst.iter_mut().enumerate().take(n) {
+    for i in 0..n {
         let want_hi = (i + r + 1).min(n);
         while hi < want_hi {
-            sum += src[hi] as f64;
+            sum += src[offset + hi * stride] as f64;
             hi += 1;
         }
         let want_lo = i.saturating_sub(r);
         while lo < want_lo {
-            sum -= src[lo] as f64;
+            sum -= src[offset + lo * stride] as f64;
             lo += 1;
         }
-        *d = (sum / (hi - lo) as f64) as f32;
-    }
-}
-
-fn box_column(src: &[f32], dst: &mut [f32], col: usize, w: usize, h: usize, r: usize) {
-    let mut sum = 0.0f64;
-    let mut lo = 0usize;
-    let mut hi = 0usize;
-    for i in 0..h {
-        let want_hi = (i + r + 1).min(h);
-        while hi < want_hi {
-            sum += src[hi * w + col] as f64;
-            hi += 1;
-        }
-        let want_lo = i.saturating_sub(r);
-        while lo < want_lo {
-            sum -= src[lo * w + col] as f64;
-            lo += 1;
-        }
-        dst[i * w + col] = (sum / (hi - lo) as f64) as f32;
+        dst[offset + i * stride] = (sum / (hi - lo) as f64) as f32;
     }
 }
 
@@ -675,7 +659,7 @@ pub fn place(boxes: &[LabelBox], options: &PlaceOptions) -> Vec<Placed> {
 mod tests {
     use super::*;
 
-    /// A `w x h x ncat` grid from per-category point lists `(col, row, count)`.
+    /// A `w x h x ncat` grid from per-category point lists `(category, col, row, count)`.
     fn grid(w: usize, h: usize, ncat: usize, cells: &[(usize, usize, usize, u32)]) -> Vec<u32> {
         let mut g = vec![0u32; w * h * ncat];
         for &(c, col, row, n) in cells {
@@ -921,21 +905,13 @@ mod tests {
             && (a.y - b.y).abs() * 2.0 < ba.height + bb.height
     }
 
-    /// A deterministic xorshift generator for the placement tests.
-    fn rng(seed: &mut u64) -> f64 {
-        *seed ^= *seed << 13;
-        *seed ^= *seed >> 7;
-        *seed ^= *seed << 17;
-        (*seed >> 11) as f64 / (1u64 << 53) as f64
-    }
-
     fn random_boxes(n: usize, seed: u64) -> Vec<LabelBox> {
-        let mut s = seed;
+        let mut r = crate::test_rng::Xorshift(seed);
         (0..n)
             .map(|_| LabelBox {
-                x: rng(&mut s) * 600.0,
-                y: rng(&mut s) * 400.0,
-                width: 30.0 + rng(&mut s) * 90.0,
+                x: r.uniform() * 600.0,
+                y: r.uniform() * 400.0,
+                width: 30.0 + r.uniform() * 90.0,
                 height: 14.0,
                 previous_offset: None,
             })
@@ -1068,5 +1044,48 @@ mod tests {
         .unwrap();
         assert_eq!(a1[0].previous, Some(0));
         assert_eq!(a1[0].x, a0[0].x + 1.0);
+    }
+
+    #[test]
+    fn hierarchical_fine_purity_uses_fine_totals() {
+        let (w, h) = (40, 30);
+        let mut coarse = vec![0u32; w * h];
+        let mut fine = vec![0u32; w * h];
+        for row in 5..22 {
+            for col in 5..22 {
+                coarse[row * w + col] = 10;
+                fine[row * w + col] = 1;
+            }
+        }
+        let cc = CategoryCounts::new(&coarse, w, h, 1).unwrap();
+        let cf = CategoryCounts::new(&fine, w, h, 1).unwrap();
+        let out = hierarchical_anchors(cc, cf, &[0], &LabelOptions::default(), &[]).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].level, 1);
+        assert_eq!(out[0].category, 0);
+        assert_eq!(out[0].count, 17 * 17);
+    }
+
+    #[test]
+    fn struct_literal_category_counts_is_validated() {
+        let short = [0u32; 3];
+        let bad = CategoryCounts {
+            counts: &short,
+            width: 2,
+            height: 2,
+            ncat: 1,
+        };
+        assert!(matches!(
+            anchors(bad, &LabelOptions::default(), &[]),
+            Err(Error::LengthMismatch {
+                name: "counts",
+                len: 3,
+                expected: 4
+            })
+        ));
+        let ok_buf = [0u32; 4];
+        let ok = CategoryCounts::new(&ok_buf, 2, 2, 1).unwrap();
+        assert!(hierarchical_anchors(bad, ok, &[0], &LabelOptions::default(), &[]).is_err());
+        assert!(hierarchical_anchors(ok, bad, &[0], &LabelOptions::default(), &[]).is_err());
     }
 }

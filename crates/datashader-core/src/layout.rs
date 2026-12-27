@@ -110,15 +110,17 @@ fn merge_chunks<T: Send>(out: &mut [T], parallel: bool, f: impl Fn(usize, &mut [
     f(0, out);
 }
 
-/// Merges `rest` into `first` in place, so a single grid is returned without a copy.
+/// Merges `grids` into its first element in place, so a single grid is returned without a copy.
 fn finish_in_place<T: Send + Sync>(
-    mut first: Vec<T>,
-    rest: &[Vec<T>],
+    grids: Vec<Vec<T>>,
     parallel: bool,
     merge: impl Fn(&mut T, &T) + Send + Sync,
 ) -> Vec<T> {
+    let mut it = grids.into_iter();
+    let mut first = it.next().expect("at least one grid");
+    let rest: Vec<_> = it.collect();
     merge_chunks(&mut first, parallel, |start, chunk| {
-        for other in rest {
+        for other in &rest {
             for (a, b) in chunk.iter_mut().zip(&other[start..]) {
                 merge(a, b);
             }
@@ -159,10 +161,11 @@ impl Layout for CountU32 {
     }
 
     fn finish(grids: Vec<Self>, _: usize, parallel: bool) -> Vec<u32> {
-        let mut it = grids.into_iter().map(|g| g.counts);
-        let first = it.next().unwrap_or_default();
-        let rest: Vec<_> = it.collect();
-        finish_in_place(first, &rest, parallel, |a, b| *a += b)
+        finish_in_place(
+            grids.into_iter().map(|g| g.counts).collect(),
+            parallel,
+            |a, b| *a += b,
+        )
     }
 }
 
@@ -359,14 +362,15 @@ impl<O: Op> Layout for Values<O> {
     }
 
     fn finish(grids: Vec<Self>, _: usize, parallel: bool) -> Vec<f64> {
-        let mut it = grids.into_iter().map(|g| g.vals);
-        let first = it.next().unwrap_or_default();
-        let rest: Vec<_> = it.collect();
-        finish_in_place(first, &rest, parallel, |a, &b| {
-            if !O::is_empty(b) {
-                *a = O::apply(*a, b);
-            }
-        })
+        finish_in_place(
+            grids.into_iter().map(|g| g.vals).collect(),
+            parallel,
+            |a, &b| {
+                if !O::is_empty(b) {
+                    *a = O::apply(*a, b);
+                }
+            },
+        )
     }
 }
 

@@ -4,10 +4,12 @@ import os
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 from conftest import static_server
 from helpers import FRAME_JS, open_page
@@ -40,7 +42,8 @@ def dists(tmp_path_factory):
 
 def test_wheel_contains_the_extension(dists):
     _, wheel = dists
-    assert wheel.name == "datashader_bokeh-0.2.0-py3-none-any.whl"
+    version = Version(tomllib.loads((PROJECT / "pyproject.toml").read_text())["project"]["version"])
+    assert wheel.name == f"datashader_bokeh-{version}-py3-none-any.whl"
     names = set(zipfile.ZipFile(wheel).namelist())
     assert WHEEL_FILES <= names, WHEEL_FILES - names
     # A package.json next to the module would make Bokeh's CDN mode point at unpkg.

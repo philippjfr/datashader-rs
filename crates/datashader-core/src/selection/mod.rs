@@ -484,13 +484,11 @@ impl<'a> IntoIterator for &'a Selection {
 }
 
 macro_rules! binop {
-    ($trait:ident, $method:ident, $assign_trait:ident, $assign:ident, $inplace:ident) => {
+    ($trait:ident, $method:ident, $named:ident, $assign_trait:ident, $assign:ident, $inplace:ident) => {
         impl $trait<&Selection> for &Selection {
             type Output = Selection;
             fn $method(self, rhs: &Selection) -> Selection {
-                let mut s = self.clone();
-                s.$inplace(rhs);
-                s
+                self.$named(rhs)
             }
         }
         impl $assign_trait<&Selection> for Selection {
@@ -501,9 +499,9 @@ macro_rules! binop {
     };
 }
 
-binop!(BitAnd, bitand, BitAndAssign, bitand_assign, and_assign);
-binop!(BitOr, bitor, BitOrAssign, bitor_assign, or_assign);
-binop!(BitXor, bitxor, BitXorAssign, bitxor_assign, xor_assign);
+binop!(BitAnd, bitand, and, BitAndAssign, bitand_assign, and_assign);
+binop!(BitOr, bitor, or, BitOrAssign, bitor_assign, or_assign);
+binop!(BitXor, bitxor, xor, BitXorAssign, bitxor_assign, xor_assign);
 
 impl Not for &Selection {
     type Output = Selection;

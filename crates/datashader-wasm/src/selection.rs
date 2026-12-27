@@ -240,6 +240,11 @@ impl Points {
     ) -> Result<Selection, JsError> {
         let args = args.unwrap_or_default();
         let p = Predicate::from_op(op, &args).map_err(err)?;
+        if matches!(column, "x" | "y") && matches!(p, Predicate::In(_)) {
+            return Err(js_err(
+                "predicate 'in' applies to 'categories' or 'values'".into(),
+            ));
+        }
         let (col, o) = self.column(column)?;
         // Coordinates are stored as offsets from the origin, so shift the thresholds rather
         // than every value. For float32 offsets the shifted threshold is compared in f64
@@ -251,11 +256,6 @@ impl Points {
             Predicate::Lt(t) => Predicate::Lt(t - o),
             Predicate::Le(t) => Predicate::Le(t - o),
             Predicate::Between(a, b) => Predicate::Between(a - o, b - o),
-            Predicate::In(_) => {
-                return Err(js_err(
-                    "predicate 'in' applies to 'categories' or 'values'".into(),
-                ))
-            }
             p => p,
         };
         Ok(match col {

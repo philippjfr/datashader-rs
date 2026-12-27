@@ -112,7 +112,13 @@ def points_mixing(x, y, codes, ncat, x_range, y_range, width, height, measure):
 # place are not detected.
 _RESIDENT_SLOTS = 4
 _resident_cache = []
-_resident_lock = threading.Lock()
+_resident_lock = threading.RLock()
+
+
+def _evict_dead(ref):
+    with _resident_lock:
+        # Compare weakrefs by identity: `==` compares the referents (numpy arrays).
+        _resident_cache[:] = [e for e in _resident_cache if not any(r is ref for r in e[0][0])]
 
 
 def _resident(x, y, values=None, codes=None, origin=None):
@@ -124,10 +130,13 @@ def _resident(x, y, values=None, codes=None, origin=None):
         )
 
     with _resident_lock:
-        for i, (refs, pts) in enumerate(_resident_cache):
-            if same(refs):
-                _resident_cache.append(_resident_cache.pop(i))
-                return pts
+        for entry in list(_resident_cache):
+            if same(entry[0]):
+                for i, cur in enumerate(_resident_cache):
+                    if cur is entry:
+                        _resident_cache.append(_resident_cache.pop(i))
+                        break
+                return entry[1]
         # Evict before uploading, so the evicted buffers are freed before the new upload is
         # checked against the memory limit.
         _resident_cache[:] = [e for e in _resident_cache if all(r is None or r() is not None for r in e[0][0])]
@@ -139,7 +148,7 @@ def _resident(x, y, values=None, codes=None, origin=None):
         with _resident_lock:
             _resident_cache.clear()
         pts = Points(x, y, values=values, codes=codes, origin=origin)
-    refs = (tuple(None if a is None else weakref.ref(a) for a in arrays), origin)
+    refs = (tuple(None if a is None else weakref.ref(a, _evict_dead) for a in arrays), origin)
     with _resident_lock:
         _resident_cache.append((refs, pts))
         del _resident_cache[:-_RESIDENT_SLOTS]

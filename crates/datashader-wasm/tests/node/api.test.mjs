@@ -63,6 +63,8 @@ test('views write straight into WASM memory', () => {
   assert.deepEqual([...p.aggregate('count_cat', 0, 1, 0, 1, 1, 1)], [1, 0, 2]);
   assert.equal(p.byteLength, 3 * (3 * 4 + 4));
   const noValues = new ds.Points(1);
+  assert.equal(noValues.dtype, 'float32');
+  assert.ok(noValues.x() instanceof Float32Array);
   assert.equal(noValues.values(), undefined);
   assert.equal(noValues.categories(), undefined);
   noValues.free();
@@ -136,4 +138,9 @@ test('inline entry point needs no wasm file', async () => {
   assert.deepEqual(p.aggregate('count', 0, 1, 0, 1, 1, 1), new Uint32Array([1]));
   p.free();
   assert.equal(inline.version(), JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).version);
+});
+
+test('allocation failure reports unoverflowed megabytes', () => {
+  assert.throws(() => new ds.Points(1e9, 'float64'), /could not allocate 7629 MB/);
+  assert.throws(() => new ds.Points(2e9, 'float32'), /could not allocate 7629 MB/);
 });

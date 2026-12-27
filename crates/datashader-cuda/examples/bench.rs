@@ -6,25 +6,18 @@
 //! Gaussian blobs over [0, 1]^2 (hot cells, so atomics contend) with uniform values. Times
 //! are medians over the repetitions, in milliseconds.
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::time::{Duration, Instant};
 
+use common::Rng;
 use datashader_core::{Canvas, Options, Reduction};
 use datashader_cuda::{Float, Gpu};
 
-struct Rng(u64);
-
-impl Rng {
-    fn f64(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn normal(&mut self) -> f64 {
-        let (u, v) = (self.f64().max(1e-300), self.f64());
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
-    }
+fn normal(r: &mut Rng) -> f64 {
+    let (u, v) = (r.f64().max(1e-300), r.f64());
+    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
 }
 
 fn data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32>) {
@@ -35,7 +28,7 @@ fn data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32>) {
         (0.8, 0.2, 0.02),
         (0.3, 0.8, 0.08),
     ];
-    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut r = Rng::new(0x9E37_79B9_7F4A_7C15);
     let (mut x, mut y, mut v, mut c) = (
         Vec::with_capacity(n),
         Vec::with_capacity(n),
@@ -44,8 +37,8 @@ fn data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32>) {
     );
     for i in 0..n {
         let (cx, cy, s) = blobs[i % blobs.len()];
-        x.push(cx + s * r.normal());
-        y.push(cy + s * r.normal());
+        x.push(cx + s * normal(&mut r));
+        y.push(cy + s * normal(&mut r));
         v.push(r.f64() * 100.0);
         c.push((i % 10) as i32);
     }
@@ -146,7 +139,7 @@ fn main() {
         gpu.name,
         gpu.compute_capability.0,
         gpu.compute_capability.1,
-        rayon_threads(),
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
         gpu.compile_time.as_secs_f64() * 1e3
     );
     for n in sizes {
@@ -155,8 +148,4 @@ fn main() {
             run::<f32>(gpu, n, reps, |a| a.iter().map(|&f| f as f32).collect());
         }
     }
-}
-
-fn rayon_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
 }

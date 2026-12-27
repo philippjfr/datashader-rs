@@ -12,14 +12,13 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::value_error;
 
-/// Borrows the array's raw slice when `as_slice()` succeeds (any aligned contiguous layout,
-/// including Fortran order), or copies its elements in logical order otherwise.
+/// The array's data, copied only when it is not C-contiguous.
 pub(crate) fn slice<'a, T: numpy::Element + Copy, D: Dimension>(
     a: &'a PyReadonlyArray<'_, T, D>,
 ) -> Cow<'a, [T]> {
-    match a.as_slice() {
-        Ok(s) => Cow::Borrowed(s),
-        Err(_) => Cow::Owned(a.as_array().iter().copied().collect()),
+    match a.is_c_contiguous().then(|| a.as_slice().ok()).flatten() {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(a.as_array().iter().copied().collect()),
     }
 }
 

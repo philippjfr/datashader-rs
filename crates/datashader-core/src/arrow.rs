@@ -303,19 +303,16 @@ fn parse_node(field: &Table<'_>, depth: usize, budget: &mut usize) -> Result<Nod
         }
         5 => (DataType::Utf8 { large: false }, 3, false),
         20 => (DataType::Utf8 { large: true }, 3, false),
-        1 => (DataType::Other("null"), 0, false),
-        4 | 19 => (DataType::Other(TYPE_NAMES[type_id]), 3, false),
-        6..=11 | 15 | 18 => (DataType::Other(TYPE_NAMES[type_id]), 2, false),
-        12 | 21 | 17 => (DataType::Other(TYPE_NAMES[type_id]), 2, false),
+        1 | 22 => (DataType::Other(TYPE_NAMES[type_id]), 0, false),
         13 | 16 => (DataType::Other(TYPE_NAMES[type_id]), 1, false),
-        22 => (DataType::Other("run_end_encoded"), 0, false),
+        6..=12 | 15 | 17 | 18 | 21 => (DataType::Other(TYPE_NAMES[type_id]), 2, false),
+        4 | 19 | 25 | 26 => (DataType::Other(TYPE_NAMES[type_id]), 3, false),
         14 => {
             // Sparse unions have only type ids, dense ones also offsets (no validity since v5).
             let dense = ty.map(|t| t.i16(0, 0)).transpose()?.unwrap_or(0) == 1;
             (DataType::Other("union"), if dense { 2 } else { 1 }, false)
         }
         23 | 24 => (DataType::Other(TYPE_NAMES[type_id]), 2, true),
-        25 | 26 => (DataType::Other(TYPE_NAMES[type_id]), 3, false),
         t => return Err(err(format!("unknown Arrow type id {t}"))),
     };
     let dictionary = match field.table(4)? {
@@ -418,10 +415,12 @@ impl BatchCursor<'_> {
         self.next_node += 1;
         let len = read_i64(self.meta, p)?;
         let nulls = read_i64(self.meta, p + 8)?;
-        if len < 0 || nulls < 0 || nulls > len {
+        let len = usize::try_from(len).map_err(|_| err("invalid field node"))?;
+        let nulls = usize::try_from(nulls).map_err(|_| err("invalid field node"))?;
+        if nulls > len {
             return Err(err("invalid field node"));
         }
-        Ok((len as usize, nulls as usize))
+        Ok((len, nulls))
     }
 
     fn buffer(&mut self) -> Result<Span, Error> {
@@ -451,13 +450,20 @@ impl BatchCursor<'_> {
             && node.dictionary.is_none()
             && matches!(node.data_type, DataType::Other("union"))
         {
+            // Arrow metadata V4 still emitted a validity bitmap buffer for union arrays.
             n += 1;
         }
         if node.variadic {
             if self.next_variadic >= self.variadic.1 {
                 return Err(err("missing variadic buffer count"));
             }
-            n += read_i64(self.meta, self.variadic.0 + 8 * self.next_variadic)?.max(0) as usize;
+            let extra = usize::try_from(
+                read_i64(self.meta, self.variadic.0 + 8 * self.next_variadic)?.max(0),
+            )
+            .map_err(|_| err("invalid variadic buffer count"))?;
+            n = n
+                .checked_add(extra)
+                .ok_or_else(|| err("invalid variadic buffer count"))?;
             self.next_variadic += 1;
         }
         for _ in 0..n {
@@ -491,8 +497,14 @@ impl BatchCursor<'_> {
             let offsets = self.buffer()?;
             let data = self.buffer()?;
             let w = if *large { 8 } else { 4 };
-            if len > 0 && offsets.len < (len + 1) * w {
-                return Err(err("string offsets shorter than the column"));
+            if len > 0 {
+                let needed = len
+                    .checked_add(1)
+                    .and_then(|n| n.checked_mul(w))
+                    .ok_or_else(|| err("string offsets shorter than the column"))?;
+                if offsets.len < needed {
+                    return Err(err("string offsets shorter than the column"));
+                }
             }
             Chunk {
                 len,
@@ -503,7 +515,10 @@ impl BatchCursor<'_> {
             }
         } else {
             let data = self.buffer()?;
-            if data.len < len * width {
+            let needed = len
+                .checked_mul(width)
+                .ok_or_else(|| err("data buffer shorter than the column"))?;
+            if data.len < needed {
                 return Err(err("data buffer shorter than the column"));
             }
             Chunk {
@@ -676,7 +691,10 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
                         None => {}
                     }
                 }
-                ipc.num_rows += rows;
+                ipc.num_rows = ipc
+                    .num_rows
+                    .checked_add(rows)
+                    .ok_or_else(|| err("row count overflow"))?;
                 batches_seen = true;
             }
             (t, _) => return Err(err(format!("unexpected IPC message type {t}"))),
@@ -717,6 +735,10 @@ fn le_f64(ty: &DataType, b: &[u8]) -> Option<f64> {
     Some(match *ty {
         DataType::Float { bits: 32 } => f32::from_le_bytes(b.try_into().ok()?) as f64,
         DataType::Float { bits: 64 } => f64::from_le_bytes(b.try_into().ok()?),
+        DataType::Int {
+            bits: 64,
+            signed: false,
+        } => u64::from_le_bytes(b.try_into().ok()?) as f64,
         DataType::Int { bits, signed } => le_i64(bits, signed, b)? as f64,
         _ => return None,
     })
@@ -746,7 +768,17 @@ impl Element for f64 {
 
 impl Element for f32 {
     fn convert(ty: &DataType, b: &[u8]) -> Option<Self> {
-        le_f64(ty, b).map(|v| v as f32)
+        match *ty {
+            DataType::Int {
+                bits: 64,
+                signed: false,
+            } => Some(u64::from_le_bytes(b.try_into().ok()?) as f32),
+            DataType::Int {
+                bits: 64,
+                signed: true,
+            } => Some(i64::from_le_bytes(b.try_into().ok()?) as f32),
+            _ => le_f64(ty, b).map(|v| v as f32),
+        }
     }
     const NULL: Self = f32::NAN;
     const NATIVE: DataType = DataType::Float { bits: 32 };
