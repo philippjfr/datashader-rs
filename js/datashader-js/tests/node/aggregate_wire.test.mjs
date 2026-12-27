@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 
-import { SUMMARY_PLANES, aggregateFromWire, decodeAggregate, readAggregateHeader } from '../../src/datashader.js';
+import { SUMMARY_PLANES, aggregateFromWire, decodeAggregate, readAggregateHeader, shade } from '../../src/datashader.js';
 
 const fixtures = new URL('../../../../tests/fixtures/aggregate-wire/', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', fixtures), 'utf8'));
@@ -75,6 +75,25 @@ test('aggregateFromWire gives colour sums the colours they were summed with', as
   assert.equal(agg.ncat, 3);
   assert.deepEqual(agg.colors, colors.slice(0, 3));
   assert.equal(await agg.readCell(0, 0), c.values[0]);
+
+  const noColors = await aggregateFromWire(readFileSync(new URL(c.file, fixtures)));
+  const prev = globalThis.ImageData;
+  globalThis.ImageData ??= class {
+    constructor(data, width, height) {
+      Object.assign(this, { data, width, height });
+    }
+  };
+  try {
+    for (const opts of [{}, { colorKey: ['red', 'green', 'blue'] }]) {
+      assert.throws(
+        () => shade(noColors, opts),
+        (e) => !(e instanceof TypeError) && /color_sum/.test(e.message) && /colou?rs/i.test(e.message),
+      );
+    }
+  } finally {
+    if (prev === undefined) delete globalThis.ImageData;
+    else globalThis.ImageData = prev;
+  }
 });
 
 test('aggregateFromWire gives an Aggregate in float32', async () => {

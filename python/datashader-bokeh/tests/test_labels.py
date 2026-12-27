@@ -232,3 +232,178 @@ def test_labels_follow_a_data_change_during_their_upload(browser, server, pages_
     assert not pg.errors, pg.errors
     assert anchors["Erythroid"] < 0 and anchors["B cell"] > 0, anchors
     pg.close()
+
+
+def test_parents_cache_uses_pre_await_version(browser, server, pages_dir):
+    # Change coarse codes mid-layout (during canvas.points) so parents computed from the old
+    # columns must not be cached under the new data_version.
+    x, y, coarse, fine = make_data(40_000)
+    source = ColumnDataSource({"x": x, "y": y, "cell_type": coarse, "subtype": fine})
+    fig = figure(width=600, height=500, x_range=(-10, 10), y_range=(-10, 7.5))
+    renderer = DatashaderRenderer(source=source, x="x", y="y", category="cell_type", agg="count_cat", backend="cpu")
+    labels = DatashaderLabels(points=renderer, fine_by="subtype")
+    fig.renderers += [renderer, labels]
+    (pages_dir / "labels_parents_race.html").write_text(file_html(fig, INLINE, "test"))
+    pg = open_page(browser, f"{server}/labels_parents_race.html")
+    try:
+        pg.evaluate(LABELS_JS)
+        pg.wait_for_function(WAIT_LABELS, arg=0, timeout=30000)
+        ncat = len(NAMES)
+        initial = pg.evaluate("() => Array.from(window.__labels().l.parents.value)")
+        expected = [(p + 1) % ncat for p in initial]
+        n = pg.evaluate("() => window.__labels().l.label_stats.layouts")
+        pg.evaluate(
+            """(ncat) => {
+               const {l} = window.__labels()
+               const src = l.model.points.source
+               const pts = l.own.get("subtype").points
+               const orig = pts.aggregate.bind(pts)
+               let fired = false
+               pts.aggregate = function(...args) {
+                 if (!fired) {
+                   fired = true
+                   pts.aggregate = orig
+                   const shifted = src.data.cell_type.map((c) => (c + 1) % ncat)
+                   src.data = {...src.data, cell_type: shifted}
+                 }
+                 return orig(...args)
+               }
+               const xr = l.plot_view.frame.x_range
+               xr.setv({start: xr.start + 0.1, end: xr.end + 0.1})
+            }""",
+            ncat,
+        )
+        pg.wait_for_function(WAIT_LABELS, arg=n + 1, timeout=30000)
+        settled = pg.evaluate("() => Array.from(window.__labels().l.parents.value)")
+        assert not pg.errors, pg.errors
+        assert settled == expected, (initial, settled, expected)
+    finally:
+        pg.close()
+
+
+def test_halo_and_leader_line_changes_repaint(page):
+    counts = page.evaluate(
+        """() => {
+           const {l} = window.__labels()
+           let calls = 0
+           const orig = l.request_paint.bind(l)
+           l.request_paint = () => { calls++; return orig() }
+           const out = {}
+           l.model.halo_width = 0
+           out.halo_width = calls
+           l.model.halo_color = "red"
+           out.halo_color = calls
+           l.model.leader_lines = false
+           out.leader_lines = calls
+           l.request_paint = orig
+           return out
+        }"""
+    )
+    assert counts == {"halo_width": 1, "halo_color": 2, "leader_lines": 3}, counts
+
+
+def test_reassigning_points_rebinds_signals_and_clears_own_points(browser, server, pages_dir):
+    rng = np.random.default_rng(7)
+    n = 2_000
+    src1 = ColumnDataSource(
+        {
+            "x": np.concatenate([rng.normal(-6, 0.3, n), rng.normal(-3, 0.3, n)]),
+            "y": np.concatenate([rng.normal(0, 0.3, n), rng.normal(0, 0.3, n)]),
+            "grp": ["A"] * n + ["B"] * n,
+        }
+    )
+    src2 = ColumnDataSource(
+        {
+            "x": np.concatenate([rng.normal(3, 0.3, n), rng.normal(6, 0.3, n)]),
+            "y": np.concatenate([rng.normal(0, 0.3, n), rng.normal(0, 0.3, n)]),
+            "grp": ["A"] * n + ["B"] * n,
+        }
+    )
+    fig = figure(width=600, height=400, x_range=(-10, 10), y_range=(-4, 4))
+    r1 = DatashaderRenderer(source=src1, x="x", y="y", backend="cpu")
+    r2 = DatashaderRenderer(source=src2, x="x", y="y", backend="cpu")
+    labels = DatashaderLabels(points=r1, by="grp", categories=["A", "B"])
+    # Encode src2.grp to matching integer codes as well.
+    src2.data["grp"] = np.array([0] * n + [1] * n, dtype=np.int16)
+    fig.renderers += [r1, r2, labels]
+    (pages_dir / "labels_reassign.html").write_text(file_html(fig, INLINE, "test"))
+    pg = open_page(browser, f"{server}/labels_reassign.html")
+    try:
+        pg.evaluate(LABELS_JS)
+        pg.wait_for_function(WAIT_LABELS, arg=0, timeout=30000)
+        a1 = dict(pg.evaluate("() => window.__labels().l.labels.map((l) => [l.text, l.ax])"))
+        assert a1["A"] < 0 and a1["B"] < 0, a1
+
+        # Reassign points to r2; own_points cache for r1 must be dropped and r2 laid out.
+        n0 = pg.evaluate("() => window.__labels().l.label_stats.layouts")
+        pg.evaluate(
+            """() => {
+               const {view, l} = window.__labels()
+               const r2 = view.model.renderers.find((r) => r !== l.model.points && r !== l.model)
+               l.model.points = r2
+            }"""
+        )
+        pg.wait_for_function(WAIT_LABELS, arg=n0, timeout=30000)
+        a2 = dict(pg.evaluate("() => window.__labels().l.labels.map((l) => [l.text, l.ax])"))
+        assert a2["A"] > 0 and a2["B"] > 0, a2
+
+        # Mutating r2's source must trigger a new layout via the rebound signals.
+        n1 = pg.evaluate("() => window.__labels().l.label_stats.layouts")
+        pg.evaluate(
+            """() => {
+               const {l} = window.__labels()
+               const src = l.model.points.source
+               src.data = {...src.data, x: src.data.x.map((v) => -v)}
+            }"""
+        )
+        pg.wait_for_function(WAIT_LABELS, arg=n1, timeout=30000)
+        a3 = dict(pg.evaluate("() => window.__labels().l.labels.map((l) => [l.text, l.ax])"))
+        assert a3["A"] < 0 and a3["B"] < 0, a3
+        assert not pg.errors, pg.errors
+    finally:
+        pg.close()
+
+
+def test_failed_layout_retries_and_gives_up_on_permanent_error(page):
+    # 1. Transient failure: fails once for a new view, then retries automatically without moving.
+    n0 = page.evaluate("() => window.__labels().l.label_stats.layouts")
+    e0 = page.evaluate("() => window.__labels().l.label_stats.errors")
+    page.evaluate(
+        """() => {
+           const {view, l} = window.__labels()
+           const orig = l.client_anchors.bind(l)
+           let failed = false
+           l.client_anchors = async (...args) => {
+             if (!failed) {
+               failed = true
+               throw new Error("transient timeout")
+             }
+             l.client_anchors = orig
+             return orig(...args)
+           }
+           view.frame.x_range.setv({start: -2.5, end: 2.5})
+           view.frame.y_range.setv({start: -2.0, end: 2.0})
+        }"""
+    )
+    page.wait_for_function(WAIT_LABELS, arg=n0, timeout=10000)
+    res = placed(page)
+    assert res["stats"]["errors"] == e0 + 1
+    assert sorted(label["text"] for label in res["labels"]) == ["Monocyte 1", "Monocyte 2", "Monocyte 3"]
+
+    # 2. Permanent failure: stops retrying after a few attempts and reports has_finished().
+    e1 = res["stats"]["errors"]
+    page.evaluate(
+        """() => {
+           const {view, l} = window.__labels()
+           l.client_anchors = async () => { throw new Error("permanent failure") }
+           view.frame.x_range.setv({start: -10, end: 10})
+           view.frame.y_range.setv({start: -10, end: 7.5})
+        }"""
+    )
+    page.wait_for_function(
+        "(e1) => { const {l} = window.__labels(); return l.label_stats.errors > e1 && l.has_finished() }",
+        arg=e1,
+        timeout=10000,
+    )
+    errors_after = page.evaluate("() => window.__labels().l.label_stats.errors")
+    assert 2 <= errors_after - e1 <= 5, errors_after - e1

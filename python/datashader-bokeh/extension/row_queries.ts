@@ -73,10 +73,13 @@ export function combine(current: Selection | null, next: Selection, mode: Select
 // The index over the resident rows: float64 copies of the source's coordinates without an
 // origin shift, so a query sees exactly the numbers the server's index sees.
 export class LocalIndex {
+  private readonly columns: () => [ArrayLike<number>, ArrayLike<number>]
   private points: WasmPoints | null = null
-  private building: Promise<WasmPoints> | null = null
+  private building: Promise<WasmPoints | null> | null = null
 
-  constructor(private readonly columns: () => [ArrayLike<number>, ArrayLike<number>]) {}
+  constructor(columns: () => [ArrayLike<number>, ArrayLike<number>]) {
+    this.columns = columns
+  }
 
   get length(): number {
     return this.columns()[0].length
@@ -88,64 +91,87 @@ export class LocalIndex {
     this.points = null
   }
 
-  private async ensure(): Promise<WasmPoints> {
-    if (this.points != null) {
-      return this.points
+  private start_build(): Promise<WasmPoints | null> {
+    if (this.building != null) {
+      return this.building
     }
-    const building = this.building ??= (async () => {
-      const mod = await load_wasm()
-      const [x, y] = this.columns()
-      const pts = new mod.Points(x.length, "float64")
-      pts.setX(x)
-      pts.setY(y)
-      return pts
+    let promise: Promise<WasmPoints | null> | null = null
+    promise = (async () => {
+      let pts: WasmPoints | null = null
+      try {
+        const mod = await load_wasm()
+        if (this.building !== promise) {
+          return null
+        }
+        const [x, y] = this.columns()
+        pts = new mod.Points(x.length, "float64")
+        pts.setX(x)
+        pts.setY(y)
+        if (this.building !== promise) {
+          pts.free()
+          return null
+        }
+        this.points = pts
+        return pts
+      } catch (error) {
+        pts?.free()
+        if (this.building === promise) {
+          this.building = null
+        }
+        throw error
+      }
     })()
-    const pts = await building
-    if (this.building !== building) {
-      // Invalidated while building: the data changed, build again.
-      pts.free()
-      return this.ensure()
+    this.building = promise
+    return promise
+  }
+
+  private async with_points<T>(op: (pts: WasmPoints) => T): Promise<T> {
+    while (true) {
+      const pts = this.points ?? await this.start_build()
+      if (pts == null || this.points !== pts) {
+        // Invalidated while building or before this continuation ran: build again.
+        continue
+      }
+      return op(pts)
     }
-    this.points = pts
-    return pts
   }
 
   async select(geometry: Geometry): Promise<Selection> {
-    const pts = await this.ensure()
-    let words: Uint32Array
-    if (geometry.type == "rect") {
-      const {x0, x1, y0, y1} = geometry
-      words = pts.selectBox(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1))
-    } else {
-      const {x, y} = geometry
-      const coords = new Float64Array(2*x.length)
-      for (let i = 0; i < x.length; i++) {
-        coords[2*i] = x[i]
-        coords[2*i + 1] = y[i]
+    return this.with_points((pts) => {
+      let words: Uint32Array
+      if (geometry.type == "rect") {
+        const {x0, x1, y0, y1} = geometry
+        words = pts.selectBox(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1))
+      } else {
+        const {x, y} = geometry
+        const coords = new Float64Array(2*x.length)
+        for (let i = 0; i < x.length; i++) {
+          coords[2*i] = x[i]
+          coords[2*i + 1] = y[i]
+        }
+        words = pts.selectPolygon(coords)
       }
-      words = pts.selectPolygon(coords)
-    }
-    return Selection.fromWords(this.length, words)
+      return Selection.fromWords(this.length, words)
+    })
   }
 
   async radius(x: number, y: number, radius: number): Promise<Selection> {
-    const pts = await this.ensure()
-    return Selection.fromWords(this.length, pts.selectRadius(x, y, radius))
+    return this.with_points((pts) => Selection.fromWords(this.length, pts.selectRadius(x, y, radius)))
   }
 
   async within(rings: number[][][]): Promise<Selection> {
-    const pts = await this.ensure()
-    const offsets = [0]
-    for (const ring of rings) {
-      offsets.push(offsets[offsets.length - 1] + ring.length)
-    }
-    const words = pts.selectPolygon(rings.flat(2), offsets, undefined, true)
-    return Selection.fromWords(this.length, words)
+    return this.with_points((pts) => {
+      const offsets = [0]
+      for (const ring of rings) {
+        offsets.push(offsets[offsets.length - 1] + ring.length)
+      }
+      const words = pts.selectPolygon(rings.flat(2), offsets, undefined, true)
+      return Selection.fromWords(this.length, words)
+    })
   }
 
   async nearest(x: number, y: number, k: number, max_dist: number): Promise<number[]> {
-    const pts = await this.ensure()
-    return Array.from(pts.nearest(x, y, k, max_dist))
+    return this.with_points((pts) => Array.from(pts.nearest(x, y, k, max_dist)))
   }
 }
 
