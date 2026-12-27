@@ -56,7 +56,9 @@ import geopandas as gpd
 import datashader_rs as rs
 
 counties = gpd.read_file("counties.gpkg")
-agg = rs.polygons_aggregate(counties.geometry, (-125, -66), (24, 50), 800, 600, "mean", counties["pop"].to_numpy(), parallel=True)
+agg = rs.polygons_aggregate(
+    counties.geometry, (-125, -66), (24, 50), 800, 600, "mean", counties["pop"].to_numpy(), parallel=True
+)
 ```
 
 The fill is datashader's: a pixel is inside when its centre has a nonzero winding number over the rings of one polygon, so holes must wind the opposite way to their shell (spatialpandas orients rings that way; GeoPandas leaves them as given), and each part of a multipolygon is filled on its own, so overlapping parts count twice. Polygon edges are not drawn, except that a polygon whose bounding box is one pixel wide or high fills that row or column of its box. Parts with a non-finite vertex are skipped. A multipoint vertex with a NaN coordinate is dropped and only a vertex exactly on the upper bound of a range moves into the last pixel.
