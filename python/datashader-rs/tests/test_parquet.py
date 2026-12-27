@@ -513,6 +513,29 @@ def test_parquet_codes_checks_chunk_columns():
         _parquet_codes(data, np.array([[0, 0, -1, -1]], np.int64), out)
 
 
+def test_nearest_k_zero_returns_empty(data, path):
+    x, y, v, cat = data
+    pq = ParquetAggregationService(path)
+    mem = AggregationService(x, y, {"v": v, "cat": cat})
+    x0, x1, y0, y1 = pq.points.extent
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+
+    assert len(pq._index.nearest(cx, cy, k=0)) == 0
+    assert len(mem.index.nearest(cx, cy, k=0)) == 0
+    for req in (
+        {"x": cx, "y": cy, "k": 0},
+        {"x": cx, "y": cy, "k": 0, "columns": ["x", "v"]},
+    ):
+        assert pq.nearest_rows(req) == mem.nearest_rows(req)
+        assert pq.nearest_rows(req)["rows"] == []
+
+    for svc, idx in ((pq, pq._index), (mem, mem.index)):
+        with pytest.raises(OverflowError):
+            idx.nearest(cx, cy, k=-1)
+        with pytest.raises(OverflowError):
+            svc.nearest_rows({"x": cx, "y": cy, "k": -1, "columns": ["x", "v"]})
+
+
 def test_min_origin_skips_infinite_coordinates(tmp_path):
     """An -inf coordinate hides its row group's finite minimum from the statistics, so that
     group is read; the origin and the bins match the in-memory service and datashader.js."""

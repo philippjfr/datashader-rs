@@ -394,3 +394,35 @@ def test_server_backend_with_origin(data):
     assert explicit.origin == (1.0, 2.0)
     with pytest.raises(ValueError, match="not finite"):
         dg.Points(x, y, origin=(np.nan, 0.0))
+
+
+def test_resident_cache_evicts_entry_when_source_arrays_are_freed(monkeypatch):
+    import gc
+
+    class StubPoints:
+        def __init__(self, x, y, values=None, codes=None, origin=None):
+            self.nbytes = x.nbytes + y.nbytes
+
+    monkeypatch.setattr(dg, "Points", StubPoints)
+    dg._resident_cache.clear()
+    try:
+        keep_x = np.arange(100, dtype=np.float32)
+        keep_y = np.arange(100, dtype=np.float32)
+        live = dg._resident(keep_x, keep_y, origin=(0.0, 0.0))
+
+        def upload_transient():
+            tx = np.arange(100, dtype=np.float32)
+            ty = np.arange(100, dtype=np.float32)
+            dg._resident(tx, ty, origin=(0.0, 0.0))
+
+        for _ in range(3):
+            upload_transient()
+        gc.collect()
+        assert len(dg._resident_cache) == 1
+        assert dg._resident(keep_x, keep_y, origin=(0.0, 0.0)) is live
+
+        del keep_x, keep_y, live
+        gc.collect()
+        assert len(dg._resident_cache) == 0
+    finally:
+        dg._resident_cache.clear()
