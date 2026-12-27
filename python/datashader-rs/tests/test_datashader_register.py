@@ -332,7 +332,8 @@ def _check_glyph(calls, draw, df, name, rust=True):
     before = dict(calls)
     got = draw(df, REDUCTIONS[name]())
     assert calls == {"original": before["original"] + (not rust), "rust": before["rust"] + rust}
-    _assert_same(got, want, name)
+    # Geometry sums and means add in row order, as datashader does.
+    xr.testing.assert_identical(got, want)
 
 
 @pytest.mark.parametrize("name", REDUCTIONS)
@@ -375,6 +376,91 @@ def test_masked_spatialpandas_polygons(calls):
     df = sp.GeoDataFrame(dict(geometry=geometry, v=[1.0, 10.0]))
     canvas = ds.Canvas(5, 5, (0, 5), (0, 5))
     _check_glyph(calls, lambda df, agg: canvas.polygons(df, "geometry", agg), df, "sum")
+
+
+def _hidden_nan_polygons(multi, masked):
+    """A square covering a 4x4 canvas with a hole wound like it, then a polygon whose ten
+    vertices are NaN, as a spatialpandas array with that row null or not."""
+    pa = pytest.importorskip("pyarrow")
+    sp = pytest.importorskip("spatialpandas")
+    shell = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0, 0.0, 0.0]
+    hole = [1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0, 1.0, 1.0]
+    rings = pa.ListArray.from_arrays([0, 10, 20, 30], pa.array(shell + hole + [np.nan] * 10))
+    mask = pa.array([False, masked])
+    if multi:
+        polygons = pa.ListArray.from_arrays([0, 2, 3], rings)
+        return sp.geometry.MultiPolygonArray(pa.ListArray.from_arrays([0, 1, 2], polygons, mask=mask))
+    return sp.geometry.PolygonArray(pa.ListArray.from_arrays([0, 2, 3], rings, mask=mask))
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("subset", ["null row", "slice"])
+def test_hidden_non_finite_vertices_stay_accelerated(calls, multi, subset):
+    """Non-finite vertices behind a null row or outside a slice are never drawn, so they do
+    not send the call to datashader, which would fill the hole."""
+    sp = pytest.importorskip("spatialpandas")
+    geometry = _hidden_nan_polygons(multi, masked=subset == "null row")
+    if subset == "slice":
+        geometry = geometry[:1]
+    df = sp.GeoDataFrame(dict(geometry=geometry))
+    got = ds.Canvas(4, 4, (0, 4), (0, 4)).polygons(df, "geometry", ds.count())
+    assert calls == {"original": 0, "rust": 1}
+    assert got.values.sum() == 12 and (got.values[1:3, 1:3] == 0).all()
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_visible_non_finite_vertices_fall_back(calls, multi):
+    sp = pytest.importorskip("spatialpandas")
+    df = sp.GeoDataFrame(dict(geometry=_hidden_nan_polygons(multi, masked=False)))
+    canvas = ds.Canvas(4, 4, (0, 4), (0, 4))
+    want = _reference(lambda: canvas.polygons(df, "geometry", ds.count()))
+    xr.testing.assert_identical(canvas.polygons(df, "geometry", ds.count()), want)
+    assert calls == {"original": 1, "rust": 0}
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("name", ["sum", "mean"])
+def test_geometry_sums_add_in_row_order(calls, glyph, name):
+    """A cancellation that per-worker partial sums would round away gives datashader's answer."""
+    sp = pytest.importorskip("spatialpandas")
+    n = 1 << 17
+    v = np.zeros(n)
+    v[0], v[n // 2], v[n // 2 + 1] = 1e16, -1e16, 1.0
+    if glyph == "polygon":
+        ring = np.array([-1.0, -1.0, 2.0, -1.0, 2.0, 2.0, -1.0, 2.0, -1.0, -1.0])
+        geometry = sp.geometry.PolygonArray([[ring]] * n)
+        draw = lambda df: ds.Canvas(1, 1, (0, 1), (0, 1)).polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
+    else:
+        geometry = sp.geometry.MultiPointArray([np.array([0.5, 0.5])] * n)
+        draw = lambda df: ds.Canvas(1, 1, (0, 1), (0, 1)).points(df, geometry="geometry", agg=REDUCTIONS[name]())  # noqa: E731
+    df = sp.GeoDataFrame(dict(geometry=geometry, v=v))
+    want = _reference(lambda: draw(df))
+    assert want.item() == (1.0 if name == "sum" else 1.0 / n)
+    xr.testing.assert_identical(draw(df), want)
+    assert calls == {"original": 0, "rust": 1}
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("dims", ["z", "m"])
+def test_geopandas_z_and_m_fall_back(calls, glyph, dims):
+    """datashader reads the third coordinate of XYZ and XYM GeoPandas geometry as a vertex."""
+    gp = pytest.importorskip("geopandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    if dims == "m" and not hasattr(shapely, "has_m"):
+        pytest.skip("shapely without m coordinates")
+    wkt = (
+        "POLYGON {d} ((0.5 0.5 3, 3.5 0.5 3, 3.5 3.5 3, 0.5 0.5 3))"
+        if glyph == "polygon"
+        else "MULTIPOINT {d} ((1 1 3), (2 2 3))"
+    )
+    df = gp.GeoDataFrame(dict(v=[1.0]), geometry=[shapely.from_wkt(wkt.format(d=dims.upper()))])
+    canvas = ds.Canvas(4, 4, (0, 4), (0, 4))
+    if glyph == "polygon":
+        draw = lambda: canvas.polygons(df, "geometry", ds.count())  # noqa: E731
+    else:
+        draw = lambda: canvas.points(df, geometry="geometry", agg=ds.count())  # noqa: E731
+    xr.testing.assert_identical(draw(), _reference(draw))
+    assert calls == {"original": 1, "rust": 0}
 
 
 @pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])

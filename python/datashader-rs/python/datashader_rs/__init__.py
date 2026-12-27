@@ -4,9 +4,9 @@
 explicit ranges and linear axes; `lines_aggregate`, `polygons_aggregate` and
 `multipoints_aggregate` (each with `_count_cat` and `_mixing` variants) do the same for
 ``Canvas.line``, ``Canvas.polygons`` and ``Canvas.points(geometry=...)``, reading GeoArrow,
-spatialpandas or shapely geometry. `datashader_rs.gpu` runs the same aggregation on any GPU
-through wgpu (Vulkan, Metal or DX12). `datashader_rs.tf` shades
-and spreads aggregates like ``datashader.transfer_functions``.
+spatialpandas or shapely geometry; these run on the CPU. `datashader_rs.gpu` runs point
+aggregation on any GPU through wgpu (Vulkan, Metal or DX12). `datashader_rs.tf` shades and
+spreads aggregates like ``datashader.transfer_functions``.
 
 `Selection` is a row bitmask with set operations and a compact wire encoding shared with
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,

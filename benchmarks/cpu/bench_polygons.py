@@ -115,7 +115,8 @@ def bench(label, xy, rings, kind, reduction):
 
 
 def regions(rng, n):
-    """A jittered grid of n star-shaped regions, 16 to 48 vertices each, tiling the canvas."""
+    """n star-shaped regions of 16 to 48 vertices on a jittered grid over the canvas; neighbours
+    can overlap or leave gaps."""
     side = int(np.ceil(np.sqrt(n)))
     i = np.arange(n)
     centres = (np.column_stack([i % side, i // side]) + 0.5 + rng.uniform(-0.2, 0.2, (n, 2))) / side

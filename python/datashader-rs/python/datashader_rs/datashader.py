@@ -25,6 +25,7 @@ import pandas as pd
 
 from ._native import Selection, points_aggregate, points_count_cat
 from .geometry import (
+    _has_zm,
     _shapely,
     _spatialpandas,
     multipoints_aggregate,
@@ -184,8 +185,8 @@ def _geometry_glyphs():
 def _geometry_data(df, glyph):
     """Buffers of a polygon or point geometry column, or None where datashader must run.
 
-    datashader raises for an empty spatialpandas polygon and draws garbage for a polygon
-    with a non-finite vertex, so those stay with it.
+    datashader raises for an empty spatialpandas polygon, draws garbage for a polygon with a
+    non-finite vertex and misreads z and m coordinates, so those stay with it.
     """
     kind, geopandas = _geometry_glyphs()[type(glyph)]
     array = df[glyph.geometry].array
@@ -193,15 +194,13 @@ def _geometry_data(df, glyph):
         import shapely
 
         # datashader cannot convert a column without a geometry.
-        if (shapely.get_type_id(np.asarray(array)) == -1).all():
+        if (shapely.get_type_id(np.asarray(array)) == -1).all() or _has_zm(array):
             return None
         try:
-            # 3D geometry keeps its z column here; datashader then misreads the
-            # coordinates, so leave it to datashader.
-            xy, _, offsets, mask = _shapely(array, kind, include_z=None)
+            xy, _, offsets, mask = _shapely(array, kind)
         except ValueError:
             return None
-        if xy.shape[1] != 2:
+        if kind == "polygon" and not np.isfinite(xy).all():
             return None
     else:
         from spatialpandas.geometry import MultiPointArray, MultiPolygonArray, PointArray, PolygonArray
@@ -210,22 +209,36 @@ def _geometry_data(df, glyph):
         if not isinstance(array, expected):
             return None
         xy, _, offsets, mask = _spatialpandas(array)
-        if kind == "polygon":
-            rings, polygons, *multi = offsets
-            if multi:
-                polygons = polygons[multi[0][0] : multi[0][-1] + 1]
-            vertices = np.diff(rings[polygons])
-            if mask is not None:
-                vertices = vertices[np.repeat(~mask, np.diff(multi[0])) if multi else ~mask]
-            if (vertices == 0).any():
-                return None
-    if kind == "polygon" and not np.isfinite(xy).all():
-        return None
+        if kind == "polygon" and not _drawable(xy, offsets, mask):
+            return None
     if kind == "polygon":
         functions = polygons_aggregate, polygons_count_cat
     else:
         functions = multipoints_aggregate, multipoints_count_cat
     return functions, (xy, offsets), mask
+
+
+def _drawable(xy, offsets, mask):
+    """Whether every polygon of the visible (non-null) rows of a spatialpandas array has
+    vertices and only finite ones. The buffers can extend beyond the rows of a slice, and
+    null rows can hold any data, so only the spans of visible rows count."""
+    rings, polygons, *multi = offsets
+    if multi:
+        polygons = polygons[multi[0][0] : multi[0][-1] + 1]
+    vertices = np.diff(rings[polygons])
+    if mask is not None:
+        vertices = vertices[np.repeat(~mask, np.diff(multi[0])) if multi else ~mask]
+    if (vertices == 0).any():
+        return False
+    bounds = rings[polygons[multi[0] - multi[0][0]] if multi else polygons]
+    lo, hi = int(bounds[0]), int(bounds[-1])
+    finite = np.isfinite(xy[lo:hi]).all(axis=1)
+    if finite.all():
+        return True
+    bad = np.zeros(hi - lo + 1, np.int64)
+    np.cumsum(~finite, out=bad[1:])
+    per_row = bad[bounds[1:] - lo] - bad[bounds[:-1] - lo]
+    return not (per_row if mask is None else per_row[~mask]).any()
 
 
 def _order_dependent(reduction, values):
@@ -389,6 +402,9 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
     canvas.validate_ranges(x_range, y_range)
     width, height = canvas.plot_width, canvas.plot_height
 
+    # Parallel workers add partial sums, which can round or cancel differently from
+    # datashader's row order; geometry keeps row order. Counts, min and max do not depend on it.
+    parallel = not (type(glyph) in _geometry_glyphs() and reduction in ("sum", "mean"))
     try:
         if reduction == "count_cat":
             if parts is not None:
@@ -397,7 +413,7 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
         else:
             if parts is not None and values is not None:
                 values = values[parts]
-            data = aggregate(x_range, y_range, width, height, reduction, values=values, parallel=True)
+            data = aggregate(x_range, y_range, width, height, reduction, values=values, parallel=parallel)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
         return original(df, schema, canvas, glyph, agg)

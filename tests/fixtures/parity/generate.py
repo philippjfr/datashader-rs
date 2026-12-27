@@ -504,19 +504,29 @@ def _ring(points, ccw=True):
 
 
 def _oriented(rows):
-    """The rows with every hole wound opposite to its shell. datashader fills a hole wound
-    like its shell (https://github.com/holoviz/datashader/issues/1580); datashader-rs cuts it
-    out whichever way it winds, which is datashader's result on these rows."""
+    """The rows with every shell wound counterclockwise and every hole clockwise, as
+    spatialpandas orients them. datashader fills a hole wound like its shell
+    (https://github.com/holoviz/datashader/issues/1580) and resolves pixel-centre ties by edge
+    direction; datashader-rs fills every polygon as if oriented, which is datashader's result
+    on these rows."""
+
+    def orient(ring, ccw):
+        area = _area(ring)
+        return ring[::-1] if (area < 0 if ccw else area > 0) else ring
+
     out = []
     for parts in rows:
         if parts is not None:
-            parts = [[p[0]] + [r[::-1] if _area(p[0]) * _area(r) > 0 else r for r in p[1:]] for p in parts]
+            parts = [[orient(p[0], True)] + [orient(r, False) for r in p[1:]] for p in parts]
         out.append(parts)
     return out
 
 
 def _wound_like_shell(parts):
-    return any(_area(p[0]) * _area(r) > 0 for p in parts or [] for r in p[1:])
+    def sign(ring):
+        return np.sign(_area(ring))
+
+    return any(sign(r) != 0 and sign(r) == sign(p[0]) for p in parts or [] for r in p[1:])
 
 
 def _placed(rng, parts, fixed=False):

@@ -510,3 +510,40 @@ def test_holes_cut_out_from_every_input():
         for geometry in inputs:
             got = datashader_rs.polygons_aggregate(geometry, *SQUARE)
             np.testing.assert_array_equal(got, want * len(geometry))
+
+
+@pytest.mark.parametrize("coords", ["fixed", "struct"])
+def test_geoarrow_without_values_buffer(coords):
+    """A zero-length float child may have no values buffer at all."""
+    pa = pytest.importorskip("pyarrow")
+    x = pa.Array.from_buffers(pa.float64(), 0, [None, None])
+    if coords == "fixed":
+        vertices = pa.FixedSizeListArray.from_arrays(x, 2)
+    else:
+        vertices = pa.StructArray.from_arrays([x, x], names=["x", "y"])
+    path = pa.ListArray.from_arrays([0, 0], vertices)
+    path.validate(full=True)
+    empty = np.zeros((1, 1))
+    np.testing.assert_array_equal(datashader_rs.lines_aggregate(path, None, (0, 1), (0, 1), 1, 1), empty)
+    np.testing.assert_array_equal(datashader_rs.multipoints_aggregate(path, (0, 1), (0, 1), 1, 1), empty)
+    polygons = pa.ListArray.from_arrays([0, 0], path)
+    np.testing.assert_array_equal(datashader_rs.polygons_aggregate(polygons, (0, 1), (0, 1), 1, 1), empty)
+
+
+def test_shapely_z_and_m_are_dropped():
+    shapely = pytest.importorskip("shapely", minversion="2")
+    square = [(0.5, 0.5), (3.5, 0.5), (3.5, 3.5), (0.5, 3.5)]
+    xy = [shapely.Polygon(square), shapely.MultiPoint([(1.5, 1.5), (2.5, 2.5)])]
+    z = [shapely.Polygon([(x, y, 3.0) for x, y in square]), shapely.MultiPoint([(1.5, 1.5, 3.0), (2.5, 2.5, 3.0)])]
+    cases = [z]
+    if hasattr(shapely, "has_m"):
+        cases.append([shapely.from_wkt(g.wkt.replace(" Z ", " M ")) for g in z])
+        assert shapely.has_m(cases[-1]).all()
+    for (polygon, multipoint), (p, m) in [(xy, c) for c in cases]:
+        args = (0, 4), (0, 4), 4, 4
+        np.testing.assert_array_equal(
+            datashader_rs.polygons_aggregate([p], *args), datashader_rs.polygons_aggregate([polygon], *args)
+        )
+        np.testing.assert_array_equal(
+            datashader_rs.multipoints_aggregate([m], *args), datashader_rs.multipoints_aggregate([multipoint], *args)
+        )

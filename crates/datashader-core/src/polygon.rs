@@ -2,9 +2,10 @@
 //!
 //! Each polygon (each part of a multipolygon) is filled on its own: its pixel bounding box is
 //! scanned and a pixel is inside when the nonzero winding number of its centre is nonzero,
-//! counting every ring of the part. Unlike datashader, a hole whose signed area has the same
-//! sign as its shell's is reversed first, so holes cut out whichever way the rings are wound
-//! (<https://github.com/holoviz/datashader/issues/1580>); correctly oriented polygons fill
+//! counting every ring of the part. Unlike datashader, each shell is drawn as if wound
+//! counterclockwise and each hole clockwise (by signed area), so the fill, including pixel
+//! centres exactly on an edge, does not depend on how the rings are wound and holes cut out
+//! (<https://github.com/holoviz/datashader/issues/1580>); polygons oriented that way fill
 //! exactly as in datashader. Overlapping parts of one multipolygon contribute twice. A part
 //! whose bounding box is one pixel wide or high draws that whole column or row of its box.
 
@@ -16,8 +17,9 @@ use crate::{Canvas, Error, Float};
 
 /// GeoArrow polygons or multipolygons. Use with [crate::glyph::aggregate] or
 /// [crate::glyph::count_cat]; each row is one polygon or multipolygon. Rings may be wound
-/// either way; a hole wound like its shell is reversed. An unclosed ring has no closing edge.
-/// Parts with no vertices or a non-finite vertex are skipped.
+/// either way; they are filled as if shells wound counterclockwise and holes clockwise. An
+/// unclosed ring has no closing edge. Parts with no vertices or a non-finite vertex are
+/// skipped.
 pub struct Polygons<'a, T> {
     vertices: Vertices<'a, T>,
     rings: Offsets<'a>,
@@ -155,16 +157,17 @@ impl<T: Float> Polygons<'_, T> {
         let edges = &mut scratch.edges;
         edges.clear();
         let shell = rings.start;
-        let shell_area = if rings.len() > 1 {
-            self.area(shell)
-        } else {
-            0.0
-        };
         for r in rings {
             let ring = self.rings.at(r)..self.rings.at(r + 1);
-            let flip = r != shell && shell_area * self.area(r) > 0.0;
+            if ring.is_empty() {
+                continue;
+            }
+            let first = edges.len();
+            let o = self.vertices.at(ring.start);
+            let mut area = 0.0;
             for k in ring.start..ring.end.saturating_sub(1) {
                 let (a, b) = (self.vertices.at(k), self.vertices.at(k + 1));
+                area += (a.0 - o.0) * (b.1 - o.1) - (b.0 - o.0) * (a.1 - o.1);
                 let (ax0, ay0) = (ax.centred(a.0), ay.centred(a.1));
                 let (bx0, by0) = (ax.centred(b.0), ay.centred(b.1));
                 let edge = |(x0, y0): (f64, f64), (x1, y1): (f64, f64), up| Edge {
@@ -176,9 +179,18 @@ impl<T: Float> Polygons<'_, T> {
                 };
                 // Horizontal edges are skipped before rounding to float32.
                 if by0 > ay0 {
-                    edges.push(edge((ax0, ay0), (bx0, by0), !flip));
+                    edges.push(edge((ax0, ay0), (bx0, by0), true));
                 } else if by0 < ay0 {
-                    edges.push(edge((bx0, by0), (ax0, ay0), flip));
+                    edges.push(edge((bx0, by0), (ax0, ay0), false));
+                }
+            }
+            // Each ring is drawn as datashader draws it once the shell winds counterclockwise
+            // and every hole clockwise (by signed area, as spatialpandas orients polygons), so
+            // neither the holes nor the tie rule in `cut` depend on how the input winds.
+            // Zero-area rings keep their direction.
+            if (r == shell && area < 0.0) || (r != shell && area > 0.0) {
+                for e in &mut edges[first..] {
+                    e.up = !e.up;
                 }
             }
         }
@@ -217,26 +229,6 @@ impl<T: Float> Polygons<'_, T> {
             }
             winding[x1 - x0] = 0;
         }
-    }
-}
-
-impl<T: Float> Polygons<'_, T> {
-    /// Twice the signed area of ring `r`, closed implicitly; positive when counterclockwise.
-    fn area(&self, r: usize) -> f64 {
-        let ring = self.rings.at(r)..self.rings.at(r + 1);
-        if ring.len() < 3 {
-            return 0.0;
-        }
-        let (ox, oy) = self.vertices.at(ring.start);
-        let mut prev = (0.0, 0.0);
-        let mut sum = 0.0;
-        for j in ring.start + 1..ring.end {
-            let (x, y) = self.vertices.at(j);
-            let cur = (x - ox, y - oy);
-            sum += prev.0 * cur.1 - cur.0 * prev.1;
-            prev = cur;
-        }
-        sum
     }
 }
 
@@ -292,24 +284,21 @@ fn cut(edge: &Edge, y: f64, x0: usize, x1: usize) -> usize {
 mod tests {
     use super::*;
 
-    /// Reverses every hole whose shoelace area has the sign of its shell's, as spatialpandas
-    /// orients polygons before datashader draws them.
+    /// Winds each shell counterclockwise and each hole clockwise by shoelace area, as
+    /// spatialpandas orients polygons before datashader draws them.
     fn oriented(xy: &[f64], rings: &[usize]) -> Vec<f64> {
         let area = |r: usize| {
             let pts: Vec<(f64, f64)> = (rings[r]..rings[r + 1])
                 .map(|j| (xy[2 * j], xy[2 * j + 1]))
                 .collect();
-            (0..pts.len())
-                .map(|i| {
-                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-                    a.0 * b.1 - b.0 * a.1
-                })
+            let o = pts.first().copied().unwrap_or_default();
+            pts.windows(2)
+                .map(|w| (w[0].0 - o.0) * (w[1].1 - o.1) - (w[1].0 - o.0) * (w[0].1 - o.1))
                 .sum::<f64>()
         };
         let mut out = xy.to_vec();
-        let shell = area(0);
-        for r in 1..rings.len() - 1 {
-            if shell * area(r) > 0.0 {
+        for r in 0..rings.len() - 1 {
+            if (r == 0 && area(r) < 0.0) || (r > 0 && area(r) > 0.0) {
                 for (k, j) in (rings[r]..rings[r + 1]).rev().enumerate() {
                     out[2 * (rings[r] + k)] = xy[2 * j];
                     out[2 * (rings[r] + k) + 1] = xy[2 * j + 1];
@@ -525,5 +514,45 @@ mod tests {
                 assert_eq!(draw(&canvas, &xy, &rings), want);
             }
         }
+    }
+
+    #[test]
+    fn pixel_centre_ties_do_not_depend_on_winding() {
+        let flat = |r: &[(f64, f64)]| r.iter().flat_map(|&(x, y)| [x, y]).collect::<Vec<_>>();
+        let rev = |r: &[(f64, f64)]| r.iter().rev().copied().collect::<Vec<_>>();
+        let canvas = Canvas::new((0., 4.), (0., 4.), 4, 4).unwrap();
+        // The hypotenuse passes through pixel centres; datashader counts them only when the
+        // triangle winds counterclockwise (10 pixels, 6 when clockwise).
+        let triangle = [(0., 0.), (4., 0.), (0., 4.), (0., 0.)];
+        let ccw = draw(&canvas, &flat(&triangle), &[0, 4]);
+        assert_eq!(ccw.len(), 10);
+        assert_eq!(draw(&canvas, &flat(&rev(&triangle)), &[0, 4]), ccw);
+
+        let shell = [(0., 0.), (4., 0.), (4., 4.), (0., 4.), (0., 0.)];
+        let hole = [(1., 1.), (1., 3.), (3., 1.), (1., 1.)];
+        let want = draw(&canvas, &[flat(&shell), flat(&hole)].concat(), &[0, 5, 9]);
+        assert_eq!(want.len(), 15);
+        for s in [shell.to_vec(), rev(&shell)] {
+            for h in [hole.to_vec(), rev(&hole)] {
+                let xy = [flat(&s), flat(&h)].concat();
+                assert_eq!(draw(&canvas, &xy, &[0, 5, 9]), want);
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_rings_keep_their_orientation() {
+        // Both areas are about 1e-200; their product would underflow to zero.
+        let scale = 1e-100;
+        let canvas = Canvas::new((0., 4. * scale), (0., 4. * scale), 4, 4).unwrap();
+        let ring = |r: &[(f64, f64)]| {
+            r.iter()
+                .flat_map(|&(x, y)| [x * scale, y * scale])
+                .collect::<Vec<_>>()
+        };
+        let shell = [(0.1, 0.1), (3.9, 0.1), (3.9, 3.9), (0.1, 3.9), (0.1, 0.1)];
+        let hole = [(1.1, 1.1), (2.9, 1.1), (2.9, 2.9), (1.1, 2.9), (1.1, 1.1)];
+        let xy = [ring(&shell), ring(&hole)].concat();
+        assert_eq!(draw(&canvas, &xy, &[0, 5, 10]).len(), 12);
     }
 }

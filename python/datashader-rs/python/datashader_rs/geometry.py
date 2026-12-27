@@ -33,7 +33,11 @@ def _floats(a):
 
     if a.type in (pa.float32(), pa.float64()):
         dtype = np.float32 if a.type == pa.float32() else np.float64
-        return np.frombuffer(a.buffers()[1], dtype, len(a), a.offset * np.dtype(dtype).itemsize)
+        data = a.buffers()[1]
+        if data is None:
+            # A zero-length array may have no values buffer.
+            return a.to_numpy(zero_copy_only=False)
+        return np.frombuffer(data, dtype, len(a), a.offset * np.dtype(dtype).itemsize)
     return _non_null(a).to_numpy(zero_copy_only=False)
 
 
@@ -127,11 +131,10 @@ def _spatialpandas(a, kind=None):
 _SHAPELY_KINDS = {"polygon": ("POLYGON", "MULTIPOLYGON"), "multipoint": ("POINT", "MULTIPOINT")}
 
 
-def _shapely(geoms, kind, include_z=False):
-    """Coordinates and offsets of shapely geometries (a GeoSeries or array), copied once.
+def _shapely(geoms, kind):
+    """x and y and offsets of shapely geometries (a GeoSeries or array), copied once.
 
-    Missing geometries are empty rows. ``include_z=None`` keeps a z column when any
-    geometry has one.
+    Missing geometries are empty rows; z and m coordinates are dropped.
     """
     import shapely
 
@@ -142,21 +145,30 @@ def _shapely(geoms, kind, include_z=False):
     wrong = ~np.isin(types, [-1, *allowed])
     if wrong.any():
         raise ValueError(f"expected {' or '.join(names)} geometry, got {shapely.GeometryType(types[wrong][0]).name}")
-    if include_z is None:
-        include_z = bool(shapely.has_z(geoms).any())
     if kind == "multipoint":
         # to_ragged_array gives an empty point of a mixed batch an offset span but no
         # coordinate, so build the offsets from the coordinates' rows instead.
-        xy, rows = shapely.get_coordinates(geoms, include_z=include_z, return_index=True)
+        xy, rows = shapely.get_coordinates(geoms, return_index=True)
         offsets = np.zeros(len(geoms) + 1, np.int64)
         np.cumsum(np.bincount(rows, minlength=len(geoms)), out=offsets[1:])
         return xy, None, [offsets], None
     if (types == -1).all():
         # to_ragged_array cannot infer a type without a geometry.
         empty = np.zeros(1, np.int64)
-        return np.empty((0, 3 if include_z else 2)), None, [empty, empty, np.zeros(len(geoms) + 1, np.int64)], None
-    _, xy, offsets = shapely.to_ragged_array(geoms, include_z=include_z)
+        return np.empty((0, 2)), None, [empty, empty, np.zeros(len(geoms) + 1, np.int64)], None
+    # Shapely before 2.1 has no m coordinates and no include_m.
+    m = dict(include_m=False) if hasattr(shapely, "has_m") else {}
+    _, xy, offsets = shapely.to_ragged_array(geoms, include_z=False, **m)
     return xy, None, list(offsets), None
+
+
+def _has_zm(geoms):
+    """Whether any shapely geometry has a z or m coordinate."""
+    import shapely
+
+    geoms = np.asarray(geoms, dtype=object)
+    has_m = getattr(shapely, "has_m", None)
+    return bool(shapely.has_z(geoms).any() or (has_m is not None and has_m(geoms).any()))
 
 
 def _buffers(geometry, kind):
@@ -232,16 +244,17 @@ def polygons_aggregate(
 
     Like ``ds.Canvas.polygons``: a pixel is inside when its centre has a nonzero winding
     number over the rings of one polygon, and each part of a multipolygon is filled on its
-    own. Unlike datashader, a hole wound like its shell is reversed first, so holes stay
-    empty however the rings are wound (holoviz/datashader#1580). A polygon whose bounding box is one
-    pixel wide or high draws that row or column of its box. Values and selection are per row.
+    own. Unlike datashader, every ring is filled as if the shell wound counterclockwise and
+    its holes clockwise, so holes stay empty (holoviz/datashader#1580) and pixel centres on an
+    edge are decided the same way however the rings are wound. A polygon whose bounding box
+    is one pixel wide or high draws that row or column of its box. Values and selection are per row.
     Parts with a non-finite vertex are skipped. The CPU kernel uses per-thread grids
     regardless of the point strategy.
 
     Reductions follow the point kernels: a pixel holding both infinities has a NaN sum and
     mean, and min and max rank -0.0 below 0.0. With ``parallel=True`` each worker sums its
-    own rows first, so sums and means can round differently from datashader's row-order
-    loop; ``parallel=False`` adds in row order.
+    own rows first, so sums and means can round, or cancel, differently from datashader's
+    row-order loop; ``parallel=False`` adds in row order.
 
     ``geometry`` is one of:
 
@@ -250,7 +263,7 @@ def polygons_aggregate(
       read in place (a ChunkedArray of several chunks is concatenated). Nulls are rejected.
     - a spatialpandas ``PolygonArray`` or ``MultiPolygonArray``. Null rows are skipped.
     - a GeoPandas ``GeoSeries`` or an array of shapely geometries, copied once into ragged
-      buffers. Missing geometries are empty rows.
+      buffers. Missing geometries are empty rows; z and m coordinates are dropped.
     - a tuple ``(coords, offsets)``: ``coords`` an ``(n, 2)`` array or an ``(x, y)`` pair,
       ``offsets`` int32 or int64 arrays innermost first, as ``shapely.to_ragged_array``
       returns them.
@@ -296,7 +309,7 @@ def multipoints_aggregate(
       read in place (a ChunkedArray of several chunks is concatenated). Nulls are rejected.
     - a spatialpandas ``PointArray`` or ``MultiPointArray``. Null rows are skipped.
     - a GeoPandas ``GeoSeries`` or an array of shapely geometries, copied once into ragged
-      buffers. Missing geometries are empty rows.
+      buffers. Missing geometries are empty rows; z and m coordinates are dropped.
     - a tuple ``(coords, offsets)``: ``coords`` an ``(n, 2)`` array or an ``(x, y)`` pair,
       ``offsets`` int32 or int64 arrays innermost first, as ``shapely.to_ragged_array``
       returns them.
