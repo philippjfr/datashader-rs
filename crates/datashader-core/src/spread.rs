@@ -16,7 +16,6 @@ pub const MAX_SPREAD_PX: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpreadMask {
     size: usize,
-    cells: Vec<bool>,
     /// Per mask row, the half-open column ranges of `true` cells.
     runs: Vec<Vec<(usize, usize)>>,
 }
@@ -41,7 +40,7 @@ impl SpreadMask {
                 runs
             })
             .collect();
-        Self { size, cells, runs }
+        Self { size, runs }
     }
 
     /// Datashader's circle: cells with `sqrt(dx^2 + dy^2) <= px + 0.5`.
@@ -446,12 +445,8 @@ pub fn spread<T: SpreadValue>(
             let src = &data[s * layers..(s + 1) * layers];
             if layers == 1 {
                 let el = src[0];
-                match op {
-                    ArrayOp::Add => run.iter_mut().for_each(|o| *o = merge(el, *o, T::add)),
-                    _ => run
-                        .iter_mut()
-                        .for_each(|o| *o = merge(el, *o, |a, b| op.apply(a, b))),
-                }
+                run.iter_mut()
+                    .for_each(|o| *o = merge(el, *o, |a, b| op.apply(a, b)));
                 return;
             }
             for px in run.chunks_exact_mut(layers) {
@@ -616,7 +611,14 @@ mod tests {
     #[test]
     fn circle_mask() {
         let m = SpreadMask::circle(2).unwrap();
-        let s: String = m.cells.iter().map(|&c| if c { '#' } else { '.' }).collect();
+        let mut s = String::new();
+        for row in &m.runs {
+            let mut line = vec!['.'; m.size];
+            for &(a, b) in row {
+                line[a..b].fill('#');
+            }
+            s.extend(line);
+        }
         assert_eq!(s, ".###.###############.###.");
     }
 

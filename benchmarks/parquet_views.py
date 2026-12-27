@@ -19,6 +19,7 @@ the in-memory frame.
 
 import argparse
 import json
+import resource
 import subprocess
 import sys
 import tempfile
@@ -26,11 +27,14 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+from datashader_rs import RowOrder, write_parquet
+from datashader_rs.server import AggregateRequest, AggregationService
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE / "server_frames"))
+from bench_data import CENTRE, census_like
 
-CENTRE = (-8_236_000.0, 4_975_000.0)
 SPANS = {"US": 7_000e3, "state": 800e3, "metro": 80e3, "neighbourhood": 8e3, "block": 800.0}
 WIDTH, HEIGHT = 1200, 800
 GROUP_ROWS = (1 << 14, 1 << 16, 1 << 18)
@@ -55,8 +59,6 @@ def request(name):
 
 
 def peak_rss_mb():
-    import resource
-
     # Bytes on macOS, kilobytes on Linux.
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return rss / (1 << 20) if sys.platform == "darwin" else rss / 1024
@@ -72,17 +74,12 @@ def timed(fn, repeat):
 
 
 def prepare(n, tmp):
-    from bench_data import census_like
-    from datashader_rs import write_parquet
-
     x, y, cat, names, _ = census_like(n)
     x, y = x.astype(np.float32), y.astype(np.float32)
     for k, v in (("x", x), ("y", y), ("race", cat)):
         np.save(tmp / f"{k}.npy", v)
     (tmp / "names.json").write_text(json.dumps(names))
     out = {"npy_bytes": sum((tmp / f"{k}.npy").stat().st_size for k in ("x", "y", "race"))}
-    import pandas as pd
-
     race = pd.Categorical.from_codes(cat, names)
     for g in GROUP_ROWS:
         t = time.perf_counter()
@@ -97,17 +94,12 @@ def prepare(n, tmp):
 
 
 def run_memory(tmp, repeat):
-    from datashader_rs import RowOrder
-    from datashader_rs.server import AggregationService
-
     t0 = time.perf_counter()
     x, y, race = (np.load(tmp / f"{k}.npy") for k in ("x", "y", "race"))
     names = json.loads((tmp / "names.json").read_text())
     t1 = time.perf_counter()
     order = RowOrder.hilbert(x, y)
     x, y, race = order.apply(x), order.apply(y), order.apply(race)
-    import pandas as pd
-
     svc = AggregationService(
         x,
         y,
@@ -133,8 +125,6 @@ def run_memory(tmp, repeat):
 
 
 def run_parquet(tmp, repeat, group_rows, memory_budget):
-    from datashader_rs.server import AggregationService
-
     t = time.perf_counter()
     svc = AggregationService.from_parquet(tmp / f"g{group_rows}.parquet", origin="min", memory_budget=memory_budget)
     out = {"open_s": time.perf_counter() - t, "row_groups": svc.points.row_groups}
@@ -147,7 +137,7 @@ def run_parquet(tmp, repeat, group_rows, memory_budget):
         if not np.array_equal(agg, expected[name]):
             raise SystemExit(f"{name}: the Parquet frame differs from the in-memory frame")
         _, ms = timed(lambda name=name: svc.aggregate(request(name)), repeat)
-        rows = int(p.group_rows[svc._view_groups(svc_request(name))].sum())
+        rows = int(p.group_rows[svc._view_groups(AggregateRequest.from_dict(request(name)))].sum())
         out[name] = {"ms": ms, "bytes_read": bytes_read, "chunks_read": groups, "rows_read": rows}
     out["frames_rss_mb"] = peak_rss_mb()
     t = time.perf_counter()
@@ -157,16 +147,7 @@ def run_parquet(tmp, repeat, group_rows, memory_budget):
     return out
 
 
-def svc_request(name):
-    from datashader_rs.server import AggregateRequest
-
-    return AggregateRequest.from_dict(request(name))
-
-
 def child(args):
-    import datashader_rs.server  # noqa: F401
-    import pandas  # noqa: F401
-
     tmp = Path(args.tmp)
     imported = peak_rss_mb()
     if args.mode == "memory":

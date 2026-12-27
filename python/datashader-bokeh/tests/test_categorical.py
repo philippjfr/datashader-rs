@@ -11,7 +11,7 @@ from bokeh.resources import INLINE
 from datashader_bokeh import DatashaderRenderer
 from datashader_bokeh.renderer import categorical_codes
 from demo import make_data
-from helpers import BACKENDS, FRAME_JS, WAIT_FRAMES_GT, compare, grab_frame, open_page, reference
+from helpers import BACKENDS, assert_matches_reference, grab_frame, open_page, set_and_wait
 
 N = 1_000_000
 NAMES = ["d", "a", "c", "b"]
@@ -43,30 +43,15 @@ def built(request, server, pages_dir):
     return {"url": f"{server}/{name}", "data": data, "backend": backend, "names": renderer.categories}
 
 
-@pytest.fixture
-def page(browser, built):
-    pg = open_page(browser, built["url"])
-    yield pg
-    pg.close()
-
-
 def check(page, built, label, **kw):
-    arr, geo = grab_frame(page)
-    assert not page.errors, page.errors
-    w, h = round(geo["width"]), round(geo["height"])
-    ref = reference(built["data"], geo["xr"], geo["yr"], w, h, agg="count_cat", categories=built["names"], **kw)
-    same, mae = compare(arr, ref)
-    print(f"count_cat {label} ({built['backend']}): {same:.4f} within 8/255, mean abs err {mae:.2f}")
-    assert same > 0.99
+    _, geo = assert_matches_reference(
+        page, built["data"], f"count_cat {label} ({built['backend']})", agg="count_cat", categories=built["names"], **kw
+    )
     return geo["stats"]
 
 
 def restyle(page, attrs):
-    s0 = page.evaluate(FRAME_JS)["stats"]
-    page.evaluate("(attrs) => { window.__ds().r.model.setv(attrs) }", attrs)
-    page.wait_for_function(WAIT_FRAMES_GT, arg=s0["frames"], timeout=30000)
-    page.wait_for_timeout(200)
-    return s0
+    return set_and_wait(page, "(attrs) => { window.__ds().r.model.setv(attrs) }", attrs)
 
 
 def test_default_color_key_matches_datashader(page, built):
@@ -75,16 +60,16 @@ def test_default_color_key_matches_datashader(page, built):
 
 
 @pytest.mark.parametrize(
-    "attrs, kw",
+    "attrs",
     [
-        ({"color_key": ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"]}, {}),
-        ({"color_key": {"a": "red", "b": "#00aa00", "c": "blue", "d": "#999900"}, "how": "log"}, {}),
-        ({"how": "linear", "alpha": 200, "min_alpha": 80}, {}),
-        ({"how": "cbrt", "color_baseline": 0}, {}),
+        {"color_key": ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"]},
+        {"color_key": {"a": "red", "b": "#00aa00", "c": "blue", "d": "#999900"}, "how": "log"},
+        {"how": "linear", "alpha": 200, "min_alpha": 80},
+        {"how": "cbrt", "color_baseline": 0},
     ],
     ids=["list", "dict-log", "linear-alpha", "cbrt-baseline"],
 )
-def test_shading_options_match_datashader(page, built, attrs, kw):
+def test_shading_options_match_datashader(page, built, attrs):
     """Categorical shading options match tf.shade. count_cat with the default mixing keeps
     colour sums, so a new colour key aggregates again and other options re-shade."""
     s0 = restyle(page, attrs)
@@ -93,7 +78,7 @@ def test_shading_options_match_datashader(page, built, attrs, kw):
         from matplotlib.colors import to_hex
 
         ref_kw["color_key"] = {k: to_hex(c) for k, c in ref_kw["color_key"].items()}
-    stats = check(page, built, str(attrs), **ref_kw, **kw)
+    stats = check(page, built, str(attrs), **ref_kw)
     assert stats["uploads"] == s0["uploads"]
     assert stats["aggregations"] == s0["aggregations"] + ("color_key" in attrs)
 
@@ -101,10 +86,7 @@ def test_shading_options_match_datashader(page, built, attrs, kw):
 def test_switching_agg_keeps_the_upload(page, built):
     """count and count_cat share the resident points; switching only re-aggregates."""
     s0 = restyle(page, {"agg": "count"})
-    arr, geo = grab_frame(page)
-    w, h = round(geo["width"]), round(geo["height"])
-    same, _ = compare(arr, reference(built["data"], geo["xr"], geo["yr"], w, h))
-    assert same > 0.99
+    _, geo = assert_matches_reference(page, built["data"])
     assert geo["stats"]["uploads"] == s0["uploads"]
     restyle(page, {"agg": "count_cat"})
     stats = check(page, built, "back to count_cat")
@@ -124,13 +106,13 @@ def test_string_labels_in_the_browser_are_mapped_by_name(browser, server, pages_
     (pages_dir / "cat_stream.html").write_text(file_html(fig, INLINE, "test"))
     pg = open_page(browser, f"{server}/cat_stream.html")
     try:
-        f0 = pg.evaluate(FRAME_JS)["stats"]["frames"]
-        pg.evaluate("""() => {
+        set_and_wait(
+            pg,
+            """() => {
           const s = window.__ds().r.model.source
           s.data = {x: [0.33, 1.33, 0.63, 1.63], y: [0.37, 0.37, 0.13, 0.13], cat: ['b', 'a', 'a', 'zzz']}
-        }""")
-        pg.wait_for_function(WAIT_FRAMES_GT, arg=f0, timeout=30000)
-        pg.wait_for_timeout(200)
+        }""",
+        )
         arr, _ = grab_frame(pg)
         assert not pg.errors, pg.errors
         # Left half: a 'b' and an 'a' point; right half: an 'a' (the unknown label is skipped).

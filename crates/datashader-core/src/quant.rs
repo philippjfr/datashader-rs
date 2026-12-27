@@ -102,13 +102,7 @@ pub fn offset(q: u16, step: f32) -> f32 {
 
 /// Quantizes `x` and `y` over their finite extent. Fails if the slices differ in length.
 pub fn quantize<T: Float>(x: &[T], y: &[T]) -> Result<Quantized, Error> {
-    if y.len() != x.len() {
-        return Err(Error::LengthMismatch {
-            name: "y",
-            len: y.len(),
-            expected: x.len(),
-        });
-    }
+    crate::check_len("y", y.len(), x.len())?;
     let (xr, yr) = (finite_range(x), finite_range(y));
     let origin = (xr.map_or(0.0, |r| r.0), yr.map_or(0.0, |r| r.0));
     let step = (

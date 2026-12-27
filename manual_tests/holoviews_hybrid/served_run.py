@@ -15,7 +15,6 @@ resolver's budget may hold every row, and the plot then ends in client mode).
 
 import argparse
 import json
-import socket
 import subprocess
 import sys
 import tempfile
@@ -27,39 +26,31 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-REPO = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 TESTS = REPO / "python" / "datashader-bokeh" / "tests"
-sys.path[:0] = [str(REPO / "tests"), str(TESTS)]
+sys.path[:0] = [str(HERE), str(REPO / "tests"), str(TESTS)]
 
-from browser_utils import GPU_ARGS
+from _common import set_view
+
+from browser_utils import GPU_ARGS, free_port
 from helpers import HELPER_JS
 
 APP = textwrap.dedent(
     """
     import json, os, resource, subprocess, sys, time
+    sys.path.insert(0, {here!r})
     import holoviews as hv
-    import numpy as np
-    import pandas as pd
     import panel as pn
     from bokeh.models import Div
     import datashader_bokeh.holoviews as dsh
+    from _common import make_clusters
 
     pn.extension()
     hv.extension("bokeh")
     dsh.register()
     N = {rows}
-    rng = np.random.default_rng(5)
-    centers = np.array([(-1.5, -1.0), (1.2, 0.8), (0.0, 1.8)])
-    # Made in chunks, so that the peak RSS is the plot's rather than the data's temporaries.
-    idx = rng.integers(0, 3, N).astype(np.int8)
-    scale = np.array([0.5, 0.35, 0.25])
-    x, y = np.empty(N), np.empty(N)
-    for start in range(0, N, 1 << 20):
-        i = idx[start : start + (1 << 20)]
-        z = rng.normal(0, 1, (len(i), 2)) * scale[i, None] + centers[i]
-        x[start : start + len(i)], y[start : start + len(i)] = z[:, 0], z[:, 1]
-    df = pd.DataFrame({{"x": x, "y": y, "cat": pd.Categorical.from_codes(idx, ["a", "b", "c"])}}, copy=False)
-    del x, y, idx, z
+    df = make_clusters(N)
     el = hv.Points(df, ["x", "y"], ["cat"]).opts(
         color="cat", width=800, height=600, xlim=(-4, 4), ylim=(-3, 4), tools=["box_select"],
         server_threshold=N // 2, hybrid_options={hybrid},
@@ -102,14 +93,6 @@ STATE = """() => { const r = window.__ds().r; return {aggregation: r.model.aggre
   requests: r.stats.requests, previews: r.stats.previews, uploads: r.stats.uploads, appends: r.stats.appends}} }"""
 
 
-def set_view(page, xr, yr):
-    page.evaluate(
-        """([xr, yr]) => { const {view} = window.__ds()
-          view.frame.x_range.setv({start: xr[0], end: xr[1]}); view.frame.y_range.setv({start: yr[0], end: yr[1]}) }""",
-        [list(xr), list(yr)],
-    )
-
-
 def sample(page, samples, phase):
     """Asks the server for its current and peak RSS after a phase."""
     n = len(samples)
@@ -144,12 +127,12 @@ def main():
     args = ap.parse_args()
     if args.rows > 10_000_000:
         sys.exit("at most 1e7 rows on this machine")
-    with socket.socket() as s:
-        s.bind(("localhost", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     work = Path(tempfile.mkdtemp(prefix="hv_hybrid_run"))
     app = work / "app.py"
-    app.write_text(APP.format(rows=args.rows, hybrid=repr({"budget": args.budget} if args.budget else {})))
+    app.write_text(
+        APP.format(here=str(HERE), rows=args.rows, hybrid=repr({"budget": args.budget} if args.budget else {}))
+    )
     log = (work / "serve.log").open("w")
     proc = subprocess.Popen(
         [

@@ -4,14 +4,14 @@ Regression for: spread controls crashing the live app, aggregation mean/sum/min/
 with 'needs values', and count_cat firing before its categories arrived.
 """
 
-import hashlib
 import os
 import time
 
 import pytest
 
-from browser_utils import JS_ROOT, free_port
-from conftest import EXAMPLE, canvas_box, collect_errors, rendered, serve_dist
+from browser_utils import JS_ROOT, canvas_hash, free_port, rendered
+from browser_utils import pick_option as pick
+from conftest import EXAMPLE, collect_errors, serve_dist
 
 PORT = free_port()
 
@@ -21,15 +21,6 @@ SELECTS = [
     ("Shape", ["square", "circle"]),
     ("Compositing", ["add", "saturate", "source", "over"]),
 ]
-
-
-def canvas_hash(page):
-    return hashlib.md5(page.screenshot(clip=canvas_box(page))).hexdigest()
-
-
-def pick(page, label, option):
-    page.get_by_label(label, exact=True).first.click()
-    page.get_by_role("option", name=option, exact=True).click()
 
 
 def wait_render(page, before, timeout=60_000):

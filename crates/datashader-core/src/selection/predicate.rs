@@ -1,4 +1,4 @@
-use super::{check_len, pack, Selection};
+use super::{pack, Selection};
 use crate::Error;
 
 mod sealed {
@@ -22,12 +22,12 @@ pub trait Column: Copy + PartialOrd + Send + Sync + sealed::Sealed + 'static {
 }
 
 macro_rules! column {
-    (float: $($t:ty),*) => {$(
+    (@impl $t:ty, $integer:expr, $min:expr, $max:expr) => {
         impl sealed::Sealed for $t {}
         impl Column for $t {
-            const INTEGER: bool = false;
-            const MIN: i128 = 0;
-            const MAX: i128 = 0;
+            const INTEGER: bool = $integer;
+            const MIN: i128 = $min;
+            const MAX: i128 = $max;
             #[inline(always)]
             fn to_f64(self) -> f64 {
                 self as f64
@@ -41,27 +41,9 @@ macro_rules! column {
                 v as $t
             }
         }
-    )*};
-    (int: $($t:ty),*) => {$(
-        impl sealed::Sealed for $t {}
-        impl Column for $t {
-            const INTEGER: bool = true;
-            const MIN: i128 = <$t>::MIN as i128;
-            const MAX: i128 = <$t>::MAX as i128;
-            #[inline(always)]
-            fn to_f64(self) -> f64 {
-                self as f64
-            }
-            #[inline(always)]
-            fn to_i128(self) -> i128 {
-                self as i128
-            }
-            #[inline(always)]
-            fn from_i128(v: i128) -> Self {
-                v as $t
-            }
-        }
-    )*};
+    };
+    (float: $($t:ty),*) => { $(column!(@impl $t, false, 0, 0);)* };
+    (int: $($t:ty),*) => { $(column!(@impl $t, true, <$t>::MIN as i128, <$t>::MAX as i128);)* };
 }
 
 column!(float: f32, f64);
@@ -233,7 +215,6 @@ fn fill<T: Column>(
     parallel: bool,
     test: impl Fn(T) -> bool + Sync,
 ) -> Selection {
-    check_len(values.len());
     let mut sel = Selection::new(values.len());
     let fill_block = |words: &mut [u64], values: &[T], within: Option<&[u64]>| match within {
         None => {
@@ -345,13 +326,16 @@ fn int_bound(t: f64) -> i128 {
 fn int_range(predicate: &Predicate) -> Option<(i128, i128)> {
     const LO: i128 = i128::MIN;
     const HI: i128 = i128::MAX;
-    let finite = |t: f64| (!t.is_nan()).then_some(t);
+    let not_nan = |t: f64| (!t.is_nan()).then_some(t);
     Some(match *predicate {
-        Predicate::Gt(t) => (int_bound(finite(t)?.floor()) + 1, HI),
-        Predicate::Ge(t) => (int_bound(finite(t)?.ceil()), HI),
-        Predicate::Lt(t) => (LO, int_bound(finite(t)?.ceil()) - 1),
-        Predicate::Le(t) => (LO, int_bound(finite(t)?.floor())),
-        Predicate::Between(a, b) => (int_bound(finite(a)?.ceil()), int_bound(finite(b)?.floor())),
+        Predicate::Gt(t) => (int_bound(not_nan(t)?.floor()) + 1, HI),
+        Predicate::Ge(t) => (int_bound(not_nan(t)?.ceil()), HI),
+        Predicate::Lt(t) => (LO, int_bound(not_nan(t)?.ceil()) - 1),
+        Predicate::Le(t) => (LO, int_bound(not_nan(t)?.floor())),
+        Predicate::Between(a, b) => (
+            int_bound(not_nan(a)?.ceil()),
+            int_bound(not_nan(b)?.floor()),
+        ),
         Predicate::IntBetween(a, b) => (a, b),
         _ => unreachable!("not a comparison"),
     })

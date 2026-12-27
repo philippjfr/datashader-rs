@@ -25,12 +25,10 @@
 //! ```
 
 use super::GridIndex;
+#[cfg(feature = "parallel")]
+use super::PAR_MIN;
 use crate::selection::Selection;
 use crate::{check_len, Error, Float};
-
-/// Fewest rows for which `apply` and `to_sorted` use rayon's pool.
-#[cfg(feature = "parallel")]
-const PAR_MIN: usize = 1 << 16;
 
 /// A permutation of rows `0..len`: sorted row `i` is original row `order()[i]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,13 +214,7 @@ mod tests {
     use crate::index::{words_for, Polygon};
 
     fn points(n: usize, seed: u64) -> (Vec<f64>, Vec<f64>) {
-        let mut s = seed;
-        let mut next = || {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (s >> 11) as f64 / (1u64 << 53) as f64
-        };
+        let mut next = crate::test_rng::lcg(seed);
         let mut x = Vec::with_capacity(n);
         let mut y = Vec::with_capacity(n);
         for i in 0..n {
@@ -249,14 +241,12 @@ mod tests {
         assert!(xs[xs.len() - nan..].iter().all(|v| v.is_nan()));
         let tail = &order.order()[xs.len() - nan..];
         assert!(tail.windows(2).all(|w| w[0] < w[1]));
-        assert_eq!(order.restore(&xs).unwrap().len(), x.len());
         let back = order.restore(&order.apply(&y).unwrap()).unwrap();
         assert_eq!(back, y);
     }
 
-    #[test]
-    fn index_over_sorted_rows_is_the_identity() {
-        let (x, y) = points(50_000, 2);
+    fn morton_is_idempotent(n: usize, seed: u64) -> (Vec<f64>, RowOrder) {
+        let (x, y) = points(n, seed);
         let order = RowOrder::morton(&x, &y).unwrap();
         let (xs, ys) = (order.apply(&x).unwrap(), order.apply(&y).unwrap());
         let again = RowOrder::morton(&xs, &ys).unwrap();
@@ -265,20 +255,18 @@ mod tests {
             .iter()
             .enumerate()
             .all(|(i, &j)| i == j as usize));
+        (x, order)
+    }
+
+    #[test]
+    fn index_over_sorted_rows_is_the_identity() {
+        morton_is_idempotent(50_000, 2);
     }
 
     /// Above the parallel thresholds of `GridIndex::new`, `apply` and `to_sorted`.
     #[test]
     fn parallel_paths_match() {
-        let (x, y) = points(600_000, 4);
-        let order = RowOrder::morton(&x, &y).unwrap();
-        let (xs, ys) = (order.apply(&x).unwrap(), order.apply(&y).unwrap());
-        let again = RowOrder::morton(&xs, &ys).unwrap();
-        assert!(again
-            .order()
-            .iter()
-            .enumerate()
-            .all(|(i, &j)| i == j as usize));
+        let (x, order) = morton_is_idempotent(600_000, 4);
         let rows: Vec<u32> = (0..x.len() as u32).filter(|i| i % 3 == 0).collect();
         let original = Selection::from_indices(x.len(), &rows).unwrap();
         let sorted = order.to_sorted(&original).unwrap();

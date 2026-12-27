@@ -140,7 +140,7 @@ def test_without_unlocked_the_pending_write_holds_the_document_lock(browser, app
 )
 def test_the_plot_unlocks_only_from_panel_1_11(monkeypatch, version, supported):
     pn = pytest.importorskip("panel")
-    from datashader_bokeh.holoviews import _panel_unlocked, _PanelUnlocked
+    from datashader_bokeh._unlocked import _panel_unlocked, _PanelUnlocked
 
     monkeypatch.setattr(pn, "__version__", version)
     unlocked = _panel_unlocked()

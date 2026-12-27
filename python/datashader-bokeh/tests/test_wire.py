@@ -2,12 +2,13 @@
 
 import json
 import struct
+import zlib
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from datashader_bokeh import DatashaderRenderer
+from datashader_bokeh import DatashaderRenderer, wire
 from datashader_bokeh.wire import (
     DELTA,
     HEADER,
@@ -37,7 +38,7 @@ def test_round_trip(agg, shape, dtype, size, codec, filters):
     if codec == "zstd" and not has_zstd():
         pytest.skip("zstd encoder not available")
     if filters & DELTA and not agg.startswith("count"):
-        filters = SHUFFLE
+        pytest.skip("delta filter is only defined for count reductions")
     rng = np.random.default_rng(0)
     arr = rng.integers(0, 100, shape).astype(np.uint32 if agg.startswith("count") else np.float64)
     if not agg.startswith("count"):
@@ -171,7 +172,7 @@ def test_shared_fixtures(case):
     np.testing.assert_array_equal(arr, expected)
     if case["signbit"] is not None:
         assert np.signbit(arr).reshape(-1).tolist() == case["signbit"]
-    assert header["span"] == [np.nan if v is None else v for v in case["span"]] or case["span"] == [None, None]
+    np.testing.assert_array_equal(header["span"], np.array(case["span"], dtype=float))
     again = encode_aggregate(
         arr,
         header["agg"],
@@ -194,8 +195,6 @@ def test_shared_zstd_fixtures_stdlib(case, monkeypatch):
     """Python 3.14's compression.zstd, the fallback without datashader-rs, reads every zstd
     fixture (multi-frame ones included) and its frames decode back to the same values."""
     stdlib_zstd = pytest.importorskip("compression.zstd", reason="compression.zstd needs Python 3.14+")
-    import datashader_bokeh.wire as wire
-
     monkeypatch.setattr(wire, "_zstd_backend", lambda: ("stdlib", stdlib_zstd))
     test_shared_fixtures(case)
 
@@ -220,8 +219,6 @@ def _backends():
 @pytest.fixture(params=_backends())
 def zstd_backend(request, monkeypatch):
     """Forces one zstd backend in datashader_bokeh.wire."""
-    import datashader_bokeh.wire as wire
-
     monkeypatch.setattr(wire, "_zstd_backend", lambda: request.param)
     return request.param[0]
 
@@ -250,8 +247,6 @@ def _patched(buf, offset, fmt, value):
 def test_rejects_invalid_frames(codec, zstd_backend):
     """The checks of docs/aggregate-wire-format.md's Validation section, for each codec and
     zstd backend: the pure-numpy decoder rejects what datashader_rs rejects."""
-    import zlib
-
     counts = np.arange(1, 7, dtype=np.uint32).reshape(2, 3)
     buf = encode_aggregate(counts, "count", (0, 1), (0, 1), codec=codec)
     assert decode_aggregate(buf)[1].tolist() == counts.tolist()
@@ -357,8 +352,6 @@ def test_renderer_recompresses_unnegotiated_zstd_bytes(site, server_codec, codec
 def test_renderer_zstd_bytes_without_a_decoder(site, monkeypatch):
     """Without a zstd decoder in Python, unnegotiated zstd bytes are not sent: an answer raises a
     clear error and a preview is skipped."""
-    import datashader_bokeh.wire as wire
-
     monkeypatch.setattr(wire, "_zstd_backend", lambda: None)
     zbuf = (FIXTURES / "count_zstd.dsag").read_bytes()
     r = DatashaderRenderer(x="x", y="y", aggregation="server")

@@ -4,6 +4,7 @@ import logging
 import math
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import bokeh.palettes
@@ -33,10 +34,12 @@ from bokeh.events import LegendItemClick
 from bokeh.models import ColumnDataSource, CustomJS, GlyphRenderer, LinearColorMapper, Renderer
 
 from .capabilities import Bandwidth, ClientCapabilities
+from .resolver import CATEGORICAL_REDUCTIONS, CLIENT_MAX_CATEGORIES
 from .selection import (
     MAX_LEN,
     MAX_VERTICES,
     _bools,
+    _check_view,
     _selection_rows,
     check_cell_request,
     check_hover_request,
@@ -49,9 +52,11 @@ from .selection import (
 from .wire import CODECS, color_sums, encode_aggregate, has_zstd, read_header, sums_need_counts, to_deflate, with_id
 
 #: Most categories a ``count_cat`` aggregate may have (datashader-js's limit).
-MAX_CATEGORIES = 256
+MAX_CATEGORIES = CLIENT_MAX_CATEGORIES
 #: Largest width or height, in device pixels, of an aggregate request answered in server mode.
 MAX_REQUEST_PX = 16384
+#: Fields of an aggregate request that must match the renderer for it to be answered.
+_REQUEST_KEYS = ("agg", "values", "category", "categories")
 
 #: Transfers smaller than this are dominated by latency and are not used for the throughput.
 MIN_TRANSFER_BYTES = 64 * 1024
@@ -593,6 +598,19 @@ class DatashaderRenderer(Renderer):
     # the renderers were added. HoloViews puts its tiles at "glyph", above any "image" renderer.
     level = Override(default="glyph")
 
+    # Class defaults so Bokeh's JSON deserialization (which skips __init__) sees the same initial state.
+    _aggregate_callback = None
+    _aggregate_background = False
+    _preview_callback = None
+    _unlocked = None
+    _overlay_callback = None
+    _overlay_base = None
+    _pending_base = None
+    _overlay_request = None
+    _selection_callback = None
+    _hover_callback = None
+    _cells_callback = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._attach_points()
@@ -600,7 +618,6 @@ class DatashaderRenderer(Renderer):
         self._answer_seconds = OrderedDict()
         self._request_times = OrderedDict()
         self._transfers = OrderedDict()
-        self._initialized = True
 
     # Not on_change: a Python callback makes every standalone output (save, file_html,
     # json_item) warn that Python callbacks cannot work there.
@@ -613,9 +630,9 @@ class DatashaderRenderer(Renderer):
         super().__setattr__(name, value)
         if previous and self.highlight_predicates is previous and self._overlay_request is None:
             self._update_overlay()
-        if name in ("category", "source") and getattr(self, "_initialized", False):
+        if name in ("category", "source") and self._initialized:
             self._encode_categories()
-        if name in ("points_renderer", "source") and getattr(self, "_initialized", False):
+        if name in ("points_renderer", "source") and self._initialized:
             self._attach_points()
 
     def _attach_points(self):
@@ -634,7 +651,7 @@ class DatashaderRenderer(Renderer):
     def _points_columns(self):
         """The columns the browser fills points_renderer's source with: those of ``source``, and
         the coordinate and category columns before a server-mode source has them."""
-        names = list(self.source.data) if self.source is not None else []
+        names = list(self.source.data)
         for name in (self.x, self.y, self.category):
             if name is not None and name not in names:
                 names.append(name)
@@ -847,7 +864,7 @@ class DatashaderRenderer(Renderer):
         self.selection_id = -1
 
     def _answer_selection(self, request):
-        callback = getattr(self, "_selection_callback", None)
+        callback = self._selection_callback
         if self.selection_policy == "geometry" or request is None or callback is None:
             return
         try:
@@ -859,8 +876,8 @@ class DatashaderRenderer(Renderer):
         result = callback(request)
         if result is None:
             return
+        raw = isinstance(result, bytes | bytearray | memoryview)
         if mode != "replace":
-            raw = isinstance(result, bytes | bytearray | memoryview)
             new = decode_selection(result, MAX_LEN) if raw else _bools(result)
             current = None
             if self.selection is not None:
@@ -875,10 +892,11 @@ class DatashaderRenderer(Renderer):
                     except ValueError:
                         current = None
             result = combine_selections(current, new, mode)
-        if hasattr(result, "encode") and not isinstance(result, bytes | bytearray | memoryview):
-            buf = result.encode()
-        elif isinstance(result, bytes | bytearray | memoryview):
+            raw = False
+        if raw:
             buf = bytes(result)
+        elif hasattr(result, "encode"):
+            buf = result.encode()
         else:
             buf = encode_selection(result)
         # selection_id last: its change tells the browser the answer arrived, also when the
@@ -887,13 +905,13 @@ class DatashaderRenderer(Renderer):
         self.selection_id = request["id"]
 
     def _answer_hover(self, request):
-        if isinstance(request, dict) and "cell" in request:
+        if request is not None and "cell" in request:
             self._answer_cell(request)
             return
-        callback = getattr(self, "_hover_callback", None)
+        callback = self._hover_callback
         if request is None or callback is None:
             return
-        tap = isinstance(request, dict) and request.get("tap") is True
+        tap = request.get("tap") is True
         try:
             request = check_hover_request(request, self.hover_columns)
         except ValueError as e:
@@ -907,7 +925,7 @@ class DatashaderRenderer(Renderer):
         self.hover_response = response
 
     def _answer_cell(self, request):
-        callback = getattr(self, "_cells_callback", None)
+        callback = self._cells_callback
         try:
             request = check_cell_request(request, MAX_REQUEST_PX)
         except ValueError as e:
@@ -919,40 +937,34 @@ class DatashaderRenderer(Renderer):
         counts = None if counts is None else [int(c) for c in np.asarray(counts).ravel()]
         self.hover_response = {"id": request["id"], "counts": counts}
 
+    @property
+    def _reduction_column(self):
+        """The column the renderer's reduction reads: ``category`` for categorical reductions, else ``values``."""
+        return self.category if self.agg in CATEGORICAL_REDUCTIONS else self.values
+
     def refresh(self):
         """Answers the last aggregate request again, after the server's data changed."""
         if self.aggregate_request is not None:
             self._answer(self.aggregate_request)
 
+    def _refresh_if_current(self):
+        """Answers the last aggregate request again if its reduction and columns still match."""
+        last = self.aggregate_request
+        if last is not None and all(last.get(k) == getattr(self, k) for k in _REQUEST_KEYS):
+            self.refresh()
+
     def _checked_request(self, request):
         """The browser's request rebuilt from checked fields, or None if it is invalid."""
         try:
-            rid = request["id"]
-            width, height = request["width"], request["height"]
-            ranges = [[float(v) for v in request[k]] for k in ("x_range", "y_range")]
-            mine = {k: getattr(self, k) for k in ("agg", "values", "category", "categories")}
-            ok = (
-                isinstance(rid, int)
-                and 0 <= rid < 2**53
-                and all(isinstance(n, int) and 0 < n <= MAX_REQUEST_PX for n in (width, height))
-                and all(len(r) == 2 and r[0] != r[1] and all(map(math.isfinite, r)) for r in ranges)
-                and all(request.get(k) == v for k, v in mine.items())
-            )
+            view = _check_view(request, MAX_REQUEST_PX)
+            mine = {k: getattr(self, k) for k in _REQUEST_KEYS}
+            if not all(request.get(k) == v for k, v in mine.items()):
+                raise ValueError("request options do not match renderer")
         except (KeyError, TypeError, ValueError):
-            ok = False
-        if not ok:
             log.warning("DatashaderRenderer: ignoring an invalid aggregate request %r", request)
             return None
-        column = mine["category"] if mine["agg"] in ("count_cat", "entropy", "purity") else mine["values"]
-        checked = {
-            "id": rid,
-            "x_range": ranges[0],
-            "y_range": ranges[1],
-            "width": width,
-            "height": height,
-            **mine,
-            "column": column,
-        }
+        width, height = view["width"], view["height"]
+        checked = {**view, **mine, "column": self._reduction_column}
         ncat = len(mine["categories"] or ())
         # A legend change must be answerable locally, even with many categories.
         summary = request.get("summary") if self.highlight_predicates is None else None
@@ -975,7 +987,7 @@ class DatashaderRenderer(Renderer):
         checked["codecs"] = codecs
         bpp = frame_bytes_per_pixel(mine["agg"], ncat, checked.get("summary"))
         if self.histogram:
-            if height != 1 or ranges[0][0] >= ranges[0][1] or "summary" in checked:
+            if height != 1 or view["x_range"][0] >= view["x_range"][1] or "summary" in checked:
                 return None
             if mine["values"] is not None:
                 bpp = 16 * max(ncat, 1)  # float64 counts and sums per bin
@@ -1006,14 +1018,14 @@ class DatashaderRenderer(Renderer):
         )
         if not ok:
             return False
-        if request.get("hover") and getattr(self, "_cells_callback", None) is None:
+        if request.get("hover") and self._cells_callback is None:
             return False
         return uses_color_sums(
             ncat, width, height, self.max_server_pixels, self.max_server_bytes, self.server_color_sum_categories
         )
 
     def _answer(self, request):
-        callback = getattr(self, "_aggregate_callback", None)
+        callback = self._aggregate_callback
         if request is None or callback is None:
             return
         received = time.perf_counter()
@@ -1027,7 +1039,7 @@ class DatashaderRenderer(Renderer):
         self._request_times[request["id"]] = received
         while len(self._request_times) > 4 * TRANSFER_SAMPLES:
             self._request_times.popitem(last=False)
-        preview = getattr(self, "_preview_callback", None)
+        preview = self._preview_callback
         if preview is not None:
             buf = preview(request)
             if buf is not None:
@@ -1042,7 +1054,7 @@ class DatashaderRenderer(Renderer):
                     self._set_frame(request["id"], buf)
                 self.stage_counts["previews"] += 1
         doc = self.document
-        if getattr(self, "_aggregate_background", False) and doc is not None and doc.session_context is not None:
+        if self._aggregate_background and doc is not None and doc.session_context is not None:
             self._queue_answer(doc, request, callback)
             return
         t0 = time.perf_counter()
@@ -1142,7 +1154,7 @@ class DatashaderRenderer(Renderer):
 
     def _answered(self, request):
         # An unlocked write can finish after the next base has already queued.
-        if getattr(self, "_overlay_callback", None) is not None and request is self._pending_base:
+        if self._overlay_callback is not None and request is self._pending_base:
             self._overlay_base = request
             self._update_overlay()
         for callback in getattr(self, "_answered_callbacks", ()):
@@ -1176,8 +1188,6 @@ class DatashaderRenderer(Renderer):
         (request, callback), state["waiting"] = state["waiting"], None
         state["busy"] = True
         if state["pool"] is None:
-            from concurrent.futures import ThreadPoolExecutor
-
             state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-aggregate")
 
         def done(result, seconds):
@@ -1197,14 +1207,8 @@ class DatashaderRenderer(Renderer):
                 if buf is None:
                     self._answered(request)
                     return
-                # The answer time goes out in a callback of its own and the frame in the next
-                # one, so that the browser gets it in a message of its own even where the
-                # session combines the changes of one callback into one message, as Panel's
-                # does: its arrival then times the frame's start without the round trip. With
-                # unlocked it is also set outside the lock, or a write in flight on the socket
-                # (another plot's frame, a preview) would hold the lock until it ends. Panel then
-                # queues it, and it goes out with the frame in one message, which the browser
-                # times from the round trip.
+                # Send aggregate_timing in its own callback before the frame (see aggregate_timing);
+                # running inside unlocked avoids waiting on another write in flight on the socket.
                 unlocked = self._unlocked_factory(doc)
                 with unlocked() if unlocked is not None else nullcontext():
                     self._set_timing(request.get("id"))
@@ -1265,7 +1269,7 @@ class DatashaderRenderer(Renderer):
 
     def _unlocked_factory(self, doc):
         """``unlocked`` (see :meth:`on_aggregate_request`) if it applies to ``doc``, else None."""
-        unlocked = getattr(self, "_unlocked", None)
+        unlocked = self._unlocked
         if unlocked is None or doc is None or doc.session_context is None:
             return None
         if self._callbacks.get("aggregate_response"):
@@ -1334,7 +1338,7 @@ class DatashaderRenderer(Renderer):
     def _encode_categories(self):
         """Replace a string or categorical ``category`` column in the source by int codes."""
         source, name = self.source, self.category
-        if source is None or name is None or name not in source.data:
+        if name is None or name not in source.data:
             return
         col = source.data[name]
         if np.asarray(col).dtype.kind in "iu" and getattr(col, "cat", None) is None:

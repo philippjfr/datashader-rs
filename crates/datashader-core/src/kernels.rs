@@ -34,8 +34,7 @@ pub(crate) fn for_each_pixel<T: Float>(
     ay: &Axis,
     mut f: impl FnMut(usize, usize, usize),
 ) {
-    // Two copies of the loop, so that the default float64 rule has no per-point branch on
-    // the axis kind.
+    // Separate loops per axis kind, so that the default float64 rule has no per-point branch.
     if !ax.is_browser() && !ay.is_browser() {
         for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
             if let (Some(px), Some(py)) = (ax.exact_pixel(x.to_f64()), ay.exact_pixel(y.to_f64())) {
@@ -133,7 +132,7 @@ fn grid<L: Layout, T: Float>(
     // With a single grid, waking the pool for it and for a parallel finish only adds latency.
     let parallel = parallel && grid_count(xs.len(), cells) > 1;
     #[cfg(feature = "parallel")]
-    let mut grids: Vec<L> = if parallel {
+    let grids: Vec<L> = if parallel {
         chunks(xs.len(), cells)
             .into_par_iter()
             .map(|r| accumulate(&xs[r.clone()], &ys[r.clone()], vs.map(|v| &v[r]), ax, ay))
@@ -142,10 +141,7 @@ fn grid<L: Layout, T: Float>(
         vec![accumulate(xs, ys, vs, ax, ay)]
     };
     #[cfg(not(feature = "parallel"))]
-    let mut grids: Vec<L> = vec![accumulate(xs, ys, vs, ax, ay)];
-    if grids.is_empty() {
-        grids.push(L::new(cells));
-    }
+    let grids: Vec<L> = vec![accumulate(xs, ys, vs, ax, ay)];
     <L::Out as Element>::wrap(L::finish(grids, cells, parallel))
 }
 
@@ -161,7 +157,7 @@ fn tiled<L: Layout, T: Float>(
     let out = if parallel {
         run()
     } else {
-        // A single-thread pool measures the binning overhead without parallelism.
+        // Keep the rayon-based tiled pipeline off the global pool when serial execution was asked.
         rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
@@ -275,7 +271,7 @@ pub(crate) fn count_cat<T: Float>(
                 a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
                 a
             })
-            .unwrap_or_else(|| vec![0; ax.n * ay.n * ncat]));
+            .expect("grid_count > 1 yields at least one chunk"));
     }
     let _ = (parallel, strategy);
     Ok(accumulate_cat(xs, ys, codes, ncat, ax, ay))

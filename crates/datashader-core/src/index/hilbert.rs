@@ -34,10 +34,13 @@
 //! # Ok::<(), datashader_core::Error>(())
 //! ```
 
-use std::collections::BinaryHeap;
-
 use super::region::rect_dist2;
-use super::{extent_of, set_bit, words_for, Circle, Coverage, Polygon, Rect, Region};
+#[cfg(feature = "parallel")]
+use super::PAR_MIN;
+use super::{
+    check_max_points, check_words, extent_of, nearest_search, set_bit, Circle, Coverage, Polygon,
+    Rect, Region,
+};
 use crate::{check_len, Error, Float};
 
 /// Bits per axis of the curve points are sorted by.
@@ -48,10 +51,6 @@ const MAX_LEVEL: u32 = 12;
 
 /// Cells of a boundary node with this many points or fewer are tested rather than split.
 const LEAF_POINTS: u32 = 64;
-
-/// Fewest rows for which the curve and the order are computed on rayon's pool.
-#[cfg(feature = "parallel")]
-const PAR_MIN: usize = 1 << 16;
 
 /// Distance of cell `(x, y)` along the Hilbert curve over a `2^order` by `2^order` grid.
 ///
@@ -423,11 +422,7 @@ impl HilbertIndex {
             )));
         }
         let len = x.len();
-        if len >= u32::MAX as usize {
-            return Err(Error::InvalidQuery(format!(
-                "the index holds fewer than 2^32 - 1 points, got {len}"
-            )));
-        }
+        check_max_points(len)?;
         let curve = HilbertCurve::of(x, y)?;
         let shift = 2 * (HILBERT_BITS - level);
         let key = |(xi, yi): (&T, &T)| {
@@ -623,8 +618,9 @@ impl HilbertIndex {
         }
     }
 
-    /// Ranges in row order; adjacent ranges of the same kind are merged.
-    fn collect<R: Region + ?Sized>(&self, region: &R) -> Vec<RowRange> {
+    /// Row ranges, in row order, that hold every point in `region`; ranges with
+    /// `inside` hold no other point. Adjacent ranges of the same kind are merged.
+    pub fn ranges<R: Region + ?Sized>(&self, region: &R) -> Vec<RowRange> {
         let mut out = Vec::new();
         if self.indexed() == 0
             || region
@@ -653,18 +649,12 @@ impl HilbertIndex {
         merged
     }
 
-    /// Row ranges, in row order, that hold every point in `region`; ranges with
-    /// `inside` hold no other point. Adjacent ranges of the same kind are merged.
-    pub fn ranges<R: Region + ?Sized>(&self, region: &R) -> Vec<RowRange> {
-        self.collect(region)
-    }
-
     /// Fewest row ranges, in row order, that hold every point in `region`, found without
     /// testing a point: a superset of the points in the region, for consumers that filter
     /// by position anyway (an aggregation bins out the points outside its view).
     pub fn cover<R: Region + ?Sized>(&self, region: &R) -> Vec<RowRange> {
         let mut merged: Vec<RowRange> = Vec::new();
-        for r in self.collect(region) {
+        for r in self.ranges(region) {
             match merged.last_mut() {
                 Some(m) if m.end == r.start => {
                     m.end = r.end;
@@ -690,7 +680,7 @@ impl HilbertIndex {
     ) -> Result<Vec<u32>, Error> {
         self.check(x, y)?;
         let mut rows = Vec::new();
-        for r in self.collect(region) {
+        for r in self.ranges(region) {
             if r.inside {
                 rows.extend(r.start..r.end);
             } else {
@@ -715,7 +705,7 @@ impl HilbertIndex {
     ) -> Result<usize, Error> {
         self.check(x, y)?;
         let limit = limit.unwrap_or(usize::MAX);
-        let ranges = self.collect(region);
+        let ranges = self.ranges(region);
         let mut count: usize = ranges.iter().filter(|r| r.inside).map(|r| r.len()).sum();
         for r in ranges.iter().filter(|r| !r.inside) {
             if count > limit {
@@ -738,14 +728,8 @@ impl HilbertIndex {
         words: &mut [u64],
     ) -> Result<usize, Error> {
         self.check(x, y)?;
-        if words.len() < words_for(self.len) {
-            return Err(Error::LengthMismatch {
-                name: "words",
-                len: words.len(),
-                expected: words_for(self.len),
-            });
-        }
-        let ranges = self.collect(region);
+        check_words(words, self.len)?;
+        let ranges = self.ranges(region);
         // `words` starts at row `base`, a multiple of 64; `r` is in absolute rows.
         let test = |words: &mut [u64], r: &RowRange, base: u32| -> usize {
             if r.inside {
@@ -764,7 +748,7 @@ impl HilbertIndex {
         #[cfg(feature = "parallel")]
         {
             let work: usize = ranges.iter().map(|r| r.len()).sum();
-            if work >= 1 << 20 && rayon::current_num_threads() > 1 {
+            if super::use_pool(work, super::PAR_QUERY_WORK) {
                 return Ok(self.select_par(&ranges, words, test));
             }
         }
@@ -783,7 +767,7 @@ impl HilbertIndex {
         use rayon::prelude::*;
         let stripe_words = 1usize << 12;
         let stripe = (stripe_words * 64) as u32;
-        let words = &mut words[..words_for(self.len)];
+        let words = &mut words[..super::words_for(self.len)];
         words
             .par_chunks_mut(stripe_words)
             .enumerate()
@@ -854,63 +838,36 @@ impl HilbertIndex {
         max_dist: Option<f64>,
     ) -> Result<Vec<u32>, Error> {
         self.check(x, y)?;
-        if !(px.is_finite() && py.is_finite()) || max_dist.is_some_and(|d| d.is_nan() || d < 0.0) {
-            return Err(Error::InvalidQuery(
-                "nearest needs a finite point and max_dist >= 0".into(),
-            ));
-        }
-        let limit = max_dist.map_or(f64::INFINITY, |d| d * d);
-        if k == 0 || self.indexed() == 0 {
-            return Ok(Vec::new());
-        }
-        let k = k.min(self.indexed());
-        let mut best: BinaryHeap<super::Near> = BinaryHeap::with_capacity(k + 1);
-        let mut nodes = BinaryHeap::new();
-        nodes.push(std::cmp::Reverse(NearNode {
-            d2: 0.0,
-            node: Node {
+        nearest_search(
+            x,
+            y,
+            self.indexed(),
+            px,
+            py,
+            k,
+            max_dist,
+            Node {
                 level: 0,
                 cx: 0,
                 cy: 0,
             },
-        }));
-        while let Some(std::cmp::Reverse(NearNode { d2, node })) = nodes.pop() {
-            if d2 > limit || (best.len() == k && d2 > best.peek().unwrap().d2) {
-                break;
-            }
-            let (lo, hi) = self.node_rows(node);
-            if node.level == self.level || hi - lo <= LEAF_POINTS {
-                for i in lo..hi {
-                    let (dx, dy) = (x[i as usize].to_f64() - px, y[i as usize].to_f64() - py);
-                    let cand = super::Near {
-                        d2: dx * dx + dy * dy,
-                        row: i,
-                    };
-                    if cand.d2 > limit {
-                        continue;
+            |node, push_row, push_child| {
+                let (lo, hi) = self.node_rows(node);
+                if node.level == self.level || hi - lo <= LEAF_POINTS {
+                    for i in lo..hi {
+                        push_row(i);
                     }
-                    if best.len() < k {
-                        best.push(cand);
-                    } else if cand < *best.peek().unwrap() {
-                        best.pop();
-                        best.push(cand);
+                    return;
+                }
+                for c in Self::children(node) {
+                    let (lo, hi) = self.node_rows(c);
+                    if lo < hi {
+                        let (d2, _) = rect_dist2(&self.node_rect(c), px, py);
+                        push_child(d2, c);
                     }
                 }
-                continue;
-            }
-            for c in Self::children(node) {
-                let (lo, hi) = self.node_rows(c);
-                if lo < hi {
-                    let (d2, _) = rect_dist2(&self.node_rect(c), px, py);
-                    nodes.push(std::cmp::Reverse(NearNode { d2, node: c }));
-                }
-            }
-        }
-        let mut rows = vec![0u32; best.len()];
-        for slot in rows.iter_mut().rev() {
-            *slot = best.pop().unwrap().row;
-        }
-        Ok(rows)
+            },
+        )
     }
 }
 
@@ -932,43 +889,14 @@ fn set_run(words: &mut [u64], start: u32, end: u32) {
     words[wb] |= hi;
 }
 
-#[derive(Clone, Copy, Debug)]
-struct NearNode {
-    d2: f64,
-    node: Node,
-}
-
-impl PartialEq for NearNode {
-    fn eq(&self, other: &Self) -> bool {
-        self.d2 == other.d2
-    }
-}
-impl Eq for NearNode {}
-impl PartialOrd for NearNode {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for NearNode {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.d2.total_cmp(&other.d2)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{GridIndex, RowOrder};
+    use crate::index::{words_for, GridIndex, RowOrder};
     use crate::selection::Selection;
 
     fn points(n: usize, seed: u64) -> (Vec<f64>, Vec<f64>) {
-        let mut s = seed;
-        let mut next = || {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (s >> 11) as f64 / (1u64 << 53) as f64
-        };
+        let mut next = crate::test_rng::lcg(seed);
         let mut x = Vec::with_capacity(n);
         let mut y = Vec::with_capacity(n);
         for i in 0..n {

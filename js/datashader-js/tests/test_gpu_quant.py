@@ -3,8 +3,12 @@ dequantized offsets with datashader-core, and refined deep-zoom views against a 
 WebGPU upload with the same origin."""
 
 import numpy as np
+import pytest
 
+from browser_utils import quantize
 from conftest import enable_wasm, enable_worker, evaluate_with_columns
+
+pytestmark = pytest.mark.gpu
 
 AGGS = ["count", "sum", "mean", "min", "max", "count_cat", "predominance", "entropy_count"]
 
@@ -104,33 +108,6 @@ RUN = (
   }
 }"""
 )
-
-
-def quantize(x, y):
-    """datashader-core's quantize: codes over the finite extent, steps with 8 significant bits."""
-
-    def step(extent):
-        s = np.float32(extent / 65534)
-        b = s.view(np.uint32)
-        if b & 0xFFFF:
-            b = np.uint32((b | 0xFFFF) + 1)
-        s = b.view(np.float32)
-        while float(s) * 65534 < extent:
-            s = (s.view(np.uint32) + np.uint32(0x10000)).view(np.float32)
-        return float(s)
-
-    def codes(v):
-        ok = np.isfinite(v)
-        o = float(v[ok].min())
-        s = step(float(v[ok].max()) - o)
-        q = np.clip(np.round((v - o) / s), 0, 65534)
-        return np.where(ok, q, 65535).astype(np.uint32), o, s
-
-    qx, ox, sx = codes(x)
-    qy, oy, sy = codes(y)
-    missing = (qx == 65535) | (qy == 65535)
-    packed = np.where(missing, np.uint32(0xFFFFFFFF), qx | (qy << np.uint32(16)))
-    return packed.astype(np.uint32), (ox, oy), (sx, sy)
 
 
 def columns(n, seed):

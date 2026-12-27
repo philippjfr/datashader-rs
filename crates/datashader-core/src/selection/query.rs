@@ -277,9 +277,11 @@ impl Query {
         parallel: bool,
     ) -> Result<Selection, Error> {
         let n = source.len();
-        let limit = |s: Selection| match within {
-            Some(w) => s.and(w),
-            None => s,
+        let limit = |mut s: Selection| {
+            if let Some(w) = within {
+                s.and_assign(w);
+            }
+            s
         };
         Ok(match self {
             Self::All => within.cloned().unwrap_or_else(|| Selection::full(n)),

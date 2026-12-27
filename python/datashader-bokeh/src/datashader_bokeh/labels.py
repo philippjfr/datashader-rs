@@ -1,8 +1,9 @@
 """Cluster labels over the points of a DatashaderRenderer."""
 
 import logging
-import math
+from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 from bokeh.core.properties import (
     Any,
     Bool,
@@ -22,6 +23,7 @@ from bokeh.core.properties import (
 from bokeh.models import Renderer
 
 from .renderer import DatashaderRenderer, categorical_codes
+from .selection import _check_view, _finite
 
 log = logging.getLogger(__name__)
 
@@ -173,32 +175,18 @@ class DatashaderLabels(Renderer):
     def _checked_label_request(self, request):
         """The request's fields with this model's options, or None if it is invalid."""
         try:
-            rid = request["id"]
-            width, height = request["width"], request["height"]
-            ranges = [[float(v) for v in request[k]] for k in ("x_range", "y_range")]
-            previous = [[float(v) for v in p] for p in request.get("previous") or ()]
-            ok = (
-                isinstance(rid, int)
-                and 0 <= rid < 2**53
-                and all(isinstance(n, int) and 0 < n <= MAX_LABEL_CELLS for n in (width, height))
-                and all(len(r) == 2 and r[0] != r[1] and all(map(math.isfinite, r)) for r in ranges)
-                and len(previous) <= MAX_PREVIOUS
-                and all(len(p) == 4 and all(map(math.isfinite, p)) for p in previous)
-            )
+            view = _check_view(request, MAX_LABEL_CELLS)
+            previous = [[_finite(v) for v in p] for p in request.get("previous") or ()]
+            if len(previous) > MAX_PREVIOUS or any(len(p) != 4 for p in previous):
+                raise ValueError("invalid previous anchors")
         except (KeyError, TypeError, ValueError):
-            ok = False
-        if not ok:
             log.warning("DatashaderLabels: ignoring an invalid label request %r", request)
             return None
         by = self.by if self.by is not None else self.points.category
         if by is None:
             return None
         return {
-            "id": rid,
-            "x_range": ranges[0],
-            "y_range": ranges[1],
-            "width": width,
-            "height": height,
+            **view,
             "previous": previous,
             "by": by,
             "fine_by": self.fine_by,
@@ -246,8 +234,6 @@ class DatashaderLabels(Renderer):
         job, state["waiting"] = state["waiting"], None
         state["busy"] = True
         if state["pool"] is None:
-            from concurrent.futures import ThreadPoolExecutor
-
             state["pool"] = ThreadPoolExecutor(1, thread_name_prefix="datashader-labels")
         # Taken here on the session thread: a worker must not fill the cache of data served after
         # its job was queued with parents of the old codes.
@@ -279,8 +265,6 @@ class DatashaderLabels(Renderer):
 
     def _encode(self):
         """Replace string or categorical label columns in the source by int codes."""
-        import numpy as np
-
         points = self.points
         if points is None or points.source is None:
             return
@@ -301,7 +285,6 @@ def label_anchors(job, counts, codes=None, parents_cache=None):
     """The anchors of one checked label request as lists, in data coordinates, from the count
     grids ``counts(column, request)`` returns: as datashader-js ``labelAnchors`` computes them
     in the browser from its own grid of the view."""
-    import numpy as np
     from datashader_rs import cluster_label_anchors, label_parents
 
     request = {k: job[k] for k in ("x_range", "y_range", "width", "height")}

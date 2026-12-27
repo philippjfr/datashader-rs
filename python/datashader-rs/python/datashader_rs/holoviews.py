@@ -15,6 +15,7 @@ from .downsample import lttb, m4, minmax, minmax_lttb
 
 __all__ = ["accelerated", "is_registered", "register", "unregister"]
 
+_ALGORITHMS = ("lttb", "minmax", "m4", "minmax-lttb")
 _originals: dict = {}
 
 
@@ -37,7 +38,6 @@ def _make_wrapper(name, fallback):
                 return minmax_lttb(x, y, n_out, minmax_ratio=kwargs.get("minmax_ratio", 4), parallel=parallel)
         except (TypeError, ValueError):
             return fallback(x, y, n_out, parallel=parallel, **kwargs)
-        return fallback(x, y, n_out, parallel=parallel, **kwargs)
 
     _wrapped._datashader_rs = True
     return _wrapped
@@ -49,7 +49,7 @@ def register():
     Idempotent. The original implementations are kept and restored by ``unregister()``.
     """
     algs = _algorithms()
-    for name in ("lttb", "minmax", "m4", "minmax-lttb"):
+    for name in _ALGORITHMS:
         if name not in algs:
             continue
         if getattr(algs[name], "_datashader_rs", False):
@@ -69,7 +69,7 @@ def unregister():
 def is_registered() -> bool:
     """Whether ``register()`` is in effect."""
     algs = _algorithms()
-    return any(getattr(algs.get(name), "_datashader_rs", False) for name in ("lttb", "minmax", "m4", "minmax-lttb"))
+    return any(getattr(algs.get(name), "_datashader_rs", False) for name in _ALGORITHMS)
 
 
 @contextlib.contextmanager

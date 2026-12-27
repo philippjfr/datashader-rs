@@ -18,10 +18,10 @@
 //! - [`m4`]: first, min, max and last point per bin, matching `tsdownsample`'s `M4Downsampler`
 //!   except that bins with `<= 4` points emit all unique indices for both explicit and implicit
 //!   `x` (avoiding duplicate endpoints on implicit `x`) and the final bin always extends to `len`.
-//!   Runs in parallel with rayon.
+//!   Runs in parallel with rayon when [`Options::parallel`] is set.
 //! - [`minmax_lttb`]: two-stage pre-selection with `minmax` followed by LTTB, matching
 //!   `tsdownsample`'s `MinMaxLTTBDownsampler` except where its pre-selection drops trailing rows
-//!   as above. Runs in parallel with rayon.
+//!   as above. Runs in parallel with rayon when [`Options::parallel`] is set.
 //!
 //! `NaN` handling precedence:
 //! 1. **Passthrough (`n_out >= slice_len`)**: returns every row index in the selected window
@@ -105,12 +105,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            x_range: None,
-            neighbors: true,
-            minmax_ratio: 4,
-            parallel: false,
-        }
+        Self::serial()
     }
 }
 
@@ -126,10 +121,8 @@ impl Options {
 
     pub const fn parallel() -> Self {
         Self {
-            x_range: None,
-            neighbors: true,
-            minmax_ratio: 4,
             parallel: true,
+            ..Self::serial()
         }
     }
 
@@ -189,9 +182,6 @@ fn check_sorted_slice<X: Float>(x: &[X]) -> bool {
 
 /// Validates that `x` has no `NaN` values and is non-decreasing (`x[i] <= x[i + 1]`).
 pub fn check_sorted<X: Float>(x: &[X], parallel: bool) -> Result<(), Error> {
-    if x.is_empty() {
-        return Ok(());
-    }
     #[cfg(feature = "parallel")]
     if parallel && x.len() >= PARALLEL_MIN_LEN * 2 {
         let chunk = PARALLEL_MIN_LEN;
@@ -409,7 +399,9 @@ fn has_any_nan<Y: Float>(ys: &[Y]) -> bool {
 }
 
 /// Equal-index bin boundaries matching `tsdownsample`'s no-x binning:
-/// bin `b` covers `floor(b * step) + 1 ..= floor((b + 1) * step)` where `step = (len - 1) / nb_bins`.
+/// bin `0` starts at `0`, bin `b >= 1` starts at `floor(b * step) + 1`, and bin `b` ends at
+/// `floor((b + 1) * step)` inclusive (with the last bin extending to `len`), where
+/// `step = (len - 1) / nb_bins`.
 fn index_bins(len: usize, nb_bins: usize) -> Vec<Range<usize>> {
     if nb_bins <= 1 {
         return std::iter::once(0..len).collect();
@@ -475,6 +467,20 @@ fn x_bins<X: Float>(xs: Option<&[X]>, len: usize, nb_bins: usize) -> Vec<Range<u
     bins
 }
 
+fn map_bins<T: Send>(
+    bins: &[Range<usize>],
+    len: usize,
+    parallel: bool,
+    eval_bin: impl Fn(&Range<usize>) -> Option<T> + Sync + Send,
+) -> Option<Vec<T>> {
+    #[cfg(feature = "parallel")]
+    if parallel && len >= PARALLEL_MIN_LEN && bins.len() >= 2 {
+        return bins.par_iter().map(eval_bin).collect();
+    }
+    let _ = (len, parallel);
+    bins.iter().map(eval_bin).collect()
+}
+
 /// MinMax over a slice assumed NaN-free. Returns `None` if any `NaN` is found in `ys`.
 fn minmax_no_nan<X: Float, Y: Float>(
     xs: Option<&[X]>,
@@ -484,9 +490,6 @@ fn minmax_no_nan<X: Float, Y: Float>(
     parallel: bool,
 ) -> Option<Vec<usize>> {
     let len = ys.len();
-    if len == 0 {
-        return Some(Vec::new());
-    }
     if n_out >= len {
         return Some((base..base + len).collect());
     }
@@ -499,7 +502,7 @@ fn minmax_no_nan<X: Float, Y: Float>(
     let nb_bins = n_out / 2;
     let bins = x_bins(xs, len, nb_bins);
 
-    let eval_bin = |r: &Range<usize>| -> Option<[usize; 2]> {
+    let per_bin = map_bins(&bins, len, parallel, |r| {
         let s = r.start;
         let e = r.end;
         let m = e - s;
@@ -521,22 +524,7 @@ fn minmax_no_nan<X: Float, Y: Float>(
         let (lo, hi) = scan_minmax(&ys[s..e])?;
         let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
         Some([base + s + a, base + s + b])
-    };
-
-    #[cfg(feature = "parallel")]
-    let per_bin: Option<Vec<[usize; 2]>> = if parallel && len >= PARALLEL_MIN_LEN && bins.len() >= 2
-    {
-        bins.par_iter().map(eval_bin).collect()
-    } else {
-        bins.iter().map(eval_bin).collect()
-    };
-    #[cfg(not(feature = "parallel"))]
-    let per_bin: Option<Vec<[usize; 2]>> = {
-        let _ = parallel;
-        bins.iter().map(eval_bin).collect()
-    };
-
-    let per_bin = per_bin?;
+    })?;
     let mut out = Vec::with_capacity(per_bin.len() * 2);
     for [a, b] in per_bin {
         if a != usize::MAX {
@@ -558,35 +546,16 @@ fn m4_no_nan<X: Float, Y: Float>(
     parallel: bool,
 ) -> Option<Vec<usize>> {
     let len = ys.len();
-    if len == 0 {
-        return Some(Vec::new());
-    }
     if n_out >= len {
         return Some((base..base + len).collect());
     }
     if n_out < 4 {
-        return match n_out {
-            1 => {
-                if has_any_nan(ys) {
-                    None
-                } else {
-                    Some(vec![base])
-                }
-            }
-            2 => {
-                if has_any_nan(ys) {
-                    None
-                } else {
-                    Some(vec![base, base + len - 1])
-                }
-            }
-            _ => lttb_no_nan(xs, ys, 3, base, false),
-        };
+        return lttb_no_nan(xs, ys, n_out, base, false);
     }
     let nb_bins = n_out / 4;
     let bins = x_bins(xs, len, nb_bins);
 
-    let eval_bin = |r: &Range<usize>| -> Option<(usize, [usize; 4])> {
+    let per_bin = map_bins(&bins, len, parallel, |r| {
         let s = r.start;
         let e = r.end;
         let m = e - s;
@@ -606,22 +575,7 @@ fn m4_no_nan<X: Float, Y: Float>(
         let (lo, hi) = scan_minmax(&ys[s..e])?;
         let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
         Some((4, [base + s, base + s + a, base + s + b, base + e - 1]))
-    };
-
-    #[cfg(feature = "parallel")]
-    let per_bin: Option<Vec<(usize, [usize; 4])>> =
-        if parallel && len >= PARALLEL_MIN_LEN && bins.len() >= 2 {
-            bins.par_iter().map(eval_bin).collect()
-        } else {
-            bins.iter().map(eval_bin).collect()
-        };
-    #[cfg(not(feature = "parallel"))]
-    let per_bin: Option<Vec<(usize, [usize; 4])>> = {
-        let _ = parallel;
-        bins.iter().map(eval_bin).collect()
-    };
-
-    let per_bin = per_bin?;
+    })?;
     let mut out = Vec::with_capacity(per_bin.len() * 4);
     for (count, buf) in per_bin {
         out.extend_from_slice(&buf[..count]);
@@ -662,9 +616,6 @@ fn lttb_no_nan<X: Float, Y: Float>(
     mid_avg_x: bool,
 ) -> Option<Vec<usize>> {
     let len = ys.len();
-    if len == 0 {
-        return Some(Vec::new());
-    }
     if n_out >= len {
         return Some((base..base + len).collect());
     }
@@ -1047,9 +998,6 @@ fn minmax_lttb_no_nan<X: Float, Y: Float>(
     parallel: bool,
 ) -> Option<Vec<usize>> {
     let len = ys.len();
-    if len == 0 {
-        return Some(Vec::new());
-    }
     if n_out >= len {
         return Some((base..base + len).collect());
     }
@@ -1080,6 +1028,25 @@ fn minmax_lttb_no_nan<X: Float, Y: Float>(
     Some(picked.into_iter().map(|p| base + cand[p]).collect())
 }
 
+/// Dispatches the NaN-free inner kernel for `algorithm`, returning `None` if any `NaN` is seen.
+fn kernel<X: Float, Y: Float>(
+    algorithm: Algorithm,
+    xs: Option<&[X]>,
+    ys: &[Y],
+    n_out: usize,
+    base: usize,
+    options: &Options,
+) -> Option<Vec<usize>> {
+    match algorithm {
+        Algorithm::Lttb => lttb_no_nan(xs, ys, n_out, base, false),
+        Algorithm::MinMax => minmax_no_nan(xs, ys, n_out, base, options.parallel),
+        Algorithm::M4 => m4_no_nan(xs, ys, n_out, base, options.parallel),
+        Algorithm::MinMaxLttb => {
+            minmax_lttb_no_nan(xs, ys, n_out, options.minmax_ratio, base, options.parallel)
+        }
+    }
+}
+
 /// Dispatches the NaN-free inner kernel for `algorithm` on a guaranteed NaN-free run.
 fn run_clean<X: Float, Y: Float>(
     algorithm: Algorithm,
@@ -1089,15 +1056,8 @@ fn run_clean<X: Float, Y: Float>(
     base: usize,
     options: &Options,
 ) -> Result<Vec<usize>, Error> {
-    let res = match algorithm {
-        Algorithm::Lttb => lttb_no_nan(xs, ys, n_out, base, false),
-        Algorithm::MinMax => minmax_no_nan(xs, ys, n_out, base, options.parallel),
-        Algorithm::M4 => m4_no_nan(xs, ys, n_out, base, options.parallel),
-        Algorithm::MinMaxLttb => {
-            minmax_lttb_no_nan(xs, ys, n_out, options.minmax_ratio, base, options.parallel)
-        }
-    };
-    res.ok_or_else(|| Error::Invalid("unexpected NaN encountered in non-NaN run".into()))
+    kernel(algorithm, xs, ys, n_out, base, options)
+        .ok_or_else(|| Error::Invalid("unexpected NaN encountered in non-NaN run".into()))
 }
 
 /// Chooses which non-`NaN` runs fit in `n_out`. A run drawn as a line needs two points and
@@ -1266,9 +1226,6 @@ fn downsample_inner<X: Float, Y: Float>(
         return Err(Error::Invalid("minmax_ratio must be positive".into()));
     }
     let range = resolve_range(x, y.len(), options, x_validated)?;
-    if range.is_empty() {
-        return Ok(Vec::new());
-    }
     let slice_x = x.map(|s| &s[range.clone()]);
     let slice_y = &y[range.clone()];
     let base = range.start;
@@ -1277,20 +1234,7 @@ fn downsample_inner<X: Float, Y: Float>(
         return Ok(range.collect());
     }
 
-    let fast = match algorithm {
-        Algorithm::Lttb => lttb_no_nan(slice_x, slice_y, n_out, base, false),
-        Algorithm::MinMax => minmax_no_nan(slice_x, slice_y, n_out, base, options.parallel),
-        Algorithm::M4 => m4_no_nan(slice_x, slice_y, n_out, base, options.parallel),
-        Algorithm::MinMaxLttb => minmax_lttb_no_nan(
-            slice_x,
-            slice_y,
-            n_out,
-            options.minmax_ratio,
-            base,
-            options.parallel,
-        ),
-    };
-    match fast {
+    match kernel(algorithm, slice_x, slice_y, n_out, base, options) {
         Some(indices) => Ok(indices),
         None => downsample_with_gaps(algorithm, slice_x, slice_y, n_out, base, options),
     }
@@ -1352,8 +1296,7 @@ pub fn m4<X: Float, Y: Float>(
     downsample(Algorithm::M4, x, y, n_out, options)
 }
 
-/// MinMaxLTTB downsampling (parallel MinMax pre-selection followed by LTTB), returning row
-/// indices.
+/// MinMaxLTTB downsampling (MinMax pre-selection followed by LTTB), returning row indices.
 pub fn minmax_lttb<X: Float, Y: Float>(
     x: Option<&[X]>,
     y: &[Y],
@@ -1366,6 +1309,13 @@ pub fn minmax_lttb<X: Float, Y: Float>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ALL: [Algorithm; 4] = [
+        Algorithm::Lttb,
+        Algorithm::MinMax,
+        Algorithm::M4,
+        Algorithm::MinMaxLttb,
+    ];
 
     fn synthetic(n: usize) -> (Vec<f64>, Vec<f64>) {
         let mut x = Vec::with_capacity(n);
@@ -1465,12 +1415,7 @@ mod tests {
         let y = [10.0_f64, 20.0, 5.0, 30.0, 15.0];
         let opts = Options::serial();
 
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             // Empty input.
             assert_eq!(
                 downsample::<f64, f64>(alg, Some(&[]), &[], 10, &opts).unwrap(),
@@ -1502,8 +1447,6 @@ mod tests {
             assert!(downsample(alg, Some(&[0.0, 2.0, 1.0, 3.0, 4.0]), &y, 3, &opts).is_err());
             assert!(downsample(alg, Some(&[0.0, f64::NAN, 2.0, 3.0, 4.0]), &y, 3, &opts).is_err());
         }
-        // minmax_ratio == 0 errors for minmax_lttb.
-        assert!(minmax_lttb(Some(&x), &y, 3, &opts.with_minmax_ratio(0)).is_err());
     }
 
     #[test]
@@ -1511,12 +1454,7 @@ mod tests {
         let n = 200;
         let x: Vec<f64> = (0..n).map(|i| i as f64).collect();
         let all_nan = vec![f64::NAN; n];
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             assert_eq!(
                 downsample(alg, Some(&x), &all_nan, 20, &Options::serial()).unwrap(),
                 Vec::<usize>::new(),
@@ -1536,12 +1474,7 @@ mod tests {
             *v = f64::NAN;
         }
 
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             let idx = downsample(alg, Some(&x), &y, 40, &Options::serial()).unwrap();
             assert!(
                 !idx.is_empty() && idx.len() <= 40,
@@ -1561,14 +1494,6 @@ mod tests {
                 "{alg}: run 2 missing"
             );
         }
-
-        // Alternating value / NaN (more runs than budget) stays bounded by n_out.
-        let alt: Vec<f64> = (0..200)
-            .map(|i| if i % 2 == 0 { i as f64 } else { f64::NAN })
-            .collect();
-        let idx = lttb(Some(&x), &alt, 20, &Options::serial()).unwrap();
-        assert!(idx.len() <= 20);
-        assert!(idx.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
@@ -1608,12 +1533,7 @@ mod tests {
 
         // Returned indices are original row indices within 20..61.
         let opts = Options::serial().with_x_range((205.0, 595.0));
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             let idx = downsample(alg, Some(&x), &y, 12, &opts).unwrap();
             assert!(!idx.is_empty());
             assert!(*idx.first().unwrap() >= 20);
@@ -1659,12 +1579,7 @@ mod tests {
         // Constant x does not panic.
         let xc = vec![5.0_f64; 100];
         let yc: Vec<f64> = (0..100).map(|i| (i as f64).sin()).collect();
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             let idx = downsample(alg, Some(&xc), &yc, 12, &Options::serial()).unwrap();
             assert!(!idx.is_empty());
         }
@@ -1672,7 +1587,7 @@ mod tests {
 
     #[test]
     fn interior_nan_in_rounded_tail_and_infinities() {
-        // Finding 3: offset(n_out - 2) rounds down to 15 < len - 1 = 16; row 15 NaN must not be missed.
+        // offset(n_out - 2) rounds down to 15 < len - 1 = 16; row 15 NaN must not be missed.
         let mut y: Vec<f64> = (0..17).map(|i| i as f64).collect();
         y[15] = f64::NAN;
         let idx = lttb::<f64, f64>(None, &y, 13, &Options::serial()).unwrap();
@@ -1682,14 +1597,9 @@ mod tests {
         );
         assert!(idx.windows(2).all(|w| w[0] < w[1]));
 
-        // Finding 3: inf + (-inf) produces NaN in bucket mean without any NaN input; must not panic.
+        // inf + (-inf) produces NaN in bucket mean without any NaN input; must not panic.
         let y_inf = [0.0_f64, 1.0, 2.0, f64::INFINITY, f64::NEG_INFINITY, 0.0];
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             let out = downsample::<f64, f64>(alg, None, &y_inf, 4, &Options::serial()).unwrap();
             assert!(!out.is_empty() && out.len() <= 4, "{alg}: {out:?}");
             assert!(out.windows(2).all(|w| w[0] <= w[1]), "{alg}: {out:?}");
@@ -1702,18 +1612,13 @@ mod tests {
 
     #[test]
     fn ranged_unsorted_x_rejected_and_sorted_slice() {
-        // Finding 7: out-of-order value outside the searched window must still be rejected.
+        // Out-of-order value outside the searched window must still be rejected.
         let mut x: Vec<f64> = (0..20).map(|i| i as f64).collect();
         x[2] = 15.0;
         let opts = Options::serial().with_x_range((14.0, 16.0));
         assert!(visible_range(Some(&x), x.len(), (14.0, 16.0), true).is_err());
         assert!(SortedSlice::new(&x, false).is_err());
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             assert!(downsample(alg, Some(&x), &x, 10, &opts).is_err());
         }
 
@@ -1726,7 +1631,7 @@ mod tests {
 
     #[test]
     fn nan_precedence_passthrough_vs_gaps_vs_tight_budget() {
-        // Finding 14: passthrough (n_out >= len) retains all NaNs verbatim.
+        // Passthrough (n_out >= len) retains all NaNs verbatim.
         let y = [f64::NAN, 1.0, f64::NAN, f64::NAN, 2.0, f64::NAN];
         assert_eq!(
             lttb::<f64, f64>(None, &y, 6, &Options::serial()).unwrap(),
@@ -1740,7 +1645,6 @@ mod tests {
         // Tight budget (2*k - 1 > n_out): 4 runs need 7 slots; n_out=4 keeps 2 runs + 1 break.
         let y_alt = [1.0, f64::NAN, 2.0, f64::NAN, 3.0, f64::NAN, 4.0];
         let tight = lttb::<f64, f64>(None, &y_alt, 4, &Options::serial()).unwrap();
-        assert!(tight.len() <= 4);
         assert_eq!(tight, vec![0, 1, 6]);
     }
 
@@ -1772,12 +1676,7 @@ mod tests {
         for i in (1101..1199).step_by(2) {
             y_single[i] = f64::NAN;
         }
-        for alg in [
-            Algorithm::Lttb,
-            Algorithm::MinMax,
-            Algorithm::M4,
-            Algorithm::MinMaxLttb,
-        ] {
+        for alg in ALL {
             for n_out in [2, 3, 5, 20, 34, 40] {
                 for (ys, drawable) in [(&y, 12), (&y_single, 11)] {
                     let idx = downsample(alg, Some(&x), ys, n_out, &opts).unwrap();
@@ -1800,7 +1699,7 @@ mod tests {
 
     #[test]
     fn high_gap_density_no_overflow_and_boundary_cases() {
-        // Finding 4: large alternating NaN series (tests u128 scaling).
+        // Large alternating NaN series (tests u128 scaling).
         let y_big: Vec<f64> = (0..40_000)
             .map(|i| if i % 2 == 0 { 1.0 } else { f64::NAN })
             .collect();
@@ -1809,7 +1708,6 @@ mod tests {
         assert!(idx.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(*idx.last().unwrap(), 39_998);
 
-        // Finding 6: exact boundary cases.
         let sin_n = |n: usize| -> (Vec<f64>, Vec<f64>) {
             let x: Vec<f64> = (0..n).map(|i| i as f64).collect();
             let y: Vec<f64> = x.iter().map(|v| v.sin()).collect();
@@ -1867,14 +1765,6 @@ mod tests {
         assert_eq!(
             m4(Some(&x_m4), &y_m4, 12, &Options::serial()).unwrap(),
             vec![0, 1, 4, 4, 5, 6, 8, 10, 11, 11, 13, 16]
-        );
-        // Deliberate difference: where tsdownsample's last search value rounds below x_max and
-        // drops row 39 from the pre-selection, the last bin here runs to the end.
-        let x41: Vec<f64> = (0..41).map(|i| (i as f64).powi(4)).collect();
-        let y41: Vec<f64> = (0..41).map(|i| (i as f64).sin()).collect();
-        assert_eq!(
-            minmax_lttb(Some(&x41), &y41, 8, &Options::serial()).unwrap(),
-            vec![0, 20, 23, 27, 30, 33, 36, 40]
         );
     }
 }

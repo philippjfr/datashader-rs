@@ -179,8 +179,6 @@ def near_interior_edge(v, lo, hi, n):
 def ambiguous(x, y, spec):
     """Points close to an interior pixel edge of any canvas, in either coordinate view."""
     bad = np.zeros(len(x), dtype=bool)
-    if len(x) == 0:
-        return bad
     for xr, yr, w, h, _ in canvases(spec):
         fx, fy, fxr, fyr = f32_view(x, y, xr, yr)
         for vx, vy, rx, ry in [(x, y, xr, yr), (fx, fy, fxr, fyr)]:
@@ -188,7 +186,7 @@ def ambiguous(x, y, spec):
     return bad
 
 
-def boundary_points(spec, rng):
+def boundary_points(spec):
     """Points on, and one float64 ulp outside, every range bound, at safe positions."""
     pts = []
     for xr, yr, *_ in canvases(spec):
@@ -237,7 +235,7 @@ def make_dataset(name, spec):
         x, y = x[keep], y[keep]
 
         bx, by = [], []
-        for px, py in boundary_points(spec, rng):
+        for px, py in boundary_points(spec):
             # Fill the free coordinate with a random one that is safe for every canvas.
             for _ in range(1000):
                 cx = px if px is not None else rng.uniform(-1.0, 1.5) + dx

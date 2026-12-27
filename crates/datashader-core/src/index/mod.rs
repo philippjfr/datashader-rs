@@ -53,9 +53,9 @@ const MAX_CELL_BITS: u32 = 24;
 #[cfg(feature = "parallel")]
 const PAR_BUILD_MIN: usize = 1 << 18;
 
-/// Fewest indexed points for a parallel query.
+/// Fewest rows for parallel key computation, ordering, partitioning and queries.
 #[cfg(feature = "parallel")]
-const PAR_QUERY_MIN: usize = 1 << 16;
+const PAR_MIN: usize = 1 << 16;
 
 /// Least estimated work for a parallel query, in rows of fully inside runs: below it, the
 /// pool's overhead (waking threads, partitioning rows) is more than it saves.
@@ -141,6 +141,26 @@ impl Sink for Partition {
     }
 }
 
+fn check_words(words: &[u64], len: usize) -> Result<(), Error> {
+    if words.len() < words_for(len) {
+        return Err(Error::LengthMismatch {
+            name: "words",
+            len: words.len(),
+            expected: words_for(len),
+        });
+    }
+    Ok(())
+}
+
+fn check_max_points(len: usize) -> Result<(), Error> {
+    if len >= u32::MAX as usize {
+        return Err(Error::InvalidQuery(format!(
+            "the index holds fewer than 2^32 - 1 points, got {len}"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "parallel")]
 fn use_pool(work: usize, min: usize) -> bool {
     work >= min && rayon::current_num_threads() > 1
@@ -180,11 +200,7 @@ impl GridIndex {
     pub fn with_cells<T: Float>(x: &[T], y: &[T], cells: usize) -> Result<Self, Error> {
         check_len("y", y.len(), x.len())?;
         let len = x.len();
-        if len >= u32::MAX as usize {
-            return Err(Error::InvalidQuery(format!(
-                "the index holds fewer than 2^32 - 1 points, got {len}"
-            )));
-        }
+        check_max_points(len)?;
         let extent = extent_of(x, y);
         let (w, h) = (extent.x1 - extent.x0, extent.y1 - extent.y0);
         let (kx, ky) = if extent.x0 > extent.x1 {
@@ -243,7 +259,7 @@ impl GridIndex {
     fn keys<T: Float>(&self, x: &[T], y: &[T]) -> Vec<u32> {
         let key = |(xi, yi): (&T, &T)| self.key_of(xi.to_f64(), yi.to_f64());
         #[cfg(feature = "parallel")]
-        if x.len() >= 1 << 16 {
+        if x.len() >= PAR_MIN {
             use rayon::prelude::*;
             return x.par_iter().zip(y.par_iter()).map(key).collect();
         }
@@ -293,17 +309,14 @@ impl GridIndex {
         4 * (self.perm.len() + self.offsets.len())
     }
 
-    fn check_query<T: Float>(&self, x: &[T], y: &[T], words: &[u64]) -> Result<(), Error> {
+    fn check_xy<T: Float>(&self, x: &[T], y: &[T]) -> Result<(), Error> {
         check_len("x", x.len(), self.len)?;
-        check_len("y", y.len(), self.len)?;
-        if words.len() < words_for(self.len) {
-            return Err(Error::LengthMismatch {
-                name: "words",
-                len: words.len(),
-                expected: words_for(self.len),
-            });
-        }
-        Ok(())
+        check_len("y", y.len(), self.len)
+    }
+
+    fn check_query<T: Float>(&self, x: &[T], y: &[T], words: &[u64]) -> Result<(), Error> {
+        self.check_xy(x, y)?;
+        check_words(words, self.len)
     }
 
     /// Sets the bit of every point in `rect` (bounds included) and returns how many points
@@ -365,7 +378,7 @@ impl GridIndex {
             }
         }
         #[cfg(feature = "parallel")]
-        if self.perm.len() >= PAR_QUERY_MIN && rayon::current_num_threads() > 1 {
+        if use_pool(self.perm.len(), PAR_MIN) {
             return Ok(self.select_par(x, y, region, words, PAR_QUERY_WORK));
         }
         let mut q = Query {
@@ -518,13 +531,7 @@ impl GridIndex {
         words: &mut [u64],
     ) -> Result<usize, Error> {
         check_len("y", y.len(), x.len())?;
-        if words.len() < words_for(x.len()) {
-            return Err(Error::LengthMismatch {
-                name: "words",
-                len: words.len(),
-                expected: words_for(x.len()),
-            });
-        }
+        check_words(words, x.len())?;
         let mut count = 0;
         for (i, (xi, yi)) in x.iter().zip(y).enumerate() {
             let (xi, yi) = (xi.to_f64(), yi.to_f64());
@@ -546,8 +553,7 @@ impl GridIndex {
         y: &[T],
         region: &R,
     ) -> Result<Vec<u32>, Error> {
-        check_len("x", x.len(), self.len)?;
-        check_len("y", y.len(), self.len)?;
+        self.check_xy(x, y)?;
         if self.perm.is_empty() || region.bounds().is_some_and(|b| b.disjoint(&self.extent)) {
             return Ok(Vec::new());
         }
@@ -576,8 +582,7 @@ impl GridIndex {
         region: &R,
         limit: Option<usize>,
     ) -> Result<usize, Error> {
-        check_len("x", x.len(), self.len)?;
-        check_len("y", y.len(), self.len)?;
+        self.check_xy(x, y)?;
         if self.perm.is_empty() {
             return Ok(0);
         }
@@ -609,70 +614,35 @@ impl GridIndex {
         k: usize,
         max_dist: Option<f64>,
     ) -> Result<Vec<u32>, Error> {
-        check_len("x", x.len(), self.len)?;
-        check_len("y", y.len(), self.len)?;
-        if !(px.is_finite() && py.is_finite()) || max_dist.is_some_and(|d| d.is_nan() || d < 0.0) {
-            return Err(Error::InvalidQuery(
-                "nearest needs a finite point and max_dist >= 0".into(),
-            ));
-        }
-        let limit = max_dist.map_or(f64::INFINITY, |d| d * d);
-        if k == 0 || self.perm.is_empty() {
-            return Ok(Vec::new());
-        }
-        // `k` comes from callers unchecked: never reserve more than the points there are.
-        let k = k.min(self.perm.len());
-        let mut best: BinaryHeap<Near> = BinaryHeap::with_capacity(k + 1);
-        let mut blocks = BinaryHeap::new();
-        blocks.push(std::cmp::Reverse(Block {
-            d2: 0.0,
-            start: 0,
-            bits: self.kx + self.ky,
-        }));
-        while let Some(std::cmp::Reverse(b)) = blocks.pop() {
-            if b.d2 > limit || (best.len() == k && b.d2 > best.peek().unwrap().d2) {
-                break;
-            }
-            let (lo, hi) = self.range(b.start, b.bits);
-            if b.bits == 0 || hi - lo <= LEAF_POINTS {
-                for &i in &self.perm[lo as usize..hi as usize] {
-                    let (dx, dy) = (x[i as usize].to_f64() - px, y[i as usize].to_f64() - py);
-                    let cand = Near {
-                        d2: dx * dx + dy * dy,
-                        row: i,
-                    };
-                    if cand.d2 > limit {
-                        continue;
+        self.check_xy(x, y)?;
+        nearest_search(
+            x,
+            y,
+            self.perm.len(),
+            px,
+            py,
+            k,
+            max_dist,
+            (0u32, self.kx + self.ky),
+            |(start, bits), push_row, push_child| {
+                let (lo, hi) = self.range(start, bits);
+                if bits == 0 || hi - lo <= LEAF_POINTS {
+                    for &i in &self.perm[lo as usize..hi as usize] {
+                        push_row(i);
                     }
-                    if best.len() < k {
-                        best.push(cand);
-                    } else if cand < *best.peek().unwrap() {
-                        best.pop();
-                        best.push(cand);
+                    return;
+                }
+                let half = 1u32 << (bits - 1);
+                for child_start in [start, start + half] {
+                    let (lo, hi) = self.range(child_start, bits - 1);
+                    if lo < hi {
+                        let (d2, _) =
+                            region::rect_dist2(&self.block_rect(child_start, bits - 1), px, py);
+                        push_child(d2, (child_start, bits - 1));
                     }
                 }
-                continue;
-            }
-            let half = 1u32 << (b.bits - 1);
-            for start in [b.start, b.start + half] {
-                let (lo, hi) = self.range(start, b.bits - 1);
-                if lo < hi {
-                    let (d2, _) = region::rect_dist2(&self.block_rect(start, b.bits - 1), px, py);
-                    blocks.push(std::cmp::Reverse(Block {
-                        d2,
-                        start,
-                        bits: b.bits - 1,
-                    }));
-                }
-            }
-        }
-        // Popping the max-heap rather than `into_sorted_vec` keeps a slice sort out of WASM
-        // builds.
-        let mut rows = vec![0u32; best.len()];
-        for slot in rows.iter_mut().rev() {
-            *slot = best.pop().unwrap().row;
-        }
-        Ok(rows)
+            },
+        )
     }
 
     /// Range of `perm` in the block of `2^bits` cells starting at key `start`.
@@ -815,38 +785,103 @@ impl<T: Float, R: Region + ?Sized> Counter<'_, T, R> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Block {
-    d2: f64,
-    start: u32,
-    bits: u32,
+/// Best-first kNN search shared by [`GridIndex`] and [`HilbertIndex`].
+#[allow(clippy::too_many_arguments)]
+fn nearest_search<T: Float, N>(
+    x: &[T],
+    y: &[T],
+    indexed: usize,
+    px: f64,
+    py: f64,
+    k: usize,
+    max_dist: Option<f64>,
+    root: N,
+    mut step: impl FnMut(N, &mut dyn FnMut(u32), &mut dyn FnMut(f64, N)),
+) -> Result<Vec<u32>, Error> {
+    if !(px.is_finite() && py.is_finite()) || max_dist.is_some_and(|d| d.is_nan() || d < 0.0) {
+        return Err(Error::InvalidQuery(
+            "nearest needs a finite point and max_dist >= 0".into(),
+        ));
+    }
+    let limit = max_dist.map_or(f64::INFINITY, |d| d * d);
+    if k == 0 || indexed == 0 {
+        return Ok(Vec::new());
+    }
+    // `k` comes from callers unchecked: never reserve more than the points there are.
+    let k = k.min(indexed);
+    let mut best: BinaryHeap<Near> = BinaryHeap::with_capacity(k + 1);
+    let mut queue = BinaryHeap::new();
+    queue.push(std::cmp::Reverse(Scored {
+        d2: 0.0,
+        node: root,
+    }));
+    while let Some(std::cmp::Reverse(Scored { d2, node })) = queue.pop() {
+        if d2 > limit || (best.len() == k && d2 > best.peek().unwrap().d2) {
+            break;
+        }
+        step(
+            node,
+            &mut |i| {
+                let (dx, dy) = (x[i as usize].to_f64() - px, y[i as usize].to_f64() - py);
+                let cand = Near {
+                    d2: dx * dx + dy * dy,
+                    row: i,
+                };
+                if cand.d2 > limit {
+                    return;
+                }
+                if best.len() < k {
+                    best.push(cand);
+                } else if cand < *best.peek().unwrap() {
+                    best.pop();
+                    best.push(cand);
+                }
+            },
+            &mut |cd2, child| {
+                queue.push(std::cmp::Reverse(Scored {
+                    d2: cd2,
+                    node: child,
+                }))
+            },
+        );
+    }
+    // Popping the max-heap rather than `into_sorted_vec` keeps a slice sort out of WASM
+    // builds.
+    let mut rows = vec![0u32; best.len()];
+    for slot in rows.iter_mut().rev() {
+        *slot = best.pop().unwrap().row;
+    }
+    Ok(rows)
 }
 
-impl PartialEq for Block {
+#[derive(Clone, Copy, Debug)]
+struct Scored<N> {
+    d2: f64,
+    node: N,
+}
+
+impl<N> PartialEq for Scored<N> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
-impl Eq for Block {}
-impl PartialOrd for Block {
+impl<N> Eq for Scored<N> {}
+impl<N> PartialOrd for Scored<N> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
-impl Ord for Block {
+impl<N> Ord for Scored<N> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.d2
-            .total_cmp(&other.d2)
-            .then(self.start.cmp(&other.start))
-            .then(self.bits.cmp(&other.bits))
+        self.d2.total_cmp(&other.d2)
     }
 }
 
 /// A kNN candidate, ordered by distance and then row so ties resolve like a stable sort.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Near {
-    pub(crate) d2: f64,
-    pub(crate) row: u32,
+struct Near {
+    d2: f64,
+    row: u32,
 }
 
 impl PartialEq for Near {

@@ -5,8 +5,8 @@
 const med = (a) => a.slice().sort((p, q) => p - q)[a.length >> 1];
 const pct = (a, q) => a.slice().sort((p, r) => p - r)[Math.min(a.length - 1, Math.floor(q * a.length))];
 
-async function column(base, name, n, Ctor) {
-  const res = await fetch(`${base}/_data/${name}?n=${n}`, { cache: 'no-store' });
+async function column(name, n, Ctor) {
+  const res = await fetch(`/_data/${name}?n=${n}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`fetching ${name}: HTTP ${res.status}`);
   const buf = await res.arrayBuffer();
   if (buf.byteLength !== n * Ctor.BYTES_PER_ELEMENT) {
@@ -53,10 +53,10 @@ function stallMeter() {
 export async function fetchColumns({ n, ncat, quant = null }) {
   const t0 = performance.now();
   const [x, y, c, q] = await Promise.all([
-    column('', 'x_f32', n, Float32Array),
-    column('', 'y_f32', n, Float32Array),
-    column('', 'cat_u8', n, Uint8Array),
-    quant ? column('', 'xy_q', n, Uint32Array) : null,
+    column('x_f32', n, Float32Array),
+    column('y_f32', n, Float32Array),
+    column('cat_u8', n, Uint8Array),
+    quant ? column('xy_q', n, Uint32Array) : null,
   ]);
   window.cols = { x, y, c, ncat, quant: q && { codes: q, ...quant } };
   return { fetch_ms: performance.now() - t0 };
@@ -103,6 +103,41 @@ function targets() {
   return { gpu: mk(), ctx2d: mk().getContext('2d') };
 }
 
+const viewOf = (width, height, ext) => ({ width, height, xRange: [ext[0], ext[1]], yRange: [ext[2], ext[3]] });
+
+async function densestCells(ds, pts, view, hovers) {
+  const counts = await (await new ds.Canvas(view).points(pts, null, { agg: 'count' })).read();
+  return Array.from(counts.keys())
+    .sort((p, q) => counts[q] - counts[p])
+    .slice(0, hovers)
+    .map((i) => [i % view.width, Math.floor(i / view.width)]);
+}
+
+async function timeFrames(frames, run) {
+  const frameMs = [];
+  const aggMs = [];
+  for (let i = 0; i < frames; i++) {
+    const f = await run();
+    frameMs.push(f.frame_ms);
+    aggMs.push(f.agg_ms);
+    f.agg.destroy();
+  }
+  return { frame_ms_median: med(frameMs), agg_ms_median: med(aggMs) };
+}
+
+async function timeHovers(kept, cells, ncat) {
+  const hoverMs = [];
+  let checked = 0;
+  for (const [col, row] of cells) {
+    const t0 = performance.now();
+    const counts = await kept.readCell(col, row);
+    hoverMs.push(performance.now() - t0);
+    if (counts.length !== ncat) throw new Error(`readCell gave ${counts.length} counts`);
+    checked += counts.reduce((p, q) => p + q, 0);
+  }
+  return { hover_ms_median: med(hoverMs), hover_ms_max: Math.max(...hoverMs), hover_points: checked };
+}
+
 /** A pan then a zoom in and back out, `frames` views in all, starting from the full extent. */
 function path(extent, frames) {
   const [x0, x1, y0, y1] = extent;
@@ -116,8 +151,8 @@ function path(extent, frames) {
     // First half: pan right by a quarter of the width. Second half: zoom in 4x and back out.
     const pan = Math.min(t, 0.5) * 2 * 0.25 * w;
     const zoom = t <= 0.5 ? 1 : 1 + 3 * Math.sin((t - 0.5) * 2 * Math.PI);
-    const hw = w / 2 / Math.max(zoom, 1);
-    const hh = h / 2 / Math.max(zoom, 1);
+    const hw = w / 2 / zoom;
+    const hh = h / 2 / zoom;
     views.push([cx + pan - hw, cx + pan + hw, cy - hh, cy + hh]);
   }
   return views;
@@ -125,8 +160,7 @@ function path(extent, frames) {
 
 /**
  * Pan/zoom re-aggregation: a scripted path of `frames` views over resident points, each a full
- * frame (aggregate + shade + draw). The first view is also checked: its count total must
- * equal `expectedTotal` (computed by the runner with numpy).
+ * frame (aggregate + shade + draw). Returns the first view's count total for the runner to check.
  */
 export async function panZoom({ backend, width, height, extent, frames, warmup, agg, quantized = false, shading = 'mix' }) {
   const ds = window.ds;
@@ -134,15 +168,15 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
   const tgt = targets();
   try {
     const views = path(extent, frames);
-    const at = (v) => ({ width, height, xRange: [v[0], v[1]], yRange: [v[2], v[3]] });
+    const at = (v) => viewOf(width, height, v);
     let total = 0;
     {
       const cv = new ds.Canvas(at(views[0]));
       const a = await cv.points(pts, null, { agg: 'count' });
       for (const q of a.data) total += q;
-      a.destroy?.();
+      a.destroy();
     }
-    for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, at(views[i % views.length]), tgt, agg, null, shading)).agg.destroy?.();
+    for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, at(views[i % views.length]), tgt, agg, null, shading)).agg.destroy();
     const aggMs = [];
     const frameMs = [];
     const stall = stallMeter();
@@ -151,7 +185,7 @@ export async function panZoom({ backend, width, height, extent, frames, warmup, 
       const f = await frame(ds, pts, backend, at(v), tgt, agg, null, shading);
       aggMs.push(f.agg_ms);
       frameMs.push(f.frame_ms);
-      f.agg.destroy?.();
+      f.agg.destroy();
       // Yield to the event loop like an animation frame would, without waiting for vsync.
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -185,7 +219,7 @@ export async function colourSums({ backend, width, height, extent, frames, warmu
   const pts = await uploadCols(backend);
   const tgt = targets();
   const { ncat } = window.cols;
-  const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+  const view = viewOf(width, height, extent);
   const key = (shift) => Array.from({ length: ncat }, (_, i) => {
     const h = ((i * 360) / ncat + shift) % 360;
     return [Math.round(128 + 127 * Math.cos((h * Math.PI) / 180)), Math.round(128 + 127 * Math.sin((h * Math.PI) / 180)), (i * 37) % 256];
@@ -193,52 +227,29 @@ export async function colourSums({ backend, width, height, extent, frames, warmu
   const out = { ncat, width, height };
   try {
     // Hover over the densest cells, where the counts are worth reading.
-    const counts = await (await new ds.Canvas(view).points(pts, null, { agg: 'count' })).read();
-    const cells = Array.from(counts.keys())
-      .sort((p, q) => counts[q] - counts[p])
-      .slice(0, hovers)
-      .map((i) => [i % width, Math.floor(i / width)]);
+    const cells = await densestCells(ds, pts, view, hovers);
     for (const agg of ['count_cat', 'color_sum']) {
       const r = {};
       out[agg] = r;
       try {
-        for (let i = 0; i < warmup; i++) (await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(0))).agg.destroy?.();
-        const frameMs = [];
-        const aggMs = [];
-        for (let i = 0; i < frames; i++) {
-          const f = await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(0));
-          frameMs.push(f.frame_ms);
-          aggMs.push(f.agg_ms);
-          f.agg.destroy?.();
-        }
-        r.frame_ms_median = med(frameMs);
-        r.agg_ms_median = med(aggMs);
+        const runFrame = () => frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(0));
+        for (let i = 0; i < warmup; i++) (await runFrame()).agg.destroy();
+        Object.assign(r, await timeFrames(frames, runFrame));
         r.aggregate_mb = (width * height * (agg === 'color_sum' ? ds.COLOR_SUM_PLANES : ncat) * 4) / 2 ** 20;
         // Recolour: what a colour key change costs on top of what is kept.
         const kept = await new ds.Canvas(view).points(pts, null, { agg, keepOnGpu: backend === 'webgpu', colorKey: key(0) });
         const recolour = [];
         for (let i = 1; i <= frames; i++) {
           const t0 = performance.now();
-          if (agg === 'color_sum') (await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(i * 7))).agg.destroy?.();
+          if (agg === 'color_sum') (await frame(ds, pts, backend, view, tgt, agg, null, 'mix', key(i * 7))).agg.destroy();
           else if (backend === 'webgpu') await ds.shadeToCanvas(kept, tgt.gpu, { colorKey: key(i * 7) });
           else tgt.ctx2d.putImageData(ds.shade(kept, { colorKey: key(i * 7) }), 0, 0);
           recolour.push(performance.now() - t0);
         }
         r.recolour_ms_median = med(recolour);
         // Hover, one cell at a time.
-        const hoverMs = [];
-        let checked = 0;
-        for (const [col, row] of cells) {
-          const t0 = performance.now();
-          const counts = await kept.readCell(col, row);
-          hoverMs.push(performance.now() - t0);
-          if (counts.length !== ncat) throw new Error(`readCell gave ${counts.length} counts`);
-          checked += counts.reduce((p, q) => p + q, 0);
-        }
-        r.hover_ms_median = med(hoverMs);
-        r.hover_ms_max = Math.max(...hoverMs);
-        r.hover_points = checked;
-        kept.destroy?.();
+        Object.assign(r, await timeHovers(kept, cells, ncat));
+        kept.destroy();
       } catch (e) {
         r.error = String(e.message ?? e).split('\n')[0];
       }
@@ -264,48 +275,28 @@ export async function summaries({ backend, width, height, extent, frames, warmup
   const pts = await uploadCols(backend);
   const tgt = targets();
   const { ncat } = window.cols;
-  const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+  const view = viewOf(width, height, extent);
   const out = { ncat, width, height };
   try {
-    const counts = await (await new ds.Canvas(view).points(pts, null, { agg: 'count' })).read();
-    const cells = Array.from(counts.keys())
-      .sort((p, q) => counts[q] - counts[p])
-      .slice(0, hovers)
-      .map((i) => [i % width, Math.floor(i / width)]);
+    const cells = await densestCells(ds, pts, view, hovers);
     for (const [shading, summary] of [['predominance', 'predominance'], ['entropy', 'entropy_count']]) {
       for (const agg of [summary, 'count_cat']) {
         const r = {};
         out[`${shading}:${agg}`] = r;
         try {
-          let t0 = performance.now();
-          (await frame(ds, pts, backend, view, tgt, agg, null, shading)).agg.destroy?.();
+          const runFrame = () => frame(ds, pts, backend, view, tgt, agg, null, shading);
+          const t0 = performance.now();
+          (await runFrame()).agg.destroy();
           r.first_frame_ms = performance.now() - t0;
-          for (let i = 1; i < warmup; i++) (await frame(ds, pts, backend, view, tgt, agg, null, shading)).agg.destroy?.();
-          const frameMs = [];
-          const aggMs = [];
-          for (let i = 0; i < frames; i++) {
-            const f = await frame(ds, pts, backend, view, tgt, agg, null, shading);
-            frameMs.push(f.frame_ms);
-            aggMs.push(f.agg_ms);
-            f.agg.destroy?.();
-          }
-          r.frame_ms_median = med(frameMs);
-          r.agg_ms_median = med(aggMs);
+          for (let i = 1; i < warmup; i++) (await runFrame()).agg.destroy();
+          Object.assign(r, await timeFrames(frames, runFrame));
           const words = agg === 'count_cat' ? ncat : ds.SUMMARY_WORKING_WORDS[agg];
           r.aggregate_mb = (width * height * words * 4) / 2 ** 20;
           const kept = await new ds.Canvas(view).points(pts, null, { agg, keepOnGpu: backend === 'webgpu' });
-          const hoverMs = [];
-          let checked = 0;
-          for (const [col, row] of cells) {
-            t0 = performance.now();
-            const c = await kept.readCell(col, row);
-            hoverMs.push(performance.now() - t0);
-            if (c.length !== ncat) throw new Error(`readCell gave ${c.length} counts`);
-            checked += c.reduce((p, q) => p + q, 0);
-          }
-          r.hover_ms_median = med(hoverMs);
-          r.hover_points = checked;
-          kept.destroy?.();
+          const { hover_ms_median, hover_points } = await timeHovers(kept, cells, ncat);
+          r.hover_ms_median = hover_ms_median;
+          r.hover_points = hover_points;
+          kept.destroy();
         } catch (e) {
           r.error = String(e.message ?? e).split('\n')[0];
         }
@@ -326,24 +317,21 @@ export async function summaries({ backend, width, height, extent, frames, warmup
  * Also times turning the bitmask into the wire format.
  */
 export async function lasso({ backend, polygon, repeats }) {
-  const ds = window.ds;
   if (backend === 'cpu') throw new Error(`no lasso selection on ${backend}`);
   const pts = await uploadCols(backend);
   try {
     const n = pts.n;
     const coords = Float64Array.from(polygon);
     const out = {};
-    let run;
+    const run = () => pts.selectPolygon(coords);
     if (backend === 'wasm') {
-      // WasmPoints.wasm is the datashader-wasm Points; buildIndex and selectPolygon are public.
+      // WasmPoints.wasm is the datashader-wasm Points; buildIndex builds the index once.
       const wp = pts.wasm;
       const t = performance.now();
       wp.buildIndex();
       out.index_build_ms = performance.now() - t;
       out.index_bytes = wp.indexByteLength;
-      run = async () => ds.Selection.fromWords(n, wp.selectPolygon(coords).subarray(0, 2 * Math.ceil(n / 64)));
     } else {
-      run = () => pts.selectPolygon(coords);
       const t = performance.now();
       await run();
       out.first_lasso_ms = performance.now() - t;
@@ -388,23 +376,15 @@ export async function selectionRender({ backend, width, height, extent, polygon,
   const pts = await uploadCols(backend);
   const tgt = targets();
   try {
-    const n = pts.n;
-    const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+    const view = viewOf(width, height, extent);
     const coords = Float64Array.from(polygon);
-    let lassoOf;
-    if (backend === 'wasm') {
-      const wp = pts.wasm;
-      wp.buildIndex();
-      lassoOf = async () => ds.Selection.fromWords(n, wp.selectPolygon(coords).subarray(0, 2 * Math.ceil(n / 64)));
-    } else {
-      lassoOf = () => pts.selectPolygon(coords);
-    }
+    const lassoOf = () => pts.selectPolygon(coords);
     const sel = await lassoOf();
     const split = { selection: sel, selectionMode: 'split' };
     const only = { selection: sel, selectionMode: 'selected' };
     for (let i = 0; i < 3; i++) {
-      (await frame(ds, pts, backend, view, tgt, 'count')).agg.destroy?.();
-      (await frame(ds, pts, backend, view, tgt, 'count', split)).agg.destroy?.();
+      (await frame(ds, pts, backend, view, tgt, 'count')).agg.destroy();
+      (await frame(ds, pts, backend, view, tgt, 'count', split)).agg.destroy();
     }
     const t = { plain: [], split: [], selected: [], splitFrame: [], redraw: [] };
     for (let i = 0; i < repeats; i++) {
@@ -412,13 +392,13 @@ export async function selectionRender({ backend, width, height, extent, polygon,
         const f = await frame(ds, pts, backend, view, tgt, 'count', s);
         t[k].push(f.agg_ms);
         if (k === 'split') t.splitFrame.push(f.frame_ms);
-        f.agg.destroy?.();
+        f.agg.destroy();
       }
       const t0 = performance.now();
       const s = await lassoOf();
       const f = await frame(ds, pts, backend, view, tgt, 'count', { selection: s, selectionMode: 'split' });
       t.redraw.push(performance.now() - t0);
-      f.agg.destroy?.();
+      f.agg.destroy();
       await new Promise((r) => setTimeout(r, 0));
     }
     const cv = new ds.Canvas(view);
@@ -491,8 +471,8 @@ export async function load({ backend, n, ncat, width, height, extent, quant = nu
   // Quantized: one u32 of codes a point instead of two float32 coordinates.
   const [x, y, c] = await Promise.all(
     quant
-      ? [column('', 'xy_q', n, Uint32Array), null, column('', 'cat_u8', n, Uint8Array)]
-      : [column('', 'x_f32', n, Float32Array), column('', 'y_f32', n, Float32Array), column('', 'cat_u8', n, Uint8Array)],
+      ? [column('xy_q', n, Uint32Array), null, column('cat_u8', n, Uint8Array)]
+      : [column('x_f32', n, Float32Array), column('y_f32', n, Float32Array), column('cat_u8', n, Uint8Array)],
   );
   const t1 = performance.now();
   const stall = stallMeter();
@@ -501,9 +481,9 @@ export async function load({ backend, n, ncat, width, height, extent, quant = nu
     : await ds.upload(x, y, null, { backend, categories: c, ncat });
   const t2 = performance.now();
   try {
-    const view = { width, height, xRange: [extent[0], extent[1]], yRange: [extent[2], extent[3]] };
+    const view = viewOf(width, height, extent);
     const f = await frame(ds, pts, backend, view, targets(), 'count_cat');
-    f.agg.destroy?.();
+    f.agg.destroy();
     const t3 = performance.now();
     return {
       main_stall_ms: await stall.stop(),
