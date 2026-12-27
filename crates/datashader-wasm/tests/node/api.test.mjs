@@ -63,6 +63,8 @@ test('views write straight into WASM memory', () => {
   assert.deepEqual([...p.aggregate('count_cat', 0, 1, 0, 1, 1, 1)], [1, 0, 2]);
   assert.equal(p.byteLength, 3 * (3 * 4 + 4));
   const noValues = new ds.Points(1);
+  assert.equal(noValues.dtype, 'float32');
+  assert.ok(noValues.x() instanceof Float32Array);
   assert.equal(noValues.values(), undefined);
   assert.equal(noValues.categories(), undefined);
   noValues.free();
