@@ -281,3 +281,29 @@ def test_infinite_values():
         tf.shade(a, how="eq_hist")
     with pytest.raises(ValueError, match="finite"):
         tf.normalize(a, how="eq_hist")
+
+
+def test_native_tf_fortran_order():
+    from datashader_rs._native import _tf
+
+    u = np.arange(12.0).reshape(3, 4)
+    uf = np.asfortranarray(u)
+    np.testing.assert_array_equal(
+        _tf.normalize(uf, how="linear")[0],
+        _tf.normalize(u, how="linear")[0],
+    )
+    np.testing.assert_array_equal(
+        _tf.spread(uf, px=1),
+        _tf.spread(u, px=1),
+    )
+    np.testing.assert_array_equal(
+        _tf.shade(uf, cmap=[(0, 0, 0), (255, 255, 255)], how="linear"),
+        _tf.shade(u, cmap=[(0, 0, 0), (255, 255, 255)], how="linear"),
+    )
+    counts = np.arange(24, dtype=np.uint32).reshape(2, 4, 3)
+    counts_f = np.asfortranarray(counts)
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    np.testing.assert_array_equal(
+        _tf.shade_categorical(counts_f, colors, how="linear"),
+        _tf.shade_categorical(counts, colors, how="linear"),
+    )

@@ -107,7 +107,12 @@ export function render({ model, el }) {
     try {
       const upload_ms = await ensureUploaded();
       if (!state.pts) {
-        if (canvas === canvas2d) canvas2d.getContext('2d').clearRect(0, 0, width, height);
+        showCanvas(canvas2d);
+        if (canvas2d.width !== width || canvas2d.height !== height) {
+          canvas2d.width = width;
+          canvas2d.height = height;
+        }
+        canvas2d.getContext('2d').clearRect(0, 0, width, height);
         model.status = 'no data';
         return;
       }

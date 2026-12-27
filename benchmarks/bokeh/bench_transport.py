@@ -56,7 +56,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import fcntl
 import gc
 import itertools
 import json
@@ -70,18 +69,25 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
 import time
 import tracemalloc
 import types
 import urllib.request
 import uuid
+import weakref
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+    import termios
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
 
 import numpy as np
 import pandas as pd
@@ -215,7 +221,7 @@ INSTRUMENT_JS = """() => {
       h: Math.max(1, Math.round(frame.bbox.height*dpr)),
       dpr,
     }
-    const key = JSON.stringify([r.server_seq, r.shade_options()])
+    const key = JSON.stringify([r.server_seq, r.shade_options(), r.highlight_key()])
     if (r.aggregate != null && key != r.last_key && !r.busy) {
       void r.ds_render(view, key)
     } else {
@@ -275,7 +281,9 @@ INSTRUMENT_JS = """() => {
     const id = r.aggregate?.wire?.id != null ? Number(r.aggregate.wire.id) : pending_decode_id
     if (id != null) {
       performance.mark(`ds:shade_start:${id}`)
-      ensure(id).t_shade_start = performance.now()
+      const m = ensure(id)
+      m.t_shade_start = performance.now()
+      m.shades = (m.shades ?? 0) + 1
     }
     await orig_ds_render(view, key)
     if (id != null) {
@@ -627,6 +635,37 @@ def dsag_header(buf: bytes) -> dict[str, Any]:
     }
 
 
+def dsag_id(buf: Any) -> int | None:
+    """Return the frame ID from a DSAG header buffer, or None for other values."""
+    if isinstance(buf, bytes | bytearray | memoryview) and len(buf) >= 32 and buf[:4] == b"DSAG":
+        return int(struct.unpack_from("<Q", buf, 24)[0])
+    return None
+
+
+def install_response_timing(renderer_cls, tracked_renderers, *, record, on_before=None, on_after=None):
+    """Time ``aggregate_response`` property assignments on tracked renderers across both
+    foreground (``_send_answer``) and background (``send``) paths, keyed by DSAG frame ID."""
+    orig_setattr = renderer_cls.__setattr__
+
+    def timed_setattr(self, name, value):
+        if name == "aggregate_response" and self in tracked_renderers:
+            rid = dsag_id(value)
+            if rid is not None:
+                if on_before is not None:
+                    on_before(rid, value)
+                t0 = time.perf_counter() * 1000.0
+                orig_setattr(self, name, value)
+                t1 = time.perf_counter() * 1000.0
+                if on_after is not None:
+                    on_after(rid, value)
+                record(rid, s_prop_set_start=t0, s_prop_set_end=t1)
+                return
+        orig_setattr(self, name, value)
+
+    renderer_cls.__setattr__ = timed_setattr
+    return lambda: setattr(renderer_cls, "__setattr__", orig_setattr)
+
+
 # ---------------------------------------------------------------------------
 # Server subprocess (--serve)
 # ---------------------------------------------------------------------------
@@ -753,9 +792,9 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         for patch in pending:
             ev = patch.event
             if getattr(ev, "attr", None) == "aggregate_response":
-                buf = getattr(ev, "new", None)
-                if isinstance(buf, bytes | bytearray | memoryview) and len(buf) >= 32 and buf[:4] == b"DSAG":
-                    return int(struct.unpack_from("<Q", buf, 24)[0])
+                rid = dsag_id(getattr(ev, "new", None))
+                if rid is not None:
+                    return rid
         return None
 
     async def patched_handle_patch(self, message, connection):
@@ -858,6 +897,26 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             trace_point(struct.unpack_from("<Q", data, 24)[0], "write_frame_entry", data=data)
         return orig_write_frame(self, fin, opcode, data, flags)
 
+    tracked_renderers: weakref.WeakSet[DatashaderRenderer] = weakref.WeakSet()
+
+    def before_prop_set(rid, buf):
+        if send_trace["rid"] == rid and not send_trace["done"]:
+            trace_point(rid, "send_answer_entry", result=buf)
+            if send_trace["mode"] == "malloc":
+                tracemalloc.start()
+
+    def after_prop_set(rid, buf):
+        if send_trace["rid"] == rid and not send_trace["done"]:
+            trace_point(rid, "after_property_set", result=buf)
+
+    restore_renderer_setattr = install_response_timing(
+        DatashaderRenderer,
+        tracked_renderers,
+        record=record_bokeh,
+        on_before=before_prop_set,
+        on_after=after_prop_set,
+    )
+
     WebSocketProtocol13._write_frame = traced_write_frame
     bk_session.ServerSession._handle_patch = patched_handle_patch
     bk_session.ServerSession._send_pending_patches = patched_send_pending
@@ -868,15 +927,17 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         receive queue, the chunk the proxy is pacing and what it passed on to Chromium during
         the write. The rest can only be in the server socket's send buffer. The server
         socket's unacknowledged byte count is recorded too."""
+        out: dict[str, int] = {}
         if sys.platform == "darwin":
-            unsent = sock.getsockopt(socket.SOL_SOCKET, 0x1024)  # SO_NWRITE: unacknowledged bytes
-        else:
-            unsent = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
-        out = {"server_nwrite_bytes": unsent}
+            out["server_nwrite_bytes"] = sock.getsockopt(socket.SOL_SOCKET, 0x1024)  # SO_NWRITE: unacknowledged bytes
+        elif fcntl is not None and termios is not None and hasattr(termios, "TIOCOUTQ"):
+            out["server_nwrite_bytes"] = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
         if hop is not None:
-            queued = struct.unpack("i", fcntl.ioctl(hop["sock"].fileno(), termios.FIONREAD, b"\0" * 4))[0]
+            if fcntl is not None and termios is not None and hasattr(termios, "FIONREAD"):
+                out["proxy_queued_bytes"] = struct.unpack(
+                    "i", fcntl.ioctl(hop["sock"].fileno(), termios.FIONREAD, b"\0" * 4)
+                )[0]
             out.update(
-                proxy_queued_bytes=queued,
                 proxy_in_hand_bytes=hop["in_hand"],
                 proxy_forwarded_bytes=hop["forwarded"] - forwarded0,
             )
@@ -998,23 +1059,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
             )
             return buf
 
-        orig_send_answer = r._send_answer
-
-        def timed_send_answer(request, result, seconds):
-            rid = int(request["id"])
-            traced = send_trace["rid"] == rid and not send_trace["done"]
-            if traced:
-                trace_point(rid, "send_answer_entry", result=result)
-                if send_trace["mode"] == "malloc":
-                    tracemalloc.start()
-            t0 = time.perf_counter() * 1000.0
-            orig_send_answer(request, result, seconds)
-            t1 = time.perf_counter() * 1000.0
-            if traced:
-                trace_point(rid, "after_property_set", result=result)
-            record_bokeh(rid, s_prop_set_start=t0, s_prop_set_end=t1)
-
-        r._send_answer = timed_send_answer
+        tracked_renderers.add(r)
         r.on_aggregate_request(callback, background=bg)
 
         def on_transfer(attr, old, new):
@@ -1263,6 +1308,7 @@ def run_server(n: int, port: int, value_dtype: str | None) -> None:
         with suppress(KeyboardInterrupt):
             loop.run_forever()
     finally:
+        restore_renderer_setattr()
         listener.close()
         server.stop()
 
@@ -1495,6 +1541,8 @@ def measure_config(
                     "proxy_forwarded_bytes": sm.get("proxy_forwarded_bytes"),
                     "wire_reduction_code": sm["reduction_code"],
                     "shaded_on_gpu": bm.get("shaded_on_gpu", False),
+                    "frame_n": bm.get("frame_n"),
+                    "shades": bm.get("shades"),
                     "view_to_request_ms": t_req_set - frame["t_set_view"],
                     # Additive stages summing to total_ms = t_painted - t_req_set.
                     "req_to_server_ms": t_ws_in - t_req_set,
@@ -1564,7 +1612,7 @@ def measure_config(
         controls[kind] = rows
 
     def summarize(rows):
-        keys = rows[0].keys() - {"id", "shaded_on_gpu"}
+        keys = rows[0].keys() - {"id", "shaded_on_gpu", "frame_n", "shades"}
         return {
             "median": {k: median([r[k] for r in rows]) for k in sorted(keys)},
             "frames": rows,

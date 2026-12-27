@@ -301,3 +301,79 @@ def test_overlapping_frames_on_one_context(ds_page, require_webgpu):
     assert res["live"] == 0, res
     if res["ts"]:
         assert all(ms is not None and ms >= 0 for ms in res["gpu_ms"]), res
+
+
+@pytest.mark.parametrize("sizes", [((48, 64), (48, 64)), ((48, 64), (80, 96))])
+def test_overlapping_spread_frames_draw_their_own_pixels(ds_page, require_webgpu, sizes):
+    """Frames on one context share the shader's and spreader's scratch buffers (and
+    shadeGpuToImageData its target texture): shaded concurrently, each must still draw its own
+    aggregate. shadeToCanvas takes the same path; reading a WebGPU canvas back is unreliable
+    in headless Chromium, so this reads the image instead."""
+    aggs = []
+    for i, (h, w) in enumerate(sizes):
+        a = sparse_counts((h, w), seed=10 + i)
+        # The first in the left half, the second in the right half.
+        if i == 0:
+            a[:, w // 2 :] = 0
+        else:
+            a[:, : w // 2] = 0
+        aggs.append(dict(vals=[float(t) for t in a.ravel()], w=w, h=h))
+    res = ds_page.evaluate(
+        "async (aggs) => {"
+        + PREAMBLE
+        + """
+          const opts = {how: 'eq_hist', spread: {mode: 'dynspread', maxPx: 3}};
+          const made = await Promise.all(aggs.map(({vals, w, h}) => mkAgg(vals, 'count', w, h, 0)));
+          const image = async ({agg}) => Array.from((await ds.shadeGpuToImageData(agg, opts)).data);
+          const alone = [];
+          for (const m of made) alone.push(await image(m));
+          const together = await Promise.all(made.map(image));
+          for (const m of made) m.agg.destroy();
+          return {alone, together};
+        }""",
+        aggs,
+    )
+    for i in range(2):
+        assert any(res["alone"][i]), i
+        assert res["together"][i] == res["alone"][i], i
+
+
+@pytest.mark.parametrize("target", ["canvas", "image"])
+def test_destroying_the_aggregate_of_a_queued_frame(ds_page, require_webgpu, target):
+    """A newer frame can replace (destroy) an aggregate whose shade still waits for an earlier
+    frame on the context, as the Bokeh renderer does: the shade still draws it and frees its
+    buffer afterwards."""
+    aggs = [dict(vals=[float(t) for t in sparse_counts((48, 64), seed=20 + i).ravel()], w=64, h=48) for i in range(2)]
+    res = ds_page.evaluate(
+        "async ({aggs, target}) => {"
+        + PREAMBLE
+        + """
+          const opts = {how: 'eq_hist', spread: {mode: 'dynspread', maxPx: 3}};
+          const make = ({vals, w, h}) => mkAgg(vals, 'count', w, h, 0);
+          const image = async (agg) => Array.from((await ds.shadeGpuToImageData(agg, opts)).data);
+          const shade = target === 'canvas'
+            ? (agg) => ds.shadeToCanvas(agg, document.body.appendChild(document.createElement('canvas')), opts).then(() => null)
+            : image;
+          const copy = await make(aggs[1]);
+          const alone = await image(copy.agg);
+          await shade(copy.agg);
+          copy.agg.destroy();
+          const before = await ds.gpuStats();
+          const [a, b] = await Promise.all(aggs.map(make));
+          const frames = [shade(a.agg), shade(b.agg)];
+          b.agg.destroy();
+          const settled = await Promise.allSettled(frames);
+          a.agg.destroy();
+          const after = await ds.gpuStats();
+          let again = null;
+          try { await image(b.agg); } catch (e) { again = e.message; }
+          return {settled: settled.map((s) => s.status === 'fulfilled' ? s.value : 'rejected: ' + s.reason),
+                  alone, live: after.liveBuffers - before.liveBuffers, again};
+        }""",
+        dict(aggs=aggs, target=target),
+    )
+    assert not any(isinstance(s, str) for s in res["settled"]), res["settled"]
+    if target == "image":
+        assert res["settled"][1] == res["alone"]
+    assert res["live"] == 0, res["live"]
+    assert "keepOnGpu" in res["again"]

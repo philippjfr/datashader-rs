@@ -43,7 +43,7 @@ def main():
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     port = free_port()
-    env = dict(os.environ, BENCH_DATA=a.data, BENCH_N=a.n, **({"BENCH_ATLAS": a.atlas} if a.atlas else {}))
+    env = dict(os.environ, BENCH_DATASET=a.data, BENCH_N=a.n, **({"BENCH_ATLAS": a.atlas} if a.atlas else {}))
     server = subprocess.Popen(
         [sys.executable, "-m", "bokeh", "serve", str(Path(__file__).parent), "--port", str(port),
          "--address", "127.0.0.1", "--allow-websocket-origin", f"127.0.0.1:{port}",

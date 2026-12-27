@@ -4,94 +4,16 @@
 //!
 //! Prints one markdown row per (points, canvas, reduction): median milliseconds over the runs.
 
+mod common;
+
 use std::time::Instant;
 
+use common::{blobs, median, sizes, time, warm_up, RUNS};
 use datashader_core::{self as core, Options};
 use datashader_wgpu::{aggregate, count_cat, Canvas, Context, Points, Reduction};
 
-const RUNS: usize = 15;
-
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(f64::total_cmp);
-    v[v.len() / 2]
-}
-
-fn time<T>(runs: usize, mut f: impl FnMut() -> T) -> f64 {
-    f();
-    median(
-        (0..runs)
-            .map(|_| {
-                let t = Instant::now();
-                std::hint::black_box(f());
-                t.elapsed().as_secs_f64() * 1e3
-            })
-            .collect(),
-    )
-}
-
-/// Runs `f` for at least 300 ms so the GPU is back at full clocks after the CPU runs; a
-/// few short warm-up calls are not enough and leave some kernels 4x slower.
-fn warm_up<E>(mut f: impl FnMut() -> Result<(), E>) -> Result<(), E> {
-    let t = Instant::now();
-    while t.elapsed().as_millis() < 300 {
-        f()?;
-    }
-    Ok(())
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn uniform(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    fn normal(&mut self) -> f64 {
-        (-2.0 * self.uniform().ln()).sqrt() * (std::f64::consts::TAU * self.uniform()).cos()
-    }
-}
-
-/// Five gaussian blobs of different widths, like datashader's census-style benchmarks.
-fn data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<i32>) {
-    let blobs = [
-        (2.0, 2.0, 0.1),
-        (2.0, -2.0, 0.4),
-        (-2.0, -2.0, 1.0),
-        (-2.0, 2.0, 2.0),
-        (0.0, 0.0, 3.0),
-    ];
-    let mut rng = Rng(42);
-    let (mut x, mut y, mut v, mut c) = (
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-    );
-    for i in 0..n {
-        let k = i % blobs.len();
-        let (cx, cy, s) = blobs[k];
-        x.push(cx + s * rng.normal());
-        y.push(cy + s * rng.normal());
-        v.push(rng.normal() * 10.0 + k as f64);
-        c.push(k as i32 * 2);
-    }
-    (x, y, v, c)
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sizes: Vec<usize> = std::env::args()
-        .skip(1)
-        .map(|a| a.parse::<f64>().map(|v| v as usize))
-        .collect::<Result<_, _>>()?;
-    let sizes = if sizes.is_empty() {
-        vec![1_000_000]
-    } else {
-        sizes
-    };
+    let sizes = sizes(&[1_000_000])?;
     let ctx = Context::new()?;
     let info = ctx.adapter_info();
     println!(
@@ -105,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("| points | canvas | reduction | core rayon | wgpu kernel (GPU timer) | wgpu aggregate (wall) | wgpu readback | wgpu total | speedup |");
     println!("|---|---|---|---|---|---|---|---|---|");
     for &n in &sizes {
-        let (x, y, v, c) = data(n);
+        let (x, y, v, c) = blobs(n, true);
         let upload = time(3, || {
             let p = Points::new(&ctx, &x, &y, Some(&v))
                 .unwrap()
