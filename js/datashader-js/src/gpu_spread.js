@@ -29,6 +29,22 @@ export function parseHexRgb(h) {
   return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 }
 
+/** Copy `bytes` from `buffer` at `offset` into a staging buffer, submit synchronously, map and return a copy. */
+export async function readGpuBuffer(ctx, buffer, offset, bytes) {
+  const rb = ctx.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  try {
+    const enc = ctx.device.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, offset, rb, 0, bytes);
+    ctx.device.queue.submit([enc.finish()]);
+    await ctx.map(rb);
+    const raw = rb.getMappedRange().slice(0);
+    rb.unmap();
+    return raw;
+  } finally {
+    rb.destroy();
+  }
+}
+
 /**
  * A WebGPU validation error in a pass that writes or binds the shadeToCanvas target (an
  * unusable canvas texture, for example). The device stays alive but the frame was not drawn,

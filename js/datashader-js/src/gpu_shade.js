@@ -11,12 +11,12 @@
 // With `percentiles`, pct_hist / pct_scan (five rounds) and pct_finish find the span on the
 // device between reduce and shade, so it needs no readback either.
 // The aggregate buffer is u32 (count) or f32 (NaN = empty) in a flat height x width array
-// (or per-category / planar layout for count_cat). The WGSL is
-// crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
+// (cell-major [cell][cat] for count_cat; planar [plane][cell] for summaries and color_sum).
+// The WGSL is crates/datashader-wgsl/src/shade.wgsl, imported through the generated wgsl.js.
 
 import { PLANES } from './aggregate_wire.js';
 import { hueChroma } from './oklab.js';
-import { GpuValidationError, grid1d } from './gpu_spread.js';
+import { GpuValidationError, grid1d, readGpuBuffer } from './gpu_spread.js';
 import { HIST_BINS, SHADE_STATS_LEN, SHADE_WGSL } from './wgsl.js';
 
 const WG = 256;
@@ -376,7 +376,7 @@ export class GpuShader {
    * when it fell back to the data's min and max. For tests.
    */
   async readPercentileSpan() {
-    const raw = await this.ctx.read(this.statsBuf, 0, SHADE_STATS_LEN * 4);
+    const raw = await readGpuBuffer(this.ctx, this.statsBuf, 0, SHADE_STATS_LEN * 4);
     const words = new Uint32Array(raw);
     const f = new Float32Array(raw);
     return words[18] === 1 ? [f[16], f[17]] : null;

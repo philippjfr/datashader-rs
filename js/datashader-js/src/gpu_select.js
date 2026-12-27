@@ -33,7 +33,7 @@ const storageBinding = (binding, type = 'read-only-storage') => ({
 });
 
 /** @param {number} v */
-export function splitQuery(v) {
+function splitQuery(v) {
   const hi = Math.fround(v);
   const lo = Math.fround(v - hi);
   // Infinite bounds keep a zero residual so they stay infinite in the kernel.

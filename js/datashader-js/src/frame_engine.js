@@ -1194,7 +1194,8 @@ function serverSelection(answer) {
     const sel = Selection.decode(asBytes(answer), MAX_SELECTION_ROWS);
     return { sel, count: sel.count() };
   }
-  const sel = answer.selection != null ? Selection.decode(asBytes(answer.selection), MAX_SELECTION_ROWS) : null;
+  const raw = answer.selection;
+  const sel = raw != null ? Selection.decode(asBytes(raw), MAX_SELECTION_ROWS) : null;
   const count = Number(answer.count ?? sel?.count() ?? 0);
   return { sel, count };
 }

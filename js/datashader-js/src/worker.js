@@ -375,6 +375,7 @@ class Pool {
     /** Identifies a sharded aggregate to the workers merging it. */
     this.nextRequest = 0;
     this.version = version;
+    this.merges = 0;
   }
 
   /**

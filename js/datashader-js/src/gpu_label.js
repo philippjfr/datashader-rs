@@ -3,6 +3,7 @@
 // as datashader-core's assign_label does. Only the selection's bitmask (n / 8 bytes) moves.
 
 import { SELECT_CHUNK, SELECT_PARAMS_STRIDE } from './gpu_select.js';
+import { readGpuBuffer } from './gpu_spread.js';
 import { LABEL_WGSL, WORKGROUP } from './wgsl.js';
 
 const LABEL_PARAMS_BYTES = 16;
@@ -105,5 +106,5 @@ export async function readCategoriesGpu(pts) {
   const { ctx } = pts;
   ctx.assertAlive();
   const bytes = Math.max(16, pts.n * 4);
-  return new Int32Array(await ctx.read(pts.cBuf, 0, bytes), 0, pts.n);
+  return new Int32Array(await readGpuBuffer(ctx, pts.cBuf, 0, bytes), 0, pts.n);
 }

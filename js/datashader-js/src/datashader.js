@@ -20,7 +20,7 @@ import { downsampleBackend } from './downsample.js';
 import { histogramBackend } from './histogram.js';
 import { GpuShader } from './gpu_shade.js';
 import { DEFAULT_LIGHTNESS, ENTROPY_SCALE, SHADINGS, entropyAt, shadeLightness, shadeSummaryLightness } from './oklab.js';
-import { GpuSpread, grid1d, parseHexRgb } from './gpu_spread.js';
+import { GpuSpread, grid1d, parseHexRgb, readGpuBuffer } from './gpu_spread.js';
 export { GpuValidationError } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
@@ -863,7 +863,7 @@ class CpuPoints extends Points {
       x = grow(x, Float32Array);
       y = grow(y, Float32Array);
       values = grow(values, Float32Array);
-      cats = grow(cats, Int32Array);
+      cats = cats && grow(Int32Array.from(cats), Int32Array);
       this.capacity = capacity;
     }
     Object.assign(this, { x, y, values, cats });
@@ -1528,22 +1528,6 @@ class GpuContext {
   map(buf) {
     this.stats.mapCalls++;
     return this.guard(() => buf.mapAsync(GPUMapMode.READ));
-  }
-
-  /** Copy `bytes` from `buffer` at `offset` into a staging buffer, submit synchronously, map and return a copy. */
-  async read(buffer, offset, bytes) {
-    const rb = this.buffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    try {
-      const enc = this.device.createCommandEncoder();
-      enc.copyBufferToBuffer(buffer, offset, rb, 0, bytes);
-      this.device.queue.submit([enc.finish()]);
-      await this.map(rb);
-      const raw = rb.getMappedRange().slice(0);
-      rb.unmap();
-      return raw;
-    } finally {
-      rb.destroy();
-    }
   }
 
   /** @param {'count' | 'count_cat' | 'min_key' | 'max_key' | 'sum_fixed'} entryPoint */
@@ -3336,7 +3320,7 @@ export async function shadeToCanvas(agg, canvas, opts = {}) {
  * @returns {Promise<number>}
  */
 export async function readSpreadPx(ctx) {
-  return new Uint32Array(await ctx.read(ctx.spread.pxBuf, 0, 4))[0];
+  return new Uint32Array(await readGpuBuffer(ctx, ctx.spread.pxBuf, 0, 4))[0];
 }
 
 /**

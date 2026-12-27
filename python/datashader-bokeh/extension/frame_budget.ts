@@ -81,9 +81,9 @@ export class LinkRate {
     if (timing_arrived != null) {
       this.add_rtt(timing_arrived - answered, timing_arrived)
       // A stamp taken late (the main thread busy when the message came) would shorten the
-      // transfer, so it is bounded by when the message can have arrived at the latest. Unless a
-      // negative sample left `rtt` unset, the shortest round trip is at most this one, so the
-      // stamp only bounds the start in turn (`answered + (this.rtt ?? 0)`): a request the server
+      // transfer, so it is bounded by when the message can have arrived at the latest. For a
+      // non-negative sample, the shortest round trip is at most this one, so the stamp only
+      // bounds the start in turn (`answered + (this.rtt ?? 0)`): a request the server
       // read late (waiting for the lock or behind another message's reply) is timed from too
       // early, its transfer lengthened by up to the server time and its rate read low. That only
       // tightens the cap, and the windowed maximum drops it unless every sample is affected.

@@ -208,10 +208,17 @@ async function gpuCapabilities(nav) {
 function wasmCapabilities(coi) {
   const W = /** @type {any} */ (globalThis).WebAssembly;
   if (!W?.validate) return { available: false, simd: false, threads: false };
+  const validates = (/** @type {Uint8Array} */ bytes) => {
+    try {
+      return W.validate(bytes);
+    } catch {
+      return false;
+    }
+  };
   // Outside browsers (Node, workers without the flag) crossOriginIsolated is undefined and
   // SharedArrayBuffer availability is the whole story.
   const sab = typeof SharedArrayBuffer !== 'undefined' && coi !== false;
-  return { available: true, simd: W.validate(WASM_SIMD), threads: sab && W.validate(WASM_THREADS) };
+  return { available: true, simd: validates(WASM_SIMD), threads: sab && validates(WASM_THREADS) };
 }
 
 /**
