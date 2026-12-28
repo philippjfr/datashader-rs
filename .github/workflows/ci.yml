@@ -74,7 +74,7 @@ jobs:
       - name: datashader-wasm package
         if: runner.os == 'Linux'
         run: pixi run -e rust build-wasm
-      - name: Install optional line geometry dependencies
+      - name: Install optional geometry dependencies
         if: runner.os == 'Linux'
         run: |
           pixi run -e rust python -m pip install --only-binary=:all: pyarrow spatialpandas geopandas 'shapely>=2'
@@ -87,6 +87,7 @@ jobs:
         env:
           DATASHADER_RS_TEST_GPU: ${{ runner.os == 'Linux' && '1' || '0' }}
           DATASHADER_RS_TEST_WASM: ${{ runner.os == 'Linux' && '1' || '0' }}
+          DATASHADER_RS_TEST_GEOMETRY: ${{ runner.os == 'Linux' && '1' || '0' }}
 
   wasm:
     name: datashader-wasm

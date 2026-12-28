@@ -1,9 +1,12 @@
-"""Datashader-compatible 2D point and line aggregation implemented in Rust.
+"""Datashader-compatible 2D point, line and polygon aggregation implemented in Rust.
 
 `points_aggregate` and `points_count_cat` give the same grids as ``ds.Canvas.points`` with
-explicit ranges and linear axes. `datashader_rs.gpu` runs the same aggregation on any GPU
-through wgpu (Vulkan, Metal or DX12). `datashader_rs.tf` shades
-and spreads aggregates like ``datashader.transfer_functions``.
+explicit ranges and linear axes; `lines_aggregate`, `polygons_aggregate` and
+`multipoints_aggregate` (each with `_count_cat` and `_mixing` variants) do the same for
+``Canvas.line``, ``Canvas.polygons`` and ``Canvas.points(geometry=...)``, reading GeoArrow,
+spatialpandas or shapely geometry; these run on the CPU. `datashader_rs.gpu` runs point
+aggregation on any GPU through wgpu (Vulkan, Metal or DX12). `datashader_rs.tf` shades and
+spreads aggregates like ``datashader.transfer_functions``.
 
 `Selection` is a row bitmask with set operations and a compact wire encoding shared with
 datashader-wasm; `select` builds one from a test on a column. `SpatialIndex` answers box,
@@ -25,8 +28,9 @@ live labeling followed by a `points_count_cat` re-render.
 `cluster_label_anchors` finds where to label the categories of a coarse count grid (one anchor
 per dense region, at its density peak), and `label_parents` maps fine categories to coarse
 ones for two-level labels.
-`datashader_rs.datashader.register()` runs datashader's own ``Canvas.points`` and ``Canvas.line`` on these
-kernels when it can, so existing datashader, HoloViews and hvPlot code speeds up unchanged.
+`datashader_rs.datashader.register()` runs datashader's own ``Canvas.points``, ``Canvas.line``
+and ``Canvas.polygons`` on these kernels when it can, so existing datashader, HoloViews and
+hvPlot code speeds up unchanged.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 `write_parquet` writes points to Parquet sorted along a Hilbert curve, and `read_parquet` maps
 such a file so that a view reads only the row groups it meets; `AggregationService.from_parquet`
@@ -69,6 +73,14 @@ from ._native import (
 )
 from .arrow import ArrowTable, read_ipc
 from .downsample import PreparedX, downsample, lttb, m4, minmax, minmax_lttb
+from .geometry import (
+    multipoints_aggregate,
+    multipoints_count_cat,
+    multipoints_mixing,
+    polygons_aggregate,
+    polygons_count_cat,
+    polygons_mixing,
+)
 from .lines import lines_aggregate, lines_count_cat, lines_mixing
 from .parquet import ParquetPoints, read_parquet, write_parquet
 from .raster import raster
@@ -107,11 +119,17 @@ __all__ = [
     "minmax",
     "minmax_lttb",
     "mixing",
+    "multipoints_aggregate",
+    "multipoints_count_cat",
+    "multipoints_mixing",
     "partitions",
     "points_aggregate",
     "points_count_cat",
     "points_count_split",
     "points_mixing",
+    "polygons_aggregate",
+    "polygons_count_cat",
+    "polygons_mixing",
     "quantize",
     "quantiles",
     "query",

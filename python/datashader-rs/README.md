@@ -42,9 +42,32 @@ counts = rs.lines_aggregate(x, y, (0, 1), (0, 1), 800, 600, axis=1, parallel=Tru
 
 Lines use per-thread grids rather than point tiling. As with points, parallel sums and means can round differently from serial ones. Pass `parallel=False` to sum in draw order.
 
+## Polygons and point geometry on the CPU
+
+`polygons_aggregate`, `polygons_count_cat` and `polygons_mixing` fill polygons and multipolygons like `ds.Canvas.polygons`; `multipoints_aggregate`, `multipoints_count_cat` and `multipoints_mixing` bin point and multipoint geometry like `ds.Canvas.points(geometry=...)`. They take the same reductions, codes, selections and `parallel` flag as the line functions, with one value or code per geometry. The geometry can be:
+
+- a GeoArrow array from PyArrow (polygon, multipolygon, point or multipoint, with interleaved or `x`/`y` struct coordinates, as an extension array such as geoarrow-pyarrow's or as its storage), read without copying. A `ChunkedArray` with several chunks is concatenated into one copy first. Null geometries, rings or coordinates in the rows read raise a `ValueError`;
+- a spatialpandas `PolygonArray`, `MultiPolygonArray`, `PointArray` or `MultiPointArray`, whose null rows are skipped;
+- a GeoPandas `GeoSeries` or an array of shapely geometries, copied once into ragged buffers, with missing geometries as empty rows;
+- a tuple `(coords, offsets)` with an `(n, 2)` array or an `(x, y)` pair and int32 or int64 offset arrays, innermost first, as `shapely.to_ragged_array` returns them.
+
+```python
+import geopandas as gpd
+import datashader_rs as rs
+
+counties = gpd.read_file("counties.gpkg")
+agg = rs.polygons_aggregate(
+    counties.geometry, (-125, -66), (24, 50), 800, 600, "mean", counties["pop"].to_numpy(), parallel=True
+)
+```
+
+The fill is datashader's: a pixel is inside when its centre has a nonzero winding number over the rings of one polygon, and each part of a multipolygon is filled on its own, so overlapping parts count twice. One deliberate difference: datashader only cuts out a hole wound opposite to its shell, so it fills holes in GeoPandas polygons whose rings shapely left wound the same way ([datashader#1580](https://github.com/holoviz/datashader/issues/1580)). Here every ring is filled as if the shell wound counterclockwise and its holes clockwise (by signed area), so holes stay empty, and pixel centres exactly on an edge are decided the same way, however the rings are wound, from every input and through `register()`. A ring with zero area (all its vertices on a line) keeps its direction. Polygons oriented that way, including everything spatialpandas builds from GeoPandas, fill exactly as in datashader. Polygon edges are not drawn, except that a polygon whose bounding box is one pixel wide or high fills that row or column of its box. Parts with a non-finite vertex are skipped. Shapely geometry is read as x and y; z and m coordinates are dropped. A multipoint vertex with a NaN coordinate is dropped and only a vertex exactly on the upper bound of a range moves into the previous pixel.
+
+Reductions follow the point kernels rather than datashader's row-order loop where the two can differ: a pixel holding both infinities has a NaN sum and mean (datashader restarts the sum at the next value), and min and max rank -0.0 below 0.0 (datashader keeps whichever zero came first). With `parallel=True` each worker sums its own geometries first, so sums and means can round, or cancel, differently from a serial pass; `parallel=False` (the default) adds in row order.
+
 ## Accelerating datashader's Canvas
 
-`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points` and `Canvas.line` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
+`datashader_rs.datashader.register()` makes datashader itself run `Canvas.points`, `Canvas.line` and `Canvas.polygons` on pandas DataFrames through these kernels, so existing code, HoloViews' `rasterize()` and `datashade()` and hvPlot's `rasterize=True` get faster without changes:
 
 ```python
 import datashader as ds
@@ -57,12 +80,13 @@ with datashader_rs.datashader.accelerated():  # or only for a block
     ...
 ```
 
-Rust aggregates supported calls and datashader finalizes the result, preserving the `xarray.DataArray` dimensions, coordinates, dtype and range attributes. Counts, `any` and `by` match exactly. Parallel sums and means can round differently. For both points and lines, min and max rank -0.0 below +0.0, and a cell containing both infinities has a NaN sum and mean. Datashader's CPU loop can give different results for these edge cases depending on row order.
+Rust aggregates supported calls and datashader finalizes the result, preserving the `xarray.DataArray` dimensions, coordinates, dtype and range attributes. Counts, `any` and `by` match exactly. Sums and means of points, lines and geometry run in parallel: each worker adds its own rows first, so they can round differently from datashader's row-order loop, and large values of opposite sign in one pixel can cancel differently (1e16, -1e16 and 1 can give 0 where datashader gives 1). That includes spatialpandas frames with a spatial index, whose rows datashader visits in index order. Min, max and the infinities follow the point kernels for every glyph: min and max rank -0.0 below +0.0, and a cell containing both infinities, given or reached by overflow, has a NaN sum and mean. Datashader's CPU loop keeps whichever zero came first and restarts a NaN sum at the next value, so its result for these edge cases depends on row order.
 
 Unsupported calls go to datashader unchanged. So do small point calls that datashader's own loop answers as fast: `by(cat, count())` below 4e6 rows, and `sum` and `any` with fewer than 3 points per pixel (`BY_MIN_ROWS` and `MIN_POINTS_PER_PIXEL` in `datashader_rs.datashader`). `unregister()` restores datashader's own pipeline.
 
 - Accelerated: `Canvas.points(df, x, y, agg)` on a pandas DataFrame with float or integer x and y, linear axes, and `count()`, `count(col)`, `any()`, `any(col)`, `sum`, `min`, `max`, `mean` or `by(cat, count())` / `count_cat(cat)` on a categorical column.
 - `Canvas.line` supports the same reductions on columns, column lists, matrices with a shared x or y, paired ragged columns with matching offsets, NumPy-backed xarray datasets with a common x, and spatialpandas or GeoPandas line strings and multilines. If a spatialpandas column contains null geometries, datashader handles the call.
+- `Canvas.polygons` and `Canvas.points(geometry=...)` support the same reductions on spatialpandas and GeoPandas polygons, multipolygons, points and multipoints, with null spatialpandas rows skipped. A hole wound like its shell stays empty, where datashader fills it ([datashader#1580](https://github.com/holoviz/datashader/issues/1580)), and a clockwise shell decides pixel centres exactly on an edge as a counterclockwise one does. Polygons with a non-finite vertex in a non-null row, GeoPandas geometry with z or m coordinates, empty spatialpandas polygons and GeoPandas columns without any geometry (which datashader rejects), and mixed geometry types go to datashader.
 - Falls through to datashader: areas, trimeshes, rasters and quadmeshes, other geometries, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
 
 ## 1D downsampling and HoloViews `downsample1d`

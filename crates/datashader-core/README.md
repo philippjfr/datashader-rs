@@ -34,6 +34,23 @@ assert_eq!(grid.data.as_u32().unwrap(), &[1, 1, 1]);
 
 For one path per row, use `Lines::matrix(x, y, rows, cols)` with row-major slices. Either axis can be a single shared row. Use `Lines::ragged` for variable lengths or `Lines::interleaved` for xy pairs, with `Offsets::I32` or `Offsets::I64` counting vertices. All layouts accept one value or category code per input row and an optional row selection. `glyph::count_cat` returns the same categorical grid as for points.
 
+## Polygons and point geometry
+
+`polygon::Polygons` fills GeoArrow polygons (`Polygons::new`, ring and polygon offsets) or multipolygons (`Polygons::multi`, with a third level of offsets), and `multipoint::MultiPoints` bins point or multipoint geometry, both over a `geometry::Vertices` buffer of interleaved xy pairs or separate x and y. They go through `glyph::aggregate` and `glyph::count_cat` like paths, with one value or code per geometry.
+
+```rust
+use datashader_core::geometry::{Offsets, Vertices};
+use datashader_core::{glyph, polygon::Polygons, Canvas, Options, Reduction};
+
+let xy = [0.2, 0.2, 2.8, 0.2, 2.8, 1.8, 0.2, 1.8, 0.2, 0.2];
+let polygons = Polygons::new(Vertices::interleaved(&xy)?, Offsets::I32(&[0, 5]), Offsets::I32(&[0, 1]))?;
+let canvas = Canvas::new((0., 3.), (0., 2.), 3, 2)?;
+let grid = glyph::aggregate::<f64>(&polygons, Reduction::Count, None, &canvas, &Options::parallel(), None)?;
+assert_eq!(grid.data.as_u32().unwrap(), &[1, 1, 1, 1, 1, 1]);
+```
+
+The fill reproduces datashader's `Canvas.polygons` pixel for pixel on polygons whose shells wind counterclockwise and holes clockwise (by signed area, as spatialpandas orients them): pixel centres inside by the nonzero winding rule over all rings of one polygon, with every ring drawn as if oriented that way, so neither holes (which datashader fills when wound like their shell, [datashader#1580](https://github.com/holoviz/datashader/issues/1580)) nor pixel centres exactly on an edge depend on how the rings wind, multipolygon parts filled separately, edge coordinates rounded to `f32` as datashader stores them, and a polygon one pixel wide or high filling that row or column of its bounding box. Each scanline counts its edges once instead of testing every edge at every pixel.
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.

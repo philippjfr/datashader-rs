@@ -1,4 +1,5 @@
-"""`datashader_rs.datashader.register()`: ds.Canvas.points and ds.Canvas.line with and without the Rust kernels."""
+"""`datashader_rs.datashader.register()`: ds.Canvas.points, ds.Canvas.line and ds.Canvas.polygons with and without
+the Rust kernels."""
 
 import threading
 
@@ -278,6 +279,362 @@ def test_line_geopandas(calls):
     shapely = pytest.importorskip("shapely", minversion="2")
     g = [shapely.LineString([(0, 0), (1, 2)]), shapely.LineString([(2, 2), (0, 0)])]
     _check_line(calls, gp.GeoDataFrame(geometry=g), geometry="geometry", agg=ds.count())
+
+
+def _geometry_frame(rows, source, seed):
+    """A GeoPandas or spatialpandas GeoDataFrame of the rows, with value and category columns."""
+    gp = pytest.importorskip("geopandas")
+    rng = np.random.default_rng(seed)
+    cols = dict(v=rng.normal(size=len(rows)), c=pd.Categorical(rng.choice(["a", "b", "c"], len(rows))))
+    gdf = gp.GeoDataFrame(cols, geometry=rows)
+    if source == "geopandas":
+        return gdf
+    sp = pytest.importorskip("spatialpandas")
+    return sp.GeoDataFrame(dict(cols, geometry=sp.GeoSeries(gdf.geometry)))
+
+
+def _area(ring):
+    return np.sum(ring[:, 0] * np.roll(ring[:, 1], -1) - np.roll(ring[:, 0], -1) * ring[:, 1])
+
+
+def _random_polygons(n, seed, holes=True, lo=-3.0, hi=5.0):
+    shapely = pytest.importorskip("shapely", minversion="2")
+    rng = np.random.default_rng(seed)
+
+    def star(cx, cy, r):
+        k = rng.integers(3, 9)
+        a = np.sort(rng.uniform(0, 2 * np.pi, k))
+        rr = r * rng.uniform(0.4, 1.0, k)
+        return np.column_stack([cx + rr * np.cos(a), cy + rr * np.sin(a)])
+
+    rows = []
+    for i in range(n):
+        if i % 17 == 5:
+            rows.append(None)
+            continue
+        parts = []
+        for _ in range(1 if rng.random() < 0.8 else 2):
+            cx, cy = rng.uniform(lo - 1, hi + 1, 2)
+            r = rng.uniform(0.05, 1.5)
+            shell = star(cx, cy, r)
+            inner = [star(cx, cy, 0.3 * r)[::-1]] if holes and rng.random() < 0.3 else []
+            # datashader fills a hole wound like its shell (see test_holes_wound_like_their_shell).
+            # Signed areas decide, as in spatialpandas: shapely's is_ccw can disagree for
+            # self-intersecting rings.
+            inner = [h[::-1] if _area(h) * _area(shell) > 0 else h for h in inner]
+            parts.append(shapely.Polygon(shell, inner))
+        rows.append(parts[0] if len(parts) == 1 and i % 2 else shapely.MultiPolygon(parts))
+    return rows
+
+
+def _check_glyph(calls, draw, df, name, rust=True):
+    want = _reference(lambda: draw(df, REDUCTIONS[name]()))
+    before = dict(calls)
+    got = draw(df, REDUCTIONS[name]())
+    assert calls == {"original": before["original"] + (not rust), "rust": before["rust"] + rust}
+    _assert_same(got, want, name)
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+@pytest.mark.parametrize("ranges", [((-3.0, 5.0), (-3.0, 5.0)), ((-1.3, 2.7), (0.5, 4.5)), (None, None)])
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+def test_polygons(calls, name, ranges, source):
+    rows = _random_polygons(3_000 if name in INEXACT else 400, seed=1)
+    df = _geometry_frame(rows, source, seed=2)
+    canvas = ds.Canvas(57, 31, x_range=ranges[0], y_range=ranges[1])
+    _check_glyph(calls, lambda df, agg: canvas.polygons(df, "geometry", agg), df, name)
+
+
+@pytest.mark.parametrize("name", ["count", "sum", "max", "by"])
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+def test_points_geometry(calls, name, source):
+    shapely = pytest.importorskip("shapely", minversion="2")
+    rng = np.random.default_rng(3)
+    xy = rng.uniform(-4, 6, (5_000, 2))
+    # The upper bounds, which geometry points move into the previous pixel.
+    xy[:3] = [(5.0, 1.0), (1.0, 5.0), (5.0, 5.0)]
+    points = [shapely.Point(p) for p in xy]
+    points[7] = None
+    if source == "geopandas":
+        points[8] = shapely.Point()
+    multi = [shapely.MultiPoint(xy[i : i + 3]) for i in range(0, len(xy), 3)]
+    multi[4] = None
+    canvas = ds.Canvas(57, 31, x_range=(-3.0, 5.0), y_range=(-3.0, 5.0))
+    for rows in (points, multi):
+        df = _geometry_frame(rows, source, seed=4)
+        _check_glyph(calls, lambda df, agg: canvas.points(df, geometry="geometry", agg=agg), df, name)
+
+
+def test_masked_spatialpandas_polygons(calls):
+    """A null polygon can still own vertices; its row must not contribute to the grid."""
+    pa = pytest.importorskip("pyarrow")
+    sp = pytest.importorskip("spatialpandas")
+    ring = [0.25, 0.25, 4.75, 0.25, 4.75, 4.75, 0.25, 4.75, 0.25, 0.25]
+    rings = pa.ListArray.from_arrays([0, 10, 20], pa.array(ring + ring))
+    geometry = sp.geometry.PolygonArray(pa.ListArray.from_arrays([0, 1, 2], rings, mask=pa.array([False, True])))
+    df = sp.GeoDataFrame(dict(geometry=geometry, v=[1.0, 10.0]))
+    canvas = ds.Canvas(5, 5, (0, 5), (0, 5))
+    _check_glyph(calls, lambda df, agg: canvas.polygons(df, "geometry", agg), df, "sum")
+
+
+def _hidden_nan_polygons(multi, masked):
+    """A square covering a 4x4 canvas with a hole wound like it, then a polygon whose ten
+    vertices are NaN, as a spatialpandas array with that row null or not."""
+    pa = pytest.importorskip("pyarrow")
+    sp = pytest.importorskip("spatialpandas")
+    shell = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0, 0.0, 0.0]
+    hole = [1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0, 1.0, 1.0]
+    rings = pa.ListArray.from_arrays([0, 10, 20, 30], pa.array(shell + hole + [np.nan] * 10))
+    mask = pa.array([False, masked])
+    if multi:
+        polygons = pa.ListArray.from_arrays([0, 2, 3], rings)
+        return sp.geometry.MultiPolygonArray(pa.ListArray.from_arrays([0, 1, 2], polygons, mask=mask))
+    return sp.geometry.PolygonArray(pa.ListArray.from_arrays([0, 2, 3], rings, mask=mask))
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("subset", ["null row", "slice"])
+def test_hidden_non_finite_vertices_stay_accelerated(calls, multi, subset):
+    """Non-finite vertices behind a null row or outside a slice are never drawn, so they do
+    not send the call to datashader, which would fill the hole."""
+    sp = pytest.importorskip("spatialpandas")
+    geometry = _hidden_nan_polygons(multi, masked=subset == "null row")
+    if subset == "slice":
+        geometry = geometry[:1]
+    df = sp.GeoDataFrame(dict(geometry=geometry))
+    got = ds.Canvas(4, 4, (0, 4), (0, 4)).polygons(df, "geometry", ds.count())
+    assert calls == {"original": 0, "rust": 1}
+    assert got.values.sum() == 12 and (got.values[1:3, 1:3] == 0).all()
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_visible_non_finite_vertices_fall_back(calls, multi):
+    sp = pytest.importorskip("spatialpandas")
+    df = sp.GeoDataFrame(dict(geometry=_hidden_nan_polygons(multi, masked=False)))
+    canvas = ds.Canvas(4, 4, (0, 4), (0, 4))
+    want = _reference(lambda: canvas.polygons(df, "geometry", ds.count()))
+    xr.testing.assert_identical(canvas.polygons(df, "geometry", ds.count()), want)
+    assert calls == {"original": 1, "rust": 0}
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("name", ["sum", "mean"])
+def test_registered_geometry_sums_can_cancel_differently(calls, glyph, name):
+    """The contract for sums and means: datashader and the serial direct functions add in row
+    order, registered calls add per-worker partial sums like points and lines do. Large
+    values of opposite sign in one pixel can then cancel differently (here 1e16 and -1e16
+    fall to different workers and swallow the 1)."""
+    from datashader_rs import multipoints_aggregate, polygons_aggregate
+
+    sp = pytest.importorskip("spatialpandas")
+    n = 1 << 17
+    v = np.zeros(n)
+    v[0], v[n // 2], v[n // 2 + 1] = 1e16, -1e16, 1.0
+    if glyph == "polygon":
+        ring = np.array([-1.0, -1.0, 2.0, -1.0, 2.0, 2.0, -1.0, 2.0, -1.0, -1.0])
+        geometry = sp.geometry.PolygonArray([[ring]] * n)
+        direct = polygons_aggregate
+        draw = lambda df: ds.Canvas(1, 1, (0, 1), (0, 1)).polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
+    else:
+        geometry = sp.geometry.MultiPointArray([np.array([0.5, 0.5])] * n)
+        direct = multipoints_aggregate
+        draw = lambda df: ds.Canvas(1, 1, (0, 1), (0, 1)).points(df, geometry="geometry", agg=REDUCTIONS[name]())  # noqa: E731
+    df = sp.GeoDataFrame(dict(geometry=geometry, v=v))
+    exact = 1.0 if name == "sum" else 1.0 / n
+    assert _reference(lambda: draw(df)).item() == exact
+    serial = direct(geometry, (0, 1), (0, 1), 1, 1, name, values=v, parallel=False)
+    assert serial.item() == exact
+    got = draw(df)
+    assert calls == {"original": 0, "rust": 1}
+    assert got.item() in (0.0, exact)
+
+
+def test_datashader_without_geopandas_glyphs(calls, monkeypatch):
+    """Older datashader releases have no GeoPandas polygon or multipoint glyphs; points and
+    spatialpandas geometry are still accelerated."""
+    from datashader.glyphs import points, polygon
+
+    monkeypatch.delattr(polygon, "GeopandasPolygonGeom")
+    monkeypatch.delattr(points, "MultiPointGeoPandas")
+    canvas = ds.Canvas(2, 1, (0.0, 1.0), (0.0, 1.0))
+    got = canvas.points(pd.DataFrame({"x": [0.25, 0.75], "y": [0.5, 0.5]}), "x", "y")
+    assert got.values.tolist() == [[1, 1]]
+    assert calls == {"original": 0, "rust": 1}
+    sp = pytest.importorskip("spatialpandas")
+    ring = np.array([0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.1, 0.1])
+    df = sp.GeoDataFrame(dict(geometry=sp.geometry.PolygonArray([[ring]])))
+    assert canvas.polygons(df, "geometry").values.tolist() == [[1, 1]]
+    assert calls == {"original": 0, "rust": 2}
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("dims", ["z", "m"])
+def test_geopandas_z_and_m_fall_back(calls, glyph, dims):
+    """datashader reads the third coordinate of XYZ and XYM GeoPandas geometry as a vertex."""
+    gp = pytest.importorskip("geopandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    if dims == "m" and not hasattr(shapely, "has_m"):
+        pytest.skip("shapely without m coordinates")
+    wkt = (
+        "POLYGON {d} ((0.5 0.5 3, 3.5 0.5 3, 3.5 3.5 3, 0.5 0.5 3))"
+        if glyph == "polygon"
+        else "MULTIPOINT {d} ((1 1 3), (2 2 3))"
+    )
+    df = gp.GeoDataFrame(dict(v=[1.0]), geometry=[shapely.from_wkt(wkt.format(d=dims.upper()))])
+    canvas = ds.Canvas(4, 4, (0, 4), (0, 4))
+    if glyph == "polygon":
+        draw = lambda: canvas.polygons(df, "geometry", ds.count())  # noqa: E731
+    else:
+        draw = lambda: canvas.points(df, geometry="geometry", agg=ds.count())  # noqa: E731
+    xr.testing.assert_identical(draw(), _reference(draw))
+    assert calls == {"original": 1, "rust": 0}
+
+
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize("name", ["count", "sum", "by"])
+def test_holes_wound_like_their_shell(calls, source, name):
+    """datashader fills a hole wound like its shell (holoviz/datashader#1580); registered
+    calls stay accelerated and leave it empty, which is datashader's result once the hole is
+    reversed."""
+    shapely = pytest.importorskip("shapely", minversion="2")
+    shell = [(0.6, 0.7), (4.4, 0.6), (4.3, 4.4), (0.7, 4.3)]
+    hole = [(1.6, 1.7), (3.4, 1.6), (3.3, 3.4), (1.7, 3.3)]
+    same = [shapely.Polygon(shell, [hole]), shapely.MultiPolygon([shapely.Polygon(shell[::-1], [hole[::-1]])])]
+    opposite = [shapely.Polygon(shell, [hole[::-1]]), shapely.MultiPolygon([shapely.Polygon(shell[::-1], [hole])])]
+    canvas = ds.Canvas(10, 10, (0, 5), (0, 5))
+    draw = lambda df: canvas.polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
+    if source == "geopandas":
+        df = _geometry_frame(same, source, seed=5)
+    else:
+        sp = pytest.importorskip("spatialpandas")
+        gdf = _geometry_frame(same, "geopandas", seed=5)
+        geometry = sp.geometry.MultiPolygonArray.from_geopandas(gdf.geometry, orient=False)
+        df = sp.GeoDataFrame(dict(gdf.drop(columns="geometry"), geometry=geometry))
+    want = _reference(lambda: draw(_geometry_frame(opposite, "geopandas", seed=5)))
+    filled = _reference(lambda: draw(df))
+    got = draw(df)
+    assert calls == {"original": 0, "rust": 1}
+    _assert_same(got, want, name)
+
+    def empty(agg):
+        hole = agg.values[4:6, 4:6]
+        return (np.isnan(hole) | (hole == 0)).all()
+
+    assert empty(want) and not empty(filled)
+
+
+def _polygon_fallback(case):
+    gp = pytest.importorskip("geopandas")
+    sp = pytest.importorskip("spatialpandas")
+    shapely = pytest.importorskip("shapely", minversion="2")
+    tri = shapely.Polygon([(0.2, 0.3), (3.6, 0.8), (1.4, 3.7)])
+    canvas = ds.Canvas(8, 6, (0, 4), (0, 4))
+    agg = ds.first("v") if case == "first" else ds.count()
+    if case == "log axis":
+        canvas = ds.Canvas(8, 6, (1, 4), (1, 4), x_axis_type="log")
+    rows = {
+        "nan vertex": [tri, shapely.Polygon([(1, 1), (np.nan, 2), (2, 1)])],
+        "3d": [shapely.Polygon([(0.2, 0.3, 1), (3.6, 0.8, 1), (1.4, 3.7, 1)])],
+        "mixed types": [tri, shapely.Point(1, 1)],
+    }
+    if case == "empty spatialpandas polygon":
+        df = sp.GeoDataFrame(dict(geometry=sp.geometry.PolygonArray([[[0.2, 0.3, 3.6, 0.8, 1.4, 3.7, 0.2, 0.3]], []])))
+    else:
+        geometry = rows.get(case, [tri])
+        df = gp.GeoDataFrame(dict(v=np.ones(len(geometry))), geometry=geometry)
+    return lambda: canvas.polygons(df, "geometry", agg)
+
+
+@pytest.mark.parametrize(
+    "case", ["nan vertex", "3d", "mixed types", "empty spatialpandas polygon", "first", "log axis"]
+)
+def test_polygon_fallbacks(calls, case):
+    draw = _polygon_fallback(case)
+    try:
+        want = _reference(draw)
+    except ValueError as e:
+        with pytest.raises(ValueError, match=str(e)[:30]):
+            draw()
+    else:
+        xr.testing.assert_identical(draw(), want)
+    assert calls == {"original": 1, "rust": 0}
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize("name", ["min", "max", "sum", "mean"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        [np.inf, -np.inf, 5.0],
+        [np.inf, np.inf, 5.0],
+        [1e308, 1e308, -np.inf, 5.0],
+        [-1e308, -1e308, np.inf, 5.0],
+        [0.0, -0.0, 0.0],
+        [-0.0, 0.0, 0.0],
+        [-0.0, -0.0, 1.0],
+    ],
+)
+def test_geometry_edge_values_match_points(calls, glyph, source, name, values):
+    """Infinities and zeros follow the point kernels' rules, as registered points do: a pixel
+    with both infinities (given or from overflow) has a NaN sum, where datashader's loop
+    restarts it at the next value, and min and max rank -0.0 below 0.0, where datashader
+    keeps whichever zero came first."""
+    shapely = pytest.importorskip("shapely", minversion="2")
+    geometry = shapely.box(-1, -1, 2, 2) if glyph == "polygon" else shapely.MultiPoint([(0.5, 0.5)])
+    df = _geometry_frame([geometry] * len(values), source, seed=0).assign(v=values)
+    canvas = ds.Canvas(1, 1, (0, 1), (0, 1))
+    if glyph == "polygon":
+        got = canvas.polygons(df, "geometry", REDUCTIONS[name]())
+    else:
+        got = canvas.points(df, geometry="geometry", agg=REDUCTIONS[name]())
+    want = canvas.points(pd.DataFrame(dict(x=0.5, y=0.5, v=values)), "x", "y", REDUCTIONS[name]())
+    assert calls == {"original": 0, "rust": 2}
+    np.testing.assert_equal(got.values, want.values)
+    np.testing.assert_array_equal(np.signbit(got.values), np.signbit(want.values))
+
+
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize(("name", "values"), [("min", [2.0, 0.0, -0.0]), ("sum", [2.0, np.inf, -np.inf])])
+def test_edge_values_elsewhere_keep_holes_empty(calls, source, name, values):
+    """Values in other polygons never send the frame to datashader, which would fill a hole
+    wound like its shell."""
+    shapely = pytest.importorskip("shapely", minversion="2")
+    shell = [(0, 0), (4, 0), (4, 4), (0, 4)]
+    hole = [(1, 1), (3, 1), (3, 3), (1, 3)]
+    rows = [shapely.Polygon(shell, [hole]), shapely.box(0.1, 0.1, 0.9, 0.9), shapely.box(0.2, 0.2, 0.8, 0.8)]
+    if source == "geopandas":
+        df = _geometry_frame(rows, source, seed=0)
+    else:
+        sp = pytest.importorskip("spatialpandas")
+        gdf = _geometry_frame(rows, "geopandas", seed=0)
+        geometry = sp.geometry.PolygonArray.from_geopandas(gdf.geometry, orient=False)
+        df = sp.GeoDataFrame(dict(gdf.drop(columns="geometry"), geometry=geometry))
+    df = df.assign(v=values)
+    got = ds.Canvas(4, 4, (0, 4), (0, 4)).polygons(df, "geometry", REDUCTIONS[name]())
+    assert calls == {"original": 0, "rust": 1}
+    assert np.isnan(got.values[1:3, 1:3]).all()
+    assert got.values[0, 1] == 2.0
+
+
+@pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
+@pytest.mark.parametrize("rows", [0, 2])
+def test_geopandas_without_geometries_falls_back(calls, glyph, rows):
+    """datashader rejects a GeoPandas column with no geometry; the error is its own."""
+    gp = pytest.importorskip("geopandas")
+    pytest.importorskip("shapely", minversion="2")
+    df = gp.GeoDataFrame(dict(v=np.ones(rows)), geometry=gp.GeoSeries([None] * rows))
+    canvas = ds.Canvas(4, 4, (0, 1), (0, 1))
+    if glyph == "polygon":
+        draw = lambda: canvas.polygons(df, "geometry", ds.sum("v"))  # noqa: E731
+    else:
+        draw = lambda: canvas.points(df, geometry="geometry", agg=ds.sum("v"))  # noqa: E731
+    with pytest.raises(ValueError) as want:
+        _reference(draw)
+    with pytest.raises(ValueError) as got:
+        draw()
+    assert str(got.value) == str(want.value)
+    assert calls == {"original": 1, "rust": 0}
 
 
 INELIGIBLE = {

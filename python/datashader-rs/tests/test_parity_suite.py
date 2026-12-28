@@ -6,7 +6,9 @@ with the installed datashader, so a change in datashader or in the generator sho
 
 import functools
 import hashlib
+import importlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -159,11 +161,29 @@ def test_line_invalid_offsets(offsets):
         datashader_rs.lines_aggregate(x, x, (0, 1), (0, 1), 2, 1, offsets=np.array(offsets, np.int64))
 
 
+def _check_fixtures(part):
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "generate.py"), "--check", "--part", part], capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_fixtures_match_datashader():
     """The committed fixtures are what the generator gives with the installed datashader."""
     pytest.importorskip("datashader")
-    r = subprocess.run([sys.executable, str(ROOT / "generate.py"), "--check"], capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
+    _check_fixtures("points")
+
+
+def test_geometry_fixtures_match_datashader():
+    """The polygon and multipoint fixtures, which need the geometry libraries. CI installs
+    them on Linux and sets DATASHADER_RS_TEST_GEOMETRY=1 so this cannot skip there."""
+    pytest.importorskip("datashader")
+    for module in ("geopandas", "shapely", "spatialpandas"):
+        if os.environ.get("DATASHADER_RS_TEST_GEOMETRY") == "1":
+            importlib.import_module(module)
+        else:
+            pytest.importorskip(module)
+    _check_fixtures("geometry")
 
 
 @pytest.mark.parametrize("view", ["float64", "float32"])

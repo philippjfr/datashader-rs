@@ -6,6 +6,8 @@ datasets, the cases (dataset, reduction, canvas size and ranges) and a sha256 fo
 
 The CPU line cases live in `lines.json`, separate from the point manifest. Each case stores flattened coordinates (series first for axis 0, row first for axis 1), values, codes, optional offsets and the expected grids on a 6 by 5 canvas over [0, 6] by [0, 5]. JSON null represents NaN. Binary fractions let both coordinate precisions use the same reference. With spatialpandas installed the generator uses `LineAxis1Geometry` directly; otherwise it verifies the same paths as ragged rows. The xarray category reference uses the equivalent constant-x DataFrame.
 
+`polygons.json` and `multipoints.json` hold geometry as GeoArrow-style buffers (interleaved vertices, then ring, polygon and multipolygon offsets for polygons, one level for multipoints, with null rows listed in `nulls` and stored empty), values, codes for three categories and the expected grid of every reduction on two canvases: 12 by 10 over [0, 12] by [0, 10], one data unit per pixel, and 17 by 13 over [-1.7, 13.1] by [-0.9, 11.3]. The polygons cover convex and concave shapes, holes, holes wound like their shell (in a counterclockwise and a clockwise shell and in one part of a multipolygon), a clockwise shell, a bowtie, an island in a hole, multipolygons with disjoint and overlapping parts, clipping at every side and corner, shapes outside the canvas, subpixel slivers and boxes, vertices on the upper bounds, empty and null geometries, and 200 random star polygons. The generator moves each polygon by a small random offset until no vertex lies within 1e-3 pixels of a pixel edge or centre and no edge crosses a row of pixel centres within 1e-3 pixels (scaled by the edge's slope) of a centre, so float32 coordinates and offsets give the same pixels. The expected grids are datashader's via GeoPandas, checked against datashader via spatialpandas on the same rings, after winding every shell counterclockwise and every hole clockwise by signed area: datashader fills a hole wound like its shell ([datashader#1580](https://github.com/holoviz/datashader/issues/1580)), which datashader-rs leaves empty, and datashader-rs fills every polygon as if oriented that way. The rows where that changes datashader's result are listed in `datashader_differs`; the generator checks that datashader fills them from GeoPandas and from an unoriented spatialpandas array. `pixel_centre_ties` holds the one deliberate exception to tie-free placement, kept out of the regular cases so a float32 GPU kernel need not match it: a triangle on a 4 by 4 canvas over [0, 4] by [0, 4] whose hypotenuse passes through pixel centres, wound clockwise and counterclockwise. Datashader counts such a centre only for an edge pointing up, so it gives the clockwise triangle 6 pixels and the counterclockwise one 10; `expected` is datashader on the oriented ring (10 both times) and `datashader` its count on the ring as given. `--check` recomputes the grids from the committed rows, since the random polygons go through libm and can differ in the last bits across platforms. Multipoints include vertices on every bound and outside them; a partly NaN multipoint is left out because the two datashader paths disagree on it (GeoPandas' spatial index drops it whole).
+
 Each point case has two expected aggregates:
 
 - `float64`: datashader on the float64 coordinates and ranges as given.
@@ -40,6 +42,7 @@ The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixi
 | --- | --- | --- |
 | datashader-core, every strategy, serial and parallel | `crates/datashader-core/tests/parity_suite.rs` | float64 for f64 input, float32 for f32 offsets |
 | PyO3 module (`datashader_rs`) | `python/datashader-rs/tests/test_parity_suite.py` | both views |
+| Polygons and multipoints, core (f64 and browser f32 offsets, serial and parallel) and PyO3 (every geometry input) | `parity_suite.rs`, `python/datashader-rs/tests/test_geometry.py` | `polygons.json`, `multipoints.json` |
 | CUDA prototype (`datashader_rs.cuda`, needs an NVIDIA GPU) | `test_parity_suite.py::test_cuda` | both views |
 | Native wgpu host (Rust and `datashader_rs.gpu`) | `crates/datashader-wgpu/tests/parity_suite.rs`, `test_parity_suite.py` | float32, for float64 and float32 input |
 | datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` | float32 for dtype float32, float64 for dtype float64 |
@@ -51,14 +54,20 @@ The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixi
 fixtures and compare results; `parity.py` generates the shared Bokeh parity datasets and
 checks their pinned SHA-256 digests (and `parity.mjs` checks every manifest sha256).
 
-To change the fixtures, edit `generate.py` and run it from the repository root:
+To change the fixtures, edit `generate.py` and run it from the repository root. The polygon
+and multipoint cases need GeoPandas, shapely (2 or later) and spatialpandas, which the pixi
+environment does not install:
 
 ```sh
+pixi run -e rust python -m pip install pyarrow spatialpandas geopandas 'shapely>=2'
 pixi run -e rust python tests/fixtures/parity/generate.py
 ```
 
 `generate.py --check` recomputes datashader's aggregates of the committed datasets and
-compares them, and the manifest, with the committed files;
-`test_parity_suite.py::test_fixtures_match_datashader` runs it. The datasets themselves are
-not regenerated there, since numpy's normal sampler can differ in the last bits across
-platforms.
+compares them, and the manifest, with the committed files; `--part points` or
+`--part geometry` limits either to one part. `test_parity_suite.py::test_fixtures_match_datashader`
+checks the points part wherever datashader is installed, and
+`test_geometry_fixtures_match_datashader` the geometry part, skipping without the geometry
+libraries unless `DATASHADER_RS_TEST_GEOMETRY=1`, as on the Linux CI job. The datasets
+themselves are not regenerated there, since numpy's normal sampler and libm can differ in the
+last bits across platforms.

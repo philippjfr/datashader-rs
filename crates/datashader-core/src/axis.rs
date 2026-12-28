@@ -142,6 +142,30 @@ impl Axis {
         }
     }
 
+    /// Continuous pixel coordinate with pixel centres on integers, as datashader's polygon fill
+    /// maps vertices. A browser axis computes it in float32.
+    #[inline]
+    pub(crate) fn centred(&self, v: f64) -> f64 {
+        match self.browser {
+            Some(r) => ((v as f32 - r.lo) * r.scale - 0.5) as f64,
+            None => v * self.scale + self.translate - 0.5,
+        }
+    }
+
+    /// Bin of a geometry vertex: datashader's `MultiPointGeometry` moves only a value equal to
+    /// the upper bound into the previous bin, rather than folding everything at or past `n`.
+    #[inline]
+    pub(crate) fn vertex_pixel(&self, v: f64) -> Option<usize> {
+        if self.browser.is_some() {
+            return self.pixel(v);
+        }
+        if !(self.lo <= v && v <= self.hi) {
+            return None;
+        }
+        let i = (v * self.scale + self.translate) as usize;
+        Some(if v == self.hi { i.saturating_sub(1) } else { i }.min(self.n - 1))
+    }
+
     /// Lower bound of the range.
     pub fn lo(&self) -> f64 {
         self.lo
