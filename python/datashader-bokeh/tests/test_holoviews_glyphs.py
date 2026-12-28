@@ -95,6 +95,27 @@ def test_path_threshold_counts_vertices(session_doc, caplog):
     assert r._aggregate_background and caplog.text.count("aliased") == 1
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        dict(x=[0, 2, 2, 0], y=[0.0, 0.0, 1.25, 1.25]),
+        pd.DataFrame(dict(x=[0.0, 2.25, 2.25, 0.0], y=[0, 0, 1, 1])),
+    ],
+    ids=["integer_x_dict", "integer_y_dataframe"],
+)
+def test_polygon_mixed_coordinate_types(data, session_doc):
+    plot = served_plot(hv.Polygons([data]).opts(server_threshold=0), session_doc)
+    grid = plot._service.aggregate(dict(width=3, height=2, x_range=(0, 3), y_range=(0, 2)))
+    np.testing.assert_array_equal(grid, [[1, 1, 0], [0, 0, 0]])
+
+
+def test_polygon_parts_separated_by_nan_in_y(session_doc):
+    data = dict(x=[0.0, 1, 1, 0, 0, 2, 3, 3, 2], y=[0.0, 0, 1, 1, np.nan, 2, 2, 3, 3])
+    plot = served_plot(hv.Polygons([data]).opts(server_threshold=0), session_doc)
+    grid = plot._service.aggregate(dict(width=3, height=3, x_range=(0, 3), y_range=(0, 3)))
+    np.testing.assert_array_equal(grid, [[1, 0, 0], [0, 0, 0], [0, 0, 1]])
+
+
 @pytest.mark.parametrize("kind", ["Path", "Polygons"])
 @pytest.mark.parametrize("source", ["spatialpandas", "geopandas"])
 def test_geometry_frames(kind, source, session_doc):

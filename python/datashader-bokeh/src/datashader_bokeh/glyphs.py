@@ -53,8 +53,10 @@ def _polygons(element):
     rings, parts, rows = [], [], []
     holes = element.holes() if element.has_holes else None
     for i, path in enumerate(element.split(datatype="array", dimensions=element.kdims)):
+        path = np.asarray(path, dtype=float)
+        breaks = np.flatnonzero(np.isnan(path).any(axis=1))
         start = 0
-        for j, stop in enumerate([*np.flatnonzero(np.isnan(path[:, 0])), len(path)]):
+        for j, stop in enumerate([*breaks, len(path)]):
             if stop > start:
                 rings.append(path[start:stop])
                 if holes is not None:
