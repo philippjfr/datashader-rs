@@ -1,4 +1,4 @@
-"""HoloViews integration: ``hv.Points`` drawn by a DatashaderRenderer once they have many rows.
+"""HoloViews plots for points, curves, histograms and server-aggregated geometry.
 
 ``DatashaderPointPlot`` is HoloViews' bokeh ``PointPlot`` with the scatter glyph replaced by a
 ``DatashaderRenderer`` above ``datashade_threshold`` rows; at or below it the plot is a plain
@@ -22,10 +22,13 @@ from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
 from holoviews.core.spaces import DynamicMap
 from holoviews.core.util import dimension_sanitizer
-from holoviews.element import Curve, Distribution, Points
+from holoviews.element import Contours, Curve, Distribution, Graph, Path, Points, Polygons, Segments, Spikes
 from holoviews.operation import histogram as _hv_histogram
-from holoviews.plotting.bokeh.chart import CurvePlot, PointPlot
+from holoviews.plotting.bokeh.chart import CurvePlot, PointPlot, SpikesPlot
 from holoviews.plotting.bokeh.element import ElementPlot
+from holoviews.plotting.bokeh.geometry import SegmentPlot
+from holoviews.plotting.bokeh.graphs import GraphPlot
+from holoviews.plotting.bokeh.path import ContourPlot, PathPlot, PolygonPlot
 from holoviews.plotting.bokeh.styles import mpl_to_bokeh, validate
 from holoviews.plotting.util import dim_range_key, process_cmap
 from holoviews.streams import Selection1D
@@ -47,15 +50,27 @@ from .curve import (
     _split_source,
     _validate_n_out,
 )
+from .glyphs import GlyphAggregationService, glyph_size
 from .histogram import _update_histogram, add_histogram
 from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
 from .progressive import _finite_range
-from .renderer import MAX_CATEGORIES, DatashaderRenderer, categorical_codes
+from .renderer import MAX_CATEGORIES, DatashaderRenderer, capped_frame_size, categorical_codes, frame_bytes_per_pixel
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
 from .viewport import ViewportHybrid, _parquet_points
 
-__all__ = ["DatashaderCurvePlot", "DatashaderPointPlot", "register", "unregister"]
+__all__ = [
+    "DatashaderContourPlot",
+    "DatashaderCurvePlot",
+    "DatashaderGraphPlot",
+    "DatashaderPathPlot",
+    "DatashaderPointPlot",
+    "DatashaderPolygonPlot",
+    "DatashaderSegmentPlot",
+    "DatashaderSpikesPlot",
+    "register",
+    "unregister",
+]
 
 #: Source columns holding the category codes and the values of a ``color`` dimension.
 CATEGORY_COLUMN = "_ds_category"
@@ -1261,6 +1276,193 @@ def _in_pyodide():
     return bool(getattr(state, "_is_pyodide", False))
 
 
+class _ServerGlyphPlot(_DatashaderPlot):
+    by = param.String(default=None, doc="Dimension to count by category, including numeric labels.")
+
+    color_key = param.ClassSelector(class_=(dict, list), default=None, doc="Colours for the categories of by.")
+
+    hybrid_options = param.Dict(default={}, doc="Options for on_aggregate_request: background, preview and unlocked.")
+
+    server_threshold = param.Integer(
+        default=100_000,
+        bounds=(0, None),
+        allow_None=True,
+        doc="""
+        Above this many vertices (rows for segments, spikes and straight graph edges),
+        aggregate on the server. Zero always aggregates and None keeps Bokeh glyphs.""",
+    )
+
+    _service = None
+    _element_rows = staticmethod(glyph_size)
+
+    def _mode(self, element):
+        if not self._above_threshold(element, self.server_threshold):
+            return "glyph"
+        if self.logx or self.logy:
+            self._warn_once("log", "Server glyph aggregation requires linear axes. Keeping Bokeh glyphs.")
+            return "glyph"
+        return self._placement()
+
+    @property
+    def document(self):
+        return self._document
+
+    @document.setter
+    def document(self, doc):
+        ElementPlot.document.fset(self, doc)
+        if doc is not None and self._service is not None:
+            self._place(self._placement())
+
+    def _comm_models(self):
+        return (self.handles.get("aggregate_renderer"),)
+
+    def _place(self, mode):
+        renderer = self.handles["aggregate_renderer"]
+        if mode == "server":
+            renderer.static_aggregate = None
+            renderer.on_aggregate_request(self._service.handle, **self._server_options())
+            self._watch_session()
+            self._push_over_comm()
+        elif mode == "static" and renderer.static_aggregate is None:
+            self._warn_once("server", "No live server: zooming will not re-aggregate the initial view.")
+            xr, yr = self.handles["x_range"], self.handles["y_range"]
+            width, height = capped_frame_size(
+                self.frame_width or self.width or 600,
+                self.frame_height or self.height or 400,
+                renderer.max_server_pixels,
+                renderer.max_server_bytes,
+                frame_bytes_per_pixel(renderer.agg, len(renderer.categories or [])),
+            )
+            renderer.static_aggregate = self._service.handle(
+                dict(
+                    x_range=sorted((xr.start, xr.end)),
+                    y_range=sorted((yr.start, yr.end)),
+                    width=width,
+                    height=height,
+                    agg=renderer.agg,
+                    column=renderer._reduction_column,
+                )
+            )
+
+    def _aggregate_renderer(self, element):
+        graph = isinstance(element, Graph)
+        style, user = self.style[self.cyclic_index], self._user_style(element)
+        if graph:
+            style = {**style, **{k.removeprefix("edge_"): v for k, v in style.items() if k.startswith("edge_")}}
+            user = {k.removeprefix("edge_"): v for k, v in user.items() if k.startswith("edge_")}
+        width = user.get("line_width")
+        if not isinstance(element, Polygons) and isinstance(width, int | float) and width > 0:
+            self._warn_once("line_width", "Server lines are aliased. Ignoring line_width.")
+        props = self._renderer_style(user, style)
+        color = self.by or style.get("color")
+        if isinstance(color, dim):
+            if color.ops:
+                raise ValueError("server glyphs require a dimension name, not a color transform")
+            color = color.dimension
+        column = element.get_dimension(color) if isinstance(color, str | Dimension) else None
+        if self.by and column is None:
+            raise ValueError(f"unknown category dimension {self.by!r}")
+        categorical = self.by is not None or self.agg in ("count_cat", "entropy", "purity")
+        options = {}
+        if isinstance(element, Spikes):
+            opts = self.lookup_options(element, "plot").options
+            options = dict(position=self.position, spike_length=opts.get("spike_length"))
+        name = None if column is None else column.name
+        service = GlyphAggregationService(element, name, categorical=categorical, invert=self.invert_axes, **options)
+        cmap = self._cmap(style)
+        if service.names:
+            key = self.color_key
+            if isinstance(key, list):
+                key = dict(zip(service.names, key, strict=True))
+            props.update(self._category_style(key or cmap, service.names))
+            props["category"] = name
+            # Unlike points, the line kernel builds the full cube even for summary shading.
+            props["max_server_pixels"] = min(4_000_000, 16_000_000 // len(service.names))
+        else:
+            props.update(
+                cmap=self._palette(cmap),
+                agg="mean" if service.values is not None else "count",
+                values=name if service.values is not None else None,
+            )
+        self._set_reduction(props)
+        self._service = service
+        dims = (element.nodes if graph else element).dimensions(label=True)
+        x, y = dims[0], dims[1] if len(dims) > 1 else "y"
+        if self.invert_axes:
+            x, y = y, x
+        return DatashaderRenderer(aggregation="server", x=x, y=y, **props)
+
+    def _init_glyphs(self, plot, element, ranges, source):
+        mode = self._mode(element)
+        if mode == "glyph":
+            return super()._init_glyphs(plot, element, ranges, source)
+        renderer = self._aggregate_renderer(element)
+        plot.renderers.append(renderer)
+        self.handles["aggregate_renderer"] = renderer
+        if isinstance(element, Graph):
+            # GraphPlot retains the nodes, layout, styling and tools, but no edge rows.
+            nodes = Graph(([], element.nodes), kdims=element.kdims, vdims=element.vdims)
+            super()._init_glyphs(plot, nodes, ranges, source)
+        else:
+            self.handles.update(glyph_renderer=renderer, glyph=renderer, source=renderer.source, cds=renderer.source)
+        self._legend_label = element.label if self.overlaid else None
+        self._update_legend(plot, renderer)
+        self._place(mode)
+
+    def _update_glyphs(self, element, ranges, style):
+        if self._service is None and self._mode(element) == "glyph":
+            return super()._update_glyphs(element, ranges, style)
+        plot = self.handles["plot"]
+        self._stop_server()
+        old = self.handles.pop("glyph_renderer")
+        index = plot.renderers.index(old)
+        self._remove_renderer(plot, old)
+        aggregate = self.handles.pop("aggregate_renderer", None)
+        if aggregate is not None and aggregate is not old:
+            index = plot.renderers.index(aggregate)
+            self._remove_renderer(plot, aggregate)
+        for proxy in self.handles.pop("legend_proxies", []):
+            self._remove_renderer(plot, proxy)
+        self.static_source = False
+        kept = list(plot.renderers)
+        self._init_glyphs(plot, element, ranges, None)
+        plot.renderers = [*kept[:index], *plot.renderers[len(kept) :], *kept[index:]]
+
+    def _stop_server(self):
+        if self._service is not None:
+            self.handles["aggregate_renderer"]._stop_aggregate_requests(self._service.handle)
+            self._service = None
+
+    def cleanup(self):
+        self._stop_server()
+        self._unpush_over_comm()
+        super().cleanup()
+
+
+class DatashaderPathPlot(_ServerGlyphPlot, PathPlot):
+    pass
+
+
+class DatashaderContourPlot(_ServerGlyphPlot, ContourPlot):
+    pass
+
+
+class DatashaderPolygonPlot(_ServerGlyphPlot, PolygonPlot):
+    pass
+
+
+class DatashaderSegmentPlot(_ServerGlyphPlot, SegmentPlot):
+    pass
+
+
+class DatashaderSpikesPlot(_ServerGlyphPlot, SpikesPlot):
+    pass
+
+
+class DatashaderGraphPlot(_ServerGlyphPlot, GraphPlot):
+    pass
+
+
 class AdaptiveHistogram(Distribution):
     """An unbinned distribution drawn as bars instead of a kernel density estimate."""
 
@@ -1936,18 +2138,28 @@ _previous = {}
 
 
 def register(backend="bokeh"):
-    """Registers ``DatashaderPointPlot`` for ``hv.Points`` and (when ``datashader-rs`` provides
-    callable 1D downsampling) ``DatashaderCurvePlot`` for ``hv.Curve``.
+    """Register the point plot and the curve and geometry plots supported by datashader-rs.
 
-    The previous classes are kept and restored by ``unregister()``. When ``datashader-rs`` is
-    absent or older than 1D downsampling, the existing ``CurvePlot`` is left in place so
-    existing curve code keeps working unchanged.
+    Missing kernels leave the corresponding HoloViews plots in place.
     """
     reg = Store.registry.get(backend, {})
     prev = _previous.setdefault(backend, {})
     to_register = {Points: DatashaderPointPlot}
     if _has_downsample_rs():
         to_register[Curve] = DatashaderCurvePlot
+        import datashader_rs as rs
+
+        if hasattr(rs, "polygons_aggregate"):
+            to_register.update(
+                {
+                    Path: DatashaderPathPlot,
+                    Contours: DatashaderContourPlot,
+                    Polygons: DatashaderPolygonPlot,
+                    Segments: DatashaderSegmentPlot,
+                    Spikes: DatashaderSpikesPlot,
+                    Graph: DatashaderGraphPlot,
+                }
+            )
     for element, cls in to_register.items():
         current = reg.get(element)
         if current is not cls and element not in prev:
@@ -1956,7 +2168,7 @@ def register(backend="bokeh"):
 
 
 def unregister(backend="bokeh"):
-    """Restores the plot classes ``hv.Points`` and ``hv.Curve`` had before ``register()``."""
+    """Restore the plot classes in use before ``register()``."""
     previous = _previous.pop(backend, None)
     if previous:
         Store.register(previous, backend)

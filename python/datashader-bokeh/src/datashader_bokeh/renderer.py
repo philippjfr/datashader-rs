@@ -349,6 +349,9 @@ class DatashaderRenderer(Renderer):
         "color_key (one [r, g, b] per category) and hover (whether a DatashaderHoverTool shows the "
         "per-category counts): the server answers with colour sums where server_color_sum_categories says so.",
     )
+    static_aggregate = Nullable(
+        Bytes, help="A single encoded server frame for standalone output. Disables viewport requests."
+    )
     aggregate_response = Nullable(
         Bytes,
         help="The server's encoded aggregate (datashader_bokeh.wire) for an aggregate_request. A response "
