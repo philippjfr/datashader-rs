@@ -332,8 +332,7 @@ def _check_glyph(calls, draw, df, name, rust=True):
     before = dict(calls)
     got = draw(df, REDUCTIONS[name]())
     assert calls == {"original": before["original"] + (not rust), "rust": before["rust"] + rust}
-    # Geometry sums and means add in row order, as datashader does.
-    xr.testing.assert_identical(got, want)
+    _assert_same(got, want, name)
 
 
 @pytest.mark.parametrize("name", REDUCTIONS)
@@ -420,8 +419,13 @@ def test_visible_non_finite_vertices_fall_back(calls, multi):
 
 @pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
 @pytest.mark.parametrize("name", ["sum", "mean"])
-def test_geometry_sums_add_in_row_order(calls, glyph, name):
-    """A cancellation that per-worker partial sums would round away gives datashader's answer."""
+def test_registered_geometry_sums_can_cancel_differently(calls, glyph, name):
+    """The contract for sums and means: datashader and the serial direct functions add in row
+    order, registered calls add per-worker partial sums like points and lines do. Large
+    values of opposite sign in one pixel can then cancel differently (here 1e16 and -1e16
+    fall to different workers and swallow the 1)."""
+    from datashader_rs import multipoints_aggregate, polygons_aggregate
+
     sp = pytest.importorskip("spatialpandas")
     n = 1 << 17
     v = np.zeros(n)
@@ -429,15 +433,38 @@ def test_geometry_sums_add_in_row_order(calls, glyph, name):
     if glyph == "polygon":
         ring = np.array([-1.0, -1.0, 2.0, -1.0, 2.0, 2.0, -1.0, 2.0, -1.0, -1.0])
         geometry = sp.geometry.PolygonArray([[ring]] * n)
+        direct = polygons_aggregate
         draw = lambda df: ds.Canvas(1, 1, (0, 1), (0, 1)).polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
     else:
         geometry = sp.geometry.MultiPointArray([np.array([0.5, 0.5])] * n)
+        direct = multipoints_aggregate
         draw = lambda df: ds.Canvas(1, 1, (0, 1), (0, 1)).points(df, geometry="geometry", agg=REDUCTIONS[name]())  # noqa: E731
     df = sp.GeoDataFrame(dict(geometry=geometry, v=v))
-    want = _reference(lambda: draw(df))
-    assert want.item() == (1.0 if name == "sum" else 1.0 / n)
-    xr.testing.assert_identical(draw(df), want)
+    exact = 1.0 if name == "sum" else 1.0 / n
+    assert _reference(lambda: draw(df)).item() == exact
+    serial = direct(geometry, (0, 1), (0, 1), 1, 1, name, values=v, parallel=False)
+    assert serial.item() == exact
+    got = draw(df)
     assert calls == {"original": 0, "rust": 1}
+    assert got.item() in (0.0, exact)
+
+
+def test_datashader_without_geopandas_glyphs(calls, monkeypatch):
+    """Older datashader releases have no GeoPandas polygon or multipoint glyphs; points and
+    spatialpandas geometry are still accelerated."""
+    from datashader.glyphs import points, polygon
+
+    monkeypatch.delattr(polygon, "GeopandasPolygonGeom")
+    monkeypatch.delattr(points, "MultiPointGeoPandas")
+    canvas = ds.Canvas(2, 1, (0.0, 1.0), (0.0, 1.0))
+    got = canvas.points(pd.DataFrame({"x": [0.25, 0.75], "y": [0.5, 0.5]}), "x", "y")
+    assert got.values.tolist() == [[1, 1]]
+    assert calls == {"original": 0, "rust": 1}
+    sp = pytest.importorskip("spatialpandas")
+    ring = np.array([0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.1, 0.1])
+    df = sp.GeoDataFrame(dict(geometry=sp.geometry.PolygonArray([[ring]])))
+    assert canvas.polygons(df, "geometry").values.tolist() == [[1, 1]]
+    assert calls == {"original": 0, "rust": 2}
 
 
 @pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
@@ -535,34 +562,59 @@ def test_polygon_fallbacks(calls, case):
 
 @pytest.mark.parametrize("glyph", ["polygon", "multipoint"])
 @pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize("name", ["min", "max", "sum", "mean"])
 @pytest.mark.parametrize(
-    ("name", "values", "rust"),
+    "values",
     [
-        ("sum", [np.inf, -np.inf, 5.0], False),
-        ("sum", [np.inf, np.inf, 5.0], True),
-        ("mean", [np.inf, -np.inf, 5.0], True),
-        ("min", [0.0, -0.0, 0.0], False),
-        ("max", [-0.0, 0.0, 0.0], False),
-        ("min", [-0.0, -0.0, 1.0], True),
-        ("max", [0.0, 0.0, -1.0], True),
+        [np.inf, -np.inf, 5.0],
+        [np.inf, np.inf, 5.0],
+        [1e308, 1e308, -np.inf, 5.0],
+        [-1e308, -1e308, np.inf, 5.0],
+        [0.0, -0.0, 0.0],
+        [-0.0, 0.0, 0.0],
+        [-0.0, -0.0, 1.0],
     ],
 )
-def test_geometry_order_dependent_values(calls, glyph, source, name, values, rust):
-    """datashader restarts a sum after +inf and -inf, and keeps the first of two zeros in a
-    min or max, unlike the shared accumulators, so those calls stay with datashader."""
+def test_geometry_edge_values_match_points(calls, glyph, source, name, values):
+    """Infinities and zeros follow the point kernels' rules, as registered points do: a pixel
+    with both infinities (given or from overflow) has a NaN sum, where datashader's loop
+    restarts it at the next value, and min and max rank -0.0 below 0.0, where datashader
+    keeps whichever zero came first."""
     shapely = pytest.importorskip("shapely", minversion="2")
     geometry = shapely.box(-1, -1, 2, 2) if glyph == "polygon" else shapely.MultiPoint([(0.5, 0.5)])
-    df = _geometry_frame([geometry] * 3, source, seed=0).assign(v=values)
+    df = _geometry_frame([geometry] * len(values), source, seed=0).assign(v=values)
     canvas = ds.Canvas(1, 1, (0, 1), (0, 1))
     if glyph == "polygon":
-        draw = lambda: canvas.polygons(df, "geometry", REDUCTIONS[name]())  # noqa: E731
+        got = canvas.polygons(df, "geometry", REDUCTIONS[name]())
     else:
-        draw = lambda: canvas.points(df, geometry="geometry", agg=REDUCTIONS[name]())  # noqa: E731
-    want = _reference(draw)
-    got = draw()
-    assert calls == {"original": int(not rust), "rust": int(rust)}
-    xr.testing.assert_identical(got, want)
+        got = canvas.points(df, geometry="geometry", agg=REDUCTIONS[name]())
+    want = canvas.points(pd.DataFrame(dict(x=0.5, y=0.5, v=values)), "x", "y", REDUCTIONS[name]())
+    assert calls == {"original": 0, "rust": 2}
+    np.testing.assert_equal(got.values, want.values)
     np.testing.assert_array_equal(np.signbit(got.values), np.signbit(want.values))
+
+
+@pytest.mark.parametrize("source", ["geopandas", "spatialpandas"])
+@pytest.mark.parametrize(("name", "values"), [("min", [2.0, 0.0, -0.0]), ("sum", [2.0, np.inf, -np.inf])])
+def test_edge_values_elsewhere_keep_holes_empty(calls, source, name, values):
+    """Values in other polygons never send the frame to datashader, which would fill a hole
+    wound like its shell."""
+    shapely = pytest.importorskip("shapely", minversion="2")
+    shell = [(0, 0), (4, 0), (4, 4), (0, 4)]
+    hole = [(1, 1), (3, 1), (3, 3), (1, 3)]
+    rows = [shapely.Polygon(shell, [hole]), shapely.box(0.1, 0.1, 0.9, 0.9), shapely.box(0.2, 0.2, 0.8, 0.8)]
+    if source == "geopandas":
+        df = _geometry_frame(rows, source, seed=0)
+    else:
+        sp = pytest.importorskip("spatialpandas")
+        gdf = _geometry_frame(rows, "geopandas", seed=0)
+        geometry = sp.geometry.PolygonArray.from_geopandas(gdf.geometry, orient=False)
+        df = sp.GeoDataFrame(dict(gdf.drop(columns="geometry"), geometry=geometry))
+    df = df.assign(v=values)
+    got = ds.Canvas(4, 4, (0, 4), (0, 4)).polygons(df, "geometry", REDUCTIONS[name]())
+    assert calls == {"original": 0, "rust": 1}
+    assert np.isnan(got.values[1:3, 1:3]).all()
+    assert got.values[0, 1] == 2.0
 
 
 @pytest.mark.parametrize("glyph", ["polygon", "multipoint"])

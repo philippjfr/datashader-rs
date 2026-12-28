@@ -776,9 +776,58 @@ def _datashader_differs(names, rows):
     return differs
 
 
+# Polygons with edges exactly through pixel centres, kept apart from the tie-free cases: a
+# float32 GPU kernel need not match them. datashader counts such a centre only for an edge
+# pointing up, so its result depends on winding; datashader-rs gives the oriented result.
+TIE_CASES = [
+    ("clockwise triangle, hypotenuse through pixel centres", [[(0.0, 0.0), (0.0, 4.0), (4.0, 0.0), (0.0, 0.0)]]),
+    ("counterclockwise triangle, hypotenuse through pixel centres", [[(0.0, 0.0), (4.0, 0.0), (0.0, 4.0), (0.0, 0.0)]]),
+]
+
+
+def _tie_cases():
+    """datashader's count on each tie case as given and oriented (4x4 over [0, 4] by [0, 4])."""
+    import geopandas
+    import shapely
+    import spatialpandas
+    from spatialpandas.geometry import PolygonArray
+
+    cvs = ds.Canvas(4, 4, (0.0, 4.0), (0.0, 4.0))
+
+    def count(rings):
+        frames = [
+            geopandas.GeoDataFrame(geometry=[shapely.Polygon(rings[0], rings[1:])]),
+            spatialpandas.GeoDataFrame(dict(geometry=PolygonArray([[r.ravel() for r in rings]]))),
+        ]
+        got = [cvs.polygons(df, "geometry", agg=ds.count()).values for df in frames]
+        assert np.array_equal(*got), rings
+        return got[0]
+
+    out = []
+    for name, rings in TIE_CASES:
+        rings = [np.array(r, dtype=np.float64) for r in rings]
+        given, oriented = count(rings), count(_oriented([[rings]])[0][0])
+        out.append(
+            dict(
+                name=name,
+                x_range=[0.0, 4.0],
+                y_range=[0.0, 4.0],
+                width=4,
+                height=4,
+                xy=np.concatenate(rings).ravel().tolist(),
+                rings=np.cumsum([0] + [len(r) for r in rings]).tolist(),
+                expected=oriented.tolist(),
+                datashader=given.tolist(),
+            )
+        )
+    return out
+
+
 def polygon_cases(committed=False):
     if committed:
-        return _recompute("polygon", json.loads((HERE / "polygons.json").read_text()))
+        return dict(
+            _recompute("polygon", json.loads((HERE / "polygons.json").read_text())), pixel_centre_ties=_tie_cases()
+        )
     rng = np.random.default_rng(10)
     named = polygon_rows(rng)
     names = [n for n, _ in named]
@@ -798,6 +847,7 @@ def polygon_cases(committed=False):
         codes=codes.tolist(),
         expected=_geometry_expected("polygon", rows, v, codes),
         datashader_differs=_datashader_differs(names, rows),
+        pixel_centre_ties=_tie_cases(),
     )
 
 

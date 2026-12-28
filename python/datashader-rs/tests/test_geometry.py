@@ -489,6 +489,22 @@ def test_holes_cut_out_whichever_way_rings_wind():
         np.testing.assert_array_equal(got, want)
 
 
+@pytest.mark.parametrize("case", POLYGONS["pixel_centre_ties"], ids=lambda c: c["name"])
+@pytest.mark.parametrize("parallel", [False, True])
+def test_pixel_centre_ties_do_not_depend_on_winding(case, parallel):
+    """datashader counts a pixel centre on an edge only for an edge pointing up, so a
+    clockwise ring loses those pixels; the fill gives datashader's result on the oriented
+    ring either way."""
+    xy = np.array(case["xy"]).reshape(-1, 2)
+    offsets = [np.array(case["rings"]), np.array([0, len(case["rings"]) - 1])]
+    got = datashader_rs.polygons_aggregate(
+        (xy, offsets), tuple(case["x_range"]), tuple(case["y_range"]), case["width"], case["height"], parallel=parallel
+    )
+    np.testing.assert_array_equal(got, np.array(case["expected"]))
+    if case["name"].startswith("clockwise"):
+        assert np.sum(case["datashader"]) < np.sum(case["expected"])
+
+
 def test_holes_cut_out_from_every_input():
     gpd = pytest.importorskip("geopandas")
     pa = pytest.importorskip("pyarrow")

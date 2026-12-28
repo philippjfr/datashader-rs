@@ -188,6 +188,9 @@ impl<T: Float> Polygons<'_, T> {
             // and every hole clockwise (by signed area, as spatialpandas orients polygons), so
             // neither the holes nor the tie rule in `cut` depend on how the input winds.
             // Zero-area rings keep their direction.
+            if !area.is_finite() || area.abs() < TINY_AREA {
+                area = self.rescaled_area(ring);
+            }
             if (r == shell && area < 0.0) || (r != shell && area > 0.0) {
                 for e in &mut edges[first..] {
                     e.up = !e.up;
@@ -229,6 +232,39 @@ impl<T: Float> Polygons<'_, T> {
             }
             winding[x1 - x0] = 0;
         }
+    }
+}
+
+// Below this a ring's area may have lost its sign to underflow, so it is recomputed.
+const TINY_AREA: f64 = 1e-250;
+
+impl<T: Float> Polygons<'_, T> {
+    /// The ring's shoelace signed area with its coordinates scaled by a power of two that
+    /// brings its extent near 1, so the products neither underflow nor overflow. Scaling by
+    /// a power of two keeps the sign; zero only when the ring has no area.
+    fn rescaled_area(&self, ring: Range<usize>) -> f64 {
+        let (mut xmin, mut xmax) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
+        for k in ring.clone() {
+            let (x, y) = self.vertices.at(k);
+            (xmin, xmax) = (xmin.min(x), xmax.max(x));
+            (ymin, ymax) = (ymin.min(y), ymax.max(y));
+        }
+        // Halved so the extent of a ring spanning the whole float range stays finite.
+        let span = (0.5 * xmax - 0.5 * xmin).max(0.5 * ymax - 0.5 * ymin);
+        if span == 0.0 {
+            return 0.0;
+        }
+        let s = 2f64.powi(-(span.log2().floor() as i32).clamp(-1000, 1000));
+        let o = self.vertices.at(ring.start);
+        // Scale before subtracting when shrinking, so huge deltas cannot overflow.
+        let d = |a: f64, b: f64| if s < 1.0 { a * s - b * s } else { (a - b) * s };
+        let mut area = 0.0;
+        for k in ring.start..ring.end.saturating_sub(1) {
+            let (a, b) = (self.vertices.at(k), self.vertices.at(k + 1));
+            area += d(a.0, o.0) * d(b.1, o.1) - d(b.0, o.0) * d(a.1, o.1);
+        }
+        area
     }
 }
 
@@ -541,18 +577,23 @@ mod tests {
     }
 
     #[test]
-    fn tiny_rings_keep_their_orientation() {
-        // Both areas are about 1e-200; their product would underflow to zero.
-        let scale = 1e-100;
-        let canvas = Canvas::new((0., 4. * scale), (0., 4. * scale), 4, 4).unwrap();
-        let ring = |r: &[(f64, f64)]| {
-            r.iter()
-                .flat_map(|&(x, y)| [x * scale, y * scale])
-                .collect::<Vec<_>>()
-        };
-        let shell = [(0.1, 0.1), (3.9, 0.1), (3.9, 3.9), (0.1, 3.9), (0.1, 0.1)];
-        let hole = [(1.1, 1.1), (2.9, 1.1), (2.9, 2.9), (1.1, 2.9), (1.1, 1.1)];
-        let xy = [ring(&shell), ring(&hole)].concat();
-        assert_eq!(draw(&canvas, &xy, &[0, 5, 10]).len(), 12);
+    fn tiny_and_huge_rings_keep_their_orientation() {
+        // At 1e-100 the areas are about 1e-200, whose product would underflow; at 1e-170 the
+        // areas themselves underflow and at 1e170 they overflow, so they are rescaled.
+        for scale in [1e-100, 1e-170, 1e-300, 1e170, 1e300] {
+            let canvas = Canvas::new((0., 4. * scale), (0., 4. * scale), 4, 4).unwrap();
+            let ring = |r: &[(f64, f64)]| {
+                r.iter()
+                    .flat_map(|&(x, y)| [x * scale, y * scale])
+                    .collect::<Vec<_>>()
+            };
+            let shell = [(0.1, 0.1), (3.9, 0.1), (3.9, 3.9), (0.1, 3.9), (0.1, 0.1)];
+            let hole = [(1.1, 1.1), (2.9, 1.1), (2.9, 2.9), (1.1, 2.9), (1.1, 1.1)];
+            let rev = |r: &[(f64, f64)]| r.iter().rev().copied().collect::<Vec<_>>();
+            for h in [hole.to_vec(), rev(&hole)] {
+                let xy = [ring(&shell), ring(&h)].concat();
+                assert_eq!(draw(&canvas, &xy, &[0, 5, 10]).len(), 12, "scale {scale}");
+            }
+        }
     }
 }

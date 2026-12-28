@@ -172,23 +172,27 @@ def _geometry(array, geopandas):
 
 
 def _geometry_glyphs():
+    """The geometry glyph classes this datashader has, mapped to (kind, geopandas).
+
+    Older releases lack the GeoPandas classes, so only the ones present are mapped.
+    """
     from datashader.glyphs import points, polygon
 
-    return {
-        polygon.PolygonGeom: ("polygon", False),
-        polygon.GeopandasPolygonGeom: ("polygon", True),
-        points.MultiPointGeometry: ("multipoint", False),
-        points.MultiPointGeoPandas: ("multipoint", True),
-    }
+    names = [
+        (polygon, "PolygonGeom", "polygon", False),
+        (polygon, "GeopandasPolygonGeom", "polygon", True),
+        (points, "MultiPointGeometry", "multipoint", False),
+        (points, "MultiPointGeoPandas", "multipoint", True),
+    ]
+    return {getattr(module, name): spec for module, name, *spec in names if hasattr(module, name)}
 
 
-def _geometry_data(df, glyph):
+def _geometry_data(df, glyph, kind, geopandas):
     """Buffers of a polygon or point geometry column, or None where datashader must run.
 
     datashader raises for an empty spatialpandas polygon, draws garbage for a polygon with a
     non-finite vertex and misreads z and m coordinates, so those stay with it.
     """
-    kind, geopandas = _geometry_glyphs()[type(glyph)]
     array = df[glyph.geometry].array
     if geopandas:
         import shapely
@@ -240,20 +244,6 @@ def _drawable(xy, offsets, mask):
     return not (per_row if mask is None else per_row[~mask]).any()
 
 
-def _order_dependent(reduction, values):
-    """Whether datashader's loop can answer differently from the shared accumulators.
-
-    It restarts a sum that +inf and -inf turned into NaN at the next value, and a min or max
-    keeps whichever zero came first, so both depend on row order.
-    """
-    if reduction == "sum":
-        return bool(np.isposinf(values).any() and np.isneginf(values).any())
-    if reduction in ("min", "max"):
-        signs = np.signbit(values[values == 0])
-        return bool(signs.any() and not signs.all())
-    return False
-
-
 def _line_data(df, glyph):
     from datashader.glyphs import line
 
@@ -299,9 +289,10 @@ def _plan(df, canvas, glyph, agg):
     from datashader.glyphs import Point, line
 
     point = type(glyph) is Point
+    geometry = None if point else _geometry_glyphs().get(type(glyph))
     if (
         not point
-        and type(glyph) not in _geometry_glyphs()
+        and geometry is None
         and type(glyph)
         not in (
             line.LineAxis0,
@@ -327,11 +318,11 @@ def _plan(df, canvas, glyph, agg):
     if kind in (rd.count, rd.any):
         if agg.column is not None and agg.column not in df:
             return None
-        return ("count", agg.column, kind is rd.any)
+        return ("count", agg.column, kind is rd.any, geometry)
     if kind in (rd.sum, rd.min, rd.max, rd.mean):
         if agg.column not in df:
             return None
-        return (kind.__name__, agg.column, False)
+        return (kind.__name__, agg.column, False, geometry)
     if kind in (rd.by, rd.count_cat):
         inner = agg.reduction
         if type(agg.categorizer) is not rd.category_codes:
@@ -340,14 +331,14 @@ def _plan(df, canvas, glyph, agg):
             return None
         if not isinstance(df, pd.DataFrame) or (point and len(df) < BY_MIN_ROWS):
             return None
-        return ("count_cat", agg.cat_column, False)
+        return ("count_cat", agg.cat_column, False, geometry)
     return None
 
 
 def _run(plan, df, schema, canvas, glyph, agg, original):
     from datashader.glyphs import Point
 
-    reduction, column, any_ = plan
+    reduction, column, any_, geometry = plan
     parts = None
     if type(glyph) is Point:
         xs = _numeric(df[glyph.x])
@@ -356,14 +347,14 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
             return original(df, schema, canvas, glyph, agg)
         aggregate = partial(points_aggregate, xs, ys)
         count_cat = partial(points_count_cat, xs, ys)
-    elif type(glyph) in _geometry_glyphs():
-        data = _geometry_data(df, glyph)
+    elif geometry is not None:
+        data = _geometry_data(df, glyph, *geometry)
         if data is None:
             return original(df, schema, canvas, glyph, agg)
-        (aggregate, count_cat), geometry, mask = data
+        (aggregate, count_cat), buffers, mask = data
         kw = {} if mask is None else dict(selection=Selection.from_bools(~mask))
-        aggregate = partial(aggregate, geometry, **kw)
-        count_cat = partial(count_cat, geometry, **kw)
+        aggregate = partial(aggregate, buffers, **kw)
+        count_cat = partial(count_cat, buffers, **kw)
     else:
         data = _line_data(df, glyph)
         if data is None:
@@ -393,7 +384,7 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
             values = df[column].data
             if not isinstance(values, np.ndarray) or values.ndim != 1 or values.dtype.kind not in "fiu":
                 return original(df, schema, canvas, glyph, agg)
-        if values is None or (type(glyph) in _geometry_glyphs() and _order_dependent(reduction, values)):
+        if values is None:
             return original(df, schema, canvas, glyph, agg)
 
     x_range = canvas.x_range or glyph.compute_x_bounds(df)
@@ -401,9 +392,6 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
     canvas.validate_ranges(x_range, y_range)
     width, height = canvas.plot_width, canvas.plot_height
 
-    # Parallel workers add partial sums, which can round or cancel differently from
-    # datashader's row order; geometry keeps row order. Counts, min and max do not depend on it.
-    parallel = not (type(glyph) in _geometry_glyphs() and reduction in ("sum", "mean"))
     try:
         if reduction == "count_cat":
             if parts is not None:
@@ -412,7 +400,7 @@ def _run(plan, df, schema, canvas, glyph, agg, original):
         else:
             if parts is not None and values is not None:
                 values = values[parts]
-            data = aggregate(x_range, y_range, width, height, reduction, values=values, parallel=parallel)
+            data = aggregate(x_range, y_range, width, height, reduction, values=values, parallel=True)
     except ValueError:
         # Ranges the Rust axis rejects (e.g. empty or infinite): datashader decides.
         return original(df, schema, canvas, glyph, agg)

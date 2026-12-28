@@ -101,7 +101,15 @@ fn line_chunk_boundaries() {
         }
         let lines = Lines::columns(&x, &y, n).unwrap();
         let run = |opts| {
-            glyph::aggregate::<f64>(&lines, Reduction::Count, None, &canvas, &opts, None).unwrap()
+            glyph::aggregate::<f64>(
+                &lines,
+                Reduction::Count,
+                None::<&[f64]>,
+                &canvas,
+                &opts,
+                None,
+            )
+            .unwrap()
         };
         let result = pool.install(|| run(Options::parallel()));
         assert_eq!(result, run(Options::serial()));
@@ -265,6 +273,50 @@ fn polygons_match_datashader() {
     let case: Value = serde_json::from_slice(&parity::read("polygons.json")).unwrap();
     check_polygons::<f64>(&case, false);
     check_polygons::<f32>(&case, true);
+}
+
+/// Edges through pixel centres, where datashader's result depends on winding: the fill gives
+/// its result on the oriented rings (`expected`), not on the rings as given (`datashader`).
+#[test]
+fn pixel_centre_ties_match_oriented_datashader() {
+    use datashader_core::geometry::{Offsets, Vertices};
+    use datashader_core::{glyph, polygon::Polygons};
+    let case: Value = serde_json::from_slice(&parity::read("polygons.json")).unwrap();
+    let grid = |c: &Value, key: &str| -> Vec<f64> {
+        c[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row.as_array().unwrap().iter().map(|n| n.as_f64().unwrap()))
+            .collect()
+    };
+    for c in case["pixel_centre_ties"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let xy = json_floats::<f64>(c, "xy");
+        let rings = json_offsets(c, "rings");
+        let polygons = [0, rings.len() as i64 - 1];
+        let range = |key: &str| (c[key][0].as_f64().unwrap(), c[key][1].as_f64().unwrap());
+        let (w, h) = (c["width"].as_u64().unwrap(), c["height"].as_u64().unwrap());
+        let canvas =
+            Canvas::new(range("x_range"), range("y_range"), w as usize, h as usize).unwrap();
+        let glyph = Polygons::new(
+            Vertices::interleaved(&xy).unwrap(),
+            Offsets::I64(&rings),
+            Offsets::I64(&polygons),
+        )
+        .unwrap();
+        for options in [Options::serial(), Options::parallel()] {
+            let got =
+                glyph::aggregate::<f64>(&glyph, Reduction::Count, None, &canvas, &options, None)
+                    .unwrap()
+                    .data
+                    .into_f64();
+            assert_eq!(got, grid(c, "expected"), "{name}");
+        }
+        if name.starts_with("clockwise") {
+            assert_ne!(grid(c, "datashader"), grid(c, "expected"), "{name}");
+        }
+    }
 }
 
 #[test]
