@@ -204,6 +204,8 @@ jobs:
       # The server/client parity tests aggregate on the server with datashader_rs.
       - name: datashader-rs build
         run: pixi run build
+      - name: Geometry references for HoloViews glyph parity
+        run: pixi run python -m pip install --only-binary=:all: pyarrow spatialpandas geopandas 'shapely>=2'
       # The Rust job's environment has no HoloViews, so the downsampling parity tests against
       # HoloViews' NumPy `_lttb`, tsdownsample and `downsample1d` registration run here.
       - name: datashader-rs downsampling parity (HoloViews and tsdownsample required)
