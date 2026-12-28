@@ -93,25 +93,39 @@ _MARKER_ALPHA = ("alpha", "fill_alpha", "line_alpha")
 _MARKER_COLOR = ("color", "fill_color", "line_color")
 
 
-class DatashaderPointPlot(PointPlot):
-    """A ``PointPlot`` that draws through a ``DatashaderRenderer`` above ``datashade_threshold`` rows.
+class _LivePlot:
+    def _unplaced(self):
+        return self.document is None and getattr(self, "comm", None) is None
 
-    A categorical ``color`` dimension is aggregated with ``count_cat`` and coloured from ``cmap``,
-    a numeric one with ``mean``, and without one the points are counted and shaded with
-    ``cmap``. ``hover`` becomes a ``DatashaderHoverTool`` and box and lasso select become
-    ``DatashaderBoxSelectTool`` and ``DatashaderLassoSelectTool``. When an update crosses the
-    threshold the renderer is swapped in place, keeping the source and its streams.
-    """
+    def _live(self):
+        """Whether Python answers the browser: a Bokeh or Panel server session, or a Jupyter
+        kernel through Panel's comms (not Pyodide, where Python runs in the browser, nor
+        embedded output).
 
-    datashade_threshold = param.Integer(
-        default=100_000,
-        bounds=(0, None),
-        allow_None=True,
-        doc="""
-        Rows above which the points are drawn by a DatashaderRenderer; at or below it they
-        are drawn as a scatter glyph. 0 always uses the DatashaderRenderer, None never.""",
-    )
+        Before ``document`` is set (while the plot is first built) the current document of the
+        server session building it stands in for it.
+        """
+        if getattr(self, "comm", None) is not None:
+            # Embedded output (HoloViews embeds a notebook plot without streams) has no comm
+            # back to the kernel.
+            return not _in_pyodide() and not _embedded()
+        if getattr(self.renderer, "mode", None) != "server":
+            return False
+        doc = self.document if self.document is not None else _current_document()
+        return doc is not None and doc.session_context is not None
 
+    def _warn_once(self, key, msg):
+        if key not in self._warned:
+            self._warned.add(key)
+            self.param.warning(msg)
+
+    def _placement(self):
+        if self._live():
+            return "server"
+        return "pending" if self._unplaced() else "static"
+
+
+class _DatashaderPlot(_LivePlot, param.Parameterized):
     agg = param.Selector(
         default=None,
         objects=[None, "count", "sum", "mean", "min", "max", "count_cat", "entropy", "purity"],
@@ -141,6 +155,224 @@ class DatashaderPointPlot(PointPlot):
     max_px = param.Integer(default=3, bounds=(0, None), doc="Largest radius dynspread may choose.")
 
     threshold = param.Number(default=0.5, bounds=(0, 1), doc="dynspread threshold.")
+
+    def __init__(self, *args, **params):
+        self._warned = set()
+        self._legend_items = []
+        self._session_watched = None
+        self._comm_pushing = None
+        super().__init__(*args, **params)
+
+    def _above_threshold(self, element, threshold):
+        if threshold is None or self.batched or element is None:
+            return False
+        return threshold == 0 or self._element_rows(element) > threshold
+
+    def _server_options(self):
+        return {"background": True, "unlocked": _panel_unlocked(), **self.hybrid_options}
+
+    def _user_style(self, element):
+        """The style options set on the element, as opposed to the backend's defaults."""
+        options = self.lookup_options(element, "style").kwargs
+        try:
+            defaults = getattr(Store.options(backend=self.renderer.backend), type(element).__name__)
+            defaults = defaults.groups["style"].kwargs
+        except (AttributeError, KeyError):
+            defaults = {}
+        user = {}
+        for k, v in options.items():
+            default = defaults.get(k, Ellipsis)
+            if v is default or (isinstance(v, Cycle) and isinstance(default, Cycle)):
+                continue
+            try:
+                if bool(v == default):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            user[k] = v
+        return user
+
+    def _renderer_style(self, user, style):
+        if self.colorbar:
+            self._warn_once("colorbar", "DatashaderRenderer does not draw a colorbar; colorbar=True is ignored.")
+        props = {
+            "how": self.how,
+            "shading": self.shading,
+            "spread": self.spread,
+            "dynspread": self.dynspread,
+            "max_px": self.max_px,
+            "threshold": self.threshold,
+        }
+        if "alpha" in user and isinstance(style.get("alpha"), int | float):
+            props["alpha"] = round(255 * float(style["alpha"]))
+            # Below min_alpha the density ramp would run backwards: shade such a layer flat.
+            props["min_alpha"] = min(props["alpha"], 40)
+        if "visible" in style:
+            props["visible"] = bool(style["visible"])
+        return props
+
+    def _set_reduction(self, props, *, markers=False):
+        if self.agg is not None:
+            props["agg"] = self.agg
+        if "alpha" in props and props["agg"] != "count_cat":
+            self._warn_once(
+                "alpha",
+                f"alpha only sets the opacity of the densest pixels of a count_cat aggregate; it has no "
+                f"effect on the agg={props['agg']!r} aggregate"
+                + (" and only applies to the markers drawn when zoomed in." if markers else " and is ignored."),
+            )
+
+    def _cmap(self, style):
+        cmap = style.get("cmap", style.get("palette"))
+        return _DEFAULT_CMAP if cmap is None else cmap
+
+    def _category_style(self, cmap, names):
+        if isinstance(cmap, dict):
+            color_key = {str(k): v for k, v in cmap.items()}
+            color_key = [color_key.get(n, self._default_nan) for n in names]
+        else:
+            color_key = process_cmap(cmap, len(names), categorical=True)
+        return {
+            "agg": "count_cat",
+            "category": CATEGORY_COLUMN,
+            "categories": names,
+            "color_key": list(color_key),
+            "values": None,
+            "cmap": self._palette(cmap if not isinstance(cmap, dict) else _DEFAULT_CMAP),
+        }
+
+    @staticmethod
+    def _palette(cmap):
+        if isinstance(cmap, dict):
+            cmap = list(cmap.values())
+        return list(process_cmap(cmap, 256))
+
+    def _update_legend(self, plot, renderer):
+        """Legend entries for the DatashaderRenderer: its categories, or its label in an overlay."""
+        if renderer.agg == "count_cat" and self.show_legend and renderer.categories:
+            labels = list(renderer.categories)
+            colors = list(renderer.color_key or [])[: len(labels)]
+            if len(colors) < len(labels):
+                labels = labels[: len(colors)]
+        elif getattr(self, "_legend_label", None):
+            labels, colors = [self._legend_label], [list(renderer.cmap)[-len(renderer.cmap) // 4]]
+        else:
+            labels = colors = []
+        proxies = self.handles.get("legend_proxies", [])
+        if [(p.name, p.glyph.fill_color) for p in proxies] == list(zip(labels, colors, strict=True)):
+            return
+        for proxy in proxies:
+            self._remove_renderer(plot, proxy)
+        # One glyph without visible points per entry: HoloViews' overlay legend keeps one item
+        # per renderer. legend_label makes Bokeh add the legend if the plot has none.
+        proxies = []
+        for label, color in zip(labels, colors, strict=True):
+            proxy = plot.scatter([np.nan], [np.nan], color=color, size=8, legend_label=label, name=label)
+            proxy.tags = [LEGEND_TAG]
+            proxies.append(proxy)
+        self.handles["legend_proxies"] = proxies
+
+    def _track_legend_items(self, plot):
+        """Remembers the legend items that hold this plot's renderers.
+
+        An overlay caches its legend items and merges the renderers of later frames into them,
+        including items it has since dropped from the legend, so a removed renderer has to be
+        taken out of those too.
+        """
+        own = [self.handles.get("glyph_renderer"), *self.handles.get("legend_proxies", [])]
+        for legend in plot.legend:
+            for item in legend.items:
+                if item not in self._legend_items and any(r in item.renderers for r in own if r is not None):
+                    self._legend_items.append(item)
+
+    def _remove_renderer(self, plot, renderer):
+        plot.renderers = [r for r in plot.renderers if r is not renderer]
+        self._track_legend_items(plot)
+        for item in self._legend_items:
+            if renderer in item.renderers:
+                item.renderers = [r for r in item.renderers if r is not renderer]
+        self._legend_items = [item for item in self._legend_items if item.renderers]
+        for legend in plot.legend:
+            items = [it for it in legend.items if it.renderers]
+            if len(items) != len(legend.items):
+                legend.items = items
+        for tool in plot.toolbar.tools:
+            renderers = getattr(tool, "renderers", None)
+            if isinstance(renderers, list) and renderer in renderers:
+                tool.renderers = [r for r in renderers if r is not renderer]
+
+    def _watch_session(self):
+        doc = self.document if self.document is not None else _current_document()
+        if doc is None or doc.session_context is None or self._session_watched is doc:
+            return
+        self._session_watched = doc
+        # The document keeps its callbacks until the session ends, so they must not keep the
+        # plot, and with it the rows, alive after the plot is cleaned up or dropped.
+        ref = weakref.ref(self)
+
+        def destroyed(session_context):
+            plot = ref()
+            if plot is not None:
+                plot._stop_server()
+
+        doc.on_session_destroyed(destroyed)
+
+    def _push_over_comm(self):
+        """Sends server answers to the browser through the plot's Jupyter comm.
+
+        Panel sends a comm's browser only the changes Panel itself makes; the renderer's answers
+        are set by Bokeh callbacks once Panel has applied the browser's message and released its
+        hold of the document, so they reach the document's subscribers instead.
+        """
+        comm, doc = getattr(self, "comm", None), self.document
+        pushing = self._comm_pushing
+        if comm is None or doc is None or (pushing is not None and pushing[:2] == (doc, comm)):
+            return
+        self._unpush_over_comm()
+        from panel.io.model import diff
+        from panel.io.notebook import push
+
+        ref = weakref.ref(self)
+
+        def changed(event):
+            plot = ref()
+            model = getattr(event, "model", None)
+            # Not the browser's own changes back to it, nor models HoloViews pushes itself.
+            if plot is None or getattr(event, "setter", None) == comm.id:
+                return
+            if model not in plot._comm_models():
+                return
+            msg = diff(doc, events=[event])
+            if msg is not None:
+                push(doc, comm, msg=msg)
+
+        self._comm_pushing = (doc, comm, changed)
+        doc.on_change(changed)
+
+    def _unpush_over_comm(self):
+        pushing, self._comm_pushing = self._comm_pushing, None
+        if pushing is not None:
+            pushing[0].remove_on_change(pushing[2])
+
+
+class DatashaderPointPlot(_DatashaderPlot, PointPlot):
+    """A ``PointPlot`` that draws through a ``DatashaderRenderer`` above ``datashade_threshold`` rows.
+
+    A categorical ``color`` dimension is aggregated with ``count_cat`` and coloured from ``cmap``,
+    a numeric one with ``mean``, and without one the points are counted and shaded with
+    ``cmap``. ``hover`` becomes a ``DatashaderHoverTool`` and box and lasso select become
+    ``DatashaderBoxSelectTool`` and ``DatashaderLassoSelectTool``. When an update crosses the
+    threshold the renderer is swapped in place, keeping the source and its streams.
+    """
+
+    datashade_threshold = param.Integer(
+        default=100_000,
+        bounds=(0, None),
+        allow_None=True,
+        doc="""
+        Rows above which the points are drawn by a DatashaderRenderer; at or below it they
+        are drawn as a scatter glyph. 0 always uses the DatashaderRenderer, None never.""",
+    )
 
     server_threshold = param.Integer(
         default=10_000_000,
@@ -211,13 +443,11 @@ class DatashaderPointPlot(PointPlot):
 
     def __init__(self, element, plot=None, **params):
         self._datashaded = None
-        self._warned = set()
         self._scatter_hover = None
         self._ds_hover = None
         self._categories = None
         self._label_names = {}
         self._label_by = False
-        self._legend_items = []
         self._swap_data = None
         self._swapping = False
         self._hybrid = None
@@ -226,8 +456,6 @@ class DatashaderPointPlot(PointPlot):
         self._hybrid_source = None
         # Whether the rows wait in _hybrid_columns for the document to decide where they go.
         self._undecided = False
-        self._session_watched = None
-        self._comm_pushing = None
         self._source_points = None
         # Renderer columns standing for columns of the source file with other names.
         self._source_aliases = {}
@@ -263,17 +491,15 @@ class DatashaderPointPlot(PointPlot):
 
     def _mode(self, element):
         """'scatter', 'client' (the browser aggregates every row) or 'hybrid' (ViewportHybrid)."""
-        threshold = self.datashade_threshold
-        if threshold is None or self.batched or element is None:
-            return "scatter"
-        rows = self._element_rows(element)
-        if threshold != 0 and rows <= threshold:
+        if not self._above_threshold(element, self.datashade_threshold):
             return "scatter"
         if not self._above_server_threshold(element):
             return "client"
-        if self._live():
+        placement = self._placement()
+        if placement == "server":
             if _has_datashader_rs():
                 return "hybrid"
+            rows = self._element_rows(element)
             if self.source is not None:
                 msg = (
                     f"source has {rows:,} rows and requires datashader-rs on the server; "
@@ -285,7 +511,7 @@ class DatashaderPointPlot(PointPlot):
                     "server needs datashader-rs; every row is sent to the browser instead."
                 )
             self._warn_once("datashader_rs", msg)
-        elif self._unplaced() and _has_datashader_rs():
+        elif placement == "pending" and _has_datashader_rs():
             # HoloViews builds the plot before it hands it its comm and document, which say
             # whether Python will answer the browser. The rows wait for them rather than being
             # encoded for the browser first: 'pending' until the document is set.
@@ -294,9 +520,6 @@ class DatashaderPointPlot(PointPlot):
 
     def _datashade(self, element):
         return self._mode(element) != "scatter"
-
-    def _unplaced(self):
-        return self.document is None and getattr(self, "comm", None) is None
 
     def _above_server_threshold(self, element):
         if self.source is not None:
@@ -307,23 +530,6 @@ class DatashaderPointPlot(PointPlot):
             and element is not None
             and self._element_rows(element) > self.server_threshold
         )
-
-    def _live(self):
-        """Whether Python answers the browser: a Bokeh or Panel server session, or a Jupyter
-        kernel through Panel's comms (not Pyodide, where Python runs in the browser, nor
-        embedded output).
-
-        Before ``document`` is set (while the plot is first built) the current document of the
-        server session building it stands in for it.
-        """
-        if getattr(self, "comm", None) is not None:
-            # Embedded output (HoloViews embeds a notebook plot without streams) has no comm
-            # back to the kernel.
-            return not _in_pyodide() and not _embedded()
-        if getattr(self.renderer, "mode", None) != "server":
-            return False
-        doc = self.document if self.document is not None else _current_document()
-        return doc is not None and doc.session_context is not None
 
     @property
     def document(self):
@@ -389,11 +595,6 @@ class DatashaderPointPlot(PointPlot):
                     "Panel server session they would stay on the server; here every row is sent to the browser."
                 )
             self._warn_once("server", msg)
-
-    def _warn_once(self, key, msg):
-        if key not in self._warned:
-            self._warned.add(key)
-            self.param.warning(msg)
 
     # Tools
 
@@ -464,19 +665,7 @@ class DatashaderPointPlot(PointPlot):
         mapping = {"x": dims[xidx], "y": dims[yidx]}
         props = self._shading_props(element, style)
         props.update(self._color_props(element, ranges, style, data))
-        if self.agg is not None:
-            props["agg"] = self.agg
-        if "alpha" in props and props["agg"] != "count_cat":
-            self._warn_once(
-                "alpha",
-                f"alpha only sets the opacity of the densest pixels of a count_cat aggregate; it has no "
-                f"effect on the agg={props['agg']!r} aggregate"
-                + (
-                    " and only applies to the markers drawn when zoomed in."
-                    if self.points_threshold
-                    else " and is ignored."
-                ),
-            )
+        self._set_reduction(props, markers=self.points_threshold)
         self._label_columns(element, style, data, props)
         mode = self._mode(element)
         # A server-mode renderer hands the plot its document next, which decides it.
@@ -495,27 +684,6 @@ class DatashaderPointPlot(PointPlot):
             return style
         return super()._apply_transforms(element, data, ranges, style, group)
 
-    def _user_style(self, element):
-        """The style options set on the element, as opposed to the backend's defaults."""
-        options = self.lookup_options(element, "style").kwargs
-        try:
-            defaults = getattr(Store.options(backend=self.renderer.backend), type(element).__name__)
-            defaults = defaults.groups["style"].kwargs
-        except (AttributeError, KeyError):
-            defaults = {}
-        user = {}
-        for k, v in options.items():
-            default = defaults.get(k, Ellipsis)
-            if v is default or (isinstance(v, Cycle) and isinstance(default, Cycle)):
-                continue
-            try:
-                if bool(v == default):
-                    continue
-            except (TypeError, ValueError):
-                pass
-            user[k] = v
-        return user
-
     def _shading_props(self, element, style):
         user = self._user_style(element)
         if self.points_threshold:
@@ -532,32 +700,13 @@ class DatashaderPointPlot(PointPlot):
                 f"{', '.join(ignored)} {'has' if len(ignored) == 1 else 'have'} no effect when the points are "
                 f"drawn by a DatashaderRenderer and {'is' if len(ignored) == 1 else 'are'} ignored.",
             )
-        if self.colorbar:
-            self._warn_once("colorbar", "DatashaderRenderer does not draw a colorbar; colorbar=True is ignored.")
-        props = {
-            "how": self.how,
-            "shading": self.shading,
-            "spread": self.spread,
-            "dynspread": self.dynspread,
-            "max_px": self.max_px,
-            "threshold": self.threshold,
-        }
+        props = self._renderer_style(user, style)
         for k in ("selection_color", "nonselection_color"):
             if k in user and isinstance(style.get(k), str):
                 props[k] = style[k]
         if isinstance(style.get("nonselection_alpha"), int | float):
             props["nonselection_alpha"] = float(style["nonselection_alpha"])
-        if "alpha" in user and isinstance(style.get("alpha"), int | float):
-            props["alpha"] = round(255 * float(style["alpha"]))
-            # Below min_alpha the density ramp would run backwards: shade such a layer flat.
-            props["min_alpha"] = min(props["alpha"], 40)
-        if "visible" in style:
-            props["visible"] = bool(style["visible"])
         return props
-
-    def _cmap(self, style):
-        cmap = style.get("cmap", style.get("palette"))
-        return _DEFAULT_CMAP if cmap is None else cmap
 
     def _color_dim(self, element, style):
         color = style.get("color")
@@ -624,26 +773,7 @@ class DatashaderPointPlot(PointPlot):
                 return count
             data[CATEGORY_COLUMN] = np.asarray(codes, dtype=np.int16)
             self._categories = list(names)
-        names = self._categories
-        if isinstance(cmap, dict):
-            color_key = {str(k): v for k, v in cmap.items()}
-            color_key = [color_key.get(n, self._default_nan) for n in names]
-        else:
-            color_key = process_cmap(cmap, len(names), categorical=True)
-        return {
-            "agg": "count_cat",
-            "category": CATEGORY_COLUMN,
-            "categories": names,
-            "color_key": list(color_key),
-            "values": None,
-            "cmap": self._palette(cmap if not isinstance(cmap, dict) else _DEFAULT_CMAP),
-        }
-
-    @staticmethod
-    def _palette(cmap):
-        if isinstance(cmap, dict):
-            cmap = list(cmap.values())
-        return list(process_cmap(cmap, 256))
+        return self._category_style(cmap, self._categories)
 
     # Labels
 
@@ -801,44 +931,6 @@ class DatashaderPointPlot(PointPlot):
         mask[index[(index >= 0) & (index < rows)]] = True
         renderer.set_selection(mask)
 
-    def _update_legend(self, plot, renderer):
-        """Legend entries for the DatashaderRenderer: its categories, or its label in an overlay."""
-        if renderer.agg == "count_cat" and self.show_legend and renderer.categories:
-            labels = list(renderer.categories)
-            colors = list(renderer.color_key or [])[: len(labels)]
-            if len(colors) < len(labels):
-                labels = labels[: len(colors)]
-        elif getattr(self, "_legend_label", None):
-            labels, colors = [self._legend_label], [list(renderer.cmap)[-len(renderer.cmap) // 4]]
-        else:
-            labels = colors = []
-        proxies = self.handles.get("legend_proxies", [])
-        if [(p.name, p.glyph.fill_color) for p in proxies] == list(zip(labels, colors, strict=True)):
-            return
-        for proxy in proxies:
-            self._remove_renderer(plot, proxy)
-        # One glyph without visible points per entry: HoloViews' overlay legend keeps one item
-        # per renderer. legend_label makes Bokeh add the legend if the plot has none.
-        proxies = []
-        for label, color in zip(labels, colors, strict=True):
-            proxy = plot.scatter([np.nan], [np.nan], color=color, size=8, legend_label=label, name=label)
-            proxy.tags = [LEGEND_TAG]
-            proxies.append(proxy)
-        self.handles["legend_proxies"] = proxies
-
-    def _track_legend_items(self, plot):
-        """Remembers the legend items that hold this plot's renderers.
-
-        An overlay caches its legend items and merges the renderers of later frames into them,
-        including items it has since dropped from the legend, so a removed renderer has to be
-        taken out of those too.
-        """
-        own = [self.handles.get("glyph_renderer"), *self.handles.get("legend_proxies", [])]
-        for legend in plot.legend:
-            for item in legend.items:
-                if item not in self._legend_items and any(r in item.renderers for r in own if r is not None):
-                    self._legend_items.append(item)
-
     # Markers when zoomed in
 
     def _init_points(self, plot, renderer, props):
@@ -936,26 +1028,10 @@ class DatashaderPointPlot(PointPlot):
                 if _color_spec(getattr(g, prop)) == old:
                     setattr(g, prop, color)
 
-    def _remove_renderer(self, plot, renderer):
-        plot.renderers = [r for r in plot.renderers if r is not renderer]
-        self._track_legend_items(plot)
-        for item in self._legend_items:
-            if renderer in item.renderers:
-                item.renderers = [r for r in item.renderers if r is not renderer]
-        self._legend_items = [item for item in self._legend_items if item.renderers]
-        for legend in plot.legend:
-            items = [it for it in legend.items if it.renderers]
-            if len(items) != len(legend.items):
-                legend.items = items
-        for tool in plot.toolbar.tools:
-            renderers = getattr(tool, "renderers", None)
-            if isinstance(renderers, list) and renderer in renderers:
-                tool.renderers = [r for r in renderers if r is not renderer]
-
     def _swap(self, element, ranges):
         plot = self.handles["plot"]
         datashade = self._datashade(element)
-        self._stop_hybrid()
+        self._stop_server()
         old = self.handles.get("glyph_renderer")
         before = plot.renderers[: plot.renderers.index(old)] if old in plot.renderers else None
         self._remove_renderer(plot, old)
@@ -1024,11 +1100,11 @@ class DatashaderPointPlot(PointPlot):
             # Its index, its preview pyramid and the box the browser holds are still good.
             return
         restart = self._hybrid is not None
-        self._stop_hybrid()
+        self._stop_server()
         # A new dataset has its own bounds, and the browser stores its rows from its own origin.
         renderer.update(origin=None, data_bounds=None)
         extra = [c for c in (LABEL_COLUMN, FINE_LABEL_COLUMN) if c in columns]
-        options = {"background": True, "unlocked": _panel_unlocked(), **self.hybrid_options}
+        options = self._server_options()
         points = self._points()
         if points is not None:
             if extra:
@@ -1043,13 +1119,13 @@ class DatashaderPointPlot(PointPlot):
         # element's data, or the hybrid's own, cost no memory.
         self._hybrid_source = (_hybrid_key(renderer), columns)
         self._watch_session()
-        self._push_over_comm(renderer)
+        self._push_over_comm()
         if restart:
             # The browser's last frame is of the previous rows. A request for other categories or
             # another reduction is not answered: the browser asks again for those.
             renderer._refresh_if_current()
 
-    def _stop_hybrid(self):
+    def _stop_server(self):
         hybrid, self._hybrid = self._hybrid, None
         self._hybrid_source = None
         if hybrid is None:
@@ -1065,63 +1141,13 @@ class DatashaderPointPlot(PointPlot):
             row_column=None,
         )
 
-    def _watch_session(self):
-        doc = self.document if self.document is not None else _current_document()
-        if doc is None or doc.session_context is None or self._session_watched is doc:
-            return
-        self._session_watched = doc
-        # The document keeps its callbacks until the session ends, so they must not keep the
-        # plot, and with it the rows, alive after the plot is cleaned up or dropped.
-        ref = weakref.ref(self)
-
-        def destroyed(session_context):
-            plot = ref()
-            if plot is not None:
-                plot._stop_hybrid()
-
-        doc.on_session_destroyed(destroyed)
-
-    def _push_over_comm(self, renderer):
-        """Sends the hybrid's answers to the browser through the plot's Jupyter comm.
-
-        Panel sends a comm's browser only the changes Panel itself makes; the renderer's answers
-        are set by Bokeh callbacks once Panel has applied the browser's message and released its
-        hold of the document, so they reach the document's subscribers instead.
-        """
-        comm, doc = getattr(self, "comm", None), self.document
-        pushing = self._comm_pushing
-        if comm is None or doc is None or (pushing is not None and pushing[:2] == (doc, comm)):
-            return
-        self._unpush_over_comm()
-        from panel.io.model import diff
-        from panel.io.notebook import push
-
-        ref = weakref.ref(self)
-
-        def changed(event):
-            plot = ref()
-            hybrid = None if plot is None else plot._hybrid
-            model = getattr(event, "model", None)
-            # Not the browser's own changes back to it, nor models HoloViews pushes itself.
-            if hybrid is None or getattr(event, "setter", None) == comm.id:
-                return
-            if model is not hybrid.renderer and model is not hybrid.renderer.source and model is not hybrid.labels:
-                return
-            msg = diff(doc, events=[event])
-            if msg is not None:
-                push(doc, comm, msg=msg)
-
-        self._comm_pushing = (doc, comm, changed)
-        doc.on_change(changed)
-
-    def _unpush_over_comm(self):
-        pushing, self._comm_pushing = self._comm_pushing, None
-        if pushing is not None:
-            pushing[0].remove_on_change(pushing[2])
+    def _comm_models(self):
+        hybrid = self._hybrid
+        return () if hybrid is None else (hybrid.renderer, hybrid.renderer.source, hybrid.labels)
 
     def cleanup(self):
         # HoloViews calls this on the root plot only; a subplot's hybrid goes with the plot.
-        self._stop_hybrid()
+        self._stop_server()
         self._unpush_over_comm()
         super().cleanup()
 
@@ -1343,7 +1369,7 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
     return AdaptiveHistogram(data, kdims=[dim], vdims=[label]).opts(**options)
 
 
-class DatashaderCurvePlot(CurvePlot):
+class DatashaderCurvePlot(_LivePlot, CurvePlot):
     """A ``CurvePlot`` that downsamples large 1D series on the server on every x-range change.
 
     At or below ``downsample_threshold`` rows (and without a Parquet ``source``), the plot is
@@ -1508,17 +1534,6 @@ class DatashaderCurvePlot(CurvePlot):
             ranges = _with_data_spans(ranges, (element.kdims[0], element.vdims[0]), ((x0, x1), (y0, y1)))
         return super()._get_range_extents(element, ranges, range_type, xdim, ydim, zdim)
 
-    def _unplaced(self):
-        return self.document is None and getattr(self, "comm", None) is None
-
-    def _live(self):
-        if getattr(self, "comm", None) is not None:
-            return not _in_pyodide() and not _embedded()
-        if getattr(self.renderer, "mode", None) != "server":
-            return False
-        doc = self.document if self.document is not None else _current_document()
-        return doc is not None and doc.session_context is not None
-
     def _above_threshold(self, element, *, check_batched=True):
         if element is None or (check_batched and self.batched):
             return False
@@ -1543,16 +1558,7 @@ class DatashaderCurvePlot(CurvePlot):
                 "Server-side curve downsampling needs a newer datashader-rs; sending all rows to the browser instead.",
             )
             return "curve"
-        if self._live():
-            return "server"
-        if self._unplaced():
-            return "pending"
-        return "static"
-
-    def _warn_once(self, key, msg):
-        if key not in self._warned:
-            self._warned.add(key)
-            self.param.warning(msg)
+        return self._placement()
 
     @property
     def document(self):

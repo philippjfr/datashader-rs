@@ -1175,6 +1175,17 @@ class DatashaderRenderer(Renderer):
                 ) from e
         return with_id(buf, request["id"])
 
+    def _stop_aggregate_requests(self, callback):
+        if self._aggregate_callback != callback:
+            return
+        self._aggregate_callback = self._preview_callback = None
+        background = self.__dict__.pop("_background", None)
+        if background is not None and background["pool"] is not None:
+            # Its answer in flight is dropped unsent.
+            background["closed"] = True
+            background["waiting"] = None
+            background["pool"].shutdown(wait=False)
+
     def _queue_answer(self, doc, request, callback):
         state = self.__dict__.setdefault("_background", {"busy": False, "waiting": None, "pool": None})
         state["waiting"] = (request, callback)
