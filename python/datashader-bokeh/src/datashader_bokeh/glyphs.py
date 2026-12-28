@@ -19,11 +19,12 @@ def glyph_size(element):
     """Count vertices, including holes, rather than HoloViews' number of paths."""
     if isinstance(element, Graph) and element._edgepaths is not None:
         element = element.edgepaths
-    if not isinstance(element, Path):
+    if not isinstance(element, Path) or not element.interface.multi:
         return len(element)
     geometry = _geometry(element)
     if geometry is None:
-        n = sum(map(len, element.dimension_values(0, expanded=False)))
+        xs = element.dimension_values(0, expanded=False)
+        n = len(xs) if xs.ndim == 1 and xs.dtype.kind != "O" else sum(map(len, xs))
         if isinstance(element, Polygons) and element.has_holes:
             n += sum(len(h) for row in element.holes() for part in row for h in part)
         return n
@@ -65,20 +66,47 @@ def _polygons(element):
     return xy, [_offsets(map(len, rings)), np.array([0, *parts]), np.array([0, *rows])], None
 
 
+def _path_buffers(geometry, geo):
+    from datashader_rs.datashader import _geometry as line_buffers
+
+    buffers = line_buffers(geometry, geo)
+    if buffers is not None:
+        if geo:
+            # HoloViews flattens GeoPandas paths with NaN breaks, so every part starts a line.
+            _, _, layout, _ = buffers
+            layout.pop("_starts", None)
+        return buffers
+    if geo:
+        # Mixed types and Z coordinates cannot use the 2D ragged reader.
+        import shapely
+
+        parts, rows = shapely.get_parts(geometry, return_index=True)
+        offsets = _offsets(shapely.get_num_coordinates(parts))
+        return shapely.get_coordinates(parts), None, {"offsets": offsets}, rows
+
+    # Null spatialpandas lists may have nonempty coordinate spans.
+    missing = geometry.isna()
+    if not missing.any():
+        return None
+    valid = np.flatnonzero(~missing)
+    buffers = line_buffers(geometry[valid], geo)
+    if buffers is None:
+        return None
+    xy, _, layout, rows = buffers
+    return xy, None, layout, valid if rows is None else valid[rows]
+
+
 def _paths(element):
     geometry = _geometry(element)
     if geometry is not None:
-        from datashader_rs.datashader import _geometry as line_buffers
-
-        geo = element.interface.datatype == "geodataframe"
-        buffers = line_buffers(geometry, geo)
+        buffers = _path_buffers(geometry, element.interface.datatype == "geodataframe")
         if buffers is not None:
-            xy, _, layout, rows = buffers
-            if geo:
-                # HoloViews flattens GeoPandas paths with NaN breaks, so every part starts a line.
-                layout.pop("_starts", None)
-            return xy, None, layout, rows
+            return buffers
+    if not element.interface.multi:
+        return element.dimension_values(0), element.dimension_values(1), {}, None
     xs, ys = (element.dimension_values(i, expanded=False) for i in (0, 1))
+    if xs.ndim == 1 and xs.dtype.kind != "O":
+        return xs, ys, {}, None
     lengths = list(map(len, xs))
     if lengths and min(lengths) == max(lengths) and lengths[0] >= 2:
         return np.stack(xs), np.stack(ys), {"axis": 1}, None
@@ -126,7 +154,7 @@ class GlyphAggregationService:
         data = None
         per_vertex = False
         if column is not None:
-            if isinstance(element, Path):
+            if isinstance(element, Path) and element.interface.multi:
                 data = element.dimension_values(column, expanded=False)
                 per_vertex = any(np.ndim(v) for v in data) if data.dtype.kind == "O" else False
                 if per_vertex:
@@ -149,6 +177,10 @@ class GlyphAggregationService:
                 x = np.ascontiguousarray(x[:, ::-1] if invert else x)
             else:
                 x, y = (np.ascontiguousarray(a, dtype=float) for a in ((y, x) if invert else (x, y)))
+            if per_vertex and data.dtype.kind in "US":
+                # NumPy casts the path separators to the literal string "nan".
+                data = data.astype(object)
+                data[np.isnan(x) | np.isnan(y)] = None
             self._aggregate = partial(rs.lines_aggregate, x, y, **layout)
             self._count_cat = partial(rs.lines_count_cat, x, y, **layout)
         if data is not None:

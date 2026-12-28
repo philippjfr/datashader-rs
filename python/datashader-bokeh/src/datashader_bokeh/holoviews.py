@@ -207,6 +207,14 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
             user[k] = v
         return user
 
+    def _range_names(self, plot):
+        names = {}
+        for axis in ("x", "y"):
+            rng = self.handles[f"{axis}_range"]
+            if rng.name in getattr(plot, f"extra_{axis}_ranges") and not self.subcoordinate_y:
+                names[f"{axis}_range_name"] = rng.name
+        return names
+
     def _renderer_style(self, user, style):
         if self.colorbar:
             self._warn_once("colorbar", "DatashaderRenderer does not draw a colorbar; colorbar=True is ignored.")
@@ -877,10 +885,7 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
         self._datashaded = True
         props = dict(properties, **mapping)
         props.pop("legend_field", None)
-        for axis in ("x", "y"):
-            rng = self.handles[f"{axis}_range"]
-            if rng.name in getattr(plot, f"extra_{axis}_ranges") and not self.subcoordinate_y:
-                props[f"{axis}_range_name"] = rng.name
+        props.update(self._range_names(plot))
         renderer = DatashaderRenderer(**props)
         plot.renderers.append(renderer)
         mode = self._mode(self.current_frame)
@@ -1324,6 +1329,8 @@ class _ServerGlyphPlot(_DatashaderPlot):
             self._watch_session()
             self._push_over_comm()
         elif mode == "static" and renderer.static_aggregate is None:
+            renderer._stop_aggregate_requests(self._service.handle)
+            self._unpush_over_comm()
             self._warn_once("server", "No live server: zooming will not re-aggregate the initial view.")
             xr, yr = self.handles["x_range"], self.handles["y_range"]
             width, height = capped_frame_size(
@@ -1344,7 +1351,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
                 )
             )
 
-    def _aggregate_renderer(self, element):
+    def _aggregate_renderer(self, plot, element):
         graph = isinstance(element, Graph)
         style, user = self.style[self.cyclic_index], self._user_style(element)
         if graph:
@@ -1371,10 +1378,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
         service = GlyphAggregationService(element, name, categorical=categorical, invert=self.invert_axes, **options)
         cmap = self._cmap(style)
         if service.names:
-            key = self.color_key
-            if isinstance(key, list):
-                key = dict(zip(service.names, key, strict=True))
-            props.update(self._category_style(key or cmap, service.names))
+            props.update(self._category_style(self.color_key or cmap, service.names))
             props["category"] = name
             # Unlike points, the line kernel builds the full cube even for summary shading.
             props["max_server_pixels"] = min(4_000_000, 16_000_000 // len(service.names))
@@ -1390,13 +1394,18 @@ class _ServerGlyphPlot(_DatashaderPlot):
         x, y = dims[0], dims[1] if len(dims) > 1 else "y"
         if self.invert_axes:
             x, y = y, x
-        return DatashaderRenderer(aggregation="server", x=x, y=y, **props)
+        return DatashaderRenderer(aggregation="server", x=x, y=y, **self._range_names(plot), **props)
+
+    def _postprocess_hover(self, renderer, source):
+        # Bokeh hover only accepts data renderers, including the graph's node layer.
+        if not isinstance(renderer, DatashaderRenderer):
+            super()._postprocess_hover(renderer, source)
 
     def _init_glyphs(self, plot, element, ranges, source):
         mode = self._mode(element)
         if mode == "glyph":
             return super()._init_glyphs(plot, element, ranges, source)
-        renderer = self._aggregate_renderer(element)
+        renderer = self._aggregate_renderer(plot, element)
         plot.renderers.append(renderer)
         self.handles["aggregate_renderer"] = renderer
         if isinstance(element, Graph):

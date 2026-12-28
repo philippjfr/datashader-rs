@@ -553,7 +553,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.model.aggregation != "server" || this.local) {
       return false
     }
-    const {x_range, y_range} = this.plot_view.frame
+    const [x_range, y_range] = this.coordinates.ranges
     const view = {xr: [x_range.start, x_range.end] as [number, number], yr: [y_range.start, y_range.end] as [number, number], w: 0, h: 0, dpr: 1}
     return inside(view, this.model.resident_region)
   }
@@ -1195,8 +1195,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   protected _paint(ctx: Context2d): void {
     if (this.model.histogram) return this.paint_histogram(ctx)
-    const {frame} = this.plot_view
-    const {bbox, x_range, y_range, x_scale, y_scale} = frame
+    const {bbox} = this.plot_view.frame
+    const {x_source: x_range, y_source: y_range, x_scale, y_scale} = this.coordinates
     const dpr = this.canvas.pixel_ratio
     const view: View = {
       xr: [x_range.start, x_range.end],
@@ -1261,7 +1261,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (o == null || o === r || !this.server || o.key != this.overview_key()) {
       return
     }
-    const {x_scale, y_scale} = this.plot_view.frame
+    const {x_scale, y_scale} = this.coordinates
     const dpr = this.canvas.pixel_ratio
     const rect = (f: Frame): [number, number, number, number] => {
       const l = x_scale.compute(f.xr[0])*dpr, rr = x_scale.compute(f.xr[1])*dpr

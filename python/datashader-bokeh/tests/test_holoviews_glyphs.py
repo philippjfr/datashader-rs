@@ -6,13 +6,16 @@ import datashader as ds
 import datashader.transfer_functions as tf
 import holoviews as hv
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
+from bokeh.document import Document
 from bokeh.models import GraphRenderer
 from glyph_data import KINDS, element
 from holoviews.operation.datashader import rasterize
 
 from datashader_bokeh import DatashaderRenderer
+from datashader_bokeh.glyphs import _path_buffers
 from datashader_bokeh.wire import decode_aggregate
 from helpers import bokeh_serve, compare, grab_frame, open_page
 from test_holoviews_curve import served_plot
@@ -119,12 +122,59 @@ def test_per_vertex_values_follow_segment_start(reduction, session_doc):
     np.testing.assert_array_equal(actual, reference(el, getattr(ds, reduction)("value"), **VIEW))
 
 
+@pytest.mark.parametrize("label", ["b", "nan"])
+def test_per_vertex_categories_skip_path_breaks(label, session_doc):
+    paths = [dict(x=[0, 1, 2], y=[1, 2, 1], c=["a", label, "a"]), dict(x=[1, 2, 3], y=[2, 3, 2], c=[label, "a", label])]
+    el = hv.Path(paths, vdims="c").opts(server_threshold=0, by="c", show_legend=True)
+    plot = served_plot(el, session_doc)
+    assert [proxy.name for proxy in plot.handles["legend_proxies"]] == ["a", label]
+    np.testing.assert_array_equal(plot._service.codes, [0, 1, 0, -1, 1, 0, 1])
+
+
+def test_flat_path_preserves_repeated_vertices_and_values(session_doc):
+    df = pd.DataFrame(dict(x=[0, 1, 1, np.nan, 2, 3], y=[1, 1, 2, np.nan, 2, 1], v=[1, 2, 1, 0, 1, 2]))
+    el = hv.Path(df, vdims="v", datatype=["dataframe"]).opts(server_threshold=5, color="v")
+    plot = served_plot(el, session_doc)
+    grid = plot._service.aggregate(dict(VIEW, agg="sum", column="v"))
+    canvas = ds.Canvas(plot_width=51, plot_height=39, x_range=VIEW["x_range"], y_range=VIEW["y_range"])
+    np.testing.assert_array_equal(grid, canvas.line(df, "x", "y", ds.sum("v")).values)
+
+
+def test_null_spatial_paths_keep_row_values(session_doc):
+    sp = pytest.importorskip("spatialpandas")
+    lines = sp.geometry.LineArray([[0.0, 1, 1, 2], None, [2.0, 2, 3, 1]])
+    frame = sp.GeoDataFrame(dict(geometry=lines, v=[1, 2, 3]))
+    el = hv.Path(frame, vdims="v").opts(server_threshold=1, color="v")
+    plot = served_plot(el, session_doc)
+    grid = plot._service.aggregate(dict(VIEW, agg="sum", column="v"))
+    np.testing.assert_array_equal(grid, reference(hv.Path(frame.dropna(), vdims="v"), ds.sum("v"), **VIEW))
+
+
+def test_geopandas_z_paths_keep_parts_and_row_indices():
+    geo = pytest.importorskip("geopandas")
+    from shapely.geometry import LineString, MultiLineString
+
+    first = LineString([(0, 1, 2), (1, 2, 3)])
+    second = LineString([(2, 2, 4), (3, 1, 5)])
+    lines = geo.GeoSeries([first, None, MultiLineString([first, second])])
+    xy, _, layout, rows = _path_buffers(lines.array, geo=True)
+    np.testing.assert_array_equal(xy, [[0, 1], [1, 2], [0, 1], [1, 2], [2, 2], [3, 1]])
+    np.testing.assert_array_equal(layout["offsets"], [0, 2, 4, 6])
+    np.testing.assert_array_equal(rows, [0, 2, 2])
+
+
 def test_explicit_graph_edgepaths(session_doc):
     graph = element("Graph")
     edges = [np.array([[0, 0], [1, 1], [1, i]]) for i in (2, 3, 4)]
     el = hv.Graph((graph.data, graph.nodes, edges), vdims=graph.vdims).opts(server_threshold=1)
     plot = served_plot(el, session_doc)
     np.testing.assert_array_equal(plot._service.aggregate(VIEW), reference(el, ds.count(), **VIEW))
+
+
+@pytest.mark.parametrize("palette, expected", [(["red", "blue", "green"], ["red", "blue"]), (["red"], ["red", "red"])])
+def test_category_palette_fits_the_data(palette, expected, session_doc):
+    el = element("Path").opts(server_threshold=0, by="grouping", color_key=palette)
+    assert served_plot(el, session_doc).handles["aggregate_renderer"].color_key == expected
 
 
 def test_category_styles_and_server_options(session_doc):
@@ -162,13 +212,45 @@ def test_comm_pushes_frame_and_cleanup_stops_requests(pushed):
     assert r._aggregate_callback is None
 
 
-def test_dynamic_threshold_crossing(session_doc):
-    frames = hv.HoloMap({n: hv.Segments([(1, 1, 2, 2)] * n).opts(server_threshold=1) for n in [1, 2]})
+def test_live_plot_export_detaches_requests(session_doc, monkeypatch, dsh):
+    monkeypatch.setattr(dsh, "_current_document", lambda: session_doc)
+    plot = served_plot(element("Path").opts(server_threshold=0), session_doc)
+    r = plot.handles["aggregate_renderer"]
+    assert r._aggregate_callback is not None
+    plot.document = Document()
+    assert r._aggregate_callback is None
+    assert decode_aggregate(r.static_aggregate)[1].any()
+    plot.document = session_doc
+    assert r._aggregate_callback is not None and r.static_aggregate is None
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("threshold", [0, 1])
+def test_hover_on_map_updates(dynamic, threshold, session_doc):
+    def segments(n):
+        return hv.Segments([(1, 1, 2, 2)] * n).opts(server_threshold=threshold, tools=["hover"])
+
+    if dynamic:
+        frames = hv.DynamicMap(segments, kdims=[hv.Dimension("n", values=[1, 2])])
+    else:
+        frames = hv.HoloMap({n: segments(n) for n in [1, 2]})
     plot = served_plot(frames, session_doc)
     for i in [1, 2, 1]:
         plot.update((i,))
         (renderer,) = plot.state.renderers
-        assert isinstance(renderer, DatashaderRenderer) == (i == 2)
+        assert isinstance(renderer, DatashaderRenderer) == (i > threshold)
+        targets = plot.handles["hover"].renderers
+        if i > threshold:
+            assert targets == "auto" or not targets
+        else:
+            assert targets == [renderer]
+
+
+def test_graph_nodes_keep_hover(session_doc):
+    frames = hv.HoloMap({n: element("Graph").opts(server_threshold=0, tools=["hover"]) for n in [1, 2]})
+    plot = served_plot(frames, session_doc)
+    plot.update((2,))
+    assert plot.handles["hover"].renderers == [plot.state.select_one(GraphRenderer)]
 
 
 APP = """
@@ -183,8 +265,13 @@ hv.extension('bokeh')
 register()
 doc = curdoc()
 kind = doc.session_context.request.arguments['kind'][0].decode()
-el = element(kind).opts(server_threshold=0, xlim=(0,4), ylim=(0,4), frame_width=360, frame_height=280,
-                        cmap='viridis', dynspread=False, show_grid=False)
+if kind == 'multi_y':
+    first = hv.Segments([(0, 0, 1, 1)])
+    second = hv.Segments([(0, 100, 1, 200)], kdims=['x', 'y2', 'x1', 'y2_1']).opts(server_threshold=0)
+    el = (first * second).opts(multi_y=True)
+else:
+    el = element(kind).opts(server_threshold=0, xlim=(0,4), ylim=(0,4), frame_width=360, frame_height=280,
+                            cmap='viridis', dynspread=False, show_grid=False)
 if kind == 'Graph':
     el = el.opts(node_alpha=0, node_size=0)
 plot = hv.renderer('bokeh').instance(mode='server').get_plot(el, doc=doc)
@@ -220,6 +307,20 @@ def test_served_ranges(browser, glyph_url, kind):
             img = tf.shade(xr.DataArray(grid), cmap=cmap, how="eq_hist")
             same, _ = compare(frame, np.asarray(img.to_pil()), inked=True)
             assert same > 0.99
+    finally:
+        pg.close()
+
+
+def test_multi_y_requests_the_layer_range(browser, glyph_url):
+    pg = open_raw(browser, f"{glyph_url}?kind=multi_y")
+    try:
+        pg.wait_for_function(WAIT_SETTLED, arg=0)
+        assert pg.evaluate("() => window.__ds().r.model.y_range_name") == "y2"
+        n = pg.evaluate("() => window.__ds().r.stats.frames")
+        pg.evaluate("() => window.__ds().view.frame.y_ranges.get('y2').setv({start: 120, end: 180})")
+        pg.wait_for_function(WAIT_SETTLED, arg=n)
+        assert pg.evaluate("() => window.__ds().r.model.aggregate_request.y_range") == [120, 180]
+        assert pg.evaluate("() => window.__ds().r.aggregate.data.some(v => v > 0)")
     finally:
         pg.close()
 
