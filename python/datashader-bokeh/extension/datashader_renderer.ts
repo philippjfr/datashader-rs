@@ -369,7 +369,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.timing_in_task = false
       })
     })
-    this.connect(pr.aggregate_response.change, () => void this.on_response(this.model.aggregate_response))
+    this.connect(pr.aggregate_response.change, () => void this.on_response())
     this.connect(pr.static_aggregate.change, () => void this.on_response(this.model.static_aggregate))
     if (this.model.static_aggregate != null) {
       void this.on_response(this.model.static_aggregate)
@@ -1359,7 +1359,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const wire_base = JSON.stringify([agg, values, category, ncat, summary ?? null])
     this.refine_due = false
     const plan = this.plan_frames(view, view_key, wire_base, decoded_bpp)
-    const coarse = this.model.static_aggregate == null && plan.move[0]*plan.move[1] < plan.rest[0]*plan.rest[1] && this.refined_view != view_key
+    const coarse = this.model.static_aggregate == null && this.refined_view != view_key &&
+      plan.move[0]*plan.move[1] < plan.rest[0]*plan.rest[1]
     const [w, h] = coarse ? plan.move : plan.rest
     if (coarse) {
       if (this.refine_view != view_key) {
@@ -1597,7 +1598,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // An aggregate from the server. The response to the latest request may overtake an older
   // one; the older one is then dropped. A response with the id drawn last replaces it (the
   // server's data changed).
-  private async on_response(buf: ArrayBuffer | null): Promise<void> {
+  private async on_response(buf: ArrayBuffer | null = this.model.aggregate_response): Promise<void> {
     if (buf == null) {
       return
     }
