@@ -447,19 +447,11 @@ class ViewportHybrid:
             r.remove_on_change(attr, callback)
         answered = getattr(r, "_answered_callbacks", [])
         answered[:] = [c for c in answered if not any(c is mine for mine in self._answered_callbacks)]
-        if getattr(r, "_aggregate_callback", None) == self._answer:
-            r._aggregate_callback = None
-            r._preview_callback = None
+        r._stop_aggregate_requests(self._answer)
         if self._serves_rows and getattr(r, "_selection_callback", None) == self.service.select:
             r._selection_callback = None
             r._hover_callback = None
             r._cells_callback = None
-        background = r.__dict__.pop("_background", None)
-        if background is not None and background["pool"] is not None:
-            # Its answer in flight is dropped unsent.
-            background["closed"] = True
-            background["waiting"] = None
-            background["pool"].shutdown(wait=False)
         self._stream = None
         self._pending = None
         self.region = None

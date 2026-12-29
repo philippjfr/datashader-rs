@@ -370,6 +370,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       })
     })
     this.connect(pr.aggregate_response.change, () => void this.on_response())
+    this.connect(pr.static_aggregate.change, () => void this.on_response(this.model.static_aggregate))
+    if (this.model.static_aggregate != null) {
+      void this.on_response(this.model.static_aggregate)
+    }
     this.connect(pr.selection_geometry.change, () => this.request_paint())
     this.connect(pr.geometry_clear_id.change, () => this.model.report_geometry(null))
     this.connect(pr.selection_policy.change, () => {
@@ -549,7 +553,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (this.model.aggregation != "server" || this.local) {
       return false
     }
-    const {x_range, y_range} = this.plot_view.frame
+    const [x_range, y_range] = this.coordinates.ranges
     const view = {xr: [x_range.start, x_range.end] as [number, number], yr: [y_range.start, y_range.end] as [number, number], w: 0, h: 0, dpr: 1}
     return inside(view, this.model.resident_region)
   }
@@ -1191,8 +1195,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   protected _paint(ctx: Context2d): void {
     if (this.model.histogram) return this.paint_histogram(ctx)
-    const {frame} = this.plot_view
-    const {bbox, x_range, y_range, x_scale, y_scale} = frame
+    const {bbox} = this.plot_view.frame
+    const {x_source: x_range, y_source: y_range, x_scale, y_scale} = this.coordinates
     const dpr = this.canvas.pixel_ratio
     const view: View = {
       xr: [x_range.start, x_range.end],
@@ -1257,7 +1261,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (o == null || o === r || !this.server || o.key != this.overview_key()) {
       return
     }
-    const {x_scale, y_scale} = this.plot_view.frame
+    const {x_scale, y_scale} = this.coordinates
     const dpr = this.canvas.pixel_ratio
     const rect = (f: Frame): [number, number, number, number] => {
       const l = x_scale.compute(f.xr[0])*dpr, rr = x_scale.compute(f.xr[1])*dpr
@@ -1355,7 +1359,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const wire_base = JSON.stringify([agg, values, category, ncat, summary ?? null])
     this.refine_due = false
     const plan = this.plan_frames(view, view_key, wire_base, decoded_bpp)
-    const coarse = plan.move[0]*plan.move[1] < plan.rest[0]*plan.rest[1] && this.refined_view != view_key
+    const coarse = this.model.static_aggregate == null && this.refined_view != view_key &&
+      plan.move[0]*plan.move[1] < plan.rest[0]*plan.rest[1]
     const [w, h] = coarse ? plan.move : plan.rest
     if (coarse) {
       if (this.refine_view != view_key) {
@@ -1378,7 +1383,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       request.hover = this.hover_shows_counts()
     }
     const request_key = JSON.stringify(request)
-    if (request_key != this.request_key) {
+    if (this.model.static_aggregate == null && request_key != this.request_key) {
       this.request_key = request_key
       this.schedule_request(request, wire_base, decoded_bpp, coarse ? "move" : "rest")
     }
@@ -1593,8 +1598,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   // An aggregate from the server. The response to the latest request may overtake an older
   // one; the older one is then dropped. A response with the id drawn last replaces it (the
   // server's data changed).
-  private async on_response(): Promise<void> {
-    const buf = this.model.aggregate_response
+  private async on_response(buf: ArrayBuffer | null = this.model.aggregate_response): Promise<void> {
     if (buf == null) {
       return
     }
@@ -3165,6 +3169,7 @@ export namespace DatashaderRenderer {
     active_backend: p.Property<string | null>
     aggregation: p.Property<"client" | "server">
     aggregate_request: p.Property<AggregateRequest | null>
+    static_aggregate: p.Property<ArrayBuffer | null>
     aggregate_response: p.Property<ArrayBuffer | null>
     highlight_predicates: p.Property<Predicate[] | null>
     overlay_response: p.Property<ArrayBuffer | null>
@@ -3267,6 +3272,7 @@ export class DatashaderRenderer extends Renderer {
       active_backend: [ Nullable(Str), null ],
       aggregation:    [ Enum("client", "server"), "client" ],
       aggregate_request:  [ Nullable(Any), null ],
+      static_aggregate: [ Nullable(Bytes), null ],
       aggregate_response: [ Nullable(Bytes), null ],
       highlight_predicates: [ Nullable(List(Any)), null ],
       overlay_response: [ Nullable(Bytes), null ],

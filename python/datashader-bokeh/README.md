@@ -352,6 +352,41 @@ Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns
 
 When a `DynamicMap`, `HoloMap` or stream update crosses the threshold, the plot swaps the renderer, the hover tool and the legend in place and keeps the data source. `datashade_threshold=0` always uses the `DatashaderRenderer` and `None` never does. Without `register()`, `DatashaderPointPlot(element, renderer=hv.renderer("bokeh"), datashade_threshold=0)` builds the plot directly; the new options are only accepted by `.opts` once it is registered.
 
+### Paths, polygons and graph edges
+
+With a build of datashader-rs that includes the line and polygon kernels, `register()` also handles `hv.Path`, `hv.Contours`,
+`hv.Segments`, `hv.Spikes`, `hv.Polygons` and the edges of `hv.Graph`. The nodes
+keep their Bokeh glyphs. Set `server_threshold` on the element to choose when to aggregate:
+
+```python
+import holoviews as hv
+import numpy as np
+from datashader_bokeh.holoviews import register
+
+hv.extension("bokeh")
+register()
+rng = np.random.default_rng(42)
+x, y = rng.normal(size=(2, 250_000))
+segments = hv.Segments((x, y, x - 0.1 * y, y + 0.1 * x))
+segments.opts(server_threshold=100_000, cmap="fire", how="log", dynspread=False)
+```
+
+The default is 100,000 vertices for paths, polygons and explicit graph edge paths,
+or 100,000 rows for segments, spikes and straight edges. At or below it HoloViews
+draws its usual glyphs. Zero always aggregates and `None` disables aggregation.
+Above it, Python keeps the geometry and returns a grid on each pan or zoom in a
+live session. Standalone HTML gets one grid for the initial view and a warning.
+
+Use `color="speed", agg="mean"` for a numeric dimension (`edge_color` for a graph),
+or `by="route", color_key={"A": "red", "B": "blue"}, show_legend=True` to count
+by category. As for points, `alpha` controls the densest category pixels and
+`colorbar=True` warns rather than drawing a colorbar. Aggregates use linear axes
+and one-pixel lines. A positive `line_width` warns once. Hover and selection apply
+only to ordinary glyphs.
+
+Try `pixi run bokeh serve examples/holoviews/paths.py` or
+`pixi run bokeh serve examples/holoviews/polygons.py` from the repository root.
+
 ### Rows on the server
 
 Above `server_threshold` rows (10,000,000 by default) the rows stay in Python whenever Python answers the browser: in a Bokeh server or `panel serve` session, and in a Jupyter kernel showing the plot through Panel's comms (`pn.extension()` and `pn.panel(...)`, or HoloViews' own notebook display of a plot with streams or a `DynamicMap`; HoloViews embeds other plots as static output). A `ViewportHybrid` then serves the `DatashaderRenderer` (see [Server aggregation](#server-aggregation)): wide views are aggregated on the server with datashader-rs, and a small view gets a box of rows around it that the browser aggregates itself, so pans and zooms inside the box need no round trip. The plot picks one of three modes by row count:

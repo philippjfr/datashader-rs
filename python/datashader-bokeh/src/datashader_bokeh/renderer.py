@@ -349,6 +349,9 @@ class DatashaderRenderer(Renderer):
         "color_key (one [r, g, b] per category) and hover (whether a DatashaderHoverTool shows the "
         "per-category counts): the server answers with colour sums where server_color_sum_categories says so.",
     )
+    static_aggregate = Nullable(
+        Bytes, help="A single encoded server frame for standalone output. Disables viewport requests."
+    )
     aggregate_response = Nullable(
         Bytes,
         help="The server's encoded aggregate (datashader_bokeh.wire) for an aggregate_request. A response "
@@ -1174,6 +1177,17 @@ class DatashaderRenderer(Renderer):
                     f"negotiate, and could not be recompressed with deflate: {e}"
                 ) from e
         return with_id(buf, request["id"])
+
+    def _stop_aggregate_requests(self, callback):
+        if self._aggregate_callback != callback:
+            return
+        self._aggregate_callback = self._preview_callback = None
+        background = self.__dict__.pop("_background", None)
+        if background is not None and background["pool"] is not None:
+            # Its answer in flight is dropped unsent.
+            background["closed"] = True
+            background["waiting"] = None
+            background["pool"].shutdown(wait=False)
 
     def _queue_answer(self, doc, request, callback):
         state = self.__dict__.setdefault("_background", {"busy": False, "waiting": None, "pool": None})

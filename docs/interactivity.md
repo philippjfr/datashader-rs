@@ -104,6 +104,27 @@ as ordered pairs of unsigned integers. This keeps points on the same side of eac
 edge as the Rust kernel, even at zoom levels where adjacent edges would round to
 the same float32 value. Weighted data uses WASM or the JS fallback.
 
+## Server-side paths and polygons
+
+Above `server_threshold` the HoloViews plots prepare the coordinates and the requested
+colour dimension once per element. A segment, spike or straight graph edge is a row
+of two vertices. Equal-length paths use the same matrix layout. Ragged paths use
+vertex offsets, and polygons add offsets for rings and parts. When a path has
+per-vertex values, each segment reads its starting vertex and NaNs separate paths.
+Polygons use one value per geometry, including all parts and holes. Ring winding
+does not change the fill. Parallel sums and means can round differently from a
+serial scan.
+
+`GlyphAggregationService.handle` answers the point renderer's viewport requests
+with v1 aggregates. The browser shades them and stretches the last frame during
+a pan. It never receives the vertices or switches to client aggregation. Each
+request scans the prepared geometry. The point index and pooled previews do not
+apply: clipping and rasterizing a line on a coarser grid need not give the sum
+of the corresponding fine pixels. The plots accept `background`, `unlocked` and
+a custom `preview` callback in `hybrid_options`. Without a live session the plot
+sets `static_aggregate` instead, which the renderer decodes on load without
+submitting requests.
+
 ## 1D downsampled curves
 
 `DatashaderCurvePlot` (and `DatashaderCurve`) keeps large `hv.Curve` series as a
