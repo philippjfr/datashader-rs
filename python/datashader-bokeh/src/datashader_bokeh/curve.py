@@ -36,10 +36,7 @@ ALGORITHMS = ("lttb", "minmax", "m4", "minmax-lttb")
 MIN_CURVE_POINTS = 2
 MAX_CURVE_POINTS = MAX_REQUEST_PX
 _UNSORTED_MSG = "x must be sorted in ascending order without NaN"
-_NEEDS_RS = (
-    "server-mode curves need a newer datashader-rs "
-    "(missing callable datashader_rs.downsample; upgrade datashader-rs beyond 0.2.0)"
-)
+_NEEDS_RS = "server-mode curves need datashader-rs 0.3.0 or later (datashader_rs.downsample)"
 #: Maximum rows read at once from a Parquet source before streaming in row-group batches.
 DEFAULT_PARQUET_BATCH_ROWS = 4_000_000
 # Server-side cap on MinMaxLTTB pre-selection candidates (``n_out * minmax_ratio``), so the

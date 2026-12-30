@@ -2,7 +2,7 @@
 
 datashader-rs on PyPI.
 
-## Unreleased
+## 0.3.0 (2026-12-30)
 
 - `lines_aggregate`, `lines_count_cat` and `lines_mixing` aggregate paths on the CPU. `datashader_rs.datashader.register()` now accelerates `Canvas.line` for pandas, NumPy-backed xarray and supported geometry columns. Antialiased lines and log axes stay with datashader.
 - `polygons_aggregate`, `polygons_count_cat` and `polygons_mixing` fill polygons and multipolygons, and `multipoints_aggregate`, `multipoints_count_cat` and `multipoints_mixing` bin point and multipoint geometry, from GeoArrow arrays (read in place), spatialpandas arrays, GeoPandas or shapely geometry and raw offset buffers. `register()` now also accelerates `Canvas.polygons` and `Canvas.points(geometry=...)` on spatialpandas and GeoPandas frames. The fill does not depend on how rings are wound: holes stay empty, where datashader fills a hole wound like its shell ([datashader#1580](https://github.com/holoviz/datashader/issues/1580)), and pixel centres exactly on an edge are decided as for a counterclockwise shell. Registered geometry sums and means run in parallel and follow the point kernels' rules for infinities and signed zeros, as registered points and lines do.
