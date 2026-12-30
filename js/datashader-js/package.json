@@ -1,6 +1,6 @@
 {
   "name": "@holoviz/datashader-js",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Datashader-style 2D point aggregation and shading in the browser, on WebGPU with WASM and JS CPU fallbacks.",
   "license": "BSD-3-Clause",
   "author": "Philipp Rudiger",
@@ -91,7 +91,7 @@
     "wasm-inline/package.json"
   ],
   "dependencies": {
-    "@holoviz/datashader-wasm": "0.2.0"
+    "@holoviz/datashader-wasm": "0.3.0"
   },
   "peerDependencies": {
     "@deck.gl/core": "^9.4.0",
