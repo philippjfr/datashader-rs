@@ -143,6 +143,25 @@ test('evaluateQuery composes leaves like the row-by-row rule', async () => {
   await assert.rejects(evaluateQuery(pts, { lasso: [] }), /unknown query part/);
 });
 
+test('geometries and spherical radii compose with other query leaves', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
+  const pts = await ds.upload([179.9, -179.9, 179, 0], [60, 60, 60, 60], null, { backend: 'wasm' });
+  try {
+    const geo = { type: 'Polygon', coordinates: [
+      [[178, 59], [180, 59], [180, 61], [178, 61], [178, 59]],
+      [[178.5, 59.5], [179.5, 59.5], [179.5, 60.5], [178.5, 60.5], [178.5, 59.5]],
+    ] };
+    const cap = { radiusMeters: [180, 60, 10000] };
+    assert.equal((await pts.selectGeometry(geo)).words[0], 1);
+    assert.equal((await pts.query(cap)).words[0], 3);
+    assert.equal((await pts.query({ and: [cap, { not: { geometry: geo } }] })).words[0], 2);
+  } finally {
+    pts.destroy();
+  }
+});
+
 test('wasm backend: query matches the JS evaluation of the same leaves', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');

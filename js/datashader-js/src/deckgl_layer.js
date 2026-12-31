@@ -130,7 +130,12 @@ function mapGeometry(geometry, f) {
   if (geometry.type === 'polygon') {
     return { type: 'polygon', polygon: geometry.polygon.map(([x, y]) => f(x, y)) };
   }
-  throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}', expected 'box' or 'polygon'`);
+  const projectRing = (ring) => ring.map(([x, y]) => f(x, y));
+  if (geometry.type === 'Polygon') return { type: 'Polygon', coordinates: geometry.coordinates.map(projectRing) };
+  if (geometry.type === 'MultiPolygon') {
+    return { type: 'MultiPolygon', coordinates: geometry.coordinates.map((part) => part.map(projectRing)) };
+  }
+  throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}'`);
 }
 
 const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates'];
@@ -663,7 +668,7 @@ export function createDatashaderLayer(deck) {
 
     /**
      * Selects the rows inside `geometry`, in the layer's coordinates (`{type: 'box', x_range,
-     * y_range}` or `{type: 'polygon', polygon: [[x, y], ...]}`), combined with the current selection
+     * y_range}`, `{type: 'polygon', polygon: [[x, y], ...]}`, or a GeoJSON Polygon or MultiPolygon), combined with the current selection
      * by `mode` ('replace', 'append', 'intersect', 'subtract' or 'xor'). Resolves to what onSelect
      * receives, or null when a later selection replaced this one first.
      * @param {Geometry} geometry

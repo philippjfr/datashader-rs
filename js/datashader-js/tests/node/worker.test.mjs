@@ -142,7 +142,11 @@ test('infinite sums and signed zeros merge across shards like wasm', { skip }, a
 
 test('selections and selected aggregation match wasm across shards', { skip }, async () => {
   const { worker, wasm } = await both(9_001);
+  const wkt = 'POLYGON ((1000000 0,1000001 0,1000000.5 1,1000000 0))';
+  const radius = { radiusMeters: [8.983157, 0, 0.7], coordinates: 'mercator' };
   const sels = [
+    [await worker.selectGeometry(wkt), await wasm.selectGeometry(wkt)],
+    [await worker.query(radius), await wasm.query(radius)],
     [await worker.selectBox(1e6 + 0.2, 1e6 + 0.9, 0.1, 0.7), await wasm.selectBox(1e6 + 0.2, 1e6 + 0.9, 0.1, 0.7)],
     [await worker.selectRadius(1e6 + 0.5, 0.5, 0.3), await wasm.selectRadius(1e6 + 0.5, 0.5, 0.3)],
     [

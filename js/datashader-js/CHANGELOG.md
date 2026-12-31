@@ -1,5 +1,10 @@
 # Changelog
 
+## (unreleased)
+
+- `Points.selectGeometry(shape)` selects by GeoJSON, WKT or WKB polygons with holes on every backend (WebGPU runs the parsed rings through the multi-ring polygon kernel), and `Points.selectRadiusMeters(lon, lat, meters, coordinates)` by a great-circle radius on the WASM and worker backends. `query` takes them as `{geometry}` and `{radiusMeters, coordinates}`.
+- `DatashaderLayer.select` takes GeoJSON `Polygon` and `MultiPolygon` geometries, so a selection can have holes.
+
 ## 0.3.0 (2026-12-30)
 
 - `@holoviz/datashader-js/deckgl`: `DatashaderLayer`, a deck.gl 9 layer that aggregates the visible points at the screen's device-pixel size on every view change and draws the shaded image on the ground, keeping the previous one until the next is ready. Options take the names and defaults of datashader-bokeh's `DatashaderRenderer`; columns are longitude and latitude, Web Mercator metres or plain units for an `OrthographicView`. Hover reports the pixel's count, per-category counts or value; box and lasso selections work alongside the map's pan and zoom with Bokeh's modifier keys, plus `select`, `clearSelection`, `invertSelection`, the `selectionGeometry` prop and `onSelect`. Client selections follow datashader-core's rules, through its WASM index when datashader-wasm is loaded, so they match a server's row for row. `aggregateSource` takes frames in the aggregate wire format from a server, selections included. deck.gl is a peer dependency; `createDatashaderLayer` (also in `@holoviz/datashader-js/deckgl-layer`, which imports no deck.gl) builds the layer on a host's own deck.gl, and `dist/datashader-deckgl[-wasm][.min].mjs` bundle it with the rest of datashader-js and import nothing.

@@ -622,6 +622,8 @@ export function select(values, op, args = []) {
  *   none; `not` is the complement within all rows, so it includes NaN values.
  * @typedef {{where: string, op: PredicateOp, args?: ArrayLike<number>}
  *   | {box: number[]} | {radius: number[]}
+ *   | {radiusMeters: number[], coordinates?: 'lonlat' | 'mercator'}
+ *   | {geometry: object | string | Uint8Array}
  *   | {polygon: ArrayLike<number>, ringOffsets?: ArrayLike<number> | null}
  *   | {rows: Selection} | {and: Query[]} | {or: Query[]} | {not: Query}} Query
  */
@@ -670,7 +672,7 @@ function coordinateBox(axis, op, args) {
 // predicates, so that an empty result stops before the column scans.
 function cost(q) {
   if ('rows' in q) return 0;
-  if ('box' in q || 'radius' in q || 'polygon' in q) return 1;
+  if ('box' in q || 'radius' in q || 'radiusMeters' in q || 'geometry' in q || 'polygon' in q) return 1;
   if ('and' in q || 'or' in q || 'not' in q) return 2;
   return 3;
 }
@@ -679,7 +681,7 @@ function cost(q) {
  * Evaluate `query` (see {@link Query}) on resident points through their `selectBox`,
  * `selectRadius`, `selectPolygon` and `selectWhere` methods.
  * @param {{n: number, selectBox: Function, selectRadius: Function, selectPolygon: Function,
- *   selectWhere: Function}} points
+ *   selectRadiusMeters: Function, selectGeometry: Function, selectWhere: Function}} points
  * @param {Query} query
  * @returns {Promise<Selection>}
  */
@@ -711,6 +713,8 @@ export async function evaluateQuery(points, query) {
     }
     if ('box' in q) return points.selectBox(...q.box);
     if ('radius' in q) return points.selectRadius(...q.radius);
+    if ('radiusMeters' in q) return points.selectRadiusMeters(...q.radiusMeters, q.coordinates);
+    if ('geometry' in q) return points.selectGeometry(q.geometry);
     if ('polygon' in q) return points.selectPolygon(q.polygon, q.ringOffsets ?? null);
     if ('where' in q) {
       const args = q.args ?? [];

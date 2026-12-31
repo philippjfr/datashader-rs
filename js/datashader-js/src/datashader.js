@@ -850,6 +850,31 @@ export class Points {
   }
 
   /**
+   * Great-circle distance in meters from a lon/lat center in degrees (WASM and worker).
+   * @param {number} lon
+   * @param {number} lat
+   * @param {number} meters
+   * @param {'lonlat' | 'mercator'} [coordinates] Coordinates of the uploaded points.
+   * @returns {Promise<Selection>}
+   */
+  async selectRadiusMeters(lon, lat, meters, coordinates = 'lonlat') {
+    throw notSupported('selectRadiusMeters', this.backend);
+  }
+
+  /**
+   * Select by GeoJSON object or string, WKT string or WKB bytes. GPU points use
+   * the registered WASM reader, then run the ordinary multi-ring polygon kernel.
+   * @param {object | string | Uint8Array} input
+   * @returns {Promise<Selection>}
+   */
+  async selectGeometry(input) {
+    const mod = await wasmModule();
+    if (!mod) throw notSupported('selectGeometry (requires datashader-wasm)', this.backend);
+    const { coords, ringOffsets } = mod.parsePolygon(input);
+    return this.selectPolygon(coords, ringOffsets);
+  }
+
+  /**
    * The rows inside a polygon of interleaved `[x0, y0, x1, y1, ...]` data coordinates, with
    * optional GeoArrow ring offsets for holes and multipolygons (even-odd rule).
    * @param {ArrayLike<number>} coords

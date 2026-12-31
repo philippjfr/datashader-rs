@@ -5,12 +5,46 @@
 //! `i >> 5` is row `i`, byte for byte the little-endian `u64` words of datashader-core's
 //! selection bitmask.
 
-use datashader_core::index::{words_for, Circle, Polygon, Rect, Region, DEFAULT_POINTS_PER_CELL};
+use datashader_core::index::{
+    words_for, Circle, Haversine, Polygon, PolygonRings, Rect, Region, DEFAULT_POINTS_PER_CELL,
+};
 use datashader_core::GridIndex;
-use js_sys::Uint32Array;
+use js_sys::{Float64Array, Object, Uint32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{core_err, halves_to_words, js_err, num, to_usize, Coords, Points};
+use crate::{core_err, err, halves_to_words, js_err, num, set_prop, to_usize, Coords, Points};
+
+fn polygon_rings(input: &JsValue) -> Result<PolygonRings, JsError> {
+    if let Some(bytes) = input.dyn_ref::<Uint8Array>() {
+        return PolygonRings::from_wkb(&bytes.to_vec()).map_err(err);
+    }
+    let text = match input.as_string() {
+        Some(text) => text,
+        None => js_sys::JSON::stringify(input)
+            .ok()
+            .and_then(|s| s.as_string())
+            .ok_or_else(|| JsError::new("expected a GeoJSON object, WKT or WKB"))?,
+    };
+    if text.trim_start().starts_with('{') {
+        PolygonRings::from_geojson(&text).map_err(err)
+    } else {
+        PolygonRings::from_wkt(&text).map_err(err)
+    }
+}
+
+/// GeoJSON, WKT or WKB as interleaved vertices and ring offsets for selectPolygon.
+#[wasm_bindgen(js_name = parsePolygon, unchecked_return_type = "{coords: Float64Array, ringOffsets: Uint32Array}")]
+pub fn parse_polygon(input: &JsValue) -> Result<Object, JsError> {
+    let rings = polygon_rings(input)?;
+    let out = Object::new();
+    set_prop(&out, "coords", Float64Array::from(&rings.coords[..]))?;
+    set_prop(
+        &out,
+        "ringOffsets",
+        Uint32Array::from(&rings.ring_offsets[..]),
+    )?;
+    Ok(out)
+}
 
 impl Points {
     pub fn ensure_index(&mut self) -> Result<&GridIndex, String> {
@@ -191,6 +225,43 @@ impl Points {
             .polygon_region(coords, ring_offsets.as_deref().unwrap_or_default())
             .map_err(js_err)?;
         self.select_js(&poly.strict(strict.unwrap_or(false)), out)
+    }
+
+    /// Select a GeoJSON object or string, WKT string or WKB Uint8Array.
+    #[wasm_bindgen(js_name = selectGeometry)]
+    pub fn select_geometry(
+        &mut self,
+        input: &JsValue,
+        out: Option<Uint32Array>,
+        strict: Option<bool>,
+    ) -> Result<Uint32Array, JsError> {
+        let rings = polygon_rings(input)?;
+        let poly = self
+            .polygon_region(&rings.coords, &rings.ring_offsets)
+            .map_err(js_err)?;
+        self.select_js(&poly.strict(strict.unwrap_or(false)), out)
+    }
+
+    /// Great-circle distance from a lon/lat center in degrees. Coordinates are
+    /// 'lonlat' (default) or 'mercator' for Web Mercator x/y data.
+    #[wasm_bindgen(js_name = selectRadiusMeters)]
+    pub fn select_radius_meters(
+        &mut self,
+        lon: f64,
+        lat: f64,
+        meters: f64,
+        coordinates: Option<String>,
+        out: Option<Uint32Array>,
+    ) -> Result<Uint32Array, JsError> {
+        let coordinates = coordinates
+            .as_deref()
+            .unwrap_or("lonlat")
+            .parse()
+            .map_err(err)?;
+        let cap = Haversine::new(lon, lat, meters, coordinates)
+            .map_err(err)?
+            .with_origin(self.origin_x, self.origin_y);
+        self.select_js(&cap, out)
     }
 
     /// Rows within distance `r` of `(cx, cy)` in data units, boundary included.

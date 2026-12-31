@@ -55,7 +55,9 @@ const CLIENT_BYTES_PER_GB = 24 * 2 ** 20;
 const MAX_SELECTION_ROWS = 2 ** 32 - 1;
 
 /** @typedef {{type: 'box', x_range: [number, number], y_range: [number, number]}
- *   | {type: 'polygon', polygon: [number, number][]}} Geometry */
+ *   | {type: 'polygon', polygon: [number, number][]}
+ *   | {type: 'Polygon', coordinates: number[][][]}
+ *   | {type: 'MultiPolygon', coordinates: number[][][][]}} Geometry */
 /** @typedef {'replace' | 'append' | 'intersect' | 'subtract' | 'xor'} SelectMode */
 /** @typedef {{xRange: [number, number], yRange: [number, number], width: number, height: number}} View */
 
@@ -108,22 +110,29 @@ export function selectRows(x, y, geometry) {
     }
     return sel;
   }
-  if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
-  const poly = geometry.polygon;
-  const m = poly.length;
+  let rings;
+  if (geometry.type === 'polygon') rings = [geometry.polygon];
+  else if (geometry.type === 'Polygon') rings = geometry.coordinates;
+  else if (geometry.type === 'MultiPolygon') rings = geometry.coordinates.flat();
+  else throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
+  const m = rings.reduce((n, ring) => n + ring.length, 0);
   if (m < 3) return sel;
-  // Edges as [ax, ay, bx, by] with ay <= by, as datashader-core's Polygon holds them.
+  // Close each ring independently, then count crossings across all edges together.
   const e = new Float64Array(4 * m);
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (let k = 0; k < m; k++) {
-    const j = k === 0 ? m - 1 : k - 1;
-    let ax = +poly[j][0], ay = +poly[j][1], bx = +poly[k][0], by = +poly[k][1];
-    if (ay > by) [ax, ay, bx, by] = [bx, by, ax, ay];
-    e.set([ax, ay, bx, by], 4 * k);
-    x0 = Math.min(x0, ax, bx);
-    x1 = Math.max(x1, ax, bx);
-    y0 = Math.min(y0, ay);
-    y1 = Math.max(y1, by);
+  let offset = 0;
+  for (const poly of rings) {
+    for (let k = 0; k < poly.length; k++) {
+      const j = k === 0 ? poly.length - 1 : k - 1;
+      let ax = +poly[j][0], ay = +poly[j][1], bx = +poly[k][0], by = +poly[k][1];
+      if (ay > by) [ax, ay, bx, by] = [bx, by, ax, ay];
+      e.set([ax, ay, bx, by], offset);
+      offset += 4;
+      x0 = Math.min(x0, ax, bx);
+      x1 = Math.max(x1, ax, bx);
+      y0 = Math.min(y0, ay);
+      y1 = Math.max(y1, by);
+    }
   }
   if (!(y1 > y0) || !(x1 > x0)) return sel;
   const bands = Math.max(1, Math.min(1024, m));
@@ -1209,6 +1218,9 @@ function indexSelect(pts, n, geometry) {
     const [a, b] = geometry.x_range;
     const [c, d] = geometry.y_range;
     return Selection.fromWords(n, pts.selectBox(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d)));
+  }
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    return Selection.fromWords(n, pts.selectGeometry(geometry));
   }
   if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
   if (geometry.polygon.length < 3) return new Selection(n);

@@ -705,6 +705,18 @@ def test_programmatic_selection(page, points):
     assert page.evaluate("() => selected.at(-1)") is None
 
 
+def test_geojson_selection_with_hole(page, points):
+    make_deck(page, "{backend: 'cpu'}")
+    shell = [[-74.05, 40.65], [-73.9, 40.66], [-73.88, 40.8], [-74.0, 40.76], [-74.05, 40.65]]
+    hole = [[-73.99, 40.7], [-73.95, 40.7], [-73.95, 40.74], [-73.99, 40.7]]
+    geometry = {"type": "Polygon", "coordinates": [shell, hole]}
+    indices = page.evaluate("async g => Array.from((await T.layerOf(dk).select(g)).indices())", geometry)
+    outer = reference(points, {"type": "polygon", "polygon": shell})
+    inner = reference(points, {"type": "polygon", "polygon": hole})
+    assert (outer & inner).any() and (outer & ~inner).any()
+    np.testing.assert_array_equal(indices, np.flatnonzero(outer & ~inner))
+
+
 def test_mercator_coordinates_selection(page, points):
     """With coordinates 'mercator' data and geometries are Web Mercator metres."""
     page.evaluate(

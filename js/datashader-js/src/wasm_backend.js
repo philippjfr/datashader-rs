@@ -162,6 +162,16 @@ export class WasmPoints extends Points {
     return this._selection(this.live().selectRadius(cx, cy, r));
   }
 
+  async selectRadiusMeters(lon, lat, meters, coordinates = 'lonlat') {
+    this._indexed();
+    return this._selection(this.live().selectRadiusMeters(lon, lat, meters, coordinates));
+  }
+
+  async selectGeometry(input) {
+    this._indexed();
+    return this._selection(this.live().selectGeometry(input));
+  }
+
   async selectPolygon(coords, ringOffsets = null) {
     this._indexed();
     return this._selection(this.live().selectPolygon(coords, ringOffsets));

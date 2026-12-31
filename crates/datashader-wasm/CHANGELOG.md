@@ -2,6 +2,11 @@
 
 Released on npm only (the Rust crate has `publish = false`; Rust users depend on `datashader-core`).
 
+## (unreleased)
+
+- `Points.selectGeometry(shape, out, strict)` selects by a GeoJSON object or string, WKT string or WKB `Uint8Array`, holes and multipolygons included, and `parsePolygon(shape)` returns its interleaved `coords` and `ringOffsets` for `selectPolygon` or the GPU.
+- `Points.selectRadiusMeters(lon, lat, meters, coordinates)`: a great-circle radius on lon/lat (`'lonlat'`) or Web Mercator (`'mercator'`) points.
+
 ## 0.3.0 (2026-12-30)
 
 - `downsampleF64`, `downsampleF32`, `downsampleX32Y64` and `downsampleX64Y32`: 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) returning `Uint32Array` row indices, with optional `x` (implicit `0..n`), `xMin`/`xMax` binary-search slicing with boundary neighbours, `minmaxRatio` and NaN-gap preservation.
