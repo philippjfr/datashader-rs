@@ -42,6 +42,9 @@ const ROWS: u32 = 64u;
 // Thread i takes point codes[P.offset + i] instead of point P.offset + i: the summary kernels
 // bind the rows ordered by category (datashader_core::category_passes) in place of the codes.
 const ORDER: u32 = 128u;
+// Never set by the hosts: `P.flags & ZERO` is 0 at run time but unknown to the compiler, see
+// opaque().
+const ZERO: u32 = 0x80000000u;
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> xs: array<f32>;
@@ -115,6 +118,14 @@ fn refined(t: u32) -> bool {
   return w < arrayLength(&aux) && ((aux[w] >> (t & 31u)) & 1u) != 0u;
 }
 
+// `v`, hidden from the optimizer. Metal compiles with fast math, which may rewrite
+// (x - lo) + (r - lo_lo) as (x + r) - (lo + lo_lo) and so drop the residuals: points up to an
+// f32 ulp of the offsets outside a bound then land in the edge pixel. XOR with a flag bit the
+// compiler cannot know is clear keeps each difference as computed (as select.wgsl does).
+fn opaque(v: f32) -> f32 {
+  return bitcast<f32>(bitcast<u32>(v) ^ (P.flags & ZERO));
+}
+
 // Row-major cell of point g, or SKIP when it is NaN or outside the view. Follows datashader's
 // Point._build_extend: inclusive bounds, floor((v - lo) * scale), the upper bound folded into
 // the last bin. The distance to each bound is (hi - bound) + (lo residual - bound residual):
@@ -146,10 +157,10 @@ fn cell(g: u32) -> u32 {
     r = lo[pc];
     b = vec4<f32>(P.xlo_lo, P.xhi_lo, P.ylo_lo, P.yhi_lo);
   }
-  let dx = (x - P.xlo) + (r.x - b.x);
-  let ux = (x - P.xhi) + (r.x - b.y);
-  let dy = (y - P.ylo) + (r.y - b.z);
-  let uy = (y - P.yhi) + (r.y - b.w);
+  let dx = opaque(x - P.xlo) + opaque(r.x - b.x);
+  let ux = opaque(x - P.xhi) + opaque(r.x - b.y);
+  let dy = opaque(y - P.ylo) + opaque(r.y - b.z);
+  let uy = opaque(y - P.yhi) + opaque(r.y - b.w);
   if (!(dx >= 0.0 && ux <= 0.0 && dy >= 0.0 && uy <= 0.0)) { return SKIP; }
   // max() sends tiny negatives from rounding to 0; min() folds the upper bound into the last bin.
   let xi = min(u32(max(floor(dx * P.xscale), 0.0)), P.width - 1u);
