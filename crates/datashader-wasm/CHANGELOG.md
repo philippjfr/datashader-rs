@@ -2,6 +2,10 @@
 
 Released on npm only (the Rust crate has `publish = false`; Rust users depend on `datashader-core`).
 
+## (unreleased)
+
+- `new Points(length, dtype, hasValues, ncat, coordinates)`: `coordinates` `'lnglat'` projects longitude and latitude to Web Mercator metres in `setX` and `setY`, and `'lnglat'` and `'mercator'` store float64, so street-level views bin exactly. `projectRanges(coordinates, x0, x1, y0, y1)` projects ranges given in degrees and `lngLatToMeters(values, latitude)` one column.
+
 ## 0.3.0 (2026-12-30)
 
 - `downsampleF64`, `downsampleF32`, `downsampleX32Y64` and `downsampleX64Y32`: 1D time-series downsampling (`lttb`, `minmax`, `m4`, `minmax-lttb`) returning `Uint32Array` row indices, with optional `x` (implicit `0..n`), `xMin`/`xMax` binary-search slicing with boundary neighbours, `minmaxRatio` and NaN-gap preservation.

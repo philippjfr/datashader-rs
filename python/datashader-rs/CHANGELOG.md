@@ -2,6 +2,12 @@
 
 datashader-rs on PyPI.
 
+## (unreleased)
+
+- Longitude and latitude in the kernels: `lnglat_to_meters` (datashader's formula, multi-threaded), and `coordinates="lnglat"` (projected to float64 Web Mercator metres once) or `"mercator"` with `range_coordinates="lnglat"` for ranges in degrees on `points_aggregate`, `points_count_cat`, `server.aggregate`, `AggregationService` (requests may carry `"range_coordinates": "lnglat"`), `ParquetPoints`/`read_parquet`/`ParquetAggregationService` (row-group pruning on projected statistics) and `datashader_rs.gpu` (`points_aggregate`, `Points`). `datashader_rs.datashader.register(lnglat=("lon", "lat"))` makes `ds.Canvas.points` project that column pair, so HoloViews and hvPlot can plot longitude and latitude over Web Mercator tiles. Projected points bin in float64 and take no float32 `origin`.
+- `quantize_mercator(x, y, zoom)` quantizes projected points per occupied slippy-map tile.
+- `datashader_rs.gpu`: the residuals of float32 offsets are no longer dropped by Metal's fast math, so deep zooms far from the data origin bin like float64.
+
 ## 0.3.0 (2026-12-30)
 
 - `lines_aggregate`, `lines_count_cat` and `lines_mixing` aggregate paths on the CPU. `datashader_rs.datashader.register()` now accelerates `Canvas.line` for pandas, NumPy-backed xarray and supported geometry columns. Antialiased lines and log axes stay with datashader.

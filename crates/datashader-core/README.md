@@ -51,6 +51,22 @@ assert_eq!(grid.data.as_u32().unwrap(), &[1, 1, 1, 1, 1, 1]);
 
 The fill reproduces datashader's `Canvas.polygons` pixel for pixel on polygons whose shells wind counterclockwise and holes clockwise (by signed area, as spatialpandas orients them): pixel centres inside by the nonzero winding rule over all rings of one polygon, with every ring drawn as if oriented that way, so neither holes (which datashader fills when wound like their shell, [datashader#1580](https://github.com/holoviz/datashader/issues/1580)) nor pixel centres exactly on an edge depend on how the rings wind, multipolygon parts filled separately, edge coordinates rounded to `f32` as datashader stores them, and a polygon one pixel wide or high filling that row or column of its bounding box. Each scanline counts its edges once instead of testing every edge at every pixel.
 
+## Longitude and latitude
+
+`Projection::WebMercator` projects longitude and latitude to Web Mercator metres with datashader's `lnglat_to_meters` formula, in float64, once before aggregating; the kernels stay linear. `Projection::ranges` projects ranges given in degrees, clamping latitudes to the Web Mercator square.
+
+```rust
+use datashader_core::{aggregate, Canvas, Options, Projection, Reduction};
+
+let p = Projection::WebMercator;
+let (x, y) = p.project(&lng, &lat, true)?;
+let (xr, yr) = p.ranges((-74.03, -73.93), (40.70, 40.80));
+let grid = aggregate(Reduction::Count, &x, &y, None, &Canvas::new(xr, yr, 800, 600)?, &Options::parallel())?;
+```
+
+`quant::quantize_mercator` quantizes projected points per slippy-map tile, each with its own origin and step.
+
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.
