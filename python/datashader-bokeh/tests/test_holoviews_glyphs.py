@@ -109,6 +109,16 @@ def test_polygon_mixed_coordinate_types(data, session_doc):
     np.testing.assert_array_equal(grid, [[1, 1, 0], [0, 0, 0]])
 
 
+def test_dataframe_polygon_reduces_one_value_per_geometry(session_doc):
+    df = pd.DataFrame(dict(x=[0, 2, 2, 0], y=[0, 0, 1, 1], v=[3, 3, 3, 3]))
+    el = hv.Polygons(df, vdims="v", datatype=["dataframe"]).opts(server_threshold=0, color="v")
+    service = served_plot(el, session_doc)._service
+    grid = service.aggregate(dict(width=3, height=2, x_range=(0, 3), y_range=(0, 2), agg="sum", column="v"))
+    np.testing.assert_array_equal(grid, [[3, 3, np.nan], [np.nan, np.nan, np.nan]])
+    with pytest.raises(ValueError, match="one value per geometry"):
+        served_plot(el.clone(df.assign(v=[3, 3, 4, 4])), session_doc)
+
+
 def test_polygon_parts_separated_by_nan_in_y(session_doc):
     data = dict(x=[0.0, 1, 1, 0, 0, 2, 3, 3, 2], y=[0.0, 0, 1, 1, np.nan, 2, 2, 3, 3])
     plot = served_plot(hv.Polygons([data]).opts(server_threshold=0), session_doc)
@@ -198,6 +208,32 @@ def test_category_palette_fits_the_data(palette, expected, session_doc):
     assert served_plot(el, session_doc).handles["aggregate_renderer"].color_key == expected
 
 
+def test_entropy_palette_independent_of_color_key(session_doc):
+    opts = dict(server_threshold=0, by="grouping", shading="entropy", cmap="viridis")
+    expected = served_plot(element("Path").opts(**opts), session_doc).handles["aggregate_renderer"]
+    el = element("Path").opts(**opts, color_key={"b": "blue", "a": "red"})
+    renderer = served_plot(el, session_doc).handles["aggregate_renderer"]
+    assert renderer.color_key == ["red", "blue"]
+    assert renderer.cmap == expected.cmap
+
+
+@pytest.mark.parametrize(
+    "summary, wire", [("entropy", "entropy_count"), ("predominance", "predominance"), ("color_sum", "color_sum")]
+)
+def test_glyph_summary_matches_category_counts(summary, wire, session_doc):
+    import datashader_rs as rs
+
+    el = hv.Segments([(0, i, 3, 0, i) for i in range(8)], vdims="g").opts(server_threshold=0, by="g")
+    service = served_plot(el, session_doc)._service
+    colors = [(i, 2 * i, 255 - i) for i in range(8)]
+    req = dict(VIEW, agg="count_cat", column="g", id=13, summary=summary, color_key=colors)
+    header, data = decode_aggregate(service.handle(req))
+    assert (header["agg"], header["ncat"], header["id"]) == (wire, 8, 13)
+    counts = service.aggregate(req)
+    expected = rs.color_sum(counts, colors) if summary == "color_sum" else rs.summary(counts, summary)
+    np.testing.assert_array_equal(data, expected)
+
+
 def test_category_styles_and_server_options(session_doc):
     def preview(request):
         return None
@@ -265,6 +301,17 @@ def test_hover_on_map_updates(dynamic, threshold, session_doc):
             assert targets == "auto" or not targets
         else:
             assert targets == [renderer]
+
+
+def test_labelled_overlay_drops_replaced_glyphs(session_doc):
+    frames = hv.HoloMap({n: hv.Segments([(1, 1, 2, 2)] * n, label="edges").opts(server_threshold=1) for n in (1, 2)})
+    plot = served_plot(frames * hv.Curve([1, 2], label="line"), session_doc)
+    for n in (1, 2, 1, 2):
+        plot.update((n,))
+        items = plot.state.legend[0].items
+        assert len(items) == 2
+        for item in [*plot.handles["legend_items"], *items]:
+            assert all(r in plot.state.renderers for r in item.renderers)
 
 
 def test_graph_nodes_keep_hover(session_doc):

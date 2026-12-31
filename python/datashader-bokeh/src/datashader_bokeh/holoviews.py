@@ -249,12 +249,13 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
         cmap = style.get("cmap", style.get("palette"))
         return _DEFAULT_CMAP if cmap is None else cmap
 
-    def _category_style(self, cmap, names):
-        if isinstance(cmap, dict):
-            color_key = {str(k): v for k, v in cmap.items()}
+    def _category_style(self, cmap, names, color_key=None):
+        color_key = color_key or cmap
+        if isinstance(color_key, dict):
+            color_key = {str(k): v for k, v in color_key.items()}
             color_key = [color_key.get(n, self._default_nan) for n in names]
         else:
-            color_key = process_cmap(cmap, len(names), categorical=True)
+            color_key = process_cmap(color_key, len(names), categorical=True)
         return {
             "agg": "count_cat",
             "category": CATEGORY_COLUMN,
@@ -1378,7 +1379,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
         service = GlyphAggregationService(element, name, categorical=categorical, invert=self.invert_axes, **options)
         cmap = self._cmap(style)
         if service.names:
-            props.update(self._category_style(self.color_key or cmap, service.names))
+            props.update(self._category_style(cmap, service.names, self.color_key))
             props["category"] = name
             # Unlike points, the line kernel builds the full cube even for summary shading.
             props["max_server_pixels"] = min(4_000_000, 16_000_000 // len(service.names))
@@ -1423,6 +1424,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
             return super()._update_glyphs(element, ranges, style)
         plot = self.handles["plot"]
         self._stop_server()
+        self._track_legend_items(plot)
         old = self.handles.pop("glyph_renderer")
         index = plot.renderers.index(old)
         self._remove_renderer(plot, old)

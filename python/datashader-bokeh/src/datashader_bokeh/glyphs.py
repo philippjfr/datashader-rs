@@ -156,7 +156,7 @@ class GlyphAggregationService:
         data = None
         per_vertex = False
         if column is not None:
-            if isinstance(element, Path) and element.interface.multi:
+            if isinstance(element, Polygons) or (isinstance(element, Path) and element.interface.multi):
                 data = element.dimension_values(column, expanded=False)
                 per_vertex = any(np.ndim(v) for v in data) if data.dtype.kind == "O" else False
                 if per_vertex:
@@ -167,6 +167,8 @@ class GlyphAggregationService:
                 data = element.dimension_values(column)
         if isinstance(element, Polygons):
             xy, offsets, missing = _polygons(element)
+            if data is not None and len(data) != len(offsets[-1]) - 1:
+                raise ValueError("a polygon reduction needs one value per geometry")
             selection = None if missing is None else rs.Selection.from_bools(~missing)
             geometry = (np.ascontiguousarray(xy[:, ::-1]) if invert else xy, offsets)
             self._aggregate = partial(rs.polygons_aggregate, geometry, selection=selection)
@@ -214,8 +216,15 @@ class GlyphAggregationService:
 
     def handle(self, request):
         from datashader_rs import encode_aggregate
-        from datashader_rs.server import AggregateRequest
+        from datashader_rs.server import AggregateRequest, CategorySummary, _summarize
 
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         codec = "zstd" if req.codec == "zstd" and "zstd" in (req.codecs or ()) else "deflate"
-        return encode_aggregate(self.aggregate(req), req.reduction, req.x_range, req.y_range, id=req.id, codec=codec)
+        agg = self.aggregate(req)
+        if req.summary and req.reduction == "count_cat":
+            agg = _summarize(agg, req, agg.shape[-1])
+            if isinstance(agg, CategorySummary):
+                return encode_aggregate(
+                    agg.data, agg.reduction, req.x_range, req.y_range, id=req.id, codec=codec, ncat=agg.ncat
+                )
+        return encode_aggregate(agg, req.reduction, req.x_range, req.y_range, id=req.id, codec=codec)
