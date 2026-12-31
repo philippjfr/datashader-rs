@@ -1,7 +1,7 @@
 //! `HilbertIndex`: datashader-core's range index over columns in Hilbert order.
 
 use datashader_core::index::{
-    partitions as core_partitions, Circle, HilbertIndex as CoreIndex, Polygon, Rect, Region,
+    partitions as core_partitions, Circle, Haversine, HilbertIndex as CoreIndex, Rect, Region,
     RowRange,
 };
 use datashader_core::Float;
@@ -9,7 +9,7 @@ use numpy::{PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::index::{contiguous_pair, out_words, rings, with_xy, Coords};
+use crate::index::{contiguous_pair, out_words, parse_polygon, with_xy, Coords};
 use crate::value_error;
 
 /// Spatial index over coordinates sorted with ``RowOrder.hilbert``: a box query returns a
@@ -207,9 +207,7 @@ impl HilbertIndex {
         out: Option<Bound<'py, PyArray1<u64>>>,
         strict: bool,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
-        let mut rs = Vec::new();
-        rings(polygon, 0, &mut rs)?;
-        let poly = Polygon::from_rings(rs).map_err(value_error)?.strict(strict);
+        let poly = parse_polygon(polygon)?.strict(strict);
         self.query(py, &poly, out)
     }
 
@@ -225,6 +223,23 @@ impl HilbertIndex {
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let circle = Circle::new(x, y, r).map_err(value_error)?;
         self.query(py, &circle, out)
+    }
+
+    /// Rows within a great-circle radius in meters of (lon, lat) in degrees.
+    /// Set coordinates="mercator" for Web Mercator x/y data.
+    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lonlat"))]
+    fn select_radius_meters<'py>(
+        &self,
+        py: Python<'py>,
+        lon: f64,
+        lat: f64,
+        meters: f64,
+        out: Option<Bound<'py, PyArray1<u64>>>,
+        coordinates: &str,
+    ) -> PyResult<Bound<'py, PyArray1<u64>>> {
+        let cap = Haversine::new(lon, lat, meters, coordinates.parse().map_err(value_error)?)
+            .map_err(value_error)?;
+        self.query(py, &cap, out)
     }
 
     /// Rows of the ``k`` points nearest to ``(x, y)``, nearest first and ties by row.

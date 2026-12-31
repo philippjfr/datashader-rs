@@ -2,6 +2,12 @@
 
 datashader-rs on PyPI.
 
+## (unreleased)
+
+- `SpatialIndex.select_polygon`, `HilbertIndex.select_polygon` and `query`'s `polygon` and new `geometry` parts take GeoJSON dicts and strings (`Polygon`, `MultiPolygon`, `Feature`, `FeatureCollection`), WKT, WKB bytes and shapely geometries (through `.wkb`, without importing shapely).
+- `select_radius_meters(lon, lat, meters, coordinates="lonlat")` on both indexes and `{"radiusMeters": [lon, lat, meters]}` in `query`: a great-circle radius on lon/lat or Web Mercator (`"mercator"`) points.
+- `AggregationService.select` takes the same shapes as `select_predicates`' `within` (`Box`, `Circle`, `Polygon`, `MultiPolygon`), GeoJSON features and a `Circle` with `"units": "meters"`, besides the select tools' `polygon` and `box`.
+
 ## 0.3.0 (2026-12-30)
 
 - `lines_aggregate`, `lines_count_cat` and `lines_mixing` aggregate paths on the CPU. `datashader_rs.datashader.register()` now accelerates `Canvas.line` for pandas, NumPy-backed xarray and supported geometry columns. Antialiased lines and log axes stay with datashader.

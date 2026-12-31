@@ -840,21 +840,42 @@ class AggregationService:
         return self._index
 
     def select(self, request: Mapping[str, Any]) -> Selection:
-        """The rows inside a polygon or box, as a `Selection` over all rows.
+        """Select rows by box, circle, polygon or GeoJSON, including polygon holes.
 
-        ``request`` is ``{"type": "polygon", "polygon": vertices}`` (an ``(n, 2)`` array, a
-        list of rings or of polygons, as `SpatialIndex.select_polygon`) or ``{"type": "box",
-        "x_range": (x0, x1), "y_range": (y0, y1)}``, as ``DatashaderRenderer.on_selection_request``
-        passes it. The query is the core index the browser runs on resident points, so both
-        give the same bitmask for the same coordinates.
+        A circle takes a center and radius in data units. For a great-circle radius
+        use units="meters", a lon/lat center in degrees and projection="lonlat"
+        (default) or "mercator" for the indexed coordinates.
         """
-        kind = request.get("type")
-        if kind == "polygon":
-            words = self.index.select_polygon(np.asarray(request["polygon"], dtype=np.float64))
-        elif kind == "box":
-            words = self.index.select_box(tuple(request["x_range"]), tuple(request["y_range"]))
+        return self._select_shape(request, strict=False)
+
+    def _select_shape(self, shape, *, strict):
+        kind = shape.get("type")
+        if kind in ("box", "Box"):
+            if "coordinates" in shape:
+                (x0, y0), (x1, y1) = shape["coordinates"]
+                words = self.index.select_box((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
+            else:
+                words = self.index.select_box(tuple(shape["x_range"]), tuple(shape["y_range"]))
+        elif kind in ("Circle", "circle", "radius"):
+            center = shape.get("center", shape.get("coordinates"))
+            if center is None or "radius" not in shape:
+                raise ValueError("a circle needs a center and radius")
+            units = shape.get("units", "data")
+            if units == "meters":
+                words = self.index.select_radius_meters(
+                    *center, shape["radius"], coordinates=shape.get("projection", "lonlat")
+                )
+            elif units == "data":
+                words = self.index.select_radius(*center, shape["radius"])
+            else:
+                raise ValueError(f"unknown radius units {units!r}")
+        elif kind in ("polygon", "multipolygon", "Polygon", "MultiPolygon"):
+            polygon = shape["polygon"] if "polygon" in shape else shape["coordinates"]
+            words = self.index.select_polygon(polygon, strict=strict)
+        elif kind in ("Feature", "FeatureCollection"):
+            words = self.index.select_polygon(shape, strict=strict)
         else:
-            raise ValueError(f"unknown selection type {kind!r}, expected 'polygon' or 'box'")
+            raise ValueError(f"unknown selection type {kind!r}")
         return Selection.from_words(len(self), words)
 
     def select_predicates(self, predicates, *, x="x", y="y") -> Selection:
@@ -875,18 +896,7 @@ class AggregationService:
                 (shape,) = args
                 if (name, p["y"]) != (x, y):
                     raise ValueError("within needs the indexed coordinates")
-                kind, coords = shape["type"], shape["coordinates"]
-                if kind == "Box":
-                    (x0, y0), (x1, y1) = coords
-                    words = self.index.select_box((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
-                elif kind == "Circle":
-                    cx, cy = coords
-                    words = self.index.select_radius(cx, cy, shape["radius"])
-                elif kind in ("Polygon", "MultiPolygon"):
-                    words = self.index.select_polygon(coords, strict=True)
-                else:
-                    raise ValueError(f"unknown within shape {kind!r}")
-                region = Selection.from_words(len(self), words)
+                region = self._select_shape(shape, strict=True)
                 spatial = region if spatial is None else spatial & region
             elif op == "range":
                 lo, hi = args

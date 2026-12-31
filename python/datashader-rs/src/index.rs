@@ -1,10 +1,13 @@
 //! `SpatialIndex`: datashader-core's GridIndex over a pair of NumPy coordinate arrays.
 
-use datashader_core::index::{words_for, Circle, Polygon, Rect, Region, DEFAULT_POINTS_PER_CELL};
+use datashader_core::index::{
+    words_for, Circle, Haversine, Polygon, Rect, Region, DEFAULT_POINTS_PER_CELL,
+};
 use datashader_core::{Float, GridIndex};
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyString};
 
 use crate::value_error;
 
@@ -101,13 +104,104 @@ fn query<'py, R: Region>(
     Ok(out)
 }
 
+pub(crate) fn parse_polygon(obj: &Bound<'_, PyAny>) -> PyResult<Polygon> {
+    if let Ok(bytes) = obj.cast::<PyBytes>() {
+        return Polygon::from_wkb(bytes.as_bytes()).map_err(value_error);
+    }
+    if let Ok(s) = obj.cast::<PyString>() {
+        let text = s.to_str()?.trim_start();
+        return if text.starts_with('{') {
+            Polygon::from_geojson(text)
+        } else {
+            Polygon::from_wkt(text)
+        }
+        .map_err(value_error);
+    }
+    if obj.is_instance_of::<PyDict>() {
+        let mut rs = Vec::new();
+        geojson(obj, true, &mut rs)?;
+        return Polygon::from_rings(rs).map_err(value_error);
+    }
+    match obj.getattr("wkb") {
+        Ok(bytes) => {
+            return Polygon::from_wkb(bytes.cast::<PyBytes>()?.as_bytes()).map_err(value_error)
+        }
+        Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(obj.py()) => (),
+        Err(e) => return Err(e),
+    }
+    let mut rs = Vec::new();
+    rings(obj, 0, &mut rs)?;
+    Polygon::from_rings(rs).map_err(value_error)
+}
+
+fn not_geojson() -> PyErr {
+    PyValueError::new_err(
+        "expected a GeoJSON Polygon, MultiPolygon, Feature or FeatureCollection with finite \
+         coordinates",
+    )
+}
+
+/// Rings of a GeoJSON dict, read in place: as fast as nested lists, where serializing
+/// the dict for datashader-core's reader would cost several times the query.
+fn geojson(obj: &Bound<'_, PyAny>, top: bool, out: &mut Vec<Vec<[f64; 2]>>) -> PyResult<()> {
+    let d = obj.cast::<PyDict>().map_err(|_| not_geojson())?;
+    let item = |key: &str| d.get_item(key)?.ok_or_else(not_geojson);
+    let kind: String = item("type")?.extract().map_err(|_| not_geojson())?;
+    match (kind.as_str(), top) {
+        ("FeatureCollection", true) => {
+            for feature in items(item("features")?)? {
+                let f = feature.cast::<PyDict>().map_err(|_| not_geojson())?;
+                let is_feature = f
+                    .get_item("type")?
+                    .is_some_and(|t| t.extract::<String>().is_ok_and(|t| t == "Feature"));
+                if !is_feature {
+                    return Err(not_geojson());
+                }
+                geojson(
+                    &f.get_item("geometry")?.ok_or_else(not_geojson)?,
+                    false,
+                    out,
+                )?;
+            }
+            Ok(())
+        }
+        ("Feature", true) => geojson(&item("geometry")?, false, out),
+        ("Polygon", _) => geojson_polygon(item("coordinates")?, out),
+        ("MultiPolygon", _) => {
+            for polygon in items(item("coordinates")?)? {
+                geojson_polygon(polygon, out)?;
+            }
+            Ok(())
+        }
+        _ => Err(not_geojson()),
+    }
+}
+
+fn items<'py>(v: Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    v.try_iter()
+        .map_err(|_| not_geojson())?
+        .collect::<PyResult<_>>()
+}
+
+fn geojson_polygon(coords: Bound<'_, PyAny>, out: &mut Vec<Vec<[f64; 2]>>) -> PyResult<()> {
+    for ring in coords.try_iter().map_err(|_| not_geojson())? {
+        // Positions may carry a third or fourth ordinate, which the selection ignores.
+        let positions: Vec<Vec<f64>> = ring?.extract().map_err(|_| not_geojson())?;
+        let ring = positions
+            .iter()
+            .map(|p| match p[..] {
+                [x, y, ..] => Ok([x, y]),
+                _ => Err(not_geojson()),
+            })
+            .collect::<PyResult<_>>()?;
+        out.push(ring);
+    }
+    Ok(())
+}
+
 /// Rings from a polygon given as an `(n, 2)` array, a list of rings or a list of polygons
 /// (lists of rings), as in GeoJSON `Polygon` and `MultiPolygon` coordinates.
-pub(crate) fn rings(
-    obj: &Bound<'_, PyAny>,
-    depth: usize,
-    out: &mut Vec<Vec<[f64; 2]>>,
-) -> PyResult<()> {
+fn rings(obj: &Bound<'_, PyAny>, depth: usize, out: &mut Vec<Vec<[f64; 2]>>) -> PyResult<()> {
     if depth > 3 {
         return Err(PyValueError::new_err("polygon nesting is too deep"));
     }
@@ -239,7 +333,8 @@ impl SpatialIndex {
     /// Rows inside a polygon, as a uint64 bitmask.
     ///
     /// ``polygon`` is an ``(n, 2)`` array of vertices, a list of rings or a list of polygons
-    /// (GeoJSON ``Polygon``/``MultiPolygon`` coordinates). All rings are filled with the
+    /// (GeoJSON ``Polygon``/``MultiPolygon`` coordinates), a GeoJSON dict or string,
+    /// WKT text, WKB bytes or a geometry with a .wkb attribute. All rings use the
     /// even-odd rule, so holes, multipolygons and self-intersecting lassos work as expected.
     /// With ``strict=True`` points exactly on an edge are excluded.
     #[pyo3(signature = (polygon, out=None, *, strict=false))]
@@ -250,9 +345,7 @@ impl SpatialIndex {
         out: Option<Bound<'py, PyArray1<u64>>>,
         strict: bool,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
-        let mut rs = Vec::new();
-        rings(polygon, 0, &mut rs)?;
-        let poly = Polygon::from_rings(rs).map_err(value_error)?.strict(strict);
+        let poly = parse_polygon(polygon)?.strict(strict);
         query(py, self, &poly, out)
     }
 
@@ -268,6 +361,23 @@ impl SpatialIndex {
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let circle = Circle::new(x, y, r).map_err(value_error)?;
         query(py, self, &circle, out)
+    }
+
+    /// Rows within a great-circle radius in meters of (lon, lat) in degrees.
+    /// Set coordinates="mercator" for Web Mercator x/y data.
+    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lonlat"))]
+    fn select_radius_meters<'py>(
+        &self,
+        py: Python<'py>,
+        lon: f64,
+        lat: f64,
+        meters: f64,
+        out: Option<Bound<'py, PyArray1<u64>>>,
+        coordinates: &str,
+    ) -> PyResult<Bound<'py, PyArray1<u64>>> {
+        let cap = Haversine::new(lon, lat, meters, coordinates.parse().map_err(value_error)?)
+            .map_err(value_error)?;
+        query(py, self, &cap, out)
     }
 
     /// Rows of the ``k`` points nearest to ``(x, y)``, nearest first and ties by row, as a
