@@ -249,11 +249,15 @@ def test_errors():
         )
     with pytest.raises(TypeError, match="arrays must be contiguous"):
         datashader_rs.points_aggregate(np.arange(20, dtype="f4")[::2], y, *args, "count")
-    x32 = np.arange(10, dtype="f4")
-    y32 = x32.copy()
-    v_strided = np.broadcast_to(np.float64(1.0), (10,))
+
+
+@pytest.mark.parametrize("y_dtype,v_dtype", [("f4", "f8"), ("f8", "f4")])
+def test_mixed_columns_reject_strided_values(y_dtype, v_dtype):
+    x = np.arange(10, dtype="f4")
+    y = x.astype(y_dtype)
+    values = np.arange(20, dtype=v_dtype)[::2]
     with pytest.raises(TypeError, match="arrays must be contiguous"):
-        datashader_rs.points_aggregate(x32, y32, *args, "sum", v_strided)
+        datashader_rs.points_aggregate(x, y, X_RANGE, Y_RANGE, WIDTH, HEIGHT, "sum", values)
 
 
 def test_auto_strategy_follows_working_set():
