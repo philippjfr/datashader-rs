@@ -21,6 +21,8 @@ const MAX_LATITUDE = 85.051129;
 // A pitched view's ground footprint is larger than the screen; its grid keeps the resolution at
 // the view's centre but holds at most this many times the screen's device pixels.
 const MAX_GRID_FACTOR = 4;
+// A pointer must move at least this many CSS pixels before a select tool takes over from clicks.
+const DRAG_THRESHOLD_PX = 4;
 // Lasso points closer than this to the last one (CSS pixels) are dropped.
 const LASSO_STEP_PX = 2;
 const TEXTURE_USAGE = 0x04 | 0x02; // luma.gl Texture.SAMPLE | Texture.COPY_DST
@@ -374,6 +376,12 @@ export function createDatashaderLayer(deck) {
       for (const k of OPTION_PROPS) opts[k] = props[k];
       opts.hover_counts = !!props.pickable;
       engine.setOptions(opts);
+      const geo = this.context.viewport?.isGeospatial;
+      if (!this.state.warnedCoordinates && geo != null && geo === (props.coordinates === 'cartesian')) {
+        this.state.warnedCoordinates = true;
+        const expected = geo ? "'lnglat' or 'mercator' for a map" : "'cartesian' for a non-geospatial view";
+        console.warn(`DatashaderLayer: coordinates '${props.coordinates}' do not match the view. Use ${expected}.`);
+      }
       const view = this._view();
       if (view != null) engine.setView(view);
       this._updateGestures();
@@ -817,26 +825,28 @@ export function createDatashaderLayer(deck) {
   return /** @type {any} */ (DatashaderLayer);
 }
 
-// Box and lasso gestures. They listen on the window in the capture phase, so a drag that starts
-// on the map's canvas reaches them before deck.gl's or MapLibre's controllers; while a tool is
-// set, the drag draws the selection and the map does not pan. preventDefault on pointerdown also
-// suppresses the mouse events MapLibre listens to.
+// Let deck.gl pick on pointerdown. Once a drag starts, intercept moves in the capture phase
+// before deck.gl's pointer handlers and MapLibre's mouse and touch handlers can pan the map.
 class SelectionGestures {
   constructor(layer) {
     this.layer = layer;
+    this.pending = null;
     this.active = null;
+    const canvas = layer()._canvas();
+    const parent = canvas?.parentElement;
+    this.container = parent && (typeof document === 'undefined' || parent !== document.body) ? parent : canvas;
     this.onDown = this.onDown.bind(this);
     this.onMove = this.onMove.bind(this);
     this.onUp = this.onUp.bind(this);
     this.onKey = this.onKey.bind(this);
-    this.onTouch = this.onTouch.bind(this);
+    this.onMapMove = this.onMapMove.bind(this);
     window.addEventListener('pointerdown', this.onDown, true);
     window.addEventListener('pointermove', this.onMove, true);
     window.addEventListener('pointerup', this.onUp, true);
     window.addEventListener('pointercancel', this.onUp, true);
-    window.addEventListener('keydown', this.onKey, true);
-    window.addEventListener('touchstart', this.onTouch, { capture: true, passive: false });
-    window.addEventListener('touchmove', this.onTouch, { capture: true, passive: false });
+    this.container?.addEventListener('keydown', this.onKey, true);
+    window.addEventListener('mousemove', this.onMapMove, true);
+    window.addEventListener('touchmove', this.onMapMove, true);
   }
 
   detach() {
@@ -844,9 +854,10 @@ class SelectionGestures {
     window.removeEventListener('pointermove', this.onMove, true);
     window.removeEventListener('pointerup', this.onUp, true);
     window.removeEventListener('pointercancel', this.onUp, true);
-    window.removeEventListener('keydown', this.onKey, true);
-    window.removeEventListener('touchstart', this.onTouch, true);
-    window.removeEventListener('touchmove', this.onTouch, true);
+    this.container?.removeEventListener('keydown', this.onKey, true);
+    window.removeEventListener('mousemove', this.onMapMove, true);
+    window.removeEventListener('touchmove', this.onMapMove, true);
+    this.pending = null;
     this.active = null;
   }
 
@@ -872,24 +883,34 @@ class SelectionGestures {
   }
 
   onDown(event) {
-    if (this.active != null || event.button !== 0 || event.isPrimary === false) return;
+    if (this.pending != null || this.active != null || event.button !== 0 || event.isPrimary === false) return;
     const canvas = this.target(event);
     if (canvas == null) return;
-    this.stop(event);
     const layer = this.layer();
     const props = layer.props;
     const mod = event.ctrlKey || event.metaKey;
     // Bokeh's select tools: shift appends, ctrl intersects, both subtract.
     const mode = event.shiftKey && mod ? 'subtract' : mod ? 'intersect' : event.shiftKey ? 'append' : props.selectionMode;
-    this.active = { id: event.pointerId, canvas, kind: props.selectionTool, mode, points: [this.point(event, canvas)] };
-    /** @type {Element} */ (event.target).setPointerCapture?.(event.pointerId);
+    this.pending = { id: event.pointerId, canvas, down: event, kind: props.selectionTool, mode, points: [this.point(event, canvas)] };
   }
 
   onMove(event) {
-    const a = this.active;
+    const a = this.active ?? this.pending;
     if (a == null || event.pointerId !== a.id) return;
+    // Hold moves back while pending so deck.gl's pan recognizer (1 px threshold) does not start
+    // panning before the drag threshold is reached.
     this.stop(event);
     const p = this.point(event, a.canvas);
+    if (this.pending != null) {
+      const [x, y] = a.points[0];
+      if (Math.hypot(p[0] - x, p[1] - y) < DRAG_THRESHOLD_PX) return;
+      this.pending = null;
+      // deck.gl saw the down but won't see the up. Cancel at the original position
+      // because its pan recognizer also checks distance on pointercancel.
+      a.down.target?.dispatchEvent?.(new PointerEvent('pointercancel', a.down));
+      a.down.target?.setPointerCapture?.(a.id);
+      this.active = a;
+    }
     if (a.kind === 'box') {
       a.points = [a.points[0], p];
     } else {
@@ -906,6 +927,7 @@ class SelectionGestures {
   }
 
   onUp(event) {
+    if (this.pending?.id === event.pointerId) this.pending = null;
     const a = this.active;
     if (a == null || event.pointerId !== a.id) return;
     this.stop(event);
@@ -922,7 +944,8 @@ class SelectionGestures {
     if (event.key !== 'Escape' || this.layer()?.props.selectionTool == null) return;
     const t = /** @type {HTMLElement | null} */ (event.target);
     if (t != null && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
-    if (this.active != null) {
+    if (this.active != null || this.pending != null) {
+      this.pending = null;
       this.active = null;
       this.layer()?.setState({ gesture: null });
       return;
@@ -931,7 +954,7 @@ class SelectionGestures {
     if (layer != null) layer.clearSelection().catch((e) => layer._onError(e));
   }
 
-  onTouch(event) {
-    if (this.active != null || (event.type === 'touchstart' && this.target(event) != null)) event.stopPropagation();
+  onMapMove(event) {
+    if (this.active != null || this.pending != null) event.stopPropagation();
   }
 }

@@ -8,7 +8,9 @@ this process.
 """
 
 import base64
+import importlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -117,8 +119,16 @@ def page(browser_gpu, static_server, deck_bundle, points):
     page.close()
 
 
+def _import_datashader_rs(name="datashader_rs"):
+    if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+        return importlib.import_module(name)
+    return pytest.importorskip(name)
+
+
 def load_wasm(page):
     if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
+        if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+            raise AssertionError("datashader-wasm is not built (npm run build)")
         pytest.skip("datashader-wasm is not built (npm run build)")
     page.evaluate("async () => { await import('/src/wasm.js'); }")
 
@@ -632,6 +642,56 @@ def test_client_selection_gestures(page, backend, points, tool):
         assert [layer.get("alpha") for layer in info["layers"]] == [0.2, 1]
 
 
+@pytest.mark.parametrize(("tool", "jitter"), [("box", 0), ("lasso", 1)])
+def test_select_tool_preserves_click_and_picking(page, tool, jitter):
+    """A click on another layer still picks it (even with small pointer jitter), and slow drags
+    do not pan the map before taking over."""
+    make_deck(page, f"{{backend: 'cpu', selectionTool: '{tool}'}}")
+    page.evaluate(
+        """async () => {
+          const {ScatterplotLayer} = await import('@deck.gl/layers');
+          window.clicks = [];
+          const marker = new ScatterplotLayer({id: 'marker', pickable: true, radiusUnits: 'pixels',
+            data: [{position: [-73.95, 40.72]}], getRadius: 20});
+          dk.setProps({layers: [new T.DatashaderLayer(layerProps), marker],
+                       onClick: info => clicks.push(info.layer?.id)});
+          await T.settle(dk);
+        }"""
+    )
+    view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
+    # A slow 1px diagonal buildup before dragging must not pan the map.
+    drag(page, [(300, 200), (301, 201), (302, 202), *LASSO[1:]])
+    last_selection(page)
+    assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
+    page.mouse.move(400, 300)
+    page.mouse.down()
+    if jitter:
+        page.mouse.move(400 + jitter, 300)
+    page.mouse.up()
+    page.wait_for_function("() => clicks.length > 0", timeout=3000)
+    assert page.evaluate("clicks") == ["marker"]
+    assert page.evaluate("selected.length") == 1
+    assert page.errors == []
+
+
+def test_escape_is_scoped_to_deck(page):
+    """Escape outside the deck or in an input leaves the selection alone."""
+    make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
+    drag(page, [(250, 150), (550, 450)])
+    last_selection(page)
+    page.evaluate(
+        """() => {
+          document.body.appendChild(document.createElement('button'));
+          document.querySelector('#map').appendChild(document.createElement('input'));
+        }"""
+    )
+    for target in ["button", "#map input"]:
+        page.locator(target).press("Escape")
+        assert page.evaluate("selected.length") == 1
+    page.locator("#map canvas").press("Escape")
+    page.wait_for_function("() => selected.at(-1) === null")
+
+
 def test_drag_without_tool_pans(page):
     make_deck(page, "{backend: 'cpu'}")
     before = page.evaluate("() => dk.viewManager.getViewState('map').longitude")
@@ -774,7 +834,7 @@ def test_selection_on_edges_matches_core(page, index):
 @pytest.mark.parametrize("index", ["js", "wasm"])
 def test_selection_on_edges_matches_server(page, index):
     """Points on a lasso's edges match AggregationService (datashader-core) directly."""
-    server_mod = pytest.importorskip("datashader_rs.server")
+    server_mod = _import_datashader_rs("datashader_rs.server")
     x, y, geometry, got = _select_edge_points(page, index)
     server = server_mod.AggregationService(x, y, {}, origin="min").select(geometry).to_bools()
     np.testing.assert_array_equal(np.flatnonzero(server), got)
@@ -810,7 +870,7 @@ def test_server_selection(page, points, tool):
 @pytest.fixture
 def python_server(page, points):
     """AggregationService in this process, answering the page's aggregateSource."""
-    rs = pytest.importorskip("datashader_rs")
+    rs = _import_datashader_rs()
     from datashader_rs.server import AggregationService
 
     x, y = lnglat_to_meters(points["lng"], points["lat"])

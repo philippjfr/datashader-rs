@@ -47,7 +47,8 @@ thread is idle); "select ms" is the median of the four after it.
 
 Without datashader-wasm the layer selects in JavaScript with the same test (datashader-core's
 `crosses`: upward edges, half-open in y, the side decided by the sign of one cross product), so
-both paths select exactly the rows the server selects, points on an edge included. That loop
+both paths select the same rows as a server holding the same float64 coordinates, points on an
+edge included. That loop
 takes about 17 ms at 1e6 and 165 ms at 1e7 points on every selection, during which the map
 cannot move. The WebGPU `selectPolygon` would be faster still but tests float32 offsets, so
 points within f32 rounding of an edge can land on the other side from the server's answer.

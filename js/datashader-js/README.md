@@ -5,7 +5,7 @@ Datashader-style aggregation and shading of millions of 2D points in the browser
 ## Install
 
 ```
-npm install datashader-js
+npm install @holoviz/datashader-js
 ```
 
 The package is plain ES modules with TypeScript declarations. Bundlers pick up `src/`; for a page without a build step, `@holoviz/datashader-js/bundle` is a single self-contained file (`dist/datashader.mjs`, or `dist/datashader.min.mjs` minified).
@@ -94,7 +94,7 @@ The `'cpu'` backend is a plain typed-array loop with no WASM and no WebGPU, for 
 
 ### WASM
 
-The WASM backend runs [datashader-wasm](https://www.npmjs.com/package/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
+The WASM backend runs [@holoviz/datashader-wasm](https://www.npmjs.com/package/@holoviz/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
 
 ```js
 import { Canvas, upload } from '@holoviz/datashader-js';
