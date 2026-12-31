@@ -157,6 +157,8 @@ test('geometries and spherical radii compose with other query leaves', async () 
     assert.equal((await pts.selectGeometry(geo)).words[0], 1);
     assert.equal((await pts.query(cap)).words[0], 3);
     assert.equal((await pts.query({ and: [cap, { not: { geometry: geo } }] })).words[0], 2);
+    assert.equal((await pts.query({ ...cap, coordinates: null })).words[0], 3);
+    await assert.rejects(pts.query({ radiusMeters: [180, 60, 10000, 'mercator'] }), /radiusMeters takes/);
   } finally {
     pts.destroy();
   }

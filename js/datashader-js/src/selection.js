@@ -713,7 +713,11 @@ export async function evaluateQuery(points, query) {
     }
     if ('box' in q) return points.selectBox(...q.box);
     if ('radius' in q) return points.selectRadius(...q.radius);
-    if ('radiusMeters' in q) return points.selectRadiusMeters(...q.radiusMeters, q.coordinates);
+    if ('radiusMeters' in q) {
+      const r = q.radiusMeters;
+      if (!Array.isArray(r) || r.length !== 3) throw new TypeError('radiusMeters takes [lon, lat, meters]');
+      return points.selectRadiusMeters(r[0], r[1], r[2], q.coordinates ?? 'lonlat');
+    }
     if ('geometry' in q) return points.selectGeometry(q.geometry);
     if ('polygon' in q) return points.selectPolygon(q.polygon, q.ringOffsets ?? null);
     if ('where' in q) {

@@ -115,6 +115,14 @@ export function selectRows(x, y, geometry) {
   else if (geometry.type === 'Polygon') rings = geometry.coordinates;
   else if (geometry.type === 'MultiPolygon') rings = geometry.coordinates.flat();
   else throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
+  if (geometry.type !== 'polygon') {
+    // GeoJSON rings follow datashader-core's reader: three or more finite vertices each.
+    for (const ring of rings) {
+      if (ring.length < 3 || !ring.every((p) => Number.isFinite(+p[0]) && Number.isFinite(+p[1]))) {
+        throw new Error('expected a Polygon or MultiPolygon with finite coordinates');
+      }
+    }
+  }
   const m = rings.reduce((n, ring) => n + ring.length, 0);
   if (m < 3) return sel;
   // Close each ring independently, then count crossings across all edges together.

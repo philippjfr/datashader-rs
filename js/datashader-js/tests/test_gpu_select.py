@@ -205,6 +205,55 @@ def test_empty_and_errors(ds_page, require_webgpu):
     }
 
 
+def test_geometry_and_meter_radius(ds_page, require_webgpu):
+    """selectGeometry parses GeoJSON and WKT with WASM and runs the multi-ring polygon kernel;
+    meter radii have no kernel and throw."""
+    enable_wasm(ds_page)
+    n = 100_003
+    x, y = points(n, -3.0, 7.0, 2.0, 9)
+    shell = [[-3, 7], [-1, 7], [-1, 9], [-3, 9], [-3, 7]]
+    hole = [[-2.5, 7.5], [-1.5, 7.5], [-1.5, 8.5], [-2.5, 8.5], [-2.5, 7.5]]
+    island = [[-0.9, 7.2], [-0.2, 7.2], [-0.9, 8.8], [-0.9, 7.2]]
+    geo = {"type": "MultiPolygon", "coordinates": [[shell, hole], [island]]}
+    wkt = (
+        "MULTIPOLYGON ("
+        + ", ".join(
+            "(" + ", ".join("(" + ", ".join(f"{a} {b}" for a, b in ring) + ")" for ring in part) + ")"
+            for part in geo["coordinates"]
+        )
+        + ")"
+    )
+    rings = [shell, hole, island]
+    flat = [v for ring in rings for p in ring for v in p]
+    offsets = np.cumsum([0] + [len(r) for r in rings]).tolist()
+    cols = {"x": x, "y": y}
+    res = evaluate_with_columns(
+        ds_page,
+        """async ({inputs}) => {
+          const get = async (k) => new Float64Array(await (await fetch(`/_cols/${k}`)).arrayBuffer());
+          const pts = await ds.upload(await get('x'), await get('y'), null, {backend: 'webgpu'});
+          try {
+            const out = {backend: pts.backend, sels: []};
+            for (const g of inputs) out.sels.push(Array.from((await pts.selectGeometry(g)).toIndices()));
+            try { await pts.selectRadiusMeters(-2, 8, 1000); out.meters = 'no error'; } catch (e) { out.meters = e.name; }
+            return out;
+          } finally {
+            pts.destroy();
+          }
+        }""",
+        dict(inputs=[geo, wkt]),
+        cols,
+    )
+    assert res["backend"] == "webgpu" and res["meters"] == "NotSupportedError"
+    want = reference(x, y, {"polygon": flat, "ringOffsets": offsets})
+    near = boundary_distance(x, y, {"polygon": flat, "ringOffsets": offsets}) <= 2.0**-30
+    assert want.sum() > n // 10
+    for indices in res["sels"]:
+        got = np.zeros(n, bool)
+        got[np.array(indices, dtype=np.int64)] = True
+        assert not ((got != want) & ~near).any()
+
+
 WHERE = """async ({n, preds, queries}) => {
   const get = async (k, T) => new T(await (await fetch(`/_cols/${k}`)).arrayBuffer());
   const [x, y, v] = [await get('x', Float64Array), await get('y', Float64Array), await get('v', Float32Array)];
