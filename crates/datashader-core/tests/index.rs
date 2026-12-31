@@ -342,6 +342,113 @@ fn country(r: &mut Rng) -> Vec<Vec<[f64; 2]>> {
 }
 
 #[test]
+fn spherical_caps_match_great_circle_distance() {
+    use datashader_core::index::{Coordinates, Coverage, Haversine};
+    use datashader_core::selection::{Query, Shape, Table};
+    let mut rng = Rng(2507);
+    let points: Vec<_> = (0..40_000)
+        .map(|_| (rng.range(-180., 180.), rng.range(-89.99, 89.99)))
+        .collect();
+    for coordinates in [Coordinates::LonLat, Coordinates::WebMercator] {
+        let (x, y): (Vec<_>, Vec<_>) = points
+            .iter()
+            .map(|&(x, y)| match coordinates {
+                Coordinates::LonLat => (x, y),
+                Coordinates::WebMercator => (
+                    x.to_radians() * 6_378_137.,
+                    y.to_radians().tan().asinh() * 6_378_137.,
+                ),
+            })
+            .unzip();
+        let idx = GridIndex::new(&x, &y).unwrap();
+        let table = Table::new(x.len()).coords(&x, &y, &idx).unwrap();
+        for (lon, lat, r) in [
+            (0., 0., 1e6),
+            (179.8, 60., 3e5),
+            (-179.9, -80., 2e6),
+            (10., 89.8, 1e5),
+            (0., -90., 1e6),
+            (5., 40., 1.9e7),
+            (5., 40., 3e7),
+        ] {
+            let cap = Haversine::new(lon, lat, r, coordinates).unwrap();
+            let rows = Query::Within(Shape::Haversine(cap))
+                .evaluate(&table, false)
+                .unwrap();
+            let mut expected = vec![0; words_for(x.len())];
+            for (i, &(x, y)) in points.iter().enumerate() {
+                // Spherical law of cosines, independent of the haversine test.
+                let a = lat.to_radians();
+                let b = y.to_radians();
+                let dot = a.sin() * b.sin() + a.cos() * b.cos() * (x - lon).to_radians().cos();
+                if dot.acos() * 6_371_008.8 <= r {
+                    expected[i / 64] |= 1 << (i % 64);
+                }
+            }
+            assert_eq!(rows.words(), expected);
+        }
+    }
+    let cap = Haversine::new(180., 0., 1e5, Coordinates::LonLat).unwrap();
+    assert_eq!(
+        cap.classify(&Rect::new(-180., -0.1, -179.9, 0.1)),
+        Coverage::Inside
+    );
+    assert_eq!(
+        cap.classify(&Rect::new(-1., -1., 1., 1.)),
+        Coverage::Outside
+    );
+    assert!(Haversine::new(0., 90., 0., Coordinates::LonLat)
+        .unwrap()
+        .contains(180., 90.));
+    assert!(Haversine::new(180., 0., 0., Coordinates::LonLat)
+        .unwrap()
+        .contains(-180., 0.));
+}
+
+#[test]
+fn polygon_readers_preserve_rings_and_boundaries() {
+    let wkt = "MULTIPOLYGON (((0 0,6 0,6 6,0 6,0 0),(2 2,4 2,4 4,2 4,2 2)),((8 0,10 0,8 2,8 0)))";
+    let json = r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[6,0],[6,6],[0,6],[0,0]],[[2,2],[4,2],[4,4],[2,4],[2,2]]]}},
+        {"type":"Feature","geometry":{"type":"MultiPolygon","coordinates":[[[[8,0],[10,0],[8,2],[8,0]]]]}}
+    ]}"#;
+    let x = [1., 3., 5., 8.5, 9., 0., 2., 4., 6.];
+    let y = [1., 3., 3., 0.5, 1., 1., 3., 3., 1.];
+    for p in [
+        Polygon::from_geojson(json).unwrap(),
+        Polygon::from_wkt(wkt).unwrap(),
+    ] {
+        assert_eq!(scan(&x, &y, &p).0, [0b010101101]);
+        // shapely.contains_xy(shapely.from_wkt(wkt), x, y)
+        assert_eq!(scan(&x, &y, &p.strict(true)).0, [0b000001101]);
+    }
+    assert!(Polygon::from_wkb(&[1, 3, 0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255]).is_err());
+    assert!(Polygon::from_geojson(r#"{"type":"Point","coordinates":[0,1]}"#).is_err());
+    let props = r#" {"properties": {"name": "a \"quoted\" \\ name", "n": [null, true, -1.5e3]},
+        "geometry": {"type": "Polygon", "coordinates": [[[0, 0, 7], [6, 0, 7], [0, 6, 7]]]},
+        "type": "Feature"} "#;
+    assert_eq!(
+        scan(&x, &y, &Polygon::from_geojson(props).unwrap()).0,
+        [0b001100001]
+    );
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    for text in [
+        &props[..props.len() - 3],
+        "{\"type\": \"Polygon\"} x",
+        &deep,
+    ] {
+        assert!(Polygon::from_geojson(text).is_err());
+    }
+    for text in [
+        "POLYGON ((1 2,3 4))",
+        "POLYGON ((0 0,1 0,0 1)",
+        "POLYGON EMPTY trailing",
+    ] {
+        assert!(Polygon::from_wkt(text).is_err());
+    }
+}
+
+#[test]
 fn multipolygon_with_holes() {
     let (x, y) = clustered(40_000, 10);
     let index = GridIndex::new(&x, &y).unwrap();
