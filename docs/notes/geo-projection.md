@@ -17,9 +17,9 @@ This is `datashader.utils.lnglat_to_meters` with its operations in the same orde
 float64. There are two implementations: `datashader_core::projection` (used by the PyO3 module,
 the native GPU host and datashader-wasm) and `js/datashader-js/src/projection.js` (used by the
 WebGPU and JS CPU backends and `DatashaderLayer`, which do not need WebAssembly). On macOS they
-give the same bits as numpy for 1e5 random points; on other platforms `tan` and `ln` may round
-one ulp apart (a few nanometres), which only matters for a point within that distance of a
-pixel edge. The parity fixtures keep every point at least 1e-3 pixels from any edge, so all
+give the same bits as numpy for 1e5 random points; elsewhere `tan` and `ln` may round
+differently, by up to 2 nanometres on Linux x86-64, which only matters for a point within that
+distance of a pixel edge. The parity fixtures keep every point at least 1e-3 pixels from any edge, so all
 backends must match datashader cell for cell.
 
 Latitudes are not clamped, as in datashader: a point north of 85.0511 degrees lands north of the

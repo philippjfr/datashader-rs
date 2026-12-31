@@ -75,8 +75,9 @@ def test_lnglat_to_meters_is_datashaders():
             ref = lnglat_to_meters(lng.astype(dtype).astype(np.float64), lat.astype(dtype).astype(np.float64))
         for g, w in zip(got, ref, strict=True):
             assert g.dtype == np.float64
-            # numpy and the platform libm may round tan and log one ulp apart.
-            np.testing.assert_allclose(g, w, rtol=4e-16, atol=0)
+            # numpy and the platform libm may round tan and log differently: a few nanometres
+            # (2e-9 m on Linux x86-64), which only matters within that distance of a pixel edge.
+            np.testing.assert_allclose(g, w, rtol=1e-15, atol=1e-8)
     x, y = datashader_rs.lnglat_to_meters(lng, lat)
     assert y[-5] == -np.inf and y[-6] > 10 * HALF_WORLD and y[-4] > HALF_WORLD
     assert np.isnan(x[-3]) and np.isnan(y[-1]) and np.isinf(x[-2])
