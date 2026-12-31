@@ -33,6 +33,31 @@ test('reductions and layout', () => {
   p.free();
 });
 
+test('summaryOfCells scales overflowing totals after combining repeated cells', () => {
+  const max = 0xffffffff;
+  const packed = new Uint32Array([0, 2, 3, 0, 0, 0, max, max, max]);
+  const scaled = new Uint32Array([0, 1, 2, 0, 0, Math.floor(2 * max / 4), max >>> 2]);
+  for (const agg of ['predominance', 'entropy_count']) {
+    assert.deepEqual(ds.summaryOfCells(packed, 2, 1, agg), ds.summaryOfCells(scaled, 2, 1, agg));
+  }
+});
+
+test('shadeColorSum matches shadeCategorical for fractional negative baselines', () => {
+  const counts = new Uint32Array([1, 0, 0, 7, 14, 6]);
+  const colors = new Uint8Array([3, 2, 1, 255, 255, 255]);
+  const sums = new Uint32Array([
+    1, 7, 20,
+    3, 7 * 255, 14 * 3 + 6 * 255,
+    2, 7 * 255, 14 * 2 + 6 * 255,
+    1, 7 * 255, 14 * 1 + 6 * 255,
+  ]);
+  for (const b of [-0.1, -1 / 3, -2.7]) {
+    const got = ds.shadeColorSum(sums, 3, 1, 2, colors, 'eq_hist', 255, 40, b);
+    const want = ds.shadeCategorical(counts, 3, 1, 2, colors, 'eq_hist', 255, 40, b);
+    assert.deepEqual(got, want, `baseline ${b}`);
+  }
+});
+
 test('one upload, many canvases', () => {
   const n = 10_000;
   const x = Float64Array.from({ length: n }, (_, i) => 1e9 + (i % 100) / 100);

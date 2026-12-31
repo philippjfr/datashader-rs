@@ -322,6 +322,7 @@ pub fn shade_categorical(
 ) -> Result<Image, Error> {
     crate::check_len("agg", counts.len(), height * width * ncat)?;
     opts.validate()?;
+    check_baseline(color_baseline)?;
     let n = height * width;
     if ncat == 0 {
         return Ok(Image::transparent(height, width));
@@ -332,45 +333,57 @@ pub fn shade_categorical(
         Some(b) => b,
         None => counts.iter().copied().min().unwrap_or(0) as f64,
     };
-    let (_, fallback) = key_sum_and_fallback(colors);
+    // Only positive baselines need to clip individual counts. For the others,
+    // subtract the baseline once, after summing, just as for colour sums.
+    let mix = color_mixer(colors, baseline.min(0.0));
     let mixed = pmap(n, opts.parallel, |i| {
         let px = &counts[i * ncat..(i + 1) * ncat];
-        let (mut sum, mut total, mut count) = ([0f32; 3], 0f32, 0u64);
+        let (mut sum, mut total, mut count) = ([0.0; 3], 0.0, 0u64);
         for (&v, c) in px.iter().zip(colors) {
-            let w = if color_baseline.is_some() {
-                (v as f64 - baseline).max(0.0) as f32
+            let w = if baseline > 0.0 {
+                (f64::from(v) - baseline).max(0.0)
             } else {
-                (v as f64 - baseline) as f32
+                f64::from(v)
             };
             total += w;
             for k in 0..3 {
-                sum[k] += w * c[k] as f32;
+                sum[k] += w * f64::from(c[k]);
             }
-            count += v as u64;
+            count += u64::from(v);
         }
-        let rgb = if total == 0.0 {
-            fallback
-        } else {
-            std::array::from_fn(|k| (sum[k] / total) as u8)
-        };
-        (rgb, count)
+        (mix(sum, total), count)
     });
     let (rgb, totals): (Vec<[u8; 3]>, Vec<u64>) = mixed.into_iter().unzip();
     Ok(categorical_image(&rgb, &totals, opts, height, width))
 }
 
-/// Per-channel `f32` sum of `colors` and their mean fallback colour (truncated to `u8`).
-/// Matches `_colorize`'s float32 matmul: sums of integer counts and colours are exact in
-/// `f32` below `2^24`.
-pub(crate) fn key_sum_and_fallback(colors: &[Rgb]) -> ([f32; 3], [u8; 3]) {
-    let mut sum = [0f32; 3];
-    for c in colors {
-        for k in 0..3 {
-            sum[k] += c[k] as f32;
+pub(crate) fn check_baseline(color_baseline: Option<f64>) -> Result<(), Error> {
+    if let Some(b) = color_baseline {
+        if !b.is_finite() {
+            return Err(Error::Invalid("color_baseline must be finite".into()));
         }
     }
-    let fallback = std::array::from_fn(|k| (sum[k] / colors.len() as f32) as u8);
-    (sum, fallback)
+    Ok(())
+}
+
+/// Apply the baseline to the channel sums before rounding to float32 for the
+/// division. Accumulating fractional weights in float32 can change the last bit.
+pub(crate) fn color_mixer(colors: &[Rgb], baseline: f64) -> impl Fn([f64; 3], f64) -> Rgb {
+    let ncat = colors.len() as f64;
+    let mut key = [0.0; 3];
+    for c in colors {
+        for k in 0..3 {
+            key[k] += f64::from(c[k]);
+        }
+    }
+    let fallback = key.map(|s| (s / ncat) as u8);
+    move |sum, total| {
+        let weight = (total - baseline * ncat) as f32;
+        if weight == 0.0 {
+            return fallback;
+        }
+        std::array::from_fn(|k| ((sum[k] - baseline * key[k]) as f32 / weight) as u8)
+    }
 }
 
 /// Applies categorical alpha to `rgb` and packs the result into an [`Image`].

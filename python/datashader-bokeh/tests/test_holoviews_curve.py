@@ -1380,9 +1380,18 @@ def test_parquet_categorical_hover_shows_labels(session_doc, tmp_path):
             check(src.downsample(x_range=None, n_out=200, algorithm=algorithm))
             check(src.downsample(x_range=(1000.0, 1500.0), n_out=200, algorithm=algorithm))
 
-    # The served Parquet line carries the same labels and missing values as the in-memory one.
+    # The served Parquet and in-memory sampled lines carry the same labels and missing values
+    # as a plain CurvePlot (NaN, not the string 'nan').
     empty = pd.DataFrame({"x": np.empty(0), "y": np.empty(0), "category": pd.Categorical([], labels)})
     df = pd.DataFrame({"x": x, "y": y, "category": cat})
+    plain_cat = (
+        served_plot(
+            hv.Curve(df, "x", ["y", "category"]).opts(tools=["hover"], downsample_threshold=None),
+            session_doc,
+        )
+        .handles["source"]
+        .data["category"]
+    )
     opts = dict(tools=["hover"], n_out=200, downsample_threshold=100)
     initial, zoomed = [], []
     for curve in (
@@ -1397,9 +1406,29 @@ def test_parquet_categorical_hover_shows_labels(session_doc, tmp_path):
         zoomed.append(ctrl.downsample_response["data"])
     for pq_data, mem_data in (initial, zoomed):
         np.testing.assert_array_equal(pq_data["x"], mem_data["x"])
-        assert [str(v) for v in pq_data["category"]] == [str(v) for v in mem_data["category"]]
         rows = np.asarray(pq_data["x"], dtype=np.int64)
-        assert [str(v) for v in pq_data["category"]] == [str(v) if v is not None else "nan" for v in want[rows]]
+        missing = codes[rows] < 0
+        assert missing.any()
+        for data in (pq_data, mem_data):
+            col = data["category"]
+            assert isinstance(col, list)
+            for idx, (got_v, row) in enumerate(zip(col, rows, strict=True)):
+                plain_v = plain_cat[row]
+                if missing[idx]:
+                    assert isinstance(got_v, float) and np.isnan(got_v)
+                    assert isinstance(plain_v, float) and np.isnan(plain_v)
+                else:
+                    assert got_v == want[row] == plain_v
+
+    # Step interpolation also keeps missing categories as NaN, not 'nan'.
+    step_plot = served_plot(
+        hv.Curve(df, "x", ["y", "category"]).opts(interpolation="steps-post", **opts),
+        session_doc,
+    )
+    step_cat = step_plot.handles["source"].data["category"]
+    assert isinstance(step_cat, list)
+    assert any(isinstance(v, float) and np.isnan(v) for v in step_cat)
+    assert "nan" not in step_cat
 
 
 @needs_rs
@@ -1764,6 +1793,60 @@ def test_dynamic_curves_crossing_the_threshold_keep_their_own_source(session_doc
         for col in ("y", "z")
     ]
     layout = (dmaps[0] + dmaps[1]).opts(shared_datasource=True)
+    plot = served_plot(layout, session_doc)
+    subplots = plot.traverse(lambda p: p, [DatashaderCurvePlot])
+    assert len(subplots) == 2
+
+    def check(n_rows):
+        sources = [p.handles["source"] for p in subplots]
+        assert sources[0] is not sources[1]
+        for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+            data = p.handles["source"].data
+            assert len(data["x"]) == len(data[col]) == n_rows
+            np.testing.assert_allclose(data[col], fn(np.asarray(data["x"], dtype=float)))
+
+    check(50)
+    plot.update((1,))
+    check(20)
+    for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+        (ctrl,) = [c for c in curve_controllers(p) if c.source is p.handles["source"]]
+        ctrl._downsample_background = False
+        ctrl._answer(dict(id=1, generation=ctrl.generation, x_range=[100.0, 300.0], n_out=30, algorithm="lttb"))
+        resp = ctrl.downsample_response["data"]
+        assert set(resp) == {"x", col}
+        np.testing.assert_allclose(resp[col], fn(np.asarray(resp["x"])))
+    plot.update((2,))
+    check(60)
+
+
+@needs_rs
+def test_dynamic_curves_none_threshold_later_parquet_source_keep_own_source(session_doc, tmp_path):
+    import datashader_rs as rs
+
+    from datashader_bokeh.holoviews import DatashaderCurvePlot
+
+    x = np.arange(500.0)
+    df0 = pd.DataFrame({"x": x[:50], "y": np.sin(x[:50]), "z": np.cos(x[:50])})
+    df2 = pd.DataFrame({"x": x[:60], "y": np.sin(x[:60]), "z": np.cos(x[:60])})
+    paths = {}
+    for col, fn in (("y", np.sin), ("z", np.cos)):
+        path = tmp_path / f"{col}.parquet"
+        rs.write_parquet(path, x, fn(x), names=("x", col), row_group_rows=128, order="none")
+        paths[col] = str(path)
+
+    def make_dmap(col):
+        empty = pd.DataFrame({"x": np.empty(0), col: np.empty(0)})
+
+        def fn(i):
+            if i == 0:
+                return hv.Curve(df0, "x", col).opts(downsample_threshold=None, n_out=20)
+            if i == 1:
+                return hv.Curve(empty, "x", col).opts(downsample_threshold=None, source=paths[col], n_out=20)
+            return hv.Curve(df2, "x", col).opts(downsample_threshold=None, n_out=20)
+
+        return hv.DynamicMap(fn, kdims="i").redim.values(i=[0, 1, 2])
+
+    layout = (make_dmap("y") + make_dmap("z")).opts(shared_datasource=True)
     plot = served_plot(layout, session_doc)
     subplots = plot.traverse(lambda p: p, [DatashaderCurvePlot])
     assert len(subplots) == 2

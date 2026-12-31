@@ -96,6 +96,38 @@ fn shards_merge_to_the_same_summary() {
 }
 
 #[test]
+fn overflowing_pixels_scale_independently_after_merging_shards() {
+    let max = u32::MAX;
+    // One shift fits the first pixel. Keeping the last two categories in the
+    // second pixel forces another shift. The third pixel fits exactly.
+    let dense = [max, 3, 0, 0, max, max, 1, 1, 0, max - 1, 1, 0];
+    let scaled = [
+        max >> 1,
+        1,
+        0,
+        0,
+        max >> 2,
+        max >> 2,
+        1,
+        1,
+        0,
+        max - 1,
+        1,
+        0,
+    ];
+    let parts = CategoryCells {
+        starts: vec![0, 3, 6, 8, 9],
+        cells: vec![0, 1, 0, 0, 1, 2, 1, 2, 1],
+        counts: vec![max - 1, max, 1, 3, max, max - 1, 1, 1, 1],
+    };
+    for kind in KINDS {
+        let want = summary(&scaled, 4, kind, false).unwrap();
+        assert_eq!(summary(&dense, 4, kind, false).unwrap(), want);
+        assert_eq!(summary_of_cells(&parts, 3, kind).unwrap(), want);
+    }
+}
+
+#[test]
 fn summary_of_cells_ignores_zero_counts() {
     let with_zero = CategoryCells {
         starts: vec![0, 1, 3],
