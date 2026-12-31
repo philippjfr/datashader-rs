@@ -140,16 +140,22 @@ with the same `stale_response` check as histograms.
 
 For in-memory, linear-axis, non-stepped curves (both a single `hv.Curve` and a
 homogeneous `hv.NdOverlay` whose combined row count exceeds `downsample_threshold`),
-`DatashaderCurve` also includes `y_range`, device-pixel `width` and `height`, and
-whether the shaded count grid is currently visible (`dense`). When the visible samples
-per pixel along the independent axis reach `rasterize_threshold` (128 by default), the
+`DatashaderCurve` also includes `y_range`, device-pixel `width` and `height` for the
+grid, the CSS-pixel extent of the independent axis, and whether the shaded count grid
+is currently visible (`dense`). Curves that are layers of an `hv.Overlay`, of a
+HoloMap or DynamicMap of overlays, or of an `NdOverlay` with mixed options keep their
+own coloured downsampled lines. When the visible samples per CSS pixel along the
+independent axis reach `rasterize_threshold` (128 by default), the
 server replies with a v1 line count aggregate (`GlyphAggregationService`) instead of
 downsampled rows, and returns to downsampled lines only once the visible density drops
 below half that threshold (`0.5 * rasterize_threshold`, 64 by default). Because the
 hysteresis uses the last mode accepted by the browser, skipped worker results cannot
 flip the band. On a transition from lines to the aggregate, the browser keeps the lines
 drawn until the new frame has been decoded and shaded, then clears the line sources;
-while dense, the previous shaded frame stretches across pans and zooms. Without a live
+while dense, the previous shaded frame stretches across pans and zooms. A data update
+(a `Pipe` or `Buffer` on a DynamicMap) keeps the aggregate renderer and its last frame,
+sends no line rows while the browser shows the aggregate, and re-requests the view for
+the new data generation, so a dense streaming curve does not flash its lines. Without a live
 server, a dense initial view embeds one `static_aggregate` and logs one warning.
 
 ## Frame size and the link

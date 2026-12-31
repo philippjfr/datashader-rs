@@ -165,7 +165,11 @@ class GlyphAggregationService:
         data = None
         per_vertex = False
         if column is not None:
-            if isinstance(element, Polygons) or (isinstance(element, Path) and element.interface.multi):
+            if isinstance(element, Polygons) and not element.interface.multi:
+                xy = np.column_stack([np.asarray(element.dimension_values(i), dtype=float) for i in (0, 1)])
+                vals = element.dimension_values(column)
+                data = np.asarray(pd.unique(vals[~np.isnan(xy).any(axis=1)]))
+            elif isinstance(element, Polygons) or (isinstance(element, Path) and element.interface.multi):
                 data = element.dimension_values(column, expanded=False)
                 per_vertex = any(np.ndim(v) for v in data) if data.dtype.kind == "O" else False
                 if per_vertex:

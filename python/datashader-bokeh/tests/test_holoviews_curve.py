@@ -125,6 +125,10 @@ def test_dense_curve_switch_and_rasterize(layers, session_doc):
         [(127, False), (128, True), (100, True), (64, True), (63, False), (100, False)]
     ):
         view = dict(width=64, height=39, x_range=(0, 64 * per_pixel // layers - 0.5), y_range=(-0.7, 0.9))
+        if i == 1:
+            # The rule counts CSS pixels, so a device-pixel grid at dpr 2 does not move the switch.
+            ctrl._answer(dict(view, width=128, height=78, extent_px=64, id=100, dense=False, n_out=40))
+            assert isinstance(ctrl.downsample_response["data"], bytes)
         ctrl._answer(dict(view, id=i, dense=dense, n_out=40))
         data = ctrl.downsample_response["data"]
         dense = isinstance(data, bytes)
@@ -189,6 +193,61 @@ def test_dense_curve_invert_axes_and_opt_outs(session_doc):
 
 
 @needs_rs
+def test_dense_curve_stream_update_keeps_aggregate_renderer(session_doc, monkeypatch):
+    from panel.io.state import state
+
+    # Refresh on the event instead of on the next server tick.
+    monkeypatch.setattr(state, "_unblocked", lambda doc: True)
+    x = np.arange(40_000, dtype=float)
+    pipe = hv.streams.Pipe(data=(x, np.sin(x / 8)))
+    opts = dict(downsample_threshold=1000, n_out=40, frame_width=100, frame_height=60)
+    dmap = hv.DynamicMap(lambda data: hv.Curve(data).opts(**opts), streams=[pipe])
+    plot = served_plot(dmap, session_doc)
+    (ctrl,) = curve_controllers(plot)
+    ctrl._downsample_background = False
+    renderer = ctrl.aggregate_renderer
+    src = plot.handles["source"]
+    view = dict(width=100, height=60, y_range=(-1.0, 1.0), n_out=40)
+
+    def update(y):
+        generation = ctrl.generation
+        pipe.event(data=(x, y))
+        np.testing.assert_array_equal(plot.current_frame.dimension_values(1), y)
+        assert plot.handles["aggregate_renderer"] is renderer and renderer in plot.state.renderers
+        assert curve_controllers(plot) == [ctrl] and ctrl.aggregate_renderer is renderer
+        assert ctrl.generation > generation
+
+    # The browser shows the aggregate (400 samples/px): an update must not send lines.
+    ctrl._answer(dict(view, id=1, dense=False, x_range=(0.0, 40_000.0)))
+    assert isinstance(ctrl.downsample_response["data"], bytes)
+    update(np.cos(x / 8))
+    assert len(src.data["x"]) == 0
+
+    # In the hysteresis band (100 samples/px) the lines stay lines across an update.
+    ctrl._answer(dict(view, id=2, dense=True, x_range=(0.0, 5_000.0)))
+    assert not isinstance(ctrl.downsample_response["data"], bytes)
+    ctrl._answer(dict(view, id=3, dense=False, x_range=(0.0, 10_000.0)))
+    assert not isinstance(ctrl.downsample_response["data"], bytes)
+    update(np.sin(x / 8))
+    assert len(src.data["x"]) == 40
+
+
+@needs_rs
+def test_overlay_layers_are_not_rasterized_per_curve(session_doc):
+    x = np.arange(20_000, dtype=float)
+    opts = dict(downsample_threshold=1000)
+    a = hv.Curve((x, np.sin(x / 8)), label="a").opts(color="red", **opts)
+    b = hv.Curve((x, np.cos(x / 8)), label="b").opts(color="blue", **opts)
+    nd = hv.NdOverlay({i: hv.Curve((x, np.sin(x / 8 + i))).opts(**opts) for i in range(4)})
+    for obj in [a * b, hv.HoloMap({0: nd, 1: nd.map(lambda c: c.clone(), hv.Curve)})]:
+        plot = served_plot(obj, session_doc)
+        ctrls = curve_controllers(plot)
+        assert len(ctrls) == len(plot.subplots)
+        assert all(c.aggregate_renderer is None for c in ctrls)
+        assert not any(type(r).__name__ == "DatashaderRenderer" for r in plot.state.renderers)
+
+
+@needs_rs
 @pytest.mark.parametrize("layers", [1, 16])
 def test_browser_dense_curve_switches_across_threshold(browser, tmp_path, layers):
     import datashader as ds
@@ -209,6 +268,7 @@ def test_browser_dense_curve_switches_across_threshold(browser, tmp_path, layers
         textwrap.dedent(f"""
         import holoviews as hv
         import numpy as np
+        from bokeh.models import Div
         from bokeh.plotting import curdoc
         import datashader_bokeh.holoviews as dsh
 
@@ -225,11 +285,22 @@ def test_browser_dense_curve_switches_across_threshold(browser, tmp_path, layers
             cmap="viridis",
             how="eq_hist",
         )
-        curves = {{i: hv.Curve((x, np.sin(x * 0.08 + i * 0.35) + 0.3 * np.cos(x * 1.7 + i))).opts(**opts) for i in range(layers)}}
-        obj = hv.NdOverlay(curves) if layers > 1 else curves[0]
+        def y(i):
+            return np.sin(x * 0.08 + i * 0.35) + 0.3 * np.cos(x * 1.7 + i)
+
+        if layers > 1:
+            obj = hv.NdOverlay({{i: hv.Curve((x, y(i))).opts(**opts) for i in range(layers)}})
+        else:
+            # A stream update while dense must keep the aggregate on screen.
+            pipe = hv.streams.Pipe(data=(x, y(0)))
+            obj = hv.DynamicMap(lambda data: hv.Curve(data).opts(**opts), streams=[pipe])
+            trigger = Div(name="trigger", text="")
+            trigger.on_change("text", lambda attr, old, new: pipe.send((x.copy(), y(0))))
         obj = obj.opts(frame_width=320, frame_height=200, xlim=(0.0, 1000.0), ylim=(-1.5, 1.5), show_grid=False)
         plot = hv.renderer("bokeh").instance(mode="server").get_plot(obj, doc=curdoc()).state
         curdoc().add_root(plot)
+        if layers == 1:
+            curdoc().add_root(trigger)
         """)
     )
 
@@ -260,7 +331,7 @@ def test_browser_dense_curve_switches_across_threshold(browser, tmp_path, layers
         same, _ = compare(frame, np.asarray(img.to_pil()), inked=True)
         assert same > 0.99
 
-    with bokeh_serve(app) as (url, _):
+    with bokeh_serve(app, command="panel") as (url, _):
         page = open_raw(browser, url)
         try:
             # Initial view [0, 1000]: 64,000 / 320 = 200 samples/px >= 64 -> dense aggregate.
@@ -344,6 +415,38 @@ def test_browser_dense_curve_switches_across_threshold(browser, tmp_path, layers
             )
             assert page.evaluate("() => window.__modes") == ["line", "dense"]
             assert_dense_frame_matches(page)
+
+            if layers == 1:
+                renderer_id = page.evaluate("""() => {
+                    const pv = Object.values(window.Bokeh.index.roots)[0]
+                    const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
+                    window.__rows = []
+                    cv.model.source.properties.data.change.connect(() => window.__rows.push(cv.model.source.data.x.length))
+                    return cv.model.aggregate_renderer.id
+                }""")
+                prev = page.evaluate(state_js)
+                page.evaluate("() => { window.Bokeh.documents[0].get_model_by_name('trigger').text = 'update' }")
+                page.wait_for_function(
+                    f"""(n) => {{
+                        const s = ({state_js})()
+                        return s.responses > n && s.visible && !s.pending && !s.busy && s.frames > {prev["frames"]} && s.drawn === s.frames
+                    }}""",
+                    arg=prev["responses"],
+                    timeout=15000,
+                )
+                assert page.evaluate("() => window.__modes") == ["line", "dense"]
+                assert set(page.evaluate("() => window.__rows")) <= {0}
+                assert (
+                    page.evaluate(
+                        """() => {
+                        const pv = Object.values(window.Bokeh.index.roots)[0]
+                        const rv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderRenderer'))
+                        return rv.model.id
+                    }"""
+                    )
+                    == renderer_id
+                )
+                assert_dense_frame_matches(page)
             assert not page.errors
         finally:
             page.close()

@@ -1624,7 +1624,9 @@ class _CurveOverlayPlot(OverlayPlot):
         ):
             return subplots
         first = plots[0]
-        if not all(p._can_rasterize() and p._sampling_options() == first._sampling_options() for p in plots):
+        if not all(
+            p._can_rasterize(grouped=True) and p._sampling_options() == first._sampling_options() for p in plots
+        ):
             return subplots
         overlay = self.hmap.last
         if sum(map(len, overlay.values())) <= first.downsample_threshold:
@@ -1673,7 +1675,11 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
 
     cmap = param.Parameter(default=_DEFAULT_CMAP, doc="Palette for the dense curve count grid.")
 
-    how = _DatashaderPlot.param.how
+    how = param.Selector(
+        default="eq_hist",
+        objects=["linear", "log", "cbrt", "eq_hist"],
+        doc="Normalization before colormapping for the dense curve count grid, as in tf.shade.",
+    )
 
     algorithm = param.Selector(
         default="lttb",
@@ -1712,6 +1718,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         self._curve_backend = None
         self._curve_group = None
         self._viewport = None
+        self._last_dense = False
         self._curve_controller = None
         self._curve_parquet = None
         self._curve_parquet_source = None
@@ -1836,10 +1843,11 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         rows = self._element_rows(element)
         return threshold == 0 or rows > threshold
 
-    def _can_rasterize(self, element=None):
+    def _can_rasterize(self, element=None, *, grouped=False):
         target = self.hmap.last if element is None else element
         return (
-            self.rasterize_threshold is not None
+            (grouped or not self.overlaid or self._curve_group is not None)
+            and self.rasterize_threshold is not None
             and self.downsample_threshold is not None
             and self.interpolation == "linear"
             and not (self.logx or self.logy or self.subcoordinate_y)
@@ -2051,6 +2059,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
             self._curve_backend = None
             self._curve_parquet = None
             self._curve_parquet_source = None
+            self._last_dense = False
             self._undecided = False
             self._curve_generation += 1
             return super().get_data(element, ranges, style)
@@ -2073,6 +2082,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
                 f"Falling back to standard CurvePlot for this curve ({err}).",
             )
             self._curve_backend = None
+            self._last_dense = False
             self._undecided = False
             self._curve_generation += 1
             return super().get_data(element, ranges, style)
@@ -2080,13 +2090,27 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         self._curve_generation += 1
         if self._curve_group is None and not is_parquet and self._can_rasterize(element):
             self._viewport = _CurveViewport(element, [backend], self.rasterize_threshold, self.invert_axes)
-        active_range = self._active_x_range()
-        data = backend.downsample(
-            x_range=active_range,
-            n_out=self._initial_n_out(),
-            algorithm=self.algorithm,
-            minmax_ratio=self.minmax_ratio,
-        )
+        owner = (self._curve_group or [self])[-1]
+        if self._viewport is None:
+            owner._last_dense = False
+        # A data update while the browser shows the aggregate leaves the lines empty: the
+        # controller re-requests the view for the new generation and the aggregate stays up.
+        if (
+            mode == "server"
+            and self._viewport is not None
+            and owner._curve_controller is not None
+            and owner.handles.get("aggregate_renderer") is not None
+            and owner._last_dense
+        ):
+            data = {name: col[:0] for name, col in backend.columns.items()}
+        else:
+            active_range = self._active_x_range()
+            data = backend.downsample(
+                x_range=active_range,
+                n_out=self._initial_n_out(),
+                algorithm=self.algorithm,
+                minmax_ratio=self.minmax_ratio,
+            )
         data = self._finalize_curve_data(data, dim_names[0], dim_names[1], dim_names, self.interpolation)
         return data, mapping, style
 
@@ -2099,31 +2123,45 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         if self._undecided:
             return
         plot = self.handles["plot"]
-        old = self.handles.pop("aggregate_renderer", None)
-        if old is not None and old in plot.renderers:
-            plot.renderers.remove(old)
         if mode != "server":
             self._detach_controller()
+        renderer = self.handles.get("aggregate_renderer")
+        if renderer is not None and renderer not in plot.renderers:
+            renderer = None
+            self.handles.pop("aggregate_renderer", None)
+
+        keep_renderer = False
         if self._viewport is not None:
             width = self.frame_width or plot.frame_width or plot.width or 600
             height = self.frame_height or plot.frame_height or plot.height or 400
             xr = self._active_x_range()
             dense = self._viewport.dense(xr, height if self.invert_axes else width)
             if mode == "server" or dense:
+                keep_renderer = True
                 dims = frame.dimensions(label=True)
                 x_label, y_label = (dims[1], dims[0]) if self.invert_axes else (dims[0], dims[1])
-                renderer = DatashaderRenderer(
-                    aggregation="server",
-                    x=x_label,
-                    y=y_label,
-                    dynspread=False,
-                    visible=False,
-                    cmap=_DatashaderPlot._palette(self.cmap),
-                    how=self.how,
+                props = {
+                    "x": x_label,
+                    "y": y_label,
+                    "cmap": _DatashaderPlot._palette(self.cmap),
+                    "how": self.how,
+                    "x_range_name": "default",
+                    "y_range_name": "default",
                     **_DatashaderPlot._range_names(self, plot),
-                )
-                self.handles["aggregate_renderer"] = renderer
-                plot.renderers.append(renderer)
+                }
+                if renderer is None:
+                    renderer = DatashaderRenderer(
+                        aggregation="server",
+                        dynspread=False,
+                        visible=False,
+                        **props,
+                    )
+                    self.handles["aggregate_renderer"] = renderer
+                    plot.renderers.append(renderer)
+                else:
+                    if mode == "server" and renderer.static_aggregate is not None:
+                        props.update(static_aggregate=None, visible=False)
+                    renderer.update(**props)
                 if mode == "static":
                     self._warn_once("server", "No live server: zooming will not re-aggregate the initial view.")
 
@@ -2144,6 +2182,13 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
                         src = p.handles["source"]
                         src.data = {name: col[:0] for name, col in src.data.items()}
                     return
+
+        if not keep_renderer and renderer is not None:
+            self.handles.pop("aggregate_renderer", None)
+            if renderer in plot.renderers:
+                plot.renderers.remove(renderer)
+            self._last_dense = False
+
         if mode == "server":
             self._attach_controller()
         elif mode == "static":
@@ -2182,12 +2227,19 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
 
         viewport = self._viewport
         samplers = [p._sampler() for p in layers]
+        plot_ref = weakref.ref(self)
 
         def answer(req):
             if viewport is not None and "y_range" in req:
-                pixels = req["height" if viewport.invert else "width"]
+                pixels = req.get("extent_px") or req["height" if viewport.invert else "width"]
                 if viewport.dense(req["x_range"], pixels, req["dense"]):
+                    p_obj = plot_ref()
+                    if p_obj is not None:
+                        p_obj._last_dense = True
                     return viewport.frame(req)
+            p_obj = plot_ref()
+            if p_obj is not None:
+                p_obj._last_dense = False
             if len(samplers) == 1:
                 return samplers[0](req)
             return [sample(req) for sample in samplers]

@@ -116,6 +116,11 @@ def _check_request(request) -> dict | None:
             view = _check_view(request, MAX_REQUEST_PX)
         except (ValueError, KeyError, TypeError, OverflowError):
             return None
+        extent_px = request.get("extent_px")
+        if extent_px is not None:
+            if not _is_int(extent_px, 1, MAX_REQUEST_PX):
+                return None
+            view["extent_px"] = extent_px
         view["dense"] = request.get("dense") is True
     return {
         **view,

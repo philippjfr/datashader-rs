@@ -118,6 +118,17 @@ def test_dataframe_polygon_reduces_one_value_per_geometry(session_doc):
     with pytest.raises(ValueError, match="one value per geometry"):
         served_plot(el.clone(df.assign(v=[3, 3, 4, 4])), session_doc)
 
+    # Parts separated by an all-NaN row still carry one value.
+    parts = pd.DataFrame(
+        dict(x=[0, 1, 1, 0, np.nan, 2, 3, 3], y=[0, 0, 1, 1, np.nan, 0, 0, 1], v=[3, 3, 3, 3, np.nan, 3, 3, 3])
+    )
+    el = hv.Polygons(parts, vdims="v", datatype=["dataframe"]).opts(server_threshold=0, color="v")
+    service = served_plot(el, session_doc)._service
+    view = dict(width=6, height=2, x_range=(0, 3), y_range=(0, 1))
+    covered = service.aggregate(view) > 0
+    assert covered.any()
+    np.testing.assert_array_equal(service.aggregate(dict(view, agg="sum", column="v")), np.where(covered, 3.0, np.nan))
+
 
 def test_polygon_parts_separated_by_nan_in_y(session_doc):
     data = dict(x=[0.0, 1, 1, 0, 0, 2, 3, 3, 2], y=[0.0, 0, 1, 1, np.nan, 2, 2, 3, 3])

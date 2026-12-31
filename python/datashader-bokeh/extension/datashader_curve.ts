@@ -12,6 +12,7 @@ export type DownsampleRequest = {
   y_range?: [number, number]
   width?: number
   height?: number
+  extent_px?: number
   dense?: boolean
   n_out: number
   algorithm: string
@@ -78,7 +79,7 @@ export class DatashaderCurveView extends RendererView {
     this.on_view_change()
   }
 
-  private current_view(): Pick<DownsampleRequest, "x_range" | "y_range" | "width" | "height" | "n_out"> | null {
+  private current_view(): Pick<DownsampleRequest, "x_range" | "y_range" | "width" | "height" | "extent_px" | "n_out"> | null {
     const {frame} = this.plot_view
     const {x_source, y_source} = this.coordinates
     const [r, other] = this.model.invert_axes ? [y_source, x_source] : [x_source, y_source]
@@ -89,8 +90,9 @@ export class DatashaderCurveView extends RendererView {
     }
     const lo = Math.min(start, end)
     const hi = Math.max(start, end)
-    const extent_px = Math.round(
-      this.model.invert_axes ? this.plot_view.frame.bbox.height : this.plot_view.frame.bbox.width,
+    const extent_px = Math.min(
+      MAX_REQUEST_PX,
+      Math.round(this.model.invert_axes ? this.plot_view.frame.bbox.height : this.plot_view.frame.bbox.width),
     )
     if (!(extent_px > 0)) {
       return null
@@ -107,7 +109,7 @@ export class DatashaderCurveView extends RendererView {
     if (!Number.isFinite(a) || !Number.isFinite(b) || a == b || frame.bbox.width <= 0 || frame.bbox.height <= 0) {
       return null
     }
-    return {x_range: [lo, hi], y_range: [Math.min(a, b), Math.max(a, b)], width, height, n_out}
+    return {x_range: [lo, hi], y_range: [Math.min(a, b), Math.max(a, b)], width, height, extent_px, n_out}
   }
 
   private on_view_change(): void {
@@ -193,7 +195,16 @@ export class DatashaderCurveView extends RendererView {
     if (resp.data instanceof ArrayBuffer) {
       if (grid == null) return
       // Keep the lines until the renderer has decoded and shaded their replacement.
-      if (!grid.visible || grid.pending_curve != null) grid.pending_curve = {id, sources}
+      if (!grid.visible || grid.pending_curve != null) {
+        grid.pending_curve = {id, sources}
+      } else {
+        for (const s of sources) {
+          if ((s.get_length() ?? 0) > 0) {
+            const data = Object.fromEntries(s.columns().map(name => [name, []]))
+            s.setv({data}, {sync: false})
+          }
+        }
+      }
       grid.setv({static_aggregate: resp.data, visible: true}, {sync: false})
     } else {
       if (grid != null) {
