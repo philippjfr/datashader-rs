@@ -121,6 +121,24 @@ fn shading_the_sums_matches_shading_the_counts() {
 }
 
 #[test]
+fn fractional_baselines_round_identically() {
+    let key = [[3, 2, 1], [255; 3]];
+    let cube = datashader_core::CategoricalGrid {
+        data: vec![1, 0, 0, 7, 14, 6],
+        height: 1,
+        width: 3,
+        ncat: 2,
+    };
+    let sums = cube.color_sum(&key).unwrap();
+    let opts = ShadeOptions::default();
+    for b in [-0.1, -1.0 / 3.0, -2.7] {
+        let got = shade_color_sum(&sums.data, 1, 3, 2, &key, Some(b), &opts).unwrap();
+        let want = shade_categorical(&cube.data, 1, 3, 2, &key, Some(b), &opts).unwrap();
+        assert_eq!(got.data, want.data, "baseline {b}");
+    }
+}
+
+#[test]
 fn sums_refuse_what_needs_the_counts() {
     // Every pixel holds both categories: the default baseline is the smallest count, unknown
     // from the sums.

@@ -303,3 +303,14 @@ def test_mixing_and_summary_fortran_order():
             datashader_rs.summary(f, kind),
             datashader_rs.summary(c, kind),
         )
+
+
+def test_summary_scales_overflowing_totals():
+    m = np.uint32(0xFFFFFFFF)
+    counts = np.array([[[m, 3, 0, 0], [m, m, 1, 1], [0, m - 1, 1, 0]]], dtype=np.uint32)
+    scaled = np.array([[[m >> 1, 1, 0, 0], [m >> 2, m >> 2, 1, 1], [0, m - 1, 1, 0]]], dtype=np.uint32)
+    for kind in ("predominance", "entropy"):
+        np.testing.assert_array_equal(
+            datashader_rs.summary(counts, kind),
+            datashader_rs.summary(scaled, kind),
+        )

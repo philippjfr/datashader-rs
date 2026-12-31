@@ -19,7 +19,7 @@
 //! demand from the rows with [`cell_counts`].
 
 use crate::kernels::for_each_pixel;
-use crate::shade::{categorical_image, key_sum_and_fallback, pmap, Image, Rgb, ShadeOptions};
+use crate::shade::{categorical_image, color_mixer, pmap, Image, Rgb, ShadeOptions};
 use crate::{Canvas, CategoricalGrid, Error, Float, Options};
 
 /// Planes of a [`ColorSumGrid`]: the totals, then the sums of red, green and blue.
@@ -274,18 +274,10 @@ pub fn shade_color_sum(
         None if ncat == 1 => totals.iter().copied().min().unwrap_or(0) as f64,
         None => 0.0,
     };
-    let (key, fallback) = key_sum_and_fallback(colors);
-    let b = baseline as f32;
-    let total_w = |t: u32| (t as f64 - baseline * ncat as f64) as f32;
+    let mix = color_mixer(colors, baseline);
     let rgb = pmap(n, opts.parallel, |i| {
-        let w = total_w(totals[i]);
-        if w == 0.0 {
-            return fallback;
-        }
-        std::array::from_fn(|k| {
-            let s = sums[(k + 1) * n + i] as f32 - b * key[k];
-            (s / w) as u8
-        })
+        let sum = std::array::from_fn(|k| f64::from(sums[(k + 1) * n + i]));
+        mix(sum, f64::from(totals[i]))
     });
     let totals64: Vec<u64> = totals.iter().map(|&t| t as u64).collect();
     Ok(categorical_image(&rgb, &totals64, opts, height, width))

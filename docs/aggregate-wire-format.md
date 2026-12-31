@@ -46,10 +46,15 @@ needs, so a client that only shades does not receive every category's count. The
 payload is `planes` planes of `height * width` values, each row-major, all 0 for an empty
 pixel. predominance has three: the totals, the totals minus the largest count (0 for a pure
 pixel) and the dominant category (the first with the largest count); its predominance
-shading equals that of the counts. entropy_count has two: the totals and the normalised
+shading equals that of the counts used for the summary. entropy_count has two: the totals and the normalised
 entropy as `floor(e * 4095 + 0.5)`. They take at most 256 categories, no delta filter, and
 `span` is that of the totals. On census frames of 5 categories, predominance is 64 to 75% of
 the count_cat bytes on the wire and entropy_count 70 to 88%.
+
+If a pixel's total exceeds 2^32 - 1, the encoder right-shifts all its category counts by
+the smallest number of bits that makes the total fit, keeping every nonzero count at
+least 1. Both summaries use the scaled counts for all planes, including the total. Sparse
+inputs add the contributions to each category before scaling. Other pixels are unchanged.
 
 color_sum is what count_cat shaded with datashader's default colour mixing needs: four uint32
 planes laid out like a summary's, the totals and the sums over the categories of the count
