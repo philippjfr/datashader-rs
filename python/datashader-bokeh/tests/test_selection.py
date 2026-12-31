@@ -419,6 +419,25 @@ def test_lasso_and_box_give_the_same_bitmask_in_both_modes(browser, sel_server, 
     assert srv["id"] == 2
 
 
+@pytest.mark.parametrize("mode", ["client", "server"])
+def test_geojson_selection_with_hole(browser, sel_server, mode):
+    pytest.importorskip("datashader_rs")
+    data = app_data()
+    x, y = data["x"], data["y"]
+    shell = [[-3, -3], [3, -3], [3, 3], [-3, 3], [-3, -3]]
+    hole = [[-2, -2], [0, -2], [0, 0], [-2, 0], [-2, -2]]
+    inside = (-3 <= x) & (x < 3) & (-3 <= y) & (y < 3)
+    excluded = (-2 <= x) & (x < 0) & (-2 <= y) & (y < 0)
+    pg = open_app(browser, sel_server, mode, "rs")
+    try:
+        result = pg.evaluate(SELECT_JS, {"type": "Polygon", "coordinates": [shell, hole]})
+        assert not pg.errors, pg.errors
+        assert excluded.any() and (inside & ~excluded).any()
+        np.testing.assert_array_equal(mask_of(result), inside & ~excluded)
+    finally:
+        pg.close()
+
+
 @pytest.mark.parametrize("impl", IMPLS)
 def test_nearest_rows_are_the_same_in_both_modes(browser, sel_server, impl):
     data = app_data()

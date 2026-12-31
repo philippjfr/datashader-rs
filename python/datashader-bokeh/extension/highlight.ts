@@ -1,12 +1,11 @@
 import {Aggregate, Selection, select} from "@holoviz/datashader-js"
 import type {DatashaderRenderer} from "./datashader_renderer"
-import type {LocalIndex} from "./row_queries"
+import type {Circle, LocalIndex, Polygon} from "./row_queries"
 
 type Range = {field: string, op: "range", values: [number | null, number | null], closed?: "both" | "left" | "right" | "neither"}
 type Members = {field: string, op: "in", values: (string | number)[]}
-type Polygon = {type: "Polygon", coordinates: number[][][]} | {type: "MultiPolygon", coordinates: number[][][][]}
 type Point = [number, number]
-type Shape = Polygon | {type: "Box", coordinates: [Point, Point]} | {type: "Circle", coordinates: Point, radius: number}
+type Shape = Polygon | {type: "Box", coordinates: [Point, Point]} | Circle
 export type Predicate = Range | Members | {field: string, y: string, op: "within", values: [Shape]}
 
 // A predicate on the displayed categories can be evaluated on bins, even when
@@ -49,10 +48,8 @@ export async function matching_rows(model: DatashaderRenderer, index: LocalIndex
       if (shape.type == "Box") {
         const [[x0, y0], [x1, y1]] = shape.coordinates
         intersect(await index.select({type: "rect", x0, x1, y0, y1}))
-      } else if (shape.type == "Circle") {
-        intersect(await index.radius(...shape.coordinates, shape.radius))
-      } else if (shape.type == "Polygon" || shape.type == "MultiPolygon") {
-        intersect(await index.within(shape.type == "Polygon" ? shape.coordinates : shape.coordinates.flat()))
+      } else if (shape.type == "Circle" || shape.type == "Polygon" || shape.type == "MultiPolygon") {
+        intersect(await index.select(shape, true))
       } else {
         throw new Error("Unsupported within shape")
       }

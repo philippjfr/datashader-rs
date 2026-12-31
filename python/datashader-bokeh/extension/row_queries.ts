@@ -7,8 +7,11 @@
 import {Selection} from "@holoviz/datashader-js"
 import type {Dict} from "@bokehjs/core/types"
 
-// A Bokeh select tool's geometry in data coordinates (SelectionGeometry.geometry).
-export type Geometry =
+export type Polygon = {type: "Polygon", coordinates: number[][][]} | {type: "MultiPolygon", coordinates: number[][][][]}
+export type Circle = {type: "Circle", coordinates: [number, number], radius: number, units?: "data" | "meters", projection?: "lonlat" | "mercator"}
+
+// A Bokeh select tool's geometry or a programmatic selection in data coordinates.
+export type Geometry = Polygon | Circle |
   {type: "rect", x0: number, x1: number, y0: number, y1: number} |
   {type: "poly", x: ArrayLike<number>, y: ArrayLike<number>}
 
@@ -27,6 +30,8 @@ type WasmPoints = {
   setY(src: ArrayLike<number>): void
   selectBox(xMin: number, xMax: number, yMin: number, yMax: number): Uint32Array
   selectRadius(x: number, y: number, radius: number): Uint32Array
+  selectRadiusMeters(lon: number, lat: number, meters: number, coordinates?: string): Uint32Array
+  selectGeometry(shape: Polygon, out?: Uint32Array, strict?: boolean): Uint32Array
   selectPolygon(coords: ArrayLike<number>, offsets?: number[], out?: Uint32Array, strict?: boolean): Uint32Array
   nearest(x: number, y: number, k: number, maxDist?: number): Uint32Array
 }
@@ -136,13 +141,16 @@ export class LocalIndex {
     }
   }
 
-  async select(geometry: Geometry): Promise<Selection> {
+  async select(geometry: Geometry, strict = false): Promise<Selection> {
     return this.with_points((pts) => {
       let words: Uint32Array
       if (geometry.type == "rect") {
         const {x0, x1, y0, y1} = geometry
         words = pts.selectBox(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1))
-      } else {
+      } else if (geometry.type == "Circle") {
+        words = geometry.units == "meters" ? pts.selectRadiusMeters(...geometry.coordinates, geometry.radius, geometry.projection)
+          : pts.selectRadius(...geometry.coordinates, geometry.radius)
+      } else if (geometry.type == "poly") {
         const {x, y} = geometry
         const coords = new Float64Array(2*x.length)
         for (let i = 0; i < x.length; i++) {
@@ -150,22 +158,9 @@ export class LocalIndex {
           coords[2*i + 1] = y[i]
         }
         words = pts.selectPolygon(coords)
+      } else {
+        words = pts.selectGeometry(geometry, undefined, strict)
       }
-      return Selection.fromWords(this.length, words)
-    })
-  }
-
-  async radius(x: number, y: number, radius: number): Promise<Selection> {
-    return this.with_points((pts) => Selection.fromWords(this.length, pts.selectRadius(x, y, radius)))
-  }
-
-  async within(rings: number[][][]): Promise<Selection> {
-    return this.with_points((pts) => {
-      const offsets = [0]
-      for (const ring of rings) {
-        offsets.push(offsets[offsets.length - 1] + ring.length)
-      }
-      const words = pts.selectPolygon(rings.flat(2), offsets, undefined, true)
       return Selection.fromWords(this.length, words)
     })
   }
@@ -241,5 +236,8 @@ export function plain_geometry(geometry: Geometry): Geometry {
     const {x0, x1, y0, y1} = geometry
     return {type: "rect", x0, x1, y0, y1}
   }
-  return {type: "poly", x: Array.from(geometry.x), y: Array.from(geometry.y)}
+  if (geometry.type == "poly") {
+    return {type: "poly", x: Array.from(geometry.x), y: Array.from(geometry.y)}
+  }
+  return geometry
 }

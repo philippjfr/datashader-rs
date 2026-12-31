@@ -1,5 +1,9 @@
 # Changelog
 
+## (unreleased)
+
+- Programmatic selections and `within` predicates take GeoJSON `Polygon` and `MultiPolygon` geometries with holes and `Circle` shapes, in client and server mode, and a `Circle` can have a great-circle radius in metres (`"units": "meters"`, with `"projection": "mercator"` for Web Mercator plots).
+
 ## 0.3.0 (2026-12-30)
 
 - HoloViews paths, contours, segments, spikes, polygons and graph edges above `server_threshold` now use datashader-rs to aggregate each viewport and the browser to shade it. Standalone plots keep the initial aggregate. Requires the line and polygon kernels in datashader-rs.

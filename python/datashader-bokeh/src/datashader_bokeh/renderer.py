@@ -40,7 +40,9 @@ from .selection import (
     MAX_VERTICES,
     _bools,
     _check_view,
+    _number,
     _selection_rows,
+    _valid_shape,
     check_cell_request,
     check_hover_request,
     check_selection_request,
@@ -74,39 +76,6 @@ SETS1TO3 = [
 ]  # fmt: skip
 
 log = logging.getLogger(__name__)
-
-
-def _number(value):
-    return isinstance(value, (int, float, np.integer, np.floating)) and math.isfinite(value)
-
-
-def _valid_shape(shape):
-    def point(pair):
-        return isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(_number, pair))
-
-    if not isinstance(shape, dict):
-        return False
-    kind, coords = shape.get("type"), shape.get("coordinates")
-    if not isinstance(coords, (list, tuple)) or not coords:
-        return False
-    if kind == "Box":
-        return len(coords) == 2 and all(map(point, coords))
-    if kind == "Circle":
-        radius = shape.get("radius")
-        return point(coords) and _number(radius) and radius >= 0
-    if kind not in ("Polygon", "MultiPolygon"):
-        return False
-    vertices = 0
-    for polygon in [coords] if kind == "Polygon" else coords:
-        if not isinstance(polygon, (list, tuple)) or not polygon:
-            return False
-        for ring in polygon:
-            if not isinstance(ring, (list, tuple)) or len(ring) < 3:
-                return False
-            vertices += len(ring)
-            if vertices > MAX_VERTICES or not all(map(point, ring)):
-                return False
-    return True
 
 
 def _validate_predicates(_renderer, predicates):
@@ -816,7 +785,8 @@ class DatashaderRenderer(Renderer):
         """Answers the browser's selection requests (server mode) with ``callback(request)``.
 
         ``request`` is checked first (see ``datashader_bokeh.selection.check_selection_request``):
-        ``{"id", "type": "polygon", "polygon"}`` with an ``(n, 2)`` vertex array, or
+        ``{"id", "type": "polygon", "polygon"}`` with a vertex array, a validated
+        ``Polygon``, ``MultiPolygon`` or ``Circle`` with ``coordinates``, or
         ``{"id", "type": "box", "x_range", "y_range"}``. ``callback`` returns the rows inside
         the geometry as a ``datashader_rs.Selection``, a boolean array or encoded bytes; they are
         combined with the current ``selection`` by the select tool's mode (append, intersect,
