@@ -205,7 +205,7 @@ new DatashaderLayer({
 });
 ```
 
-Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms, answers to older requests are dropped, and a frame's header id must match its request. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`.
+Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms, answers to older requests are dropped, and a frame's header id must match its request. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`. `AggregationService(lng, lat, columns, coordinates="lnglat")` projects the points the way the layer does, so its frames match the layer's own.
 
 ### With your own deck.gl: CDN bundles and layer modules
 
