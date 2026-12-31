@@ -301,6 +301,20 @@ def test_selections_return_input_rows(data, path):
         np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
 
 
+def test_selections_of_empty_or_invalid_shapes(path):
+    p = read_parquet(path)
+    pq = AggregationService.from_parquet(p)
+    before = p.groups_read
+    for req in ({"type": "MultiPolygon", "coordinates": []}, {"type": "polygon", "polygon": []}):
+        assert pq.select(req).count() == 0
+    assert p.groups_read == before
+    x0, x1, y0, y1 = p.extent
+    far = [x1 + 10 * (x1 - x0), y1 + 10 * (y1 - y0)]
+    for center, radius in [(far, -5.0), (far, float("nan")), ([float("inf"), 0.0], 1.0)]:
+        with pytest.raises(ValueError, match="radius"):
+            pq.select({"type": "Circle", "coordinates": center, "radius": radius})
+
+
 def test_index_answers_like_the_spatial_index(data, path):
     x, y, _, _ = data
     p = read_parquet(path)

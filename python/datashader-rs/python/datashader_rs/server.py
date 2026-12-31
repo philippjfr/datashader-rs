@@ -11,10 +11,12 @@ backend; ``"cpu"`` is the Rust core on rayon, ``"gpu"`` the native wgpu host of
 from __future__ import annotations
 
 import inspect
+import math
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -435,8 +437,15 @@ def _spatial_query(shape, *, strict):
             )
         if units != "data":
             raise ValueError(f"unknown radius units {units!r}")
+        # Checked here rather than by the index, which a file-backed service never calls
+        # when no row group meets the circle.
+        if not (all(isinstance(v, Real) and math.isfinite(v) for v in (cx, cy, r)) and r >= 0):
+            raise ValueError("circle needs a finite center and a finite radius >= 0")
         return (lambda index: index.select_radius(cx, cy, r)), lambda: ((cx - r, cx + r), (cy - r, cy + r))
-    if kind in ("polygon", "multipolygon", "Polygon", "MultiPolygon"):
+    if kind in ("Polygon", "MultiPolygon") and "polygon" not in shape:
+        # Read as GeoJSON, so positions may carry elevation.
+        polygon = {"type": kind, "coordinates": shape["coordinates"]}
+    elif kind in ("polygon", "multipolygon", "Polygon", "MultiPolygon"):
         polygon = shape["polygon"] if "polygon" in shape else shape["coordinates"]
     elif kind in ("Feature", "FeatureCollection"):
         polygon = shape

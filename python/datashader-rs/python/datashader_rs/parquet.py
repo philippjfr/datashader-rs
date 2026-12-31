@@ -601,6 +601,9 @@ class RowGroupIndex:
     def rows_query(self, x_range, y_range, query) -> np.ndarray:
         """Sorted file rows that ``query(SpatialIndex)`` selects among the points of the row
         groups that meet the box, which must hold every point the query can select."""
+        if not (x_range[0] <= x_range[1] and y_range[0] <= y_range[1]):
+            # An empty shape's bounds are inverted; groups_box would sort them into everything.
+            return np.empty(0, np.int64)
         groups = self.points.groups_box(x_range, y_range)
         p, out = self.points, []
         for batch in p.batches(groups, self.batch_rows):

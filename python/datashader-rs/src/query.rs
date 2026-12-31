@@ -104,7 +104,8 @@ fn column_names(q: &Bound<'_, PyAny>, out: &mut Vec<String>, depth: usize) -> Py
 fn polygon(d: &Bound<'_, PyDict>, v: &Bound<'_, PyAny>) -> PyResult<Polygon> {
     // A flat list of interleaved coordinates with optional ring offsets, as datashader-js
     // takes it, or the nested rings SpatialIndex.select_polygon takes.
-    if v.is_instance_of::<pyo3::types::PyBytes>() {
+    if v.is_instance_of::<pyo3::types::PyBytes>() || v.is_instance_of::<pyo3::types::PyByteArray>()
+    {
         return parse_polygon(v);
     }
     if let Ok(coords) = v.extract::<Vec<f64>>() {
@@ -160,11 +161,13 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
         return Ok(Query::Within(Shape::Radius(c)));
     }
     if let Some(v) = d.get_item("radiusMeters")?.or(d.get_item("radius_meters")?) {
-        let [lon, lat, r] = v.extract::<[f64; 3]>()?;
-        let coordinates = d
-            .get_item("coordinates")?
-            .map(|v| v.extract::<String>())
-            .transpose()?;
+        let [lon, lat, r] = v
+            .extract::<[f64; 3]>()
+            .map_err(|_| PyValueError::new_err("\"radiusMeters\" takes [lon, lat, meters]"))?;
+        let coordinates = match d.get_item("coordinates")? {
+            Some(c) if !c.is_none() => Some(c.extract::<String>()?),
+            _ => None,
+        };
         let cap = Haversine::new(
             lon,
             lat,

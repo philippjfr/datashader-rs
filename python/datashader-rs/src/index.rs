@@ -7,7 +7,7 @@ use datashader_core::{Float, GridIndex};
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyString};
 
 use crate::value_error;
 
@@ -108,6 +108,9 @@ pub(crate) fn parse_polygon(obj: &Bound<'_, PyAny>) -> PyResult<Polygon> {
     if let Ok(bytes) = obj.cast::<PyBytes>() {
         return Polygon::from_wkb(bytes.as_bytes()).map_err(value_error);
     }
+    if let Ok(bytes) = obj.cast::<PyByteArray>() {
+        return Polygon::from_wkb(&bytes.to_vec()).map_err(value_error);
+    }
     if let Ok(s) = obj.cast::<PyString>() {
         let text = s.to_str()?.trim_start();
         return if text.starts_with('{') {
@@ -187,10 +190,14 @@ fn geojson_polygon(coords: Bound<'_, PyAny>, out: &mut Vec<Vec<[f64; 2]>>) -> Py
     for ring in coords.try_iter().map_err(|_| not_geojson())? {
         // Positions may carry a third or fourth ordinate, which the selection ignores.
         let positions: Vec<Vec<f64>> = ring?.extract().map_err(|_| not_geojson())?;
+        // Same rules as datashader-core's GeoJSON reader: three or more finite vertices.
+        if positions.len() < 3 {
+            return Err(not_geojson());
+        }
         let ring = positions
             .iter()
             .map(|p| match p[..] {
-                [x, y, ..] => Ok([x, y]),
+                [x, y, ..] if x.is_finite() && y.is_finite() => Ok([x, y]),
                 _ => Err(not_geojson()),
             })
             .collect::<PyResult<_>>()?;

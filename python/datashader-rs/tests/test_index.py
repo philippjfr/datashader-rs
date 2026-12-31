@@ -154,6 +154,19 @@ def test_polygon_encodings_match_shapely(multi):
     for bad in (polygon.wkb[:-1], polygon.wkb + b"!", shapely.Point(2, 3), {"type": "Feature", "geometry": None}):
         with pytest.raises(ValueError):
             idx.select_polygon(bad)
+    np.testing.assert_array_equal(mask(idx.select_polygon(bytearray(polygon.wkb)), len(x)), expected)
+    np.testing.assert_array_equal(query({"polygon": bytearray(polygon.wkb)}, index=idx).to_bools(), expected)
+
+
+@pytest.mark.parametrize("as_string", [False, True])
+def test_geojson_dicts_and_strings_reject_the_same_rings(as_string):
+    import json
+
+    idx = SpatialIndex(np.array([0.5]), np.array([0.5]))
+    for coords in ([[[0, 0], [1, 1]]], [[[0, 0], [1, 0], [float("nan"), 1]]], [[[0, 0], [1, 0], [0]]]):
+        geo = {"type": "Polygon", "coordinates": coords}
+        with pytest.raises(ValueError):
+            idx.select_polygon(json.dumps(geo) if as_string else geo)
 
 
 @pytest.mark.parametrize("coordinates", ["lonlat", "mercator"])
@@ -175,11 +188,47 @@ def test_radius_meters(coordinates):
         np.testing.assert_array_equal(mask(got, len(x)), expected)
         expr = {"radiusMeters": [a, b, 60000], "coordinates": coordinates}
         np.testing.assert_array_equal(query(expr, index=idx).to_bools(), expected)
+    assert query(
+        {"radiusMeters": [0, 0, 60000], "coordinates": None}, index=SpatialIndex(lon, lat)
+    ).to_indices().tolist() == [2]
     for args in [(0, 91, 1), (181, 0, 1), (0, 0, -1), (0, 0, np.inf)]:
         with pytest.raises(ValueError):
             idx.select_radius_meters(*args)
+    with pytest.raises(ValueError, match="radiusMeters"):
+        query({"radiusMeters": [0, 60, 60000, "mercator"]}, index=idx)
     with pytest.raises(ValueError, match="coordinates"):
         idx.select_radius_meters(0, 0, 1, coordinates="unknown")
+
+
+@pytest.mark.parametrize("coordinates", ["lonlat", "mercator"])
+def test_radius_meters_random_global_points(coordinates):
+    rng = np.random.default_rng(7)
+    lon = rng.uniform(-180, 180, 20_000)
+    lat = np.degrees(np.arcsin(rng.uniform(-1, 1, 20_000)))
+    x, y = lon, lat
+    if coordinates == "mercator":
+        x = np.radians(lon) * 6378137
+        y = np.arcsinh(np.tan(np.radians(lat))) * 6378137
+    idx = SpatialIndex(x, y)
+    p1 = np.radians(lat)
+    for a, b, meters in [
+        (0, 0, 2e6),
+        (180, 60, 1.5e6),
+        (-179, -80, 3e6),
+        (30, 89.8, 1e6),
+        (0, -90, 2.5e6),
+        (90, 10, 1.9e7),
+    ]:
+        # Spherical law of cosines, clipped before arccos; points within a metre of the
+        # boundary are left out, where its rounding differs from the index's haversine.
+        p2 = np.radians(b)
+        c = np.sin(p1) * np.sin(p2) + np.cos(p1) * np.cos(p2) * np.cos(np.radians(lon - a))
+        d = 6371008.8 * np.arccos(np.clip(c, -1, 1))
+        got = mask(idx.select_radius_meters(a, b, meters, coordinates=coordinates), len(x))
+        sure = np.abs(d - meters) > 1
+        assert sure.sum() > 19_000
+        np.testing.assert_array_equal(got[sure], (d <= meters)[sure])
+        assert got.any()
 
 
 def test_hilbert_geometry():
