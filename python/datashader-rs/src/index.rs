@@ -221,6 +221,33 @@ fn rings(obj: &Bound<'_, PyAny>, depth: usize, out: &mut Vec<Vec<[f64; 2]>>) -> 
     Ok(())
 }
 
+fn range(r: Option<Rect>) -> ((f64, f64), (f64, f64)) {
+    let inf = f64::INFINITY;
+    r.map_or(((-inf, inf), (-inf, inf)), |r| ((r.x0, r.x1), (r.y0, r.y1)))
+}
+
+/// ``(x_range, y_range)`` of a polygon in any form ``select_polygon`` takes, so file-backed
+/// services can read only the row groups that may hold its points.
+#[pyfunction]
+pub(crate) fn _polygon_bounds(polygon: &Bound<'_, PyAny>) -> PyResult<((f64, f64), (f64, f64))> {
+    Ok(range(parse_polygon(polygon)?.bounds()))
+}
+
+/// ``(x_range, y_range)`` that can hold the points of ``select_radius_meters``; longitude
+/// is unbounded, as the data may wrap around the world.
+#[pyfunction]
+#[pyo3(signature = (lon, lat, meters, *, coordinates="lonlat"))]
+pub(crate) fn _radius_meters_bounds(
+    lon: f64,
+    lat: f64,
+    meters: f64,
+    coordinates: &str,
+) -> PyResult<((f64, f64), (f64, f64))> {
+    let cap = Haversine::new(lon, lat, meters, coordinates.parse().map_err(value_error)?)
+        .map_err(value_error)?;
+    Ok(range(cap.bounds()))
+}
+
 #[pymethods]
 impl SpatialIndex {
     /// Builds the index; ``cells`` sets the number of grid cells (default one per 8 points).

@@ -288,6 +288,17 @@ def test_selections_return_input_rows(data, path):
         a, b = mem.select(req), pq.select(req)
         assert len(b.to_indices()) > 0
         np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
+    holed = [star.tolist(), ([cx, cy] + 0.4 * (star - [cx, cy])).tolist()]
+    lon, lat = np.degrees(cx / 6378137), np.degrees(np.arctan(np.sinh(cy / 6378137)))
+    for req in (
+        {"type": "Polygon", "coordinates": holed},
+        {"type": "Feature", "geometry": {"type": "MultiPolygon", "coordinates": [holed, [(star + 6e5).tolist()]]}},
+        {"type": "Circle", "coordinates": [cx, cy], "radius": 2e5},
+        {"type": "Circle", "coordinates": [lon, lat], "radius": 2e5, "units": "meters", "projection": "mercator"},
+    ):
+        a, b = mem.select(req), pq.select(req)
+        assert len(b.to_indices()) > 0, req["type"]
+        np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
 
 
 def test_index_answers_like_the_spatial_index(data, path):

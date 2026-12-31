@@ -38,6 +38,7 @@ from ._native import (
     _parquet_codes,
     _parquet_floats,
     _parquet_layout,
+    _polygon_bounds,
     mixing,
     partitions,
     server_cell_counts,
@@ -52,6 +53,7 @@ from .server import (
     _offsets,
     _parse_cell_request,
     _pixel_request,
+    _spatial_query,
     _summarize,
     _view_box,
 )
@@ -596,17 +598,21 @@ class RowGroupIndex:
         """The rows inside the box as a uint64 bitmask over every file row."""
         return np.asarray(Selection.from_indices(len(self), self.rows_box(x_range, y_range)).words)
 
-    def rows_polygon(self, polygon) -> np.ndarray:
-        """Sorted file rows inside a polygon (``SpatialIndex.select_polygon``'s argument)."""
-        flat = _vertices(polygon)
-        groups = self.points.groups_box((flat[:, 0].min(), flat[:, 0].max()), (flat[:, 1].min(), flat[:, 1].max()))
+    def rows_query(self, x_range, y_range, query) -> np.ndarray:
+        """Sorted file rows that ``query(SpatialIndex)`` selects among the points of the row
+        groups that meet the box, which must hold every point the query can select."""
+        groups = self.points.groups_box(x_range, y_range)
         p, out = self.points, []
         for batch in p.batches(groups, self.batch_rows):
             xs, ys = p.read(p.x_name, batch), p.read(p.y_name, batch)
-            words = SpatialIndex(xs, ys).select_polygon(polygon)
-            hit = np.asarray(Selection.from_words(len(xs), words).to_indices(), np.int64)
+            hit = np.asarray(Selection.from_words(len(xs), query(SpatialIndex(xs, ys))).to_indices(), np.int64)
             out.append(self._batch_file_rows(batch, hit))
         return np.concatenate(out) if out else np.empty(0, np.int64)
+
+    def rows_polygon(self, polygon) -> np.ndarray:
+        """Sorted file rows inside a polygon (``SpatialIndex.select_polygon``'s argument)."""
+        x_range, y_range = _polygon_bounds(polygon)
+        return self.rows_query(x_range, y_range, lambda index: index.select_polygon(polygon))
 
     def nearest(self, x: float, y: float, k: int = 1, max_dist: float | None = None) -> np.ndarray:
         """The file rows of the ``k`` points nearest to ``(x, y)`` within ``max_dist``,
@@ -635,16 +641,6 @@ class RowGroupIndex:
             top = np.lexsort((best_r, best_d))[:k]
             best_d, best_r = best_d[top], best_r[top]
         return best_r
-
-
-def _vertices(polygon) -> np.ndarray:
-    """Every vertex of a polygon given as an ``(n, 2)`` array, a list of rings or a list of
-    polygons, as one ``(n, 2)`` array."""
-    try:
-        arr = np.asarray(polygon, dtype=np.float64)
-    except ValueError:
-        return np.concatenate([_vertices(part) for part in polygon])
-    return arr.reshape(-1, 2)
 
 
 def _combine(reduction: str, acc, part):
@@ -865,14 +861,13 @@ class ParquetAggregationService(AggregationService):
         return super()._build_pyramid(key)
 
     def select(self, request: Mapping[str, Any]) -> Selection:
-        """The input rows inside a polygon or box (see `AggregationService.select`)."""
-        kind = request.get("type")
-        if kind == "polygon":
-            rows = self._index.rows_polygon(np.asarray(request["polygon"], dtype=np.float64))
-        elif kind == "box":
+        """The input rows inside a shape (see `AggregationService.select`), reading only the
+        row groups that meet its bounds."""
+        if request.get("type") == "box":
             rows = self._index.rows_box(tuple(request["x_range"]), tuple(request["y_range"]))
         else:
-            raise ValueError(f"unknown selection type {kind!r}, expected 'polygon' or 'box'")
+            query, bounds = _spatial_query(request, strict=False)
+            rows = np.sort(self._index.rows_query(*bounds(), query))
         return Selection.from_indices(len(self), self.points.original_rows(rows))
 
     def cell_counts(self, request: Mapping[str, Any]) -> list[int]:

@@ -25,6 +25,8 @@ from ._native import (
     Pyramid,
     Selection,
     SpatialIndex,
+    _polygon_bounds,
+    _radius_meters_bounds,
     color_sum,
     decode_aggregate,
     encode_aggregate,
@@ -399,6 +401,48 @@ class AggregateRequest:
             codec=codec if codec in CODECS else None,
             codecs=codecs,
         )
+
+
+def _spatial_query(shape, *, strict):
+    """A selection shape as ``(query, bounds)``: ``query(index)`` returns the bitmask of a
+    ``SpatialIndex`` or ``HilbertIndex``, and ``bounds()`` an ``(x_range, y_range)`` holding
+    every point it can select.
+
+    Shapes are the select tools' ``{"type": "polygon", "polygon"}`` and ``{"type": "box",
+    "x_range", "y_range"}``, the GeoJSON-like ``Box``, ``Circle``, ``Polygon`` and
+    ``MultiPolygon`` of ``within`` predicates, and GeoJSON ``Feature`` and
+    ``FeatureCollection``. ``strict`` leaves out points on polygon edges.
+    """
+    kind = shape.get("type")
+    if kind in ("box", "Box"):
+        if "coordinates" in shape:
+            (x0, y0), (x1, y1) = shape["coordinates"]
+            x_range, y_range = (min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1))
+        else:
+            x_range, y_range = tuple(shape["x_range"]), tuple(shape["y_range"])
+        return (lambda index: index.select_box(x_range, y_range)), lambda: (x_range, y_range)
+    if kind in ("Circle", "circle", "radius"):
+        center = shape.get("center", shape.get("coordinates"))
+        if center is None or "radius" not in shape:
+            raise ValueError("a circle needs a center and radius")
+        (cx, cy), r = center, shape["radius"]
+        units = shape.get("units", "data")
+        if units == "meters":
+            coordinates = shape.get("projection", "lonlat")
+            return (
+                lambda index: index.select_radius_meters(cx, cy, r, coordinates=coordinates),
+                lambda: _radius_meters_bounds(cx, cy, r, coordinates=coordinates),
+            )
+        if units != "data":
+            raise ValueError(f"unknown radius units {units!r}")
+        return (lambda index: index.select_radius(cx, cy, r)), lambda: ((cx - r, cx + r), (cy - r, cy + r))
+    if kind in ("polygon", "multipolygon", "Polygon", "MultiPolygon"):
+        polygon = shape["polygon"] if "polygon" in shape else shape["coordinates"]
+    elif kind in ("Feature", "FeatureCollection"):
+        polygon = shape
+    else:
+        raise ValueError(f"unknown selection type {kind!r}")
+    return (lambda index: index.select_polygon(polygon, strict=strict)), lambda: _polygon_bounds(polygon)
 
 
 class AggregationService:
@@ -849,34 +893,8 @@ class AggregationService:
         return self._select_shape(request, strict=False)
 
     def _select_shape(self, shape, *, strict):
-        kind = shape.get("type")
-        if kind in ("box", "Box"):
-            if "coordinates" in shape:
-                (x0, y0), (x1, y1) = shape["coordinates"]
-                words = self.index.select_box((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
-            else:
-                words = self.index.select_box(tuple(shape["x_range"]), tuple(shape["y_range"]))
-        elif kind in ("Circle", "circle", "radius"):
-            center = shape.get("center", shape.get("coordinates"))
-            if center is None or "radius" not in shape:
-                raise ValueError("a circle needs a center and radius")
-            units = shape.get("units", "data")
-            if units == "meters":
-                words = self.index.select_radius_meters(
-                    *center, shape["radius"], coordinates=shape.get("projection", "lonlat")
-                )
-            elif units == "data":
-                words = self.index.select_radius(*center, shape["radius"])
-            else:
-                raise ValueError(f"unknown radius units {units!r}")
-        elif kind in ("polygon", "multipolygon", "Polygon", "MultiPolygon"):
-            polygon = shape["polygon"] if "polygon" in shape else shape["coordinates"]
-            words = self.index.select_polygon(polygon, strict=strict)
-        elif kind in ("Feature", "FeatureCollection"):
-            words = self.index.select_polygon(shape, strict=strict)
-        else:
-            raise ValueError(f"unknown selection type {kind!r}")
-        return Selection.from_words(len(self), words)
+        query, _ = _spatial_query(shape, strict=strict)
+        return Selection.from_words(len(self), query(self.index))
 
     def select_predicates(self, predicates, *, x="x", y="y") -> Selection:
         """Intersect range, membership and spatial predicates on resident columns.

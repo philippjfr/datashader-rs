@@ -377,6 +377,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<parquet::PyramidBuilder>()?;
     m.add_class::<selection::Selection>()?;
     m.add_class::<index::SpatialIndex>()?;
+    m.add_function(wrap_pyfunction!(index::_polygon_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(index::_radius_meters_bounds, m)?)?;
     m.add_class::<hilbert::HilbertIndex>()?;
     m.add_function(wrap_pyfunction!(hilbert::partitions, m)?)?;
     m.add_class::<order::RowOrder>()?;
