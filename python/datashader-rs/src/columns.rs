@@ -45,71 +45,50 @@ impl<'py> Column<'py> {
         }
     }
 
-    fn contiguous(&self) -> bool {
+    pub(crate) fn borrow_slice(&self) -> PyResult<FloatSlice<'_>> {
         match self {
-            Self::F32(a) => a.is_contiguous(),
-            Self::F64(a) => a.is_contiguous(),
+            Self::F32(a) => a.as_slice().map(FloatSlice::F32),
+            Self::F64(a) => a.as_slice().map(FloatSlice::F64),
         }
+        .map_err(|_| PyTypeError::new_err("arrays must be contiguous"))
     }
 }
 
-/// Float columns as slices of one type: float32 when every column is float32, so float32
-/// data (an Arrow column, say) is aggregated in place, and float64 otherwise, converting
-/// only the float32 columns.
-pub(crate) enum Floats<'a> {
-    F32(Vec<&'a [f32]>),
-    F64(Vec<Cow<'a, [f64]>>),
+pub(crate) enum FloatSlice<'a> {
+    F32(&'a [f32]),
+    F64(&'a [f64]),
 }
 
-pub(crate) fn floats<'a>(cols: &'a [Option<&'a Column<'_>>]) -> PyResult<Floats<'a>> {
-    for c in cols.iter().flatten() {
-        if !c.contiguous() {
-            return Err(PyTypeError::new_err("arrays must be contiguous"));
+impl<'a> FloatSlice<'a> {
+    pub(crate) fn widen(self) -> Cow<'a, [f64]> {
+        match self {
+            Self::F32(s) => Cow::Owned(s.iter().map(|&v| f64::from(v)).collect()),
+            Self::F64(s) => Cow::Borrowed(s),
         }
     }
-    let all_f32 = cols.iter().flatten().all(|c| matches!(c, Column::F32(_)));
-    Ok(if all_f32 {
-        Floats::F32(
-            cols.iter()
-                .flatten()
-                .map(|c| match c {
-                    Column::F32(a) => a.as_slice().map_err(Into::into),
-                    Column::F64(_) => unreachable!(),
-                })
-                .collect::<PyResult<_>>()?,
-        )
-    } else {
-        Floats::F64(
-            cols.iter()
-                .flatten()
-                .map(|c| -> PyResult<_> {
-                    Ok(match c {
-                        Column::F64(a) => Cow::Borrowed(a.as_slice()?),
-                        Column::F32(a) => {
-                            Cow::Owned(a.as_slice()?.iter().map(|&v| v as f64).collect())
-                        }
-                    })
-                })
-                .collect::<PyResult<_>>()?,
-        )
-    })
 }
 
 /// Runs `$body` with `$x`, `$y` and `$v` (an `Option` of values) bound to slices of one
 /// float type, from the `Column` arguments `$cx`, `$cy` and `$cv`.
 macro_rules! with_floats {
     (($cx:expr, $cy:expr, $cv:expr), |$x:ident, $y:ident, $v:ident| $body:expr) => {{
-        let cols = [Some($cx), Some($cy), $cv];
-        let has_values = cols[2].is_some();
-        match $crate::columns::floats(&cols)? {
-            $crate::columns::Floats::F32(s) => {
-                let ($x, $y) = (s[0], s[1]);
-                let $v = has_values.then(|| s[2]);
+        use $crate::columns::{Column, FloatSlice};
+        // Reject a strided column before widening any of the others.
+        let x = Column::borrow_slice($cx)?;
+        let y = Column::borrow_slice($cy)?;
+        let v = $cv.map(Column::borrow_slice).transpose()?;
+        match (x, y, v) {
+            (FloatSlice::F32($x), FloatSlice::F32($y), Some(FloatSlice::F32(v))) => {
+                let $v = Some(v);
                 $body
             }
-            $crate::columns::Floats::F64(s) => {
-                let ($x, $y) = (&*s[0], &*s[1]);
-                let $v = has_values.then(|| &*s[2]);
+            (FloatSlice::F32($x), FloatSlice::F32($y), None) => {
+                let $v: Option<&[f32]> = None;
+                $body
+            }
+            (x, y, v) => {
+                let (x, y, v) = (x.widen(), y.widen(), v.map(FloatSlice::widen));
+                let ($x, $y, $v) = (&*x, &*y, v.as_deref());
                 $body
             }
         }

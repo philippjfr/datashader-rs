@@ -363,17 +363,55 @@ pub fn summary_of_cells(
     check_ncat(ncat)?;
     parts.check(cells)?;
     let mut fold = Fold::new(kind, cells, ncat)?;
-    if kind == SummaryKind::Entropy {
+    let mut overflow = Vec::new();
+    // Entropy needs the totals up front. Predominance only needs to check
+    // for overflow when the shards together represent more than u32::MAX rows.
+    if kind == SummaryKind::Entropy
+        || parts.counts.iter().copied().map(u64::from).sum::<u64>() > u64::from(u32::MAX)
+    {
         for (&c, &v) in parts.cells.iter().zip(&parts.counts) {
-            fold.out[c as usize] += v;
+            let total = &mut fold.out[c as usize];
+            if let Some(sum) = total.checked_add(v) {
+                *total = sum;
+            } else {
+                if overflow.is_empty() {
+                    overflow.resize(cells, false);
+                }
+                overflow[c as usize] = true;
+            }
+        }
+        if kind == SummaryKind::Predominance {
+            fold.out[..cells].fill(0);
         }
     }
-    for k in 0..ncat {
-        let (a, b) = (parts.starts[k] as usize, parts.starts[k + 1] as usize);
-        for j in a..b {
-            fold.add(parts.cells[j] as usize, parts.counts[j]);
+    let mut entries = Vec::new();
+    for (k, range) in parts.starts.windows(2).enumerate() {
+        for j in range[0] as usize..range[1] as usize {
+            let cell = parts.cells[j] as usize;
+            if !overflow.is_empty() && overflow[cell] {
+                entries.push((cell, k, parts.counts[j]));
+            } else {
+                fold.add(cell, parts.counts[j]);
+            }
         }
         fold.close(k);
     }
-    Ok(fold.finish())
+    let mut out = fold.finish();
+    if entries.is_empty() {
+        return Ok(out);
+    }
+    // Merge shards in u64 before shifting, only for the overflowing pixels.
+    entries.sort_unstable_by_key(|&(cell, _, _)| cell);
+    let mut counts = vec![0u64; parts.ncat()];
+    for pixel in entries.chunk_by(|a, b| a.0 == b.0) {
+        counts.fill(0);
+        for &(_, k, v) in pixel {
+            counts[k] += u64::from(v);
+        }
+        let values = kind.scaled_cell(&mut counts);
+        for p in 0..kind.planes() {
+            out[p * cells + pixel[0].0] = values[p];
+        }
+    }
+    Ok(out)
 }

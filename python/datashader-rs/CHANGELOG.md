@@ -2,8 +2,10 @@
 
 datashader-rs on PyPI.
 
-## (unreleased)
+## Unreleased
 
+- `summary` scales category counts together when a pixel total exceeds `uint32`, keeping nonzero counts at least 1.
+- `tf.shade` on categorical aggregates rejects non-finite `color_baseline` values; shading with a fractional `color_baseline` (either sign) can differ by one channel LSB from 0.3.0.
 - `SpatialIndex.select_polygon`, `HilbertIndex.select_polygon` and `query`'s `polygon` and new `geometry` parts take GeoJSON dicts and strings (`Polygon`, `MultiPolygon`, `Feature`, `FeatureCollection`), WKT, WKB `bytes` or `bytearray` and shapely geometries (through `.wkb`, without importing shapely).
 - `select_radius_meters(lon, lat, meters, coordinates="lonlat")` on both indexes and `{"radiusMeters": [lon, lat, meters]}` in `query`: a great-circle radius on lon/lat or Web Mercator (`"mercator"`) points.
 - `AggregationService.select` takes the same shapes as `select_predicates`' `within` (`Box`, `Circle`, `Polygon`, `MultiPolygon`), GeoJSON features and a `Circle` with `"units": "meters"`, besides the select tools' `polygon` and `box`. The Parquet-backed service takes them too and reads only the row groups that meet the shape's bounds.

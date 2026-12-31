@@ -1,6 +1,6 @@
 # Changelog
 
-## (unreleased)
+## Unreleased
 
 - `Points.selectGeometry(shape)` selects by GeoJSON, WKT or WKB polygons with holes on every backend (WebGPU runs the parsed rings through the multi-ring polygon kernel), and `Points.selectRadiusMeters(lon, lat, meters, coordinates)` by a great-circle radius on the WASM and worker backends. `query` takes them as `{geometry}` and `{radiusMeters, coordinates}`.
 - `DatashaderLayer.select` takes GeoJSON `Polygon` and `MultiPolygon` geometries, so a selection can have holes.
