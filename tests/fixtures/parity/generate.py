@@ -1051,6 +1051,12 @@ def geo_files(committed=False):
         "cases": [],
     }
     w, h = GEO_SIZE
+    # Like the datasets, the metre ranges of views given in degrees go through the platform's
+    # tan and log, which can round one ulp apart: --check uses the committed ones.
+    before = {}
+    if committed:
+        for c in json.loads((HERE / "geo" / "manifest.json").read_text())["cases"]:
+            before[c["id"].rsplit("-", 1)[0]] = c
     for name, spec in GEO_DATASETS.items():
         data = load_committed_geo(name) if committed else make_geo_dataset(spec)
         cols = {}
@@ -1067,6 +1073,11 @@ def geo_files(committed=False):
             )
             if name != "global":
                 assert lost > 0, (name, label)
+            old = before.get(f"geo-{name}-{label}")
+            if old is not None:
+                cxr, cyr = tuple(old["mercator"]["x_range"]), tuple(old["mercator"]["y_range"])
+                np.testing.assert_allclose(cxr + cyr, mxr + myr, rtol=1e-15, atol=0)
+                mxr, myr, lost = cxr, cyr, old["float32_offset_cells_differ"]
             for agg in GEO_REDUCTIONS:
                 cid = f"geo-{name}-{label}-{agg}"
                 arr = geo_expected(data, mxr, myr, agg)
