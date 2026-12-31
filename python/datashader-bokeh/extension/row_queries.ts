@@ -90,7 +90,7 @@ export class LocalIndex {
       try {
         const mod: WasmModule | null = await wasmModule()
         if (mod == null) {
-          throw new Error("Row queries require datashader-wasm")
+          throw new Error("Row queries require datashader-wasm (module not registered or failed to load; see console)")
         }
         if (this.building !== promise) {
           return null

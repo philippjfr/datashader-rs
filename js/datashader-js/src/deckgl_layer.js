@@ -891,12 +891,31 @@ class SelectionGestures {
     const mod = event.ctrlKey || event.metaKey;
     // Bokeh's select tools: shift appends, ctrl intersects, both subtract.
     const mode = event.shiftKey && mod ? 'subtract' : mod ? 'intersect' : event.shiftKey ? 'append' : props.selectionMode;
+    // Suppress compat mousedown so basemaps (e.g. MapLibre's shift+drag box zoom) do not arm,
+    // without stopping propagation so deck.gl still gets pointerdown, pointerup and click.
+    event.preventDefault();
+    /** @type {HTMLElement | null} */ (event.target)?.focus?.({ preventScroll: true });
     this.pending = { id: event.pointerId, canvas, down: event, kind: props.selectionTool, mode, points: [this.point(event, canvas)] };
+  }
+
+  _cancel() {
+    const p = this.pending;
+    const a = this.active;
+    this.pending = null;
+    this.active = null;
+    if (p != null) p.down.target?.dispatchEvent?.(new PointerEvent('pointercancel', p.down));
+    else a?.down.target?.releasePointerCapture?.(a.id);
+    this.layer()?.setState({ gesture: null });
   }
 
   onMove(event) {
     const a = this.active ?? this.pending;
     if (a == null || event.pointerId !== a.id) return;
+    // Drop a stale gesture if the browser lost its pointerup (e.g. context menu or window blur).
+    if (event.buttons != null && (event.buttons & 1) === 0) {
+      this._cancel();
+      return;
+    }
     // Hold moves back while pending so deck.gl's pan recognizer (1 px threshold) does not start
     // panning before the drag threshold is reached.
     this.stop(event);
@@ -945,9 +964,7 @@ class SelectionGestures {
     const t = /** @type {HTMLElement | null} */ (event.target);
     if (t != null && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if (this.active != null || this.pending != null) {
-      this.pending = null;
-      this.active = null;
-      this.layer()?.setState({ gesture: null });
+      this._cancel();
       return;
     }
     const layer = this.layer();

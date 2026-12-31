@@ -644,13 +644,19 @@ def test_client_selection_gestures(page, backend, points, tool):
 
 @pytest.mark.parametrize(("tool", "jitter"), [("box", 0), ("lasso", 1)])
 def test_select_tool_preserves_click_and_picking(page, tool, jitter):
-    """A click on another layer still picks it (even with small pointer jitter), and slow drags
-    do not pan the map before taking over."""
+    """A click on another layer still picks it (even with small pointer jitter), slow drags do not
+    pan the map before taking over, and compat mousedown is suppressed so basemaps (e.g. MapLibre's
+    shift+drag box zoom) do not arm."""
     make_deck(page, f"{{backend: 'cpu', selectionTool: '{tool}'}}")
     page.evaluate(
         """async () => {
           const {ScatterplotLayer} = await import('@deck.gl/layers');
           window.clicks = [];
+          window.mapMousedowns = 0;
+          window.mapClicks = 0;
+          const el = document.querySelector('#map');
+          el.addEventListener('mousedown', () => window.mapMousedowns++, true);
+          el.addEventListener('click', () => window.mapClicks++);
           const marker = new ScatterplotLayer({id: 'marker', pickable: true, radiusUnits: 'pixels',
             data: [{position: [-73.95, 40.72]}], getRadius: 20});
           dk.setProps({layers: [new T.DatashaderLayer(layerProps), marker],
@@ -659,10 +665,12 @@ def test_select_tool_preserves_click_and_picking(page, tool, jitter):
         }"""
     )
     view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
-    # A slow 1px diagonal buildup before dragging must not pan the map.
-    drag(page, [(300, 200), (301, 201), (302, 202), *LASSO[1:]])
+    # A slow 1px diagonal buildup before dragging (with Shift held) must not pan or fire mousedown.
+    drag(page, [(300, 200), (301, 201), (302, 202), *LASSO[1:]], modifiers=["Shift"])
     last_selection(page)
     assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
+    assert page.evaluate("mapMousedowns") == 0
+    map_clicks_before = page.evaluate("mapClicks")
     page.mouse.move(400, 300)
     page.mouse.down()
     if jitter:
@@ -670,26 +678,66 @@ def test_select_tool_preserves_click_and_picking(page, tool, jitter):
     page.mouse.up()
     page.wait_for_function("() => clicks.length > 0", timeout=3000)
     assert page.evaluate("clicks") == ["marker"]
+    assert page.evaluate("mapClicks") == map_clicks_before + 1
+    assert page.evaluate("mapMousedowns") == 0
     assert page.evaluate("selected.length") == 1
     assert page.errors == []
 
 
 def test_escape_is_scoped_to_deck(page):
-    """Escape outside the deck or in an input leaves the selection alone."""
+    """Escape outside the deck or in an input leaves the selection alone; dragging focuses the map
+    so Escape clears immediately; Escape before the drag threshold cancels without panning."""
     make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
-    drag(page, [(250, 150), (550, 450)])
-    last_selection(page)
     page.evaluate(
         """() => {
           document.body.appendChild(document.createElement('button'));
           document.querySelector('#map').appendChild(document.createElement('input'));
         }"""
     )
+    # Focus an external control first, then drag: focus moves to the canvas despite preventDefault.
+    page.locator("button").focus()
+    drag(page, [(250, 150), (550, 450)])
+    last_selection(page)
     for target in ["button", "#map input"]:
         page.locator(target).press("Escape")
         assert page.evaluate("selected.length") == 1
-    page.locator("#map canvas").press("Escape")
+    # Dragging again from focused button restores canvas focus so bare Escape clears.
+    page.locator("button").focus()
+    drag(page, [(260, 160), (540, 440)])
+    page.wait_for_function("() => selected.length === 2")
+    page.keyboard.press("Escape")
     page.wait_for_function("() => selected.at(-1) === null")
+    # Pressing Escape while the button is held before the threshold must not turn the drag into a pan.
+    view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
+    page.mouse.move(300, 300)
+    page.mouse.down()
+    page.keyboard.press("Escape")
+    page.mouse.move(450, 350, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(150)
+    assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
+    assert page.evaluate("selected.at(-1)") is None
+
+
+def test_select_tool_recovers_from_lost_pointerup(page):
+    """A lost pointerup (button-less pointermove) drops a pending gesture instead of sticking."""
+    make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
+    page.evaluate(
+        """() => {
+          const canvas = document.querySelector('#map canvas');
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1,
+            isPrimary: true, clientX: 300, clientY: 300,
+          }));
+          canvas.dispatchEvent(new PointerEvent('pointermove', {
+            bubbles: true, cancelable: true, pointerId: 1, buttons: 0,
+            isPrimary: true, clientX: 400, clientY: 400,
+          }));
+        }"""
+    )
+    assert page.evaluate("selected.length") == 0
+    drag(page, [(250, 150), (550, 450)])
+    assert last_selection(page)["count"] > 0
 
 
 def test_drag_without_tool_pans(page):

@@ -1,5 +1,10 @@
 # Changelog
 
+## (unreleased)
+
+- `wasmModule()` and the `'wasm'` backend retry after a failed instantiation instead of caching the failure permanently; concurrent callers during one attempt still share the same load.
+- `DatashaderLayer` select tools wait for 4 px of pointer movement before taking over from deck.gl (while suppressing compatibility `mousedown` events so basemaps such as MapLibre do not box-zoom on shift+drag), letting plain clicks and picking on other layers reach deck.gl. Escape is scoped to the deck container, and `updateState` warns once per layer when `coordinates` does not match the viewport type.
+
 ## 0.3.0 (2026-12-30)
 
 - `@holoviz/datashader-js/deckgl`: `DatashaderLayer`, a deck.gl 9 layer that aggregates the visible points at the screen's device-pixel size on every view change and draws the shaded image on the ground, keeping the previous one until the next is ready. Options take the names and defaults of datashader-bokeh's `DatashaderRenderer`; columns are longitude and latitude, Web Mercator metres or plain units for an `OrthographicView`. Hover reports the pixel's count, per-category counts or value; box and lasso selections work alongside the map's pan and zoom with Bokeh's modifier keys, plus `select`, `clearSelection`, `invertSelection`, the `selectionGeometry` prop and `onSelect`. Client selections follow datashader-core's rules, through its WASM index when datashader-wasm is loaded, matching a server's selections when both hold the same float64 coordinates. `aggregateSource` takes frames in the aggregate wire format from a server, selections included. deck.gl is a peer dependency; `createDatashaderLayer` (also in `@holoviz/datashader-js/deckgl-layer`, which imports no deck.gl) builds the layer on a host's own deck.gl, and `dist/datashader-deckgl[-wasm][.min].mjs` bundle it with the rest of datashader-js and import nothing.

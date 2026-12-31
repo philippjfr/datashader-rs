@@ -2,10 +2,10 @@
 
 [Datashader](https://datashader.org)'s 2D point aggregation compiled to WebAssembly, for browsers and Node. Points are binned onto a canvas and reduced per pixel with `count`, `sum`, `mean`, `min`, `max` or a per-category `count_cat`, with the same pixel mapping as `ds.Canvas(...).points(df, 'x', 'y', agg)`.
 
-It is the WASM CPU backend of [datashader-js](https://www.npmjs.com/package/datashader-js) and can be used on its own. The Rust code lives in [datashader-core](https://crates.io/crates/datashader-core); this package adds the JavaScript bindings, about 30 KB gzipped.
+It is the WASM CPU backend of [datashader-js](https://www.npmjs.com/package/@holoviz/datashader-js) and can be used on its own. The Rust code lives in [datashader-core](https://crates.io/crates/datashader-core); this package adds the JavaScript bindings, about 30 KB gzipped.
 
 ```sh
-npm install datashader-wasm
+npm install @holoviz/datashader-wasm
 ```
 
 ## Usage
