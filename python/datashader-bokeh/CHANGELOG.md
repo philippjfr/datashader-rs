@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `DatashaderCurvePlot` now opts every `DynamicMap` curve out of `shared_datasource` merging, so a curve with `downsample_threshold=None` whose later frame names a Parquet `source` keeps its own `ColumnDataSource`.
+- Sampled curves now pass object columns as lists, so missing categories stay missing (`NaN`) like a plain `hv.Curve` instead of rendering as the string `'nan'`.
+
 ## 0.3.0 (2026-12-30)
 
 - HoloViews paths, contours, segments, spikes, polygons and graph edges above `server_threshold` now use datashader-rs to aggregate each viewport and the browser to shade it. Standalone plots keep the initial aggregate. Requires the line and polygon kernels in datashader-rs.

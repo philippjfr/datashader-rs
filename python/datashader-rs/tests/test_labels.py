@@ -52,6 +52,9 @@ def test_hierarchy_and_parents():
     cf = dsr.points_count_cat(x, y, fine, 6, (2, 4), (1, 3), 30, 30)
     a = dsr.cluster_label_anchors(cc, cf, parents)
     assert (a["level"][0], a["category"][0]) == (1, 1)
+    f = dsr.cluster_label_anchors(np.asfortranarray(cc), np.asfortranarray(cf), parents)
+    for key in a:
+        np.testing.assert_array_equal(f[key], a[key])
     a = dsr.cluster_label_anchors(cc, cf, parents, fine_coverage=1.0)
     assert (a["level"][0], a["category"][0]) == (0, 0)
     with pytest.raises(ValueError):

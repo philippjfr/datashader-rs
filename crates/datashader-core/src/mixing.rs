@@ -131,7 +131,8 @@ impl SummaryKind {
         }
     }
 
-    /// The planes of one pixel's counts.
+    /// The planes of one pixel's counts. If the total exceeds u32, shift all
+    /// counts right together until it fits, keeping nonzero counts at least 1.
     #[inline]
     pub fn cell(self, counts: &[u32]) -> [u32; 3] {
         let (mut k, mut top, mut total) = (0usize, 0u32, 0u64);
@@ -145,12 +146,24 @@ impl SummaryKind {
         if total == 0 {
             return [0; 3];
         }
-        // Fewer than 2^32 points reach a pixel (point counts are u32 everywhere).
-        let total = total.min(u64::from(u32::MAX)) as u32;
+        let Ok(total) = u32::try_from(total) else {
+            let mut wide: Vec<_> = counts.iter().copied().map(u64::from).collect();
+            return self.scaled_cell(&mut wide);
+        };
         match self {
             Self::Predominance => [total, total - top, k as u32],
             Self::Entropy => [total, quantize_unit(Mixing::Entropy.cell(counts)), 0],
         }
+    }
+
+    pub(crate) fn scaled_cell(self, counts: &mut [u64]) -> [u32; 3] {
+        while counts.iter().sum::<u64>() > u64::from(u32::MAX) {
+            for c in counts.iter_mut().filter(|c| **c != 0) {
+                *c = (*c >> 1).max(1);
+            }
+        }
+        let scaled: Vec<_> = counts.iter().map(|&c| c as u32).collect();
+        self.cell(&scaled)
     }
 }
 
