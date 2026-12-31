@@ -4,7 +4,9 @@ from functools import partial
 
 import numpy as np
 import pandas as pd
-from holoviews.element import Graph, Path, Polygons, Segments, Spikes
+from bokeh.util.serialization import convert_datetime_array
+from holoviews.core.overlay import NdOverlay
+from holoviews.element import Curve, Graph, Path, Polygons, Segments, Spikes
 
 from .renderer import categorical_codes
 
@@ -117,6 +119,13 @@ def _paths(element):
 
 
 def _lines(element, position, spike_length, per_vertex):
+    if isinstance(element, (Curve, NdOverlay)):
+        curves = element.values() if isinstance(element, NdOverlay) else [element]
+        xs, ys = ([convert_datetime_array(c.dimension_values(i)) for c in curves] for i in (0, 1))
+        if len(curves) == 1:
+            return xs[0], ys[0], {}, None
+        lengths = list(map(len, xs))
+        return np.concatenate(xs), np.concatenate(ys), {"offsets": _offsets(lengths)}, None
     if isinstance(element, Graph):
         if element._edgepaths is not None:
             return _paths(element._split_edgepaths)

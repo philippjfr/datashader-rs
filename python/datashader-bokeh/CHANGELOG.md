@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Dense `hv.Curve` and homogeneous `hv.NdOverlay` curve plots now switch automatically between server-side 1D downsampling (LTTB/MinMax/M4) for sparse views and a server-side aliased line count aggregate shaded in the browser (`cmap`, `how`) when dense. The switch enters the aggregate at `rasterize_threshold` (128 by default) visible samples per independent-axis pixel and returns to downsampled lines below half that density, avoiding flicker near the boundary (`rasterize_threshold=None` keeps downsampled lines). Without a live server, a dense initial view embeds one static aggregate and warns once.
+- Server glyph plots (`hv.Path`, `hv.Contours`, `hv.Segments`, `hv.Spikes`, `hv.Polygons`, `hv.Graph`):
+  - Track legend items before removing a replaced glyph renderer in `_ServerGlyphPlot._update_glyphs`, so labelled overlays crossing `server_threshold` drop old renderers.
+  - Read non-multi (DataFrame-backed) `hv.Polygons` value dimensions with `expanded=False` and require one value per geometry.
+  - Keep `cmap` separate from `color_key` so `shading="entropy"` honours the requested colormap.
+  - Apply `datashader_rs.summary` and `color_sum` in `GlyphAggregationService.handle` when requested, shrinking categorical wire frames.
+
 ## 0.3.0 (2026-12-30)
 
 - HoloViews paths, contours, segments, spikes, polygons and graph edges above `server_threshold` now use datashader-rs to aggregate each viewport and the browser to shade it. Standalone plots keep the initial aggregate. Requires the line and polygon kernels in datashader-rs.

@@ -146,6 +146,16 @@ rather than one batched `MultiLine`. `steps-*` interpolation is applied after sa
 each run of finite values, so a step never spans a gap. The server caps MinMaxLTTB at
 `n_out * minmax_ratio <= 262,144` candidates by lowering `minmax_ratio`.
 
+When the visible part of an in-memory, linear-axis, non-stepped `hv.Curve` (or a homogeneous
+`hv.NdOverlay` of curves whose combined rows exceed `downsample_threshold`) is dense, the plot
+switches from downsampled lines to a server-side aliased line count aggregate shaded in the
+browser with `cmap` and `how`. The switch runs with hysteresis so a viewport near the boundary
+does not flicker: it enters the datashaded aggregate at `rasterize_threshold` visible samples
+per pixel along the independent axis (128 by default) and returns to downsampled lines only
+below half that density (64 by default). Set `rasterize_threshold=None` to stay on downsampled
+lines at all zoom levels. Without a live server, a dense initial view embeds one aggregate and
+logs one warning.
+
 For plain Bokeh figures, `add_curve(plot, source, "x", "y", algorithm="lttb")` wires a
 `Line` glyph to a `DatashaderCurve` controller directly. Extra keywords go to `plot.line`;
 with `x_range_name` or `y_range_name`, the controller follows the same named ranges.

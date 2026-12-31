@@ -3,11 +3,16 @@ import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
 import type {Data} from "@bokehjs/core/types"
 import type * as p from "@bokehjs/core/properties"
 
+import {DatashaderRenderer} from "./datashader_renderer"
 import {MAX_REQUEST_PX, REQUEST_DEBOUNCE_MS, stale_response} from "./histogram"
 
 export type DownsampleRequest = {
   id: number
   x_range: [number, number]
+  y_range?: [number, number]
+  width?: number
+  height?: number
+  dense?: boolean
   n_out: number
   algorithm: string
   minmax_ratio: number
@@ -16,7 +21,7 @@ export type DownsampleRequest = {
 
 export type DownsampleResponse = {
   id: number
-  data: Data
+  data: Data | Data[] | ArrayBuffer
   generation?: number
 }
 
@@ -47,12 +52,8 @@ export class DatashaderCurveView extends RendererView {
     const {frame} = this.plot_view
     const x_range = frame.x_ranges.get(this.model.x_range_name) ?? frame.x_range
     const y_range = frame.y_ranges.get(this.model.y_range_name) ?? frame.y_range
-    this.connect(x_range.change, () => {
-      if (!this.model.invert_axes) this.on_view_change()
-    })
-    this.connect(y_range.change, () => {
-      if (this.model.invert_axes) this.on_view_change()
-    })
+    this.connect(x_range.change, () => this.on_view_change())
+    this.connect(y_range.change, () => this.on_view_change())
     const opts_changed = () => {
       // Any in-flight response was for the previous algorithm, point budget, axis or data generation.
       this.min_response_id = this.next_request_id
@@ -77,16 +78,10 @@ export class DatashaderCurveView extends RendererView {
     this.on_view_change()
   }
 
-  private independent_range() {
+  private current_view(): Pick<DownsampleRequest, "x_range" | "y_range" | "width" | "height" | "n_out"> | null {
     const {frame} = this.plot_view
-    if (this.model.invert_axes) {
-      return frame.y_ranges.get(this.model.y_range_name) ?? frame.y_range
-    }
-    return frame.x_ranges.get(this.model.x_range_name) ?? frame.x_range
-  }
-
-  private current_view(): {x_range: [number, number], n_out: number} | null {
-    const r = this.independent_range()
+    const {x_source, y_source} = this.coordinates
+    const [r, other] = this.model.invert_axes ? [y_source, x_source] : [x_source, y_source]
     const start = r.start
     const end = r.end
     if (!(Number.isFinite(start) && Number.isFinite(end) && start != end)) {
@@ -102,7 +97,17 @@ export class DatashaderCurveView extends RendererView {
     }
     const target = this.model.n_out ?? extent_px
     const n_out = Math.min(MAX_REQUEST_PX, Math.max(2, Math.round(target)))
-    return {x_range: [lo, hi], n_out}
+    if (this.model.aggregate_renderer == null) {
+      return {x_range: [lo, hi], n_out}
+    }
+    const {start: a, end: b} = other
+    const dpr = this.canvas.pixel_ratio
+    const width = Math.min(MAX_REQUEST_PX, Math.max(1, Math.round(frame.bbox.width * dpr)))
+    const height = Math.min(MAX_REQUEST_PX, Math.max(1, Math.round(frame.bbox.height * dpr)))
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a == b || frame.bbox.width <= 0 || frame.bbox.height <= 0) {
+      return null
+    }
+    return {x_range: [lo, hi], y_range: [Math.min(a, b), Math.max(a, b)], width, height, n_out}
   }
 
   private on_view_change(): void {
@@ -114,7 +119,7 @@ export class DatashaderCurveView extends RendererView {
       return
     }
     const {algorithm, minmax_ratio, generation, invert_axes} = this.model
-    const key = `${view.x_range[0]}:${view.x_range[1]}:${view.n_out}:${algorithm}:${minmax_ratio}:${generation}:${invert_axes}`
+    const key = JSON.stringify([view, algorithm, minmax_ratio, generation, invert_axes])
     if (key == this.request_key) {
       return
     }
@@ -124,8 +129,7 @@ export class DatashaderCurveView extends RendererView {
     this.request_key = key
     this._has_finished = false
     this.schedule_request({
-      x_range: view.x_range,
-      n_out: view.n_out,
+      ...view,
       algorithm,
       minmax_ratio,
       generation,
@@ -148,6 +152,8 @@ export class DatashaderCurveView extends RendererView {
           else break
         }
       }
+      const grid = this.model.aggregate_renderer
+      if (grid != null) request.dense = grid.visible
       this.model.downsample_request = {id, ...request}
     }, REQUEST_DEBOUNCE_MS)
   }
@@ -182,7 +188,21 @@ export class DatashaderCurveView extends RendererView {
       this.stats.last_ms = performance.now() - t0
       this.sent.delete(id)
     }
-    this.model.source.setv({data: resp.data}, {sync: false})
+    const {source, extra_sources, aggregate_renderer: grid} = this.model
+    const sources = [source, ...extra_sources]
+    if (resp.data instanceof ArrayBuffer) {
+      if (grid == null) return
+      // Keep the lines until the renderer has decoded and shaded their replacement.
+      if (!grid.visible || grid.pending_curve != null) grid.pending_curve = {id, sources}
+      grid.setv({static_aggregate: resp.data, visible: true}, {sync: false})
+    } else {
+      if (grid != null) {
+        grid.pending_curve = null
+        grid.setv({visible: false}, {sync: false})
+      }
+      const lines = Array.isArray(resp.data) ? resp.data : [resp.data]
+      sources.forEach((s, i) => s.setv({data: lines[i]}, {sync: false}))
+    }
     if (this.request_timer == null && id >= this.next_request_id - 1) {
       this._has_finished = true
       this.notify_finished()
@@ -195,6 +215,8 @@ export namespace DatashaderCurve {
 
   export type Props = Renderer.Props & {
     source: p.Property<ColumnDataSource>
+    extra_sources: p.Property<ColumnDataSource[]>
+    aggregate_renderer: p.Property<DatashaderRenderer | null>
     server: p.Property<boolean>
     algorithm: p.Property<string>
     n_out: p.Property<number | null>
@@ -220,8 +242,10 @@ export class DatashaderCurve extends Renderer {
 
   static {
     this.prototype.default_view = DatashaderCurveView
-    this.define<DatashaderCurve.Props>(({Any, Bool, Int, Nullable, Ref, Str}) => ({
+    this.define<DatashaderCurve.Props>(({Any, Bool, Int, List, Nullable, Ref, Str}) => ({
       source: [Ref(ColumnDataSource), () => new ColumnDataSource()],
+      extra_sources: [List(Ref(ColumnDataSource)), []],
+      aggregate_renderer: [Nullable(Ref(DatashaderRenderer)), null],
       server: [Bool, true],
       algorithm: [Str, "lttb"],
       n_out: [Nullable(Int), null],

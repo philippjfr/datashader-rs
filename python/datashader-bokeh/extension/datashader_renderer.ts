@@ -1212,8 +1212,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     // Draw the last frame stretched to the current range, so panning never flashes. In points
     // mode points_renderer draws the rows instead.
-    const r = this.points_mode ? null : this.result
-    if (!this.points_mode) {
+    const hide = this.points_mode || this.model.pending_curve != null
+    const r = hide ? null : this.result
+    if (!hide) {
       this.paint_overview(ctx, r)
     }
     if (r != null) {
@@ -2773,6 +2774,14 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.leave_points(started)
       const wire_id = (aggregate as {wire?: {id: bigint}}).wire?.id
       if (this.server && wire_id != null && wire_id != NO_ID) {
+        const pending = model.pending_curve
+        if (pending != null && pending.id == Number(wire_id)) {
+          model.pending_curve = null
+          for (const source of pending.sources) {
+            const data = Object.fromEntries(source.columns().map(name => [name, []]))
+            source.setv({data}, {sync: false})
+          }
+        }
         this.server_frame_drawn(this.result, Number(wire_id))
       }
     } catch (error) {
@@ -3222,6 +3231,9 @@ export class DatashaderRenderer extends Renderer {
   constructor(attrs?: Partial<DatashaderRenderer.Attrs>) {
     super(attrs)
   }
+
+  // Client-only handoff from downsampled lines to their first shaded frame.
+  pending_curve: {id: number, sources: ColumnDataSource[]} | null = null
 
   // Reserve the id before a nearest-row lookup so another gesture (including clear) wins.
   geometry_id = 0

@@ -127,16 +127,30 @@ submitting requests.
 
 ## 1D downsampled curves
 
-`DatashaderCurvePlot` (and `DatashaderCurve`) keeps large `hv.Curve` series as a
-real Bokeh `Line` glyph. Below `downsample_threshold` all rows go to the browser.
-Above it (or with a memory-mapped Parquet `source=`), `DatashaderCurve` debounces
-independent-axis range and frame-extent changes (`y_range`/height when `invert_axes=True`)
-by 50 ms and sends a `downsample_request` (`n_out` in `2..16384`) to the server.
-The server runs `datashader_rs.downsample` (`lttb`, `minmax`, `m4`, or `minmax-lttb`)
-on a latest-wins worker thread over the visible window plus one boundary neighbour on
-each side (preserving boundary rows for `minmax`), and replies via `downsample_response`;
-stale responses are dropped by request id and data generation with the same
-`stale_response` check as histograms.
+`DatashaderCurvePlot` (and `DatashaderCurve`) keeps sparse views of large `hv.Curve`
+series as real Bokeh `Line` glyphs and switches dense views to a server-side line
+aggregate. Below `downsample_threshold` all rows go to the browser. Above it (or with
+a memory-mapped Parquet `source=`), `DatashaderCurve` debounces range and frame-extent
+changes by 50 ms and sends a `downsample_request` (`n_out` in `2..16384`) to the server.
+For sparse views the server runs `datashader_rs.downsample` (`lttb`, `minmax`, `m4`, or
+`minmax-lttb`) on a latest-wins worker thread over the visible window plus one boundary
+neighbour on each side (preserving boundary rows for `minmax`), and replies via
+`downsample_response`; stale responses are dropped by request id and data generation
+with the same `stale_response` check as histograms.
+
+For in-memory, linear-axis, non-stepped curves (both a single `hv.Curve` and a
+homogeneous `hv.NdOverlay` whose combined row count exceeds `downsample_threshold`),
+`DatashaderCurve` also includes `y_range`, device-pixel `width` and `height`, and
+whether the shaded count grid is currently visible (`dense`). When the visible samples
+per pixel along the independent axis reach `rasterize_threshold` (128 by default), the
+server replies with a v1 line count aggregate (`GlyphAggregationService`) instead of
+downsampled rows, and returns to downsampled lines only once the visible density drops
+below half that threshold (`0.5 * rasterize_threshold`, 64 by default). Because the
+hysteresis uses the last mode accepted by the browser, skipped worker results cannot
+flip the band. On a transition from lines to the aggregate, the browser keeps the lines
+drawn until the new frame has been decoded and shaded, then clears the line sources;
+while dense, the previous shaded frame stretches across pans and zooms. Without a live
+server, a dense initial view embeds one `static_aggregate` and logs one warning.
 
 ## Frame size and the link
 
