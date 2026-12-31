@@ -148,8 +148,14 @@ export class LocalIndex {
         const {x0, x1, y0, y1} = geometry
         words = pts.selectBox(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1))
       } else if (geometry.type == "Circle") {
-        words = geometry.units == "meters" ? pts.selectRadiusMeters(...geometry.coordinates, geometry.radius, geometry.projection)
-          : pts.selectRadius(...geometry.coordinates, geometry.radius)
+        const [cx, cy] = geometry.coordinates
+        if (geometry.units == "meters") {
+          words = pts.selectRadiusMeters(cx, cy, geometry.radius, geometry.projection ?? "lonlat")
+        } else if (geometry.units == null || geometry.units == "data") {
+          words = pts.selectRadius(cx, cy, geometry.radius)
+        } else {
+          throw new Error(`unknown radius units '${geometry.units}'`)
+        }
       } else if (geometry.type == "poly") {
         const {x, y} = geometry
         const coords = new Float64Array(2*x.length)

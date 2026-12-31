@@ -167,12 +167,25 @@ def _request_id(rid):
 
 
 def _number(value):
-    return isinstance(value, (int, float, np.integer, np.floating)) and math.isfinite(value)
+    return (
+        isinstance(value, (int, float, np.integer, np.floating))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _valid_shape(shape):
     def point(pair):
         return isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(_number, pair))
+
+    def position(pos):
+        # GeoJSON positions may carry elevation (and a measure), which the selection ignores.
+        return (
+            isinstance(pos, (list, tuple))
+            and len(pos) >= 2
+            and all(map(_number, pos[:2]))
+            and all(isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool) for v in pos[2:])
+        )
 
     if not isinstance(shape, dict):
         return False
@@ -202,7 +215,7 @@ def _valid_shape(shape):
             if not isinstance(ring, (list, tuple)) or len(ring) < 3:
                 return False
             vertices += len(ring)
-            if vertices > MAX_VERTICES or not all(map(point, ring)):
+            if vertices > MAX_VERTICES or not all(map(position, ring)):
                 return False
     return True
 

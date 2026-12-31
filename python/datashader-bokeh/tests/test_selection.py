@@ -113,6 +113,15 @@ def test_selection_requests_are_rebuilt():
         assert check_selection_request({"id": 1, "geometry": POLY, "mode": mode})["mode"] == mode
 
 
+def test_geojson_positions_may_carry_elevation():
+    ring = [[0, 0, 5], [2, 0, 5, 1], [1, 2, 5]]
+    req = check_selection_request({"id": 1, "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    assert req["coordinates"] == [ring]
+    circle = {"type": "Circle", "coordinates": [10, 50], "radius": 1000, "units": "meters", "projection": "mercator"}
+    req = check_selection_request({"id": 2, "geometry": circle})
+    assert req == {"id": 2, "mode": "replace", **circle}
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -127,6 +136,10 @@ def test_selection_requests_are_rebuilt():
         {"id": 1, "geometry": None},
         {"id": 1, "geometry": POLY, "mode": "toggle"},
         {"id": 1, "geometry": POLY, "mode": None},
+        {"id": 1, "geometry": {"type": "Circle", "coordinates": [True, False], "radius": True}},
+        {"id": 1, "geometry": {"type": "Circle", "coordinates": [0, 0], "radius": 1, "units": "kilometers"}},
+        {"id": 1, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [True, 1]]]}},
+        {"id": 1, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1]]]}},
     ],
 )
 def test_invalid_selection_requests_are_ignored(bad):
@@ -434,6 +447,43 @@ def test_geojson_selection_with_hole(browser, sel_server, mode):
         assert not pg.errors, pg.errors
         assert excluded.any() and (inside & ~excluded).any()
         np.testing.assert_array_equal(mask_of(result), inside & ~excluded)
+    finally:
+        pg.close()
+
+
+@pytest.mark.parametrize("projection", ["lonlat", "mercator"])
+@pytest.mark.parametrize("mode", ["client", "server"])
+def test_meter_circle_selection(browser, sel_server, mode, projection):
+    pytest.importorskip("datashader_rs")
+    data = app_data()
+    lon, lat = data["x"], data["y"]
+    if projection == "mercator":
+        # The app's points read as Web Mercator metres: their lon/lat for the reference.
+        lon, lat = np.degrees(lon / 6378137), np.degrees(np.arctan(np.sinh(lat / 6378137)))
+        center, meters = [0.0, 0.0], 1.5
+    else:
+        center, meters = [0.5, 1.0], 150_000.0
+    a, b = np.radians(center[1]), np.radians(lat)
+    h = np.sin((b - a) / 2) ** 2 + np.cos(a) * np.cos(b) * np.sin(np.radians(lon - center[0]) / 2) ** 2
+    d = 6371008.8 * 2 * np.arcsin(np.sqrt(h))
+    circle = {"type": "Circle", "coordinates": center, "radius": meters, "units": "meters", "projection": projection}
+    pg = open_app(browser, sel_server, mode, "rs")
+    try:
+        result = pg.evaluate(SELECT_JS, circle)
+        assert not pg.errors, pg.errors
+        got = mask_of(result)
+        sure = np.abs(d - meters) > meters * 1e-6
+        np.testing.assert_array_equal(got[sure], (d <= meters)[sure])
+        assert got.sum() > 100
+    finally:
+        pg.close()
+
+
+def test_unknown_circle_units_are_rejected_in_client_mode(browser, sel_server):
+    pg = open_app(browser, sel_server, "client", "stub")
+    try:
+        with pytest.raises(Exception, match="unknown radius units"):
+            pg.evaluate(SELECT_JS, {"type": "Circle", "coordinates": [0, 0], "radius": 1, "units": "kilometers"})
     finally:
         pg.close()
 
