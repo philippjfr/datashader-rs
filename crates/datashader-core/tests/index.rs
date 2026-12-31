@@ -405,6 +405,62 @@ fn spherical_caps_match_great_circle_distance() {
         .contains(-180., 0.));
 }
 
+/// A WKB MultiPolygon written independently of datashader-core's reader.
+fn wkb(
+    little: bool,
+    outer: u32,
+    inner: u32,
+    srid: Option<u32>,
+    extra: usize,
+    inner_little: bool,
+    parts: &[&[&[[f64; 2]]]],
+) -> Vec<u8> {
+    fn header(out: &mut Vec<u8>, little: bool, tag: u32) {
+        out.push(little as u8);
+        out.extend(if little {
+            tag.to_le_bytes()
+        } else {
+            tag.to_be_bytes()
+        });
+    }
+    let u32_ = |out: &mut Vec<u8>, little: bool, v: u32| {
+        out.extend(if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        })
+    };
+    let f64_ = |out: &mut Vec<u8>, little: bool, v: f64| {
+        out.extend(if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        })
+    };
+    let mut out = Vec::new();
+    header(&mut out, little, outer);
+    if let Some(srid) = srid {
+        u32_(&mut out, little, srid);
+    }
+    u32_(&mut out, little, parts.len() as u32);
+    for rings in parts {
+        let le = inner_little;
+        header(&mut out, le, inner);
+        u32_(&mut out, le, rings.len() as u32);
+        for ring in *rings {
+            u32_(&mut out, le, ring.len() as u32);
+            for &[px, py] in *ring {
+                f64_(&mut out, le, px);
+                f64_(&mut out, le, py);
+                for k in 0..extra {
+                    f64_(&mut out, le, 7.0 + k as f64);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn polygon_readers_preserve_rings_and_boundaries() {
     let wkt = "MULTIPOLYGON (((0 0,6 0,6 6,0 6,0 0),(2 2,4 2,4 4,2 4,2 2)),((8 0,10 0,8 2,8 0)))";
@@ -423,6 +479,47 @@ fn polygon_readers_preserve_rings_and_boundaries() {
         assert_eq!(scan(&x, &y, &p.strict(true)).0, [0b000001101]);
     }
     assert!(Polygon::from_wkb(&[1, 3, 0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255]).is_err());
+    // The WKT's multipolygon as WKB in each byte order and dimension flavour; inner headers
+    // may use another byte order than the outer one.
+    let shell = [[0., 0.], [6., 0.], [6., 6.], [0., 6.], [0., 0.]];
+    let hole = [[2., 2.], [4., 2.], [4., 4.], [2., 4.], [2., 2.]];
+    let island = [[8., 0.], [10., 0.], [8., 2.], [8., 0.]];
+    let parts: [&[&[[f64; 2]]]; 2] = [&[&shell, &hole], &[&island]];
+    const EWKB_Z: u32 = 0x8000_0000;
+    const EWKB_M: u32 = 0x4000_0000;
+    const EWKB_SRID: u32 = 0x2000_0000;
+    for (outer, inner, srid, extra, inner_little) in [
+        (6, 3, None, 0, true),
+        (6, 3, None, 0, false),
+        (1006, 1003, None, 1, true),
+        (2006, 2003, None, 1, false),
+        (3006, 3003, None, 2, true),
+        (EWKB_SRID | EWKB_Z | 6, EWKB_Z | 3, Some(4326), 1, true),
+        (
+            EWKB_SRID | EWKB_Z | EWKB_M | 6,
+            EWKB_Z | EWKB_M | 3,
+            Some(3857),
+            2,
+            false,
+        ),
+    ] {
+        for little in [true, false] {
+            let bytes = wkb(little, outer, inner, srid, extra, inner_little, &parts);
+            let p = Polygon::from_wkb(&bytes).unwrap();
+            assert_eq!(scan(&x, &y, &p).0, [0b010101101], "{outer:#x} {little}");
+            assert_eq!(scan(&x, &y, &p.strict(true)).0, [0b000001101]);
+            assert!(Polygon::from_wkb(&bytes[..bytes.len() - 1]).is_err());
+        }
+    }
+    let single = wkb(true, 3, 3, None, 0, true, &parts[..1]);
+    // A Polygon is the first part alone: its header, then the body of the inner one.
+    let single = [&single[..5], &single[14..]].concat();
+    let holed = Polygon::from_wkt("POLYGON ((0 0,6 0,6 6,0 6,0 0),(2 2,4 2,4 4,2 4,2 2))").unwrap();
+    assert_eq!(
+        scan(&x, &y, &Polygon::from_wkb(&single).unwrap()).0,
+        [0b010100101]
+    );
+    assert_eq!(scan(&x, &y, &holed).0, [0b010100101]);
     assert!(Polygon::from_geojson(r#"{"type":"Point","coordinates":[0,1]}"#).is_err());
     let props = r#" {"properties": {"name": "a \"quoted\" \\ name", "n": [null, true, -1.5e3]},
         "geometry": {"type": "Polygon", "coordinates": [[[0, 0, 7], [6, 0, 7], [0, 6, 7]]]},
