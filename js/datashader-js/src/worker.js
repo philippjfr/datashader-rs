@@ -135,12 +135,13 @@ export class WorkerPoints extends Points {
   /**
    * @param {Pool} pool
    * @param {{x: any, y: any, values: any, ox: number, oy: number, cats: any, ncat: number,
-   *   capacity: number}} columns
+   *   capacity: number, coordinates?: import('./datashader.js').Coordinates}} columns
    */
-  constructor(pool, { x, y, values, ox, oy, cats, ncat, capacity }) {
+  constructor(pool, { x, y, values, ox, oy, cats, ncat, capacity, coordinates = 'cartesian' }) {
     super({ backend: 'worker', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.capacity = Math.max(this.n, capacity);
     this.pool = pool;
+    this.coordinates = coordinates;
     this.handle = nextHandle++;
     /** @type {{ch: Channel, start: number, capacity: number}[]} */
     this.shards = pool.split(this.capacity);
@@ -152,7 +153,7 @@ export class WorkerPoints extends Points {
     this.ready = Promise.all(
       this.shards.map((s) => {
         const cols = slice({ x, y, values, cats }, s.start, Math.min(s.start + s.capacity, this.n));
-        const args = { h: this.handle, capacity: s.capacity, hasValues: this.hasValues, ncat: this.hasCats ? ncat : 0, ox, oy, cols };
+        const args = { h: this.handle, capacity: s.capacity, hasValues: this.hasValues, ncat: this.hasCats ? ncat : 0, ox, oy, coordinates, cols };
         return s.ch.call('upload', args, buffers(cols));
       }),
     );
@@ -544,13 +545,15 @@ export function registerWorkerBackend({ auto = true, ...options } = {}) {
           cur = (state.pool ??= startPool(state.options));
           p = await cur;
         }
+        const uploadColumns = (x, y, values, ox, oy, cats, ncat, capacity, coordinates = undefined) => {
+          const pts = new WorkerPoints(p, { x, y, values, ox, oy, cats, ncat, capacity, coordinates });
+          // Upload errors surface on the first request; keep them from being unhandled.
+          pts.ready.catch(() => {});
+          return pts;
+        };
         return {
-          uploadColumns: (x, y, values, ox, oy, cats, ncat, capacity) => {
-            const pts = new WorkerPoints(p, { x, y, values, ox, oy, cats, ncat, capacity });
-            // Upload errors surface on the first request; keep them from being unhandled.
-            pts.ready.catch(() => {});
-            return pts;
-          },
+          uploadColumns,
+          uploadGeo: uploadColumns,
           downsample: (algorithm, x, y, nOut, opts) => p.downsample(algorithm, x, y, nOut, opts),
         };
       } catch (e) {

@@ -584,6 +584,32 @@ fn matches_datashader_float32_offsets() {
     }
 }
 
+/// Longitude and latitude projected at ingest, serial and parallel, aggregated with every
+/// strategy over ranges projected from the case's own (metres or degrees).
+#[test]
+fn geo_matches_datashader_lnglat_to_meters() {
+    use datashader_core::Projection;
+    let m = parity::geo_manifest();
+    let data = datasets(&m);
+    let mut runs = 0;
+    for case in cases(&m) {
+        let d = &data[case["dataset"].as_str().unwrap()];
+        let p = Projection::WebMercator;
+        let (x, y) = p.project(&d.x, &d.y, false).unwrap();
+        let (px, py) = p.project(&d.x, &d.y, true).unwrap();
+        let bits = |v: &[f64]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        assert_eq!((bits(&x), bits(&y)), (bits(&px), bits(&py)));
+        let given: Projection = case["range_coordinates"].as_str().unwrap().parse().unwrap();
+        let (xr, yr) = given.ranges(ranges(case, "", false).0, ranges(case, "", false).1);
+        let (wx, wy) = ranges(case, "float64", true);
+        for (a, b) in [(xr.0, wx.0), (xr.1, wx.1), (yr.0, wy.0), (yr.1, wy.1)] {
+            assert!((a - b).abs() <= 4.0 * f64::EPSILON * b.abs(), "{a} != {b}");
+        }
+        runs += run(case, "float64", (&x, &y, d.v.as_deref()), None, 0);
+    }
+    assert!(runs > 500, "{runs}");
+}
+
 #[test]
 fn manifest_covers_every_reduction() {
     let m = manifest();

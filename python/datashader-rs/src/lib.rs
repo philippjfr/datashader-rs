@@ -16,6 +16,7 @@ mod labels;
 mod lines;
 mod order;
 mod parquet;
+mod projection;
 mod pyramid;
 mod quant;
 mod query;
@@ -102,12 +103,14 @@ fn count_cat_grid<'py>(
 
 /// Aggregate 2D points onto a `(height, width)` grid like `ds.Canvas.points`.
 ///
+/// Set `coordinates="lnglat"` to project degrees. Ranges are metres unless
+/// `range_coordinates="lnglat"` is set as well.
 /// `reduction` is one of count, sum, min, max, mean. `count` returns uint32 and the
 /// others float64 with NaN for empty bins. Arrays must be contiguous float32 or float64;
 /// when all of them are float32 they are aggregated without a conversion. With a
 /// `selection`, only the selected rows are aggregated (`strategy` is then ignored).
 #[pyfunction]
-#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, parallel=false, strategy="auto", selection=None))]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, parallel=false, strategy="auto", selection=None, *, coordinates="cartesian", range_coordinates="mercator"))]
 #[allow(clippy::too_many_arguments)]
 fn points_aggregate<'py>(
     py: Python<'py>,
@@ -122,11 +125,15 @@ fn points_aggregate<'py>(
     parallel: bool,
     strategy: &str,
     selection: Option<PyRef<'py, selection::Selection>>,
+    coordinates: &str,
+    range_coordinates: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let red = self::reduction(reduction)?;
     let strategy = Strategy::parse(strategy).map_err(value_error)?;
+    let (x_range, y_range) = projection::_project_ranges(x_range, y_range, range_coordinates)?;
     let canvas = canvas(x_range, y_range, width, height)?;
-    let (cx, cy) = (Column::extract("x", x)?, Column::extract("y", y)?);
+    let (x, y) = projection::columns(py, x, y, coordinates)?;
+    let (cx, cy) = (Column::extract("x", &x)?, Column::extract("y", &y)?);
     let cv = values.map(|v| Column::extract("values", v)).transpose()?;
     let options = Options { parallel, strategy };
     let sel = selection.as_deref().map(|s| &s.0);
@@ -150,7 +157,7 @@ fn points_aggregate<'py>(
 /// `codes` are int32 category codes; negative or `>= ncat` codes are skipped. With a
 /// `selection`, only the selected rows are counted.
 #[pyfunction]
-#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, parallel=false, selection=None))]
+#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, parallel=false, selection=None, *, coordinates="cartesian", range_coordinates="mercator"))]
 #[allow(clippy::too_many_arguments)]
 fn points_count_cat<'py>(
     py: Python<'py>,
@@ -164,9 +171,13 @@ fn points_count_cat<'py>(
     height: usize,
     parallel: bool,
     selection: Option<PyRef<'py, selection::Selection>>,
+    coordinates: &str,
+    range_coordinates: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let (x_range, y_range) = projection::_project_ranges(x_range, y_range, range_coordinates)?;
     let canvas = canvas(x_range, y_range, width, height)?;
-    let grid = count_cat_grid(py, x, y, codes, ncat, &canvas, parallel, selection)?;
+    let (x, y) = projection::columns(py, x, y, coordinates)?;
+    let grid = count_cat_grid(py, &x, &y, codes, ncat, &canvas, parallel, selection)?;
     let shape = grid.shape();
     Ok(PyArray1::from_vec(py, grid.data).reshape(shape)?.into_any())
 }
@@ -382,6 +393,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<order::RowOrder>()?;
     m.add_class::<pyramid::Pyramid>()?;
     m.add_class::<quant::Quantized>()?;
+    m.add_function(wrap_pyfunction!(projection::lnglat_to_meters, m)?)?;
+    m.add_function(wrap_pyfunction!(projection::_project_axis, m)?)?;
+    m.add_function(wrap_pyfunction!(projection::_project_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(quant::quantize_mercator, m)?)?;
     m.add_function(wrap_pyfunction!(quant::quantize, m)?)?;
     m.add_function(wrap_pyfunction!(downsample::_downsample, m)?)?;
     m.add_function(wrap_pyfunction!(downsample::_validate_sorted, m)?)?;

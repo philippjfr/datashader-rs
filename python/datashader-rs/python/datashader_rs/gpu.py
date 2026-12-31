@@ -56,14 +56,35 @@ def is_available():
     return True
 
 
-def points_aggregate(x, y, x_range, y_range, width, height, reduction, values=None, timings=False):
+def points_aggregate(
+    x,
+    y,
+    x_range,
+    y_range,
+    width,
+    height,
+    reduction,
+    values=None,
+    timings=False,
+    *,
+    coordinates="cartesian",
+    range_coordinates="mercator",
+):
     """Aggregate points on the GPU onto a ``(height, width)`` grid.
 
     ``x``, ``y`` and ``values`` are contiguous 1D arrays, all float32 or all float64.
     ``reduction`` is count, sum, min, max or mean; ``count`` returns uint32, the others
     float64 with NaN for empty bins. With ``timings`` returns ``(grid, dict)`` with upload,
     aggregate, readback and (when the adapter supports timestamps) kernel seconds.
+
+    ``coordinates="lnglat"`` takes longitude and latitude, projected to Web Mercator metres in
+    float64 on the host and uploaded with the residuals of their float32 offsets, so views
+    at street level bin like float64. ``range_coordinates="lnglat"`` gives the ranges in
+    degrees.
     """
+    from ._native import _project_ranges
+
+    x_range, y_range = _project_ranges(tuple(x_range), tuple(y_range), range_coordinates)
     return _native.points_aggregate(
         x,
         y,
@@ -74,6 +95,7 @@ def points_aggregate(x, y, x_range, y_range, width, height, reduction, values=No
         reduction,
         values,
         timings,
+        coordinates,
     )
 
 

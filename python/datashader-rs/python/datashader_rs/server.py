@@ -25,9 +25,11 @@ from ._native import (
     Pyramid,
     Selection,
     SpatialIndex,
+    _project_ranges,
     color_sum,
     decode_aggregate,
     encode_aggregate,
+    lnglat_to_meters,
     mixing,
     query,
     server_aggregate,
@@ -131,6 +133,17 @@ def _float_column(col: Any, dtype: np.dtype | None = None) -> np.ndarray:
     return np.ascontiguousarray(arr, dtype=dtype)
 
 
+def _coordinates(x, y, coordinates):
+    """Float coordinate columns as the kernels bin them: 'lnglat' degrees projected to float64
+    Web Mercator metres, 'mercator' metres as float64, 'cartesian' as given."""
+    if coordinates == "lnglat":
+        return lnglat_to_meters(_float_column(x), _float_column(y))
+    if coordinates not in ("cartesian", "mercator"):
+        raise ValueError(f"unknown coordinates {coordinates!r}")
+    x = _float_column(x, np.float64 if coordinates == "mercator" else None)
+    return x, _float_column(y, x.dtype)
+
+
 def data_origin(x, y) -> tuple[float, float]:
     """The origin datashader.js picks on upload: the smallest finite value of each column, NaN
     and infinities ignored, and 0 where there is none."""
@@ -148,9 +161,13 @@ def _offsets(col: np.ndarray, origin: float) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(col, dtype=np.float64) - origin, dtype=np.float32)
 
 
-def _origin(origin, x, y) -> tuple[float, float] | None:
+def _origin(origin, x, y, coordinates="cartesian") -> tuple[float, float] | None:
     if origin is None:
         return None
+    if coordinates != "cartesian":
+        # Projected points are binned in float64 here and in every browser backend, so there
+        # is no float32 rule to match; a per-dataset float32 origin would only lose metres.
+        raise ValueError("origin applies to cartesian coordinates; projected coordinates are binned in float64")
     if isinstance(origin, str):
         if origin != "min":
             raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
@@ -215,6 +232,8 @@ def aggregate(
     backend: str = "cpu",
     origin=None,
     colors=None,
+    coordinates="cartesian",
+    range_coordinates="mercator",
 ) -> np.ndarray:
     """Aggregate points into a ``(height, width)`` grid, ``(height, width, ncat)`` for
     count_cat, matching ``ds.Canvas.points`` with the same ranges. ``entropy`` and
@@ -231,13 +250,18 @@ def aggregate(
     browser instead: coordinates become float32 offsets from the origin, values float32, and
     pixels follow the browser's float32 arithmetic, so the result equals the browser's
     aggregate of the same points uploaded with the same origin.
+
+    ``coordinates="lnglat"`` takes ``x`` and ``y`` as longitude and latitude in degrees and
+    projects them to float64 Web Mercator metres first (``datashader.utils.lnglat_to_meters``);
+    ``"mercator"`` takes metres and keeps them float64. ``range_coordinates="lnglat"`` gives
+    the ranges in degrees too. Projected points always bin in float64, so they take no
+    ``origin``.
     """
-    origin = _origin(origin, x, y)
-    if origin is None:
-        x = _float_column(x)
-        y = _float_column(y, x.dtype)
-    else:
-        x, y = _offsets(_float_column(x), origin[0]), _offsets(_float_column(y), origin[1])
+    x_range, y_range = _project_ranges(tuple(x_range), tuple(y_range), range_coordinates)
+    x, y = _coordinates(x, y, coordinates)
+    origin = _origin(origin, x, y, coordinates)
+    if origin is not None:
+        x, y = _offsets(x, origin[0]), _offsets(y, origin[1])
     if values is not None:
         values = _float_column(values, x.dtype)
     return _dispatch(
@@ -386,9 +410,12 @@ class AggregateRequest:
             if isinstance(raw_codecs, (list, tuple))
             else None
         )
+        xr, yr = _project_ranges(
+            tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates", "mercator")
+        )
         return cls(
-            x_range=(float(d["x_range"][0]), float(d["x_range"][1])),
-            y_range=(float(d["y_range"][0]), float(d["y_range"][1])),
+            x_range=xr,
+            y_range=yr,
             width=int(d["width"]),
             height=int(d["height"]),
             reduction=str(d.get("reduction") or d.get("agg") or "count"),
@@ -429,6 +456,11 @@ class AggregationService:
     (``DatashaderRenderer.origin = svc.origin``) so that both sides offset from the same
     point. With ``origin=None`` (the default) aggregates match ``ds.Canvas.points``.
 
+    ``coordinates="lnglat"`` projects longitude and latitude columns to float64 Web Mercator
+    metres once, here (``"mercator"`` keeps metres as float64); requests then give ranges
+    in metres, or in degrees with ``"range_coordinates": "lnglat"``. Projected points bin in
+    float64 and take no ``origin``.
+
     Once ``index`` has been built (by a selection, a hover or by reading it), a request whose
     view holds at most ``index_share`` of the rows aggregates only those rows, found with the
     index, on the CPU; wider views go to ``backend`` over every row. ``index_share=0`` turns
@@ -462,14 +494,15 @@ class AggregationService:
         max_cells: int = 64_000_000,
         value_dtype: str | None = None,
         origin=None,
+        coordinates="cartesian",
         index_share: float = 0.1,
         pyramid_budget: int = 256 << 20,
         spatial_index: str = "grid",
         predicate_columns: Mapping[str, Any] | None = None,
     ):
-        self.x = _float_column(x)
-        self.y = _float_column(y, self.x.dtype)
-        self.origin = _origin(origin, self.x, self.y)
+        self.x, self.y = _coordinates(x, y, coordinates)
+        self.coordinates = coordinates
+        self.origin = _origin(origin, self.x, self.y, coordinates)
         # What the backend bins: the columns themselves, or their float32 offsets from the
         # origin. x and y stay absolute for anything else that reads them (spatial queries).
         self._bx, self._by = self.x, self.y
@@ -1009,6 +1042,7 @@ def _summarize(counts: np.ndarray, req: AggregateRequest, ncat: int) -> np.ndarr
 def _parse_cell_request(request: Mapping[str, Any]):
     x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
     y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
+    x_range, y_range = _project_ranges(x_range, y_range, request.get("range_coordinates", "mercator"))
     width, height = int(request["width"]), int(request["height"])
     col, row = int(request["col"]), int(request["row"])
     return x_range, y_range, width, height, col, row

@@ -197,6 +197,7 @@ pub struct Points {
     len: usize,
     origin_x: f64,
     origin_y: f64,
+    projection: datashader_core::Projection,
     /// Spatial index over the stored coordinates, built by the first selection query and
     /// dropped by `setX`/`setY`.
     index: Option<datashader_core::GridIndex>,
@@ -231,6 +232,7 @@ impl Points {
             len,
             origin_x: 0.0,
             origin_y: 0.0,
+            projection: Default::default(),
             index: None,
             color_key: Vec::new(),
             order: RefCell::new(None),
@@ -264,7 +266,11 @@ impl Points {
             Coords::F64(c) => {
                 let dst = if axis == 0 { &mut c.x } else { &mut c.y };
                 for (d, s) in dst[start..start + src.len()].iter_mut().zip(src) {
-                    *d = s - o;
+                    *d = if axis == 0 {
+                        self.projection.x(*s)
+                    } else {
+                        self.projection.y(*s)
+                    } - o;
                 }
             }
         }
@@ -660,18 +666,35 @@ fn to_usize(name: &str, v: f64) -> Result<usize, JsError> {
 impl Points {
     /// Allocates `length` points stored as `dtype` ('float32' by default). `hasValues` adds
     /// a values column (needed by sum, mean, min and max) and `ncat > 0` a column of
-    /// category codes for count_cat.
+    /// category codes for count_cat. `coordinates` is 'cartesian' (the default), 'mercator'
+    /// for Web Mercator metres or 'lnglat' for longitude and latitude in degrees, which
+    /// setX and setY project to metres. Both map coordinates need (and default to) float64
+    /// storage, so street-level views bin exactly; aggregate ranges are then metres (see
+    /// `projectRanges` for ranges in degrees).
     #[wasm_bindgen(constructor)]
     pub fn new(
         length: f64,
         dtype: Option<String>,
         #[wasm_bindgen(js_name = hasValues)] has_values: Option<bool>,
         ncat: Option<f64>,
+        coordinates: Option<String>,
     ) -> Result<Points, JsError> {
         let len = to_usize("length", length)?;
-        let dtype = Dtype::parse(dtype.as_deref().unwrap_or("float32")).map_err(js_err)?;
+        let coordinates = coordinates.as_deref().unwrap_or("cartesian");
+        let projection = coordinates.parse().map_err(err)?;
+        let geo = coordinates != "cartesian";
+        let default = if geo { "float64" } else { "float32" };
+        let dtype = Dtype::parse(dtype.as_deref().unwrap_or(default)).map_err(js_err)?;
+        if geo && dtype == Dtype::F32 {
+            return Err(JsError::new(
+                "'lnglat' and 'mercator' coordinates need float64 storage",
+            ));
+        }
         let ncat = to_usize("ncat", ncat.unwrap_or(0.0))?;
-        Self::try_new(len, dtype, has_values.unwrap_or(false), ncat).map_err(js_err)
+        let mut points =
+            Self::try_new(len, dtype, has_values.unwrap_or(false), ncat).map_err(js_err)?;
+        points.projection = projection;
+        Ok(points)
     }
 
     #[wasm_bindgen(getter)]
@@ -1089,6 +1112,31 @@ pub fn mixing_into(
     Ok(())
 }
 
+/// `[x0, x1, y0, y1]` in Web Mercator metres of ranges given in `coordinates`: 'lnglat'
+/// degrees (latitudes clamped to the Web Mercator square, 85.0511 degrees), or 'mercator' and
+/// 'cartesian' as they are.
+#[wasm_bindgen(js_name = projectRanges)]
+pub fn project_ranges(
+    coordinates: &str,
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+) -> Result<Float64Array, JsError> {
+    let p: datashader_core::Projection = coordinates.parse().map_err(err)?;
+    let ((a, b), (c, d)) = p.ranges((x0, x1), (y0, y1));
+    Ok(Float64Array::from(&[a, b, c, d][..]))
+}
+
+/// Web Mercator metres of longitudes (`latitude` false) or latitudes (`latitude` true) in
+/// degrees, by datashader's `lnglat_to_meters`.
+#[wasm_bindgen(js_name = lngLatToMeters)]
+pub fn lnglat_to_meters(values: &[f64], latitude: bool) -> Float64Array {
+    let mut out = vec![0.0; values.len()];
+    datashader_core::Projection::WebMercator.project_into(values, latitude, &mut out, false);
+    Float64Array::from(&out[..])
+}
+
 /// The crate version.
 #[wasm_bindgen]
 pub fn version() -> String {
@@ -1169,6 +1217,28 @@ mod tests {
             .unwrap();
         assert_eq!(c, Output::U32(vec![1, 1]));
         assert_eq!(p.data_bounds(), [1e9 + 0.25, 1e9 + 0.75, -5.0, 5.0]);
+    }
+
+    #[test]
+    fn lnglat_points_project_on_write() {
+        let mut p = Points::try_new(3, Dtype::F64, false, 0).unwrap();
+        p.projection = datashader_core::Projection::WebMercator;
+        p.write_coords(0, &[-10.0, 10.0, 10.0], 0).unwrap();
+        p.write_coords(1, &[-45.0, 45.0, 86.0], 0).unwrap();
+        let h = datashader_core::projection::HALF_WORLD;
+        let c = p
+            .run_selected(
+                Agg::Reduce(Reduction::Count),
+                None,
+                (-h, h),
+                (-h, h),
+                2,
+                2,
+                1e9,
+            )
+            .unwrap();
+        // The third point is north of the square.
+        assert_eq!(c, Output::U32(vec![1, 0, 0, 1]));
     }
 
     #[test]

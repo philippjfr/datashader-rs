@@ -23,7 +23,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
-from ._native import Selection, points_aggregate, points_count_cat
+from ._native import Selection, lnglat_to_meters, points_aggregate, points_count_cat
 from .geometry import (
     _has_zm,
     _shapely,
@@ -60,29 +60,57 @@ def _lookup():
 class _Pipeline:
     """Wrapper installed in datashader's pandas dispatch table, bound to what it replaced."""
 
-    def __init__(self, original):
+    def __init__(self, original, lnglat):
         self.original = original
+        self.lnglat = lnglat
 
     def __call__(self, df, schema, canvas, glyph, summary, *, antialias=False, **kwargs):
+        if self.lnglat is not None:
+            from datashader.glyphs import Point
+
+            if type(glyph) is Point and (glyph.x, glyph.y) == self.lnglat:
+                # Project before choosing a reduction: even the fallback and
+                # datashader's auto-ranging must see metres, not degrees.
+                x, y = lnglat_to_meters(*(np.ascontiguousarray(df[k], dtype=np.float64) for k in self.lnglat))
+                df = df.assign(**{glyph.x: x, glyph.y: y})
         plan = None if antialias or kwargs else _plan(df, canvas, glyph, summary)
         if plan is None:
             return self.original(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)
         return _run(plan, df, schema, canvas, glyph, summary, self.original)
 
 
-def register():
+def register(*, lnglat=None):
     """Route eligible ``Canvas.points``, ``Canvas.line`` and ``Canvas.polygons`` calls to the Rust kernels.
 
-    Idempotent. The pipeline datashader had is kept and restored by ``unregister()``.
+    ``lnglat=("lon", "lat")`` names a longitude and latitude column pair of pandas frames:
+    ``Canvas.points`` on exactly that pair projects it to Web Mercator metres first (datashader's
+    ``lnglat_to_meters``, in float64), so canvas ranges and the aggregate's coordinates are
+    metres, as for map tiles. Calling ``register()`` again replaces the pair. The pipeline
+    datashader had is kept and restored by ``unregister()``.
     """
     import xarray as xr
 
+    if lnglat is not None:
+        if (
+            not isinstance(lnglat, (tuple, list))
+            or len(lnglat) != 2
+            or not all(isinstance(k, str) for k in lnglat)
+            or lnglat[0] == lnglat[1]
+        ):
+            raise ValueError(f"lnglat must be a pair of distinct column names, got {lnglat!r}")
+        lnglat = tuple(lnglat)
     lookup = _lookup()
     with _lock:
         for source in (pd.DataFrame, xr.Dataset):
             current = lookup.get(source)
-            if current is not None and not isinstance(current, _Pipeline):
-                lookup[source] = _Pipeline(current)
+            if current is None:
+                continue
+            pair = lnglat if source is pd.DataFrame else None
+            if isinstance(current, _Pipeline):
+                if pair == current.lnglat:
+                    continue
+                current = current.original
+            lookup[source] = _Pipeline(current, pair)
 
 
 def unregister():
@@ -111,7 +139,8 @@ def accelerated():
     ``register()`` is already in effect, does not unregister early.
     """
     was = is_registered()
-    register()
+    if not was:
+        register()
     try:
         yield
     finally:
