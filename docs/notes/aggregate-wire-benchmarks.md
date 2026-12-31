@@ -71,15 +71,17 @@ fzstd. Deflate keeps datashader-js free of dependencies for v1.
 
 For a negative baseline, shading each count with a fractional weight can change a colour
 channel by one when the result falls just below an integer. The Rust and WASM shaders for
-count_cat and color_sum now subtract the baseline contribution from each channel sum and
-from the total before rounding both to float32 for division. This gives identical pixels
-even for a baseline such as -0.1, provided the sums fit in the frame.
+count_cat and color_sum subtract the baseline contribution from each channel sum and from
+the total before rounding both to float32 for division. This gives identical pixels even
+for a baseline such as -0.1, provided the sums fit in the frame. The WebGPU shader keeps
+float32 per-count weights, so its pixels can still differ by one LSB for fractional
+baselines.
 
 A predominance or entropy_count frame stores one uint32 total per pixel. Clamping that
-total alone can make a mixed pixel look pure. For example, two counts of 2^32 - 1 now
-become two counts of 2^31 - 1, preserving the equal split. Dense and sparse summaries
-use the smallest common right shift that fits, keeping nonzero counts at least 1. The
-GPU summary passes count the uploaded points directly, so their totals already fit.
+total alone can make a mixed pixel look pure. For example, two counts of 2^32 - 1 become
+two counts of 2^31 - 1, preserving the equal split. Dense and sparse summaries use the
+smallest common right shift that fits, keeping nonzero counts at least 1. The GPU summary
+passes count the uploaded points directly, so their totals already fit.
 
 ## zlib-rs and codec 2 (zstd)
 

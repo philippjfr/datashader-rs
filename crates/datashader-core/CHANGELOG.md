@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `shade_color_sum` and `shade_categorical` now round identically for negative fractional baselines.
+- `shade_color_sum` and `shade_categorical` round identically for negative fractional baselines and reject non-finite `color_baseline` values. Categorical shading with a fractional `color_baseline` (either sign) can differ by one channel LSB from 0.3.0.
 - Dense and sparse predominance and entropy summaries right-shift all counts in an overflowing pixel by the smallest shift that fits the total in `u32`, keeping nonzero counts at least 1.
 
 ## 0.3.0 (2026-12-30)

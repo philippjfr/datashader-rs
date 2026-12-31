@@ -4,7 +4,7 @@ Released on npm only (the Rust crate has `publish = false`; Rust users depend on
 
 ## Unreleased
 
-- `shadeColorSum` and `shadeCategorical` now agree for negative fractional baselines. `summaryOfCells` combines shards before scaling overflowing pixel totals to fit in `uint32`, keeping nonzero categories present.
+- `shadeColorSum` and `shadeCategorical` agree for negative fractional baselines and reject non-finite `colorBaseline` values; categorical shading with a fractional `colorBaseline` (either sign) can differ by one channel LSB from 0.3.0. `summaryOfCells` combines shards before scaling overflowing pixel totals to fit in `uint32`, keeping nonzero categories present.
 
 ## 0.3.0 (2026-12-30)
 

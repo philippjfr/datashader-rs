@@ -257,6 +257,7 @@ pub fn shade_color_sum(
     let n = height * width;
     crate::check_len("sums", sums.len(), COLOR_SUM_PLANES * n)?;
     opts.validate()?;
+    crate::shade::check_baseline(color_baseline)?;
     if ncat == 0 {
         return Ok(Image::transparent(height, width));
     }

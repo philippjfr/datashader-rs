@@ -322,6 +322,7 @@ pub fn shade_categorical(
 ) -> Result<Image, Error> {
     crate::check_len("agg", counts.len(), height * width * ncat)?;
     opts.validate()?;
+    check_baseline(color_baseline)?;
     let n = height * width;
     if ncat == 0 {
         return Ok(Image::transparent(height, width));
@@ -354,6 +355,15 @@ pub fn shade_categorical(
     });
     let (rgb, totals): (Vec<[u8; 3]>, Vec<u64>) = mixed.into_iter().unzip();
     Ok(categorical_image(&rgb, &totals, opts, height, width))
+}
+
+pub(crate) fn check_baseline(color_baseline: Option<f64>) -> Result<(), Error> {
+    if let Some(b) = color_baseline {
+        if !b.is_finite() {
+            return Err(Error::Invalid("color_baseline must be finite".into()));
+        }
+    }
+    Ok(())
 }
 
 /// Apply the baseline to the channel sums before rounding to float32 for the

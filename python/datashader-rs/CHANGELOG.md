@@ -5,6 +5,7 @@ datashader-rs on PyPI.
 ## Unreleased
 
 - `summary` scales category counts together when a pixel total exceeds `uint32`, keeping nonzero counts at least 1.
+- `tf.shade` on categorical aggregates rejects non-finite `color_baseline` values; shading with a fractional `color_baseline` (either sign) can differ by one channel LSB from 0.3.0.
 
 ## 0.3.0 (2026-12-30)
 
