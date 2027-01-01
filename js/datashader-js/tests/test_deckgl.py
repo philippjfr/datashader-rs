@@ -794,6 +794,28 @@ def test_select_tool_recovers_from_lost_pointerup(page):
     drag(page, [(260, 160), (540, 440)])
     page.wait_for_function("() => selected.length === 2")
     assert last_selection(page)["count"] > 0
+    # Escape during a touch press whose pointerup is then lost: the next primary press ends the
+    # hold, so moves reach the container again.
+    page.evaluate(
+        """() => {
+          const canvas = document.querySelector('#map canvas');
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, cancelable: true, pointerId: 98, button: 0, buttons: 1,
+            isPrimary: true, pointerType: 'touch', clientX: 300, clientY: 300,
+          }));
+        }"""
+    )
+    page.keyboard.press("Escape")
+    drag(page, [(270, 170), (530, 430)])
+    page.wait_for_function("() => selected.length === 3")
+    page.evaluate(
+        """() => {
+          window.freeMoves = 0;
+          document.querySelector('#map').addEventListener('mousemove', () => { window.freeMoves += 1; });
+        }"""
+    )
+    page.mouse.move(320, 320, steps=4)
+    assert page.evaluate("freeMoves") > 0
 
 
 def test_drag_without_tool_pans(page):

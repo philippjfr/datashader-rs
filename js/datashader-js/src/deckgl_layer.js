@@ -885,6 +885,8 @@ class SelectionGestures {
   }
 
   onDown(event) {
+    // A held pointer whose pointerup was lost would otherwise swallow every later move.
+    if (this.held != null && event.isPrimary !== false) this.held = null;
     const cur = this.pending ?? this.active;
     if (cur != null && event.isPrimary !== false && cur.id !== event.pointerId) this._cancel();
     if (this.pending != null || this.active != null || event.button !== 0 || event.isPrimary === false) return;
@@ -911,7 +913,7 @@ class SelectionGestures {
     this.pending = null;
     this.active = null;
     if (p != null) p.down.target?.dispatchEvent?.(new PointerEvent('pointercancel', p.down));
-    else a?.down.target?.releasePointerCapture?.(a.id);
+    else if (a?.down.target?.hasPointerCapture?.(a.id)) a.down.target.releasePointerCapture(a.id);
     // Set after the synthetic pointercancel, which passes through onUp and would clear it.
     if (hold) this.held = (p ?? a)?.id ?? null;
     this.layer()?.setState({ gesture: null });
@@ -966,7 +968,8 @@ class SelectionGestures {
     if (a == null || event.pointerId !== a.id) return;
     this.stop(event);
     this.active = null;
-    /** @type {Element} */ (event.target).releasePointerCapture?.(event.pointerId);
+    const target = /** @type {Element} */ (event.target);
+    if (target.hasPointerCapture?.(event.pointerId)) target.releasePointerCapture(event.pointerId);
     if (event.type === 'pointercancel') {
       this.layer()?.setState({ gesture: null });
       return;
