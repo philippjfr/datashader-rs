@@ -134,6 +134,16 @@ test('FrameEngine selects and draws whole tracks', { skip }, async () => {
     assert.deepEqual(Array.from(inverted.sel.toIndices()), [3, 4]);
     assert.deepEqual(errors, []);
     assert.ok(ds.TrackPoints != null);
+    // DatashaderLayer's onSelect report lists the selected track ids.
+    const { createDatashaderLayer } = await import('../../src/deckgl_layer.js');
+    class CompositeLayer {}
+    const Layer = createDatashaderLayer(/** @type {any} */ (new Proxy({ CompositeLayer }, { get: (t, p) => (p in t ? t[p] : class {}) })));
+    const layer = Object.create(Layer.prototype);
+    layer.state = { engine };
+    layer.getCurrentLayer = () => layer;
+    layer.props = {};
+    const report = layer._report(await engine.select({ type: 'box', x_range: [1, 2], y_range: [2.5, 3.5] }), null, 'replace');
+    assert.deepEqual(report.trackIds(), [8]);
   } finally {
     engine.destroy();
   }

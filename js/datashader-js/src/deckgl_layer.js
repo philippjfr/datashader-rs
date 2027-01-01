@@ -164,6 +164,7 @@ const TRACK_HOVER_PX = 5;
  * @property {Selection | null} selection The rows as a bitmask, when known here.
  * @property {() => Uint32Array | null} indices The selected row numbers.
  * @property {() => Uint8Array | null} encode The selection wire format, for a server.
+ * @property {() => any[] | null} trackIds With `track` set, the ids of the selected tracks.
  */
 
 /**
@@ -760,6 +761,7 @@ export function createDatashaderLayer(deck) {
     /** @private */
     _report(result, geometry, mode) {
       const sel = result.sel;
+      const points = /** @type {any} */ (this.state.engine.points);
       const report = {
         id: result.id,
         count: result.count,
@@ -769,6 +771,7 @@ export function createDatashaderLayer(deck) {
         selection: sel,
         indices: () => (sel == null ? null : sel.toIndices()),
         encode: () => (sel == null ? null : sel.encode()),
+        trackIds: () => (sel == null || points?.tracks == null || points.n !== sel.length ? null : points.selectedIds(sel)),
       };
       this.state.selection = report;
       this.getCurrentLayer()?.props.onSelect?.(report);
