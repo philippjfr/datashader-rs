@@ -5,9 +5,12 @@ Run from the repository root with datashader from conda-forge:
     pixi run -e rust python tests/fixtures/parity/generate.py          # rewrite
     pixi run -e rust python tests/fixtures/parity/generate.py --check  # recompute the aggregates of the committed data
 
-``--part points``, ``--part geometry`` or ``--part geo`` limits either to one part; the
-geometry cases need GeoPandas, shapely and spatialpandas, which the pixi environment does not
-install. The geo part (``geo/``) holds longitude and latitude datasets whose oracle is
+``--part points``, ``--part geometry``, ``--part geo`` or ``--part tracks`` limits either to
+one part; the geometry cases need GeoPandas, shapely and spatialpandas and the track cases
+shapely, which the pixi environment does not install:
+
+    pixi exec -s python=3.14 -s datashader=0.19.1 -s shapely \
+        python tests/fixtures/parity/generate.py --part tracks The geo part (``geo/``) holds longitude and latitude datasets whose oracle is
 datashader on ``datashader.utils.lnglat_to_meters`` of the points.
 
 Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
@@ -1114,6 +1117,206 @@ def geo_files(committed=False):
     return files
 
 
+# Track fixtures: random walks on a canvas of one data unit per pixel, vertices on odd
+# multiples of 1/32 so none lies on a pixel edge, values multiples of 1/8 so every sum is exact.
+TRACK_CANVAS = ((0.0, 32.0), (0.0, 24.0), 32, 24)
+TRACK_REDUCTIONS = ["count", "any", "sum", "max", "mean", "count_cat", "count_tracks"]
+TRACK_NCAT = 3
+
+
+def _track_points(seed=11, ntracks=18):
+    rng = np.random.default_rng(seed)
+    frames = []
+    for k in range(ntracks):
+        n = 1 if k == 4 else int(rng.integers(2, 40))
+        start = rng.uniform((-2, -2), (34, 26))
+        steps = rng.normal(0, 1.4, (n, 2))
+        steps[0] = 0
+        # Teleports that max_jump breaks, and pauses that max_gap breaks.
+        steps[rng.random(n) < 0.06] += rng.choice([-9.0, 9.0], 2)
+        xy = np.floor((start + steps.cumsum(0)) * 16) / 16 + 1 / 32
+        dt = rng.integers(1, 20, n)
+        dt[rng.random(n) < 0.08] += 400
+        t = 1_700_000_000_000 + np.cumsum(dt) * 1000
+        frames.append(
+            pd.DataFrame(
+                dict(
+                    x=xy[:, 0],
+                    y=xy[:, 1],
+                    id=(k * 7919) % 1000 + 100_000,
+                    t=t,
+                    v=rng.integers(-16, 40, n) / 8,
+                    c=rng.integers(0, TRACK_NCAT, n),
+                )
+            )
+        )
+    df = pd.concat(frames, ignore_index=True)
+    df.loc[rng.choice(len(df), 3, replace=False), "x"] = np.nan
+    return df
+
+
+def _track_parts(df, max_gap, max_jump):
+    """``[(id, [part, ...]), ...]`` in order of first appearance, each part a frame of the
+    track's rows in time order (stable), split where consecutive rows are further apart."""
+    out = []
+    for key in pd.unique(df["id"].dropna()):
+        g = df[df["id"] == key]
+        if "t" in g:
+            g = g.sort_values("t", kind="stable")
+        cut = np.zeros(len(g), bool)
+        if max_gap is not None and "t" in g:
+            dt = np.diff(g["t"].to_numpy())
+            cut[1:] |= dt > max_gap
+        if max_jump is not None:
+            d = np.hypot(np.diff(g["x"].to_numpy()), np.diff(g["y"].to_numpy()))
+            cut[1:] |= d > max_jump
+        starts = [0, *np.flatnonzero(cut), len(g)]
+        out.append((key, [g.iloc[a:b] for a, b in zip(starts[:-1], starts[1:], strict=True)]))
+    return out
+
+
+def _separated(parts):
+    gap = pd.DataFrame(dict(x=[np.nan], y=[np.nan], v=[np.nan], c=[0]))
+    frames = [f for p in parts for f in (p[["x", "y", "v", "c"]], gap)]
+    df = pd.concat(frames, ignore_index=True)
+    df["c"] = pd.Categorical(df["c"].astype(int), categories=range(TRACK_NCAT))
+    return df
+
+
+def _track_geometry(parts):
+    """Each part as shapely pieces: runs of finite vertices, a lone vertex as a point."""
+    import shapely
+
+    pieces = []
+    for p in parts:
+        xy = p[["x", "y"]].to_numpy()
+        ok = np.isfinite(xy).all(1)
+        run = []
+        for v, fine in zip(xy, ok, strict=True):
+            if fine:
+                run.append(v)
+                continue
+            if run:
+                pieces.append(shapely.LineString(run) if len(run) > 1 else shapely.Point(run[0]))
+            run = []
+        if run:
+            pieces.append(shapely.LineString(run) if len(run) > 1 else shapely.Point(run[0]))
+    return pieces
+
+
+TRACK_REGIONS = [
+    {"type": "box", "x_range": [9.3, 14.1], "y_range": [6.2, 9.7]},
+    {"type": "box", "x_range": [24.1, 24.7], "y_range": [-3.0, 30.0]},
+    {"type": "polygon", "polygon": [[3.1, 3.3], [15.2, 5.1], [8.4, 9.6], [16.3, 17.2], [2.2, 14.1]]},
+    {"type": "circle", "x": 20.3, "y": 11.7, "r": 2.6},
+    {"type": "circle", "x": 6.3, "y": 17.4, "r": 0.7},
+]
+
+
+def _plain(v):
+    return v.item() if isinstance(v, np.generic) else v
+
+
+def _track_case(name, df, *, max_gap=None, max_jump=None, coordinates="cartesian"):
+    import shapely
+
+    src = df
+    if coordinates == "lnglat":
+        from datashader.utils import lnglat_to_meters
+
+        mx, my = lnglat_to_meters(df["x"].to_numpy(), df["y"].to_numpy())
+        df = df.assign(x=mx, y=my)
+        (x0, x1), (y0, y1), w, h = _lnglat_canvas()
+        xr, yr = lnglat_to_meters(np.array([x0, x1]), np.array([y0, y1]))
+        xr, yr = tuple(xr), tuple(yr)
+    else:
+        xr, yr, w, h = TRACK_CANVAS
+    tracks = _track_parts(df, max_gap, max_jump)
+    canvas = ds.Canvas(w, h, xr, yr)
+    expected = {}
+    everything = _separated([p for _, parts in tracks for p in parts])
+    for reduction in TRACK_REDUCTIONS:
+        if reduction == "count_tracks":
+            grid = sum(
+                canvas.line(_separated(parts), "x", "y", agg=ds.any()).values.astype(np.uint32) for _, parts in tracks
+            )
+        else:
+            agg = {"count": ds.count(), "any": ds.any(), "count_cat": ds.count_cat("c")}.get(reduction)
+            grid = canvas.line(everything, "x", "y", agg=agg or getattr(ds, reduction)("v")).values
+        expected[reduction] = np.asarray(grid).ravel().tolist()
+    selections = []
+    geometry = [(key, shapely.GeometryCollection(_track_geometry(parts))) for key, parts in tracks]
+    for region in [] if coordinates == "lnglat" else TRACK_REGIONS:
+        if region["type"] == "box":
+            shape = shapely.box(region["x_range"][0], region["y_range"][0], region["x_range"][1], region["y_range"][1])
+            hit = [key for key, g in geometry if g.intersects(shape)]
+        elif region["type"] == "polygon":
+            shape = shapely.Polygon(region["polygon"])
+            hit = [key for key, g in geometry if g.intersects(shape)]
+        else:
+            centre = shapely.Point(region["x"], region["y"])
+            hit = [key for key, g in geometry if not g.is_empty and g.distance(centre) <= region["r"]]
+        selections.append({**region, "ids": [_plain(k) for k in hit]})
+    high = df["v"] > 4.5
+    selections.append(
+        {
+            "type": "rows",
+            "rows": np.flatnonzero(high).tolist(),
+            "ids": [_plain(k) for k in pd.unique(df["id"][high].dropna())],
+        }
+    )
+    index = pd.RangeIndex(len(src))
+    return dict(
+        name=name,
+        coordinates=coordinates,
+        x=src["x"].tolist(),
+        y=src["y"].tolist(),
+        id=[None if pd.isna(i) else _plain(i) for i in src["id"]],
+        t=src["t"].tolist() if "t" in src else None,
+        v=src["v"].tolist(),
+        c=src["c"].astype(int).tolist(),
+        max_gap=max_gap,
+        max_jump=max_jump,
+        x_range=list(xr),
+        y_range=list(yr),
+        width=w,
+        height=h,
+        ncat=TRACK_NCAT,
+        ids=[_plain(key) for key, _ in tracks],
+        rows=[[int(index.get_loc(r)) for p in parts for r in p.index] for _, parts in tracks],
+        parts=[[len(p) for p in parts] for _, parts in tracks],
+        expected=expected,
+        selections=selections,
+    )
+
+
+def _lnglat_canvas():
+    return (2.0, 7.0), (52.5, 56.0), 32, 24
+
+
+def track_cases():
+    base = _track_points()
+    rng = np.random.default_rng(5)
+    shuffled = base.iloc[rng.permutation(len(base))].reset_index(drop=True)
+    # Grouped by track, out of time order within each.
+    group = base.groupby("id", sort=False).ngroup().to_numpy()
+    grouped = base.iloc[np.lexsort((rng.random(len(base)), group))].reset_index(drop=True)
+    labels = shuffled.assign(
+        id=[None if i % 41 == 0 else f"ship-{v}" for i, v in enumerate(shuffled["id"])],
+        t=(shuffled["t"] - shuffled["t"].min()) / 1000.0,
+    )
+    geo = base.assign(x=2.0 + base["x"] * 5 / 32, y=52.5 + base["y"] * 3.5 / 24)
+    return [
+        _track_case("sorted", base),
+        _track_case("sorted-no-time", base.drop(columns="t")),
+        _track_case("shuffled", shuffled),
+        _track_case("gaps", grouped, max_gap=200_000),
+        _track_case("jumps", shuffled, max_jump=6.0),
+        _track_case("labels-gaps-jumps", labels, max_gap=200.0, max_jump=6.0),
+        _track_case("lnglat", geo, max_gap=200_000, max_jump=150_000.0, coordinates="lnglat"),
+    ]
+
+
 def _json(obj):
     return (json.dumps(obj) + "\n").replace("NaN", "null").encode()
 
@@ -1122,6 +1325,7 @@ PARTS = {
     "points": "the point datasets, their aggregates and the line cases",
     "geometry": "the polygon and multipoint cases, which need GeoPandas, shapely and spatialpandas",
     "geo": "longitude and latitude datasets aggregated in Web Mercator (geo/)",
+    "tracks": "tracks built from points, their aggregates and whole-track selections, which need shapely",
 }
 
 
@@ -1132,6 +1336,10 @@ def build(committed=False, parts=tuple(PARTS)):
         files["multipoints.json"] = _json(multipoint_cases(committed))
     if "geo" in parts:
         files.update(geo_files(committed))
+    if "tracks" in parts:
+        files["tracks.json"] = (
+            ("[\n" + ",\n".join(json.dumps(case) for case in track_cases()) + "\n]").replace("NaN", "null") + "\n"
+        ).encode()
     if "points" not in parts:
         return files
     manifest = {
