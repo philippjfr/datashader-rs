@@ -40,6 +40,10 @@ APP = textwrap.dedent(
     spread = np.array([[4_000.0, 3_000.0], [1_500.0, 1_500.0], [800.0, 2_500.0]])
     x = centres[k, 0] + rng.normal(0, 1, n) * spread[k, 0]
     y = centres[k, 1] + rng.normal(0, 1, n) * spread[k, 1]
+    if args.get("global") == "1":
+        # A few points across the world, so the server counts deep normalizations at level 18.
+        x[:200] = rng.uniform(-1.9e7, 1.9e7, 200)
+        y[:200] = rng.uniform(-1.5e7, 1.5e7, 200)
     data = {"x": x, "y": y, "v": rng.random(n), "cat": k.astype(np.int32),
             "t": np.floor(1.7e12 + rng.random(n) * 10 * 86_400_000)}
     w, h = 600, 400
@@ -145,7 +149,7 @@ def errors(page):
 # ------------------------------------------------------------------------------- alignment
 
 
-@pytest.mark.parametrize(("level", "scale"), [(13, 1.0), (13, 1.3), (14, 0.8), (18, 1.0), (19, 1.27)])
+@pytest.mark.parametrize(("level", "scale"), [(13, 1.0), (13, 1.3), (14, 0.8), (10, 0.7), (18, 1.0), (19, 1.27)])
 def test_view_is_aligned_to_the_map(browser, app, level, scale):
     page = open_app(browser, app)
     try:
@@ -336,6 +340,28 @@ def test_server_tiles_match_client_tiles(browser, app, agg):
     finally:
         for p in pages.values():
             p.close()
+
+
+def test_server_tiles_past_the_normalization_cap(browser, app):
+    # Level 20 of a dataset spanning the world: the server answers the level-18 normalization.
+    page = open_app(browser, app, backend="cpu", mode="server", tile="1", **{"global": "1"})
+    try:
+        set_ranges(page, *view_at(20), tiles=True)
+        z, level, asked = page.evaluate(
+            """async () => {
+              const {r} = window.__ds()
+              const e = r.tile_layer.engine
+              const n = e.stats.normalizations
+              const norm = await e.normalizationFor(r.tile_layer.z, e.key)
+              return [r.tile_layer.z, norm.level, e.stats.normalizations - n]
+            }"""
+        )
+        # The cached answer to the request the tiles waited for, not a new one.
+        assert z == 20 and level == 18 and asked == 0
+        assert tile_stats(page)["drawn"] == tile_stats(page)["visible"]
+        assert not errors(page)
+    finally:
+        page.close()
 
 
 # ------------------------------------------------------------------------------- protocol

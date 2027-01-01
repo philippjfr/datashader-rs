@@ -109,10 +109,13 @@ type Pending<T> = {resolve: (v: T) => void, reject: (e: unknown) => void}
 
 export class TileRequests {
   private next_id = 0
-  private queued = new Map<string, {spec: Record<string, unknown>, margin: number, tiles: Map<string, Tile>, levels: Set<number>}>()
+  private queued = new Map<string, {key: string, spec: Record<string, unknown>, margin: number, tiles: Map<string, Tile>, levels: Set<number>}>()
   private readonly tiles = new Map<string, Pending<ArrayBuffer>>()
   private readonly norms = new Map<string, Pending<Normalization>>()
-  private readonly open = new Map<number, string[]>()
+  // What each sent request waits for: the tiles' pending keys and the normalization's, if any.
+  // The server may answer a coarser level than asked (a dataset spanning the globe is counted
+  // at level 18 at most), so the answer settles the pending key recorded here, not its level.
+  private readonly open = new Map<number, {tiles: Map<string, string>, norm: string | null}>()
   private timer: ReturnType<typeof setTimeout> | null = null
   sent = 0
 
@@ -122,23 +125,23 @@ export class TileRequests {
     const q = this.group(job.key, spec, job.margin)
     const id = ds.tileId(job.z, job.x, job.y).toString()
     q.tiles.set(id, job)
-    return new Promise((resolve, reject) => this.tiles.set(`${job.key}|${id}`, {resolve, reject}))
+    return new Promise((resolve, reject) => this.tiles.set(`${job.key}|${job.margin}|${id}`, {resolve, reject}))
   }
 
   normalization(level: number, key: string, spec: Record<string, unknown>): Promise<Normalization> {
-    const q = this.group(key, spec, null)
+    const q = this.group(key, spec, 0)
     q.levels.add(level)
     return new Promise((resolve, reject) => this.norms.set(`${key}|${level}`, {resolve, reject}))
   }
 
-  private group(key: string, spec: Record<string, unknown>, margin: number | null) {
-    let q = this.queued.get(key)
+  // Batches are per aggregation key and margin: a spread change while tiles are in flight asks
+  // for the same tiles with a wider margin, and the two must not share a pending promise.
+  private group(key: string, spec: Record<string, unknown>, margin: number) {
+    const k = `${key}|${margin}`
+    let q = this.queued.get(k)
     if (q == null) {
-      q = {spec, margin: 0, tiles: new Map(), levels: new Set()}
-      this.queued.set(key, q)
-    }
-    if (margin != null) {
-      q.margin = margin
+      q = {key, spec, margin, tiles: new Map(), levels: new Set()}
+      this.queued.set(k, q)
     }
     if (this.timer == null) {
       this.timer = setTimeout(() => this.flush(), 0)
@@ -150,13 +153,19 @@ export class TileRequests {
     this.timer = null
     const queued = this.queued
     this.queued = new Map()
-    for (const [key, q] of queued) {
+    for (const q of queued.values()) {
       // One request per normalization level, the tiles with the first.
       const levels: (number | null)[] = q.levels.size > 0 ? [...q.levels] : [null]
       levels.forEach((level, i) => {
         const tiles = i == 0 ? [...q.tiles.values()] : []
         const id = this.next_id++
-        this.open.set(id, [key, ...tiles.map((t) => ds.tileId(t.z, t.x, t.y).toString())])
+        this.open.set(id, {
+          tiles: new Map(tiles.map((t) => {
+            const tid = ds.tileId(t.z, t.x, t.y).toString()
+            return [tid, `${q.key}|${q.margin}|${tid}`]
+          })),
+          norm: level == null ? null : `${q.key}|${level}`,
+        })
         this.sent++
         this.send({...q.spec, id, tile_size: this.size, tile_margin: q.margin,
           tiles: tiles.map((t) => [t.z, t.x, t.y]), normalization: level})
@@ -173,14 +182,15 @@ export class TileRequests {
     if (open == null) {
       return
     }
-    const [key] = open
     let at = 8
     while (at + 96 <= buf.byteLength) {
       const dv = new DataView(buf, at)
       const header = dv.getUint16(6, true)
       const length = header + Number(dv.getBigUint64(88, true))
-      const id = dv.getBigUint64(24, true).toString()
-      this.settle(this.tiles, `${key}|${id}`, (p) => p.resolve(buf.slice(at, at + length)))
+      const k = open.tiles.get(dv.getBigUint64(24, true).toString())
+      if (k != null) {
+        this.settle(this.tiles, k, (p) => p.resolve(buf.slice(at, at + length)))
+      }
       at += length
     }
     this.close(rid)
@@ -191,36 +201,30 @@ export class TileRequests {
     if (open == null) {
       return
     }
-    const [key] = open
     if (answer.error != null) {
       const error = new Error(`the server could not answer tile request ${answer.id}: ${answer.error}`)
-      for (const id of open.slice(1)) {
-        this.settle(this.tiles, `${key}|${id}`, (p) => p.reject(error))
+      for (const k of open.tiles.values()) {
+        this.settle(this.tiles, k, (p) => p.reject(error))
       }
-      for (const [k, p] of this.norms) {
-        if (k.startsWith(`${key}|`)) {
-          this.norms.delete(k)
-          p.reject(error)
-        }
+      if (open.norm != null) {
+        this.settle(this.norms, open.norm, (p) => p.reject(error))
       }
       this.open.delete(answer.id)
       return
     }
-    if (answer.level != null) {
-      this.settle(this.norms, `${key}|${answer.level}`, (p) => p.resolve(answer as unknown as Normalization))
+    if (open.norm != null && answer.level != null) {
+      this.settle(this.norms, open.norm, (p) => p.resolve(answer as unknown as Normalization))
     }
     this.close(answer.id)
   }
 
-  // A request is closed once its tiles have arrived; one asking only for a normalization
-  // closes when that arrives.
+  // A request is closed once its tiles and its normalization have arrived.
   private close(rid: number): void {
     const open = this.open.get(rid)
     if (open == null) {
       return
     }
-    const [key, ...ids] = open
-    if (ids.every((id) => !this.tiles.has(`${key}|${id}`))) {
+    if ([...open.tiles.values()].every((k) => !this.tiles.has(k)) && (open.norm == null || !this.norms.has(open.norm))) {
       this.open.delete(rid)
     }
   }
