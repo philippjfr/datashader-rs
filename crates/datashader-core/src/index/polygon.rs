@@ -247,6 +247,32 @@ impl Polygon {
         &self.edges
     }
 
+    pub(crate) fn bbox(&self) -> Rect {
+        self.bounds
+    }
+
+    /// Whether `f` holds for an edge that may touch `rect`, looking only at the grid buckets
+    /// the rectangle overlaps (or at every edge when that is fewer).
+    pub(crate) fn edges_near(&self, rect: &Rect, mut f: impl FnMut(&[f64; 4]) -> bool) -> bool {
+        if self.edges.is_empty() || self.bounds.disjoint(rect) {
+            return false;
+        }
+        let g = &self.grid;
+        let (x0, x1) = (g.x.of(rect.x0), g.x.of(rect.x1));
+        let (y0, y1) = (g.y.of(rect.y0), g.y.of(rect.y1));
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * MAX_ENTRIES_PER_EDGE >= self.edges.len() {
+            return self.edges.iter().any(f);
+        }
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                if g.bucket(cx, cy).iter().any(|&i| f(&self.edges[i as usize])) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// The even-odd test against every edge, without the strips: the reference the strip
     /// lookup is tested against.
     pub fn contains_scan(&self, x: f64, y: f64) -> bool {

@@ -19,8 +19,16 @@ pub trait Glyph: Sync {
     /// Work estimate for sizing parallel chunks, e.g. the number of vertices.
     fn work(&self) -> usize;
 
-    /// Call `emit(row, row_major_cell)` in draw order for the requested input rows.
-    fn draw(&self, canvas: &Canvas, rows: Range<usize>, emit: impl FnMut(usize, usize));
+    /// Number of units of work that `draw` takes ranges of. The input rows by default; a
+    /// glyph whose rows do not split into independent pieces (tracks, whose segments run
+    /// between rows in any order) draws whole groups instead.
+    fn units(&self) -> usize {
+        self.rows()
+    }
+
+    /// Call `emit(row, row_major_cell)` in draw order for the requested units (input rows
+    /// unless [`units`](Self::units) says otherwise).
+    fn draw(&self, canvas: &Canvas, units: Range<usize>, emit: impl FnMut(usize, usize));
 }
 
 fn grids<L: Layout>(
@@ -30,7 +38,7 @@ fn grids<L: Layout>(
     parallel: bool,
     add: impl Fn(&mut L, usize, usize) + Sync,
 ) -> Vec<L::Out> {
-    let rows = glyph.rows();
+    let rows = glyph.units();
     let accumulate = |range| {
         let mut grid = L::new(cells);
         glyph.draw(canvas, range, |row, cell| add(&mut grid, row, cell));
