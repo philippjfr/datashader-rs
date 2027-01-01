@@ -380,7 +380,7 @@ def test_resident_cache_evicts_entry_when_source_arrays_are_freed(monkeypatch):
     import gc
 
     class StubPoints:
-        def __init__(self, x, y, values=None, codes=None, origin=None):
+        def __init__(self, x, y, values=None, codes=None, origin=None, coordinates="cartesian"):
             self.nbytes = x.nbytes + y.nbytes
 
     monkeypatch.setattr(dg, "Points", StubPoints)

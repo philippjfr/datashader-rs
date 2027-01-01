@@ -5,6 +5,7 @@ Released on npm only (the Rust crate has `publish = false`; Rust users depend on
 ## Unreleased
 
 - `shadeColorSum` and `shadeCategorical` agree for negative fractional baselines and reject non-finite `colorBaseline` values; categorical shading with a fractional `colorBaseline` (either sign) can differ by one channel LSB from 0.3.0. `summaryOfCells` combines shards before scaling overflowing pixel totals to fit in `uint32`, keeping nonzero categories present.
+- `new Points(length, dtype, hasValues, ncat, coordinates)`: `coordinates` `'lnglat'` projects longitude and latitude to Web Mercator metres in `setX` and `setY`, and `'lnglat'` and `'mercator'` store float64, so street-level views bin exactly. `projectRanges(coordinates, x0, x1, y0, y1)` projects ranges given in degrees and `lngLatToMeters(values, latitude)` one column.
 - `Points.selectGeometry(shape, out, strict)` selects by a GeoJSON object or string, WKT string or WKB `Uint8Array`, holes and multipolygons included, and `parsePolygon(shape)` returns its interleaved `coords` and `ringOffsets` for `selectPolygon` or the GPU.
 - `Points.selectRadiusMeters(lon, lat, meters, coordinates)`: a great-circle radius on lon/lat (`'lonlat'`) or Web Mercator (`'mercator'`) points.
 

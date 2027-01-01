@@ -831,6 +831,35 @@ impl Points {
         Self::with_origin(ctx, x, y, values, None)
     }
 
+    /// Points from longitude and latitude in degrees: projected to Web Mercator metres in
+    /// float64 on the host ([`datashader_core::Projection`]), then uploaded as float32 offsets
+    /// from `origin` (the centre of the Web Mercator square by default) with their residuals,
+    /// always, so views at street level of data spanning the globe bin like float64.
+    pub fn from_lnglat<T: Float>(
+        ctx: &Context,
+        lng: &[T],
+        lat: &[T],
+        values: Option<&[T]>,
+        origin: Option<(f64, f64)>,
+    ) -> Result<Self, Error> {
+        let (x, y) = datashader_core::Projection::WebMercator.project(lng, lat, true)?;
+        Self::upload(ctx, &x, &y, values, Some(origin.unwrap_or_default()), true)
+    }
+
+    /// Points already in Web Mercator metres, uploaded like [`from_lnglat`](Self::from_lnglat)
+    /// without the projection: float32 offsets from `origin` (the centre of the Web Mercator
+    /// square by default) with their residuals, always, so deep zooms bin like float64 even
+    /// when the offsets happen to be exact float32 values.
+    pub fn from_mercator<T: Float>(
+        ctx: &Context,
+        x: &[T],
+        y: &[T],
+        values: Option<&[T]>,
+        origin: Option<(f64, f64)>,
+    ) -> Result<Self, Error> {
+        Self::upload(ctx, x, y, values, Some(origin.unwrap_or_default()), true)
+    }
+
     /// [`new`](Self::new) with the coordinates offset from `origin` instead of their minimum,
     /// so that points uploaded elsewhere with the same origin bin the same way.
     pub fn with_origin<T: Float>(
@@ -839,6 +868,17 @@ impl Points {
         y: &[T],
         values: Option<&[T]>,
         origin: Option<(f64, f64)>,
+    ) -> Result<Self, Error> {
+        Self::upload(ctx, x, y, values, origin, false)
+    }
+
+    fn upload<T: Float, V: Float>(
+        ctx: &Context,
+        x: &[T],
+        y: &[T],
+        values: Option<&[V]>,
+        origin: Option<(f64, f64)>,
+        projected: bool,
     ) -> Result<Self, Error> {
         if let Some((ox, oy)) = origin {
             if !(ox.is_finite() && oy.is_finite()) {
@@ -856,7 +896,7 @@ impl Points {
         let bytes = x.len().max(1) * 4;
         let vbytes = if values.is_some() { bytes } else { 4 };
         let origin = origin.unwrap_or_else(|| (nanmin(x), nanmin(y)));
-        let need_residuals = has_residuals(x, y, origin);
+        let need_residuals = projected || has_residuals(x, y, origin);
         let rbytes = if need_residuals { 2 * bytes } else { 0 };
         ctx.check()?;
         ctx.check_budget(&[
@@ -868,7 +908,7 @@ impl Points {
         ])?;
 
         let nan = f32::NAN.to_bits();
-        let to_f32 = |v: &T| (v.to_f64() as f32).to_bits();
+        let to_f32 = |v: &V| (v.to_f64() as f32).to_bits();
         let (x, y, residuals) =
             upload_offsets(ctx, ("x", "y", "residuals"), x, y, origin, need_residuals)?;
         let pts = Self {

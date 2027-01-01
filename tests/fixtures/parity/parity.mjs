@@ -19,9 +19,11 @@ async function load(read, entry) {
 /**
  * The manifest and every dataset: `{manifest, cases, datasets: {name: {x, y, values,
  * categories, ncat, origin}}, expected(case, view)}`. Every file is checked against its sha256.
+ * `file` 'geo/manifest.json' loads the longitude and latitude cases instead: `x` and `y` are
+ * degrees, each case gives its ranges in `range_coordinates` and has a `float64` view only.
  */
-export async function loadSuite(read) {
-  const manifest = JSON.parse(new TextDecoder().decode(await read('manifest.json')));
+export async function loadSuite(read, file = 'manifest.json') {
+  const manifest = JSON.parse(new TextDecoder().decode(await read(file)));
   const datasets = {};
   for (const [name, d] of Object.entries(manifest.datasets)) {
     const col = (c) => (d.columns[c] ? load(read, d.columns[c]) : null);
