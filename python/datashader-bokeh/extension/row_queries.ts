@@ -148,7 +148,13 @@ export class LocalIndex {
         const {x0, x1, y0, y1} = geometry
         words = pts.selectBox(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1))
       } else if (geometry.type == "Circle") {
-        const [cx, cy] = geometry.coordinates
+        const coords = geometry.coordinates
+        const finite = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v)
+        if (!Array.isArray(coords) || coords.length != 2 || !finite(coords[0]) || !finite(coords[1]) ||
+            !finite(geometry.radius) || geometry.radius < 0) {
+          throw new Error("circle needs a finite center and a finite radius >= 0")
+        }
+        const [cx, cy] = coords
         if (geometry.units == "meters") {
           words = pts.selectRadiusMeters(cx, cy, geometry.radius, geometry.projection ?? "lonlat")
         } else if (geometry.units == null || geometry.units == "data") {

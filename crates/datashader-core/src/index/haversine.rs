@@ -174,6 +174,7 @@ impl Region for Haversine {
         let lat = self.coordinates.lat(y + self.origin.1);
         x.is_finite()
             && y.is_finite()
+            && lon.is_finite()
             && lat.abs() <= self.pole
             && self
                 .distance_hav(lon, lat.clamp(-FRAC_PI_2, FRAC_PI_2))

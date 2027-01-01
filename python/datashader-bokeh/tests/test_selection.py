@@ -497,6 +497,18 @@ def test_unknown_circle_units_are_rejected_in_client_mode(browser, sel_server):
     try:
         with pytest.raises(Exception, match="unknown radius units"):
             pg.evaluate(SELECT_JS, {"type": "Circle", "coordinates": [0, 0], "radius": 1, "units": "kilometers"})
+        bad = [
+            {"coordinates": [True, False], "radius": 1},
+            {"coordinates": [None, None], "radius": 1},
+            {"coordinates": ["1", "0"], "radius": 0.5},
+            {"coordinates": [0, 0, 999], "radius": 1},
+            {"coordinates": [0, 0], "radius": True},
+            {"coordinates": [0, 0], "radius": None},
+            {"coordinates": [0, 0], "radius": -1},
+        ]
+        for shape in bad:
+            with pytest.raises(Exception, match="finite center"):
+                pg.evaluate(SELECT_JS, {"type": "Circle", **shape})
     finally:
         pg.close()
 
