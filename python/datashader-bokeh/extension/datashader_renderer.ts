@@ -17,6 +17,8 @@ import {ndarray} from "@bokehjs/core/util/ndarray"
 import type * as p from "@bokehjs/core/properties"
 import type {Arrayable} from "@bokehjs/core/types"
 import {ColumnsStreamedEvent} from "@bokehjs/document/events"
+import {TileRenderer} from "@bokehjs/models/tiles/tile_renderer"
+import {MercatorTileSource} from "@bokehjs/models/tiles/mercator_tile_source"
 import type {DocumentEvent} from "@bokehjs/document/events"
 import {Reset, SelectionGeometry} from "@bokehjs/core/bokeh_events"
 import type {PointGeometry} from "@bokehjs/core/geometry"
@@ -34,6 +36,8 @@ import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
 import {DEFAULT_ROW_RADIUS, LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
 import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest, TimeWindow} from "./row_queries"
+import {TILE_AGGS, TileLayer, TileRequests, to_plain} from "./tile_layer"
+import type {TileJob, TileRequest} from "./tile_layer"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 // x0, x1, y0, y1 in data coordinates.
@@ -134,6 +138,10 @@ export type RenderStats = {
   points_alpha: number | null
   points_overlap: number | null
   points_density_ms: number | null
+  // Tile mode: the zoom and size of the visible tiles, how many there are and how many of
+  // them are drawn, the tile engine's counters and the tile requests sent to the server.
+  tiles: {zoom: number, size: number, visible: number, drawn: number, renders: number, shades: number,
+    normalizations: number, errors: number, requests: number, cache: {hits: number, misses: number, evictions: number}} | null
 }
 
 // The user's alpha of one property of a glyph and the one this view set on it last.
@@ -174,7 +182,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     link_mbps: null, frame_caps: {move: null, rest: null},
     client_size: null, client_limit: null,
     points_switches: 0, points_fills: 0, points_rows: 0, points_pass_ms: null, points_switch_ms: null,
-    points_alpha: null, points_overlap: null, points_density_ms: null,
+    points_alpha: null, points_overlap: null, points_density_ms: null, tiles: null,
   }
 
   busy = false
@@ -314,6 +322,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private readonly color_bases = new Map<Glyph, Map<string, ColorValue>>()
   private lut_cache: {key: string, lut: Uint32Array} | null = null
   private switch_t0: number | null = null
+  // Tile mode: the tile layer and, in server mode, the tile requests waiting for answers.
+  private tile_layer: TileLayer | null = null
+  private tile_requests: TileRequests | null = null
 
   override connect_signals(): void {
     super.connect_signals()
@@ -360,6 +371,24 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.request_paint()
     })
     this.connect(pr.resident_region.change, () => this.request_paint())
+    for (const prop of [pr.tile_mode, pr.tile_size, pr.align_to_map, pr.tile_server]) {
+      this.connect(prop.change, () => {
+        this.last_key = null
+        this.request_paint()
+      })
+    }
+    this.connect(pr.tile_response.change, () => {
+      const buf = this.model.tile_response
+      if (buf != null) {
+        this.tile_requests?.on_response(buf)
+      }
+    })
+    this.connect(pr.tile_normalization.change, () => {
+      const answer = this.model.tile_normalization
+      if (answer != null) {
+        this.tile_requests?.on_normalization(to_plain(answer) as Parameters<TileRequests["on_normalization"]>[0])
+      }
+    })
     this.connect(pr.max_client_bytes.change, () => this.request_paint())
     this.connect(pr.server_codec.change, () => {
       this.served_codec = null
@@ -654,6 +683,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private data_changed(): void {
     this.data_revision++
+    this.tile_layer?.engine.invalidate()
     if (this.model.histogram) {
       // The old bars stay drawn until the new rows are binned. An in-flight answer can still have the previous frame's categories or weights.
       this.min_response_id = this.next_request_id
@@ -1232,13 +1262,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const {bbox} = this.plot_view.frame
     const {x_source: x_range, y_source: y_range, x_scale, y_scale} = this.coordinates
     const dpr = this.canvas.pixel_ratio
-    const view: View = {
+    const screen: View = {
       xr: [x_range.start, x_range.end],
       yr: [y_range.start, y_range.end],
       w: Math.max(1, Math.round(bbox.width*dpr)),
       h: Math.max(1, Math.round(bbox.height*dpr)),
       dpr,
     }
+    if (this.tiles_wanted(screen)) {
+      this.paint_tiles(ctx, screen)
+      return
+    }
+    this.drop_tiles()
+    const view = this.map_aligned(screen)
 
     if (this.switch_t0 != null) {
       this.stats.points_switch_ms = performance.now() - this.switch_t0
@@ -1288,6 +1324,185 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this._has_finished = false
     if (!this.busy) {
       void this.ds_render(view, key)
+    }
+  }
+
+  // ---------------------------------------------------------------- map grid and tiles
+
+  // Whether the plot shows a Web Mercator basemap (a TileRenderer with a Mercator tile
+  // source), which align_to_map="auto" and tile mode need.
+  private on_map(): boolean {
+    const {align_to_map} = this.model
+    if (align_to_map !== "auto") {
+      return align_to_map
+    }
+    return this.plot_view.model.renderers.some((r) => r instanceof TileRenderer && r.tile_source instanceof MercatorTileSource)
+  }
+
+  // The view snapped outward to the tile pixels of the grid level nearest its resolution (see
+  // docs/notes/basemap-alignment.md), so the image's cells are the basemap's pixels. Views
+  // with flipped or log axes, and the histogram, keep their ranges.
+  private map_aligned(view: View): View {
+    if (!this.on_map() || this.x_scale_is_log() || this.y_scale_is_log()) {
+      return view
+    }
+    const [x0, x1] = view.xr, [y0, y1] = view.yr
+    if (!(x1 > x0 && y1 > y0)) {
+      return view
+    }
+    const g = ds.mapGrid(view.xr, view.yr, view.w, view.h)
+    if (g.width*g.height > 2.01*view.w*view.h) {
+      return view
+    }
+    return {...view, xr: g.xRange, yr: g.yRange, w: g.width, h: g.height}
+  }
+
+  private x_scale_is_log(): boolean {
+    return this.coordinates.x_scale instanceof LogScale
+  }
+
+  private y_scale_is_log(): boolean {
+    return this.coordinates.y_scale instanceof LogScale
+  }
+
+  // Tile mode draws whole XYZ tiles on a Web Mercator map for the reductions whose tiles share
+  // a normalization, when no selection or highlight is shown; otherwise the view is drawn.
+  private tiles_wanted(view: View): boolean {
+    const {model} = this
+    if (!model.tile_mode || model.histogram || !this.on_map() || this.x_scale_is_log() || this.y_scale_is_log()) {
+      return false
+    }
+    const problem = !TILE_AGGS.has(model.agg) ? `agg '${model.agg}' has no shared tile normalization` :
+      model.agg == "count_cat" && model.shading != "mix" ? `shading '${model.shading}' is not supported in tile mode` :
+      model.show_selection && (model.selection != null || (model.highlight_predicates?.length ?? 0) > 0) ? null :
+      model.aggregation == "server" && !model.tile_server ? "the server does not answer tile requests (on_tile_request)" :
+      !(view.xr[1] > view.xr[0] && view.yr[1] > view.yr[0]) ? null : ""
+    if (problem == null) {
+      return false
+    }
+    if (problem != "") {
+      if (this.tile_warned != problem) {
+        this.tile_warned = problem
+        console.warn(`DatashaderRenderer: ${problem}; drawing the view instead`)
+      }
+      return false
+    }
+    return true
+  }
+  private tile_warned: string | null = null
+
+  // What the tiles' aggregates depend on: data, reduction, columns and time window.
+  private tile_spec(): Record<string, unknown> {
+    const {agg, values, category, categories, time_window} = this.model
+    const spec: Record<string, unknown> = {agg, values, category, categories}
+    if (time_window != null) {
+      spec.time_window = time_window
+      spec.time_unit = "ms"
+    }
+    return spec
+  }
+
+  private tile_style(): ds.ShadeOptions {
+    const o = this.shade_options()
+    // dynspread picks its radius per image, which tiles cannot share.
+    const spread = o.spread?.mode == "spread" ? o.spread : null
+    return {...o, spread, colorBaseline: o.colorBaseline ?? 0}
+  }
+
+  private paint_tiles(ctx: Context2d, view: View): void {
+    const {model} = this
+    const server = model.aggregation == "server"
+    const size = (model.tile_size ?? (view.dpr >= 1.5 ? 512 : 256)) as 256 | 512
+    let layer = this.tile_layer
+    if (layer == null || layer.size != size || (this.tile_requests != null) != server) {
+      this.drop_tiles()
+      this.result?.bitmap.close()
+      this.result = null
+      this.drop_aggregate()
+      if (server) {
+        this.tile_requests = new TileRequests((request: TileRequest) => {
+          model.tile_request = request
+        }, size)
+      }
+      const repaint = () => {
+        this.request_paint()
+        this.notify_finished_after_paint()
+      }
+      layer = this.tile_layer = new TileLayer(size, (job) => this.render_tile(job, size), (level, key) => this.tile_normalization(level, key), repaint)
+    }
+    if (model.active_backend != (server ? "server" : this.points?.backend ?? model.active_backend)) {
+      model.active_backend = server ? "server" : this.points!.backend
+    }
+    const spec = this.tile_spec()
+    const key = JSON.stringify([this.data_revision, server, spec])
+    const res = Math.max((view.xr[1] - view.xr[0])/view.w, (view.yr[1] - view.yr[0])/view.h)
+    layer.update(key, this.tile_style(), view.xr, view.yr, res)
+
+    const {bbox} = this.plot_view.frame
+    const {x_scale, y_scale} = this.coordinates
+    const {dpr} = view
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(bbox.x, bbox.y, bbox.width, bbox.height)
+    ctx.clip()
+    ctx.imageSmoothingEnabled = false
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    const drawn = layer.draw(ctx, (x) => x_scale.compute(x)*dpr, (y) => y_scale.compute(y)*dpr)
+    ctx.restore()
+    this.paint_region(ctx)
+    const e = layer.engine
+    this.stats.tiles = {zoom: layer.z, size, visible: layer.list.length, drawn, ...e.stats,
+      requests: this.tile_requests?.sent ?? 0, cache: {...e.images.stats}}
+    if (layer.complete) {
+      this.mark_finished()
+    }
+  }
+
+  private async render_tile(job: TileJob, size: number): Promise<Aggregate> {
+    const {model} = this
+    if (this.tile_requests != null) {
+      const buf = await this.tile_requests.tile(job, this.tile_spec())
+      const agg = await ds.aggregateFromWire(buf)
+      if (agg.width != job.grid.width || agg.height != job.grid.height) {
+        throw new Error(`the server answered tile ${job.z}/${job.x}/${job.y} with a ${agg.width}x${agg.height} aggregate, ` +
+          `expected ${job.grid.width}x${job.grid.height} (tile_size ${size})`)
+      }
+      this.stats.responses++
+      return agg
+    }
+    const points = await this.ensure_points()
+    const g = job.grid
+    const memoryLimit = Math.max(ds.DEFAULT_MEMORY_LIMIT, model.max_client_bytes ?? 0)
+    const canvas = new ds.Canvas({width: g.width, height: g.height, xRange: g.xRange, yRange: g.yRange, backend: this.backend, memoryLimit})
+    const {colorKey, categoryNames} = this.shade_options()
+    const agg = await canvas.points(points, null, {agg: model.agg, colorKey, categoryNames, timeWindow: this.time_window(points)})
+    if (agg.data == null) {
+      await agg.read()
+    }
+    this.stats.aggregations++
+    return agg
+  }
+
+  // The normalization every tile of one grid level shades with: computed here over the
+  // source's columns, or asked of the server.
+  private async tile_normalization(level: number, key: string): Promise<ds.Normalization> {
+    const {model} = this
+    if (this.tile_requests != null) {
+      return this.tile_requests.normalization(level, key, this.tile_spec())
+    }
+    const reduction = model.agg == "count_cat" ? "count" : model.agg as "count" | "sum" | "mean" | "min" | "max"
+    const values = reduction == "count" ? null : this.column(model.values!)
+    return ds.tileNormalization(this.column(model.x), this.column(model.y), values, reduction, level, this.time_filter())
+  }
+
+  private drop_tiles(): void {
+    this.tile_requests?.destroy()
+    this.tile_requests = null
+    if (this.tile_layer != null) {
+      this.tile_layer.destroy()
+      this.tile_layer = null
+      this.stats.tiles = null
+      this.last_key = null
     }
   }
 
@@ -1534,6 +1749,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   override has_finished(): boolean {
     if (!super.has_finished()) {
       return false
+    }
+    if (this.tile_layer != null) {
+      return this.tile_layer.complete
     }
     return !this.server || !(this.busy || this.shade_pending || this.local_due || this.request_timer != null ||
       this.request_sending || this.refine_timer != null || this.refine_due || this.decoding > 0 ||
@@ -2882,6 +3100,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   override remove(): void {
     this.torn_down = true
+    this.drop_tiles()
     this.histogram?.destroy()
     this.local_index.invalidate()
     this.cancel_queries()
@@ -3295,6 +3514,13 @@ export namespace DatashaderRenderer {
     points_density_alpha: p.Property<boolean>
     points_density_color: p.Property<boolean>
     row_column: p.Property<string | null>
+    align_to_map: p.Property<boolean | "auto">
+    tile_mode: p.Property<boolean>
+    tile_size: p.Property<number | null>
+    tile_server: p.Property<boolean>
+    tile_request: p.Property<TileRequest | null>
+    tile_response: p.Property<ArrayBuffer | null>
+    tile_normalization: p.Property<unknown>
   }
 }
 
@@ -3403,6 +3629,13 @@ export class DatashaderRenderer extends Renderer {
       points_density_alpha: [ Bool, true ],
       points_density_color: [ Bool, true ],
       row_column:     [ Nullable(Str), null ],
+      align_to_map:   [ Or(Bool, Enum("auto")), "auto" ],
+      tile_mode:      [ Bool, false ],
+      tile_size:      [ Nullable(Int), null ],
+      tile_server:    [ Bool, false ],
+      tile_request:   [ Nullable(Any), null ],
+      tile_response:  [ Nullable(Bytes), null ],
+      tile_normalization: [ Nullable(Any), null ],
     }))
 
     this.override<DatashaderRenderer.Props>({level: "glyph"})

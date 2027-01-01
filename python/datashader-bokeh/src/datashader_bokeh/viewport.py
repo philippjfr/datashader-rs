@@ -390,6 +390,8 @@ class ViewportHybrid:
         if serve_rows is None:
             serve_rows = service is not None and index is None
         self._serves_rows = bool(serve_rows and service is not None)
+        if service is not None:
+            renderer.on_tile_request(service)
         if self._serves_rows:
             renderer.on_selection_request(service.select)
             renderer.on_hover_request(service.nearest_rows, cells=service.cell_counts)

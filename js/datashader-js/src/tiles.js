@@ -485,6 +485,8 @@ export class TileEngine {
     this.style = { opts: {}, key: '' };
     this.queue = [];
     this.inflight = new Map();
+    // Image keys whose render failed: not asked again until invalidate().
+    this.failures = new Set();
     this.destroyed = false;
     this.gen = 0;
     this.stats = { renders: 0, shades: 0, normalizations: 0, errors: 0 };
@@ -514,6 +516,7 @@ export class TileEngine {
     this.images.clear();
     this.aggs.clear();
     this.norms.clear();
+    this.failures.clear();
     this.queue = [];
   }
 
@@ -540,6 +543,11 @@ export class TileEngine {
     return this.images.has(this.imageKey(tile));
   }
 
+  /** Whether rendering `tile` under the current key and style failed. */
+  failed(tile) {
+    return this.failures.has(this.imageKey(tile));
+  }
+
   /**
    * The cached images of `tiles`, starting the missing ones (in the given order, the first
    * first); earlier requests not in `tiles` are dropped from the queue, while those already
@@ -553,7 +561,7 @@ export class TileEngine {
     for (const t of tiles) {
       const img = this.image(t);
       if (img !== undefined) out.set(`${t.z}/${t.x}/${t.y}`, img);
-      else if (!this.inflight.has(this.imageKey(t))) queue.push(t);
+      else if (!this.inflight.has(this.imageKey(t)) && !this.failures.has(this.imageKey(t))) queue.push(t);
     }
     this.queue = queue;
     this.pump();
@@ -617,6 +625,7 @@ export class TileEngine {
       if (key === this.imageKey(tile)) this.onTile(tile);
     } catch (error) {
       this.stats.errors++;
+      if (gen === this.gen) this.failures.add(key);
       if (!this.destroyed) this.onError(error);
     }
   }

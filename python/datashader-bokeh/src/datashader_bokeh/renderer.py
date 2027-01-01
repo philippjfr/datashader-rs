@@ -2,6 +2,7 @@
 
 import logging
 import math
+import struct
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -77,6 +78,61 @@ SETS1TO3 = [
 ]  # fmt: skip
 
 log = logging.getLogger(__name__)
+
+
+#: Most tiles one tile request may name.
+MAX_TILES_PER_REQUEST = 256
+#: The deepest tile zoom (datashader_rs.tiles.MAX_TILE_ZOOM).
+MAX_TILE_ZOOM = 24
+
+
+def tile_id(z, x, y):
+    """The id of tile z/x/y in tile frames: ``z << 58 | x << 29 | y`` (datashader_rs.tiles.tile_id)."""
+    return z << 58 | x << 29 | y
+
+
+def _checked_tiles(request, mine, column):
+    """A tile request rebuilt from checked fields; raises ValueError if it is invalid."""
+    if not isinstance(request, dict) or not isinstance(request.get("id"), int) or request["id"] < 0:
+        raise ValueError("a tile request needs a non-negative integer id")
+    if any(request.get(k) != v for k, v in mine.items()):
+        raise ValueError("request options do not match renderer")
+    size = request.get("tile_size")
+    margin = request.get("tile_margin", 0)
+    if size not in (256, 512):
+        raise ValueError(f"tile_size must be 256 or 512, got {size!r}")
+    if not isinstance(margin, int) or isinstance(margin, bool) or not 0 <= margin <= 64:
+        raise ValueError(f"tile_margin must be an integer from 0 to 64, got {margin!r}")
+    tiles = request.get("tiles")
+    if not isinstance(tiles, list) or len(tiles) > MAX_TILES_PER_REQUEST:
+        raise ValueError(f"tiles must be a list of at most {MAX_TILES_PER_REQUEST} [z, x, y]")
+    checked_tiles = []
+    for t in tiles:
+        if not (isinstance(t, list) and len(t) == 3 and all(isinstance(v, int) and not isinstance(v, bool) for v in t)):
+            raise ValueError(f"a tile must be [z, x, y], got {t!r}")
+        z, x, y = t
+        if not (0 <= z <= MAX_TILE_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z):
+            raise ValueError(f"no tile {z}/{x}/{y}")
+        checked_tiles.append((z, x, y))
+    level = request.get("normalization")
+    if level is not None and (not isinstance(level, int) or isinstance(level, bool) or not 0 <= level <= 30):
+        raise ValueError(f"normalization must be a grid level from 0 to 30, got {level!r}")
+    checked = {
+        **mine,
+        "column": column,
+        "tile_size": size,
+        "tile_margin": margin,
+        "tiles": checked_tiles,
+        "normalization": level,
+        "codecs": ["deflate"],
+    }
+    window = request.get("time_window")
+    if window is not None:
+        if not _valid_window(window):
+            raise ValueError(f"invalid time window {window!r}")
+        checked["time_window"] = list(window)
+        checked["time_unit"] = "ms"
+    return checked
 
 
 def _validate_predicates(_renderer, predicates):
@@ -585,6 +641,38 @@ class DatashaderRenderer(Renderer):
         "only some of its rows (a ViewportHybrid box): hovered markers report it as their index, and a "
         "selection over the whole dataset is drawn on the markers through it.",
     )
+    align_to_map = Either(
+        Bool,
+        Enum("auto"),
+        default="auto",
+        help="Snap the aggregated view to the pixel grid of a Web Mercator basemap: its ranges outward to "
+        "the edges of the tile pixels of the zoom level nearest the view's resolution (256 per tile and "
+        "2^z tiles across at level z, counted in device pixels), so each aggregate cell is a basemap pixel "
+        "at integer zoom and a power-of-two block of them otherwise. 'auto' aligns when the plot has a "
+        "TileRenderer with a Mercator tile source (hv.Tiles, WMTSTileSource); x and y must then be Web "
+        "Mercator metres. See docs/notes/basemap-alignment.md.",
+    )
+    tile_mode = Bool(
+        default=False,
+        help="On a Web Mercator basemap, draw whole XYZ tiles instead of the view: each is aggregated once "
+        "and cached, so panning and zooming back redraw cached tiles, and all tiles of a zoom shade with "
+        "one normalization over the whole world at that zoom, so they agree at their seams. count, sum, "
+        "mean, min, max and count_cat (shading 'mix') only; dynspread is not applied (spread is), and a "
+        "shown selection or highlight draws the view instead. In server mode the server must answer "
+        "tile requests (on_tile_request).",
+    )
+    tile_size = Nullable(
+        Int,
+        help="Tile size in device pixels in tile mode, 256 or 512; None picks 512 on screens with a pixel "
+        "ratio of 1.5 or more.",
+    )
+    tile_server = Bool(default=False, help="Whether tile requests are answered; set by on_tile_request.")
+    tile_request = Readonly(
+        Nullable(Any),
+        help="Tile mode in server mode: the tiles and normalization the browser asks for (see on_tile_request).",
+    )
+    tile_response = Nullable(Bytes, help="The aggregates answering a tile_request.")
+    tile_normalization = Nullable(Any, help="The normalization answering a tile_request, or its error.")
     # Like Bokeh's image glyphs: above tiles and grid lines, and among other glyphs in the order
     # the renderers were added. HoloViews puts its tiles at "glyph", above any "image" renderer.
     level = Override(default="glyph")
@@ -817,6 +905,47 @@ class DatashaderRenderer(Renderer):
         if not getattr(self, "_selection_watching", False):
             self._selection_watching = True
             self.on_change("selection_request", lambda attr, old, new: self._answer_selection(new))
+
+    def on_tile_request(self, service):
+        """Answers the browser's tile requests in server mode (``tile_mode``) from ``service``, a
+        ``datashader_rs.server.AggregationService`` over Web Mercator metres (or longitude and
+        latitude).
+
+        A request names the tiles ``[[z, x, y], ...]`` of one reduction, with ``tile_size`` (256
+        or 512), ``tile_margin`` (the cells a spread reaches over the edge), the renderer's
+        ``agg``, ``values``, ``category`` and ``categories``, an optional ``time_window``, and in
+        ``normalization`` the grid level whose normalization it needs (or None). The tiles are
+        answered in one ``tile_response``: the request id as a little-endian u64, then each
+        tile's aggregate wire frame with its tile id (``datashader_rs.tiles.tile_id``). The
+        normalization is set as ``tile_normalization`` (``{"id", "level", "cells", "span",
+        "eq"}``), before the tiles; an invalid request gets ``{"id", "error"}`` there instead.
+        """
+        self._tile_service = service
+        self.tile_server = True
+        if not getattr(self, "_tile_watching", False):
+            self._tile_watching = True
+            self.on_change("tile_request", lambda attr, old, new: self._answer_tiles(new))
+
+    def _answer_tiles(self, request):
+        service = getattr(self, "_tile_service", None)
+        if request is None or service is None:
+            return
+        rid = request.get("id") if isinstance(request, dict) else None
+        try:
+            checked = _checked_tiles(request, {k: getattr(self, k) for k in _REQUEST_KEYS}, self._reduction_column)
+            level = checked.pop("normalization")
+            if level is not None:
+                norm = service.normalization({**checked, "level": level, "reduction": checked["agg"]})
+                self.tile_normalization = {"id": rid, **norm.to_dict()}
+            frames = [struct.pack("<Q", rid)]
+            for z, x, y in checked.pop("tiles"):
+                tile = {**checked, "id": tile_id(z, x, y), "tile": [z, x, y]}
+                frames.append(service.handle(tile))
+        except (KeyError, TypeError, ValueError) as e:
+            log.warning("DatashaderRenderer: cannot answer tile request %r: %s", request, e)
+            self.tile_normalization = {"id": rid, "error": str(e)}
+            return
+        self.tile_response = b"".join(frames)
 
     def on_hover_request(self, callback, *, cells=None):
         """Answers the browser's nearest-row hover requests (server mode) with ``callback(request)``.

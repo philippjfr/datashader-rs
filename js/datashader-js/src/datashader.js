@@ -72,6 +72,9 @@ export {
 export { DEFAULT_LIGHTNESS, SHADINGS, hueChroma, oklchToRgb, rgbToOklab } from './oklab.js';
 export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabilities.js';
 /** @typedef {import('./capabilities.js').Capabilities} Capabilities */
+/** @typedef {import('./tiles.js').MapGrid} MapGrid */
+/** @typedef {import('./tiles.js').Normalization} Normalization */
+/** @typedef {import('./tiles.js').Tile} Tile */
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, evaluateQuery, select } from './selection.js';
 export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';

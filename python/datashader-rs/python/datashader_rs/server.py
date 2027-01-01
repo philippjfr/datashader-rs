@@ -863,11 +863,9 @@ class AggregationService:
         `datashader_rs.tiles.normalization`): ``{"level": 12, "reduction": "count", "column":
         None, "time_window": [start, end], "time_unit": "ms"}``, or ``"tile_zoom"`` and
         ``"tile_size"`` instead of ``level``. count_cat, entropy and purity count the points of
-        the window (their tiles shade the totals)."""
+        the window (their tiles shade the totals). A service with ``coordinates="cartesian"``
+        is taken to hold Web Mercator metres, as a Bokeh plot over a basemap does."""
         from .tiles import normalization
-
-        if self.coordinates == "cartesian":
-            raise ValueError("tile normalization needs a service with coordinates='lnglat' or 'mercator'")
         if "level" in request:
             level = int(request["level"])
         else:
