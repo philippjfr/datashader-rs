@@ -8,6 +8,19 @@ import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './data
 import { checkLabel } from './gpu_label.js';
 import { checkWhereColumn, clearTail } from './selection.js';
 
+// setX and setY copy through a float64 buffer in WASM memory, which never shrinks; chunking
+// keeps it small (as wasm_worker.js does).
+const CHUNK = 1 << 20;
+
+function setColumns(pts, x, y, start) {
+  const part = (a, i, j) => (a.subarray ? a.subarray(i, j) : a.slice(i, j));
+  for (let a = 0; a < x.length; a += CHUNK) {
+    const b = Math.min(a + CHUNK, x.length);
+    pts.setX(part(x, a, b), start + a);
+    pts.setY(part(y, a, b), start + a);
+  }
+}
+
 /**
  * Points resident in WASM memory: the same float32 offset columns and float64 origin as the
  * other backends, aggregated by datashader-core. Call `destroy()` to free the memory.
@@ -38,8 +51,7 @@ export class WasmPoints extends Points {
     pts.originX = ox;
     pts.originY = oy;
     if (geo) {
-      pts.setX(x);
-      pts.setY(y);
+      setColumns(pts, x, y, 0);
     } else {
       pts.x().set(x);
       pts.y().set(y);
@@ -77,8 +89,7 @@ export class WasmPoints extends Points {
       if (vf) pts.values().set(vf, start);
     } else {
       this._checkWrite(start, x, y, values, categories);
-      pts.setX(x, start);
-      pts.setY(y, start);
+      setColumns(pts, x, y, start);
       if (this.hasValues) pts.values().set(values, start);
     }
     if (this.hasCats) Points._writeCategoryCodes(categories, pts.categories(), start);

@@ -2098,6 +2098,9 @@ export class Canvas {
    *   (default {@link DEFAULT_MEMORY_LIMIT}).
    */
   constructor({ width = 600, height = 600, xRange, yRange, backend = 'auto', memoryLimit = DEFAULT_MEMORY_LIMIT, rangeCoordinates = 'mercator' } = {}) {
+    if (!['cartesian', 'mercator', 'lnglat'].includes(rangeCoordinates)) {
+      throw new Error(`rangeCoordinates must be 'cartesian', 'mercator' or 'lnglat', got '${rangeCoordinates}'`);
+    }
     if (rangeCoordinates === 'lnglat' && (!xRange || !yRange)) {
       throw new Error("rangeCoordinates 'lnglat' needs both xRange and yRange");
     }

@@ -294,3 +294,27 @@ test('src: wasm maps wide out-of-range category codes to -1 on upload and write'
     w.destroy();
   }
 });
+
+test('src: wasm projects map coordinates in chunks across upload and write', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
+  // More rows than one chunk of setX/setY, so the chunk boundaries are crossed.
+  const n = (1 << 20) + 12_345;
+  let s = 3;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  const lng = Float64Array.from({ length: n }, () => 13.3 + rnd() * 0.2);
+  const lat = Float64Array.from({ length: n }, () => 52.45 + rnd() * 0.1);
+  const half = n >> 1;
+  const cv = new ds.Canvas({ width: 64, height: 48, xRange: [13.3, 13.5], yRange: [52.45, 52.55], rangeCoordinates: 'lnglat' });
+  const want = (await cv.points(await ds.upload(lng, lat, null, { backend: 'cpu', coordinates: 'lnglat' }), null)).data;
+  const w = await ds.upload(lng, lat, null, { backend: 'wasm', coordinates: 'lnglat' });
+  same((await cv.points(w, null)).data, want);
+  const streamed = await ds.upload(lng.subarray(0, half), lat.subarray(0, half), null, { backend: 'wasm', coordinates: 'lnglat', capacity: n });
+  streamed.write(half, lng.subarray(half), lat.subarray(half));
+  same((await cv.points(streamed, null)).data, want);
+  // Plain arrays take the same path.
+  const small = await ds.upload(Array.from(lng.subarray(0, 100)), Array.from(lat.subarray(0, 100)), null, { backend: 'wasm', coordinates: 'lnglat' });
+  assert.equal((await cv.points(small, null)).data.reduce((a, b) => a + b, 0), 100);
+  for (const p of [w, streamed, small]) p.destroy();
+});
