@@ -20,6 +20,7 @@ from bokeh.core.properties import (
     Instance,
     InstanceDefault,
     Int,
+    List,
     Nullable,
     Readonly,
     String,
@@ -28,7 +29,8 @@ from bokeh.models import ColumnDataSource, DataRange1d, Range1d, Renderer
 
 from ._unlocked import _panel_unlocked
 from .progressive import _finite_range
-from .renderer import MAX_REQUEST_PX, _number
+from .renderer import MAX_REQUEST_PX, DatashaderRenderer, _number
+from .selection import _check_view
 
 log = logging.getLogger(__name__)
 
@@ -108,7 +110,20 @@ def _check_request(request) -> dict | None:
     generation = request.get("generation")
     if generation is not None and not _is_int(generation, 0):
         return None
+    view = {}
+    if "y_range" in request:
+        try:
+            view = _check_view(request, MAX_REQUEST_PX)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return None
+        extent_px = request.get("extent_px")
+        if extent_px is not None:
+            if not _is_int(extent_px, 1, MAX_REQUEST_PX):
+                return None
+            view["extent_px"] = extent_px
+        view["dense"] = request.get("dense") is True
     return {
+        **view,
         "id": req_id,
         "x_range": (lo, hi),
         "n_out": n_out,
@@ -468,6 +483,11 @@ class CurveDataSource:
         x0, x1 = _finite_span(self.columns[self.x])
         y0, y1 = _finite_span(self.columns[self.y])
         return (x0, x1, y0, y1)
+
+    def visible_count(self, x_range):
+        xr = _convert_x_range(self._x_dtype, x_range)
+        start, end = self._prepared_x.visible_range(xr, neighbors=False)
+        return end - start
 
     def downsample(
         self,
@@ -1729,6 +1749,8 @@ class DatashaderCurve(Renderer):
         default=InstanceDefault(ColumnDataSource),
         help="ColumnDataSource of the Line glyph updated with downsampled rows.",
     )
+    extra_sources = List(Instance(ColumnDataSource), help="Other lines sharing this overlay's viewport.")
+    aggregate_renderer = Nullable(Instance(DatashaderRenderer), help="Shades count grids for dense curve views.")
     server = Bool(default=True, help="Whether range changes request downsampled rows from the server.")
     algorithm = Enum(*ALGORITHMS, default="lttb", help="1D downsampling algorithm.")
     n_out = Nullable(

@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (unreleased)
 
+- Dense `hv.Curve` and homogeneous `hv.NdOverlay` curve plots now switch automatically between server-side 1D downsampling (LTTB/MinMax/M4) for sparse views and a server-side aliased line count aggregate shaded in the browser (`cmap`, `how`) when dense. The switch enters the aggregate at `rasterize_threshold` (128 by default) visible samples per CSS pixel along the independent axis and returns to downsampled lines below half that density, avoiding flicker near the boundary (`rasterize_threshold=None` keeps downsampled lines). A stream update on a dense curve keeps the aggregate on screen. Curves that are layers of an `hv.Overlay`, of a HoloMap or DynamicMap of overlays, or of an `NdOverlay` with mixed options keep their coloured downsampled lines.
+- An `NdOverlay` of curves is judged by its combined rows, so without a live server an overlay of many individually small curves whose rows together exceed `downsample_threshold` is now saved as one static aggregate image of the initial view (with one warning) rather than as separate lines. `rasterize_threshold=None` keeps the lines.
+- Server glyph plots (`hv.Path`, `hv.Contours`, `hv.Segments`, `hv.Spikes`, `hv.Polygons`, `hv.Graph`):
+  - Labelled overlays that cross `server_threshold` no longer keep the replaced glyph in the legend.
+  - DataFrame-backed `hv.Polygons` with a value dimension take one value per polygon, including polygons whose parts are separated by NaN rows, and raise a `ValueError` when a polygon has more than one value.
+  - `shading="entropy"` uses `cmap` even when `color_key` is set.
+  - Categorical summary shadings (`entropy`, `predominance`, `color_sum`) receive the per-pixel summary from the server rather than the full per-category count cube, so many-category views send much smaller frames.
 - `DatashaderCurvePlot` now opts every `DynamicMap` curve out of `shared_datasource` merging, so a curve with `downsample_threshold=None` whose later frame names a Parquet `source` keeps its own `ColumnDataSource`.
 - Sampled curves now pass object columns as lists, so missing categories stay missing (`NaN`) like a plain `hv.Curve` instead of rendering as the string `'nan'`.
 - Programmatic selections and `within` predicates take GeoJSON `Polygon` and `MultiPolygon` geometries with holes and `Circle` shapes, in client and server mode, and a `Circle` can have a great-circle radius in metres (`"units": "meters"`, with `"projection": "mercator"` for Web Mercator plots).
