@@ -32,12 +32,14 @@ mod order;
 mod select;
 mod selection;
 mod stats;
+mod tracks;
 mod wire;
 
 pub use downsample::{downsample_f32, downsample_f64};
 pub use labels::{label_anchors, label_parents, place_labels};
 pub use order::RowOrder;
 pub use selection::Selection;
+pub use tracks::Tracks;
 pub use wire::decompress_zstd;
 
 /// Default cap on the bytes of one aggregate, the same as datashader.js.

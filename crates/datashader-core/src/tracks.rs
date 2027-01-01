@@ -230,7 +230,7 @@ impl Tracks {
         if let Some(t) = times {
             check_len("times", t.len(), len)?;
         }
-        if len > MAX_LEN {
+        if len as u64 > MAX_LEN as u64 {
             return Err(Error::Invalid("tracks hold at most 2^32 - 1 rows".into()));
         }
         for v in [options.max_gap, options.max_jump].into_iter().flatten() {
