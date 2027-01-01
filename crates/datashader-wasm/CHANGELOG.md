@@ -8,6 +8,7 @@ Released on npm only (the Rust crate has `publish = false`; Rust users depend on
 - `new Points(length, dtype, hasValues, ncat, coordinates)`: `coordinates` `'lnglat'` projects longitude and latitude to Web Mercator metres in `setX` and `setY`, and `'lnglat'` and `'mercator'` store float64, so street-level views bin exactly. `projectRanges(coordinates, x0, x1, y0, y1)` projects ranges given in degrees and `lngLatToMeters(values, latitude)` one column.
 - `Points.selectGeometry(shape, out, strict, rangeCoordinates)` selects by a GeoJSON object or string, WKT string or WKB `Uint8Array`, holes and multipolygons included (in degrees over points stored in metres with `rangeCoordinates: 'lnglat'`), and `parsePolygon(shape)` returns its interleaved `coords` and `ringOffsets` for `selectPolygon` or the GPU.
 - `Points.selectRadiusMeters(lon, lat, meters, coordinates)`: a great-circle radius on lon/lat (`'lnglat'`) or Web Mercator (`'mercator'`) points. Points created with `'lnglat'` or `'mercator'` coordinates always use their stored metres.
+- `Tracks`: paths from points grouped by track id, ordered by time and broken at `maxGap` and `maxJump`, aggregated as lines (`aggregate`, `aggregateF64`, `countCat`, with `'count_tracks'` for tracks per pixel) and selected whole (`selectBox`, `selectPolygon`, `selectRadius`, `expand`, `rows`, `selectedIds`, `withIds`); `aggregateSelected`, `aggregateSelectedF64` and `countCatSelected` draw only the selected tracks, and `nearest` and `summary` describe them.
 
 ## 0.3.0 (2026-12-30)
 

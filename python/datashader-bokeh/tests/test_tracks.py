@@ -72,7 +72,9 @@ def test_selection_is_whole_tracks_and_highlights_them():
     r = DatashaderRenderer(aggregation="server", x="x", y="y")
     svc.attach(r)
     # A box in the middle holds no vertex of the two-point tracks, only their segments.
-    req = check_selection_request({"id": 2, "geometry": {"type": "rect", "x0": -0.2, "x1": 0.2, "y0": -1.05, "y1": -0.55}})
+    req = check_selection_request(
+        {"id": 2, "geometry": {"type": "rect", "x0": -0.2, "x1": 0.2, "y0": -1.05, "y1": -0.55}}
+    )
     rows = svc.select(req)
     picked = set(df["ship"][rows.to_bools()])
     assert picked == {1000 + k for k in range(10, 15)}
@@ -176,7 +178,9 @@ def test_browser_lasso_tap_and_hover(browser, tracks_url):
     svc = service(df)
     pg = open_raw(browser, tracks_url, viewport={"width": 800, "height": 600})
     try:
-        pg.wait_for_function("() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 }", timeout=30000)
+        pg.wait_for_function(
+            "() => { const d = window.__ds(); return d != null && d.r.stats.frames > 0 }", timeout=30000
+        )
         left, top = pg.evaluate("() => { const b = window.__ds().view.frame.bbox; return [b.left, b.top] }")
         canvas = pg.locator(".bk-Canvas, canvas").first.bounding_box()
         ox, oy = canvas["x"] + left, canvas["y"] + top
@@ -198,11 +202,19 @@ def test_browser_lasso_tap_and_hover(browser, tracks_url):
         pg.wait_for_function("() => window.__ds().r.stats.server_selections == 1", timeout=30000)
         req = pg.evaluate("() => window.__ds().r.model.selection_request")
         want = svc.select(check_selection_request(req))
-        got = decode_selection(bytes(pg.evaluate("() => Array.from(new Uint8Array(window.__ds().r.model.selection))")), len(df))
+        got = decode_selection(
+            bytes(pg.evaluate("() => Array.from(new Uint8Array(window.__ds().r.model.selection))")), len(df)
+        )
         np.testing.assert_array_equal(got, want.to_bools())
         assert set(df["ship"][got]) == {1000 + k for k in range(10, 15)}
         pg.wait_for_function("() => window.__ds().r.model.overlay_response != null", timeout=30000)
-        assert pg.evaluate("() => window.__ds().r.model.highlight_predicates[0].values") == [1010, 1011, 1012, 1013, 1014]
+        assert pg.evaluate("() => window.__ds().r.model.highlight_predicates[0].values") == [
+            1010,
+            1011,
+            1012,
+            1013,
+            1014,
+        ]
 
         # A tap on a two-point track, between its vertices, selects all of it.
         sx, sy = screen(1.0, -2 + 0.1 * 21)

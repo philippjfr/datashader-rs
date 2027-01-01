@@ -460,7 +460,11 @@ class _TrackPlot(param.Parameterized):
         values, categories = {}, {}
         if name is not None:
             data = element.dimension_values(name)
-            if getattr(self, "by", None) or self.agg in ("count_cat", "entropy", "purity") or data.dtype.kind not in "iuf":
+            if (
+                getattr(self, "by", None)
+                or self.agg in ("count_cat", "entropy", "purity")
+                or data.dtype.kind not in "iuf"
+            ):
                 categories[name] = pd.Categorical(data)
             else:
                 values[name] = data

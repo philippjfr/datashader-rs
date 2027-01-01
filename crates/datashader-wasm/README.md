@@ -61,6 +61,22 @@ for (let i = 0; i < n; i++) xs[i] = x[i] - pts.originX;
 - `count_cat` returns a `Uint32Array` of `height * width * ncat` counts with the categories of one pixel next to each other.
 - `memoryLimit` caps the size of the aggregate in bytes (default `defaultMemoryLimit()`, 512 MiB, the same as datashader.js).
 
+### Tracks
+
+`new Tracks(x, y, ids, times?, maxGap?, maxJump?, coordinates?)` joins the points that share a track id into paths ordered by `times` and broken where consecutive points are more than `maxGap` apart in time or `maxJump` apart in distance (Web Mercator metres for `'lnglat'` and `'mercator'`). `ids` is a `BigInt64Array`, integer numbers or an `Int32Array` of category codes (negative for missing); `times` a `BigInt64Array`, `Float64Array` or numbers. Rows already grouped and in time order are not reordered.
+
+```js
+const tracks = new Tracks(lon, lat, mmsi, timeNs, 1800e9, 50_000, 'lnglat');
+const ships = tracks.aggregate('count_tracks', xMin, xMax, yMin, yMax, width, height);
+const picked = tracks.selectPolygon(lasso);             // a Selection over tracks
+const rows = tracks.rows(picked);                        // every row of those tracks
+const highlight = tracks.aggregateSelected(picked, 'count', xMin, xMax, yMin, yMax, width, height);
+```
+
+- `aggregate` takes `'count'`, `'sum'`, `'mean'`, `'min'`, `'max'` (of `setValues`, a segment taking the value of its first point) or `'count_tracks'` (tracks per pixel); `countCat` counts segments per category of `setCategories`. The `*Selected` variants draw only the tracks in a selection over tracks.
+- `selectBox`, `selectPolygon` and `selectRadius` return the tracks with a segment in the region; `expand` turns a row selection into whole tracks, `rows` a track selection into rows, `selectedIds` gives their ids and `withIds` selects by id.
+- `nearest(x, y, maxDist)` and `summary(track)` (`{id, points, parts, first, last, length}`) answer hover.
+
 ### Shading and spreading
 
 ```js

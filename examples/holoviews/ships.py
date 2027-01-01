@@ -35,9 +35,25 @@ dsh.register()
 LANES = {
     "Dover-Calais": [(1.33, 51.11), (1.6, 51.05), (1.84, 50.97)],
     "Felixstowe-Rotterdam": [(1.35, 51.94), (1.7, 51.93), (3.0, 52.0), (4.05, 51.98)],
-    "Le Havre-Rotterdam": [(0.1, 49.48), (0.0, 49.8), (1.0, 50.5), (1.55, 51.0), (2.3, 51.35), (3.0, 51.75), (4.05, 51.98)],
+    "Le Havre-Rotterdam": [
+        (0.1, 49.48),
+        (0.0, 49.8),
+        (1.0, 50.5),
+        (1.55, 51.0),
+        (2.3, 51.35),
+        (3.0, 51.75),
+        (4.05, 51.98),
+    ],
     "Vlissingen-Felixstowe": [(3.58, 51.44), (3.0, 51.6), (2.0, 51.8), (1.35, 51.94)],
-    "Rotterdam-Hamburg": [(4.05, 51.98), (4.3, 52.5), (4.4, 53.2), (6.0, 53.75), (7.8, 54.0), (8.3, 53.95), (8.7, 53.88)],
+    "Rotterdam-Hamburg": [
+        (4.05, 51.98),
+        (4.3, 52.5),
+        (4.4, 53.2),
+        (6.0, 53.75),
+        (7.8, 54.0),
+        (8.3, 53.95),
+        (8.7, 53.88),
+    ],
     "Rotterdam-Immingham": [(4.05, 51.98), (3.0, 52.4), (1.5, 53.2), (0.6, 53.55), (0.15, 53.57), (-0.19, 53.63)],
     "Rotterdam-Aberdeen": [(4.05, 51.98), (3.2, 53.0), (1.0, 55.5), (-1.5, 57.0), (-2.05, 57.14)],
     "Rotterdam-Bergen": [(4.05, 51.98), (3.6, 53.5), (4.0, 57.0), (4.6, 59.5), (4.9, 60.3), (5.3, 60.4)],
@@ -145,7 +161,12 @@ def make_plot(ships=3000, reports=1000):
     )
     tiles = hv.Tiles("https://tile.openstreetmap.org/{Z}/{X}/{Y}.png", name="OSM").opts(alpha=0.6)
     overlay = (tiles * points).opts(
-        xlim=(x0, x1), ylim=(y0, y1), responsive=True, min_height=650, xaxis=None, yaxis=None,
+        xlim=(x0, x1),
+        ylim=(y0, y1),
+        responsive=True,
+        min_height=650,
+        xaxis=None,
+        yaxis=None,
         title=f"{frame.mmsi.nunique():,} ships, {len(frame):,} reports",
     )
     selection = hv.streams.Selection1D(source=points)
@@ -165,7 +186,9 @@ def make_plot(ships=3000, reports=1000):
         )
 
     side = pn.bind(selected, selection.param.index)
-    return pn.Row(pn.pane.HoloViews(overlay, sizing_mode="stretch_both"), pn.Column(side, width=320), sizing_mode="stretch_both")
+    return pn.Row(
+        pn.pane.HoloViews(overlay, sizing_mode="stretch_both"), pn.Column(side, width=320), sizing_mode="stretch_both"
+    )
 
 
 if __name__.startswith("bokeh_app"):

@@ -14,9 +14,8 @@ per-track sort it needs.
 import argparse
 import time
 
-import numpy as np
-
 import datashader_rs as rs
+import numpy as np
 
 SIZE = 1_000_000.0
 WIDTH, HEIGHT = 1920, 1080
@@ -89,7 +88,9 @@ def main():
     for parallel in (True, False):
         kind = "parallel" if parallel else "serial"
         for reduction in ("count", "count_tracks"):
-            ms, _ = best(lambda r=reduction, p=parallel: tracks.aggregate(*ranges, WIDTH, HEIGHT, r, parallel=p), args.repeat)
+            ms, _ = best(
+                lambda r=reduction, p=parallel: tracks.aggregate(*ranges, WIDTH, HEIGHT, r, parallel=p), args.repeat
+            )
             row(f"aggregate {reduction} ({kind})", ms)
     polygon = lasso(SIZE * 0.5, SIZE * 0.5, SIZE * 0.08)
     for parallel in (True, False):
@@ -115,7 +116,11 @@ def main():
             t = grouped["time"][order]
             ids = grouped["ids"][order]
             x, y = grouped["x"][order], grouped["y"][order]
-            brk = (ids[1:] != ids[:-1]) | (np.diff(t) > opts["max_gap"]) | (np.hypot(np.diff(x), np.diff(y)) > opts["max_jump"])
+            brk = (
+                (ids[1:] != ids[:-1])
+                | (np.diff(t) > opts["max_gap"])
+                | (np.hypot(np.diff(x), np.diff(y)) > opts["max_jump"])
+            )
             at = np.flatnonzero(brk) + 1
             return pd.DataFrame({"x": np.insert(x, at, np.nan), "y": np.insert(y, at, np.nan)})
 
