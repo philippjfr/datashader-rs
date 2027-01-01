@@ -192,6 +192,23 @@ def test_play_button_moves_the_window(browser, client_page):
         pg.close()
 
 
+def test_missing_times_are_in_no_window(browser, server, pages_dir):
+    # A plain list with None reaches the browser with nulls, which must not read as the epoch.
+    t = [0, None, 0, None, None, 5 * DAY]
+    source = ColumnDataSource({"x": [0.5] * 6, "y": [0.5] * 6, "t": t})
+    fig = figure(width=200, height=200, x_range=(0, 1), y_range=(0, 1))
+    r = DatashaderRenderer(source=source, x="x", y="y", time="t", time_window=(-DAY, DAY), backend="wasm")
+    fig.renderers.append(r)
+    (pages_dir / "time_missing.html").write_text(file_html(fig, INLINE, "missing times"))
+    pg = open_page(browser, f"{server}/time_missing.html")
+    try:
+        total = pg.evaluate("() => window.__ds().r.aggregate.data.reduce((s, v) => s + v, 0)")
+        assert not pg.errors, pg.errors
+        assert total == 2
+    finally:
+        pg.close()
+
+
 # ---------------------------------------------------------------- server mode
 
 APP = textwrap.dedent(
@@ -233,6 +250,9 @@ def test_server_mode_sends_the_window(browser, tmp_path):
             assert req["time_window"] == list(WINDOW) and req["time_unit"] == "ms"
             pg.wait_for_function("() => window.__ds().r.has_finished()", timeout=30000)
             assert_window_frame(pg, data, WINDOW, "server initial")
+            overview_window = "() => { const o = window.__ds().r.overview; return o && JSON.parse(o.key).at(-1) }"
+            pg.wait_for_function(overview_window, timeout=30000)
+            assert pg.evaluate(overview_window) == list(WINDOW)
             window = (T0 + 20 * DAY, T0 + 22 * DAY)
             n = pg.evaluate(FRAME_JS)["stats"]["frames"]
             pg.evaluate(f"(w) => {{ const s = ({SLIDER_JS})(); s.value = w }}", list(window))
@@ -241,5 +261,7 @@ def test_server_mode_sends_the_window(browser, tmp_path):
             req = pg.evaluate("() => window.__ds().r.model.aggregate_request")
             assert req["time_window"] == list(window)
             assert_window_frame(pg, data, window, "server moved")
+            # The overview drawn around a zoomed-in frame is never an older window's.
+            assert pg.evaluate(overview_window) in (None, list(window))
         finally:
             pg.close()

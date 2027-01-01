@@ -72,7 +72,10 @@ in nanoseconds, against the integer rule, on WebGPU in Chromium
 - datashader-core: `TimeColumn::select` and `TimeWindow`, combined with other predicates through
   `Query` (`Predicate::IntBetween`).
 - datashader_rs: `time_window(times, start, end)`, `TimeColumn`, `AggregationService(time=...)`
-  with `"time_window"` requests, `gpu.Points(times=...)` with `aggregate(time_window=...)`.
+  with `"time_window"` requests (and hover `cell_counts`), `gpu.Points(times=...)` with
+  `aggregate(time_window=...)`. Request bounds are JSON numbers of `"time_unit"`, or strings of
+  decimal digits for counts past 2^53 (nanoseconds after April 1970), which datashader-js sends
+  so that no bound is rounded on the way.
 - datashader-wasm: `Points.setTimes` and `selectTime`, then `aggregateSelected`.
 - datashader-js: `upload(..., {times, timeUnit})`, `uploadArrow({times})`, `Points.setTimes`,
   `selectTime`, `{time: window}` in `query`, and `Canvas.points({timeWindow})` on the webgpu,

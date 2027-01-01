@@ -916,6 +916,8 @@ class ParquetAggregationService(AggregationService):
 
     def cell_counts(self, request: Mapping[str, Any]) -> list[int]:
         """See `AggregationService.cell_counts`; reads only the pixel's row groups."""
+        if request.get("time_window") is not None:
+            raise ValueError("time windows need an in-memory AggregationService with a time column")
         column = self.aliases.get(request.get("column"), request.get("column"))
         if column not in self._category_names:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")

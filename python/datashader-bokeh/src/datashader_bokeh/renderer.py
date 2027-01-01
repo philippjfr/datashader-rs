@@ -100,6 +100,11 @@ def _validate_predicates(_renderer, predicates):
     return True
 
 
+def _valid_window(window):
+    """Whether ``window`` is a ``[start, end]`` list of millisecond numbers or None."""
+    return isinstance(window, list) and len(window) == 2 and all(v is None or _number(v) for v in window)
+
+
 def categorical_codes(values, categories=None):
     """Integer codes for a category column and the category names in code order.
 
@@ -826,8 +831,9 @@ class DatashaderRenderer(Renderer):
         per-category counts of one pixel of a colour-sum frame (see
         ``server_color_sum_categories``): ``request`` is ``{"id", "x_range", "y_range", "width",
         "height", "col", "row", "column"}``, the frame's ranges and size, the pixel (row 0 at
-        ``y_range[0]``) and the categorical column, and ``cells`` returns the counts, one per
-        category, or None. ``datashader_rs.AggregationService.cell_counts`` answers it. Without
+        ``y_range[0]``) and the categorical column, plus ``"time_window"`` and ``"time_unit"``
+        when the frame was drawn for a time window, and ``cells`` returns the counts of the rows
+        inside it, one per category, or None. ``datashader_rs.AggregationService.cell_counts`` answers it. Without
         it, count_cat frames shown by a hover tool are sent as counts.
         """
         self._hover_callback = callback
@@ -913,11 +919,18 @@ class DatashaderRenderer(Renderer):
 
     def _answer_cell(self, request):
         callback = self._cells_callback
+        raw = request
         try:
             request = check_cell_request(request, MAX_REQUEST_PX)
         except ValueError as e:
             log.warning("DatashaderRenderer: ignoring %s", e)
             return
+        window = raw.get("time_window") if isinstance(raw, dict) else None
+        if window is not None:
+            if not _valid_window(window):
+                log.warning("DatashaderRenderer: ignoring a cell request with an invalid time window %r", window)
+                return
+            request = {**request, "time_window": list(window), "time_unit": "ms"}
         counts = None
         if callback is not None and self.category is not None:
             counts = callback({**request, "column": self.category})
@@ -954,11 +967,7 @@ class DatashaderRenderer(Renderer):
         checked = {**view, **mine, "column": self._reduction_column}
         window = request.get("time_window")
         if window is not None:
-            if not (
-                isinstance(window, list)
-                and len(window) == 2
-                and all(v is None or (_number(v) and not isinstance(v, bool)) for v in window)
-            ):
+            if not _valid_window(window):
                 log.warning("DatashaderRenderer: ignoring an invalid time window %r", window)
                 return None
             checked["time_window"] = list(window)

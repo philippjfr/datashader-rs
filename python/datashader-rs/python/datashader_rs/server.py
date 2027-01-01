@@ -1121,19 +1121,36 @@ class AggregationService:
         categorical ``column`` and the pixel's ``col`` and ``row`` (row 0 at ``y_range[0]``),
         as ``DatashaderRenderer.on_hover_request`` passes it with ``cells``. The points are
         binned exactly as `aggregate` bins them; once the spatial index is built only the rows
-        around the pixel are scanned.
+        around the pixel are scanned. With ``time_window`` (and ``time_unit``, as in
+        `AggregateRequest`) only the rows inside the window are counted.
         """
         column = request.get("column")
         if column not in self._categories:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         codes, ncat = self._categories[column]
         x_range, y_range, width, height, col, row = _parse_cell_request(request)
+        window = request.get("time_window")
+        bounds = None
+        if window is not None:
+            if self.time is None:
+                raise ValueError("a time_window needs a service with a time column (time=...)")
+            if not isinstance(window, (list, tuple)) or len(window) != 2:
+                raise ValueError(f"time_window must be [start, end], got {window!r}")
+            start, end = (_count(v) for v in window)
+            bounds = self.time.bounds(start, end, unit=str(request.get("time_unit") or "ms"))
+            if bounds is None:
+                return [0] * ncat
         x, y = self._bx, self._by
+        times = None if bounds is None else self.time.values
         if self._index is not None:
             pixel = _pixel_request(x_range, y_range, width, height, col, row)
             take = self._view_rows(pixel)
             if take is not None:
                 x, y, codes = take(x), take(y), take(codes)
+                times = None if times is None else take(times)
+        if bounds is not None:
+            keep = (times >= bounds[0]) & (times <= bounds[1])
+            x, y, codes = x[keep], y[keep], codes[keep]
         counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
 

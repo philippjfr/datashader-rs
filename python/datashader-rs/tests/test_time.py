@@ -278,6 +278,28 @@ def test_service_window_errors():
     assert req.time_window == ("2024-05-01", None) and req.time_unit == "ms"
 
 
+@pytest.mark.parametrize("indexed", [False, True])
+def test_service_cell_counts_in_a_window(indexed):
+    rng = np.random.default_rng(5)
+    n = 20_000
+    x, y = rng.random(n), rng.random(n)
+    cat = pd.Categorical.from_codes(rng.integers(0, 3, n), ["a", "b", "c"])
+    t = rng.integers(0, 10 * 86_400_000, n).astype(np.int64)
+    svc = server.AggregationService(x, y, {"cat": cat}, time=t, time_unit="ms")
+    if indexed:
+        svc.index  # noqa: B018
+    window = [2 * 86_400_000, 5 * 86_400_000]
+    req = {"x_range": [0, 1], "y_range": [0, 1], "width": 7, "height": 5, "column": "cat"}
+    want = svc.aggregate({**req, "reduction": "count_cat", "time_window": window})
+    assert 0 < int(want.sum()) < n
+    for col, row in [(0, 0), (6, 4), (3, 2)]:
+        got = svc.cell_counts({**req, "col": col, "row": row, "time_window": window, "time_unit": "ms"})
+        assert got == want[row, col].tolist()
+    assert svc.cell_counts({**req, "col": 0, "row": 0, "time_window": [5, 5]}) == [0, 0, 0]
+    with pytest.raises(ValueError, match="start, end"):
+        svc.cell_counts({**req, "col": 0, "row": 0, "time_window": [5]})
+
+
 def test_service_reads_decimal_string_bounds_exactly():
     t0 = 1714521600000000123
     t = np.array([t0 - 1, t0, t0 + 1, t0 + 2], dtype=np.int64)

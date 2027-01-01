@@ -33,7 +33,7 @@ import type {Stage} from "./frame_budget"
 import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
 import {DEFAULT_ROW_RADIUS, LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
-import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
+import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest, TimeWindow} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 // x0, x1, y0, y1 in data coordinates.
@@ -71,7 +71,7 @@ export type AggregateRequest = {
   color_key?: ds.RGB[]
   hover?: boolean
   // The time window [start, end) in milliseconds since the epoch, as time_window holds it.
-  time_window?: [number | null, number | null]
+  time_window?: TimeWindow
   time_unit?: "ms"
   // Wire codecs this browser can decode, in preference order. "zstd" is listed only when
   // the renderer opts in (server_codec) and the datashader-wasm decoder has loaded.
@@ -157,6 +157,7 @@ type Sent = {
   wire_base: string
   decoded_bpp: number
   stage: Stage
+  time_window: TimeWindow | null
 }
 
 export class DatashaderRendererView extends RendererView implements Record<typeof auto_ranged, true> {
@@ -336,6 +337,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
     // A new window re-aggregates the resident points (or asks the server), with no upload.
     this.connect(pr.time_window.change, () => {
+      this.drop_overview()
       this.points_box = null
       this.request_paint()
     })
@@ -698,6 +700,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private column(name: string): Float32Array | Float64Array {
     return float_column(this.model.source, name)
+  }
+
+  // Times in milliseconds, with a missing time (null in a plain list, where Float64Array.from
+  // would read 0) as NaN, which is in no window.
+  private time_column(name: string): Float64Array | Float32Array {
+    const col = raw_column(this.model.source, name)
+    if (col instanceof Float32Array || col instanceof Float64Array) {
+      return col
+    }
+    return Float64Array.from(col as ArrayLike<number | null>, (v) => v ?? NaN)
   }
 
   // Integer codes, category count and names. Python sends codes; string columns (from a
@@ -1301,7 +1313,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private overview_key(): string {
-    return JSON.stringify([this.model.agg, this.shade_options(), this.highlight_key()])
+    return JSON.stringify([this.model.agg, this.shade_options(), this.highlight_key(), this.model.time_window ?? null])
+  }
+
+  private window_key(): string {
+    return JSON.stringify(this.model.time_window ?? null)
   }
 
   private drop_overview(): void {
@@ -1315,7 +1331,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const key = this.overview_key()
     const area = (f: Frame) => Math.abs((f.xr[1] - f.xr[0])*(f.yr[1] - f.yr[0]))
     const o = this.overview
-    if (o == null || o.key != key || area(frame) >= area(o)) {
+    // A frame asked for before the window moved shows another window's points.
+    const sent = this.sent.get(id)
+    const stale = sent != null && JSON.stringify(sent.time_window) != this.window_key()
+    if (!stale && (o == null || o.key != key || area(frame) >= area(o))) {
       const gen = this.overview_gen
       void createImageBitmap(frame.bitmap).then((bitmap) => {
         // Torn down, or the data, agg or shading changed while the copy was made.
@@ -1483,7 +1502,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // The per-category counts of one pixel of a colour-sum frame from the server; its total when
   // the server does not answer. Empty pixels need no question.
-  private async server_cell_counts(aggregate: ds.Aggregate, col: number, row: number): Promise<Uint32Array | number> {
+  private async server_cell_counts(aggregate: ds.Aggregate, col: number, row: number,
+                                   time_window: TimeWindow | null): Promise<Uint32Array | number> {
     const total = aggregate.data![row*aggregate.width + col]
     if (total == 0) {
       return new Uint32Array(aggregate.ncat)
@@ -1491,7 +1511,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const cell = {x_range: aggregate.xRange, y_range: aggregate.yRange, width: aggregate.width, height: aggregate.height, col, row}
     this.stats.hover_requests++
     const counts = await this.cell_hovers.request((id) => {
-      this.model.hover_request = {id, cell} satisfies CellRequest
+      this.model.hover_request = (time_window == null ? {id, cell} : {id, cell, time_window}) satisfies CellRequest
     }, HOVER_TIMEOUT_MS)
     return counts ?? total
   }
@@ -1564,7 +1584,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }
       }
       this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null,
-        wire_base, decoded_bpp, stage})
+        wire_base, decoded_bpp, stage, time_window: request.time_window ?? null})
       const codecs: ("zstd" | "deflate")[] = has_zstd ? ["zstd", "deflate"] : ["deflate"]
       this.model.aggregate_request = {id, ...request, codecs}
     } finally {
@@ -1637,7 +1657,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         // server_cell_counts falls back to the pixel total on timeout; Aggregate.readCell
         // accepts either result while keeping the published cellCounts typedef as Uint32Array.
         const target: {cellCounts?: ((col: number, row: number) => Promise<Uint32Array | number>) | null} = aggregate
-        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row)
+        const window = sent != null ? sent.time_window : this.model.time_window ?? null
+        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row, window)
       }
       this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
@@ -2123,7 +2144,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const values = model.values != null ? this.column(model.values) : null
     const cats = model.category != null ? this.category_codes() : null
     // Bokeh sends datetime columns as float milliseconds.
-    const times = model.time != null ? ds.toTimes(this.column(model.time), "ms") : null
+    const times = model.time != null ? ds.toTimes(this.time_column(model.time), "ms") : null
     const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0, origin: model.origin, times, timeUnit: "ms" as const}
     // A streaming source gets room to grow: twice the rows, but no more than the rollover.
     const rollover = streams[streams.length - 1]?.rollover ?? null
@@ -2309,7 +2330,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (time == null || time_window == null) {
       return null
     }
-    const t = this.column(time)
+    const t = this.time_column(time)
     const b = ds.windowBounds(time_window, "ms")
     if (b == null) {
       return () => false
