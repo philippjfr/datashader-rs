@@ -516,8 +516,15 @@ class _TrackPlot(param.Parameterized):
     def _tracks_init_glyphs(self, plot, element):
         renderer = self._tracks_renderer(plot, element)
         plot.renderers.append(renderer)
+        # HoloViews' Selection1D callback attaches to `selected`; the stream events come from
+        # the renderer's selection instead (_tracks_watch_selection).
         self.handles.update(
-            aggregate_renderer=renderer, glyph_renderer=renderer, glyph=renderer, source=renderer.source, cds=renderer.source
+            aggregate_renderer=renderer,
+            glyph_renderer=renderer,
+            glyph=renderer,
+            source=renderer.source,
+            cds=renderer.source,
+            selected=renderer.source.selected,
         )
         self._legend_label = element.label if self.overlaid else None
         self._update_legend(plot, renderer)
