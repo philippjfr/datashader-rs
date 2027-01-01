@@ -5,7 +5,7 @@ Datashader-style aggregation and shading of millions of 2D points in the browser
 ## Install
 
 ```
-npm install datashader-js
+npm install @holoviz/datashader-js
 ```
 
 The package is plain ES modules with TypeScript declarations. Bundlers pick up `src/`; for a page without a build step, `@holoviz/datashader-js/bundle` is a single self-contained file (`dist/datashader.mjs`, or `dist/datashader.min.mjs` minified).
@@ -96,7 +96,7 @@ The `'cpu'` backend is a plain typed-array loop with no WASM and no WebGPU, for 
 
 ### WASM
 
-The WASM backend runs [datashader-wasm](https://www.npmjs.com/package/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
+The WASM backend runs [@holoviz/datashader-wasm](https://www.npmjs.com/package/@holoviz/datashader-wasm) (datashader's aggregation in Rust, about 30 KB gzipped) and is 1.5 to 5x faster than the JS CPU loop in Chromium from 1e6 points on. It is opt-in, so the core module stays free of it:
 
 ```js
 import { Canvas, upload } from '@holoviz/datashader-js';
@@ -119,7 +119,7 @@ registerWasmBackend({ wasm: '/static/datashader_wasm_bg.wasm' }); // URL, Respon
 import '@holoviz/datashader-js/wasm-inline'; // registers backend 'wasm', no separate file
 ```
 
-If the module fails to load, `'auto'` warns and moves on to the CPU loop. WASM keeps the same float32 offset columns as the other backends and includes exactly the same points, but bins them in float64, so a point within float32 rounding of an interior pixel edge can land one pixel away from the WebGPU and JS CPU result. Resident WASM points hold WASM memory until `pts.destroy()`; the memory grows to the largest set held at once and is not returned to the browser.
+If the module fails to load, `'auto'` warns and moves on to the CPU loop. A failed load is not cached, so the next call retries (concurrent callers share one attempt; a persistent failure retries and warns on each call). WASM keeps the same float32 offset columns as the other backends and includes exactly the same points, but bins them in float64, so a point within float32 rounding of an interior pixel edge can land one pixel away from the WebGPU and JS CPU result. Resident WASM points hold WASM memory until `pts.destroy()`; the memory grows to the largest set held at once and is not returned to the browser.
 
 `fallbackBackend()` names the best available backend that does not use the GPU (`'wasm'` when registered, else `'cpu'`), for staying off a GPU that keeps losing its device.
 
@@ -185,7 +185,7 @@ With `pickable: true`, `info.object` of a hover or click is the pixel under the 
 
 ### Selections
 
-`selectionTool: 'box'` or `'lasso'` turns drags on the map into selections, while the map keeps its own pan and zoom for everything else (scroll, drag with the tool off). As with Bokeh's select tools, shift adds to the selection, ctrl (or cmd) intersects, both subtract, and Escape clears; `selectionMode` sets the mode of a plain drag. Selected points are drawn as usual and the others at `nonselection_alpha` (0.2), or in `selection_color` and `nonselection_color` when given; `show_selection: false` keeps the image as it is. `onSelect` receives `{count, geometry, mode, indices(), encode(), ...}`, or null when the selection is cleared.
+`selectionTool: 'box'` or `'lasso'` turns drags on the map into selections, while plain clicks still reach deck.gl (so picking and `onClick` handlers keep working; with shift held, clicks do not reach MapLibre) and the map keeps its own pan and zoom for everything else (scroll, drag with the tool off). As with Bokeh's select tools, shift adds to the selection, ctrl (or cmd) intersects, both subtract, and Escape cancels a drag in progress or clears the selection when focus is inside the map container; `selectionMode` sets the mode of a plain drag. Selected points are drawn as usual and the others at `nonselection_alpha` (0.2), or in `selection_color` and `nonselection_color` when given; `show_selection: false` keeps the image as it is. `onSelect` receives `{count, geometry, mode, indices(), encode(), ...}`, or null when the selection is cleared.
 
 Selections can also be made from code: `layer.select(geometry, mode)`, `layer.clearSelection()` and `layer.invertSelection()` on the layer instance, or the `selectionGeometry` prop. Geometries are `{type: 'box', x_range, y_range}` or `{type: 'polygon', polygon: [[x, y], ...]}` in the layer's coordinates (longitude and latitude by default). `selectionGeometry` applies when it differs from the last value passed, and null clears; set it back to undefined to leave the selection to the tools again.
 

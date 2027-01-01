@@ -1814,7 +1814,8 @@ export async function fallbackBackend() {
 /**
  * The loaded datashader-wasm module of the 'wasm' backend, for the datashader-core algorithms
  * that run on the main thread (see labels.js), or null when datashader-js/wasm (or
- * wasm-inline) is not imported or the module failed to load.
+ * wasm-inline) is not imported or the module failed to load. A failed load is not cached, so
+ * a later call retries.
  * @returns {Promise<any>}
  */
 export async function wasmModule() {

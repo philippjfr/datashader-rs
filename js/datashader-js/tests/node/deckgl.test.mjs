@@ -183,6 +183,27 @@ test('_loadData normalizes wide out-of-range category codes to -1 before derivin
   });
 });
 
+test('coordinates warn once per layer on an incompatible viewport', (t) => {
+  const Layer = makeStubLayerClass();
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (const coordinates of ['cartesian', 'lnglat', 'mercator']) {
+    const layer = new Layer({ coordinates });
+    layer.initializeState();
+    const viewport = { isGeospatial: coordinates !== 'cartesian', width: 0, height: 0 };
+    layer.context = { viewport };
+    const update = () => layer.updateState({ props: layer.props, oldProps: layer.props, changeFlags: {} });
+    warn.mock.resetCalls();
+    update();
+    assert.equal(warn.mock.callCount(), 0);
+    viewport.isGeospatial = !viewport.isGeospatial;
+    update();
+    update();
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], new RegExp(coordinates));
+    layer.state.engine.destroy();
+  }
+});
+
 test('selection errors from gestures, selectionGeometry prop and Escape reach onError', async () => {
   const Layer = makeStubLayerClass();
   const errors = [];
@@ -217,15 +238,23 @@ test('selection errors from gestures, selectionGeometry prop and Escape reach on
     assert.equal(errors.length, 1);
     assert.match(String(errors[0]), /no select/);
 
-    // 2. selectionGeometry prop with unknown geometry type
+    // 2. selectionGeometry prop on an aggregateSource that has no select()
+    const oldProps0 = { ...layer.props };
+    layer.props = { ...layer.props, selectionGeometry: { type: 'box', x_range: [0, 1], y_range: [0, 1] } };
+    layer.updateState({ props: layer.props, oldProps: oldProps0, changeFlags: { somethingChanged: true } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(errors.length, 2);
+    assert.match(String(errors[1]), /no select/);
+
+    // 3. selectionGeometry prop with unknown geometry type
     const oldProps = { ...layer.props };
     layer.props = { ...layer.props, selectionGeometry: { type: 'circle' } };
     layer.updateState({ props: layer.props, oldProps, changeFlags: { somethingChanged: true } });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(errors.length, 2);
-    assert.match(String(errors[1]), /unknown geometry type/);
+    assert.equal(errors.length, 3);
+    assert.match(String(errors[2]), /unknown geometry type/);
 
-    // 3. selectionGeometry = null (clearSelection) when source.select rejects
+    // 4. selectionGeometry = null (clearSelection) when source.select rejects
     const oldProps2 = { ...layer.props };
     layer.props = {
       ...layer.props,
@@ -239,10 +268,10 @@ test('selection errors from gestures, selectionGeometry prop and Escape reach on
     };
     layer.updateState({ props: layer.props, oldProps: oldProps2, changeFlags: { somethingChanged: true } });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(errors.length, 3);
-    assert.match(String(errors[2]), /server clear failed/);
+    assert.equal(errors.length, 4);
+    assert.match(String(errors[3]), /server clear failed/);
 
-    // 4. Escape key (SelectionGestures.onKey)
+    // 5. Escape key (SelectionGestures.onKey)
     const listeners = new Map();
     const prevWindow = globalThis.window;
     globalThis.window = {
@@ -250,12 +279,14 @@ test('selection errors from gestures, selectionGeometry prop and Escape reach on
       removeEventListener: (k) => listeners.delete(k),
     };
     try {
+      const canvas = new EventTarget();
+      layer.context.deck = { getCanvas: () => canvas };
       layer.props = { ...layer.props, selectionTool: 'box' };
       layer._updateGestures();
-      listeners.get('keydown')({ key: 'Escape', target: null });
+      canvas.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
       await new Promise((r) => setTimeout(r, 20));
-      assert.equal(errors.length, 4);
-      assert.match(String(errors[3]), /server clear failed/);
+      assert.equal(errors.length, 5);
+      assert.match(String(errors[4]), /server clear failed/);
       layer.state.gestures?.detach();
     } finally {
       if (prevWindow === undefined) delete globalThis.window;

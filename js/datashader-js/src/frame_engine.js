@@ -610,11 +610,13 @@ export class FrameEngine {
     return { layers, agg: aggregate };
   }
 
+  async resolveFallback() {
+    this.fallbackPending = false;
+    this.fallback = await ds.fallbackBackend();
+  }
+
   async serverFrame() {
-    if (this.fallbackPending) {
-      this.fallbackPending = false;
-      this.fallback = await ds.fallbackBackend();
-    }
+    if (this.fallbackPending) await this.resolveFallback();
     const aggs = /** @type {any} */ (this.serverAggs);
     const t0 = performance.now();
     const opts = this.shadeOptions();
@@ -695,10 +697,7 @@ export class FrameEngine {
   // ---------------------------------------------------------------- client mode
 
   async ensurePoints() {
-    if (this.fallbackPending) {
-      this.fallbackPending = false;
-      this.fallback = await ds.fallbackBackend();
-    }
+    if (this.fallbackPending) await this.resolveFallback();
     const lost = /** @type {any} */ (this.points)?.ctx?.lost != null;
     if (this.points != null && this.pointsGen === this.dataGen && !lost) return this.points;
     this.dropAggregate();

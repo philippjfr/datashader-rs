@@ -97,6 +97,28 @@ test('src: wasm entry registers a lazy backend between webgpu and cpu', async ()
   await compareWithCpu(ds);
 });
 
+test('src: concurrent uploads share a failed instantiation and retry together', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  const mod = await import('@holoviz/datashader-wasm/inline');
+  let attempts = 0;
+  registerWasmBackend({ module: async () => ({
+    ...mod,
+    async default() {
+      if (++attempts === 1) throw new Error('transient failure');
+      await mod.default();
+    },
+  }) });
+  const upload = () => ds.upload([0], [0], null, { backend: 'wasm' });
+  await Promise.all([assert.rejects(upload(), /transient failure/), assert.rejects(upload(), /transient failure/)]);
+  assert.equal(attempts, 1);
+  const [points, wasm] = await Promise.all([upload(), ds.wasmModule()]);
+  assert.equal(points.backend, 'wasm');
+  assert.equal(wasm.Points, mod.Points);
+  assert.equal(attempts, 2);
+  points.destroy();
+});
+
 test('src: errors match the cpu backend', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');

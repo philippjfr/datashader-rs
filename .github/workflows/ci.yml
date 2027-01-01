@@ -223,6 +223,11 @@ jobs:
         run: pixi run test-bokeh -rs -m "not gpu"
         env:
           DATASHADER_RS_REQUIRED: "1"
+      # The datashader-js job has no datashader_rs, so its AggregationService agreement tests run here.
+      - name: datashader-js deck.gl server agreement tests (datashader_rs required)
+        run: pixi run test-js -k "test_python_server_matches_client or test_selection_on_edges_matches_server" -rs
+        env:
+          DATASHADER_RS_REQUIRED: "1"
 
   packaging:
     name: Release dry runs

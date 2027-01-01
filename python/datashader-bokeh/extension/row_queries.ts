@@ -4,7 +4,8 @@
 // from the same core index (datashader_rs.AggregationService). Either way the result is a
 // selection bitmask in the shared wire format, or row numbers.
 
-import {Selection} from "@holoviz/datashader-js"
+import {Selection, wasmModule} from "@holoviz/datashader-js"
+import "@holoviz/datashader-js/wasm-inline"
 import type {Dict} from "@bokehjs/core/types"
 
 // A Bokeh select tool's geometry in data coordinates (SelectionGeometry.geometry).
@@ -31,18 +32,6 @@ type WasmPoints = {
   nearest(x: number, y: number, k: number, maxDist?: number): Uint32Array
 }
 type WasmModule = {Points: new (length: number, dtype: string) => WasmPoints}
-
-let wasm_module: Promise<WasmModule> | null = null
-
-// The inline datashader-wasm build the extension bundles for the aggregation backend; init
-// runs once per page.
-function load_wasm(): Promise<WasmModule> {
-  wasm_module ??= import("@holoviz/datashader-wasm/inline").then(async (mod) => {
-    await mod.default()
-    return mod as unknown as WasmModule
-  })
-  return wasm_module
-}
 
 export const MAX_HOVER_ROWS = 16
 export const DEFAULT_ROW_RADIUS = 5
@@ -99,7 +88,10 @@ export class LocalIndex {
     promise = (async () => {
       let pts: WasmPoints | null = null
       try {
-        const mod = await load_wasm()
+        const mod: WasmModule | null = await wasmModule()
+        if (mod == null) {
+          throw new Error("Row queries require datashader-wasm (module not registered or failed to load; see console)")
+        }
         if (this.building !== promise) {
           return null
         }

@@ -8,7 +8,9 @@ this process.
 """
 
 import base64
+import importlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -117,8 +119,16 @@ def page(browser_gpu, static_server, deck_bundle, points):
     page.close()
 
 
+def _import_datashader_rs(name="datashader_rs"):
+    if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+        return importlib.import_module(name)
+    return pytest.importorskip(name)
+
+
 def load_wasm(page):
     if not (WASM_PKG / "datashader_wasm_bg.wasm").exists():
+        if os.environ.get("DATASHADER_RS_REQUIRED") == "1":
+            raise AssertionError("datashader-wasm is not built (npm run build)")
         pytest.skip("datashader-wasm is not built (npm run build)")
     page.evaluate("async () => { await import('/src/wasm.js'); }")
 
@@ -632,6 +642,182 @@ def test_client_selection_gestures(page, backend, points, tool):
         assert [layer.get("alpha") for layer in info["layers"]] == [0.2, 1]
 
 
+@pytest.mark.parametrize(("tool", "jitter"), [("box", 0), ("lasso", 1)])
+def test_select_tool_preserves_click_and_picking(page, tool, jitter):
+    """Plain clicks reach deck.gl and basemaps (updating mousedown position so MapLibre's 3 px
+    click tolerance accepts clicks after an earlier click elsewhere), slow drags do not pan before
+    taking over, and shift+drag suppresses compat mousedown so basemaps do not arm box zoom."""
+    make_deck(page, "{backend: 'cpu'}")
+    page.evaluate(
+        """async () => {
+          const {ScatterplotLayer} = await import('@deck.gl/layers');
+          window.clicks = [];
+          window.mapMousedowns = 0;
+          window.mapClicks = 0;
+          window.lastMousedownPos = null;
+          window.maplibreClickOk = null;
+          const el = document.querySelector('#map');
+          el.addEventListener('mousedown', e => {
+            window.mapMousedowns++;
+            window.lastMousedownPos = [e.clientX, e.clientY];
+          }, true);
+          el.addEventListener('click', e => {
+            window.mapClicks++;
+            const p = window.lastMousedownPos;
+            window.maplibreClickOk = p != null && Math.hypot(e.clientX - p[0], e.clientY - p[1]) < 3;
+          });
+          window.marker = new ScatterplotLayer({id: 'marker', pickable: true, radiusUnits: 'pixels',
+            data: [{position: [-73.95, 40.72]}], getRadius: 20});
+          dk.setProps({layers: [new T.DatashaderLayer(layerProps), window.marker],
+                       onClick: info => clicks.push(info.layer?.id)});
+          await T.settle(dk);
+        }"""
+    )
+    # Click elsewhere with the tool off first so lastMousedownPos is far from the marker.
+    page.mouse.click(200, 200)
+    assert page.evaluate("mapMousedowns") == 1
+    assert page.evaluate("lastMousedownPos") == [200, 200]
+    page.evaluate(
+        f"""async () => {{
+          Object.assign(layerProps, {{selectionTool: '{tool}'}});
+          dk.setProps({{layers: [new T.DatashaderLayer(layerProps), window.marker]}});
+          await T.settle(dk);
+        }}"""
+    )
+    view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
+    mousedowns_before_shift = page.evaluate("mapMousedowns")
+    # A slow 1px diagonal buildup before dragging (with Shift held) must not pan or fire mousedown.
+    drag(page, [(300, 200), (301, 201), (302, 202), *LASSO[1:]], modifiers=["Shift"])
+    last_selection(page)
+    assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
+    assert page.evaluate("mapMousedowns") == mousedowns_before_shift
+    map_clicks_before = page.evaluate("mapClicks")
+    map_mousedowns_before = page.evaluate("mapMousedowns")
+    page.evaluate("() => { window.clicks = []; window.maplibreClickOk = null; }")
+    page.mouse.move(400, 300)
+    page.mouse.down()
+    if jitter:
+        page.mouse.move(400 + jitter, 300)
+    page.mouse.up()
+    page.wait_for_function("() => clicks.length > 0", timeout=3000)
+    assert page.evaluate("clicks") == ["marker"]
+    assert page.evaluate("mapClicks") == map_clicks_before + 1
+    assert page.evaluate("mapMousedowns") == map_mousedowns_before + 1
+    assert page.evaluate("maplibreClickOk") is True
+    assert page.evaluate("selected.length") == 1
+    assert page.errors == []
+
+
+def test_escape_is_scoped_to_deck(page):
+    """Escape outside the deck or in an input leaves the selection alone; dragging focuses the map
+    so Escape clears immediately; Escape during a held drag cancels without panning."""
+    make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
+    page.evaluate(
+        """() => {
+          document.body.appendChild(document.createElement('button'));
+          document.querySelector('#map').appendChild(document.createElement('input'));
+        }"""
+    )
+    # Focus an external control first, then shift-drag: focus moves to the canvas despite preventDefault.
+    page.locator("button").focus()
+    drag(page, [(250, 150), (550, 450)], modifiers=["Shift"])
+    last_selection(page)
+    for target in ["button", "#map input"]:
+        page.locator(target).press("Escape")
+        assert page.evaluate("selected.length") == 1
+    # Dragging again from focused button restores canvas focus so bare Escape clears.
+    page.locator("button").focus()
+    drag(page, [(260, 160), (540, 440)], modifiers=["Shift"])
+    page.wait_for_function("() => selected.length === 2")
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => selected.at(-1) === null")
+    # Escape while the button is held, before or after the drag threshold, must not turn the rest
+    # of the press into a pan: neither deck.gl nor a basemap listening on the container (as
+    # MapLibre does, with buttons-held mousemoves) may see the remaining moves.
+    page.evaluate(
+        """() => {
+          window.heldMoves = 0;
+          document.querySelector('#map').addEventListener('mousemove', (e) => {
+            if (e.buttons & 1) window.heldMoves += 1;
+          });
+        }"""
+    )
+    view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
+    for pre in [[], [(340, 330)]]:
+        page.mouse.move(300, 300)
+        page.mouse.down()
+        for x, y in pre:
+            page.mouse.move(x, y, steps=4)
+        page.evaluate("() => { window.heldMoves = 0; }")
+        page.keyboard.press("Escape")
+        page.mouse.move(450, 350, steps=4)
+        page.mouse.up()
+        page.wait_for_timeout(150)
+        assert page.evaluate("heldMoves") == 0
+        assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
+        assert page.evaluate("selected.at(-1)") is None
+    # The hold ends with the press: the next plain drag selects again.
+    drag(page, [(250, 150), (550, 450)])
+    page.wait_for_function("() => selected.at(-1) !== null")
+
+
+def test_select_tool_recovers_from_lost_pointerup(page):
+    """A lost pointerup (button-less pointermove or a new primary pointer) drops a stale gesture."""
+    make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
+    page.evaluate(
+        """() => {
+          const canvas = document.querySelector('#map canvas');
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1,
+            isPrimary: true, clientX: 300, clientY: 300,
+          }));
+          canvas.dispatchEvent(new PointerEvent('pointermove', {
+            bubbles: true, cancelable: true, pointerId: 1, buttons: 0,
+            isPrimary: true, clientX: 400, clientY: 400,
+          }));
+        }"""
+    )
+    assert page.evaluate("selected.length") == 0
+    drag(page, [(250, 150), (550, 450)])
+    assert last_selection(page)["count"] > 0
+    # A lost touch pointerup leaves a stale gesture with a different pointerId and no hover moves;
+    # the next primary press cancels it instead of staying blocked.
+    page.evaluate(
+        """() => {
+          const canvas = document.querySelector('#map canvas');
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, cancelable: true, pointerId: 99, button: 0, buttons: 1,
+            isPrimary: true, pointerType: 'touch', clientX: 300, clientY: 300,
+          }));
+        }"""
+    )
+    drag(page, [(260, 160), (540, 440)])
+    page.wait_for_function("() => selected.length === 2")
+    assert last_selection(page)["count"] > 0
+    # Escape during a touch press whose pointerup is then lost: the next primary press ends the
+    # hold, so moves reach the container again.
+    page.evaluate(
+        """() => {
+          const canvas = document.querySelector('#map canvas');
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, cancelable: true, pointerId: 98, button: 0, buttons: 1,
+            isPrimary: true, pointerType: 'touch', clientX: 300, clientY: 300,
+          }));
+        }"""
+    )
+    page.keyboard.press("Escape")
+    drag(page, [(270, 170), (530, 430)])
+    page.wait_for_function("() => selected.length === 3")
+    page.evaluate(
+        """() => {
+          window.freeMoves = 0;
+          document.querySelector('#map').addEventListener('mousemove', () => { window.freeMoves += 1; });
+        }"""
+    )
+    page.mouse.move(320, 320, steps=4)
+    assert page.evaluate("freeMoves") > 0
+
+
 def test_drag_without_tool_pans(page):
     make_deck(page, "{backend: 'cpu'}")
     before = page.evaluate("() => dk.viewManager.getViewState('map').longitude")
@@ -774,7 +960,7 @@ def test_selection_on_edges_matches_core(page, index):
 @pytest.mark.parametrize("index", ["js", "wasm"])
 def test_selection_on_edges_matches_server(page, index):
     """Points on a lasso's edges match AggregationService (datashader-core) directly."""
-    server_mod = pytest.importorskip("datashader_rs.server")
+    server_mod = _import_datashader_rs("datashader_rs.server")
     x, y, geometry, got = _select_edge_points(page, index)
     server = server_mod.AggregationService(x, y, {}, origin="min").select(geometry).to_bools()
     np.testing.assert_array_equal(np.flatnonzero(server), got)
@@ -810,7 +996,7 @@ def test_server_selection(page, points, tool):
 @pytest.fixture
 def python_server(page, points):
     """AggregationService in this process, answering the page's aggregateSource."""
-    rs = pytest.importorskip("datashader_rs")
+    rs = _import_datashader_rs()
     from datashader_rs.server import AggregationService
 
     svc = AggregationService(points["lng"], points["lat"], {"v": points["v"]}, coordinates="lnglat")

@@ -11,6 +11,7 @@
   - Categorical summary shadings (`entropy`, `predominance`, `color_sum`) receive the per-pixel summary from the server rather than the full per-category count cube, so many-category views send much smaller frames.
 - `DatashaderCurvePlot` now opts every `DynamicMap` curve out of `shared_datasource` merging, so a curve with `downsample_threshold=None` whose later frame names a Parquet `source` keeps its own `ColumnDataSource`.
 - Sampled curves now pass object columns as lists, so missing categories stay missing (`NaN`) like a plain `hv.Curve` instead of rendering as the string `'nan'`.
+- Client-side selections and hover row queries recover after a transient `datashader-wasm` load failure instead of failing for the rest of the page.
 
 ## 0.3.0 (2026-12-30)
 
