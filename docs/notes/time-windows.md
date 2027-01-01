@@ -84,10 +84,20 @@ in nanoseconds, against the integer rule, on WebGPU in Chromium
 ## Moving-window re-aggregation
 
 `benchmarks/time_windows.py` steps a 3-day window a day at a time over 30 days of events
-(random time order) and re-aggregates an 800x600 count each time, against the same aggregate
+and re-aggregates an 800x600 count each time, against the same aggregate
 without a window. Medians, Apple M5 Pro, 1e7 points:
 
-BENCH_TABLE
+| Backend | No window | Window | Select | Window, sorted times | Select, sorted |
+|---|---:|---:|---:|---:|---:|
+| CPU, `AggregationService` | 2.4 ms | 2.5 ms | 0.5 ms | 1.9 ms | <0.1 ms |
+| native wgpu (Metal), `gpu.Points` | 4.1 ms | 3.3 ms | n/a | 1.7 ms | n/a |
+| WASM, datashader-js | 11.3 ms | 6.4 ms | 3.9 ms | 1.8 ms | 0.1 ms |
+| WebGPU, datashader-js | 4.7 ms | 3.8 ms | 1.3 ms | 3.3 ms | 1.3 ms |
+
+"Window" is the windowed aggregate and "Select" only finding the window's rows
+(`TimeColumn.select`, `Points.selectTime`). Times are in random order except in the sorted
+columns (`--sorted`), where the CPU and WASM backends find the window by binary search; the GPU
+kernels still test every row and gain only from the window's rows being contiguous.
 
 The WASM and WebGPU rows are datashader-js in headless Chromium and include reading the
 aggregate back. 1e8 points were not run on this machine, which keeps heavy runs at 1e7;
