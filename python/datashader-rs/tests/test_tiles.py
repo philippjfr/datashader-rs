@@ -338,9 +338,26 @@ def test_tornado_handler(ships):
             assert json.loads(r.read())["cells"] == svc.normalization(10).cells
         with urllib.request.urlopen(f"{base}/10/{c0}/{r0}.wire?margin=2") as r:
             assert r.read() == svc.wire(10, c0, r0, margin=2)
-        with pytest.raises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(f"{base}/10/{c0}/{r0}.gif")
-        assert err.value.code == 400
+        for bad in (
+            "10/{c0}/{r0}.gif",
+            "normalization/-1.json",
+            "normalization/23.json",
+            "normalization/10.json?tile_size=128",
+        ):
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(f"{base}/{bad.format(c0=c0, r0=r0)}")
+            assert err.value.code == 400, bad
+        # Window bounds as exact digit strings, numbers or ISO strings select the same rows.
+        start, end = pd.Timestamp("2026-06-01T06:00"), pd.Timestamp("2026-06-01T12:00")
+        ms = (start.value // 10**6, end.value // 10**6)
+        want = svc.normalization(10, spec={"time_window": list(ms)}).cells
+        for q in (
+            f"time_start={ms[0]}&time_end={ms[1]}",
+            f"time_start={float(ms[0])!r}&time_end={float(ms[1])!r}",
+            f"time_start={start.isoformat()}&time_end={end.isoformat()}",
+        ):
+            with urllib.request.urlopen(f"{base}/normalization/10.json?{q}") as r:
+                assert json.loads(r.read())["cells"] == want, q
     finally:
         loop.call_soon_threadsafe(loop.stop)
     assert tornado

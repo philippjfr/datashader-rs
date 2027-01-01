@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 import threading
 import zlib
@@ -246,6 +247,22 @@ def encode_png(img) -> bytes:
     )
 
 
+_DIGITS = re.compile(r"-?[0-9]+")
+
+
+def _query_bound(v):
+    """A time bound from a query argument: digit strings stay exact (nanoseconds past 2^53),
+    other numbers are floats and anything else is left for the service to read as ISO."""
+    if v in (None, "", "null"):
+        return None
+    if _DIGITS.fullmatch(v):
+        return v
+    try:
+        return float(v)
+    except ValueError:
+        return v
+
+
 def _spec_key(spec: Mapping[str, Any]) -> str:
     return json.dumps(spec, sort_keys=True, default=str)
 
@@ -331,8 +348,13 @@ class TileService:
 
     def normalization(self, z: int, *, tile_size: int | None = None, spec=None) -> Normalization:
         """The normalization tiles of zoom ``z`` shade with (cached)."""
+        tile_size = tile_size or self.tile_size
+        if not 0 <= z <= self.max_zoom:
+            raise ValueError(f"zoom must be between 0 and {self.max_zoom}, got {z}")
+        if tile_size not in TILE_SIZES:
+            raise ValueError(f"tile_size must be one of {TILE_SIZES}, got {tile_size}")
         spec = self._spec(spec)
-        level = z + (1 if (tile_size or self.tile_size) == 512 else 0)
+        level = z + (1 if tile_size == 512 else 0)
         key = (level, _spec_key(spec))
         with self._lock:
             norm = self._norms.get(key)
@@ -434,8 +456,7 @@ class TileService:
                     if k in q:
                         spec[k] = q[k]
                 if "time_start" in q or "time_end" in q:
-                    bound = lambda v: None if v in (None, "", "null") else float(v)  # noqa: E731
-                    spec["time_window"] = [bound(q.get("time_start")), bound(q.get("time_end"))]
+                    spec["time_window"] = [_query_bound(q.get("time_start")), _query_bound(q.get("time_end"))]
                 for k in ("how", "cmap"):
                     if k in q:
                         style[k] = q[k]
