@@ -3,7 +3,9 @@ normalization, seams between shaded tiles and the tile service's cache."""
 
 import io
 import json
+import struct
 import threading
+import zlib
 from pathlib import Path
 
 import datashader as ds
@@ -187,9 +189,30 @@ def test_normalization_is_a_whole_world_image(ships):
 
 
 def decode_png(buf):
-    from PIL import Image
+    """An 8-bit RGBA PNG without filters (what encode_png writes) as an (h, w, 4) array, with
+    its signature, header and chunk checksums checked."""
+    assert buf[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, chunks = 8, {}
+    while pos < len(buf):
+        (size,) = struct.unpack(">I", buf[pos : pos + 4])
+        kind, body = buf[pos + 4 : pos + 8], buf[pos + 8 : pos + 8 + size]
+        assert struct.unpack(">I", buf[pos + 8 + size : pos + 12 + size])[0] == zlib.crc32(kind + body)
+        chunks.setdefault(kind, []).append(body)
+        pos += 12 + size
+    assert list(chunks)[0] == b"IHDR" and list(chunks)[-1] == b"IEND"
+    w, h, depth, color, *methods = struct.unpack(">IIBBBBB", chunks[b"IHDR"][0])
+    assert (depth, color, methods) == (8, 6, [0, 0, 0])
+    rows = np.frombuffer(zlib.decompress(b"".join(chunks[b"IDAT"])), np.uint8).reshape(h, w * 4 + 1)
+    assert not rows[:, 0].any()
+    return rows[:, 1:].reshape(h, w, 4)
 
-    return np.asarray(Image.open(io.BytesIO(buf)).convert("RGBA"))
+
+def test_png_tiles_decode_with_pillow(ships):
+    image = pytest.importorskip("PIL.Image")
+    svc = tiles.TileService(ships, cmap="fire")
+    c0, _, r0, _ = block(ships, 11)[0]
+    png = svc.png(11, c0, r0)
+    np.testing.assert_array_equal(np.asarray(image.open(io.BytesIO(png)).convert("RGBA")), decode_png(png))
 
 
 @pytest.mark.parametrize("how", ["eq_hist", "log", "linear"])
