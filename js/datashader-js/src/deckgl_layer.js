@@ -101,8 +101,10 @@ function mapGeometry(geometry, f) {
   throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}'`);
 }
 
-const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates'];
+const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'track', 'time', 'maxGap', 'maxJump'];
 const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'categories'];
+// Hover finds the track within this many CSS pixels of the pointer.
+const TRACK_HOVER_PX = 5;
 
 /** @typedef {import('./frame_engine.js').Geometry} Geometry */
 /** @typedef {import('./frame_engine.js').SelectMode} SelectMode */
@@ -178,6 +180,23 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  * @property {number[]} [counts]
  * @property {Record<string, number>} [categories]
  * @property {number | null} [value]
+ * @property {TrackHover | null} [track] With `track` set, the track nearest the pointer.
+ */
+
+/**
+ * The track under the pointer: its id, rows, parts (pieces between gaps and jumps), first and
+ * last rows in time order, the time column there and its length in metres on a map (data units
+ * for 'cartesian').
+ * @typedef {object} TrackHover
+ * @property {number} track
+ * @property {any} id
+ * @property {number} points
+ * @property {number} parts
+ * @property {number} first
+ * @property {number} last
+ * @property {any} start
+ * @property {any} end
+ * @property {number} length
  */
 
 /**
@@ -189,6 +208,17 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  * @property {string | null} [category=null] Category column (integer codes or labels).
  * @property {string[] | null} [categories=null] Category names, in code order.
  * @property {'lnglat' | 'mercator' | 'cartesian'} [coordinates='lnglat']
+ * @property {string | null} [track=null] Track id column (integers or labels): rows with the
+ *   same id are joined into a path, drawn as lines, and selections select whole tracks. Needs
+ *   the 'wasm' backend; client data only.
+ * @property {string | null} [time=null] Orders the rows of each track (epoch numbers or a
+ *   BigInt64Array); without it rows keep their order.
+ * @property {number | null} [maxGap=null] Breaks a track where consecutive rows are more than
+ *   this apart in `time` (in its unit).
+ * @property {number | null} [maxJump=null] Breaks a track where consecutive rows are more than
+ *   this apart on the ground (Web Mercator metres; data units for 'cartesian').
+ * @property {'segments' | 'tracks'} [trackDensity='segments'] What agg 'count' counts per pixel
+ *   for tracks: the segments crossing it, or the tracks (each once).
  * @property {import('./datashader.js').Reduction} [agg='count']
  * @property {import('./datashader.js').How} [how='eq_hist']
  * @property {string | (string | number[])[]} [cmap='viridis']
@@ -231,6 +261,11 @@ const defaultProps = {
   category: null,
   categories: null,
   coordinates: 'lnglat',
+  track: null,
+  time: null,
+  maxGap: null,
+  maxJump: null,
+  trackDensity: 'segments',
   ...RENDER_DEFAULTS,
   aggregateSource: null,
   selectionTool: null,
@@ -341,6 +376,11 @@ export function createDatashaderLayer(deck) {
       const opts = {};
       for (const k of OPTION_PROPS) opts[k] = props[k];
       opts.hover_counts = !!props.pickable;
+      const density = props.trackDensity ?? 'segments';
+      if (density !== 'segments' && density !== 'tracks') {
+        throw new Error(`DatashaderLayer: unknown trackDensity '${density}', expected 'segments' or 'tracks'`);
+      }
+      opts.track_density = density;
       engine.setOptions(opts);
       const geo = this.context.viewport?.isGeospatial;
       if (!this.state.warnedCoordinates && geo != null && geo === (props.coordinates === 'cartesian')) {
@@ -388,7 +428,9 @@ export function createDatashaderLayer(deck) {
       }
       const values = column(data, props.values);
       const cat = column(data, props.category);
-      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories)];
+      const track = column(data, props.track);
+      const time = column(data, props.time);
+      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), track, time, props.maxGap, props.maxJump];
       const prev = this.state.columns;
       const same = prev != null && prev.length === signature.length && prev.every((v, i) => v === signature[i]);
       if (x == null || y == null) {
@@ -409,6 +451,11 @@ export function createDatashaderLayer(deck) {
       if (props.coordinates !== 'lnglat' && props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
         throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
       }
+      if (props.track != null && track == null) throw new Error(`DatashaderLayer: no track column '${props.track}'`);
+      if (track != null && track.length !== x.length) throw new Error(`DatashaderLayer: track has ${track.length} rows and x ${x.length}`);
+      if (props.time != null && time == null) throw new Error(`DatashaderLayer: no time column '${props.time}'`);
+      if (time != null && track == null) throw new Error('DatashaderLayer: time orders tracks; set track too');
+      if (time != null && time.length !== x.length) throw new Error(`DatashaderLayer: time has ${time.length} rows and x ${x.length}`);
       const cats = cat != null ? categoryCodes(cat, props.categories) : null;
       if (cats != null && !(cats.ncat >= 1 && cats.ncat <= MAX_CATEGORIES)) {
         throw new Error(`DatashaderLayer: ncat must be between 1 and ${MAX_CATEGORIES}, got ${cats.ncat}`);
@@ -419,6 +466,10 @@ export function createDatashaderLayer(deck) {
         categories: cats?.codes ?? null,
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
+        track,
+        time,
+        maxGap: props.maxGap,
+        maxJump: props.maxJump,
       });
       this.state.columns = signature;
     }
@@ -598,9 +649,23 @@ export function createDatashaderLayer(deck) {
       if (peek.ready) cell = peek.cell;
       else if (mode === 'hover') engine.requestCell(mx, my, () => this.getCurrentLayer()?._refreshHover());
       const [x, y] = this.props.coordinates === 'mercator' ? [mx, my] : [gx, gy];
-      info.object = cell == null ? null : { ...cell, x, y };
-      info.index = cell == null ? -1 : 0;
+      const track = this._trackAt(mx, my);
+      info.object = cell == null && track == null ? null : { ...cell, x, y, ...(track != null && { track }) };
+      info.index = info.object == null ? -1 : (track?.first ?? 0);
       return info;
+    }
+
+    // The track nearest the pointer, within a few pixels, when the data has tracks.
+    /** @private */
+    _trackAt(mx, my) {
+      const { engine } = this.state;
+      const points = /** @type {any} */ (engine.points);
+      const view = engine.view;
+      if (points?.tracks == null || view == null || engine.server) return null;
+      const viewport = this.context.viewport;
+      const dpr = view.width / Math.max(viewport?.width ?? view.width, 1);
+      const perPx = ((view.xRange[1] - view.xRange[0]) / view.width) * dpr;
+      return points.nearest(mx, my, TRACK_HOVER_PX * perPx);
     }
 
     // deck.gl re-picks only when the pointer moves; a cell read back asynchronously or a new frame
