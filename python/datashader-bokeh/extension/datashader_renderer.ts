@@ -1270,10 +1270,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       dpr,
     }
     if (this.tiles_wanted(screen)) {
+      this.tiles_hidden = false
       this.paint_tiles(ctx, screen)
       return
     }
-    this.drop_tiles()
+    // A shown selection is drawn on the view; the tiles are kept for when it is cleared.
+    const held = this.tile_layer != null && this.selection_shown()
+    if (held && !this.tiles_hidden) {
+      this.last_key = null
+    }
+    this.tiles_hidden = held
+    if (!held) {
+      this.drop_tiles()
+    }
     const view = this.map_aligned(screen)
 
     if (this.switch_t0 != null) {
@@ -1284,7 +1293,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     // mode points_renderer draws the rows instead.
     const hide = this.points_mode || this.model.pending_curve != null
     const r = hide ? null : this.result
-    if (!hide) {
+    if (!held) {
       this.paint_overview(ctx, r)
     }
     if (r != null) {
@@ -1374,7 +1383,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     const problem = !TILE_AGGS.has(model.agg) ? `agg '${model.agg}' has no shared tile normalization` :
       model.agg == "count_cat" && model.shading != "mix" ? `shading '${model.shading}' is not supported in tile mode` :
-      model.show_selection && (model.selection != null || (model.highlight_predicates?.length ?? 0) > 0) ? null :
+      this.selection_shown() ? null :
       model.aggregation == "server" && !model.tile_server ? "the server does not answer tile requests (on_tile_request)" :
       !(view.xr[1] > view.xr[0] && view.yr[1] > view.yr[0]) ? null : ""
     if (problem == null) {
@@ -1390,6 +1399,12 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return true
   }
   private tile_warned: string | null = null
+  private tiles_hidden = false
+
+  private selection_shown(): boolean {
+    const {model} = this
+    return model.show_selection && (model.selection != null || (model.highlight_predicates?.length ?? 0) > 0)
+  }
 
   // What the tiles' aggregates depend on: data, reduction, columns and time window.
   private tile_spec(): Record<string, unknown> {
@@ -1498,6 +1513,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private drop_tiles(): void {
     this.tile_requests?.destroy()
     this.tile_requests = null
+    this.tiles_hidden = false
     if (this.tile_layer != null) {
       this.tile_layer.destroy()
       this.tile_layer = null
@@ -1750,7 +1766,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (!super.has_finished()) {
       return false
     }
-    if (this.tile_layer != null) {
+    if (this.tile_layer != null && !this.tiles_hidden) {
       return this.tile_layer.complete
     }
     return !this.server || !(this.busy || this.shade_pending || this.local_due || this.request_timer != null ||

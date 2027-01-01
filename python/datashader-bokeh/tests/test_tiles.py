@@ -290,6 +290,29 @@ def test_tile_cache(browser, app):
         page.close()
 
 
+def test_shown_selection_draws_the_view_and_keeps_the_tiles(browser, app):
+    """Tiles draw every row alike, so a highlight is drawn on the view; clearing it draws the
+    cached tiles again without rendering any."""
+    page = open_app(browser, app, backend="wasm", tile="1")
+    try:
+        before = tile_stats(page)
+        assert page.evaluate("() => window.__ds().r.result") is None
+        page.evaluate(
+            "() => { window.__ds().r.model.highlight_predicates = [{field: 'v', op: 'range', values: [0, 0.5]}] }"
+        )
+        page.wait_for_function(
+            "() => { const {r} = window.__ds(); return r.result != null && !r.busy && r.tiles_hidden && r.tile_layer != null }",
+            timeout=60000,
+        )
+        page.evaluate("() => { window.__ds().r.model.highlight_predicates = [] }")
+        page.wait_for_function("() => !window.__ds().r.tiles_hidden")
+        page.wait_for_function(TILES_DONE, timeout=60000)
+        assert tile_stats(page)["renders"] == before["renders"]
+        assert not errors(page)
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("agg", ["count", "mean", "count_cat"])
 def test_server_tiles_match_client_tiles(browser, app, agg):
     pages = {mode: open_app(browser, app, backend="cpu", mode=mode, tile="1", agg=agg) for mode in ("client", "server")}

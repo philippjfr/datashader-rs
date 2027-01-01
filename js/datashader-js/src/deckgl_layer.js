@@ -428,15 +428,7 @@ export function createDatashaderLayer(deck) {
       } catch (e) {
         this._onError(e);
       }
-      const tiles = this._tilesWanted();
-      engine.setPaused(tiles);
-      if (tiles) {
-        this._updateTiles();
-      } else {
-        this._dropTiles();
-        const view = this._view();
-        if (view != null) engine.setView(view);
-      }
+      this._syncMode();
       this._updateGestures();
       // A geometry or null applies when it differs from the last one passed; undefined leaves the
       // selection to the tools and methods, so passing null again later clears again.
@@ -572,6 +564,26 @@ export function createDatashaderLayer(deck) {
 
     // ---------------------------------------------------------------- tiles
 
+    // Tiles draw every row alike, so while a selection is shown the view image is drawn and the
+    // tiles are kept, hidden, for when it is cleared.
+    /** @private */
+    _syncMode() {
+      const { engine } = this.state;
+      if (engine.destroyed || this.context == null) return;
+      const tiles = this._tilesWanted();
+      const shown = tiles && engine.selectionStyle() == null;
+      engine.setPaused(shown);
+      const hidden = tiles && !shown;
+      if (hidden !== !!this.state.tilesHidden) this.setState({ tilesHidden: hidden });
+      if (shown) {
+        this._updateTiles();
+      } else {
+        if (!tiles) this._dropTiles();
+        const view = this._view();
+        if (view != null) engine.setView(view);
+      }
+    }
+
     /** @private */
     _tilesWanted() {
       const { viewport } = this.context;
@@ -662,7 +674,7 @@ export function createDatashaderLayer(deck) {
     /** @private */
     _tileLayers() {
       const tiles = this.state.tiles;
-      if (tiles == null) return [];
+      if (tiles == null || this.state.tilesHidden) return [];
       const te = tiles.engine;
       const bounds = ({ z, x, y }) => {
         const [[mx0, mx1], [my0, my1]] = tileBounds(z, x, y);
@@ -771,7 +783,7 @@ export function createDatashaderLayer(deck) {
         }, 0);
       }
       const layers = this._tileLayers();
-      if (frame != null && this.state.tiles == null) {
+      if (frame != null && (this.state.tiles == null || this.state.tilesHidden)) {
         const bounds = this._bounds(frame);
         const [w, s, e, n] = bounds;
         frame.layers.forEach((l, i) => {
@@ -930,10 +942,8 @@ export function createDatashaderLayer(deck) {
       const stats = { ...this.state.engine.stats, textures: this.state.textures, idle: this.state.engine.idle };
       if (tiles != null) {
         const te = tiles.engine;
-        Object.assign(stats, {
-          idle: te.idle,
-          tiles: { zoom: tiles.z, size: tiles.size, visible: tiles.list.length, cached: te.images.size, ...te.stats, cache: { ...te.images.stats } },
-        });
+        stats.tiles = { zoom: tiles.z, size: tiles.size, visible: tiles.list.length, cached: te.images.size, hidden: !!this.state.tilesHidden, ...te.stats, cache: { ...te.images.stats } };
+        if (!this.state.tilesHidden) stats.idle = te.idle;
       }
       return stats;
     }
@@ -942,6 +952,7 @@ export function createDatashaderLayer(deck) {
     _selectionCleared() {
       const layer = /** @type {DatashaderLayer} */ (this.getCurrentLayer() ?? this);
       layer.state.selection = null;
+      layer._syncMode();
       layer.props.onSelect?.(null);
     }
 
@@ -961,7 +972,9 @@ export function createDatashaderLayer(deck) {
         trackIds: () => (sel == null || points?.tracks == null || points.n !== sel.length ? null : points.selectedIds(sel)),
       };
       this.state.selection = report;
-      this.getCurrentLayer()?.props.onSelect?.(report);
+      const layer = /** @type {DatashaderLayer} */ (this.getCurrentLayer() ?? this);
+      layer._syncMode();
+      layer.props.onSelect?.(report);
       return report;
     }
 

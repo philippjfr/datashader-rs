@@ -321,51 +321,71 @@ export function normalization(x, y, values, reduction, level, keep = null) {
     return (r - r0) * w + (c - c0);
   };
   const v = reduction === 'count' ? null : values;
-  let slot, ncells;
-  if (ncell <= DENSE_CELLS) {
-    slot = (k) => k;
-    ncells = ncell;
-  } else {
-    let m = 0;
-    const keys = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const k = key(i);
-      if (k >= 0) keys[m++] = k;
-    }
-    const sorted = keys.subarray(0, m).sort();
-    let u = 0;
-    for (let i = 0; i < m; i++) if (i === 0 || sorted[i] !== sorted[i - 1]) sorted[u++] = sorted[i];
-    const uniq = sorted.subarray(0, u);
-    slot = (k) => {
-      let a = 0, b = u - 1;
-      while (a < b) {
-        const mid = (a + b) >> 1;
-        if (uniq[mid] < k) a = mid + 1;
-        else b = mid;
-      }
-      return a;
-    };
-    ncells = u;
-  }
+  let count, acc;
   // Accumulated in row order, as the core adds after its stable sort.
-  const count = new Uint32Array(ncells);
-  const acc = v == null ? null : new Float64Array(ncells);
-  for (let i = 0; i < n; i++) {
-    const k = key(i);
-    if (k < 0) continue;
-    const s = slot(k);
+  const add = (s, i) => {
     if (v == null) {
       count[s]++;
-      continue;
+      return;
     }
     const val = v[i];
-    if (val !== val) continue;
+    if (val !== val) return;
     if (count[s] === 0) acc[s] = val;
     else if (reduction === 'sum' || reduction === 'mean') acc[s] += val;
     else if (reduction === 'min') acc[s] = Math.min(acc[s], val);
     else acc[s] = Math.max(acc[s], val);
     count[s]++;
+  };
+  if (ncell <= DENSE_CELLS) {
+    count = new Uint32Array(ncell);
+    acc = v == null ? null : new Float64Array(ncell);
+    for (let i = 0; i < n; i++) {
+      const k = key(i);
+      if (k >= 0) add(k, i);
+    }
+  } else {
+    // Sparse extents: an open-addressing table of the occupied cells' keys (below 2^53),
+    // grown at half load. Which slot a cell lands in does not change the normalization.
+    let cap = 1 << 16, used = 0;
+    let keys = new Float64Array(cap).fill(-1);
+    count = new Uint32Array(cap);
+    acc = v == null ? null : new Float64Array(cap);
+    const find = (k) => {
+      let h = Math.imul((k >>> 0) ^ Math.imul((k / 4294967296) >>> 0, 0x27d4eb2d), 0x9e3779b1);
+      h = (h ^ (h >>> 15)) & (cap - 1);
+      while (keys[h] !== k && keys[h] !== -1) h = (h + 1) & (cap - 1);
+      return h;
+    };
+    const grow = () => {
+      const oldKeys = keys, oldCount = count, oldAcc = acc;
+      cap *= 2;
+      keys = new Float64Array(cap).fill(-1);
+      count = new Uint32Array(cap);
+      acc = oldAcc == null ? null : new Float64Array(cap);
+      for (let j = 0; j < oldKeys.length; j++) {
+        if (oldKeys[j] === -1) continue;
+        const h = find(oldKeys[j]);
+        keys[h] = oldKeys[j];
+        count[h] = oldCount[j];
+        if (acc != null) acc[h] = oldAcc[j];
+      }
+    };
+    for (let i = 0; i < n; i++) {
+      const k = key(i);
+      if (k < 0) continue;
+      let h = find(k);
+      if (keys[h] === -1) {
+        if (2 * (used + 1) > cap) {
+          grow();
+          h = find(k);
+        }
+        keys[h] = k;
+        used++;
+      }
+      add(h, i);
+    }
   }
+  const ncells = count.length;
   let filled = 0;
   for (let s = 0; s < ncells; s++) if (count[s] > 0) filled++;
   const out = new Float64Array(filled);

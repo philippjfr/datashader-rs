@@ -263,6 +263,29 @@ def test_pan_and_zoom_reuse_cached_tiles(page):
     assert page.errors == []
 
 
+def test_selection_draws_the_view_and_keeps_the_tiles(page):
+    """Tiles draw every row alike, so a shown selection is drawn on the view image; clearing it
+    shows the cached tiles again without rendering any."""
+    load_wasm(page)
+    make_tiles(page, "{backend: 'wasm'}")
+    before = stats(page)["tiles"]
+    page.evaluate(
+        """async () => {
+          await T.layerOf(dk).select({type: 'box', x_range: [-74, -73.9], y_range: [40.7, 40.8]});
+          await T.settle(dk);
+        }"""
+    )
+    assert stats(page)["tiles"]["hidden"]
+    info = page.evaluate("() => T.frameInfo(dk)")
+    assert info["width"] >= W and [layer.get("alpha") for layer in info["layers"]] == [0.2, 1]
+    assert page.evaluate("() => T.layerOf(dk).renderLayers().map((l) => l.id)") == ["ds-image-0", "ds-image-1"]
+    page.evaluate("async () => { await T.layerOf(dk).clearSelection(); await T.settleTiles(dk); }")
+    after = stats(page)["tiles"]
+    assert not after["hidden"] and after["renders"] == before["renders"]
+    assert all(i.startswith("ds-tile-") for i in page.evaluate("() => T.layerOf(dk).renderLayers().map((l) => l.id)"))
+    assert page.errors == []
+
+
 def test_tile_mode_off_draws_the_view_again(page):
     load_times(page)
     make_tiles(page, "{backend: 'cpu'}")

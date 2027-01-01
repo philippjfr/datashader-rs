@@ -121,6 +121,8 @@
       backend,
       beforeId,
       selectionTool: null,
+      // The lasso picks the ships whose tracks are drawn; the density stays as it is.
+      show_selection: false,
       onSelect: (sel) => {
         selection = sel;
         showSelection();
