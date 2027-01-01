@@ -3,7 +3,7 @@ button, in client mode (resident points re-aggregated for each window) and serve
 (time_window in the aggregate requests, answered by datashader_rs.AggregationService)."""
 
 import textwrap
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -82,6 +82,25 @@ def test_time_slider_models_and_link():
         time_slider(None, start)
     with pytest.raises(TypeError):
         ts.link(ts.play)
+
+
+def test_time_slider_accepts_timedeltas_and_numpy_scalars():
+    import pandas as pd
+
+    t0 = np.int64(T0)
+    for window in (DAY, np.float64(DAY), timedelta(days=1), np.timedelta64(1, "D"), pd.Timedelta("1D")):
+        ts = time_slider(None, t0, np.int64(T0 + 30 * DAY), window=window, play_step=window, step=window)
+        assert ts.slider.value == (T0, T0 + DAY), window
+        assert ts.play.js_property_callbacks["change:active"][0].args["step"] == DAY
+        assert ts.slider.step == DAY
+    with pytest.raises(TypeError, match="window"):
+        time_slider(None, T0, T0 + DAY, window="6h")
+    with pytest.raises(TypeError, match="play_step"):
+        time_slider(None, T0, T0 + DAY, play_step=True)
+    with pytest.raises(ValueError, match="NaT"):
+        time_slider(None, T0, T0 + DAY, window=np.timedelta64("NaT", "ms"))
+    with pytest.raises(ValueError):
+        time_slider(None, np.True_, T0)
 
 
 def test_time_window_accepts_datetimes():
