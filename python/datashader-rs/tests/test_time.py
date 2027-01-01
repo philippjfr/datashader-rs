@@ -278,6 +278,18 @@ def test_service_window_errors():
     assert req.time_window == ("2024-05-01", None) and req.time_unit == "ms"
 
 
+def test_service_reads_decimal_string_bounds_exactly():
+    t0 = 1714521600000000123
+    t = np.array([t0 - 1, t0, t0 + 1, t0 + 2], dtype=np.int64)
+    x = np.full(4, 0.5)
+    svc = server.AggregationService(x, x, time=t, time_unit="ns")
+    req = {"x_range": [0, 1], "y_range": [0, 1], "width": 1, "height": 1, "time_unit": "ns"}
+    parsed = server.AggregateRequest.from_dict({**req, "time_window": [str(t0), str(t0 + 2)]})
+    assert parsed.time_window == (t0, t0 + 2)
+    assert int(np.asarray(svc.aggregate(parsed)).sum()) == 2
+    assert int(np.asarray(svc.aggregate({**req, "time_window": [str(-t0), None]})).sum()) == 4
+
+
 @pytest.mark.skipif(gpu_skip_reason() is not None, reason=str(gpu_skip_reason()))
 @pytest.mark.parametrize("name", list(MANIFEST["datasets"]))
 def test_gpu_points_in_a_window(name):

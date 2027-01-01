@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
@@ -385,6 +386,16 @@ def _dispatch(
     return out
 
 
+_DIGITS = re.compile(r"-?[0-9]+")
+
+
+def _count(bound):
+    """A window bound, with a string of decimal digits read as an exact count."""
+    if isinstance(bound, str) and _DIGITS.fullmatch(bound):
+        return int(bound)
+    return bound
+
+
 @dataclass(frozen=True)
 class AggregateRequest:
     """One aggregate request from a client.
@@ -405,7 +416,8 @@ class AggregateRequest:
     ``"time_window": [start, end]`` aggregates only the rows of the service's time column with
     ``start <= t < end`` (null for an open side). The bounds are numbers of ``"time_unit"``
     since the epoch, milliseconds by default (what Bokeh's date sliders and JavaScript's
-    ``Date`` use), or ISO strings.
+    ``Date`` use), strings of decimal digits holding such a count exactly (for nanosecond
+    bounds past 2^53, which a JSON number would round), or ISO strings.
     """
 
     x_range: tuple[float, float]
@@ -437,7 +449,7 @@ class AggregateRequest:
         if window is not None:
             if not isinstance(window, (list, tuple)) or len(window) != 2:
                 raise ValueError(f"time_window must be [start, end], got {window!r}")
-            window = tuple(window)
+            window = tuple(_count(v) for v in window)
         xr, yr = _project_ranges(
             tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates") or "mercator"
         )

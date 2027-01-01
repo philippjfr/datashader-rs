@@ -574,6 +574,15 @@ test('a time window re-aggregates the resident points and goes into server reque
       const [req] = engine.serverRequests({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] });
       assert.deepEqual(req.time_window, [Date.UTC(2024, 0, 2), Date.UTC(2024, 0, 3)]);
       assert.equal(req.time_unit, 'ms');
+      // Nanosecond bounds past 2^53 go as decimal strings, which JSON numbers would round.
+      const ns = 1714521600000000123n;
+      engine.setTimeWindow({ start: ns, end: ns + 1n, unit: 'ns' });
+      const [nsReq] = engine.serverRequests({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] });
+      assert.deepEqual(JSON.parse(JSON.stringify(nsReq.time_window)), [String(ns), String(ns + 1n)]);
+      assert.equal(nsReq.time_unit, 'ns');
+      engine.setTimeWindow({ start: -(2n ** 53n), end: 2n ** 53n - 1n, unit: 'ns' });
+      const [edgeReq] = engine.serverRequests({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] });
+      assert.deepEqual(edgeReq.time_window, [String(-(2n ** 53n)), 2 ** 53 - 1]);
       assert.throws(() => engine.setTimeWindow([1]), /\[start, end\]/);
       assert.deepEqual(errors, []);
     } finally {

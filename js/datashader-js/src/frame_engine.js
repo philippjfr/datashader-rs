@@ -47,6 +47,7 @@ export const REQUEST_DEBOUNCE_MS = 50;
 const MAX_LOSSES = 3;
 const LOSS_WINDOW_MS = 10_000;
 const NO_ID = 2n ** 64n - 1n;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const CELL_CACHE = 64;
 // datashader-bokeh's default max_client_bytes, less on devices that report little memory.
 const CLIENT_BYTES = 192 * 2 ** 20;
@@ -847,9 +848,11 @@ export class FrameEngine {
     };
     if (summary != null) base.summary = summary;
     if (this.timeWindow != null) {
-      // JSON numbers: exact for millisecond bounds within 285,000 years of the epoch.
+      // A bound past 2^53 (nanoseconds after April 1970) goes as a decimal string, which a
+      // JSON number would round.
       const { start, end, unit } = this.timeWindow;
-      base.time_window = [start == null ? null : Number(start), end == null ? null : Number(end)];
+      const bound = (v) => (v == null ? null : -MAX_SAFE <= v && v <= MAX_SAFE ? Number(v) : String(v));
+      base.time_window = [bound(start), bound(end)];
       base.time_unit = unit;
     }
     const key = sums ? this.colorKeyRgb(ncat) : null;
