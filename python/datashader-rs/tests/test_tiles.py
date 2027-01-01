@@ -162,8 +162,9 @@ def test_tiles_stitch_into_the_aligned_view(ships, backend, z, size, req):
 
 def test_normalization_is_a_whole_world_image(ships):
     """At a level small enough to draw the whole square, the normalization's cells and span
-    are those of the aggregate of the whole square (datashader as the oracle)."""
-    level = 7
+    are those of the aggregate of the whole square (datashader as the oracle); level 4 is a
+    4096 pixel square."""
+    level = 4
     side = 2 ** (level + 8)
     frame = pd.DataFrame({"x": ships.x, "y": ships.y, "v": ships._values["speed"]})
     cv = ds.Canvas(side, side, (-HALF, HALF), (-HALF, HALF))
