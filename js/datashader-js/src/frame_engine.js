@@ -514,6 +514,7 @@ export class FrameEngine {
   /** Why tile mode cannot draw the current data and options, or null. */
   tileProblem() {
     if (!TILE_AGGS.has(this.opts.agg)) return `tile mode draws ${[...TILE_AGGS].join(', ')}, not '${this.opts.agg}'`;
+    if (this.opts.shading != null && this.opts.shading !== 'mix') return `shading '${this.opts.shading}' is not supported in tile mode`;
     if (!this.server && this.data?.track != null) return 'tile mode draws points, not tracks';
     if (!this.server && this.data?.coordinates === 'cartesian') return "tile mode needs 'lnglat' or 'mercator' coordinates";
     return null;
@@ -575,7 +576,7 @@ export class FrameEngine {
   /**
    * The normalization of every tile of grid `level` (see tiles.js `normalization`): computed
    * here over the resident rows (those of the time window), or asked of the aggregateSource's
-   * `normalization({level, agg, values, category, time_window, time_unit})`.
+   * `normalization({level, agg, reduction, values, column, category, time_window, time_unit})`.
    * @param {number} level
    */
   async tileNormalization(level) {

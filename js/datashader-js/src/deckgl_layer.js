@@ -156,8 +156,9 @@ const TRACK_HOVER_PX = 5;
  * @property {(request: AggregateRequest) => Promise<ArrayBuffer | ArrayBufferView>} request
  * @property {(request: SelectionRequest) => Promise<ArrayBuffer | ArrayBufferView |
  *   {count: number, selection?: ArrayBuffer | ArrayBufferView | null}>} [select]
- * @property {(request: {level: number, agg: string, values: string | null,
- *   time_window?: any[], time_unit?: string}) => Promise<import('./tiles.js').Normalization>} [normalization]
+ * @property {(request: {level: number, agg: string, reduction: string, values: string | null,
+ *   column: string | null, category: string | null, time_window?: any[], time_unit?: string})
+ *   => Promise<import('./tiles.js').Normalization>} [normalization]
  *   For `tileMode`: the normalization of a grid level, as
  *   `datashader_rs.AggregationService.normalization(request).to_dict()` returns it. Tile requests
  *   carry `tile: [z, x, y]`, `tile_size` and `tile_margin` instead of ranges and a size.
@@ -637,8 +638,13 @@ export function createDatashaderLayer(deck) {
           normalize: (level) => engine.tileNormalization(level),
           shade,
           present: (img) => layer()._present(img, img.width, img.height),
-          // A texture the current sublayers may still draw goes with the next update.
-          release: (texture) => layer().state.retired.push(texture),
+          // A texture the current sublayers may still draw goes with the next update; after
+          // finalizeState there is none, so it goes now.
+          release: (texture) => {
+            const l = layer();
+            if (l.state.engine.destroyed) l._release(texture);
+            else l.state.retired.push(texture);
+          },
           onTile: () => {
             const l = layer();
             if (l.state.tiles?.engine === te) l.setState({ tileTick: (l.state.tileTick ?? 0) + 1 });

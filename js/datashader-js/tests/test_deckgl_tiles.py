@@ -308,6 +308,16 @@ def test_tracks_fall_back_to_the_view(page):
     assert page.evaluate("() => T.frameInfo(dk).width") >= W
 
 
+@pytest.mark.parametrize(
+    ("agg", "shading"), [("count_cat", "predominance"), ("count_cat", "entropy"), ("count", "predominance")]
+)
+def test_oklab_shadings_fall_back_to_the_view(page, agg, shading):
+    make_deck(page, f"{{tileMode: true, backend: 'cpu', category: 'cat', agg: '{agg}', shading: '{shading}'}}")
+    assert "tile mode" in page.evaluate("() => T.layerOf(dk).state.engine.tileProblem()")
+    assert page.evaluate("() => T.layerOf(dk).state.tiles") is None
+    assert page.evaluate("() => T.frameInfo(dk).width") >= W
+
+
 def test_server_tiles_match_client_tiles(page):
     """With an aggregateSource, tiles are asked for as {tile, tile_size, tile_margin} and
     normalized by its normalization(); they equal the tiles made from the client's rows."""

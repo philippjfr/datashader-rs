@@ -219,7 +219,7 @@ map.addControl(new MapboxOverlay({ layers: [
 ] }));
 ```
 
-Tile mode supports `count`, `sum`, `mean`, `min`, `max` and `count_cat`; other aggregations, tracks and shown selections fall back to the view image, and hover reports nothing on tiles yet. With an `aggregateSource`, tiles are requested with `tile`, `tile_size` and `tile_margin` and the normalization with `normalization: level`, which `datashader_rs.AggregationService.handle` and `.normalization` answer. [examples/ais/index.html](https://github.com/philippjfr/datashader-rs/blob/main/examples/ais/index.html) shows ten million synthetic ship reports over MapLibre. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
+Tile mode supports `count`, `sum`, `mean`, `min`, `max` and `count_cat`; other aggregations, tracks and shown selections fall back to the view image, and hover reports nothing on tiles yet. With an `aggregateSource`, `request` is called with `tile`, `tile_size` and `tile_margin` added to the usual aggregation fields, and `normalization` with `{level, agg, reduction, values, column, category, time_window, time_unit}`; `datashader_rs.AggregationService.handle` and `.normalization` answer them. [examples/ais/index.html](https://github.com/philippjfr/datashader-rs/blob/main/examples/ais/index.html) shows ten million synthetic ship reports over MapLibre. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
 
 ### Server aggregates
 
