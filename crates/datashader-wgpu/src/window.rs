@@ -9,7 +9,9 @@
 //! kernel compares them as 64-bit integers, so it selects exactly the rows datashader-core's
 //! [`TimeColumn::select`](datashader_core::selection::TimeColumn::select) does.
 
-use datashader_core::selection::{Selection, TimeUnit, TimeWindow};
+#[cfg(not(target_arch = "wasm32"))]
+use datashader_core::selection::Selection;
+use datashader_core::selection::{TimeUnit, TimeWindow};
 use datashader_wgsl::{window_keys, WINDOW_AND, WINDOW_AND_NOT, WORKGROUP};
 
 use crate::{
