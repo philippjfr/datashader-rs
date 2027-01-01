@@ -905,10 +905,10 @@ class ParquetAggregationService(AggregationService):
     def select(self, request: Mapping[str, Any]) -> Selection:
         """The input rows inside a shape (see `AggregationService.select`), reading only the
         row groups that meet its bounds."""
+        query, bounds = _spatial_query(request, strict=False, coordinates=self.coordinates)
         if request.get("type") == "box" and "x_range" in request:
-            rows = self._index.rows_box(tuple(request["x_range"]), tuple(request["y_range"]))
+            rows = self._index.rows_box(*bounds())
         else:
-            query, bounds = _spatial_query(request, strict=False)
             rows = np.sort(self._index.rows_query(*bounds(), query))
         return Selection.from_indices(len(self), self.points.original_rows(rows))
 

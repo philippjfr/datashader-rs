@@ -298,13 +298,13 @@ export class WorkerPoints extends Points {
     return this._select((s) => s.ch.call('selectRadius', { h: this.handle, args: [cx, cy, r] }));
   }
 
-  async selectRadiusMeters(lon, lat, meters, coordinates = 'lonlat') {
+  async selectRadiusMeters(lon, lat, meters, coordinates = undefined) {
     const args = [lon, lat, meters, coordinates];
     return this._select((s) => s.ch.call('selectRadiusMeters', { h: this.handle, args }));
   }
 
-  async selectGeometry(input) {
-    return this._select((s) => s.ch.call('selectGeometry', { h: this.handle, input }));
+  async selectGeometry(input, rangeCoordinates = 'cartesian') {
+    return this._select((s) => s.ch.call('selectGeometry', { h: this.handle, input, rangeCoordinates }));
   }
 
   async selectPolygon(coords, ringOffsets = null) {

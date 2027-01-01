@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use datashader_core::index::{Circle, Haversine, Polygon, Rect};
+use datashader_core::index::{Circle, Coordinates, Geographic, Haversine, Polygon, Rect};
 use datashader_core::selection::{ColumnRef, Query, Shape, Table};
+use datashader_core::Projection;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -164,25 +165,24 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
         let [lon, lat, r] = v
             .extract::<[f64; 3]>()
             .map_err(|_| PyValueError::new_err("\"radiusMeters\" takes [lon, lat, meters]"))?;
-        let coordinates = match d.get_item("coordinates")? {
-            Some(c) if !c.is_none() => Some(c.extract::<String>()?),
-            _ => None,
-        };
-        let cap = Haversine::new(
-            lon,
-            lat,
-            r,
-            coordinates
-                .as_deref()
-                .unwrap_or("lonlat")
-                .parse()
-                .map_err(value_error)?,
-        )
-        .map_err(value_error)?;
+        let cap = Haversine::new(lon, lat, r, coordinates(&d)?).map_err(value_error)?;
         return Ok(Query::Within(Shape::Haversine(cap)));
     }
     if let Some(v) = d.get_item("geometry")? {
-        return Ok(Query::Within(Shape::Polygon(Box::new(parse_polygon(&v)?))));
+        let poly = parse_polygon(&v)?;
+        let range = d
+            .get_item("range_coordinates")?
+            .or(d.get_item("rangeCoordinates")?);
+        let projection = match range {
+            Some(c) if !c.is_none() => c.extract::<String>()?.parse().map_err(value_error)?,
+            _ => Projection::None,
+        };
+        return Ok(Query::Within(match projection {
+            Projection::None => Shape::Polygon(Box::new(poly)),
+            Projection::WebMercator => {
+                Shape::GeoPolygon(Box::new(Geographic::new(poly, Coordinates::WebMercator)))
+            }
+        }));
     }
     if let Some(v) = d.get_item("polygon")? {
         return Ok(Query::Within(Shape::Polygon(Box::new(polygon(&d, &v)?))));
@@ -312,4 +312,13 @@ pub fn query(
         .detach(|| q.evaluate(&table, parallel))
         .map_err(value_error)?;
     Ok(Selection(sel))
+}
+
+/// A part's `"coordinates"`: what the indexed points hold for shapes given in degrees,
+/// `"lnglat"` (the default) or Web Mercator metres (`"mercator"`).
+fn coordinates(d: &Bound<'_, PyDict>) -> PyResult<Coordinates> {
+    match d.get_item("coordinates")? {
+        Some(c) if !c.is_none() => c.extract::<String>()?.parse().map_err(value_error),
+        _ => Ok(Coordinates::LngLat),
+    }
 }

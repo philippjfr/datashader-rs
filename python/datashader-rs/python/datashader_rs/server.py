@@ -28,8 +28,8 @@ from ._native import (
     Selection,
     SpatialIndex,
     _polygon_bounds,
-    _radius_meters_bounds,
     _project_ranges,
+    _radius_meters_bounds,
     color_sum,
     decode_aggregate,
     encode_aggregate,
@@ -447,7 +447,21 @@ def _or_default(value, default):
     return default if value is None else value
 
 
-def _spatial_query(shape, *, strict):
+def _shape_item(shape, key):
+    try:
+        return shape[key]
+    except KeyError:
+        raise ValueError(f"a {shape.get('type')!r} shape needs {key!r}") from None
+
+
+def _box_meters(x_range, y_range):
+    """A box in degrees in Web Mercator metres, latitudes not clamped (both axes are
+    monotone, so the points inside are those of the box in degrees)."""
+    x, y = lnglat_to_meters(np.array(x_range, np.float64), np.array(y_range, np.float64))
+    return (float(x[0]), float(x[1])), (float(y[0]), float(y[1]))
+
+
+def _spatial_query(shape, *, strict, coordinates="cartesian"):
     """A selection shape as ``(query, bounds)``: ``query(index)`` returns the bitmask of a
     ``SpatialIndex`` or ``HilbertIndex``, and ``bounds()`` an ``(x_range, y_range)`` holding
     every point it can select.
@@ -456,17 +470,27 @@ def _spatial_query(shape, *, strict):
     "x_range", "y_range"}``, the GeoJSON-like ``Box``, ``Circle``, ``Polygon`` and
     ``MultiPolygon`` of ``within`` predicates, and GeoJSON ``Feature`` and
     ``FeatureCollection``. ``strict`` leaves out points on polygon edges.
+
+    ``coordinates`` is the service's: its index holds Web Mercator metres unless it is
+    ``"cartesian"``. Boxes and polygons are in the indexed units, like aggregate ranges, or in
+    longitude and latitude degrees with ``"range_coordinates": "lnglat"`` in the shape.
     """
     kind = shape.get("type")
+    range_coordinates = _or_default(shape.get("range_coordinates"), "mercator")
+    if range_coordinates not in ("cartesian", "mercator", "lnglat"):
+        raise ValueError(f"range_coordinates must be 'cartesian', 'mercator' or 'lnglat', got {range_coordinates!r}")
+    degrees = range_coordinates == "lnglat"
     if kind in ("box", "Box"):
         if "coordinates" in shape:
             (x0, y0), (x1, y1) = shape["coordinates"]
             x_range, y_range = (min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1))
         else:
-            x_range, y_range = tuple(shape["x_range"]), tuple(shape["y_range"])
+            x_range, y_range = tuple(_shape_item(shape, "x_range")), tuple(_shape_item(shape, "y_range"))
+        if degrees:
+            x_range, y_range = _box_meters(x_range, y_range)
         return (lambda index: index.select_box(x_range, y_range)), lambda: (x_range, y_range)
     if kind in ("Circle", "circle", "radius"):
-        center = shape.get("center", shape.get("coordinates"))
+        center = _or_default(shape.get("center"), shape.get("coordinates"))
         if center is None or "radius" not in shape:
             raise ValueError("a circle needs a center and radius")
         (cx, cy), r = center, shape["radius"]
@@ -479,24 +503,35 @@ def _spatial_query(shape, *, strict):
         # An explicit None (JSON null) means the default, as for the browser's shapes.
         units = _or_default(shape.get("units"), "data")
         if units == "meters":
-            coordinates = _or_default(shape.get("projection"), "lonlat")
+            points = _or_default(shape.get("projection"), "lnglat")
+            if points not in ("lnglat", "mercator"):
+                raise ValueError(f"projection must be 'lnglat' or 'mercator', got {points!r}")
+            # A projected service holds Web Mercator metres whatever the client assumed.
+            if coordinates != "cartesian":
+                points = "mercator"
             return (
-                lambda index: index.select_radius_meters(cx, cy, r, coordinates=coordinates),
-                lambda: _radius_meters_bounds(cx, cy, r, coordinates=coordinates),
+                lambda index: index.select_radius_meters(cx, cy, r, coordinates=points),
+                lambda: _radius_meters_bounds(cx, cy, r, coordinates=points),
             )
         if units != "data":
             raise ValueError(f"unknown radius units {units!r}")
+        if degrees:
+            raise ValueError("a circle in data units takes no range_coordinates; use units='meters'")
         return (lambda index: index.select_radius(cx, cy, r)), lambda: ((cx - r, cx + r), (cy - r, cy + r))
     if kind in ("Polygon", "MultiPolygon") and "polygon" not in shape:
         # Read as GeoJSON, so positions may carry elevation.
-        polygon = {"type": kind, "coordinates": shape["coordinates"]}
+        polygon = {"type": kind, "coordinates": _shape_item(shape, "coordinates")}
     elif kind in ("polygon", "multipolygon", "Polygon", "MultiPolygon"):
-        polygon = shape["polygon"] if "polygon" in shape else shape["coordinates"]
+        polygon = shape["polygon"] if "polygon" in shape else _shape_item(shape, "coordinates")
     elif kind in ("Feature", "FeatureCollection"):
-        polygon = shape
+        polygon = {k: v for k, v in shape.items() if k != "range_coordinates"}
     else:
         raise ValueError(f"unknown selection type {kind!r}")
-    return (lambda index: index.select_polygon(polygon, strict=strict)), lambda: _polygon_bounds(polygon)
+    rc = "lnglat" if degrees else None
+    return (
+        lambda index: index.select_polygon(polygon, strict=strict, range_coordinates=rc),
+        lambda: _polygon_bounds(polygon, range_coordinates=rc),
+    )
 
 
 class AggregationService:
@@ -947,14 +982,20 @@ class AggregationService:
     def select(self, request: Mapping[str, Any]) -> Selection:
         """Select rows by box, circle, polygon or GeoJSON, including polygon holes.
 
-        A circle takes a center and radius in data units. For a great-circle radius
-        use units="meters", a lon/lat center in degrees and projection="lonlat"
-        (default) or "mercator" for the indexed coordinates.
+        Shapes are in the units of the indexed points (Web Mercator metres when the service
+        was built with ``coordinates="lnglat"`` or ``"mercator"``), like aggregate ranges. With
+        ``"range_coordinates": "lnglat"`` boxes, polygons and GeoJSON are in longitude and
+        latitude degrees and select the rows they would on the unprojected points.
+
+        A circle takes a center and radius in data units. For a great-circle radius use
+        ``units="meters"`` and a center in degrees; ``projection`` says whether a
+        ``"cartesian"`` service holds ``"lnglat"`` degrees (the default) or ``"mercator"``
+        metres, and a projected service always uses its metres.
         """
         return self._select_shape(request, strict=False)
 
     def _select_shape(self, shape, *, strict):
-        query, _ = _spatial_query(shape, strict=strict)
+        query, _ = _spatial_query(shape, strict=strict, coordinates=self.coordinates)
         return Selection.from_words(len(self), query(self.index))
 
     def select_predicates(self, predicates, *, x="x", y="y") -> Selection:

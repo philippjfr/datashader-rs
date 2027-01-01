@@ -236,6 +236,7 @@ def test_geometry_and_meter_radius(ds_page, require_webgpu):
             const out = {backend: pts.backend, sels: []};
             for (const g of inputs) out.sels.push(Array.from((await pts.selectGeometry(g)).toIndices()));
             try { await pts.selectRadiusMeters(-2, 8, 1000); out.meters = 'no error'; } catch (e) { out.meters = e.name; }
+            try { await pts.selectGeometry(inputs[0], 'lnglat'); out.degrees = 'no error'; } catch (e) { out.degrees = e.name; }
             return out;
           } finally {
             pts.destroy();
@@ -244,7 +245,7 @@ def test_geometry_and_meter_radius(ds_page, require_webgpu):
         dict(inputs=[geo, wkt]),
         cols,
     )
-    assert res["backend"] == "webgpu" and res["meters"] == "NotSupportedError"
+    assert res["backend"] == "webgpu" and res["meters"] == res["degrees"] == "NotSupportedError"
     want = reference(x, y, {"polygon": flat, "ringOffsets": offsets})
     near = boundary_distance(x, y, {"polygon": flat, "ringOffsets": offsets}) <= 2.0**-30
     assert want.sum() > n // 10

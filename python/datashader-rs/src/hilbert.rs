@@ -41,7 +41,7 @@ fn ranges_array<'py>(py: Python<'py>, ranges: &[RowRange]) -> Bound<'py, PyArray
 }
 
 impl HilbertIndex {
-    fn query<'py, R: Region>(
+    fn query<'py, R: Region + ?Sized>(
         &self,
         py: Python<'py>,
         region: &R,
@@ -199,16 +199,18 @@ impl HilbertIndex {
     /// Rows inside a polygon (even-odd rule), as a uint64 bitmask; see
     /// ``SpatialIndex.select_polygon``.
     /// With ``strict=True`` points exactly on an edge are excluded.
-    #[pyo3(signature = (polygon, out=None, *, strict=false))]
+    #[pyo3(signature = (polygon, out=None, *, strict=false, range_coordinates=None))]
     fn select_polygon<'py>(
         &self,
         py: Python<'py>,
         polygon: &Bound<'py, PyAny>,
         out: Option<Bound<'py, PyArray1<u64>>>,
         strict: bool,
+        range_coordinates: Option<&str>,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
-        let poly = parse_polygon(polygon)?.strict(strict);
-        self.query(py, &poly, out)
+        let region =
+            crate::index::geo_polygon(parse_polygon(polygon)?.strict(strict), range_coordinates)?;
+        self.query(py, &*region, out)
     }
 
     /// Rows within Euclidean distance ``r`` of ``(x, y)``, as a uint64 bitmask.
@@ -225,9 +227,9 @@ impl HilbertIndex {
         self.query(py, &circle, out)
     }
 
-    /// Rows within a great-circle radius in meters of (lon, lat) in degrees.
-    /// Set coordinates="mercator" for Web Mercator x/y data.
-    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lonlat"))]
+    /// Rows within a great-circle radius in meters of (lon, lat) in degrees, on points in
+    /// degrees (``coordinates="lnglat"``) or Web Mercator metres (``"mercator"``).
+    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lnglat"))]
     fn select_radius_meters<'py>(
         &self,
         py: Python<'py>,

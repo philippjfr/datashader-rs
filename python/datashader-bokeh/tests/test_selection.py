@@ -129,7 +129,7 @@ def test_null_circle_options_and_empty_polygons_are_accepted():
     )
     assert req == {"id": 1, "mode": "replace", "type": "Circle", "coordinates": [1, 2], "radius": 3}
     meters = {"type": "Circle", "coordinates": [1, 2], "radius": 3, "units": "meters", "projection": None}
-    assert check_selection_request({"id": 2, "geometry": meters})["projection"] == "lonlat"
+    assert check_selection_request({"id": 2, "geometry": meters})["projection"] == "lnglat"
     for kind, coords in [("Polygon", []), ("MultiPolygon", []), ("MultiPolygon", [[]])]:
         req = check_selection_request({"id": 3, "geometry": {"type": kind, "coordinates": coords}})
         assert req["coordinates"] == coords
@@ -464,7 +464,7 @@ def test_geojson_selection_with_hole(browser, sel_server, mode):
         pg.close()
 
 
-@pytest.mark.parametrize("projection", ["lonlat", "mercator"])
+@pytest.mark.parametrize("projection", ["lnglat", "mercator"])
 @pytest.mark.parametrize("mode", ["client", "server"])
 def test_meter_circle_selection(browser, sel_server, mode, projection):
     pytest.importorskip("datashader_rs")

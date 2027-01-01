@@ -622,8 +622,8 @@ export function select(values, op, args = []) {
  *   none; `not` is the complement within all rows, so it includes NaN values.
  * @typedef {{where: string, op: PredicateOp, args?: ArrayLike<number>}
  *   | {box: number[]} | {radius: number[]}
- *   | {radiusMeters: number[], coordinates?: 'lonlat' | 'mercator'}
- *   | {geometry: object | string | Uint8Array}
+ *   | {radiusMeters: number[], coordinates?: 'lnglat' | 'mercator'}
+ *   | {geometry: object | string | Uint8Array, rangeCoordinates?: 'cartesian' | 'mercator' | 'lnglat'}
  *   | {polygon: ArrayLike<number>, ringOffsets?: ArrayLike<number> | null}
  *   | {rows: Selection} | {and: Query[]} | {or: Query[]} | {not: Query}} Query
  */
@@ -716,9 +716,9 @@ export async function evaluateQuery(points, query) {
     if ('radiusMeters' in q) {
       const r = q.radiusMeters;
       if (!Array.isArray(r) || r.length !== 3) throw new TypeError('radiusMeters takes [lon, lat, meters]');
-      return points.selectRadiusMeters(r[0], r[1], r[2], q.coordinates ?? 'lonlat');
+      return points.selectRadiusMeters(r[0], r[1], r[2], q.coordinates ?? undefined);
     }
-    if ('geometry' in q) return points.selectGeometry(q.geometry);
+    if ('geometry' in q) return points.selectGeometry(q.geometry, q.rangeCoordinates ?? 'cartesian');
     if ('polygon' in q) return points.selectPolygon(q.polygon, q.ringOffsets ?? null);
     if ('where' in q) {
       const args = q.args ?? [];

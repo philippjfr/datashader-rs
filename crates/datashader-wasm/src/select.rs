@@ -6,9 +6,10 @@
 //! selection bitmask.
 
 use datashader_core::index::{
-    words_for, Circle, Haversine, Polygon, PolygonRings, Rect, Region, DEFAULT_POINTS_PER_CELL,
+    words_for, Circle, Coordinates, Geographic, Haversine, Polygon, PolygonRings, Rect, Region,
+    DEFAULT_POINTS_PER_CELL,
 };
-use datashader_core::GridIndex;
+use datashader_core::{GridIndex, Projection};
 use js_sys::{Float64Array, Object, Uint32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 
@@ -227,37 +228,65 @@ impl Points {
         self.select_js(&poly.strict(strict.unwrap_or(false)), out)
     }
 
-    /// Select a GeoJSON object or string, WKT string or WKB Uint8Array.
+    /// Select a GeoJSON object or string, WKT string or WKB Uint8Array, in the units of the
+    /// stored points. With `rangeCoordinates` 'lnglat' the geometry is in longitude and
+    /// latitude degrees and the points in Web Mercator metres (as 'lnglat' points store
+    /// them): each point is tested in degrees, so it selects what it would before projection.
     #[wasm_bindgen(js_name = selectGeometry)]
     pub fn select_geometry(
         &mut self,
         input: &JsValue,
         out: Option<Uint32Array>,
         strict: Option<bool>,
+        #[wasm_bindgen(
+            js_name = rangeCoordinates,
+            unchecked_param_type = "'cartesian' | 'mercator' | 'lnglat'"
+        )]
+        range_coordinates: Option<String>,
     ) -> Result<Uint32Array, JsError> {
         let rings = polygon_rings(input)?;
+        let strict = strict.unwrap_or(false);
+        let projection: Projection = range_coordinates
+            .as_deref()
+            .unwrap_or("cartesian")
+            .parse()
+            .map_err(err)?;
+        if projection == Projection::WebMercator {
+            let poly = Polygon::from_interleaved(&rings.coords, &rings.ring_offsets)
+                .map_err(err)?
+                .strict(strict);
+            let region = Geographic::new(poly, Coordinates::WebMercator)
+                .with_origin(self.origin_x, self.origin_y);
+            return self.select_js(&region, out);
+        }
         let poly = self
             .polygon_region(&rings.coords, &rings.ring_offsets)
             .map_err(js_err)?;
-        self.select_js(&poly.strict(strict.unwrap_or(false)), out)
+        self.select_js(&poly.strict(strict), out)
     }
 
-    /// Great-circle distance from a lon/lat center in degrees. Coordinates are
-    /// 'lonlat' (default) or 'mercator' for Web Mercator x/y data.
+    /// Great-circle distance in metres from a center in degrees. `coordinates` says what
+    /// the points hold: 'lnglat' degrees (the default) or 'mercator' metres. Points created
+    /// with 'lnglat' or 'mercator' coordinates are stored as Web Mercator metres, which is
+    /// used whatever `coordinates` says.
     #[wasm_bindgen(js_name = selectRadiusMeters)]
     pub fn select_radius_meters(
         &mut self,
         lon: f64,
         lat: f64,
         meters: f64,
-        coordinates: Option<String>,
+        #[wasm_bindgen(unchecked_param_type = "'lnglat' | 'mercator'")] coordinates: Option<String>,
         out: Option<Uint32Array>,
     ) -> Result<Uint32Array, JsError> {
-        let coordinates = coordinates
-            .as_deref()
-            .unwrap_or("lonlat")
-            .parse()
-            .map_err(err)?;
+        let coordinates = if self.map {
+            Coordinates::WebMercator
+        } else {
+            coordinates
+                .as_deref()
+                .unwrap_or("lnglat")
+                .parse()
+                .map_err(err)?
+        };
         let cap = Haversine::new(lon, lat, meters, coordinates)
             .map_err(err)?
             .with_origin(self.origin_x, self.origin_y);

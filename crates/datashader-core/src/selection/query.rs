@@ -1,5 +1,5 @@
 use super::{select, select_within, Predicate, Selection};
-use crate::index::{Circle, Haversine, Polygon, Rect, Region};
+use crate::index::{Circle, Geographic, Haversine, Polygon, Rect, Region};
 use crate::{Error, Float, GridIndex};
 
 /// A borrowed column a [`Query`] can test, of any [`Column`] type.
@@ -85,6 +85,9 @@ pub enum Shape {
     Haversine(Haversine),
     /// Inside a polygon, even-odd rule.
     Polygon(Box<Polygon>),
+    /// Inside a polygon given in longitude and latitude degrees, on points stored in
+    /// degrees or Web Mercator metres.
+    GeoPolygon(Box<Geographic<Polygon>>),
 }
 
 impl Shape {
@@ -94,6 +97,7 @@ impl Shape {
             Self::Radius(c) => c,
             Self::Haversine(c) => c,
             Self::Polygon(p) => p.as_ref(),
+            Self::GeoPolygon(p) => p.as_ref(),
         }
     }
 }

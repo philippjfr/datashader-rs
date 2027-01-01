@@ -22,6 +22,7 @@
 //! cache lines scale poorly), the threads first partition the selected rows by row range,
 //! and then each range's words are set by one thread.
 
+mod geographic;
 mod haversine;
 mod hilbert;
 mod order;
@@ -32,6 +33,7 @@ mod region;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+pub use geographic::Geographic;
 pub use haversine::{Coordinates, Haversine};
 pub use hilbert::{
     aligned_partitions, hilbert_distance, partitions, HilbertCurve, HilbertIndex, RowPartition,

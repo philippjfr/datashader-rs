@@ -55,13 +55,23 @@ pub fn northing(lat: f64) -> f64 {
     ((90.0 + lat) * PI / 360.0).tan().ln() * HALF_WORLD / PI
 }
 
+/// Longitude in degrees of a Web Mercator easting; the inverse of [`easting`] up to rounding.
+#[inline]
+pub fn longitude(x: f64) -> f64 {
+    x / HALF_WORLD * 180.0
+}
+
+/// Latitude in degrees of a Web Mercator northing; the inverse of [`northing`] up to rounding.
+/// Non-decreasing in `y`, so the latitudes of a box's edges bound those of its points.
+#[inline]
+pub fn latitude(y: f64) -> f64 {
+    (2.0 * (y / 6_378_137.0).exp().atan() - PI / 2.0).to_degrees()
+}
+
 /// Longitude and latitude in degrees of Web Mercator metres; the inverse of [`easting`] and
 /// [`northing`] up to rounding.
 pub fn lnglat(x: f64, y: f64) -> (f64, f64) {
-    (
-        x / HALF_WORLD * 180.0,
-        (2.0 * (y / 6_378_137.0).exp().atan() - PI / 2.0).to_degrees(),
-    )
+    (longitude(x), latitude(y))
 }
 
 impl Projection {

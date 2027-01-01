@@ -183,6 +183,14 @@ in_city = idx.select_polygon(boundary)  # GeoJSON, WKB or a shapely (Multi)Polyg
 near_port = idx.select_radius_meters(4.40, 51.22, 25_000)
 ```
 
+Points given with `coordinates="lnglat"` are stored as Web Mercator metres, and shapes sent to an `AggregationService` are in those metres, like aggregate ranges. Add `"range_coordinates": "lnglat"` to a box, polygon or GeoJSON shape to give it in degrees; it then selects the rows it would on the unprojected points. A `Circle` with `"units": "meters"` always takes its center in degrees and uses the service's metres. On an index over projected points, pass `select_polygon(shape, range_coordinates="lnglat")` and `select_radius_meters(..., coordinates="mercator")`.
+
+```python
+svc = datashader_rs.AggregationService(lon, lat, {"v": v}, coordinates="lnglat")
+in_city = svc.select({**boundary_feature, "range_coordinates": "lnglat"})
+near_port = svc.select({"type": "Circle", "coordinates": [4.40, 51.22], "radius": 25_000, "units": "meters"})
+```
+
 ## Shading and spreading
 
 ```python

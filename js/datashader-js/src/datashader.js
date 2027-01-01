@@ -869,24 +869,35 @@ export class Points {
   }
 
   /**
-   * Great-circle distance in meters from a lon/lat center in degrees (WASM and worker).
+   * Great-circle distance in meters from a center in degrees (WASM and worker). Points
+   * uploaded with 'lnglat' or 'mercator' coordinates use their stored Web Mercator metres;
+   * for 'cartesian' points, `coordinates` says whether they hold 'lnglat' degrees (the
+   * default) or 'mercator' metres.
    * @param {number} lon
    * @param {number} lat
    * @param {number} meters
-   * @param {'lonlat' | 'mercator'} [coordinates] Coordinates of the uploaded points.
+   * @param {'lnglat' | 'mercator'} [coordinates]
    * @returns {Promise<Selection>}
    */
-  async selectRadiusMeters(lon, lat, meters, coordinates = 'lonlat') {
+  async selectRadiusMeters(lon, lat, meters, coordinates = undefined) {
     throw notSupported('selectRadiusMeters', this.backend);
   }
 
   /**
-   * Select by GeoJSON object or string, WKT string or WKB bytes. GPU points use
+   * Select by GeoJSON object or string, WKT string or WKB bytes, in the units of the stored
+   * points (Web Mercator metres for 'lnglat' and 'mercator' uploads), like aggregate ranges.
+   * With `rangeCoordinates` 'lnglat' the geometry is in degrees over points in metres and
+   * selects what it would before projection (WASM and worker; WebGPU throws). GPU points use
    * the registered WASM reader, then run the ordinary multi-ring polygon kernel.
    * @param {object | string | Uint8Array} input
+   * @param {Coordinates} [rangeCoordinates='cartesian']
    * @returns {Promise<Selection>}
    */
-  async selectGeometry(input) {
+  async selectGeometry(input, rangeCoordinates = 'cartesian') {
+    if (rangeCoordinates === 'lnglat') throw notSupported("selectGeometry with rangeCoordinates 'lnglat'", this.backend);
+    if (rangeCoordinates !== 'cartesian' && rangeCoordinates !== 'mercator') {
+      throw new Error(`rangeCoordinates must be 'cartesian', 'mercator' or 'lnglat', got '${rangeCoordinates}'`);
+    }
     const mod = await wasmModule();
     if (!mod) throw notSupported('selectGeometry (requires datashader-wasm)', this.backend);
     const { coords, ringOffsets } = mod.parsePolygon(input);

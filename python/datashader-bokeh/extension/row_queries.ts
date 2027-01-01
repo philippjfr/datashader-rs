@@ -8,7 +8,7 @@ import {Selection} from "@holoviz/datashader-js"
 import type {Dict} from "@bokehjs/core/types"
 
 export type Polygon = {type: "Polygon", coordinates: number[][][]} | {type: "MultiPolygon", coordinates: number[][][][]}
-export type Circle = {type: "Circle", coordinates: [number, number], radius: number, units?: "data" | "meters", projection?: "lonlat" | "mercator"}
+export type Circle = {type: "Circle", coordinates: [number, number], radius: number, units?: "data" | "meters", projection?: "lnglat" | "mercator"}
 
 // A Bokeh select tool's geometry or a programmatic selection in data coordinates.
 export type Geometry = Polygon | Circle |
@@ -156,7 +156,7 @@ export class LocalIndex {
         }
         const [cx, cy] = coords
         if (geometry.units == "meters") {
-          words = pts.selectRadiusMeters(cx, cy, geometry.radius, geometry.projection ?? "lonlat")
+          words = pts.selectRadiusMeters(cx, cy, geometry.radius, geometry.projection ?? "lnglat")
         } else if (geometry.units == null || geometry.units == "data") {
           words = pts.selectRadius(cx, cy, geometry.radius)
         } else {

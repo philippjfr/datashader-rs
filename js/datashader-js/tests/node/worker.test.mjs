@@ -348,9 +348,41 @@ test('radiusMeters keeps poles stored as float32 offsets in every shard', { skip
   for (const [pole, oy] of [[90, -85.3], [-90, 45.1]]) {
     const pts = await ds.upload([0, 0], [oy, pole], null, { backend: 'worker' });
     try {
-      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lonlat')).words[0], 0b10, `${pole} from ${oy}`);
+      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lnglat')).words[0], 0b10, `${pole} from ${oy}`);
     } finally {
       pts.destroy();
     }
+  }
+});
+
+test("worker points uploaded as 'lnglat' select like unprojected points", { skip }, async () => {
+  const { selectRows } = await import('../../src/frame_engine.js');
+  let s = 29;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  const n = 20_000;
+  const lon = Float64Array.from({ length: n }, () => rnd() * 90 - 30);
+  const lat = Float64Array.from({ length: n }, () => rnd() * 89 - 10);
+  const geometry = {
+    type: 'Polygon',
+    coordinates: [[[0, 10], [50, 5], [40, 70], [-10, 60], [0, 10]], [[10, 20], [30, 25], [20, 50], [10, 20]]],
+  };
+  const pts = await ds.upload(lon, lat, null, { backend: 'worker', coordinates: 'lnglat', origin: [-3.3e6, -1.1e6] });
+  try {
+    const inside = selectRows(lon, lat, geometry);
+    assert.ok(inside.count() > 1000);
+    assert.deepEqual((await pts.selectGeometry({ type: 'Feature', geometry }, 'lnglat')).words, inside.words);
+    assert.deepEqual((await pts.query({ geometry, rangeCoordinates: 'lnglat' })).words, inside.words);
+    const rad = Math.PI / 180;
+    for (const [a, b, r] of [[20, 40, 1e6], [0, 78, 5e5]]) {
+      const expected = new ds.Selection(n);
+      for (let i = 0; i < n; i++) {
+        const dot = Math.sin(b * rad) * Math.sin(lat[i] * rad) + Math.cos(b * rad) * Math.cos(lat[i] * rad) * Math.cos((lon[i] - a) * rad);
+        if (Math.acos(Math.min(1, dot)) * 6371008.8 <= r) expected.words[i >> 5] |= 1 << (i & 31);
+      }
+      assert.deepEqual((await pts.selectRadiusMeters(a, b, r)).words, expected.words, `${a} ${b} ${r}`);
+      assert.deepEqual((await pts.query({ radiusMeters: [a, b, r] })).words, expected.words);
+    }
+  } finally {
+    pts.destroy();
   }
 });

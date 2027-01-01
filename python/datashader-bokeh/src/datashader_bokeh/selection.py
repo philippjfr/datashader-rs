@@ -201,7 +201,7 @@ def _valid_shape(shape):
         # None (JSON null) means the default, as in the browser and AggregationService.
         units, projection = shape.get("units"), shape.get("projection")
         if units == "meters":
-            return abs(coords[0]) <= 180 and abs(coords[1]) <= 90 and projection in (None, "lonlat", "mercator")
+            return abs(coords[0]) <= 180 and abs(coords[1]) <= 90 and projection in (None, "lnglat", "mercator")
         return units in (None, "data")
     if kind not in ("Polygon", "MultiPolygon"):
         return False
@@ -242,7 +242,7 @@ def check_selection_request(request):
             if kind == "Circle":
                 checked["radius"] = geom["radius"]
                 if geom.get("units") == "meters":
-                    checked.update(units="meters", projection=geom.get("projection") or "lonlat")
+                    checked.update(units="meters", projection=geom.get("projection") or "lnglat")
             return checked
         if kind == "poly":
             xs = [_finite(v) for v in geom["x"]]

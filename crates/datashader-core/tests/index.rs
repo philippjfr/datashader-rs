@@ -1,7 +1,7 @@
 //! GridIndex queries against brute-force scans.
 
 use datashader_core::index::{words_for, Circle, Polygon, Rect, Region};
-use datashader_core::{Error, Float, GridIndex};
+use datashader_core::{Error, Float, GridIndex, Projection};
 
 struct Rng(u64);
 
@@ -349,17 +349,12 @@ fn spherical_caps_match_great_circle_distance() {
     let points: Vec<_> = (0..40_000)
         .map(|_| (rng.range(-180., 180.), rng.range(-89.99, 89.99)))
         .collect();
-    for coordinates in [Coordinates::LonLat, Coordinates::WebMercator] {
-        let (x, y): (Vec<_>, Vec<_>) = points
-            .iter()
-            .map(|&(x, y)| match coordinates {
-                Coordinates::LonLat => (x, y),
-                Coordinates::WebMercator => (
-                    x.to_radians() * 6_378_137.,
-                    y.to_radians().tan().asinh() * 6_378_137.,
-                ),
-            })
-            .unzip();
+    for coordinates in [Coordinates::LngLat, Coordinates::WebMercator] {
+        let (lng, lat): (Vec<_>, Vec<_>) = points.iter().copied().unzip();
+        let (x, y) = match coordinates {
+            Coordinates::LngLat => (lng, lat),
+            Coordinates::WebMercator => Projection::WebMercator.project(&lng, &lat, false).unwrap(),
+        };
         let idx = GridIndex::new(&x, &y).unwrap();
         let table = Table::new(x.len()).coords(&x, &y, &idx).unwrap();
         for (lon, lat, r) in [
@@ -388,7 +383,7 @@ fn spherical_caps_match_great_circle_distance() {
             assert_eq!(rows.words(), expected);
         }
     }
-    let cap = Haversine::new(180., 0., 1e5, Coordinates::LonLat).unwrap();
+    let cap = Haversine::new(180., 0., 1e5, Coordinates::LngLat).unwrap();
     assert_eq!(
         cap.classify(&Rect::new(-180., -0.1, -179.9, 0.1)),
         Coverage::Inside
@@ -397,17 +392,17 @@ fn spherical_caps_match_great_circle_distance() {
         cap.classify(&Rect::new(-1., -1., 1., 1.)),
         Coverage::Outside
     );
-    assert!(Haversine::new(0., 90., 0., Coordinates::LonLat)
+    assert!(Haversine::new(0., 90., 0., Coordinates::LngLat)
         .unwrap()
         .contains(180., 90.));
-    assert!(Haversine::new(180., 0., 0., Coordinates::LonLat)
+    assert!(Haversine::new(180., 0., 0., Coordinates::LngLat)
         .unwrap()
         .contains(-180., 0.));
     // Poles stored as float32 offsets from a nonzero origin round a few ulps past 90.
     for (pole, oy) in [(90.0, -85.3), (90.0, -45.1), (90.0, -0.3), (-90.0, 45.1)] {
         let y = f64::from((pole - oy) as f32);
         assert_ne!(y + oy, pole);
-        let cap = Haversine::new(0., pole, 1e6, Coordinates::LonLat)
+        let cap = Haversine::new(0., pole, 1e6, Coordinates::LngLat)
             .unwrap()
             .with_origin(0., oy);
         assert!(cap.contains(0., y), "{pole} from {oy}");
@@ -575,6 +570,53 @@ fn multipolygon_with_holes() {
     for (xi, yi) in x.iter().zip(&y).take(5000) {
         assert_eq!(poly.contains(*xi, *yi), poly.contains_scan(*xi, *yi));
     }
+}
+
+#[test]
+fn polygons_in_degrees_on_projected_points() {
+    use datashader_core::index::{Coordinates, Geographic};
+    let mut r = Rng(31);
+    let (lng, lat): (Vec<f64>, Vec<f64>) = (0..60_000)
+        .map(|_| (r.range(-40.0, 60.0), r.range(-20.0, 88.0)))
+        .unzip();
+    // A country-like multipolygon with holes, scaled to span 20 to 80 degrees north.
+    let rings: Vec<Vec<[f64; 2]>> = country(&mut Rng(12))
+        .into_iter()
+        .map(|ring| {
+            ring.into_iter()
+                .map(|[x, y]| [10.0 + 3.0 * x, 50.0 + 2.5 * y])
+                .collect()
+        })
+        .collect();
+    let poly = Polygon::from_rings(rings).unwrap();
+    let inside: Vec<bool> = lng
+        .iter()
+        .zip(&lat)
+        .map(|(&a, &b)| poly.contains(a, b))
+        .collect();
+    let expected = inside.iter().filter(|&&v| v).count();
+    assert!(expected > 5000, "{expected}");
+    let (mx, my) = Projection::WebMercator.project(&lng, &lat, false).unwrap();
+    for (ox, oy) in [(0.0, 0.0), (-4.4e6, -2.3e6), (1.2e6, 9.5e6)] {
+        let x: Vec<f64> = mx.iter().map(|v| v - ox).collect();
+        let y: Vec<f64> = my.iter().map(|v| v - oy).collect();
+        let index = GridIndex::new(&x, &y).unwrap();
+        let region = Geographic::new(poly.clone(), Coordinates::WebMercator).with_origin(ox, oy);
+        assert_eq!(check(&index, &x, &y, &region), expected);
+        let mut words = vec![0u64; words_for(x.len())];
+        index.select(&x, &y, &region, &mut words).unwrap();
+        for (i, &v) in inside.iter().enumerate() {
+            assert_eq!(
+                words[i / 64] >> (i % 64) & 1 == 1,
+                v,
+                "row {i} from ({ox}, {oy})"
+            );
+        }
+    }
+    // Degrees stored as degrees need no conversion.
+    let index = GridIndex::new(&lng, &lat).unwrap();
+    let region = Geographic::new(poly, Coordinates::LngLat);
+    assert_eq!(check(&index, &lng, &lat, &region), expected);
 }
 
 #[test]

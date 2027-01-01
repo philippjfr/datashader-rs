@@ -10,8 +10,8 @@ datashader-rs on PyPI.
 - `quantize_mercator(x, y, zoom)` quantizes projected points per occupied slippy-map tile.
 - `datashader_rs.gpu`: the residuals of float32 offsets are no longer dropped by Metal's fast math, so deep zooms far from the data origin bin like float64.
 - `SpatialIndex.select_polygon`, `HilbertIndex.select_polygon` and `query`'s `polygon` and new `geometry` parts take GeoJSON dicts and strings (`Polygon`, `MultiPolygon`, `Feature`, `FeatureCollection`), WKT, WKB `bytes` or `bytearray` and shapely geometries (through `.wkb`, without importing shapely).
-- `select_radius_meters(lon, lat, meters, coordinates="lonlat")` on both indexes and `{"radiusMeters": [lon, lat, meters]}` in `query`: a great-circle radius on lon/lat or Web Mercator (`"mercator"`) points.
-- `AggregationService.select` takes the same shapes as `select_predicates`' `within` (`Box`, `Circle`, `Polygon`, `MultiPolygon`), GeoJSON features and a `Circle` with `"units": "meters"`, besides the select tools' `polygon` and `box`. The Parquet-backed service takes them too and reads only the row groups that meet the shape's bounds.
+- `select_radius_meters(lon, lat, meters, coordinates="lnglat")` on both indexes and `{"radiusMeters": [lon, lat, meters]}` in `query`: a great-circle radius on lon/lat or Web Mercator (`"mercator"`) points.
+- `AggregationService.select` takes the same shapes as `select_predicates`' `within` (`Box`, `Circle`, `Polygon`, `MultiPolygon`), GeoJSON features and a `Circle` with `"units": "meters"`, besides the select tools' `polygon` and `box`. On a service built with `coordinates="lnglat"`, meter circles and shapes with `"range_coordinates": "lnglat"` select the rows they would on the unprojected points; `select_polygon(..., range_coordinates="lnglat")` does the same on an index over projected points. The Parquet-backed service takes them too and reads only the row groups that meet the shape's bounds.
 
 ## 0.3.0 (2026-12-30)
 

@@ -1,9 +1,10 @@
 //! `SpatialIndex`: datashader-core's GridIndex over a pair of NumPy coordinate arrays.
 
 use datashader_core::index::{
-    words_for, Circle, Haversine, Polygon, Rect, Region, DEFAULT_POINTS_PER_CELL,
+    words_for, Circle, Coordinates, Geographic, Haversine, Polygon, Rect, Region,
+    DEFAULT_POINTS_PER_CELL,
 };
-use datashader_core::{Float, GridIndex};
+use datashader_core::{Float, GridIndex, Projection};
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -86,7 +87,7 @@ pub struct SpatialIndex {
     pub(crate) coords: Coords,
 }
 
-fn query<'py, R: Region>(
+fn query<'py, R: Region + ?Sized>(
     py: Python<'py>,
     me: &SpatialIndex,
     region: &R,
@@ -292,14 +293,36 @@ fn range(r: Option<Rect>) -> ((f64, f64), (f64, f64)) {
 /// ``(x_range, y_range)`` of a polygon in any form ``select_polygon`` takes, so file-backed
 /// services can read only the row groups that may hold its points.
 #[pyfunction]
-pub(crate) fn _polygon_bounds(polygon: &Bound<'_, PyAny>) -> PyResult<((f64, f64), (f64, f64))> {
-    Ok(range(parse_polygon(polygon)?.bounds()))
+#[pyo3(signature = (polygon, *, range_coordinates=None))]
+pub(crate) fn _polygon_bounds(
+    polygon: &Bound<'_, PyAny>,
+    range_coordinates: Option<&str>,
+) -> PyResult<((f64, f64), (f64, f64))> {
+    Ok(range(
+        geo_polygon(parse_polygon(polygon)?, range_coordinates)?.bounds(),
+    ))
+}
+
+/// A polygon as `select_polygon` tests it: in the points' units, or for
+/// `range_coordinates="lnglat"` in degrees over points in Web Mercator metres.
+pub(crate) fn geo_polygon(
+    polygon: Polygon,
+    range_coordinates: Option<&str>,
+) -> PyResult<Box<dyn Region>> {
+    let projection: Projection = range_coordinates
+        .unwrap_or("cartesian")
+        .parse()
+        .map_err(value_error)?;
+    Ok(match projection {
+        Projection::None => Box::new(polygon),
+        Projection::WebMercator => Box::new(Geographic::new(polygon, Coordinates::WebMercator)),
+    })
 }
 
 /// ``(x_range, y_range)`` that can hold the points of ``select_radius_meters``; longitude
 /// is unbounded, as the data may wrap around the world.
 #[pyfunction]
-#[pyo3(signature = (lon, lat, meters, *, coordinates="lonlat"))]
+#[pyo3(signature = (lon, lat, meters, *, coordinates="lnglat"))]
 pub(crate) fn _radius_meters_bounds(
     lon: f64,
     lat: f64,
@@ -427,16 +450,22 @@ impl SpatialIndex {
     /// WKT text, WKB bytes or a geometry with a .wkb attribute. All rings use the
     /// even-odd rule, so holes, multipolygons and self-intersecting lassos work as expected.
     /// With ``strict=True`` points exactly on an edge are excluded.
-    #[pyo3(signature = (polygon, out=None, *, strict=false))]
+    ///
+    /// ``range_coordinates="lnglat"`` reads the polygon in longitude and latitude degrees and
+    /// tests it against points in Web Mercator metres (as ``coordinates="lnglat"`` stores
+    /// them), so it selects what it would on the unprojected points. By default (or
+    /// ``"mercator"``/``"cartesian"``) the polygon is in the units of the points.
+    #[pyo3(signature = (polygon, out=None, *, strict=false, range_coordinates=None))]
     fn select_polygon<'py>(
         &self,
         py: Python<'py>,
         polygon: &Bound<'py, PyAny>,
         out: Option<Bound<'py, PyArray1<u64>>>,
         strict: bool,
+        range_coordinates: Option<&str>,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
-        let poly = parse_polygon(polygon)?.strict(strict);
-        query(py, self, &poly, out)
+        let region = geo_polygon(parse_polygon(polygon)?.strict(strict), range_coordinates)?;
+        query(py, self, &*region, out)
     }
 
     /// Rows within Euclidean distance ``r`` of ``(x, y)`` in data units, as a uint64 bitmask.
@@ -453,9 +482,9 @@ impl SpatialIndex {
         query(py, self, &circle, out)
     }
 
-    /// Rows within a great-circle radius in meters of (lon, lat) in degrees.
-    /// Set coordinates="mercator" for Web Mercator x/y data.
-    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lonlat"))]
+    /// Rows within a great-circle radius in meters of (lon, lat) in degrees, on points in
+    /// degrees (``coordinates="lnglat"``) or Web Mercator metres (``"mercator"``).
+    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lnglat"))]
     fn select_radius_meters<'py>(
         &self,
         py: Python<'py>,

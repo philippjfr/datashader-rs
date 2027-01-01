@@ -2,7 +2,7 @@ import struct
 
 import numpy as np
 import pytest
-from datashader_rs import HilbertIndex, SpatialIndex, query
+from datashader_rs import HilbertIndex, SpatialIndex, lnglat_to_meters, query
 
 
 def mask(words, n):
@@ -201,14 +201,13 @@ def test_wkb_attribute_may_be_a_bytearray():
     assert mask(idx.select_polygon(Geometry()), 2).tolist() == [True, False]
 
 
-@pytest.mark.parametrize("coordinates", ["lonlat", "mercator"])
+@pytest.mark.parametrize("coordinates", ["lnglat", "mercator"])
 def test_radius_meters(coordinates):
     lon = np.array([179.9, -179.9, 0, 1, 1, 1, 170, -10, -45, np.nan])
     lat = np.array([0.0, 0.0, 0.0, 0.0, 60.0, 80.0, 89.95, 89.95, -89.0, 10.0])
     x, y = lon, lat
     if coordinates == "mercator":
-        x = np.radians(lon) * 6378137
-        y = np.arcsinh(np.tan(np.radians(lat))) * 6378137
+        x, y = lnglat_to_meters(lon, lat)
     idx = SpatialIndex(x, y)
     for a, b in [(180.0, 0.0), (0.0, 0.0), (0.0, 60.0), (0.0, 80.0), (170.0, 89.9), (-45.0, -89.0)]:
         h = (
@@ -232,15 +231,14 @@ def test_radius_meters(coordinates):
         idx.select_radius_meters(0, 0, 1, coordinates="unknown")
 
 
-@pytest.mark.parametrize("coordinates", ["lonlat", "mercator"])
+@pytest.mark.parametrize("coordinates", ["lnglat", "mercator"])
 def test_radius_meters_random_global_points(coordinates):
     rng = np.random.default_rng(7)
     lon = rng.uniform(-180, 180, 20_000)
     lat = np.degrees(np.arcsin(rng.uniform(-1, 1, 20_000)))
     x, y = lon, lat
     if coordinates == "mercator":
-        x = np.radians(lon) * 6378137
-        y = np.arcsinh(np.tan(np.radians(lat))) * 6378137
+        x, y = lnglat_to_meters(lon, lat)
     idx = SpatialIndex(x, y)
     p1 = np.radians(lat)
     for a, b, meters in [

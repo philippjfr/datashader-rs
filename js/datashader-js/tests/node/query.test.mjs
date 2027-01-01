@@ -171,7 +171,7 @@ test('radiusMeters keeps float32 poles on the wasm backend', async () => {
   for (const [pole, oy] of [[90, -85.3], [90, -45.1], [-90, 45.1]]) {
     const pts = await ds.upload([0, 0], [oy, pole], null, { backend: 'wasm' });
     try {
-      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lonlat')).words[0], 0b10, `${pole} from ${oy}`);
+      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lnglat')).words[0], 0b10, `${pole} from ${oy}`);
       assert.equal((await pts.query({ radiusMeters: [0, pole, 1_000_000] })).words[0], 0b10);
     } finally {
       pts.destroy();
