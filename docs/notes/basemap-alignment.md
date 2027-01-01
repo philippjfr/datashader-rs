@@ -123,9 +123,10 @@ LRU. A tile whose render failed is not asked again under the same key until the 
 
 - Tile mode draws count, sum, mean, min, max and count_cat with `shading="mix"`. entropy and
   purity, the OKLab shadings and tracks draw the view as before (with a console warning).
-- A shown selection or highlight (Bokeh) draws the view; deck.gl's tile mode does not draw
-  selections, though selecting still reports the rows. Hover reads the view's aggregate, which
-  tile mode does not keep, so there is no cell hover in tile mode.
+- A shown selection or highlight draws the view image, in Bokeh and deck.gl, since tiles draw
+  every row alike; the cached tiles are kept and drawn again once it is cleared
+  (`show_selection=False` keeps the tiles while selecting). Hover reads the view's aggregate,
+  which tile mode does not keep, so there is no cell hover in tile mode.
 - Parity between a tile and the same cells of an aligned view is exact on the JS CPU and WASM
   backends with `lnglat` or `mercator` coordinates (the browser tests compare them bit for
   bit). WebGPU bins in float32 from the canvas's edges, and Bokeh's client mode stores float32
@@ -133,10 +134,32 @@ LRU. A tile whose render failed is not asked again under the same key until the 
   land in the neighbouring cell when the canvas origin moves; the tests measured fewer than 1
   in 10^4 cells differing. Rust's parallel sum and mean differ by an ulp between a tile and a
   view; the serial backend is exact.
-- The normalization pass reads every point once per level and key: about 0.23 s for 1e7 points
-  in JS on the dense path, 0.7 s on the sparse one, and it is cached.
+- The normalization pass reads every point once per level and key, and is cached. For the 1e7
+  synthetic AIS reports it takes about 0.13 s in Rust (server mode) and 0.5 s in JS in the
+  browser, which is the delay of the first visit to each zoom level in client tile mode.
 
 ## Latency
 
-See the PR that added this page for the measured pan and zoom latency at 1e7 points with and
-without tile mode (1e8 was not run: this laptop keeps heavy runs at or below 1e7 points).
+`benchmarks/browser/bench_tiles.py` takes a fresh deck.gl `DatashaderLayer` (800 by 600 CSS
+pixels, DPR 1, headless Chromium on an M-series Mac) through eight steps over 1e7 synthetic AIS
+reports at zoom 8 to 9 (pan east and back, zoom in and out, pan north and back, zoom in and
+out), twice, and times each step from the view change to the first frame that shows the new
+view complete. Medians of two runs after a warm-up, in ms; the frame clock quantizes them to
+about 17 ms:
+
+| backend | agg | mode | first frame | tour, first pass | tour, again | first zoom in | cached step |
+|---|---|---|---:|---:|---:|---:|---:|
+| webgpu | count | view | 272 | 269 | 271 | 33 | 33 |
+| webgpu | count | tiles | 632 | 710 | 151 | 544 | 18 |
+| webgpu | count_cat | view | 274 | 269 | 269 | 34 | 34 |
+| webgpu | count_cat | tiles | 614 | 666 | 151 | 501 | 18 |
+| wasm | count | view | 248 | 236 | 235 | 30 | 29 |
+| wasm | count | tiles | 631 | 730 | 150 | 548 | 18 |
+| wasm | count_cat | view | 240 | 261 | 263 | 32 | 32 |
+| wasm | count_cat | tiles | 648 | 736 | 153 | 551 | 18 |
+
+A view frame costs two animation frames whatever the view; tile mode draws a view it has seen
+in one, and a pan to new tiles in two to three (35 to 45 ms), but the first visit to a zoom
+level waits for that level's normalization. On the server the same data takes 3.9 ms for an
+800 by 600 view, 2.2 ms for a 256 pixel tile and 130 ms for a level's normalization. 1e8
+points were not run: this laptop keeps heavy runs at or below 1e7 points.
