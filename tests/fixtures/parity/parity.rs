@@ -68,6 +68,38 @@ pub fn geo_manifest() -> Value {
     serde_json::from_slice(&read("geo/manifest.json")).unwrap()
 }
 
+/// The time-window cases (`time/manifest.json`): each dataset has an int64 column `t` in the
+/// unit its `time_unit` names, and each case a `window` and one `float64` expectation.
+pub fn time_manifest() -> Value {
+    serde_json::from_slice(&read("time/manifest.json")).unwrap()
+}
+
+pub fn i64s(b: &[u8]) -> Vec<i64> {
+    b.chunks_exact(8)
+        .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
+/// The time column of a dataset of [`time_manifest`] and its unit name.
+pub fn times(m: &Value, dataset: &str) -> (Vec<i64>, String) {
+    let d = &m["datasets"][dataset];
+    (
+        i64s(&read(d["columns"]["t"]["file"].as_str().unwrap())),
+        d["time_unit"].as_str().unwrap().to_string(),
+    )
+}
+
+/// The `[start, end)` window of a time case (None for an open side) and its unit name.
+pub fn window(case: &Value) -> (Option<i64>, Option<i64>, String) {
+    let w = &case["window"];
+    let bound = |k: &str| w[k].as_str().map(|s| s.parse::<i64>().unwrap());
+    (
+        bound("start"),
+        bound("end"),
+        w["unit"].as_str().unwrap().to_string(),
+    )
+}
+
 pub fn cases(m: &Value) -> &Vec<Value> {
     m["cases"].as_array().unwrap()
 }

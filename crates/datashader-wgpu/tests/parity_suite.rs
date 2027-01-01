@@ -117,3 +117,65 @@ fn geo_matches_datashader_lnglat_to_meters() {
         }
     }
 }
+
+/// Aggregation inside a time window: the window written into a mask on the GPU from the
+/// resident int64 times, then every kernel filtered by it, against datashader on the rows
+/// inside the window.
+#[test]
+fn time_windows_match_datashader_on_the_filtered_rows() {
+    use datashader_core::selection::{Selection, TimeUnit, TimeWindow};
+    use datashader_wgpu::{
+        aggregate_filtered, count_cat_filtered, Combine, Filter, Mask, Windower,
+    };
+    let Some(ctx) = ctx() else { return };
+    let windower = Windower::new(ctx);
+    let m = parity::time_manifest();
+    let data = datasets(&m);
+    let mut pts = std::collections::HashMap::new();
+    for case in cases(&m) {
+        let name = case["dataset"].as_str().unwrap();
+        let d = &data[name];
+        let pts = pts.entry(name).or_insert_with(|| {
+            let (t, unit) = parity::times(&m, name);
+            Points::new(ctx, &d.x, &d.y, d.v.as_deref())
+                .unwrap()
+                .with_codes(ctx, d.c.as_deref().unwrap())
+                .unwrap()
+                .with_times(ctx, &t, TimeUnit::parse(&unit).unwrap())
+                .unwrap()
+        });
+        let (start, end, wu) = parity::window(case);
+        let win = TimeWindow {
+            start,
+            end,
+            unit: TimeUnit::parse(&wu).unwrap(),
+        };
+        let mut mask = Mask::new(ctx, &Selection::new(pts.len())).unwrap();
+        windower
+            .apply(ctx, pts, &win, &mut mask, Combine::Replace)
+            .unwrap();
+        let id = case["id"].as_str().unwrap();
+        assert_eq!(
+            mask.read(ctx).unwrap().count() as u64,
+            case["rows"].as_u64().unwrap(),
+            "{id}"
+        );
+        let (xr, yr) = ranges(case, "float64", false);
+        let (w, h) = size(case);
+        let canvas = Canvas::new(xr, yr, w, h).unwrap();
+        let agg = case["agg"].as_str().unwrap();
+        let (_, want) = expected(case, "float64");
+        let f = Filter::Selected(&mask);
+        if agg == "count_cat" {
+            let (g, _) = count_cat_filtered(ctx, pts, d.ncat, &canvas, f).unwrap();
+            check_u32(id, &g.data, &want);
+            continue;
+        }
+        let r: Reduction = agg.parse().unwrap();
+        match aggregate_filtered(ctx, pts, r, &canvas, f).unwrap().0.data {
+            Output::U32(g) => check_u32(id, &g, &want),
+            Output::F64(g) => check_f64(id, agg, &g, &want),
+            _ => panic!("{id}: unexpected output"),
+        }
+    }
+}
