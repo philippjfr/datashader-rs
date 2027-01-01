@@ -906,6 +906,18 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     return Math.max(dx, dy)
   }
 
+  // A tap with selection_policy "mask": the rows within DEFAULT_ROW_RADIUS screen pixels,
+  // which a server can widen (to whole tracks, say).
+  async select_tap_rows({sx, sy}: PointGeometry, mode: SelectMode): Promise<void> {
+    const {x_scale, y_scale} = this.coordinates
+    const x = x_scale.invert(sx), y = y_scale.invert(sy)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return
+    }
+    const radius = this.row_distance(sx, sy, DEFAULT_ROW_RADIUS)
+    await this.select_geometry({type: "Circle", coordinates: [x, y], radius}, mode)
+  }
+
   async select_tap({sx, sy}: PointGeometry, mode: SelectMode): Promise<void> {
     const {x_scale, y_scale} = this.coordinates
     const x = x_scale.invert(sx), y = y_scale.invert(sy)

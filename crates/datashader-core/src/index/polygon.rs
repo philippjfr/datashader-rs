@@ -1,5 +1,5 @@
 use super::region::{Coverage, Rect, Region};
-use crate::Error;
+use crate::{Error, Projection};
 
 /// A polygon query: any number of rings filled with the even-odd rule.
 ///
@@ -230,6 +230,25 @@ impl Polygon {
         })
     }
 
+    /// The polygon with every vertex projected by `projection`, edges straight between the
+    /// projected vertices.
+    pub fn projected(&self, projection: Projection) -> Result<Self, Error> {
+        if projection == Projection::None {
+            return Ok(self.clone());
+        }
+        let edges = self
+            .edges
+            .iter()
+            .map(|e| {
+                edge(
+                    [projection.x(e[0]), projection.y(e[1])],
+                    [projection.x(e[2]), projection.y(e[3])],
+                )
+            })
+            .collect();
+        Ok(Self::from_edges(edges)?.strict(self.strict))
+    }
+
     /// Exclude points on any edge, as in SQL ST_Contains, instead of using half-open edges.
     pub fn strict(mut self, strict: bool) -> Self {
         self.strict = strict;
@@ -245,6 +264,32 @@ impl Polygon {
     /// elsewhere (the GPU selection kernels).
     pub fn edges(&self) -> &[[f64; 4]] {
         &self.edges
+    }
+
+    pub(crate) fn bbox(&self) -> Rect {
+        self.bounds
+    }
+
+    /// Whether `f` holds for an edge that may touch `rect`, looking only at the grid buckets
+    /// the rectangle overlaps (or at every edge when that is fewer).
+    pub(crate) fn edges_near(&self, rect: &Rect, mut f: impl FnMut(&[f64; 4]) -> bool) -> bool {
+        if self.edges.is_empty() || self.bounds.disjoint(rect) {
+            return false;
+        }
+        let g = &self.grid;
+        let (x0, x1) = (g.x.of(rect.x0), g.x.of(rect.x1));
+        let (y0, y1) = (g.y.of(rect.y0), g.y.of(rect.y1));
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * MAX_ENTRIES_PER_EDGE >= self.edges.len() {
+            return self.edges.iter().any(f);
+        }
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                if g.bucket(cx, cy).iter().any(|&i| f(&self.edges[i as usize])) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// The even-odd test against every edge, without the strips: the reference the strip

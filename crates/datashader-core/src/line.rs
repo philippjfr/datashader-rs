@@ -146,10 +146,10 @@ impl<'a, T: Float> Lines<'a, T> {
     }
 }
 
-type Point = (f64, f64);
+pub(crate) type Point = (f64, f64);
 
 #[inline]
-fn finite((x, y): Point) -> bool {
+pub(crate) fn finite((x, y): Point) -> bool {
     x.is_finite() && y.is_finite()
 }
 
@@ -221,7 +221,7 @@ impl<T: Float> Glyph for Lines<'_, T> {
 }
 
 #[inline]
-fn path<T: Float>(
+pub(crate) fn path<T: Float>(
     canvas: &Canvas,
     segments: Range<usize>,
     mut start: bool,

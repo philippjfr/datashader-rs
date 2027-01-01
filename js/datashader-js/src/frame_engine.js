@@ -9,6 +9,7 @@ import * as ds from './datashader.js';
 import { PLANES, asBytes, readCpuCell } from './aggregate_wire.js';
 import { parseHexRgb } from './gpu_spread.js';
 import { Selection } from './selection.js';
+import { uploadTracks } from './tracks.js';
 
 export { parseHexRgb };
 
@@ -309,6 +310,9 @@ const rgbOf = (color) => parseHexRgb(/** @type {string} */ (hexColor(color)));
  */
 export class FrameEngine {
   /**
+   * With `track` set in the data, rows are joined into one path per track id (see
+   * {@link uploadTracks}): aggregation draws the paths as lines and selections select whole
+   * tracks. Tracks need the 'wasm' backend.
    * @param {{present: (source: any, width: number, height: number) => any,
    *   release: (handle: any) => void, onFrame: (frame: any) => void,
    *   onError?: (error: unknown) => void}} host
@@ -318,7 +322,8 @@ export class FrameEngine {
     this.opts = { ...RENDER_DEFAULTS };
     /** @type {{x: ArrayLike<number>, y: ArrayLike<number>, values: ArrayLike<number> | null,
      *   categories: ArrayLike<number> | null, ncat: number, names: string[] | null,
-     *   times?: any, timeUnit?: string} | null} */
+     *   times?: any, timeUnit?: string, track?: ArrayLike<any> | null, maxGap?: number | null,
+     *   maxJump?: number | null} | null} */
     this.data = null;
     /** The time window aggregated, as bigint bounds in one unit, or null for every row. */
     this.timeWindow = null;
@@ -518,7 +523,8 @@ export class FrameEngine {
   // predominance or entropy shading just the planes those need (as DatashaderRenderer does).
   localAgg() {
     const { agg, shading, color_baseline } = this.opts;
-    if (agg !== 'count_cat') return agg;
+    // Tracks aggregate count_cat only; it is shaded here.
+    if (agg !== 'count_cat' || this.data?.track != null) return agg;
     if (shading !== 'mix') return shading === 'predominance' ? 'predominance' : 'entropy_count';
     return color_baseline != null && color_baseline > 0 ? agg : 'color_sum';
   }
@@ -559,7 +565,7 @@ export class FrameEngine {
     const shade = JSON.stringify(this.shadeOptions());
     const sel = this.selectionStyle();
     if (this.server) return JSON.stringify(['server', this.serverSeq, shade, sel]);
-    return JSON.stringify(['client', this.view, this.dataGen, this.localAgg(), this.opts.max_client_bytes, this.backend, shade, sel, this.timeKey]);
+    return JSON.stringify(['client', this.view, this.dataGen, this.localAgg(), this.opts.max_client_bytes, this.backend, shade, sel, this.timeKey, this.opts.track_density ?? 'segments']);
   }
 
   selectionStyle() {
@@ -629,7 +635,7 @@ export class FrameEngine {
     const size = await this.clientSize(view, points, mask != null ? 3 : 1);
     const agg = this.localAgg();
     const { colorKey, categoryNames } = this.shadeOptions();
-    const aggKey = JSON.stringify([view, size, agg, this.dataGen, agg === 'color_sum' ? [colorKey, categoryNames] : null, this.timeKey]);
+    const aggKey = JSON.stringify([view, size, agg, this.dataGen, agg === 'color_sum' ? [colorKey, categoryNames] : null, this.timeKey, this.opts.track_density ?? 'segments']);
     const t0 = performance.now();
     if (this.aggregate == null || this.aggKey !== aggKey) {
       this.dropAggregate();
@@ -749,7 +755,19 @@ export class FrameEngine {
 
   // ---------------------------------------------------------------- client mode
 
-  async ensurePoints() {
+  // A frame and a selection can both need the points; they share one upload.
+  ensurePoints() {
+    if (this.pointsLoading?.gen !== this.dataGen || this.pointsLoading?.epoch !== this.epoch) {
+      const loading = { gen: this.dataGen, epoch: this.epoch, ready: this.loadPoints() };
+      this.pointsLoading = loading;
+      loading.ready.finally(() => {
+        if (this.pointsLoading === loading) this.pointsLoading = null;
+      }).catch(() => {});
+    }
+    return this.pointsLoading.ready;
+  }
+
+  async loadPoints() {
     if (this.fallbackPending) await this.resolveFallback();
     const lost = /** @type {any} */ (this.points)?.ctx?.lost != null;
     if (this.points != null && this.pointsGen === this.dataGen && !lost) return this.points;
@@ -759,14 +777,25 @@ export class FrameEngine {
     const data = /** @type {any} */ (this.data);
     const gen = this.dataGen;
     const epoch = this.epoch;
-    const points = await ds.upload(data.x, data.y, data.values, {
-      backend: this.backend,
-      coordinates: data.coordinates,
-      categories: data.categories,
-      ncat: data.categories ? data.ncat : 0,
-      times: data.times ?? null,
-      timeUnit: data.timeUnit ?? 'ms',
-    });
+    const points = data.track != null
+      ? await uploadTracks(data.x, data.y, data.track, {
+        time: data.times,
+        maxGap: data.maxGap,
+        maxJump: data.maxJump,
+        coordinates: data.coordinates,
+        values: data.values,
+        categories: data.categories,
+        ncat: data.categories ? data.ncat : 0,
+        density: this.opts.track_density ?? 'segments',
+      })
+      : await ds.upload(data.x, data.y, data.values, {
+        backend: this.backend,
+        coordinates: data.coordinates,
+        categories: data.categories,
+        ncat: data.categories ? data.ncat : 0,
+        times: data.times ?? null,
+        timeUnit: data.timeUnit ?? 'ms',
+      });
     // New data, another backend or a server source arrived during the upload.
     this.checkEpoch(epoch, points);
     this.points = points;
@@ -812,6 +841,7 @@ export class FrameEngine {
     const canvas = this.clientCanvas(view, size);
     const { colorKey, categoryNames } = this.shadeOptions();
     const opts = { agg: this.localAgg(), keepOnGpu: this.gpu, colorKey, categoryNames, timeWindow: this.timeWindow, ...extra };
+    if (points.tracks != null) points.density = this.opts.track_density ?? 'segments';
     const aggregate = await canvas.points(points, null, opts);
     // On the CPU, datashader's default color_baseline needs the counts once every pixel holds
     // every category.
@@ -987,6 +1017,15 @@ export class FrameEngine {
       return this.setSelection(id, serverSelection(answer));
     }
     if (this.data == null) return null;
+    if (this.data.track != null) {
+      const tracks = await this.ensurePoints();
+      if (id !== this.selectId || this.destroyed) return null;
+      const found = await trackSelect(tracks, geometry);
+      if (id !== this.selectId || this.destroyed) return null;
+      this.stats.local_selections++;
+      const sel = combineSelections(this.selection?.sel ?? null, found, mode);
+      return this.setSelection(id, { sel, count: sel.count() });
+    }
     const pts = await this.selectionIndex();
     // setData and destroy bump selectId, so the index is still the current data's here.
     if (id !== this.selectId || this.destroyed) return null;
@@ -1007,7 +1046,7 @@ export class FrameEngine {
    */
   selectionIndex({ build = false } = {}) {
     const data = this.data;
-    if (data == null || this.server) return Promise.resolve(null);
+    if (data == null || this.server || data.track != null) return Promise.resolve(null);
     if (this.index?.data !== data) {
       this.dropIndex();
       /** @type {{data: any, pts: any, dropped: boolean, ready: Promise<any>}} */
@@ -1287,6 +1326,36 @@ function indexSelect(pts, n, geometry) {
     coords[2 * i + 1] = y;
   });
   return Selection.fromWords(n, pts.selectPolygon(coords));
+}
+
+/**
+ * Every row of every track with a segment inside `geometry`, by the resident TrackPoints.
+ * @param {import('./tracks.js').TrackPoints} tracks
+ * @param {any} geometry A Geometry, or `{type: 'circle', x, y, r}`.
+ */
+async function trackSelect(tracks, geometry) {
+  if (geometry.type === 'box') {
+    const [a, b] = geometry.x_range;
+    const [c, d] = geometry.y_range;
+    return tracks.selectBox(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d));
+  }
+  if (geometry.type === 'circle') return tracks.selectRadius(geometry.x, geometry.y, geometry.r);
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+    const coords = [];
+    const ringOffsets = [0];
+    for (const polygon of polygons) {
+      for (const ring of polygon) {
+        for (const [x, y] of ring) coords.push(x, y);
+        ringOffsets.push(coords.length / 2);
+      }
+    }
+    if (coords.length < 6) return new Selection(tracks.n);
+    return tracks.selectPolygon(coords, ringOffsets);
+  }
+  if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
+  if (geometry.polygon.length < 3) return new Selection(tracks.n);
+  return tracks.selectPolygon(geometry.polygon.flat());
 }
 
 // A server's answer to a selection request: the selection's bitmask in the selection wire

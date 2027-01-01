@@ -193,6 +193,21 @@ With `pickable: true`, `info.object` of a hover or click is the pixel under the 
 
 Selections can also be made from code: `layer.select(geometry, mode)`, `layer.clearSelection()` and `layer.invertSelection()` on the layer instance, or the `selectionGeometry` prop. Geometries are `{type: 'box', x_range, y_range}` or `{type: 'polygon', polygon: [[x, y], ...]}` in the layer's coordinates (longitude and latitude by default). `selectionGeometry` applies when it differs from the last value passed, and null clears; set it back to undefined to leave the selection to the tools again.
 
+### Tracks
+
+With `track` naming a column of ids (a ship's MMSI, say), the layer joins each id's points into a path, drawn as lines: `time` orders each track, and a track breaks where consecutive points are more than `maxGap` apart in time (in the unit of `time`) or `maxJump` apart on the ground (Web Mercator metres), so a ship that went dark is not drawn across the map. `trackDensity: 'tracks'` makes `agg: 'count'` count the tracks crossing each pixel rather than the segments. Box and lasso then select every track with a segment in the region, whole (`onSelect`'s `trackIds()` lists their ids), and hover adds `info.object.track` (`{id, points, parts, start, end, length}`, the length in metres) for the track under the pointer. Tracks need datashader-wasm (`import '@holoviz/datashader-js/wasm'`, or a `-wasm` bundle), and do not take a `timeWindow` yet.
+
+```js
+new DatashaderLayer({
+  data: { lon, lat, mmsi, time },
+  x: 'lon', y: 'lat', track: 'mmsi', time: 'time',
+  maxGap: 30 * 60 * 1000, maxJump: 50_000, trackDensity: 'tracks',
+  selectionTool: 'lasso', pickable: true,
+});
+```
+
+Outside deck.gl, `uploadTracks(x, y, ids, {time, maxGap, maxJump, coordinates, values, categories, density})` (from `@holoviz/datashader-js/wasm`) returns `TrackPoints` that `Canvas.points` aggregates like resident points, with `selectBox`, `selectPolygon`, `selectRadius` and `selectIds` returning the rows of whole tracks, and `selectedIds`, `nearest` and `summary`.
+
 ### Server aggregates
 
 Data that stays on a server comes through `aggregateSource` instead of `data`:

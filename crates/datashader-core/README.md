@@ -67,6 +67,27 @@ let grid = aggregate(Reduction::Count, &x, &y, None, &Canvas::new(xr, yr, 800, 6
 `quant::quantize_mercator` quantizes projected points per slippy-map tile, each with its own origin and step.
 
 
+## Tracks
+
+`tracks::Tracks` joins the points that share a track id (a ship's MMSI, a vehicle id) into paths: it groups the rows by id, orders each track by time and breaks it where consecutive points are more than `max_gap` apart in time or `max_jump` apart in distance. The index holds `u32` offsets over the borrowed columns, plus one `u32` per row only when the rows are not already grouped by id and in time order.
+
+```rust
+use datashader_core::index::Rect;
+use datashader_core::tracks::{count_tracks, TrackIds, TrackOptions, TrackTimes, Tracks};
+use datashader_core::{glyph, Canvas, Options, Reduction};
+
+let options = TrackOptions { max_gap: Some(1800e9), max_jump: Some(50_000.0), parallel: true };
+let tracks = Tracks::build(&x, &y, TrackIds::I64(&mmsi), Some(TrackTimes::I64(&time_ns)), &options)?;
+let lines = tracks.lines(&x, &y)?;
+let segments = glyph::aggregate::<f64>(&lines, Reduction::Count, None, &canvas, &Options::parallel(), None)?;
+let ships = count_tracks(&lines, &canvas, &Options::parallel(), None)?;
+let picked = tracks.select(&x, &y, &Rect::new(x0, y0, x1, y1), true)?;  // whole tracks
+let highlight = glyph::aggregate::<f64>(&lines.only(&picked)?, Reduction::Count, None, &canvas, &Options::parallel(), None)?;
+let rows = tracks.rows(&picked)?;
+```
+
+`TrackLines` is a glyph like `line::Lines`, so a track aggregates as datashader's `Canvas.line` over its ordered points with a NaN row at every break; `count_tracks` counts each track once per pixel. `select` takes a `Rect`, `Circle` or `Polygon` and returns every track with a segment in it as a selection over tracks, which `rows` widens to rows and `TrackLines::only` draws alone; `expand` turns a row selection (a predicate, say) into whole tracks. `nearest` and `summary` answer hover. See [docs/notes/tracks.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/tracks.md).
+
 ## Time windows
 
 `selection::TimeColumn` wraps an int64 column of seconds, milliseconds, microseconds or nanoseconds since the epoch (`NAT`, `i64::MIN`, is a missing time) and selects the rows of a half-open `TimeWindow`:

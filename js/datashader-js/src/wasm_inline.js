@@ -9,6 +9,7 @@
 import { WasmPoints, registerWasm } from './wasm_backend.js';
 
 export { WasmPoints };
+export { TrackPoints, uploadTracks } from './tracks.js';
 
 /**
  * (Re-)register the 'wasm' backend with options. Importing this module already registers it

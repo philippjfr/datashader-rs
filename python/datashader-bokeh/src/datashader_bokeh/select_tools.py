@@ -45,7 +45,9 @@ class DatashaderLassoSelectTool(LassoSelectTool):
 
 
 class DatashaderTapTool(TapTool):
-    """Report the nearest row for renderers with ``selection_policy="geometry"``.
+    """Report the nearest row for renderers with ``selection_policy="geometry"``, and select the
+    rows within a few pixels of the tap for renderers with ``selection_policy="mask"`` (whole
+    tracks for a renderer answered by a ``TrackAggregationService``).
 
     Like Bokeh's TapTool, the default mode is toggle (reported as xor). Set
     ``mode="replace"`` for a single selection. Shift appends.

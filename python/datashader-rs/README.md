@@ -101,6 +101,23 @@ x, y = datashader_rs.lnglat_to_meters(lon, lat)  # multi-threaded, float64
 
 `points_count_cat`, `server.aggregate`, `AggregationService` (requests may carry `"range_coordinates": "lnglat"`), `read_parquet` and `ParquetAggregationService` (which prune row groups on the projected statistics) and `datashader_rs.gpu` take the same `coordinates` (`"lnglat"`, `"mercator"` for metres or the default `"cartesian"`). Projected points bin in float64 and take no `origin`. `datashader_rs.datashader.register(lnglat=("lon", "lat"))` projects that column pair inside `ds.Canvas.points`, so HoloViews can draw `hv.Points(df, ["lon", "lat"])` over `hv.Tiles` (see [examples/holoviews/tiles.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/holoviews/tiles.py)). `quantize_mercator(x, y, zoom)` quantizes projected points per slippy-map tile. Latitudes beyond 85.0511 degrees land outside the map, as in datashader. [docs/notes/geo-projection.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/geo-projection.md) covers the precision scheme.
 
+## Tracks
+
+`Tracks` joins the points that share a track id into paths, for ship (AIS), vehicle or animal positions: rows are grouped by id, each track is ordered by time, and a track breaks where consecutive points are more than `max_gap` apart in time or `max_jump` apart in distance (metres for map coordinates), so a ship that goes dark is not drawn across the map.
+
+```python
+from datashader_rs import Tracks
+
+tracks = Tracks(df.lon, df.lat, df.mmsi, df.time, max_gap=pd.Timedelta("30min"), max_jump=50_000, coordinates="lnglat")
+density = tracks.aggregate(x_range, y_range, 1200, 800, "count_tracks")  # ships per pixel
+picked = tracks.select_polygon(lasso, coordinates="lnglat")  # every ship with a segment in the lasso
+picked.ids, picked.rows  # their track ids, and all of their rows as a Selection
+highlight = tracks.aggregate(x_range, y_range, 1200, 800, "count", tracks=picked)
+tracks.summaries()  # id, points, parts, start, end and length (metres on the ground) per track
+```
+
+Ids can be integers, strings or a categorical; times datetimes, integers or floats. The rows need not be grouped or sorted, but when they are (as in a Parquet file written per track) nothing is reordered and the index holds only track and part offsets; otherwise it adds 4 bytes per row. `aggregate` takes `count`, `sum`, `min`, `max`, `mean` (a segment takes the value of its first point, as in datashader's `Canvas.line`) and `count_tracks`, and `count_cat` counts segments per category. `select_box`, `select_polygon`, `select_radius`, `select_rows` (a predicate or mask widened to whole tracks) and `select_ids` return a `TrackSelection`; `nearest` finds the track under the pointer. [docs/notes/tracks.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/tracks.md) covers the design and memory use.
+
 ## 1D downsampling and HoloViews `downsample1d`
 
 `lttb`, `minmax`, `m4`, `minmax_lttb` and `downsample` downsample ascending 1D series (`x` may be `None` for implicit `0..n`, or float32, float64, integer or datetime64/timedelta64) and return `int64` row indices, so every other column follows the selection:

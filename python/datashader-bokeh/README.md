@@ -435,6 +435,24 @@ only to ordinary glyphs.
 Try `pixi run bokeh serve examples/holoviews/paths.py` or
 `pixi run bokeh serve examples/holoviews/polygons.py` from the repository root.
 
+### Tracks
+
+`track` draws the rows of `hv.Points` or `hv.Path` as tracks, one path per value of that dimension (a ship's MMSI, a vehicle id), ordered by `track_time` and broken where consecutive points are more than `max_gap` apart in time (a `pd.Timedelta` for datetimes) or `max_jump` apart in distance:
+
+```python
+hv.Tiles("https://tile.openstreetmap.org/{Z}/{X}/{Y}.png") * hv.Points(df, ["x", "y"], ["mmsi", "time"]).opts(
+    track="mmsi",
+    track_time="time",
+    max_gap=pd.Timedelta("30min"),
+    max_jump=50_000,
+    track_density="tracks",
+    track_coordinates="mercator",
+    tools=["lasso_select", "tap", "hover"],
+)
+```
+
+The tracks are aggregated on the server with datashader-rs (`datashader_rs.Tracks`), in a live session; `hv.save` gets the initial view. `track_density="tracks"` counts the tracks crossing each pixel rather than their segments. Box, lasso and tap select every row of every track with a segment in the region, the selected tracks are drawn over the others, and a `Selection1D` stream receives their rows. Hover shows the nearest track's id, points, time span and length (km with `track_coordinates="mercator"`, for Web Mercator metres over `hv.Tiles`). [examples/holoviews/ships.py](https://github.com/philippjfr/datashader-rs/tree/main/examples/holoviews/ships.py) draws a few thousand synthetic ships over the North Sea.
+
 ### Rows on the server
 
 Above `server_threshold` rows (10,000,000 by default) the rows stay in Python whenever Python answers the browser: in a Bokeh server or `panel serve` session, and in a Jupyter kernel showing the plot through Panel's comms (`pn.extension()` and `pn.panel(...)`, or HoloViews' own notebook display of a plot with streams or a `DynamicMap`; HoloViews embeds other plots as static output). A `ViewportHybrid` then serves the `DatashaderRenderer` (see [Server aggregation](#server-aggregation)): wide views are aggregated on the server with datashader-rs, and a small view gets a box of rows around it that the browser aggregates itself, so pans and zooms inside the box need no round trip. The plot picks one of three modes by row count:
@@ -539,6 +557,20 @@ The server sends the base once per canvas and only the selected aggregate as bru
 - `in` accepts category labels or integer identifiers. Use `predicate_columns` to keep integer ids exact even with float32 coordinates. On the displayed category of a `count_cat` plot, membership only changes shading. This requires full per-category counts instead of summary planes, so the same byte budget may give a smaller image.
 
 Try [the speed and vessel type example](../../examples/bokeh/highlight.py) in either mode.
+
+### Whole tracks
+
+`TrackAggregationService(tracks, values=..., categories=..., density="segments")` serves a `datashader_rs.Tracks` the same way, and `attach(renderer)` wires it up: aggregates draw the tracks as lines, box, lasso and tap (a small circle around the click) selections return every row of each track they touch, the selected tracks are drawn over the rest through `highlight_predicates` on the track column (only their rows are read), hover answers with the nearest track's `track`, `points`, `start`, `end` and `length` (`TRACK_TOOLTIPS`), and `selected_ids` holds the ids of the selected tracks.
+
+```python
+from datashader_rs import Tracks
+from datashader_bokeh import TRACK_TOOLTIPS, DatashaderHoverTool, DatashaderRenderer, TrackAggregationService
+
+tracks = Tracks(df.x, df.y, df.mmsi, df.time, max_gap=pd.Timedelta("30min"), coordinates="mercator")
+renderer = DatashaderRenderer(aggregation="server", x="x", y="y", highlight_predicates=[])
+TrackAggregationService(tracks, density="tracks").attach(renderer)
+plot.add_tools(DatashaderHoverTool(renderers=[renderer], rows=True, tooltips=TRACK_TOOLTIPS))
+```
 
 ### Same picture in both modes
 

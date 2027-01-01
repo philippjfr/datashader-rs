@@ -15,6 +15,7 @@ exclude = [
     "tests/parity_suite.rs",
     "tests/raster_parity.rs",
     "tests/selection.rs",
+    "tests/tracks_parity.rs",
     "tests/wire_fixtures.rs",
 ]
 

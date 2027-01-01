@@ -25,6 +25,7 @@ mod selection;
 mod server;
 mod stats;
 mod time;
+mod tracks;
 
 use columns::{grid3, with_floats, Column};
 use datashader_core::mixing::SummaryKind;
@@ -391,6 +392,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<index::SpatialIndex>()?;
     m.add_function(wrap_pyfunction!(index::_polygon_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(index::_radius_meters_bounds, m)?)?;
+    m.add_class::<tracks::_Tracks>()?;
     m.add_class::<hilbert::HilbertIndex>()?;
     m.add_function(wrap_pyfunction!(hilbert::partitions, m)?)?;
     m.add_class::<order::RowOrder>()?;

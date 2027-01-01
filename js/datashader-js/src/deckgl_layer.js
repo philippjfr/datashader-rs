@@ -101,8 +101,10 @@ function mapGeometry(geometry, f) {
   throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}'`);
 }
 
-const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'time', 'timeUnit'];
+const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'time', 'timeUnit', 'track', 'maxGap', 'maxJump'];
 const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'categories'];
+// Hover finds the track within this many CSS pixels of the pointer.
+const TRACK_HOVER_PX = 5;
 
 /** @typedef {import('./frame_engine.js').Geometry} Geometry */
 /** @typedef {import('./frame_engine.js').SelectMode} SelectMode */
@@ -162,6 +164,7 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  * @property {Selection | null} selection The rows as a bitmask, when known here.
  * @property {() => Uint32Array | null} indices The selected row numbers.
  * @property {() => Uint8Array | null} encode The selection wire format, for a server.
+ * @property {() => any[] | null} trackIds With `track` set, the ids of the selected tracks.
  */
 
 /**
@@ -178,6 +181,23 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  * @property {number[]} [counts]
  * @property {Record<string, number>} [categories]
  * @property {number | null} [value]
+ * @property {TrackHover | null} [track] With `track` set, the track nearest the pointer.
+ */
+
+/**
+ * The track under the pointer: its id, rows, parts (pieces between gaps and jumps), first and
+ * last rows in time order, the time column there and its length in metres on a map (data units
+ * for 'cartesian').
+ * @typedef {object} TrackHover
+ * @property {number} track
+ * @property {any} id
+ * @property {number} points
+ * @property {number} parts
+ * @property {number} first
+ * @property {number} last
+ * @property {any} start
+ * @property {any} end
+ * @property {number} length
  */
 
 /**
@@ -187,8 +207,9 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  * @property {string} [y='y']
  * @property {string | null} [values=null] Values column for sum, mean, min and max.
  * @property {string | null} [category=null] Category column (integer codes or labels).
- * @property {string | null} [time=null] Time column for `timeWindow`: a BigInt64Array, or
- *   numbers or Dates (see datashader.js `toTimes`), counted in `timeUnit` since the epoch.
+ * @property {string | null} [time=null] Time column for `timeWindow`, and the order of each
+ *   track with `track`: a BigInt64Array, or numbers or Dates (see datashader.js `toTimes`),
+ *   counted in `timeUnit` since the epoch.
  * @property {import('./time.js').TimeUnit} [timeUnit='ms']
  * @property {import('./time.js').TimeWindow | null} [timeWindow=null] Draws only the rows whose
  *   time is in this half-open window `[start, end)`, e.g. `[Date, Date]` or `{start, end, unit}`;
@@ -197,6 +218,16 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  *   requests. Not on the JS CPU backend.
  * @property {string[] | null} [categories=null] Category names, in code order.
  * @property {'lnglat' | 'mercator' | 'cartesian'} [coordinates='lnglat']
+ * @property {string | null} [track=null] Track id column (integers or labels): rows with the
+ *   same id are joined into a path in `time` order (row order without `time`), drawn as lines,
+ *   and selections select whole tracks. Needs the 'wasm' backend; client data only, and no
+ *   `timeWindow` yet.
+ * @property {number | null} [maxGap=null] Breaks a track where consecutive rows are more than
+ *   this apart in `time` (in its unit).
+ * @property {number | null} [maxJump=null] Breaks a track where consecutive rows are more than
+ *   this apart on the ground (Web Mercator metres; data units for 'cartesian').
+ * @property {'segments' | 'tracks'} [trackDensity='segments'] What agg 'count' counts per pixel
+ *   for tracks: the segments crossing it, or the tracks (each once).
  * @property {import('./datashader.js').Reduction} [agg='count']
  * @property {import('./datashader.js').How} [how='eq_hist']
  * @property {string | (string | number[])[]} [cmap='viridis']
@@ -239,9 +270,13 @@ const defaultProps = {
   category: null,
   categories: null,
   coordinates: 'lnglat',
+  track: null,
   time: null,
   timeUnit: 'ms',
   timeWindow: { type: 'object', value: null, compare: true },
+  maxGap: null,
+  maxJump: null,
+  trackDensity: 'segments',
   ...RENDER_DEFAULTS,
   aggregateSource: null,
   selectionTool: null,
@@ -352,6 +387,11 @@ export function createDatashaderLayer(deck) {
       const opts = {};
       for (const k of OPTION_PROPS) opts[k] = props[k];
       opts.hover_counts = !!props.pickable;
+      const density = props.trackDensity ?? 'segments';
+      if (density !== 'segments' && density !== 'tracks') {
+        throw new Error(`DatashaderLayer: unknown trackDensity '${density}', expected 'segments' or 'tracks'`);
+      }
+      opts.track_density = density;
       engine.setOptions(opts);
       const geo = this.context.viewport?.isGeospatial;
       if (!this.state.warnedCoordinates && geo != null && geo === (props.coordinates === 'cartesian')) {
@@ -404,8 +444,9 @@ export function createDatashaderLayer(deck) {
       }
       const values = column(data, props.values);
       const cat = column(data, props.category);
+      const track = column(data, props.track);
       const times = column(data, props.time);
-      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), times, props.timeUnit];
+      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), times, props.timeUnit, track, props.maxGap, props.maxJump];
       const prev = this.state.columns;
       const same = prev != null && prev.length === signature.length && prev.every((v, i) => v === signature[i]);
       if (x == null || y == null) {
@@ -429,6 +470,9 @@ export function createDatashaderLayer(deck) {
       if (props.coordinates !== 'lnglat' && props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
         throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
       }
+      if (props.track != null && track == null) throw new Error(`DatashaderLayer: no track column '${props.track}'`);
+      if (track != null && track.length !== x.length) throw new Error(`DatashaderLayer: track has ${track.length} rows and x ${x.length}`);
+      if (props.time != null && times == null) throw new Error(`DatashaderLayer: no time column '${props.time}'`);
       const cats = cat != null ? categoryCodes(cat, props.categories) : null;
       if (cats != null && !(cats.ncat >= 1 && cats.ncat <= MAX_CATEGORIES)) {
         throw new Error(`DatashaderLayer: ncat must be between 1 and ${MAX_CATEGORIES}, got ${cats.ncat}`);
@@ -439,8 +483,11 @@ export function createDatashaderLayer(deck) {
         categories: cats?.codes ?? null,
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
+        track,
         times: times ?? null,
         timeUnit: props.timeUnit,
+        maxGap: props.maxGap,
+        maxJump: props.maxJump,
       });
       this.state.columns = signature;
     }
@@ -620,9 +667,23 @@ export function createDatashaderLayer(deck) {
       if (peek.ready) cell = peek.cell;
       else if (mode === 'hover') engine.requestCell(mx, my, () => this.getCurrentLayer()?._refreshHover());
       const [x, y] = this.props.coordinates === 'mercator' ? [mx, my] : [gx, gy];
-      info.object = cell == null ? null : { ...cell, x, y };
-      info.index = cell == null ? -1 : 0;
+      const track = this._trackAt(mx, my);
+      info.object = cell == null && track == null ? null : { ...cell, x, y, ...(track != null && { track }) };
+      info.index = info.object == null ? -1 : (track?.first ?? 0);
       return info;
+    }
+
+    // The track nearest the pointer, within a few pixels, when the data has tracks.
+    /** @private */
+    _trackAt(mx, my) {
+      const { engine } = this.state;
+      const points = /** @type {any} */ (engine.points);
+      const view = engine.view;
+      if (points?.tracks == null || view == null || engine.server) return null;
+      const viewport = this.context.viewport;
+      const dpr = view.width / Math.max(viewport?.width ?? view.width, 1);
+      const perPx = ((view.xRange[1] - view.xRange[0]) / view.width) * dpr;
+      return points.nearest(mx, my, TRACK_HOVER_PX * perPx);
     }
 
     // deck.gl re-picks only when the pointer moves; a cell read back asynchronously or a new frame
@@ -717,6 +778,7 @@ export function createDatashaderLayer(deck) {
     /** @private */
     _report(result, geometry, mode) {
       const sel = result.sel;
+      const points = /** @type {any} */ (this.state.engine.points);
       const report = {
         id: result.id,
         count: result.count,
@@ -726,6 +788,7 @@ export function createDatashaderLayer(deck) {
         selection: sel,
         indices: () => (sel == null ? null : sel.toIndices()),
         encode: () => (sel == null ? null : sel.encode()),
+        trackIds: () => (sel == null || points?.tracks == null || points.n !== sel.length ? null : points.selectedIds(sel)),
       };
       this.state.selection = report;
       this.getCurrentLayer()?.props.onSelect?.(report);

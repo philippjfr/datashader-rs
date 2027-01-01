@@ -125,6 +125,14 @@ a custom `preview` callback in `hybrid_options`. Without a live session the plot
 sets `static_aggregate` instead, which the renderer decodes on load without
 submitting requests.
 
+Tracks (the `track` option, `TrackAggregationService`) are server-side paths built
+from points by id and time. Unlike the glyphs above they answer selections: box,
+lasso and tap return every row of each track with a segment in the region, in the
+usual selection wire format, and the selected tracks come back as an overlay frame
+through `highlight_predicates` while the base frame stays, as for highlighted points.
+In deck.gl the same index runs in datashader-wasm in the browser. See
+[notes/tracks.md](notes/tracks.md).
+
 ## 1D downsampled curves
 
 `DatashaderCurvePlot` (and `DatashaderCurve`) keeps sparse views of large `hv.Curve`

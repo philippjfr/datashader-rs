@@ -31,6 +31,9 @@ ones for two-level labels.
 `datashader_rs.datashader.register()` runs datashader's own ``Canvas.points``, ``Canvas.line``
 and ``Canvas.polygons`` on these kernels when it can, so existing datashader, HoloViews and
 hvPlot code speeds up unchanged.
+`Tracks` builds paths from points that share a track id (AIS ship positions, say), ordered
+by time and broken at gaps, aggregates them (``count_tracks`` counts tracks per pixel rather
+than segments) and selects whole tracks.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 `write_parquet` writes points to Parquet sorted along a Hilbert curve, and `read_parquet` maps
 such a file so that a view reads only the row groups it meets; `AggregationService.from_parquet`
@@ -88,6 +91,7 @@ from .parquet import ParquetPoints, read_parquet, write_parquet
 from .raster import raster
 from .server import AggregationService
 from .time import TimeColumn, time_window
+from .tracks import Tracks, TrackSelection
 
 __all__ = [
     "AggregationService",
@@ -101,6 +105,8 @@ __all__ = [
     "Selection",
     "SpatialIndex",
     "TimeColumn",
+    "TrackSelection",
+    "Tracks",
     "__version__",
     "assign_label",
     "auto_strategy",
