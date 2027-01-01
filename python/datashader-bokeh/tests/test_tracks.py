@@ -227,8 +227,9 @@ def test_browser_lasso_tap_and_hover(browser, tracks_url):
         # Hover on a track reports it.
         sx, sy = screen(-1.0, -2 + 0.1 * 30)
         pg.mouse.move(ox + sx, oy + sy)
-        pg.wait_for_function("() => window.__ds().r.model.hover_response?.data?.track != null", timeout=30000)
-        assert pg.evaluate("() => window.__ds().r.model.hover_response.data.track") == [1030]
+        # Earlier pointer moves may have answered for other tracks; wait for this one.
+        pg.wait_for_function("() => window.__ds().r.model.hover_response?.data?.track?.[0] === 1030", timeout=30000)
+        assert pg.evaluate("() => window.__ds().r.model.hover_response.data.points") == [20]
         assert not pg.errors
     finally:
         pg.close()
