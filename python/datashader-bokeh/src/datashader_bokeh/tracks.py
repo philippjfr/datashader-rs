@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
-import pandas as pd
 
 from .renderer import categorical_codes
 
@@ -30,6 +29,8 @@ def _plain(v):
     if v is None:
         return None
     if isinstance(v, np.datetime64):
+        import pandas as pd
+
         return None if np.isnat(v) else str(pd.Timestamp(v))
     if isinstance(v, np.generic):
         return v.item()
