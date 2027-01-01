@@ -43,7 +43,7 @@ parts:
 | transient while building | up to `36 r` (runs, sorted pairs, run to track) |
 | longitude and latitude input | `16 n` for the projected float64 copies |
 
-At 1e7 rows and 1e4 tracks that is 0.6 MB for a grouped file and 40 MB for a feed, with up to
+At 1e7 rows and 1e4 tracks that is 0.5 MB for a grouped file and 39 MB for a feed (measured by the benchmark below), with up to
 360 MB more while building; at 1e8 rows, 400 MB and up to 3.6 GB while building a feed. The
 columns themselves (x, y, id and time at 8 bytes each) are 3.2 GB at 1e8 rows, so the index is
 small next to them once built; sorting a 1e8-row feed by id once and keeping it that way avoids
@@ -115,4 +115,27 @@ already fit in an interactive frame on the server (see below), so I left it out.
 (Node, datashader-wasm) build, aggregate at 1920x1080 and select 1e7 points in 1e4 random-walk
 tracks of 1000 reports each, one track in ten with a two-hour gap.
 
-BENCHMARK_TABLE
+On an Apple M5 Pro (18 cores), datashader 0.19.1, Node 26, in ms (best of 5):
+
+| | datashader-rs, parallel | datashader-rs, serial | datashader-wasm (Node) |
+| --- | ---: | ---: | ---: |
+| build, rows grouped and sorted | 9.6 | 28 | 76 |
+| build, rows in feed (time) order | 301 | 522 | 490 |
+| aggregate `count`, grouped index | 25 | 78 | 115 |
+| aggregate `count_tracks`, grouped index | 30 | 92 | 128 |
+| aggregate `count`, feed-order index | 124 | 443 | 220 |
+| select lasso (about 550 tracks, 550,000 rows) | 2.9 | 20 | 13 |
+| select box (about 330 tracks) | 1.0 | 4.1 | 1.7 |
+| highlight: aggregate the selected tracks | 8.7 | | 12 |
+| nearest track (hover) | 1.4 | | 0.4 |
+
+For comparison, datashader's `Canvas.line` over the same paths takes 326 ms once they are in a
+frame with NaN separators, and getting them there from the feed (a lexsort by id and time and
+`np.insert` at the breaks) takes 3.5 s.
+
+An index over rows in feed order aggregates four to five times slower than one over grouped
+rows, because every segment reads x and y through `order`, scattered over the whole column. A
+`Tracks` built over columns gathered into track order (16 more bytes per row for float64 x and
+y) would aggregate at the grouped speed; for data that is aggregated many times, sorting it by
+id and time once, as a Parquet file of tracks usually is, gets the same result without the
+copy. The WASM figures include the float64 copies of x and y that datashader-wasm keeps.
