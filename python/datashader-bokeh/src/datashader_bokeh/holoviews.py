@@ -15,9 +15,10 @@ import os
 import weakref
 
 import numpy as np
+import pandas as pd
 import param
 from bokeh.io import curdoc
-from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
+from bokeh.models import BoxSelectTool, ColumnDataSource, HoverTool, LassoSelectTool, LinearColorMapper, TapTool
 from bokeh.util.serialization import convert_datetime_type
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
@@ -58,7 +59,7 @@ from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
 from .progressive import _finite_range
 from .renderer import MAX_CATEGORIES, DatashaderRenderer, capped_frame_size, categorical_codes, frame_bytes_per_pixel
-from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool
+from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool
 from .viewport import ViewportHybrid, _parquet_points
 
 __all__ = [
@@ -381,7 +382,201 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
             pushing[0].remove_on_change(pushing[2])
 
 
-class DatashaderPointPlot(_DatashaderPlot, PointPlot):
+class _TrackPlot(param.Parameterized):
+    """Draws the rows as tracks (``datashader_rs.Tracks``) when ``track`` names a dimension."""
+
+    track = param.String(
+        default=None,
+        doc="""
+        Dimension holding the track id of each row (a ship's MMSI, say). The rows are then
+        drawn as tracks, ordered by track_time and broken at max_gap and max_jump, and
+        aggregated on the server (a static frame without a live server); box, lasso and tap
+        select whole tracks and hover shows the nearest track's id, points, time span and
+        length. Needs datashader-rs.""",
+    )
+
+    track_time = param.String(default=None, doc="Dimension ordering the rows of each track.")
+
+    max_gap = param.Parameter(
+        default=None,
+        doc="Break a track where consecutive points are further apart in time: a timedelta for a datetime "
+        "track_time, otherwise a number in its unit.",
+    )
+
+    max_jump = param.Number(
+        default=None,
+        bounds=(0, None),
+        doc="Break a track where consecutive points are further apart than this in the coordinates' units.",
+    )
+
+    track_density = param.Selector(
+        default="segments",
+        objects=["segments", "tracks"],
+        doc="What a count counts: the segments over each pixel, or the tracks crossing it.",
+    )
+
+    track_coordinates = param.Selector(
+        default="cartesian",
+        objects=["cartesian", "mercator"],
+        doc="'mercator' for Web Mercator metres (over hv.Tiles): hover then gives lengths in km on the ground.",
+    )
+
+    _tracks_service = None
+
+    def _tracks_columns(self, element):
+        import datashader_rs as rs
+
+        from .tracks import TrackAggregationService
+
+        xd, yd = element.kdims[:2] if len(element.kdims) >= 2 else element.dimensions()[:2]
+        if self.invert_axes:
+            xd, yd = yd, xd
+        x = np.asarray(element.dimension_values(xd), dtype=float)
+        y = np.asarray(element.dimension_values(yd), dtype=float)
+        ids = element.dimension_values(self.track)
+        time = None if self.track_time is None else element.dimension_values(self.track_time)
+        tracks = rs.Tracks(
+            x,
+            y,
+            ids,
+            time,
+            max_gap=self.max_gap,
+            max_jump=self.max_jump,
+            coordinates=self.track_coordinates,
+        )
+        return tracks, TrackAggregationService, xd, yd
+
+    def _tracks_renderer(self, plot, element):
+        tracks, service_cls, xd, yd = self._tracks_columns(element)
+        style, user = self.style[self.cyclic_index], self._user_style(element)
+        props = self._renderer_style(user, style)
+        color = getattr(self, "by", None) or style.get("color")
+        if isinstance(color, dim):
+            if color.ops:
+                raise ValueError("tracks require a dimension name, not a color transform")
+            color = color.dimension
+        column = element.get_dimension(color) if isinstance(color, str | Dimension) else None
+        name = None if column is None else column.name
+        values, categories = {}, {}
+        if name is not None:
+            data = element.dimension_values(name)
+            if getattr(self, "by", None) or self.agg in ("count_cat", "entropy", "purity") or data.dtype.kind not in "iuf":
+                categories[name] = pd.Categorical(data)
+            else:
+                values[name] = data
+        service = service_cls(tracks, values=values, categories=categories, density=self.track_density)
+        cmap = self._cmap(style)
+        if categories:
+            names = [str(c) for c in service.category_names(name)]
+            props.update(self._category_style(cmap, names, getattr(self, "color_key", None)))
+            props["category"] = name
+            props["max_server_pixels"] = min(4_000_000, 16_000_000 // max(1, len(names)))
+        else:
+            props.update(
+                cmap=self._palette(cmap),
+                agg="mean" if values else "count",
+                values=name if values else None,
+            )
+        self._set_reduction(props)
+        self._tracks_service = service
+        return DatashaderRenderer(
+            aggregation="server", x=xd.name, y=yd.name, selection_policy="mask", **self._range_names(plot), **props
+        )
+
+    def _tracks_place(self, mode):
+        renderer, service = self.handles["aggregate_renderer"], self._tracks_service
+        if mode == "server":
+            renderer.static_aggregate = None
+            service.attach(renderer, **self._server_options())
+            self._watch_session()
+            self._push_over_comm()
+        elif mode == "static" and renderer.static_aggregate is None:
+            renderer._stop_aggregate_requests(service.handle)
+            self._unpush_over_comm()
+            self._warn_once("server", "No live server: zooming will not re-aggregate the initial view.")
+            xr, yr = self.handles["x_range"], self.handles["y_range"]
+            width, height = capped_frame_size(
+                self.frame_width or self.width or 600,
+                self.frame_height or self.height or 400,
+                renderer.max_server_pixels,
+                renderer.max_server_bytes,
+                frame_bytes_per_pixel(renderer.agg, len(renderer.categories or [])),
+            )
+            renderer.static_aggregate = service.handle(
+                dict(
+                    x_range=sorted((xr.start, xr.end)),
+                    y_range=sorted((yr.start, yr.end)),
+                    width=width,
+                    height=height,
+                    agg=renderer.agg,
+                    column=renderer._reduction_column,
+                )
+            )
+
+    def _tracks_init_glyphs(self, plot, element):
+        renderer = self._tracks_renderer(plot, element)
+        plot.renderers.append(renderer)
+        self.handles.update(
+            aggregate_renderer=renderer, glyph_renderer=renderer, glyph=renderer, source=renderer.source, cds=renderer.source
+        )
+        self._legend_label = element.label if self.overlaid else None
+        self._update_legend(plot, renderer)
+        self._tracks_watch_selection(renderer)
+        self._tracks_place(self._placement())
+
+    def _tracks_update_glyphs(self, element, ranges):
+        plot = self.handles["plot"]
+        self._tracks_stop()
+        self._track_legend_items(plot)
+        old = self.handles.pop("glyph_renderer")
+        index = plot.renderers.index(old)
+        self._remove_renderer(plot, old)
+        self.handles.pop("aggregate_renderer", None)
+        for proxy in self.handles.pop("legend_proxies", []):
+            self._remove_renderer(plot, proxy)
+        kept = list(plot.renderers)
+        self._tracks_init_glyphs(plot, element)
+        plot.renderers = [*kept[:index], *plot.renderers[len(kept) :], *kept[index:]]
+
+    def _tracks_stop(self):
+        if self._tracks_service is not None:
+            self.handles["aggregate_renderer"]._stop_aggregate_requests(self._tracks_service.handle)
+            self._tracks_service = None
+
+    def _tracks_tools(self, tools):
+        from .tracks import TRACK_TOOLTIPS
+
+        for i, tool in enumerate(tools):
+            if tool == "box_select" or type(tool) is BoxSelectTool:
+                tools[i] = DatashaderPointPlot._select_tool(DatashaderBoxSelectTool, tool)
+            elif tool == "lasso_select" or type(tool) is LassoSelectTool:
+                tools[i] = DatashaderPointPlot._select_tool(DatashaderLassoSelectTool, tool)
+            elif tool == "tap" or type(tool) is TapTool:
+                tools[i] = DatashaderPointPlot._select_tool(DatashaderTapTool, tool)
+            elif tool == "hover" or type(tool) is HoverTool:
+                tools[i] = DatashaderHoverTool(rows=True, tooltips=TRACK_TOOLTIPS)
+                self.handles.pop("hover", None)
+        return tools
+
+    def _tracks_watch_selection(self, renderer):
+        streams = [s for cb in self.callbacks for s in cb.streams if isinstance(s, Selection1D)]
+        if not streams:
+            return
+        n = len(self._tracks_service)
+
+        def on_selection(attr, old, new):
+            mask = renderer.selection_mask(n)
+            if _SELECTION1D_MASK:
+                selection = {"mask": mask}
+            else:
+                selection = {"index": [] if mask is None else np.flatnonzero(mask).tolist()}
+            for stream in streams:
+                stream.event(**selection)
+
+        renderer.on_change("selection", on_selection)
+
+
+class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
     """A ``PointPlot`` that draws through a ``DatashaderRenderer`` above ``datashade_threshold`` rows.
 
     A categorical ``color`` dimension is aggregated with ``count_cat`` and coloured from ``cmap``,
@@ -516,7 +711,10 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
         return super()._get_range_extents(element, ranges, range_type, xdim, ydim, zdim)
 
     def _mode(self, element):
-        """'scatter', 'client' (the browser aggregates every row) or 'hybrid' (ViewportHybrid)."""
+        """'scatter', 'client' (the browser aggregates every row) or 'hybrid' (ViewportHybrid),
+        or 'tracks' when the rows are drawn as tracks."""
+        if self.track:
+            return "tracks"
         if not self._above_threshold(element, self.datashade_threshold):
             return "scatter"
         if not self._above_server_threshold(element):
@@ -564,6 +762,10 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
     @document.setter
     def document(self, doc):
         PointPlot.document.fset(self, doc)
+        if self.track:
+            if doc is not None and self._tracks_service is not None:
+                self._tracks_place(self._placement())
+            return
         # The plot is built before HoloViews hands it its document, which decides where rows
         # held back while building go. A mode chosen without it (by a session's current
         # document) may not hold for this one: nothing has been sent to a browser yet, so the
@@ -626,6 +828,8 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
 
     def _init_tools(self, element, callbacks=None):
         tools = super()._init_tools(element, callbacks)
+        if self.track:
+            return self._tracks_tools(tools)
         for i, tool in enumerate(tools):
             if tool == "box_select" or type(tool) is BoxSelectTool:
                 tools[i] = self._select_tool(DatashaderBoxSelectTool, tool)
@@ -1091,7 +1295,14 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
             plot.renderers = [*head, *added, *(r for r in kept if r not in before)]
         self.handles["previous_id"] = None
 
+    def _init_glyphs(self, plot, element, ranges, source):
+        if self.track:
+            return self._tracks_init_glyphs(plot, element)
+        return super()._init_glyphs(plot, element, ranges, source)
+
     def _update_glyphs(self, element, ranges, style):
+        if self.track:
+            return self._tracks_update_glyphs(element, ranges)
         self._track_legend_items(self.handles["plot"])
         if self._datashaded is not None and self._mode(element) != self._shown_mode():
             self._swap(element, ranges)
@@ -1149,6 +1360,7 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
             renderer._refresh_if_current()
 
     def _stop_server(self):
+        self._tracks_stop()
         hybrid, self._hybrid = self._hybrid, None
         self._hybrid_source = None
         if hybrid is None:
@@ -1165,6 +1377,8 @@ class DatashaderPointPlot(_DatashaderPlot, PointPlot):
         )
 
     def _comm_models(self):
+        if self.track:
+            return (self.handles.get("aggregate_renderer"),)
         hybrid = self._hybrid
         return () if hybrid is None else (hybrid.renderer, hybrid.renderer.source, hybrid.labels)
 
@@ -1284,7 +1498,7 @@ def _in_pyodide():
     return bool(getattr(state, "_is_pyodide", False))
 
 
-class _ServerGlyphPlot(_DatashaderPlot):
+class _ServerGlyphPlot(_TrackPlot, _DatashaderPlot):
     by = param.String(default=None, doc="Dimension to count by category, including numeric labels.")
 
     color_key = param.ClassSelector(class_=(dict, list), default=None, doc="Colours for the categories of by.")
@@ -1318,13 +1532,19 @@ class _ServerGlyphPlot(_DatashaderPlot):
     @document.setter
     def document(self, doc):
         ElementPlot.document.fset(self, doc)
-        if doc is not None and self._service is not None:
+        if doc is not None and (self._service is not None or self._tracks_service is not None):
             self._place(self._placement())
+
+    def _init_tools(self, element, callbacks=None):
+        tools = super()._init_tools(element, callbacks)
+        return self._tracks_tools(tools) if self.track else tools
 
     def _comm_models(self):
         return (self.handles.get("aggregate_renderer"),)
 
     def _place(self, mode):
+        if self.track:
+            return self._tracks_place(mode)
         renderer = self.handles["aggregate_renderer"]
         if mode == "server":
             renderer.static_aggregate = None
@@ -1405,6 +1625,8 @@ class _ServerGlyphPlot(_DatashaderPlot):
             super()._postprocess_hover(renderer, source)
 
     def _init_glyphs(self, plot, element, ranges, source):
+        if self.track:
+            return self._tracks_init_glyphs(plot, element)
         mode = self._mode(element)
         if mode == "glyph":
             return super()._init_glyphs(plot, element, ranges, source)
@@ -1422,6 +1644,8 @@ class _ServerGlyphPlot(_DatashaderPlot):
         self._place(mode)
 
     def _update_glyphs(self, element, ranges, style):
+        if self.track:
+            return self._tracks_update_glyphs(element, ranges)
         if self._service is None and self._mode(element) == "glyph":
             return super()._update_glyphs(element, ranges, style)
         plot = self.handles["plot"]
@@ -1442,6 +1666,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
         plot.renderers = [*kept[:index], *plot.renderers[len(kept) :], *kept[index:]]
 
     def _stop_server(self):
+        self._tracks_stop()
         if self._service is not None:
             self.handles["aggregate_renderer"]._stop_aggregate_requests(self._service.handle)
             self._service = None

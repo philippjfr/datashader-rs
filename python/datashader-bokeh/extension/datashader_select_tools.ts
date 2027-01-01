@@ -144,8 +144,13 @@ export class DatashaderTapToolView extends TapToolView {
   protected override _select(geometry: PointGeometry, final: boolean, mode: SelectionMode): void {
     super._select(geometry, final, mode)
     for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
-      if (view.model.visible && view.model.selection_policy == "geometry") {
+      if (!view.model.visible) {
+        continue
+      }
+      if (view.model.selection_policy == "geometry") {
         void view.select_tap(geometry, select_mode(mode))
+      } else if (final) {
+        void view.select_tap_rows(geometry, select_mode(mode))
       }
     }
   }
@@ -153,9 +158,7 @@ export class DatashaderTapToolView extends TapToolView {
   override _clear_selection(): void {
     super._clear_selection()
     for (const view of target_views(this.plot_view, this.model.datashader_renderers)) {
-      if (view.model.selection_policy == "geometry") {
-        view.clear_selection()
-      }
+      view.clear_selection()
     }
   }
 }
