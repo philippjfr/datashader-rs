@@ -15,6 +15,7 @@ from bokeh.core.properties import (
     Bool,
     Bytes,
     Color,
+    Datetime,
     Dict,
     Either,
     Enum,
@@ -224,6 +225,19 @@ class DatashaderRenderer(Renderer):
     )
     categories = Nullable(
         List(String), help="Category names in code order; defaults to the sorted labels or max code + 1."
+    )
+    time = Nullable(
+        String,
+        help="Column with the time of each point, for ``time_window`` in client mode: datetimes, "
+        "which Bokeh sends as milliseconds since the epoch, or numbers of milliseconds. Floored to "
+        "whole milliseconds in the browser.",
+    )
+    time_window = Nullable(
+        Tuple(Nullable(Either(Datetime, Float)), Nullable(Either(Datetime, Float))),
+        help="Draw only the points with ``start <= time < end`` (None for an open side), in "
+        "milliseconds since the epoch or as datetimes. The browser re-aggregates its resident points "
+        "on a change; in server mode the aggregate requests carry it as ``time_window`` with "
+        "``time_unit`` 'ms', for ``datashader_rs.AggregationService(time=...)``. See ``time_slider``.",
     )
     agg = Enum(
         "count",
@@ -938,6 +952,17 @@ class DatashaderRenderer(Renderer):
             return None
         width, height = view["width"], view["height"]
         checked = {**view, **mine, "column": self._reduction_column}
+        window = request.get("time_window")
+        if window is not None:
+            if not (
+                isinstance(window, list)
+                and len(window) == 2
+                and all(v is None or (_number(v) and not isinstance(v, bool)) for v in window)
+            ):
+                log.warning("DatashaderRenderer: ignoring an invalid time window %r", window)
+                return None
+            checked["time_window"] = list(window)
+            checked["time_unit"] = "ms"
         ncat = len(mine["categories"] or ())
         # A legend change must be answerable locally, even with many categories.
         summary = request.get("summary") if self.highlight_predicates is None else None
