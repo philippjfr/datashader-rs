@@ -679,7 +679,6 @@ fn time_windows_match_datashader_on_the_filtered_rows() {
                 let check = |out: Output| match out {
                     Output::U32(g) => check_u32(&tag, &g, &want),
                     Output::F64(g) => check_f64(&tag, agg, &g, &want),
-                    _ => panic!("{tag}: unexpected output"),
                 };
                 let v = d.v.as_deref();
                 check(

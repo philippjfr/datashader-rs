@@ -175,7 +175,6 @@ fn time_windows_match_datashader_on_the_filtered_rows() {
         match aggregate_filtered(ctx, pts, r, &canvas, f).unwrap().0.data {
             Output::U32(g) => check_u32(id, &g, &want),
             Output::F64(g) => check_f64(id, agg, &g, &want),
-            _ => panic!("{id}: unexpected output"),
         }
     }
 }
