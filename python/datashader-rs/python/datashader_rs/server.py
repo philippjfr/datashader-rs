@@ -652,6 +652,10 @@ class AggregationService:
     ``codec`` value on a request is ignored.
     """
 
+    #: Whether `normalization` can answer, so the service can back tile mode (`TileService`,
+    #: ``DatashaderRenderer.on_tile_request``).
+    supports_tiles = True
+
     def __init__(
         self,
         x,

@@ -276,6 +276,19 @@ def test_tile_service_cache(ships):
         svc.png(3, 8, 0)
 
 
+def test_parquet_services_have_no_tiles(tmp_path):
+    from datashader_rs import write_parquet
+    from datashader_rs.parquet import ParquetAggregationService
+
+    write_parquet(tmp_path / "p.parquet", np.zeros(4), np.zeros(4), row_group_rows=2)
+    svc = ParquetAggregationService(tmp_path / "p.parquet", coordinates="mercator")
+    assert not svc.supports_tiles
+    with pytest.raises(NotImplementedError):
+        svc.normalization({"level": 3})
+    with pytest.raises(ValueError, match="cannot render tiles"):
+        tiles.TileService(svc)
+
+
 def test_tile_requests_are_checked(ships):
     for bad in [{"tile": [1, 2]}, {"tile": [1, 0, 0], "tile_size": 300}, {"tile": [1, 0, 0], "tile_margin": 65}]:
         with pytest.raises(ValueError):

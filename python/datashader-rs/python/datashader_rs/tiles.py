@@ -285,6 +285,8 @@ class TileService:
             raise ValueError(f"tile_size must be one of {TILE_SIZES}, got {tile_size}")
         if service.coordinates == "cartesian":
             raise ValueError("tiles need a service with coordinates='lnglat' or 'mercator'")
+        if not getattr(service, "supports_tiles", True):
+            raise ValueError(f"{type(service).__name__} cannot render tiles (no shared normalization)")
         self.service = service
         self.tile_size = tile_size
         self.max_zoom = int(max_zoom)

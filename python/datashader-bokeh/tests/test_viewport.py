@@ -169,6 +169,24 @@ def test_a_parquet_file_ships_boxes_with_input_rows(tmp_path):
     assert answers[:2] == answers[2:]
 
 
+def test_a_parquet_file_draws_the_view_in_tile_mode(tmp_path):
+    rs = pytest.importorskip("datashader_rs")
+    data = make(5_000, seed=4)
+    rs.write_parquet(
+        tmp_path / "p.parquet", data["x"], data["y"], {"v": data["v"], "cat": data["cat"]}, row_group_rows=512
+    )
+    r = renderer(agg="count")
+    r.tile_mode = True
+    h = ViewportHybrid(r, tmp_path / "p.parquet", preview_frames=False)
+    # No tile normalization over row groups: the browser is not told tiles are answered.
+    assert not r.tile_server
+    with pytest.raises(NotImplementedError):
+        h.service.normalization({"level": 3})
+    with pytest.raises(ValueError, match="cannot answer tile requests"):
+        r.on_tile_request(h.service)
+    h.close()
+
+
 def test_a_parquet_file_must_match_the_renderer(tmp_path):
     rs = pytest.importorskip("datashader_rs")
     data = make()

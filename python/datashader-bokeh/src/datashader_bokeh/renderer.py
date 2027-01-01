@@ -920,6 +920,8 @@ class DatashaderRenderer(Renderer):
         normalization is set as ``tile_normalization`` (``{"id", "level", "cells", "span",
         "eq"}``), before the tiles; an invalid request gets ``{"id", "error"}`` there instead.
         """
+        if not getattr(service, "supports_tiles", True):
+            raise ValueError(f"{type(service).__name__} cannot answer tile requests (no shared normalization)")
         self._tile_service = service
         self.tile_server = True
         if not getattr(self, "_tile_watching", False):
