@@ -2,7 +2,7 @@
 //! `datashader_rs.tracks` converts pandas, datetime and categorical columns and projects
 //! longitudes and latitudes before building it.
 
-use datashader_core::index::{Circle, Polygon, Rect};
+use datashader_core::index::{Circle, Rect};
 use datashader_core::selection as core_sel;
 use datashader_core::tracks::{
     count_tracks, SegmentRegion, TrackIds, TrackOptions, TrackSummary, TrackTimes, Tracks,
@@ -13,7 +13,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::index::{contiguous_pair, rings, with_xy, Coords};
+use crate::index::{contiguous_pair, parse_polygon, with_xy, Coords};
 use crate::selection::Selection;
 use crate::{canvas, grid_to_numpy, reduction, value_error};
 
@@ -242,9 +242,7 @@ impl _Tracks {
         polygon: &Bound<'_, PyAny>,
         parallel: bool,
     ) -> PyResult<Selection> {
-        let mut rs = Vec::new();
-        rings(polygon, 0, &mut rs)?;
-        let poly = Polygon::from_rings(rs).map_err(value_error)?;
+        let poly = parse_polygon(polygon)?;
         self.region(py, &poly, parallel)
     }
 

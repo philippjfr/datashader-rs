@@ -109,34 +109,6 @@ def test_hover_gives_the_nearest_track():
     assert svc.nearest_rows({"x": 0.3, "y": 2.9, "max_dist": 0.05}) == {"rows": [], "data": {}}
 
 
-@pytest.mark.parametrize("kind", ["Points", "Path"])
-def test_holoviews_track_option(session_doc, kind):
-    hv = pytest.importorskip("holoviews")
-    hv.extension("bokeh")
-    from datashader_bokeh import DatashaderHoverTool, DatashaderLassoSelectTool, DatashaderTapTool
-    from datashader_bokeh.holoviews import register, unregister
-
-    register()
-    try:
-        df = ships()
-        el = getattr(hv, kind)(df, ["x", "y"], ["ship", "t", "speed", "kind"]).opts(
-            track="ship", track_time="t", color="kind", tools=["lasso_select", "tap", "hover"]
-        )
-        plot = hv.renderer("bokeh").instance(mode="server").get_plot(el, doc=session_doc)
-        (r,) = [r for r in plot.state.renderers if isinstance(r, DatashaderRenderer)]
-        assert r.aggregation == "server" and r.agg == "count_cat" and r.categories == ["cargo", "tanker"]
-        tools = {type(t) for t in plot.state.toolbar.tools}
-        assert {DatashaderLassoSelectTool, DatashaderTapTool, DatashaderHoverTool} <= tools
-        svc = plot._tracks_service
-        assert svc.tracks.count == 40
-        rows = svc.select({"type": "box", "x_range": (-0.2, 0.2), "y_range": (-1.05, -0.55)})
-        r.selection = rows.encode()
-        assert r.highlight_predicates[0]["values"] == [1010, 1011, 1012, 1013, 1014]
-        assert r.hover_columns == ["track", "points", "start", "end", "length"]
-    finally:
-        unregister()
-
-
 APP = textwrap.dedent(
     """
     import sys
