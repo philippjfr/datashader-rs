@@ -114,3 +114,37 @@ def test_aggregate_draws_over_tiles_that_load_late(browser, built):
     finally:
         release.set()
         page.close()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_tile_mode_over_hv_tiles(browser, dsh, tile_server, pages_dir, backend):
+    """Points over hv.Tiles with tile_mode=True draw whole cached tiles, aligned with the map's."""
+    url, release = tile_server
+    release.set()
+    rng = np.random.default_rng(5)
+    r, t = RADIUS * np.sqrt(rng.random(N)), rng.random(N) * 2 * np.pi
+    df = pd.DataFrame({"x": r * np.cos(t), "y": r * np.sin(t)})
+    lim = (-3 * RADIUS, 3 * RADIUS)
+    el = (
+        hv.Tiles(url + "/tiles/{Z}/{X}/{Y}.png")
+        * hv.Points(df, ["x", "y"]).opts(cmap=["#ff0000", "#ff0000"], tile_mode=True, tile_size=256)
+    ).opts(width=600, height=600, xlim=lim, ylim=lim, show_grid=False)
+    name = f"holoviews_tile_mode_{backend}.html"
+    renderer = render_holoviews_page(dsh, el, backend, name, pages_dir)
+    assert renderer.tile_mode and renderer.tile_size == 256 and renderer.align_to_map == "auto"
+    page = open_page(browser, f"{url}/{name}", wait_frame=False)
+    try:
+        page.wait_for_function(
+            """() => { const {r} = window.__ds(), l = r.tile_layer
+              return l != null && l.list.length > 0 && l.complete && r.stats.tiles?.drawn == l.list.length }""",
+            timeout=30000,
+        )
+        s = page.evaluate("() => window.__ds().r.stats.tiles")
+        assert s["drawn"] == s["visible"] > 0 and s["errors"] == 0
+        arr, geo = grab_frame(page)
+        inside, _ = regions(geo, arr.shape[:2])
+        assert (arr[inside][:, 0] > TILE_RGB[0] + 20).mean() > 0.99
+        errors = [e for e in page.errors if not e.startswith("Failed to load resource")]
+        assert not errors, errors
+    finally:
+        page.close()

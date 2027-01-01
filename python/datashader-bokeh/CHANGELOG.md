@@ -16,6 +16,7 @@
 - Sampled curves now pass object columns as lists, so missing categories stay missing (`NaN`) like a plain `hv.Curve` instead of rendering as the string `'nan'`.
 - Programmatic selections and `within` predicates take GeoJSON `Polygon` and `MultiPolygon` geometries with holes and `Circle` shapes, in client and server mode, and a `Circle` can have a great-circle radius in metres (`"units": "meters"`, with `"projection": "mercator"` for Web Mercator plots).
 - Client-side selections and hover row queries recover after a transient `datashader-wasm` load failure instead of failing for the rest of the page.
+- Basemaps: over a `WMTSTileSource` or `hv.Tiles` with Web Mercator axes, `DatashaderRenderer` snaps its image to the basemap's pixel grid (`align_to_map="auto"`, the default; `False` turns it off). `tile_mode=True` (with `tile_size` 256 or 512) draws whole XYZ tiles, cached in the browser per tile, aggregation, time window and colormap, in client mode and in server mode, where `renderer.on_tile_request(service)` answers batches of tile requests from a `datashader_rs.AggregationService` (`ViewportHybrid` registers it). In HoloViews, `DatashaderPointPlot` takes `align_to_map`, `tile_mode` and `tile_size`.
 
 ## 0.3.0 (2026-12-30)
 

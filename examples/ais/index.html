@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Synthetic AIS traffic: DatashaderLayer in tile mode on MapLibre</title>
+  <!--
+    About 1e7 synthetic AIS reports (examples/ais/ais.py, no real data) datashaded in the
+    browser as whole map tiles on a MapLibre basemap, through deck.gl's MapboxOverlay. Write the
+    data and build the bundle first, then serve the repository root:
+      python examples/ais/ais.py            (writes examples/ais/data)
+      cd js/datashader-js && npm run build
+      python -m http.server 8000            (open /examples/ais/index.html)
+    ?ds=<url> loads another bundle (for example a release from cdn.holoviz.org),
+    ?backend=<auto|webgpu|wasm|cpu> picks the density layer's backend, ?tiles=0 draws the view
+    instead of tiles.
+  -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/deck.gl@9.4.2/dist.min.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; background: #0b0d12; color: #e6e9ef; }
+    #map { position: absolute; inset: 0 0 64px 0; }
+    #panel {
+      position: absolute; top: 10px; left: 10px; z-index: 1; padding: 10px 12px; width: 300px;
+      background: rgba(14, 16, 22, 0.88); border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+    }
+    #panel h1 { font-size: 14px; margin: 0 0 6px; }
+    .legend span { margin-right: 8px; white-space: nowrap; }
+    .row { display: flex; gap: 6px; margin: 8px 0; align-items: center; }
+    button { font: inherit; background: #1d2230; color: #e6e9ef; border: 1px solid #343b4f; border-radius: 4px; padding: 3px 8px; }
+    button[aria-pressed="true"] { background: #4c8bf5; border-color: #4c8bf5; }
+    #status, .hint { color: #8a94a6; white-space: pre-line; }
+    #ships { max-height: 32vh; overflow: auto; margin-top: 6px; }
+    #ships table { border-collapse: collapse; width: 100%; font-size: 12px; }
+    #ships td, #ships th { padding: 1px 4px; text-align: left; }
+    #timeline {
+      position: absolute; left: 0; right: 0; bottom: 0; height: 64px; display: flex; gap: 10px;
+      align-items: center; padding: 0 16px; box-sizing: border-box; background: #0e1016;
+    }
+    #timeline input[type=range] { flex: 1; }
+    #when { width: 260px; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel">
+    <h1>Synthetic AIS traffic</h1>
+    <div class="legend" id="legend"></div>
+    <div class="row" role="group" aria-label="Tool">
+      <button data-tool="" aria-pressed="true">Pan</button>
+      <button data-tool="lasso" aria-pressed="false">Lasso</button>
+      <button id="clear">Clear</button>
+    </div>
+    <div class="hint">Lasso an area to draw the tracks of the ships that crossed it in the time window.</div>
+    <div id="status">Loading...</div>
+    <div id="ships"></div>
+  </div>
+  <div id="timeline">
+    <button id="play" aria-pressed="false">Play</button>
+    <select id="width">
+      <option value="6">6 hours</option>
+      <option value="24">1 day</option>
+      <option value="72">3 days</option>
+      <option value="0" selected>All</option>
+    </select>
+    <input id="start" type="range" min="0" value="0" step="1">
+    <span id="when"></span>
+  </div>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const backend = params.get("backend") ?? "auto";
+    const tileMode = params.get("tiles") !== "0";
+    const dsUrl = params.get("ds") ?? "../../js/datashader-js/dist/datashader-deckgl-wasm.min.mjs";
+    const { createDatashaderLayer } = await import(new URL(dsUrl, location.href).href);
+    const DatashaderLayer = createDatashaderLayer(deck);
+    const status = document.getElementById("status");
+    const HOUR = 3_600_000;
+    // Tracks are drawn for at most this many of the selected ships.
+    const MAX_TRACKS = 150;
+
+    const load = async (name, Type) => new Type(await (await fetch(new URL(`data/${name}`, location.href))).arrayBuffer());
+    const meta = await (await fetch(new URL("data/meta.json", location.href))).json();
+    const [lon, lat, time, type, mmsi] = await Promise.all([
+      load("lon.f32", Float32Array), load("lat.f32", Float32Array), load("time.f64", Float64Array),
+      load("type.u8", Uint8Array), load("mmsi.u32", Uint32Array),
+    ]);
+    const n = lon.length;
+    document.getElementById("legend").innerHTML = meta.types
+      .map((t, i) => `<span><span style="color:${meta.colors[i]}">&#9679;</span> ${t}</span>`).join("");
+
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+      center: [4.2, 54.6],
+      zoom: 5.2,
+      maxZoom: 22,
+      attributionControl: { compact: true },
+    });
+    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    await map.once("load");
+    const beforeId = map.getStyle().layers.find((l) => l.type === "symbol")?.id;
+
+    let window_ = null;
+    let selection = null;
+    let trackData = null;
+
+    const density = {
+      id: "density",
+      data: { lon, lat, type, time },
+      x: "lon",
+      y: "lat",
+      category: "type",
+      categories: meta.types,
+      agg: "count_cat",
+      color_key: meta.colors,
+      min_alpha: 70,
+      how: "eq_hist",
+      time: "time",
+      tileMode,
+      backend,
+      beforeId,
+      selectionTool: null,
+      // The lasso picks the ships whose tracks are drawn; the density stays as it is.
+      show_selection: false,
+      onSelect: (sel) => {
+        selection = sel;
+        showSelection();
+      },
+      onError: (error) => {
+        status.textContent = `Error: ${error.message ?? error}`;
+      },
+    };
+
+    const overlay = new deck.MapboxOverlay({ interleaved: true, layers: [] });
+    map.addControl(overlay);
+
+    function layers() {
+      const out = [new DatashaderLayer({ ...density, timeWindow: window_ })];
+      if (trackData != null) {
+        out.push(new DatashaderLayer({
+          id: "tracks", data: trackData, x: "lon", y: "lat", track: "mmsi", time: "time", maxGap: 2 * HOUR,
+          maxJump: 60_000, backend: "wasm", cmap: ["#5fd3ff", "#ffffff"], how: "eq_hist", spread: 0, dynspread: false,
+          beforeId, tileMode: false,
+        }));
+      }
+      if (selection?.geometry?.type === "polygon") {
+        out.push(new deck.PolygonLayer({
+          id: "outline", data: [{ polygon: selection.geometry.polygon }], getPolygon: (d) => d.polygon,
+          filled: true, getFillColor: [255, 255, 255, 18], stroked: true, getLineColor: [255, 255, 255, 200],
+          lineWidthUnits: "pixels", getLineWidth: 1.5, beforeId,
+        }));
+      }
+      return out;
+    }
+    const redraw = () => overlay.setProps({ layers: layers() });
+
+    // The ships with a report in the selection and the time window, and all their reports.
+    function showSelection() {
+      const shipsDiv = document.getElementById("ships");
+      if (selection == null || selection.selection == null) {
+        trackData = null;
+        shipsDiv.innerHTML = "";
+        report();
+        redraw();
+        return;
+      }
+      const rows = selection.indices();
+      const [t0, t1] = window_ ?? [-Infinity, Infinity];
+      const picked = new Map();
+      let inWindow = 0;
+      for (const i of rows) {
+        if (time[i] < t0 || time[i] >= t1) continue;
+        inWindow++;
+        const s = picked.get(mmsi[i]);
+        if (s == null) picked.set(mmsi[i], { type: type[i], reports: 1 });
+        else s.reports++;
+      }
+      const chosen = new Set([...picked.keys()].sort((a, b) => a - b).slice(0, MAX_TRACKS));
+      let m = 0;
+      for (let i = 0; i < n; i++) if (chosen.has(mmsi[i])) m++;
+      const sub = { lon: new Float32Array(m), lat: new Float32Array(m), time: new Float64Array(m), mmsi: new Uint32Array(m) };
+      for (let i = 0, j = 0; i < n; i++) {
+        if (!chosen.has(mmsi[i])) continue;
+        sub.lon[j] = lon[i]; sub.lat[j] = lat[i]; sub.time[j] = time[i]; sub.mmsi[j] = mmsi[i];
+        j++;
+      }
+      trackData = m > 0 ? sub : null;
+      const counts = meta.types.map((t, k) => [t, [...picked.values()].filter((s) => s.type === k).length]).filter(([, c]) => c);
+      const list = [...picked.entries()].sort((a, b) => a[0] - b[0]).slice(0, 200);
+      shipsDiv.innerHTML = `<b>${picked.size.toLocaleString()} ships</b>, ${inWindow.toLocaleString()} reports in the area<br>` +
+        counts.map(([t, c]) => `${c} ${t.toLowerCase()}`).join(", ") +
+        (picked.size > MAX_TRACKS ? `<br><span class="hint">Tracks of the first ${MAX_TRACKS} drawn.</span>` : "") +
+        `<table><tr><th>MMSI</th><th>Type</th><th>Reports</th></tr>${list.map(([id, s]) =>
+          `<tr><td>${id}</td><td style="color:${meta.colors[s.type]}">${meta.types[s.type]}</td><td>${s.reports}</td></tr>`).join("")}</table>`;
+      report();
+      redraw();
+    }
+
+    function report() {
+      const stats = overlay._deck?.layerManager?.getLayers().find((l) => l.id === "density")?.getStats?.();
+      const lines = [`${n.toLocaleString()} reports of ${meta.ships.toLocaleString()} ships`];
+      if (stats?.tiles) {
+        const t = stats.tiles;
+        lines.push(`zoom ${t.zoom} tiles: ${t.visible} visible, ${t.cached} cached, ${t.renders} rendered`);
+      }
+      status.textContent = lines.join("\n");
+    }
+    setInterval(report, 500);
+
+    // Timeline: a window of `width` hours starting at the slider's hour.
+    const startInput = document.getElementById("start");
+    const widthInput = document.getElementById("width");
+    const when = document.getElementById("when");
+    const hours = (meta.end - meta.start) / HOUR;
+    const fmt = (ms) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+    function setWindow() {
+      const width = Number(widthInput.value);
+      startInput.disabled = width === 0;
+      startInput.max = String(Math.max(0, hours - width));
+      if (width === 0) {
+        window_ = null;
+        when.textContent = `${fmt(meta.start)} to ${fmt(meta.end)}`;
+      } else {
+        const a = meta.start + Number(startInput.value) * HOUR;
+        window_ = [a, a + width * HOUR];
+        when.textContent = `${fmt(window_[0])} to ${fmt(window_[1])}`;
+      }
+      if (selection != null) showSelection();
+      else redraw();
+    }
+    startInput.addEventListener("input", setWindow);
+    widthInput.addEventListener("change", setWindow);
+    let timer = null;
+    document.getElementById("play").addEventListener("click", (e) => {
+      const on = e.target.getAttribute("aria-pressed") !== "true";
+      e.target.setAttribute("aria-pressed", String(on));
+      e.target.textContent = on ? "Pause" : "Play";
+      clearInterval(timer);
+      if (on) {
+        if (widthInput.value === "0") widthInput.value = "24";
+        timer = setInterval(() => {
+          const next = Number(startInput.value) + 2;
+          startInput.value = String(next > Number(startInput.max) ? 0 : next);
+          setWindow();
+        }, 300);
+      }
+    });
+
+    for (const button of document.querySelectorAll("[data-tool]")) {
+      button.addEventListener("click", () => {
+        for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(b === button));
+        density.selectionTool = button.dataset.tool || null;
+        redraw();
+      });
+    }
+    document.getElementById("clear").addEventListener("click", () => {
+      overlay._deck?.layerManager?.getLayers().find((l) => l.id === "density")?.clearSelection?.();
+    });
+    setWindow();
+  </script>
+</body>
+</html>

@@ -765,6 +765,16 @@ class ParquetAggregationService(AggregationService):
         self._category_names = {n: len(p.categories(n)) for n in p.names if p.dtype(n) == "dictionary"}
         self._index = RowGroupIndex(p)
 
+    # A normalization bins every point of the file at the level in one sparse pass, which a
+    # batch of row groups at a time cannot do without holding every occupied cell.
+    supports_tiles = False
+
+    def normalization(self, request: Mapping[str, Any]):
+        raise NotImplementedError(
+            "tile normalizations are not available for a Parquet-backed service; "
+            "draw the view instead of tiles (tile_mode=False)"
+        )
+
     def __len__(self) -> int:
         return len(self.points)
 

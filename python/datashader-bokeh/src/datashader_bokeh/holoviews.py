@@ -177,6 +177,14 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
 
     threshold = param.Number(default=0.5, bounds=(0, 1), doc="dynspread threshold.")
 
+    align_to_map = param.Selector(
+        default="auto",
+        objects=["auto", True, False],
+        doc="""
+        Snap the aggregated view to a Web Mercator basemap's pixel grid (DatashaderRenderer.align_to_map):
+        'auto' when the plot is overlaid on hv.Tiles.""",
+    )
+
     def __init__(self, *args, **params):
         self._warned = set()
         self._legend_items = []
@@ -231,7 +239,11 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
             "dynspread": self.dynspread,
             "max_px": self.max_px,
             "threshold": self.threshold,
+            "align_to_map": self.align_to_map,
         }
+        if getattr(self, "tile_mode", False):
+            props["tile_mode"] = True
+            props["tile_size"] = self.tile_size
         if "alpha" in user and isinstance(style.get("alpha"), int | float):
             props["alpha"] = round(255 * float(style["alpha"]))
             # Below min_alpha the density ramp would run backwards: shade such a layer flat.
@@ -657,6 +669,20 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         which reads only the row groups each view meets, and Selection1D streams get rows of the
         data the file was written from. The key dimensions are the file's coordinates and the
         color dimension one of its columns, with the file's categories.""",
+    )
+
+    tile_mode = param.Boolean(
+        default=False,
+        doc="""
+        Over hv.Tiles, draw whole XYZ tiles, cached per tile and shaded with one normalization per
+        zoom, so that panning and zooming back redraw cached tiles (DatashaderRenderer.tile_mode).
+        In a server session the tiles are aggregated by the ViewportHybrid's service.""",
+    )
+
+    tile_size = param.Selector(
+        default=None,
+        objects=[None, 256, 512],
+        doc="Tile size in device pixels in tile mode; None picks by pixel ratio.",
     )
 
     points_threshold = param.Integer(

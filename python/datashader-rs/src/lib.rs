@@ -24,6 +24,7 @@ mod raster;
 mod selection;
 mod server;
 mod stats;
+mod tiles;
 mod time;
 mod tracks;
 
@@ -48,7 +49,7 @@ fn canvas(x_range: (f64, f64), y_range: (f64, f64), w: usize, h: usize) -> PyRes
     Canvas::new(x_range, y_range, w, h).map_err(value_error)
 }
 
-fn reduction(name: &str) -> PyResult<Reduction> {
+pub(crate) fn reduction(name: &str) -> PyResult<Reduction> {
     name.parse().map_err(value_error)
 }
 
@@ -411,6 +412,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;
     stats::register(m)?;
+    let tiles_mod = PyModule::new(m.py(), "_tiles")?;
+    tiles::register(&tiles_mod)?;
+    m.add_submodule(&tiles_mod)?;
     time::register(m)?;
     labels::register(m)?;
     let tf = PyModule::new(m.py(), "_tf")?;

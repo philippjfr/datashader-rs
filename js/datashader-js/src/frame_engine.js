@@ -10,6 +10,7 @@ import { PLANES, asBytes, readCpuCell } from './aggregate_wire.js';
 import { parseHexRgb } from './gpu_spread.js';
 import { Selection } from './selection.js';
 import { uploadTracks } from './tracks.js';
+import { normalization as tileNormalization } from './tiles.js';
 
 export { parseHexRgb };
 
@@ -243,6 +244,8 @@ function frameBytesPerPixel(agg, ncat, summary) {
 }
 
 const COUNTED = new Set(['count', 'count_cat', 'color_sum', 'predominance', 'entropy_count']);
+/** Reductions tile mode draws. */
+export const TILE_AGGS = new Set(['count', 'sum', 'mean', 'min', 'max', 'count_cat']);
 
 function rgbToHex(r, g, b) {
   return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
@@ -384,6 +387,11 @@ export class FrameEngine {
     this.fallback = null;
     this.fallbackPending = false;
     this.destroyed = false;
+    // Tile mode draws tiles instead: no frames for the view, no requests.
+    this.paused = false;
+    this.sourceSeq = 0;
+    // The kept rows of the time window as a function of the row, for tile normalizations.
+    this.windowRows = null;
     // Bumped by whatever drops the points or aggregates a render may be using (new data, another
     // backend or source, a device loss), so the render drops what it was making.
     this.epoch = 0;
@@ -443,6 +451,7 @@ export class FrameEngine {
   setSource(source) {
     if (source === this.source) return;
     this.source = source ?? null;
+    this.sourceSeq++;
     this.epoch++;
     if (this.source != null) this.dropIndex();
     this.selectId++;
@@ -482,9 +491,134 @@ export class FrameEngine {
   }
 
   update() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.paused) return;
     if (this.server) this.updateServer();
     this.schedule();
+  }
+
+  /** Stops (true) or resumes drawing frames of the view, as tile mode needs. */
+  setPaused(paused) {
+    if (paused === this.paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.cancelRequest();
+      this.requestKey = null;
+    } else {
+      this.lastKey = null;
+      this.update();
+    }
+  }
+
+  // ---------------------------------------------------------------- tiles
+
+  /** Why tile mode cannot draw the current data and options, or null. */
+  tileProblem() {
+    if (!TILE_AGGS.has(this.opts.agg)) return `tile mode draws ${[...TILE_AGGS].join(', ')}, not '${this.opts.agg}'`;
+    if (this.opts.shading != null && this.opts.shading !== 'mix') return `shading '${this.opts.shading}' is not supported in tile mode`;
+    if (!this.server && this.data?.track != null) return 'tile mode draws points, not tracks';
+    if (!this.server && this.data?.coordinates === 'cartesian') return "tile mode needs 'lnglat' or 'mercator' coordinates";
+    return null;
+  }
+
+  /** The aggregation key of tiles: data or source, reduction, columns and time window. */
+  tileKey(tileSize) {
+    const o = this.opts;
+    const from = this.server ? ['server', this.sourceSeq] : ['client', this.dataGen, this.backend];
+    return JSON.stringify([from, o.agg, o.values ?? null, o.category ?? null, o.categories ?? null, this.timeKey, tileSize]);
+  }
+
+  /**
+   * The aggregate of one tile's grid (a tiles.js MapGrid) on the CPU: made here from the
+   * resident points, or asked of the aggregateSource as `{tile, tile_size, tile_margin, ...}`.
+   * @param {{z: number, x: number, y: number, grid: any, margin: number}} tile
+   * @param {number} tileSize
+   */
+  async tileAggregate({ z, x, y, grid, margin }, tileSize) {
+    const o = this.opts;
+    if (this.server) {
+      const request = {
+        id: this.nextId++,
+        tile: [z, x, y],
+        tile_size: tileSize,
+        tile_margin: margin,
+        agg: o.agg,
+        values: o.values ?? null,
+        category: o.category ?? null,
+        categories: o.categories ?? null,
+        codecs: ['deflate'],
+        ...this.windowRequest(),
+      };
+      this.stats.requests++;
+      const buf = await this.source.request(request);
+      this.stats.responses++;
+      const agg = await ds.aggregateFromWire(buf, { worker: true });
+      if (agg.width !== grid.width || agg.height !== grid.height) {
+        throw new Error(`DatashaderLayer: tile ${z}/${x}/${y} came back ${agg.width}x${agg.height}, expected ${grid.width}x${grid.height}`);
+      }
+      return agg;
+    }
+    const points = await this.ensurePoints();
+    const canvas = this.clientCanvas({ xRange: grid.xRange, yRange: grid.yRange }, [grid.width, grid.height]);
+    const agg = await canvas.points(points, null, { agg: o.agg, timeWindow: this.timeWindow });
+    this.stats.aggregations++;
+    if (agg.data == null) await agg.read();
+    return agg;
+  }
+
+  // time_window and time_unit of a request for the current window.
+  windowRequest() {
+    if (this.timeWindow == null) return {};
+    const { start, end, unit } = this.timeWindow;
+    const bound = (v) => (v == null ? null : -MAX_SAFE <= v && v <= MAX_SAFE ? Number(v) : String(v));
+    return { time_window: [bound(start), bound(end)], time_unit: unit };
+  }
+
+  /**
+   * The normalization of every tile of grid `level` (see tiles.js `normalization`): computed
+   * here over the resident rows (those of the time window), or asked of the aggregateSource's
+   * `normalization({level, agg, reduction, values, column, category, time_window, time_unit})`.
+   * @param {number} level
+   */
+  async tileNormalization(level) {
+    const o = this.opts;
+    const reduction = o.agg === 'count_cat' ? 'count' : o.agg;
+    if (this.server) {
+      if (typeof this.source.normalization !== 'function') {
+        throw new Error('DatashaderLayer: tile mode with an aggregateSource needs its normalization() method');
+      }
+      return this.source.normalization({
+        level, agg: o.agg, reduction, values: o.values ?? null, column: o.values ?? null, category: o.category ?? null,
+        ...this.windowRequest(),
+      });
+    }
+    const data = /** @type {any} */ (this.data);
+    if (data == null) return { level, cells: 0, span: null, eq: null };
+    return tileNormalization(data.x, data.y, data.values, reduction, level, this.windowKeep());
+  }
+
+  // Whether each row is inside the time window, comparing the int64 times as word pairs.
+  windowKeep() {
+    const data = /** @type {any} */ (this.data);
+    if (this.timeWindow == null || data?.times == null) return null;
+    const key = `${this.dataGen}|${this.timeKey}`;
+    if (this.windowRows?.key === key) return this.windowRows.keep;
+    const unit = data.timeUnit ?? 'ms';
+    const bounds = ds.windowBounds(this.timeWindow, unit);
+    let keep;
+    if (bounds == null) {
+      keep = () => false;
+    } else {
+      const times = ds.toTimes(data.times, unit);
+      const words = new Int32Array(times.buffer, times.byteOffset, times.length * 2);
+      const split = (v) => [Number(BigInt.asIntN(32, v >> 32n)), Number(BigInt.asUintN(32, v))];
+      const [lh, ll] = split(bounds[0]), [hh, hl] = split(bounds[1]);
+      keep = (i) => {
+        const h = words[2 * i + 1], l = words[2 * i] >>> 0;
+        return (h > lh || (h === lh && l >= ll)) && (h < hh || (h === hh && l <= hl));
+      };
+    }
+    this.windowRows = { key, keep };
+    return keep;
   }
 
   // ---------------------------------------------------------------- shading options
@@ -575,7 +709,7 @@ export class FrameEngine {
   }
 
   async renderOnce() {
-    if (this.destroyed || (this.server ? this.serverAggs == null : this.view == null || this.data == null)) return;
+    if (this.destroyed || this.paused || (this.server ? this.serverAggs == null : this.view == null || this.data == null)) return;
     const key = this.frameKey();
     if (key === this.lastKey) return;
     const viewAt = this.viewAt;

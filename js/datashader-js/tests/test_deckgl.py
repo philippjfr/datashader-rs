@@ -145,14 +145,17 @@ def backend(request, page):
 
 
 def make_deck(page, layer="{}", view=VIEW):
-    """A Deck with one DatashaderLayer 'ds' over the test points; `layer` is a JS object literal."""
+    """A Deck with one DatashaderLayer 'ds' over the test points; `layer` is a JS object literal.
+
+    The frame covers exactly the view (alignToMap off) unless `layer` turns alignment on, as
+    test_deckgl_tiles.py does."""
     page.evaluate(
         f"""async () => {{
           window.hovered = [];
           window.selected = [];
           window.layerProps = {{
             id: 'ds', data: {{lng: D.lng, lat: D.lat, v: D.v, cat: D.cat}}, x: 'lng', y: 'lat',
-            onSelect: (s) => selected.push(s), ...{layer}
+            alignToMap: false, onSelect: (s) => selected.push(s), ...{layer}
           }};
           await T.createDeck({{viewState: {json.dumps(view)}, layers: [new T.DatashaderLayer(layerProps)],
             getTooltip: (info) => {{ if (info.object) hovered.push(info.object); return null; }}}});
@@ -433,8 +436,8 @@ def test_json_converter(page):
     )
     s = stats(page)
     assert s["frames"] >= 1 and s["uploads"] == 1
-    img = np.asarray(page.evaluate("() => Array.from(T.readFrameImage(dk).data)")).reshape(H, W, 4)
-    assert (img[..., 3] > 0).sum() >= 2
+    img = np.asarray(page.evaluate("() => Array.from(T.readFrameImage(dk).data)")).reshape(-1, 4)
+    assert (img[:, 3] > 0).sum() >= 2
 
 
 def test_binary_attributes_and_positions(page):

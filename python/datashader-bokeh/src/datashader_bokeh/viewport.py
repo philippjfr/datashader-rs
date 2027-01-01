@@ -390,6 +390,9 @@ class ViewportHybrid:
         if serve_rows is None:
             serve_rows = service is not None and index is None
         self._serves_rows = bool(serve_rows and service is not None)
+        # Without tile support the browser is never told tiles are answered, and draws the view.
+        if service is not None and getattr(service, "supports_tiles", True):
+            renderer.on_tile_request(service)
         if self._serves_rows:
             renderer.on_selection_request(service.select)
             renderer.on_hover_request(service.nearest_rows, cells=service.cell_counts)
@@ -452,6 +455,9 @@ class ViewportHybrid:
             r._selection_callback = None
             r._hover_callback = None
             r._cells_callback = None
+        if self.service is not None and getattr(r, "_tile_service", None) is self.service:
+            r._tile_service = None
+            r.tile_server = False
         self._stream = None
         self._pending = None
         self.region = None

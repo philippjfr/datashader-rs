@@ -237,6 +237,22 @@ service.aggregate(
 
 Bounds are rounded up to the column's unit with exact integer arithmetic, so `after(a)` and `before(b)` together equal `between(a, b)` and the selection is the same on every backend; NaT is in no window. A sorted column is windowed by binary search. `gpu.Points(x, y, times=df["t"])` keeps the times on the GPU and `aggregate(..., time_window=(start, end))` filters there. See [docs/notes/time-windows.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/time-windows.md).
 
+## Map tiles
+
+`datashader_rs.tiles.TileService` renders XYZ tiles of an `AggregationService` over Web Mercator points, as PNG or as aggregates in the wire format for a browser to shade, and keeps them in an LRU cache keyed by the tile, the aggregation, the time window and the colormap:
+
+```python
+from datashader_rs import AggregationService
+from datashader_rs.tiles import TileService
+
+service = AggregationService(lon, lat, {"type": kinds}, coordinates="lnglat", time=t)
+tiles = TileService(service, reduction="count", how="eq_hist", cmap="fire")
+png = tiles.png(12, 2102, 1346)
+extra_patterns = [tiles.handler("/tiles")]  # /tiles/{z}/{x}/{y}.png for Bokeh or Panel
+```
+
+Every tile of a zoom level shades with the same span and equalized histogram (`tiles.normalization`, computed once per level, aggregation and time window), so tiles join without seams. `AggregationService.handle` also answers `{"tile": [z, x, y], "tile_size": 256}` requests and `AggregationService.normalization` the normalization of a level, which is what datashader-bokeh's and datashader-js's tile modes ask for. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
+
 ## Shading and spreading
 
 ```python
