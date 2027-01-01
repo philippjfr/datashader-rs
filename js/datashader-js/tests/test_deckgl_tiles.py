@@ -12,21 +12,11 @@ import json
 import numpy as np
 import pytest
 
-from test_deckgl import (  # noqa: F401 (fixtures)
-    H,
-    VIEW,
-    W,
-    _import_datashader_rs,
-    backend,
-    deck_bundle,
-    fake_source,
-    load_wasm,
-    make_deck,
-    page,
-    points,
-    set_layer,
-    stats,
-)
+import test_deckgl as base
+from test_deckgl import VIEW, H, W, _import_datashader_rs, fake_source, load_wasm, make_deck, stats
+
+# The deck.gl page and its fixtures.
+page, backend, deck_bundle, points = base.page, base.backend, base.deck_bundle, base.points
 
 WORLD = 2 * np.pi * 6378137
 TILE_VIEW = {"longitude": -73.95, "latitude": 40.74, "zoom": 11}
