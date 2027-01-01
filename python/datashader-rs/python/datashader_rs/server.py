@@ -92,7 +92,10 @@ def register_backend(name: str, fn: Backend, *, summary: bool = False, color_sum
     with contiguous float32 or float64 columns and int32 codes) and returns the aggregate as
     a numpy array: uint32 for count and count_cat, float with NaN for empty cells otherwise.
     When ``origin`` is not None, ``x`` and ``y`` are float32 offsets from it and the backend
-    bins with datashader.js's float32 rule. With ``summary=True`` it also builds the
+    bins with datashader.js's float32 rule. A backend that takes a ``coordinates`` keyword gets
+    ``coordinates="mercator"`` when ``x`` and ``y`` are projected Web Mercator metres (float64),
+    so it can keep street-level precision; others get the same float64 columns without it.
+    With ``summary=True`` it also builds the
     ``"predominance"`` and ``"entropy_count"`` summaries, and with ``color_sum=True`` the
     ``"color_sum"`` planes of the ``colors`` keyword; otherwise those come from its count_cat.
     """
@@ -161,13 +164,16 @@ def _offsets(col: np.ndarray, origin: float) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(col, dtype=np.float64) - origin, dtype=np.float32)
 
 
+_PROJECTED_ORIGIN = "origin applies to cartesian coordinates; projected coordinates are binned in float64"
+
+
 def _origin(origin, x, y, coordinates="cartesian") -> tuple[float, float] | None:
     if origin is None:
         return None
     if coordinates != "cartesian":
         # Projected points are binned in float64 here and in every browser backend, so there
         # is no float32 rule to match; a per-dataset float32 origin would only lose metres.
-        raise ValueError("origin applies to cartesian coordinates; projected coordinates are binned in float64")
+        raise ValueError(_PROJECTED_ORIGIN)
     if isinstance(origin, str):
         if origin != "min":
             raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
@@ -279,15 +285,16 @@ def aggregate(
         backend=backend,
         origin=origin,
         colors=colors,
+        projected=coordinates != "cartesian",
     )
 
 
-def _takes_origin(fn) -> bool:
+def _takes(fn, name: str) -> bool:
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return "origin" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+    return name in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
 def _dispatch(
@@ -306,8 +313,10 @@ def _dispatch(
     backend,
     origin,
     colors=None,
+    projected=False,
 ):
-    """Runs a backend on converted columns (float32 offsets when ``origin`` is set)."""
+    """Runs a backend on converted columns (float32 offsets when ``origin`` is set, float64
+    Web Mercator metres when ``projected``)."""
     wire_summaries = tuple(SUMMARIES.values())
     if reduction not in REDUCTIONS and reduction not in (*wire_summaries, COLOR_SUM):
         raise ValueError(f"unknown reduction {reduction!r}, expected one of {REDUCTIONS}")
@@ -341,9 +350,11 @@ def _dispatch(
         values = None if values is None else values[mask]
         codes = None if codes is None else codes[mask]
     if origin is not None:
-        if not _takes_origin(fn):
+        if not _takes(fn, "origin"):
             raise ValueError(f"backend {backend!r} cannot bin with an origin (browser parity)")
         kw["origin"] = origin
+    if projected and _takes(fn, "coordinates"):
+        kw["coordinates"] = "mercator"
     out = fn(
         x,
         y,
@@ -411,7 +422,7 @@ class AggregateRequest:
             else None
         )
         xr, yr = _project_ranges(
-            tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates", "mercator")
+            tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates") or "mercator"
         )
         return cls(
             x_range=xr,
@@ -623,6 +634,7 @@ class AggregationService:
             mask=mask,
             backend=backend,
             origin=self.origin,
+            projected=self.coordinates != "cartesian",
         )
         out = _dispatch(x, y, reduction=summary_red or req.reduction, values=values, colors=req.color_key, **common)
         if isinstance(out, CategorySummary) and out.reduction == COLOR_SUM and _sums_need_counts(out.data[0], ncat):
@@ -1042,7 +1054,7 @@ def _summarize(counts: np.ndarray, req: AggregateRequest, ncat: int) -> np.ndarr
 def _parse_cell_request(request: Mapping[str, Any]):
     x_range = (float(request["x_range"][0]), float(request["x_range"][1]))
     y_range = (float(request["y_range"][0]), float(request["y_range"][1]))
-    x_range, y_range = _project_ranges(x_range, y_range, request.get("range_coordinates", "mercator"))
+    x_range, y_range = _project_ranges(x_range, y_range, request.get("range_coordinates") or "mercator")
     width, height = int(request["width"]), int(request["height"])
     col, row = int(request["col"]), int(request["row"])
     return x_range, y_range, width, height, col, row

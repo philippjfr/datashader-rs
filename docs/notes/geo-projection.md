@@ -65,7 +65,7 @@ Entry points:
 | Package | Points | Ranges in degrees |
 |---|---|---|
 | datashader-core | `Projection::WebMercator.project` | `Projection::WebMercator.ranges` |
-| datashader-rs | `points_aggregate(..., coordinates="lnglat")`, `points_count_cat`, `server.aggregate`, `AggregationService(..., coordinates=)`, `read_parquet(..., coordinates=)`, `gpu.Points(..., coordinates=)`, `gpu.points_aggregate`, `register(lnglat=("lon", "lat"))` | `range_coordinates="lnglat"`, or `"range_coordinates"` in a request |
+| datashader-rs | `points_aggregate(..., coordinates="lnglat")`, `points_count_cat`, `server.aggregate`, `AggregationService(..., coordinates=)`, `read_parquet(..., coordinates=)`, `gpu.Points(..., coordinates=)`, `gpu.points_aggregate`, `gpu.points_count_cat`, `gpu.points_mixing`, `register(lnglat=("lon", "lat"))` | `range_coordinates="lnglat"`, or `"range_coordinates"` in a request |
 | datashader-wasm | `new Points(n, undefined, hasValues, ncat, 'lnglat')` | `projectRanges` |
 | datashader-js | `upload(..., {coordinates: 'lnglat'})`, `uploadArrow` | `new Canvas({rangeCoordinates: 'lnglat'})` |
 | deck.gl | `DatashaderLayer` `coordinates: 'lnglat'` (the default) | the map's view |

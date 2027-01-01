@@ -846,6 +846,20 @@ impl Points {
         Self::upload(ctx, &x, &y, values, Some(origin.unwrap_or_default()), true)
     }
 
+    /// Points already in Web Mercator metres, uploaded like [`from_lnglat`](Self::from_lnglat)
+    /// without the projection: float32 offsets from `origin` (the centre of the Web Mercator
+    /// square by default) with their residuals, always, so deep zooms bin like float64 even
+    /// when the offsets happen to be exact float32 values.
+    pub fn from_mercator<T: Float>(
+        ctx: &Context,
+        x: &[T],
+        y: &[T],
+        values: Option<&[T]>,
+        origin: Option<(f64, f64)>,
+    ) -> Result<Self, Error> {
+        Self::upload(ctx, x, y, values, Some(origin.unwrap_or_default()), true)
+    }
+
     /// [`new`](Self::new) with the coordinates offset from `origin` instead of their minimum,
     /// so that points uploaded elsewhere with the same origin bin the same way.
     pub fn with_origin<T: Float>(

@@ -44,6 +44,7 @@ from ._native import (
     server_cell_counts,
 )
 from .server import (
+    _PROJECTED_ORIGIN,
     MIXING,
     AggregateRequest,
     AggregationService,
@@ -735,6 +736,9 @@ class ParquetAggregationService(AggregationService):
         for name in self.aliases.values():
             p.dtype(name)
         dtype = np.dtype(_DTYPES[p.dtype(p.x_name)])
+        if origin is not None and getattr(p, "coordinates", "cartesian") != "cartesian":
+            # Checked here too so that origin="min" does not scan the file first.
+            raise ValueError(_PROJECTED_ORIGIN)
         if isinstance(origin, str):
             if origin != "min":
                 raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")

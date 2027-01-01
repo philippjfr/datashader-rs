@@ -71,8 +71,12 @@ class _Pipeline:
             if type(glyph) is Point and (glyph.x, glyph.y) == self.lnglat:
                 # Project before choosing a reduction: even the fallback and
                 # datashader's auto-ranging must see metres, not degrees.
-                x, y = lnglat_to_meters(*(np.ascontiguousarray(df[k], dtype=np.float64) for k in self.lnglat))
-                df = df.assign(**{glyph.x: x, glyph.y: y})
+                x, y = lnglat_to_meters(
+                    *(np.ascontiguousarray(df[k].to_numpy(dtype=np.float64, na_value=np.nan)) for k in self.lnglat)
+                )
+                df = df.copy(deep=False)
+                df[glyph.x] = x
+                df[glyph.y] = y
         plan = None if antialias or kwargs else _plan(df, canvas, glyph, summary)
         if plan is None:
             return self.original(df, schema, canvas, glyph, summary, antialias=antialias, **kwargs)

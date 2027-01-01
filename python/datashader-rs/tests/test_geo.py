@@ -270,3 +270,104 @@ def _gpu_points(name):
 
     d = _dataset(name)
     return dg.Points(d["x"], d["y"], d["v"], coordinates="lnglat")
+
+
+def _exact_float32_mercator():
+    """Metres whose float32 offsets from their minimum are exact, and a zoom-20 view starting
+    0.5 m past the second point: float32 bounds would round it back inside."""
+    ox = -20037508.0
+    x1 = ox + np.float64(np.float32(36814724.0))
+    x = np.array([ox, x1])
+    y = np.array([0.0, 0.0])
+    size = 2 * HALF_WORLD / 2**20
+    return x, y, (x1 + 0.5, x1 + 0.5 + size), (-size / 2, size / 2)
+
+
+@pytest.mark.skipif(_GPU_SKIP is not None, reason=_GPU_SKIP or "")
+def test_gpu_mercator_keeps_residuals():
+    import datashader_rs.gpu as dg
+
+    x, y, xr, yr = _exact_float32_mercator()
+    want = datashader_rs.points_aggregate(x, y, xr, yr, 4, 4, "count", coordinates="mercator")
+    assert want.sum() == 0
+    got = dg.points_aggregate(x, y, xr, yr, 4, 4, "count", coordinates="mercator")
+    np.testing.assert_array_equal(got, want)
+    pts = dg.Points(x, y, coordinates="mercator")
+    assert pts.origin == (0.0, 0.0)
+    np.testing.assert_array_equal(pts.aggregate(xr, yr, 4, 4, "count"), want)
+    codes = np.zeros(2, np.int32)
+    assert dg.points_count_cat(x, y, codes, 1, xr, yr, 4, 4, coordinates="mercator").sum() == 0
+    svc = server.AggregationService(x, y, coordinates="mercator", backend="gpu")
+    req = {"x_range": list(xr), "y_range": list(yr), "width": 4, "height": 4}
+    np.testing.assert_array_equal(svc.aggregate(req), want)
+    # The same columns uploaded as cartesian are a different resident entry.
+    cart = server.AggregationService(svc.x, svc.y, backend="gpu")
+    assert cart.aggregate(req).sum() == 1
+
+
+@pytest.mark.skipif(_GPU_SKIP is not None, reason=_GPU_SKIP or "")
+def test_gpu_categories_take_coordinates():
+    import datashader_rs.gpu as dg
+
+    case = next(c for c in CASES if c["id"] == "geo-street-z20-count")
+    lng, lat, v, xr, yr, units, _ = _case(case)
+    w, h = case["width"], case["height"]
+    codes = (np.arange(len(lng)) % 3).astype(np.int32)
+    geo = dict(coordinates="lnglat", range_coordinates=units)
+    want = datashader_rs.points_count_cat(lng, lat, codes, 3, xr, yr, w, h, **geo)
+    assert want.sum() > 0
+    np.testing.assert_array_equal(dg.points_count_cat(lng, lat, codes, 3, xr, yr, w, h, **geo), want)
+    mix = dg.points_mixing(lng, lat, codes, 3, xr, yr, w, h, "purity", **geo)
+    np.testing.assert_allclose(mix, datashader_rs.mixing(want, "purity"), atol=1e-6)
+
+    pts = dg.Points(lng, lat, codes=codes, coordinates="lnglat")
+    mxr, myr = _metres(xr, yr, units)
+    np.testing.assert_array_equal(pts.count_cat(3, xr, yr, w, h, range_coordinates=units), want)
+    np.testing.assert_array_equal(pts.summary(3, xr, yr, w, h, range_coordinates=units), pts.summary(3, mxr, myr, w, h))
+    np.testing.assert_array_equal(
+        pts.mixing(3, xr, yr, w, h, "entropy", range_coordinates=units), pts.mixing(3, mxr, myr, w, h, "entropy")
+    )
+    sel = datashader_rs.Selection.from_bools(codes == 1)
+    split = pts.count_split(sel, xr, yr, w, h, range_coordinates=units)
+    np.testing.assert_array_equal(split, pts.count_split(sel, mxr, myr, w, h))
+    np.testing.assert_array_equal(split[..., 1], want[..., 1])
+
+
+def test_null_range_coordinates_mean_metres():
+    d = _dataset("city")
+    svc = server.AggregationService(d["x"], d["y"], coordinates="lnglat")
+    req = {"x_range": [1.4e6, 1.6e6], "y_range": [6.8e6, 7.0e6], "width": 4, "height": 4}
+    np.testing.assert_array_equal(svc.aggregate({**req, "range_coordinates": None}), svc.aggregate(req))
+
+
+def test_parquet_projected_origin_rejected_before_scan(tmp_path, monkeypatch):
+    from datashader_rs import parquet
+
+    path = tmp_path / "p.parquet"
+    datashader_rs.write_parquet(path, np.array([1.0, 2.0]), np.array([3.0, 4.0]), {})
+
+    def scan(*args):
+        raise AssertionError("scanned the file")
+
+    monkeypatch.setattr(parquet, "_finite_min", scan)
+    with pytest.raises(ValueError, match="origin"):
+        parquet.ParquetAggregationService(path, coordinates="lnglat", origin="min")
+
+
+def test_register_keeps_the_frame():
+    """Projection replaces the pair in a shallow copy: any column name works, NaN stays NaN
+    and the caller's frame keeps its degrees."""
+    pd = pytest.importorskip("pandas")
+    ds = pytest.importorskip("datashader")
+    from datashader_rs.datashader import register, unregister
+
+    df = pd.DataFrame({"lon": [13.4, np.nan, 13.5], "lat": [52.5, 52.5, np.nan], "self": [1.0, 2.0, 3.0]})
+    (x0, x1), (y0, y1) = _metres((13.0, 14.0), (52.0, 53.0), "lnglat")
+    cvs = ds.Canvas(plot_width=2, plot_height=2, x_range=(x0, x1), y_range=(y0, y1))
+    register(lnglat=("lon", "lat"))
+    try:
+        got = cvs.points(df, "lon", "lat", ds.sum("self"))
+    finally:
+        unregister()
+    assert np.nansum(got.values) == 1.0
+    assert df["lon"].iloc[0] == 13.4 and df["lat"].iloc[0] == 52.5
