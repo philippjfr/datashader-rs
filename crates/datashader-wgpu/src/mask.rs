@@ -41,7 +41,9 @@ impl Mask {
         let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("datashader-wgpu mask"),
             size: size as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let mask = Self {
@@ -64,6 +66,30 @@ impl Mask {
             ctx.queue.write_buffer(&self.buf.buf, 0, bytes);
         }
         Ok(())
+    }
+
+    /// Reads the mask back, for instance after [`Windower::apply`](crate::Windower::apply).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read(&self, ctx: &Context) -> Result<Selection, Error> {
+        pollster::block_on(self.read_async(ctx))
+    }
+
+    /// See [`read`](Self::read).
+    pub async fn read_async(&self, ctx: &Context) -> Result<Selection, Error> {
+        ctx.check()?;
+        let nwords = self.len.div_ceil(64);
+        let bytes = (nwords * 8).max(16);
+        ctx.check_budget(&[(bytes, false)])?;
+        let staging = ctx.staging("datashader-wgpu mask staging", bytes);
+        let words = ctx
+            .read(&self.buf.buf, &staging.buf, bytes, |w| {
+                w[..2 * nwords]
+                    .chunks_exact(2)
+                    .map(|p| p[0] as u64 | (p[1] as u64) << 32)
+                    .collect::<Vec<u64>>()
+            })
+            .await?;
+        Ok(Selection::from_words(self.len, words)?)
     }
 
     /// Rows the mask covers.

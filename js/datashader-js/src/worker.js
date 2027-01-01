@@ -19,6 +19,7 @@ import { axisScale } from './aggregate_wire.js';
 import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './datashader.js';
 import { prepareTypedArrays } from './downsample.js';
 import { checkWhereColumn, clearTail } from './selection.js';
+import { columnWindow } from './time.js';
 
 /** Rows per shard below which a dataset is not split further. */
 export const MIN_SHARD_ROWS = 1 << 18;
@@ -167,6 +168,32 @@ export class WorkerPoints extends Points {
     return true;
   }
 
+  get timed() {
+    return true;
+  }
+
+  _writeTimes(start, times, unit) {
+    this.live();
+    for (const s of this.shards) {
+      const a = Math.max(start, s.start);
+      const b = Math.min(start + times.length, s.start + s.capacity);
+      if (a >= b) continue;
+      const part = times.slice(a - start, b - start);
+      const p = s.ch.call('setTimes', { h: this.handle, start: a - s.start, times: part, unit }, [part.buffer]);
+      this._writes = Promise.all([this._writes, p]);
+      this._writes.catch(() => {});
+    }
+  }
+
+  /**
+   * A time window as the workers take it: bounds in the column's unit, or `{empty: true}`.
+   * @private
+   */
+  _time(window) {
+    const w = columnWindow(window, this.timeUnit);
+    return w ? { start: w.start, end: w.end, unit: this.timeUnit } : { empty: true };
+  }
+
   /**
    * Like {@link Points#write}, posted to the workers holding the rows; the columns are copied
    * first, so the caller may reuse them. Requests made afterwards see the rows. A write that
@@ -176,8 +203,9 @@ export class WorkerPoints extends Points {
    * @param {import('./datashader.js').NumericArray} y
    * @param {import('./datashader.js').NumericArray | null} [values]
    * @param {import('./datashader.js').CategoryCodes | null} [categories]
+   * @param {BigInt64Array | ArrayLike<number | Date | null> | null} [times]
    */
-  write(start, x, y, values = null, categories = null) {
+  write(start, x, y, values = null, categories = null, times = null) {
     this._checkWrite(start, x, y, values, categories);
     this.live();
     const k = x.length;
@@ -192,6 +220,7 @@ export class WorkerPoints extends Points {
       this._writes.catch(() => {});
     }
     this.n = Math.max(this.n, start + k);
+    this._writeRowTimes(start, k, times);
   }
 
   /** @private */
@@ -232,7 +261,14 @@ export class WorkerPoints extends Points {
    * @param {string} agg
    * @param {import('./datashader.js').AggregateOptions} [opts]
    */
-  async aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null } = {}) {
+  async aggregate(
+    width,
+    height,
+    xRange,
+    yRange,
+    agg,
+    { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null, timeWindow = null } = {},
+  ) {
     axisScale(xRange[0], xRange[1], width, 'x');
     axisScale(yRange[0], yRange[1], height, 'y');
     await this._settled();
@@ -242,9 +278,10 @@ export class WorkerPoints extends Points {
     if (mode === 'split') agg = 'count';
     const h = this.handle;
     const key = agg === 'color_sum' ? Uint8Array.from(colors.flat()) : null;
+    const time = timeWindow ? this._time(timeWindow) : null;
     const request = (/** @type {{ch: Channel, start: number, capacity: number}} */ s, op, extra = {}) => {
       const words = selection ? shardWords(selection, s) : null;
-      return s.ch.call(op, { ...extra, h, agg, view, words, mode, key }, words ? [words.buffer] : []);
+      return s.ch.call(op, { ...extra, h, agg, view, words, mode, time, key }, words ? [words.buffer] : []);
     };
     if (this.shards.length === 1) return { data: keep(this.shards[0].ch, await request(this.shards[0], 'aggregate')), backend: 'worker' };
     // The shards merge their partial grids among themselves, pairwise in a binary tree over
@@ -317,6 +354,12 @@ export class WorkerPoints extends Points {
     checkWhereColumn(column);
     const a = Array.from(args);
     return this._select((s) => s.ch.call('selectWhere', { h: this.handle, column, predicate: op, args: a }));
+  }
+
+  async selectTime(window) {
+    this._checkTimes();
+    const time = this._time(window);
+    return this._select((s) => s.ch.call('selectTime', { h: this.handle, time }));
   }
 
   destroy() {

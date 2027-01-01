@@ -8,6 +8,8 @@
  *   | Uint16Array | Uint32Array} ColumnArray
  */
 
+import { NAT } from './time.js';
+
 const TYPE_NAMES = [
   'none', 'null', 'int', 'float', 'binary', 'utf8', 'bool', 'decimal', 'date', 'time', 'timestamp',
   'interval', 'list', 'struct', 'union', 'fixed_size_binary', 'fixed_size_list', 'map', 'duration',
@@ -164,7 +166,17 @@ function parseNode(field, depth, budget) {
       type = TYPE_NAMES[typeId];
       buffers = 0;
       break;
-    case 6: case 7: case 8: case 9: case 10: case 11: case 15: case 18: case 12: case 21: case 17:
+    case 10:
+      // TimeUnit: SECOND, MILLISECOND, MICROSECOND, NANOSECOND.
+      type = `timestamp[${['s', 'ms', 'us', 'ns'][ty ? ty.i16(0, 0) : 0] ?? fail('unknown timestamp unit')}]`;
+      buffers = 2;
+      break;
+    case 8:
+      // DateUnit: DAY (int32), MILLISECOND (int64, the default).
+      type = (ty ? ty.i16(0, 1) : 1) === 0 ? 'date32' : 'date64';
+      buffers = 2;
+      break;
+    case 6: case 7: case 9: case 11: case 15: case 18: case 12: case 21: case 17:
       type = TYPE_NAMES[typeId];
       buffers = 2;
       break;
@@ -207,6 +219,17 @@ function parseNode(field, depth, budget) {
 }
 
 const WIDTH = { int8: 1, uint8: 1, int16: 2, uint16: 2, int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
+
+/** Time column types: their unit as epoch counts, storage and the factor to that unit. */
+const TIME_TYPES = {
+  'timestamp[s]': ['s', BigInt64Array, 1n],
+  'timestamp[ms]': ['ms', BigInt64Array, 1n],
+  'timestamp[us]': ['us', BigInt64Array, 1n],
+  'timestamp[ns]': ['ns', BigInt64Array, 1n],
+  date32: ['s', Int32Array, 86400n],
+  date64: ['ms', BigInt64Array, 1n],
+};
+for (const [type, [, Src]] of Object.entries(TIME_TYPES)) WIDTH[type] = Src.BYTES_PER_ELEMENT;
 
 class BatchCursor {
   constructor(rb, body, bodyLen, version = 4) {
@@ -493,6 +516,38 @@ export class ArrowTable {
       if (at % Src.BYTES_PER_ELEMENT === 0) return new Src(this._bytes.buffer, at, chunks[0].len);
     }
     return this.codes(name);
+  }
+
+  /**
+   * A timestamp or date column as int64 counts of its unit since the Unix epoch, nulls as NaT
+   * (-2^63): the form {@link Points#setTimes} takes. Timestamps keep their unit (a timezone
+   * only labels them; the values are UTC), date32 days become seconds and date64 stays in
+   * milliseconds. A view when the column is one aligned int64 chunk without nulls.
+   * @param {string} name
+   * @returns {{times: BigInt64Array, unit: 's' | 'ms' | 'us' | 'ns'}}
+   */
+  times(name) {
+    const c = this._index(name);
+    const f = this._fields[c];
+    const spec = f.dictionary ? null : TIME_TYPES[f.type];
+    if (!spec) fail(`column ${JSON.stringify(name)} has type ${this.dtype(name)}, not a timestamp or date`);
+    const [unit, Src, scale] = spec;
+    const chunks = this._chunks[c];
+    const bytes = this._bytes;
+    if (Src === BigInt64Array && chunks.length === 1 && chunks[0].nullCount === 0) {
+      const at = bytes.byteOffset + chunks[0].data.offset;
+      if (at % 8 === 0) return { times: new BigInt64Array(bytes.buffer, at, chunks[0].len), unit };
+    }
+    const out = new BigInt64Array(this.numRows);
+    let k = 0;
+    for (const ch of chunks) {
+      const raw = new Src(bytes.slice(ch.data.offset, ch.data.offset + ch.len * Src.BYTES_PER_ELEMENT).buffer);
+      for (let i = 0; i < ch.len; i++, k++) {
+        if (!isValid(bytes, ch.validity, i)) out[k] = NAT;
+        else out[k] = Src === Int32Array ? BigInt(raw[i]) * scale : /** @type {bigint} */ (raw[i]);
+      }
+    }
+    return { times: out, unit };
   }
 
   /**

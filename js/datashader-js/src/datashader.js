@@ -32,6 +32,10 @@ export { GpuValidationError } from './gpu_spread.js';
 import { assignLabelGpu, readCategoriesGpu } from './gpu_label.js';
 import { selectGpu, selectWhereGpu } from './gpu_select.js';
 import { Selection, evaluateQuery } from './selection.js';
+import { encodeWindowGpu, selectTimeGpu, windowCombine, writeTimesGpu } from './gpu_window.js';
+import { checkTimeUnit, normalizeWindow, toTimes } from './time.js';
+/** @typedef {import('./time.js').TimeUnit} TimeUnit */
+/** @typedef {import('./time.js').TimeWindow} TimeWindow */
 import { ArrowTable, readArrow } from './arrow.js';
 /** @typedef {import('./selection.js').Query} Query */
 /** @typedef {import('./selection.js').PredicateOp} PredicateOp */
@@ -74,6 +78,7 @@ export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './label
 /** @typedef {import('./labels.js').LabelBox} LabelBox */
 /** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */
 export { ArrowError, ArrowTable, readArrow } from './arrow.js';
+export { NAT, TIME_UNITS, columnWindow, normalizeWindow, timeRange, toInstant, toTimes, windowBounds } from './time.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
 // round(v * 2^k), with k chosen so max|v| * 2^k < 2^FIXED_BITS (2^62), and add it into a 96-bit
@@ -295,6 +300,8 @@ export const SELECTION_MODES = Object.freeze(['selected', 'unselected', 'split']
  * @property {Selection | null} [selection] Validated: `n` rows, on a backend that is `selectable`.
  * @property {SelectionMode} [selectionMode]
  * @property {RGB[] | null} [colors] The resolved category colours of color_sum.
+ * @property {TimeWindow | null} [timeWindow] Validated: the points hold times, and the
+ *   selection mode is not 'split'.
  */
 
 // ---------------------------------------------------------------------------
@@ -746,6 +753,11 @@ export class Points {
      * @type {string[] | null}
      */
     this.categoryNames = null;
+    /**
+     * Unit of the time column set by {@link Points#setTimes}, null without one.
+     * @type {TimeUnit | null}
+     */
+    this.timeUnit = null;
   }
 
   /** True when the backend implements {@link Points#write}. */
@@ -767,19 +779,61 @@ export class Points {
     return REDUCTIONS;
   }
 
+  /** True when the backend can hold a time column ({@link Points#setTimes}). */
+  get timed() {
+    return false;
+  }
+
+  /**
+   * Stores a time column next to the points, for time windows ({@link Canvas#points}
+   * `timeWindow` and {@link Points#selectTime}). `times` are counts of `unit` since the Unix
+   * epoch: a BigInt64Array as is, numbers floored to whole units, or `Date`s (see
+   * {@link toTimes}). Rows past `times.length` (up to `capacity`) have no time and are in no
+   * window. Setting times again must use the same unit.
+   * @param {BigInt64Array | ArrayLike<number | Date | null>} times At most `capacity` rows.
+   * @param {TimeUnit} [unit='ms']
+   * @param {number} [start=0] First row to write.
+   */
+  setTimes(times, unit = 'ms', start = 0) {
+    if (!this.timed) throw new NotSupportedError('times', this.backend);
+    checkTimeUnit(unit);
+    if (this.timeUnit !== null && unit !== this.timeUnit) {
+      throw new Error(`these points hold times in ${this.timeUnit}, not ${unit}`);
+    }
+    if (!(Number.isInteger(start) && start >= 0 && start + times.length <= this.capacity)) {
+      throw new RangeError(`times for rows ${start}..${start + times.length} exceed the capacity ${this.capacity}`);
+    }
+    this._writeTimes(start, toTimes(times, unit), unit);
+    this.timeUnit = unit;
+  }
+
+  /** @param {number} start @param {BigInt64Array} times @param {TimeUnit} unit @protected */
+  _writeTimes(start, times, unit) {
+    throw new NotSupportedError('times', this.backend);
+  }
+
   /**
    * Overwrite or append rows in place, starting at row `start`, for streaming without a full
    * upload. Coordinates are offset by the origin fixed at upload. `n` grows to cover the rows
    * written; `start + x.length` must not exceed `capacity`. Columns the points were uploaded
-   * without are ignored.
+   * without are ignored. `times` (in {@link Points#timeUnit}) writes the time column of the
+   * rows too; without them, the rows keep the times they had (none for new rows).
    * @param {number} start
    * @param {NumericArray} x
    * @param {NumericArray} y
    * @param {NumericArray | null} [values]
    * @param {CategoryCodes | null} [categories]
+   * @param {BigInt64Array | ArrayLike<number | Date | null> | null} [times]
    */
-  write(start, x, y, values = null, categories = null) {
+  write(start, x, y, values = null, categories = null, times = null) {
     throw new NotSupportedError('write', this.backend);
+  }
+
+  /** Writes the `times` of a {@link Points#write}, after its other columns. @protected */
+  _writeRowTimes(start, k, times) {
+    if (times == null) return;
+    if (times.length !== k) throw new Error('write: columns must have the same length');
+    this.setTimes(times, this.timeUnit ?? 'ms', start);
   }
 
   _checkWrite(start, x, y, values, categories) {
@@ -926,6 +980,22 @@ export class Points {
    */
   async selectWhere(column, op, args = []) {
     throw notSupported('selectWhere', this.backend);
+  }
+
+  /**
+   * The rows whose time is inside the half-open `window` `[start, end)` (see {@link TimeWindow}),
+   * exactly as datashader-core selects them: each bound is rounded up to the column's unit, and
+   * rows without a time are outside every window. Needs {@link Points#setTimes}.
+   * @param {TimeWindow} window
+   * @returns {Promise<Selection>}
+   */
+  async selectTime(window) {
+    throw notSupported('selectTime', this.backend);
+  }
+
+  /** Throws unless the points hold times. @protected */
+  _checkTimes() {
+    if (this.timeUnit === null) throw new Error('these points have no times (see Points.setTimes)');
   }
 
   /**
@@ -1112,12 +1182,32 @@ class GpuPoints extends GpuBasePoints {
     return true;
   }
 
-  write(start, x, y, values = null, categories = null) {
+  get timed() {
+    return true;
+  }
+
+  write(start, x, y, values = null, categories = null, times = null) {
     this._checkWrite(start, x, y, values, categories);
     this.ctx.assertAlive();
     this._dropOrders();
     this._writeRows(start, x, y, this.hasValues ? values : null, this.hasCats ? categories : null);
     this.n = Math.max(this.n, start + x.length);
+    this._writeRowTimes(start, x.length, times);
+  }
+
+  _writeTimes(start, times) {
+    this.ctx.assertAlive();
+    writeTimesGpu(this, start, times);
+  }
+
+  /**
+   * The rows inside a time window, computed on the GPU from the resident time planes; only the
+   * bitmask is read back.
+   * @returns {Promise<Selection>}
+   */
+  selectTime(window) {
+    this._checkTimes();
+    return selectTimeGpu(this, window);
   }
 
   /**
@@ -1236,6 +1326,8 @@ class GpuPoints extends GpuBasePoints {
     this.vBuf.destroy();
     this.cBuf.destroy();
     this.rBuf?.destroy();
+    this.tLo?.destroy();
+    this.tHi?.destroy();
   }
 }
 
@@ -1976,15 +2068,29 @@ function toF32(values) {
  * @param {Coordinates} [options.coordinates='cartesian'] Project 'lnglat' degrees once, or use 'mercator' metres.
  * @param {[number, number] | null} [options.origin] Float64 `[x, y]` origin of the stored
  *   offsets; defaults to the data minimum.
+ * @param {BigInt64Array | ArrayLike<number | Date | null> | null} [options.times] A time
+ *   column for time windows (webgpu, wasm and worker), see {@link Points#setTimes}.
+ * @param {TimeUnit} [options.timeUnit='ms'] Unit of `times`.
  * @returns {Promise<Points>}
  */
 export async function upload(
   x,
   y,
   values = null,
-  { backend = 'auto', categories = null, ncat = 0, capacity = 0, origin = null, coordinates = 'cartesian' } = {},
+  { backend = 'auto', categories = null, ncat = 0, capacity = 0, origin = null, coordinates = 'cartesian', times = null, timeUnit = 'ms' } = {},
 ) {
   if (x.length !== y.length) throw new Error('x and y must have the same length');
+  if (times != null) {
+    if (times.length !== x.length) throw new Error('times must match x in length');
+    const pts = await upload(x, y, values, { backend, categories, ncat, capacity, origin, coordinates });
+    try {
+      pts.setTimes(times, timeUnit);
+    } catch (e) {
+      pts.destroy();
+      throw e;
+    }
+    return pts;
+  }
   if (values && values.length !== x.length) throw new Error('values must match x in length');
   if (origin != null && !(origin.length === 2 && Number.isFinite(origin[0]) && Number.isFinite(origin[1]))) {
     throw new Error(`origin must be two finite numbers, got ${origin}`);
@@ -2031,13 +2137,16 @@ export async function upload(
  * @param {number} [columns.capacity=0]
  * @param {Coordinates} [columns.coordinates='cartesian']
  * @param {[number, number] | null} [columns.origin]
+ * @param {string | null} [columns.times] A timestamp or date column, kept for time windows in
+ *   its own unit (see {@link ArrowTable#times}).
  * @returns {Promise<Points>}
  */
 export async function uploadArrow(
   source,
-  { x, y, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null, coordinates = 'cartesian' },
+  { x, y, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null, coordinates = 'cartesian', times = null },
 ) {
   const table = source instanceof ArrowTable ? source : readArrow(source);
+  const t = times == null ? null : table.times(times);
   const v = values == null ? null : table.column(values);
   let codes = null;
   let names = null;
@@ -2061,6 +2170,8 @@ export async function uploadArrow(
     coordinates,
     capacity,
     origin,
+    times: t?.times ?? null,
+    timeUnit: t?.unit ?? 'ms',
   });
   pts.categoryNames = names;
   return pts;
@@ -2189,6 +2300,14 @@ export class Canvas {
    *   categories are `[unselected, selected]`. On WebGPU the selection is uploaded as a
    *   bitmask (n / 8 bytes) that every kernel reads; the points are not uploaded again.
    * @param {SelectionMode} [options.selectionMode='selected']
+   * @param {TimeWindow | null} [options.timeWindow] Only the rows whose time is inside this
+   *   half-open window `[start, end)` are aggregated, as {@link Points#selectTime} selects
+   *   them, within the `selection` when there is one (not with 'split'). Needs points holding
+   *   times (webgpu, wasm and worker). The columns are not copied: on WebGPU the window runs
+   *   on the GPU into the row mask the aggregation reads.
+   * @param {BigInt64Array | ArrayLike<number | Date | null> | null} [options.times] Time column
+   *   of non-resident points, in `timeUnit`.
+   * @param {TimeUnit} [options.timeUnit='ms']
    * @param {ColorKey | null} [options.colorKey] Category colours of color_sum.
    * @param {string[] | null} [options.categoryNames] Category names for a colorKey object;
    *   defaults to the names uploaded with the points.
@@ -2206,11 +2325,20 @@ export class Canvas {
       ncat = 0,
       selection = null,
       selectionMode = 'selected',
+      timeWindow = null,
+      times = null,
+      timeUnit = 'ms',
       colorKey = null,
       categoryNames = null,
     } = {},
   ) {
     if (!REDUCTIONS.includes(agg)) throw new Error(`unknown agg '${agg}'`);
+    if (timeWindow !== null) {
+      normalizeWindow(timeWindow);
+      if (selection !== null && selectionMode === 'split') {
+        throw new Error("selectionMode 'split' cannot be combined with a timeWindow");
+      }
+    }
     if (selection !== null) {
       if (!(selection instanceof Selection)) throw new TypeError('selection must be a Selection');
       if (!SELECTION_MODES.includes(selectionMode)) {
@@ -2228,7 +2356,7 @@ export class Canvas {
     const byCat = cat || colorSum || summary || MIXING_REDUCTIONS.includes(agg);
     if (!resident && agg !== 'count' && !byCat && !values) throw new Error(`agg '${agg}' needs values`);
     if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
-    const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat, coordinates });
+    const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat, coordinates, times, timeUnit });
     try {
       // Backends without entropy and purity (the frozen JS CPU loop) reduce a count_cat
       // aggregate here instead.
@@ -2237,6 +2365,10 @@ export class Canvas {
         throw notSupported(`agg '${agg}'`, pts.backend);
       }
       if (agg !== 'count' && !byCat && !pts.hasValues) throw new Error(`agg '${agg}' needs values`);
+      if (timeWindow !== null) {
+        if (!pts.timed) throw notSupported('timeWindow', pts.backend);
+        pts._checkTimes();
+      }
       if (selection !== null) {
         if (!pts.selectable) throw notSupported('selection', pts.backend);
         if (selection.length !== pts.n) {
@@ -2263,7 +2395,7 @@ export class Canvas {
       const yRange = this.yRange ?? (bounds ? [bounds[2], bounds[3]] : dataRange(pts, 'y'));
       const t0 = performance.now();
       const colors = colorSum ? resolveColorKey(colorKey, pts.ncat, categoryNames ?? pts.categoryNames) : null;
-      const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode, colors };
+      const opts = { keepOnGpu, memoryLimit: this.memoryLimit, selection, selectionMode, colors, timeWindow };
       let res = await pts.aggregate(this.width, this.height, xRange, yRange, viaCounts ? 'count_cat' : agg, opts);
       if (viaCounts) res = { ...res, data: mixingOf(res.data, pts.ncat, agg) };
       const timings = { aggregate_ms: performance.now() - t0 };
@@ -2503,7 +2635,7 @@ const ENTRY_POINT = {
 const PARAMS_BYTES = 80;
 
 async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) {
-  const { keepOnGpu = false, selection = null, selectionMode = 'selected' } = opts;
+  const { keepOnGpu = false, selection = null, selectionMode = 'selected', timeWindow = null } = opts;
   const { ctx } = pts;
   const { device } = ctx;
   const view = relativeView(pts, xRange, yRange, width, height);
@@ -2557,18 +2689,29 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   f32.set([ylo, yhi, view.yscale], 8);
   new Int32Array(params)[11] = cellOnly ? opts.cell : k;
   f32.set([xloLo, xhiLo, yloLo, yhiLo], 12);
-  const maskFlags = !selection
-    ? 0
-    : split
-      ? FLAG_MASK_CATEGORY
-      : FLAG_MASK | (selectionMode === 'unselected' ? FLAG_MASK_INVERT : 0);
+  // A time window is written into the mask on the GPU, combined with the selection there, so
+  // the mask then holds exactly the rows to aggregate.
+  const maskFlags = timeWindow
+    ? FLAG_MASK
+    : !selection
+      ? 0
+      : split
+        ? FLAG_MASK_CATEGORY
+        : FLAG_MASK | (selectionMode === 'unselected' ? FLAG_MASK_INVERT : 0);
   u32[16] = (pts.hasValues ? FLAG_HAS_VALUES : 0) | (precise ? FLAG_PRECISE : 0) | maskFlags;
   // A mask per call (n / 8 bytes): calls on the same points may overlap between the awaits of
   // their chunks, so a shared one could change under a running aggregation.
   let maskBuf = ctx.emptyStorage;
-  if (selection) {
-    maskBuf = ctx.buffer({ size: Math.max(16, selection.words.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(maskBuf, 0, selection.words);
+  if (selection || timeWindow) {
+    const bytes = Math.max(16, 8 * Math.ceil(pts.n / 64));
+    maskBuf = ctx.buffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    if (selection) device.queue.writeBuffer(maskBuf, 0, selection.words);
+    if (timeWindow) {
+      const enc = device.createCommandEncoder();
+      const owned = encodeWindowGpu(pts, enc, timeWindow, maskBuf, windowCombine(selection, selectionMode));
+      device.queue.submit([enc.finish()]);
+      for (const b of owned) b.destroy();
+    }
   }
   const paramBuf = ctx.buffer({ size: PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // color_sum reads the colour key where the values would be (aggregate.wgsl, binding 3).
@@ -2613,7 +2756,7 @@ async function aggregateGpu(pts, width, height, xRange, yRange, agg, opts = {}) 
   }
   paramBuf.destroy();
   keyBuf?.destroy();
-  if (selection) maskBuf.destroy();
+  if (selection || timeWindow) maskBuf.destroy();
   if (cellOnly) {
     try {
       return { data: await readGpuRows({ gpu: { ctx, buffer: out, type: 'u32' } }, [0], ncat), backend: 'webgpu' };

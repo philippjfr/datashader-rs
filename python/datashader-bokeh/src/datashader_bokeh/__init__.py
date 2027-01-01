@@ -21,6 +21,7 @@ from .labels import DatashaderLabels  # noqa: E402
 from .progressive import ProgressiveStart  # noqa: E402
 from .renderer import DatashaderRenderer  # noqa: E402
 from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool, DatashaderTapTool  # noqa: E402
+from .time_slider import TimeSlider, time_slider  # noqa: E402
 from .viewport import ViewportHybrid  # noqa: E402
 
 __all__ = [
@@ -33,7 +34,9 @@ __all__ = [
     "DatashaderRenderer",
     "DatashaderTapTool",
     "ProgressiveStart",
+    "TimeSlider",
     "ViewportHybrid",
     "add_curve",
     "add_histogram",
+    "time_slider",
 ]

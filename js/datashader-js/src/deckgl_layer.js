@@ -101,7 +101,7 @@ function mapGeometry(geometry, f) {
   throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}'`);
 }
 
-const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates'];
+const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'time', 'timeUnit'];
 const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'categories'];
 
 /** @typedef {import('./frame_engine.js').Geometry} Geometry */
@@ -187,6 +187,14 @@ const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'ca
  * @property {string} [y='y']
  * @property {string | null} [values=null] Values column for sum, mean, min and max.
  * @property {string | null} [category=null] Category column (integer codes or labels).
+ * @property {string | null} [time=null] Time column for `timeWindow`: a BigInt64Array, or
+ *   numbers or Dates (see datashader.js `toTimes`), counted in `timeUnit` since the epoch.
+ * @property {import('./time.js').TimeUnit} [timeUnit='ms']
+ * @property {import('./time.js').TimeWindow | null} [timeWindow=null] Draws only the rows whose
+ *   time is in this half-open window `[start, end)`, e.g. `[Date, Date]` or `{start, end, unit}`;
+ *   null draws every row. Changing it re-aggregates the resident points (on WebGPU the window
+ *   runs on the GPU) or, with an `aggregateSource`, sends `time_window` and `time_unit` in the
+ *   requests. Not on the JS CPU backend.
  * @property {string[] | null} [categories=null] Category names, in code order.
  * @property {'lnglat' | 'mercator' | 'cartesian'} [coordinates='lnglat']
  * @property {import('./datashader.js').Reduction} [agg='count']
@@ -231,6 +239,9 @@ const defaultProps = {
   category: null,
   categories: null,
   coordinates: 'lnglat',
+  time: null,
+  timeUnit: 'ms',
+  timeWindow: { type: 'object', value: null, compare: true },
   ...RENDER_DEFAULTS,
   aggregateSource: null,
   selectionTool: null,
@@ -348,6 +359,11 @@ export function createDatashaderLayer(deck) {
         const expected = geo ? "'lnglat' or 'mercator' for a map" : "'cartesian' for a non-geospatial view";
         console.warn(`DatashaderLayer: coordinates '${props.coordinates}' do not match the view. Use ${expected}.`);
       }
+      try {
+        engine.setTimeWindow(props.timeWindow ?? null);
+      } catch (e) {
+        this._onError(e);
+      }
       const view = this._view();
       if (view != null) engine.setView(view);
       this._updateGestures();
@@ -388,7 +404,8 @@ export function createDatashaderLayer(deck) {
       }
       const values = column(data, props.values);
       const cat = column(data, props.category);
-      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories)];
+      const times = column(data, props.time);
+      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), times, props.timeUnit];
       const prev = this.state.columns;
       const same = prev != null && prev.length === signature.length && prev.every((v, i) => v === signature[i]);
       if (x == null || y == null) {
@@ -406,6 +423,9 @@ export function createDatashaderLayer(deck) {
       if (cat != null && cat.length !== x.length) {
         throw new Error(`DatashaderLayer: category has ${cat.length} rows and x ${x.length}`);
       }
+      if (times != null && times.length !== x.length) {
+        throw new Error(`DatashaderLayer: time has ${times.length} rows and x ${x.length}`);
+      }
       if (props.coordinates !== 'lnglat' && props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
         throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
       }
@@ -419,6 +439,8 @@ export function createDatashaderLayer(deck) {
         categories: cats?.codes ?? null,
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
+        times: times ?? null,
+        timeUnit: props.timeUnit,
       });
       this.state.columns = signature;
     }

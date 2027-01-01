@@ -32,6 +32,7 @@ mod order;
 mod select;
 mod selection;
 mod stats;
+mod time;
 mod wire;
 
 pub use downsample::{downsample_f32, downsample_f64};
@@ -159,7 +160,7 @@ impl<T: Copy> Columns<T> {
     }
 }
 
-fn check_write(name: &str, start: usize, src: usize, len: usize) -> Result<(), String> {
+pub(crate) fn check_write(name: &str, start: usize, src: usize, len: usize) -> Result<(), String> {
     match start.checked_add(src) {
         Some(end) if end <= len => Ok(()),
         _ => Err(format!(
@@ -208,6 +209,8 @@ pub struct Points {
     /// The rows grouped by category, built by the first summary aggregate and dropped when
     /// the codes may have changed.
     order: RefCell<Option<CategoryOrder>>,
+    /// The timestamps of `setTimes`.
+    times: Option<time::Times>,
 }
 
 impl Points {
@@ -239,6 +242,7 @@ impl Points {
             index: None,
             color_key: Vec::new(),
             order: RefCell::new(None),
+            times: None,
         })
     }
 
@@ -327,7 +331,9 @@ impl Points {
     pub fn bytes(&self) -> usize {
         let per = self.dtype_kind().bytes();
         self.len
-            * (per * (2 + self.has_values() as usize) + if self.codes.is_some() { 4 } else { 0 })
+            * (per * (2 + self.has_values() as usize)
+                + if self.codes.is_some() { 4 } else { 0 }
+                + if self.times.is_some() { 8 } else { 0 })
     }
 
     /// Aggregates onto a `width` by `height` canvas over absolute data ranges, over the rows

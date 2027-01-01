@@ -81,6 +81,23 @@ function wasmSelection(capacity, words) {
   return wasm.Selection.fromWords(capacity, full);
 }
 
+/**
+ * The rows of a shard to aggregate, as a datashader-wasm Selection, or null for all: the
+ * selection `words` (complemented for `mode` 'unselected') within the time window `time`,
+ * `{start, end, unit}` in the column's unit or `{empty: true}` (see columnWindow in time.js).
+ */
+function rowsOf(pts, words, mode, time) {
+  const sel = words ? wasmSelection(pts.length, words) : null;
+  if (mode === 'unselected') sel?.invert();
+  if (!time) return sel;
+  const rows = time.empty ? new wasm.Selection(pts.length) : pts.selectTime(time.start, time.end, time.unit);
+  if (sel) {
+    rows.and(sel);
+    sel.free();
+  }
+  return rows;
+}
+
 const ops = {
   async init({ module, wasm: source }) {
     const mod = await import(module);
@@ -115,21 +132,25 @@ const ops = {
     return null;
   },
 
+  setTimes({ h, start, times, unit }) {
+    shard(h).pts.setTimes(times, unit, start);
+    return null;
+  },
+
   bounds({ h }) {
     return Array.from(shard(h).pts.bounds());
   },
 
   // The aggregate in a reused buffer; the caller sends it back with `recycle` once copied.
-  aggregate({ h, agg, view, words, mode, f64, key }) {
+  aggregate({ h, agg, view, words, mode, time, f64, key }) {
     const { pts } = shard(h);
     const [, , , , width, height] = view;
     const split = mode === 'split';
     if (key) pts.setColorKey(key);
     const cells = width * height * (split ? 2 : agg === 'count_cat' ? pts.ncat : agg === 'color_sum' ? 4 : (SUMMARY_PLANES[agg] ?? 1));
     const Ctor = agg === 'count' || agg === 'count_cat' || agg === 'color_sum' || agg in SUMMARY_PLANES || split ? Uint32Array : f64 ? Float64Array : Float32Array;
-    const sel = words ? wasmSelection(pts.length, words) : null;
+    const sel = rowsOf(pts, words, mode, time);
     try {
-      if (mode === 'unselected') sel?.invert();
       const into = (/** @type {any} */ out) =>
         sel ? pts.aggregateSelectedInto(out, sel, split ? 'count_split' : agg, ...view) : pts.aggregateInto(out, agg, ...view);
       // Over the memory limit, core raises its error before writing, so nothing is allocated
@@ -179,6 +200,11 @@ const ops = {
 
   selectWhere({ h, column, predicate, args }) {
     return takeWords(shard(h).pts.select(column, predicate, args));
+  },
+
+  selectTime({ h, time }) {
+    const { pts } = shard(h);
+    return takeWords(time.empty ? new wasm.Selection(pts.length) : pts.selectTime(time.start, time.end, time.unit));
   },
 
   destroy({ h }) {
@@ -283,9 +309,8 @@ function partial(args) {
   if (agg in SUMMARY_PLANES) {
     const { pts } = shard(args.h);
     const view = args.view.slice(0, 6);
-    const sel = args.words ? wasmSelection(pts.length, args.words) : null;
+    const sel = rowsOf(pts, args.words, args.mode, args.time);
     try {
-      if (args.mode === 'unselected') sel?.invert();
       return { q: sel ? pts.categoryCellsSelected(sel, ...view) : pts.categoryCells(...view) };
     } finally {
       sel?.free();

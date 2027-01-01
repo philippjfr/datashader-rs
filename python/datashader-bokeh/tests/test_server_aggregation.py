@@ -253,6 +253,14 @@ def test_cell_requests_are_answered_with_counts():
         r.hover_response = None
         r._answer_hover({"id": 6, "cell": bad})
         assert r.hover_response is None
+    # The frame's time window goes with the cell, so the counts are the window's.
+    asked.clear()
+    r._answer_hover({"id": 8, "cell": cell, "time_window": [1000.0, None]})
+    assert asked == [{"id": 8, **cell, "column": "cat", "time_window": [1000.0, None], "time_unit": "ms"}]
+    for bad in ([1000.0], ["2024-01-01", None], [True, None]):
+        r.hover_response = None
+        r._answer_hover({"id": 9, "cell": cell, "time_window": bad})
+        assert r.hover_response is None
     # Without a cells callback the answer says so.
     r = sums_renderer()
     r.on_hover_request(lambda q: None)

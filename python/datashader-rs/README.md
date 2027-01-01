@@ -191,6 +191,35 @@ in_city = svc.select({**boundary_feature, "range_coordinates": "lnglat"})
 near_port = svc.select({"type": "Circle", "coordinates": [4.40, 51.22], "radius": 25_000, "units": "meters"})
 ```
 
+## Time windows
+
+Timestamps are kept as int64 counts of `s`, `ms`, `us` or `ns` since the epoch. `datashader_rs.time.to_epoch` takes numpy `datetime64` (viewed without a copy), pandas datetime columns (tz-aware ones as UTC) and Arrow timestamp and date columns, and `time_window` selects the rows of a half-open window `[start, end)` as a `Selection`:
+
+```python
+from datashader_rs import AggregationService, points_aggregate, time_window
+from datashader_rs.time import TimeColumn
+
+rows = time_window(df["t"], "2024-03-01", "2024-03-04")  # datetimes, strings or counts of the unit
+grid = points_aggregate(x, y, (0, 1), (0, 1), 800, 600, "count", selection=rows)
+
+times = TimeColumn(df["t"])  # checks once whether it is sorted
+rows = times.between(start, end) | times.before(cutoff)  # also after(start)
+
+service = AggregationService(x, y, time=df["t"])
+service.aggregate(
+    {
+        "x_range": (0, 1),
+        "y_range": (0, 1),
+        "width": 800,
+        "height": 600,
+        "agg": "count",
+        "time_window": [1709251200000, 1709510400000],
+    }
+)  # ms, or "time_unit"
+```
+
+Bounds are rounded up to the column's unit with exact integer arithmetic, so `after(a)` and `before(b)` together equal `between(a, b)` and the selection is the same on every backend; NaT is in no window. A sorted column is windowed by binary search. `gpu.Points(x, y, times=df["t"])` keeps the times on the GPU and `aggregate(..., time_window=(start, end))` filters there. See [docs/notes/time-windows.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/time-windows.md).
+
 ## Shading and spreading
 
 ```python

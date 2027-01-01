@@ -47,6 +47,9 @@ pub const SELECT: &str = concat!(
 /// Predicate selection on a resident f32 or i32 column into a row bitmask: entry point
 /// `select_where`. Thresholds become key ranges through [`f32_key_range`] and [`i32_key_range`].
 pub const WHERE: &str = include_str!("where.wgsl");
+/// Time-window selection on a resident int64 timestamp column (two u32 planes) into a row
+/// bitmask: entry point `select_window`. Bounds become keys through [`window_keys`].
+pub const WINDOW: &str = include_str!("window.wgsl");
 /// Live labeling: entry point `assign_label` writes a label into the resident category codes
 /// of the rows a mask selects, like datashader-core's `selection::assign_label`.
 pub const LABEL: &str = include_str!("label.wgsl");
@@ -110,6 +113,28 @@ pub const WHERE_NOTNAN: u32 = 3;
 pub const WHERE_FLAG_INT: u32 = 1;
 /// Most members of an `in` test [`WHERE`] accepts.
 pub const WHERE_MAX_MEMBERS: u32 = 65536;
+/// [`WINDOW`] flags: keep only rows already set in the mask, or only rows clear in it.
+pub const WINDOW_AND: u32 = 1;
+pub const WINDOW_AND_NOT: u32 = 2;
+
+/// The key [`WINDOW`] compares an int64 timestamp by: `(low word, high word ^ 0x80000000)`,
+/// ordered lexicographically (high word first) like the signed values.
+pub fn key_i64(v: i64) -> [u32; 2] {
+    [v as u32, ((v >> 32) as u32) ^ 0x8000_0000]
+}
+
+/// The [`WINDOW`] keys of the inclusive bounds `lo..=hi` (clamped to the int64 range), or
+/// `None` when no int64 is in it. A half-open window `[t0, t1)` is `lo = t0`, `hi = t1 - 1`.
+pub fn window_keys(lo: i128, hi: i128) -> Option<([u32; 2], [u32; 2])> {
+    let lo = lo.max(i64::MIN as i128);
+    let hi = hi.min(i64::MAX as i128);
+    (lo <= hi).then(|| (key_i64(lo as i64), key_i64(hi as i64)))
+}
+
+/// The low and high u32 words of each timestamp: the two planes [`WINDOW`] reads.
+pub fn split_i64(values: &[i64]) -> (Vec<u32>, Vec<u32>) {
+    values.iter().map(|&v| (v as u32, (v >> 32) as u32)).unzip()
+}
 
 /// The order-preserving key [`WHERE`] compares an f32 by: `a < b` iff `key(a) < key(b)` for
 /// non-NaN values, with `-0` and `+0` sharing a key and NaNs outside the range of the rest.
@@ -355,6 +380,7 @@ pub fn js_module() -> String {
         ("SPREAD_WGSL", SPREAD),
         ("SELECT_WGSL", SELECT),
         ("WHERE_WGSL", WHERE),
+        ("WINDOW_WGSL", WINDOW),
         ("LABEL_WGSL", LABEL),
     ] {
         let body = src
@@ -392,6 +418,8 @@ pub fn js_module() -> String {
         ("WHERE_NOTNAN", WHERE_NOTNAN as i64),
         ("WHERE_FLAG_INT", WHERE_FLAG_INT as i64),
         ("WHERE_MAX_MEMBERS", WHERE_MAX_MEMBERS as i64),
+        ("WINDOW_AND", WINDOW_AND as i64),
+        ("WINDOW_AND_NOT", WINDOW_AND_NOT as i64),
     ] {
         s += &format!("export const {name} = {v};\n");
     }

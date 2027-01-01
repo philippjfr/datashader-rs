@@ -65,6 +65,21 @@ The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixi
 
 `--part geo` limits the generator and `--check` to these cases.
 
+## Time windows
+
+`time/manifest.json` has the layout of `manifest.json` plus an int64 time column `t` per dataset, counted in the dataset's `time_unit`: `decades` (seconds from 1960 to 2100), `days_ms` (milliseconds over three days), `hours_us` (microseconds over six hours) and `nanos` (nanoseconds, past 2^53), 3000 points each with some NaT times. Every window of a case is `{start, end, unit}`, half-open, with decimal-string bounds (null for an open side) that may be in a coarser or finer unit than the column; the generator puts rows on each bound and one unit either side. `rows` is the number of rows inside, computed with Python integers by the rule of [docs/notes/time-windows.md](../../../docs/notes/time-windows.md), and the one expectation, `float64`, is datashader's count, sum, mean or count_cat on exactly those rows over two canvases.
+
+| Backend | Test |
+| --- | --- |
+| datashader-core, scan and binary search, serial and parallel | `parity_suite.rs::time_windows_match_datashader_on_the_filtered_rows` |
+| Native wgpu host (`Windower`) | `crates/datashader-wgpu/tests/parity_suite.rs` |
+| PyO3 module, `AggregationService` and `datashader_rs.gpu` | `python/datashader-rs/tests/test_time.py` |
+| datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` |
+| datashader.js wasm and worker in Node | `js/datashader-js/tests/node/time.test.mjs` |
+| datashader.js WASM, worker and WebGPU in Chromium | `js/datashader-js/tests/test_parity_suite.py::test_time_parity_suite` |
+
+`--part time` limits the generator and `--check` to these cases.
+
 `parity.mjs` (Node and browser) and `parity.rs` (included with `#[path]`) load the committed
 fixtures and compare results; `parity.py` generates the shared Bokeh parity datasets and
 checks their pinned SHA-256 digests (and `parity.mjs` checks every manifest sha256).
