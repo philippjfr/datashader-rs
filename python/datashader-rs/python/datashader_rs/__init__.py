@@ -90,7 +90,7 @@ from .lines import lines_aggregate, lines_count_cat, lines_mixing
 from .parquet import ParquetPoints, read_parquet, write_parquet
 from .raster import raster
 from .server import AggregationService
-from .tracks import TrackSelection, Tracks
+from .tracks import Tracks, TrackSelection
 
 __all__ = [
     "AggregationService",

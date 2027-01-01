@@ -289,9 +289,7 @@ class Tracks:
         raise TypeError("tracks must be a TrackSelection or a Selection over tracks")
 
     def _result(self, tracks):
-        return TrackSelection(
-            self._native.rows(tracks), tracks, self._id_values(self._native.selected_ids(tracks))
-        )
+        return TrackSelection(self._native.rows(tracks), tracks, self._id_values(self._native.selected_ids(tracks)))
 
     def _point(self, x, y, coordinates):
         if coordinates == "lnglat":
