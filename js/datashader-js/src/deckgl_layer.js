@@ -832,6 +832,7 @@ class SelectionGestures {
     this.layer = layer;
     this.pending = null;
     this.active = null;
+    this.held = null;
     const canvas = layer()._canvas();
     const parent = canvas?.parentElement;
     this.container = parent && (typeof document === 'undefined' || parent !== document.body) ? parent : canvas;
@@ -859,6 +860,7 @@ class SelectionGestures {
     window.removeEventListener('touchmove', this.onMapMove, true);
     this.pending = null;
     this.active = null;
+    this.held = null;
   }
 
   // The canvas the map is drawn on, or null when the event is not on it (controls, popups).
@@ -901,17 +903,26 @@ class SelectionGestures {
     this.pending = { id: event.pointerId, canvas, down: event, kind: props.selectionTool, mode, points: [this.point(event, canvas)] };
   }
 
-  _cancel() {
+  // With hold, keep swallowing the pointer's moves until release: a basemap such as MapLibre
+  // saw the plain press's mousedown and would otherwise pan for the rest of the press.
+  _cancel(hold = false) {
     const p = this.pending;
     const a = this.active;
     this.pending = null;
     this.active = null;
     if (p != null) p.down.target?.dispatchEvent?.(new PointerEvent('pointercancel', p.down));
     else a?.down.target?.releasePointerCapture?.(a.id);
+    // Set after the synthetic pointercancel, which passes through onUp and would clear it.
+    if (hold) this.held = (p ?? a)?.id ?? null;
     this.layer()?.setState({ gesture: null });
   }
 
   onMove(event) {
+    if (this.held != null && event.pointerId === this.held) {
+      if (event.buttons != null && (event.buttons & 1) === 0) this.held = null;
+      else this.stop(event);
+      return;
+    }
     const a = this.active ?? this.pending;
     if (a == null || event.pointerId !== a.id) return;
     // Drop a stale gesture if the browser lost its pointerup (e.g. context menu or window blur).
@@ -949,6 +960,7 @@ class SelectionGestures {
   }
 
   onUp(event) {
+    if (this.held === event.pointerId) this.held = null;
     if (this.pending?.id === event.pointerId) this.pending = null;
     const a = this.active;
     if (a == null || event.pointerId !== a.id) return;
@@ -967,7 +979,7 @@ class SelectionGestures {
     const t = /** @type {HTMLElement | null} */ (event.target);
     if (t != null && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if (this.active != null || this.pending != null) {
-      this._cancel();
+      this._cancel(true);
       return;
     }
     const layer = this.layer();
@@ -975,6 +987,6 @@ class SelectionGestures {
   }
 
   onMapMove(event) {
-    if (this.active != null || this.pending != null) event.stopPropagation();
+    if (this.active != null || this.pending != null || this.held != null) event.stopPropagation();
   }
 }

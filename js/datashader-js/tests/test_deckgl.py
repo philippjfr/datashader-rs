@@ -710,7 +710,7 @@ def test_select_tool_preserves_click_and_picking(page, tool, jitter):
 
 def test_escape_is_scoped_to_deck(page):
     """Escape outside the deck or in an input leaves the selection alone; dragging focuses the map
-    so Escape clears immediately; Escape before the drag threshold cancels without panning."""
+    so Escape clears immediately; Escape during a held drag cancels without panning."""
     make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
     page.evaluate(
         """() => {
@@ -731,16 +731,34 @@ def test_escape_is_scoped_to_deck(page):
     page.wait_for_function("() => selected.length === 2")
     page.keyboard.press("Escape")
     page.wait_for_function("() => selected.at(-1) === null")
-    # Pressing Escape while the button is held before the threshold must not turn the drag into a pan.
+    # Escape while the button is held, before or after the drag threshold, must not turn the rest
+    # of the press into a pan: neither deck.gl nor a basemap listening on the container (as
+    # MapLibre does, with buttons-held mousemoves) may see the remaining moves.
+    page.evaluate(
+        """() => {
+          window.heldMoves = 0;
+          document.querySelector('#map').addEventListener('mousemove', (e) => {
+            if (e.buttons & 1) window.heldMoves += 1;
+          });
+        }"""
+    )
     view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
-    page.mouse.move(300, 300)
-    page.mouse.down()
-    page.keyboard.press("Escape")
-    page.mouse.move(450, 350, steps=4)
-    page.mouse.up()
-    page.wait_for_timeout(150)
-    assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
-    assert page.evaluate("selected.at(-1)") is None
+    for pre in [[], [(340, 330)]]:
+        page.mouse.move(300, 300)
+        page.mouse.down()
+        for x, y in pre:
+            page.mouse.move(x, y, steps=4)
+        page.evaluate("() => { window.heldMoves = 0; }")
+        page.keyboard.press("Escape")
+        page.mouse.move(450, 350, steps=4)
+        page.mouse.up()
+        page.wait_for_timeout(150)
+        assert page.evaluate("heldMoves") == 0
+        assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
+        assert page.evaluate("selected.at(-1)") is None
+    # The hold ends with the press: the next plain drag selects again.
+    drag(page, [(250, 150), (550, 450)])
+    page.wait_for_function("() => selected.at(-1) !== null")
 
 
 def test_select_tool_recovers_from_lost_pointerup(page):
