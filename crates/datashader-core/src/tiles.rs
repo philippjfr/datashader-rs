@@ -210,15 +210,11 @@ pub fn tiles_covering(
 ) -> Option<((u32, u32), (u32, u32))> {
     let z = z.min(MAX_TILE_ZOOM);
     let n = 1i64 << z;
-    // Tile edges are the edges of every 256th cell at level z.
-    let (c0, c1) = (
-        snap_down(x_range.0, z) >> 8,
-        (snap_up(x_range.1, z) - 1) >> 8,
-    );
-    let (s0, s1) = (
-        snap_down(y_range.0, z) >> 8,
-        (snap_up(y_range.1, z) - 1) >> 8,
-    );
+    // Tile edges are the edges of every 256th cell at level z. At least one cell, as in
+    // `snap`: a sliver on a tile edge snaps to an empty range.
+    let (x0, y0) = (snap_down(x_range.0, z), snap_down(y_range.0, z));
+    let (c0, c1) = (x0 >> 8, (snap_up(x_range.1, z).max(x0 + 1) - 1) >> 8);
+    let (s0, s1) = (y0 >> 8, (snap_up(y_range.1, z).max(y0 + 1) - 1) >> 8);
     if !(x_range.0 < x_range.1 && y_range.0 < y_range.1) || c1 < 0 || s1 < 0 || c0 >= n || s0 >= n {
         return None;
     }
@@ -604,6 +600,12 @@ mod tests {
         assert_eq!(snap(g2.x_range(), g2.y_range(), 19).unwrap(), g2);
         assert_eq!(
             tiles_covering(xr, yr, 18),
+            Some(((123_456, 123_456), (98_765, 98_765)))
+        );
+        // A sliver narrower than the edge tolerance on a tile's west and south edges.
+        let sliver = 1e-7 * cell_size(18);
+        assert_eq!(
+            tiles_covering((xr.0, xr.0 + sliver), (yr.0, yr.0 + sliver), 18),
             Some(((123_456, 123_456), (98_765, 98_765)))
         );
         let id = tile_id(18, 123_456, 98_765).unwrap();

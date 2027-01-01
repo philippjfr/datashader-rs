@@ -164,8 +164,10 @@ export function tilesCovering(xRange, yRange, z) {
   const n = 2 ** z;
   if (!(xRange[0] < xRange[1] && yRange[0] < yRange[1])) return null;
   const tile = (i) => Math.floor(i / 256);
-  const c0 = tile(snapDown(xRange[0], z)), c1 = tile(snapUp(xRange[1], z) - 1);
-  const s0 = tile(snapDown(yRange[0], z)), s1 = tile(snapUp(yRange[1], z) - 1);
+  // At least one cell, as in snap(): a sliver on a tile edge snaps to an empty range.
+  const x0 = snapDown(xRange[0], z), y0 = snapDown(yRange[0], z);
+  const c0 = tile(x0), c1 = tile(Math.max(snapUp(xRange[1], z), x0 + 1) - 1);
+  const s0 = tile(y0), s1 = tile(Math.max(snapUp(yRange[1], z), y0 + 1) - 1);
   if (c1 < 0 || s1 < 0 || c0 >= n || s0 >= n) return null;
   const clamp = (v) => Math.min(Math.max(v, 0), n - 1);
   return { x: [clamp(c0), clamp(c1)], y: [n - 1 - clamp(s1), n - 1 - clamp(s0)] };
@@ -506,6 +508,7 @@ export class TileEngine {
     this.style = { opts: {}, key: '' };
     this.queue = [];
     this.inflight = new Map();
+    this.rendering = new Map();
     // Image keys whose render failed: not asked again until invalidate().
     this.failures = new Set();
     this.destroyed = false;
@@ -537,6 +540,7 @@ export class TileEngine {
     this.images.clear();
     this.aggs.clear();
     this.norms.clear();
+    this.rendering.clear();
     this.failures.clear();
     this.queue = [];
   }
@@ -619,6 +623,26 @@ export class TileEngine {
     return p;
   }
 
+  // One render per aggregate: a style change while a tile renders queues the same tile under
+  // a new image key, and both loads share the aggregate (and, on a server, its request).
+  aggregateFor(ak, job) {
+    let p = this.rendering.get(ak);
+    if (p === undefined) {
+      const gen = this.gen;
+      this.stats.renders++;
+      p = Promise.resolve(this.renderTile(job));
+      const q = p;
+      this.rendering.set(ak, q);
+      const done = () => this.rendering.get(ak) === q && this.rendering.delete(ak);
+      q.then((agg) => {
+        done();
+        if (gen !== this.gen || this.destroyed) agg?.destroy?.();
+        else this.aggs.set(ak, agg, agg?.data?.byteLength ?? 0);
+      }, done);
+    }
+    return p;
+  }
+
   async load(tile, key) {
     const gen = this.gen;
     const aggKey = this.key, style = this.style;
@@ -629,10 +653,8 @@ export class TileEngine {
       let agg = this.aggs.get(ak);
       const normP = this.normalizationFor(grid.level, aggKey);
       if (agg === undefined) {
-        this.stats.renders++;
-        agg = await this.renderTile({ ...tile, grid, margin, key: aggKey });
-        if (gen !== this.gen || this.destroyed) return agg?.destroy?.();
-        this.aggs.set(ak, agg, agg?.data?.byteLength ?? 0);
+        agg = await this.aggregateFor(ak, { ...tile, grid, margin, key: aggKey });
+        if (gen !== this.gen || this.destroyed) return;
       }
       const norm = await normP;
       if (gen !== this.gen || this.destroyed) return;
@@ -654,6 +676,7 @@ export class TileEngine {
   destroy() {
     this.destroyed = true;
     this.queue = [];
+    this.rendering.clear();
     this.images.clear();
     this.aggs.clear();
     this.norms.clear();

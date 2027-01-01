@@ -364,6 +364,48 @@ def test_server_tiles_past_the_normalization_cap(browser, app):
         page.close()
 
 
+def test_server_style_change_while_tiles_are_in_flight(browser, app):
+    # The same tile is queued again under the new colormap's image key while its request is
+    # held; both loads wait for one answer and every load settles. The whole world is one tile,
+    # so the engine has free slots for the second load.
+    page = open_app(browser, app, backend="cpu", mode="server", tile="1")
+    try:
+        xr, yr = view_at(0, cx=0.0, cy=0.0)
+        inflight = page.evaluate(
+            """async ([xr, yr]) => {
+              const {r, view} = window.__ds()
+              const e = r.tile_layer.engine, tr = r.tile_requests, send = tr.send, held = []
+              const until = async (f) => {
+                for (let i = 0; i < 500 && !f(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+              }
+              tr.send = (request) => held.push(request)
+              view.frame.x_range.setv({start: xr[0], end: xr[1]})
+              view.frame.y_range.setv({start: yr[0], end: yr[1]})
+              await until(() => held.length > 0)
+              r.model.cmap = 'viridis'
+              await until(() => e.inflight.size >= 2)
+              const n = e.inflight.size
+              tr.send = send
+              held.forEach(send)
+              return n
+            }""",
+            [list(xr), list(yr)],
+        )
+        assert inflight == 2
+        page.wait_for_function(TILES_DONE, timeout=30000)
+        state = page.evaluate(
+            """() => {
+              const l = window.__ds().r.tile_layer
+              return {inflight: l.engine.inflight.size, idle: l.engine.idle, complete: l.complete}
+            }"""
+        )
+        assert state == {"inflight": 0, "idle": True, "complete": True}
+        assert tile_stats(page)["drawn"] == tile_stats(page)["visible"]
+        assert not errors(page)
+    finally:
+        page.close()
+
+
 # ------------------------------------------------------------------------------- protocol
 
 

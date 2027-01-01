@@ -43,6 +43,10 @@ test('tile grids and ids match datashader-core', () => {
   }
   // Edges of a coarser level are edges of every finer one.
   for (let level = 0; level < 30; level++) assert.equal(edge(level, 12345), edge(level + 1, 24690));
+  // A sliver narrower than the edge tolerance on a tile's west and south edges.
+  const t = tileGrid(18, 123456, 98765), sliver = 1e-7 * cellSize(18);
+  const cover = tilesCovering([t.xRange[0], t.xRange[0] + sliver], [t.yRange[0], t.yRange[0] + sliver], 18);
+  assert.deepEqual([cover.x, cover.y], [[123456, 123456], [98765, 98765]]);
 });
 
 test('normalizations match datashader-core', () => {
@@ -178,6 +182,37 @@ test('tile engine caches by tile, key and style, and crops the spread margin', a
   assert.equal(img.width, 256);
   engine.invalidate();
   assert.equal(engine.request(tiles).size, 0);
+  engine.destroy();
+});
+
+test('a style change while tiles render shares their aggregates and settles every load', async () => {
+  const { x, y, val } = points(20_000, 5);
+  const pts = await ds.upload(x, y, val, { backend: 'cpu', coordinates: 'mercator' });
+  const open = [];
+  const engine = new TileEngine({
+    render: ({ grid }) => new Promise((resolve) => open.push(() => resolve(
+      new ds.Canvas({ width: grid.width, height: grid.height, xRange: grid.xRange, yRange: grid.yRange, backend: 'cpu' }).points(pts)))),
+    normalize: async (level) => normalization(x, y, null, 'count', level),
+    shade: ds.shade,
+  });
+  engine.setKey('data|count');
+  engine.setStyle({ how: 'eq_hist', cmap: 'fire' });
+  const view = tileGrid(8, 131, 85);
+  const tiles = visibleTiles([view.xRange[0] - 1, view.xRange[1] + 1], view.yRange, 8);
+  engine.request(tiles);
+  assert.equal(open.length, 3);
+  engine.setStyle({ how: 'eq_hist', cmap: 'viridis' });
+  engine.request(tiles);
+  assert.equal(open.length, 3);
+  assert.equal(engine.stats.renders, 3);
+  open.splice(0).forEach((f) => f());
+  for (let i = 0; i < 200 && !engine.idle; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(engine.idle, true);
+  assert.equal(engine.inflight.size, 0);
+  assert.equal(engine.rendering.size, 0);
+  assert.equal(engine.request(tiles).size, 3);
+  engine.setStyle({ how: 'eq_hist', cmap: 'fire' });
+  assert.equal(engine.request(tiles).size, 3);
   engine.destroy();
 });
 

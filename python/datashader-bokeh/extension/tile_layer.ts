@@ -110,8 +110,10 @@ type Pending<T> = {resolve: (v: T) => void, reject: (e: unknown) => void}
 export class TileRequests {
   private next_id = 0
   private queued = new Map<string, {key: string, spec: Record<string, unknown>, margin: number, tiles: Map<string, Tile>, levels: Set<number>}>()
-  private readonly tiles = new Map<string, Pending<ArrayBuffer>>()
-  private readonly norms = new Map<string, Pending<Normalization>>()
+  // Waiters by pending key. A tile or level already asked for is not asked again: its later
+  // callers wait for the same answer.
+  private readonly tiles = new Map<string, Pending<ArrayBuffer>[]>()
+  private readonly norms = new Map<string, Pending<Normalization>[]>()
   // What each sent request waits for: the tiles' pending keys and the normalization's, if any.
   // The server may answer a coarser level than asked (a dataset spanning the globe is counted
   // at level 18 at most), so the answer settles the pending key recorded here, not its level.
@@ -122,16 +124,31 @@ export class TileRequests {
   constructor(private readonly send: (request: TileRequest) => void, private readonly size: number) {}
 
   tile(job: TileJob, spec: Record<string, unknown>): Promise<ArrayBuffer> {
-    const q = this.group(job.key, spec, job.margin)
     const id = ds.tileId(job.z, job.x, job.y).toString()
-    q.tiles.set(id, job)
-    return new Promise((resolve, reject) => this.tiles.set(`${job.key}|${job.margin}|${id}`, {resolve, reject}))
+    const k = `${job.key}|${job.margin}|${id}`
+    if (!this.tiles.has(k)) {
+      this.group(job.key, spec, job.margin).tiles.set(id, job)
+    }
+    return this.wait(this.tiles, k)
   }
 
   normalization(level: number, key: string, spec: Record<string, unknown>): Promise<Normalization> {
-    const q = this.group(key, spec, 0)
-    q.levels.add(level)
-    return new Promise((resolve, reject) => this.norms.set(`${key}|${level}`, {resolve, reject}))
+    const k = `${key}|${level}`
+    if (!this.norms.has(k)) {
+      this.group(key, spec, 0).levels.add(level)
+    }
+    return this.wait(this.norms, k)
+  }
+
+  private wait<T>(map: Map<string, Pending<T>[]>, k: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const waiters = map.get(k)
+      if (waiters == null) {
+        map.set(k, [{resolve, reject}])
+      } else {
+        waiters.push({resolve, reject})
+      }
+    })
   }
 
   // Batches are per aggregation key and margin: a spread change while tiles are in flight asks
@@ -187,6 +204,9 @@ export class TileRequests {
       const dv = new DataView(buf, at)
       const header = dv.getUint16(6, true)
       const length = header + Number(dv.getBigUint64(88, true))
+      if (header < 96 || at + length > buf.byteLength) {
+        break
+      }
       const k = open.tiles.get(dv.getBigUint64(24, true).toString())
       if (k != null) {
         this.settle(this.tiles, k, (p) => p.resolve(buf.slice(at, at + length)))
@@ -229,11 +249,11 @@ export class TileRequests {
     }
   }
 
-  private settle<T>(map: Map<string, Pending<T>>, k: string, f: (p: Pending<T>) => void): void {
-    const p = map.get(k)
-    if (p != null) {
+  private settle<T>(map: Map<string, Pending<T>[]>, k: string, f: (p: Pending<T>) => void): void {
+    const waiters = map.get(k)
+    if (waiters != null) {
       map.delete(k)
-      f(p)
+      waiters.forEach(f)
     }
   }
 
@@ -243,7 +263,7 @@ export class TileRequests {
       clearTimeout(this.timer)
     }
     const error = new Error("tile requests cancelled")
-    for (const p of [...this.tiles.values(), ...this.norms.values()]) {
+    for (const p of [...this.tiles.values(), ...this.norms.values()].flat()) {
       p.reject(error)
     }
     this.tiles.clear()
