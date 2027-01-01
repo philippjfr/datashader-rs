@@ -208,6 +208,19 @@ new DatashaderLayer({
 
 Outside deck.gl, `uploadTracks(x, y, ids, {time, maxGap, maxJump, coordinates, values, categories, density})` (from `@holoviz/datashader-js/wasm`) returns `TrackPoints` that `Canvas.points` aggregates like resident points, with `selectBox`, `selectPolygon`, `selectRadius` and `selectIds` returning the rows of whole tracks, and `selectedIds`, `nearest` and `summary`.
 
+### Basemaps and tiles
+
+On a flat map (no pitch or bearing) the layer snaps each image to the map's own pixel grid (`alignToMap: true`, the default), so a point stays in the same pixel as the map pans and moves between pixels exactly where the basemap's do on zoom, at any device pixel ratio. `tileMode: true` draws whole XYZ tiles instead of one image of the view (`tileSize` 256 or 512; by default 512 on high-DPI screens). Tiles are cached per tile, aggregation, time window and colormap, so panning back or zooming out to a view seen before draws cached tiles without aggregating again, and a new colormap reshades the cached aggregates. All tiles of a zoom level shade with one normalization, so they join without seams and equal the aligned view pixel for pixel. It works with MapLibre through `MapboxOverlay`:
+
+```js
+const map = new maplibregl.Map({ container: 'map', style: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json' });
+map.addControl(new MapboxOverlay({ layers: [
+  new DatashaderLayer({ data: { lon, lat, type }, x: 'lon', y: 'lat', agg: 'count_cat', category: 'type', tileMode: true }),
+] }));
+```
+
+Tile mode supports `count`, `sum`, `mean`, `min`, `max` and `count_cat`; other aggregations, tracks and shown selections fall back to the view image, and hover reports nothing on tiles yet. With an `aggregateSource`, tiles are requested with `tile`, `tile_size` and `tile_margin` and the normalization with `normalization: level`, which `datashader_rs.AggregationService.handle` and `.normalization` answer. [examples/ais/index.html](https://github.com/philippjfr/datashader-rs/blob/main/examples/ais/index.html) shows ten million synthetic ship reports over MapLibre. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
+
 ### Server aggregates
 
 Data that stays on a server comes through `aggregateSource` instead of `data`:

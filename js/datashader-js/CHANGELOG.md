@@ -11,6 +11,7 @@
 - `DatashaderLayer.select` takes GeoJSON `Polygon` and `MultiPolygon` geometries, so a selection can have holes.
 - `wasmModule()` and the `'wasm'` backend retry after a failed instantiation instead of caching the failure permanently; concurrent callers during one attempt still share the same load.
 - `DatashaderLayer` select tools wait for 4 px of pointer movement before taking over from deck.gl so plain clicks and picking on other layers still reach deck.gl and MapLibre without triggering shift+drag box zoom. Escape is scoped to the deck container, and `DatashaderLayer` warns once when `coordinates` does not fit the view.
+- `DatashaderLayer` snaps each frame to the map's pixel grid by default (`alignToMap`, on flat unpitched maps), so points stay in the same pixels as the map pans and zooms, and takes `tileMode` and `tileSize` to draw whole XYZ tiles, cached per tile, aggregation, time window and colormap, so panning and zooming back to a view draws cached tiles instead of aggregating again. Tiles shade with one normalization per grid level, computed client-side or fetched from an `aggregateSource` that answers tile requests. `TileEngine`, `TileCache`, `tileNormalization`, `mapGrid`, `gridLevel`, `tileGrid`, `tilesCovering`, `visibleTiles`, `tileZoom`, `tileId` and related helpers are exported, and `shade` takes a `normalization`.
 
 ## 0.3.0 (2026-12-30)
 

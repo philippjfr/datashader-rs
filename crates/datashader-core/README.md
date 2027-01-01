@@ -101,6 +101,20 @@ let rows = col.select(&TimeWindow::between(t0, t1, TimeUnit::Seconds), true);
 
 Bounds are rounded up to the column's unit in exact integer arithmetic, so `after(a)` and `before(b)` together equal `between(a, b)`. A sorted column is windowed by binary search. `TimeWindow::predicate` gives the window as a `Predicate` for a `Query`.
 
+## Map tiles
+
+The `tiles` module describes the Web Mercator pixel grid web maps draw on: level `g` has cells of `2 * HALF_WORLD / 2^(g + 8)` metres, so level `z` is XYZ zoom `z` at 256 pixels a tile. `grid_level` picks the level for a pixel size, `map_grid` widens a view outward to whole cells of it and `tile_grid` gives the canvas of one XYZ tile, optionally with a margin for spreading:
+
+```rust
+use datashader_core::{tiles, Reduction};
+
+let grid = tiles::map_grid(x_range, y_range, 1024, 768)?;   // the view, snapped to the map's pixels
+let tile = tiles::tile_grid(12, 2102, 1346, 256, 0)?;        // one whole tile of the same grid
+let norm = tiles::normalization(&x, &y, None, Reduction::Count, grid.level, None, true)?;
+```
+
+A view and the tiles covering it bin every point into the same cell, so stitched tiles equal the view. `normalization` returns the span and equalized-histogram table of all non-empty cells of a level, which every tile of that level shades with so neighbouring tiles match. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.

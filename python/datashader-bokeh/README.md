@@ -358,6 +358,23 @@ show(column(fig, slider.layout))
 
 In client mode each new window re-aggregates the points already in the browser (on the GPU with WebGPU), with no upload. In server mode the aggregate requests carry `"time_window"` and `"time_unit": "ms"` after the same debounce as a pan, and `datashader_rs.AggregationService(x, y, time=t)` answers them. Any widget can drive the window instead, for example `widget.js_link("value", renderer, "time_window")`. The JS CPU backend has no time windows. [examples/bokeh/time_window.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/bokeh/time_window.py) scrubs two weeks of synthetic vessel positions over a map.
 
+## Basemaps and tiles
+
+Over a `WMTSTileSource` (or `hv.Tiles`) with Web Mercator axes, the renderer snaps its image to the basemap's pixel grid (`align_to_map="auto"`, the default), so points stay in the same pixels as you pan and switch pixels where the basemap does on zoom. `tile_mode=True` draws whole XYZ tiles instead, cached in the browser per tile, aggregation, time window and colormap, so panning back or zooming out to a view seen before draws cached tiles, and all tiles of a zoom level shade with one normalization. In server mode the browser asks for batches of tiles, which `on_tile_request` answers:
+
+```python
+from datashader_rs import AggregationService
+
+service = AggregationService(x, y, {"type": kinds}, time=t)
+renderer = DatashaderRenderer(
+    aggregation="server", x="x", y="y", agg="count_cat", category="type", tile_mode=True, tile_size=256
+)
+renderer.on_aggregate_request(service)
+renderer.on_tile_request(service)
+```
+
+In HoloViews, `hv.Points(...).opts(tile_mode=True)` over `hv.Tiles` does the same. Tile mode takes `count`, `sum`, `mean`, `min`, `max` and `count_cat` with `mix` shading (others draw the view, with a console warning). While a selection or highlight is shown the view is drawn, and hover reports nothing in tile mode yet. [examples/ais/bokeh_app.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/ais/bokeh_app.py) is a ship-traffic app with tracks, a time slider and lasso selection. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
+
 ## HoloViews
 
 `datashader_bokeh.holoviews` draws `hv.Points` through a `DatashaderRenderer` once they have more than `datashade_threshold` rows (100,000 by default), so a normal HoloViews workflow works with millions of points. At or below the threshold the plot is HoloViews' own `PointPlot` with its scatter glyph. It needs HoloViews (`pip install datashader-bokeh[holoviews]`); `import datashader_bokeh` does not import it.
