@@ -390,8 +390,8 @@ pub fn stats_level(level: u32, cols: (i64, i64), rows: (i64, i64)) -> u32 {
 /// Mercator metres, those of `mask` only when given) is binned into the cells of the whole
 /// square at that level, and the values of the non-empty cells make the span and `eq_hist`
 /// table, exactly as one image of the whole dataset at that level would have them. Only the
-/// non-empty cells are kept (sorted keys, not a grid), so the cost is one sort of the points
-/// whatever the level. When the points' extent covers more than [`MAX_EXTENT_CELLS`] cells
+/// non-empty cells are kept (sorted keys within the extent, not a grid), so the cost is one
+/// sort of the points whatever the level. When the points' extent covers more than [`MAX_EXTENT_CELLS`] cells
 /// (a dataset spanning the globe past level 18), the deepest level within that is used.
 ///
 /// `count` counts the points (a values column is ignored); `sum`, `mean`, `min` and `max`
@@ -447,14 +447,22 @@ pub fn normalization<T: Float>(
             eq: None,
         });
     }
-    let level = stats_level(level, (c0, c1), (r0, r1));
+    let stats = stats_level(level, (c0, c1), (r0, r1));
+    // Cell edges nest exactly across levels, so the extent at `stats` is the shifted one.
+    let shift = level - stats;
+    let (c0, c1, r0) = (c0 >> shift, c1 >> shift, r0 >> shift);
+    let level = stats;
     let cells = 1i64 << (level + 8);
     let inv = 1.0 / cell_size(level);
+    // Keys within the extent, which holds at most 2^53 cells; packing the absolute row and
+    // column into 32 bits each would collide past level 24.
+    let w = (c1 - c0 + 1) as u64;
     let key = |i: usize| -> Option<u64> {
         if !keep(i) {
             return None;
         }
-        cell_of(x[i].to_f64(), y[i].to_f64(), inv, cells).map(|(c, r)| (r as u64) << 32 | c as u64)
+        cell_of(x[i].to_f64(), y[i].to_f64(), inv, cells)
+            .map(|(c, r)| (r - r0) as u64 * w + (c - c0) as u64)
     };
     let cell_values: Vec<f64> = match values {
         None => {
@@ -539,6 +547,21 @@ fn sort_pairs(pairs: &mut [(u64, f64)], parallel: bool) {
 mod tests {
     use super::*;
     use crate::{aggregate, Canvas, Options};
+
+    #[test]
+    fn normalization_keeps_cells_apart_at_deep_levels() {
+        for level in [25, 30] {
+            let size = cell_size(level);
+            for (x0, y0) in [(10.0, 10.0), (-1.0e6, 2.0e6), (1.5e7, -1.5e7)] {
+                let x = [x0, x0, x0 + size, x0 + size];
+                let y = [y0, y0 - size, y0, y0];
+                let n = normalization(&x, &y, None, Reduction::Count, level, None, false).unwrap();
+                assert_eq!(n.level, level);
+                assert_eq!(n.cells, 3, "level {level} at ({x0}, {y0})");
+                assert_eq!(n.span, Some((1.0, 2.0)));
+            }
+        }
+    }
 
     #[test]
     fn edges_nest_across_levels() {

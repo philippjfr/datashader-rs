@@ -46,10 +46,12 @@ test('tile grids and ids match datashader-core', () => {
 });
 
 test('normalizations match datashader-core', () => {
-  const { x, y, values, cases } = fixture.normalization;
+  const { x, y, values, harbour, cases } = fixture.normalization;
   const v = Float64Array.from(values, (a) => (a == null ? NaN : a));
+  const hv = Float64Array.from(harbour.values);
   for (const c of cases) {
-    const got = normalization(x, y, c.reduction === 'count' ? null : v, c.reduction, c.level);
+    const [px, py, pv] = c.points === 'harbour' ? [harbour.x, harbour.y, hv] : [x, y, v];
+    const got = normalization(px, py, c.reduction === 'count' ? null : pv, c.reduction, c.level);
     const want = c.result;
     assert.equal(got.level, want.level);
     assert.equal(got.cells, want.cells, `${c.reduction} at ${c.level}`);

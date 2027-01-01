@@ -83,10 +83,21 @@ def normalizations():
         for reduction in ("count", "mean", "max"):
             norm = tiles.normalization(x, y, None if reduction == "count" else v, reduction, level)
             cases.append({"level": level, "reduction": reduction, "result": norm.to_dict()})
+    # A harbour a few hundred metres across, counted at levels deep enough that absolute cell
+    # indices pass 2^32.
+    m = 400
+    hx, hy = lnglat_to_meters(4.05 + rng.normal(0, 0.002, m), 51.95 + rng.normal(0, 0.001, m))
+    hx, hy = np.concatenate([hx, hx[:150]]), np.concatenate([hy, hy[:150]])
+    hv = rng.normal(5, 2, m + 150)
+    for level in [25, 30]:
+        for reduction in ("count", "mean", "max"):
+            norm = tiles.normalization(hx, hy, None if reduction == "count" else hv, reduction, level)
+            cases.append({"level": level, "reduction": reduction, "points": "harbour", "result": norm.to_dict()})
     return {
         "x": [float(a) for a in x],
         "y": [float(a) for a in y],
         "values": [None if math.isnan(a) else float(a) for a in v],
+        "harbour": {"x": [float(a) for a in hx], "y": [float(a) for a in hy], "values": [float(a) for a in hv]},
         "cases": cases,
     }
 
