@@ -124,7 +124,9 @@ def test_to_instant():
     assert to_instant(None) is None
     assert to_instant(np.datetime64("2024-05-01T00:00:00.123", "ms")) == (1714521600123, "ms")
     assert to_instant("2024-05-01") == (1714521600, "s")
-    assert to_instant(pd.Timestamp("2024-05-01", tz="UTC")) == (1714521600 * 10**9, "ns")
+    assert to_instant(pd.Timestamp("2024-05-01", tz="UTC").as_unit("ns")) == (1714521600 * 10**9, "ns")
+    assert to_instant(pd.Timestamp("2024-05-01T02:00", tz="Europe/Berlin").as_unit("ms")) == (1714521600000, "ms")
+    assert to_instant(pd.Timestamp("2300-01-01").as_unit("s")) == (10413792000, "s")
     assert to_instant(dt.datetime(1970, 1, 1, 0, 0, 1, 5)) == (1_000_005, "us")
     aware = dt.datetime(1970, 1, 1, 1, tzinfo=dt.timezone(dt.timedelta(hours=1)))
     assert to_instant(aware) == (0, "us")
@@ -138,6 +140,17 @@ def test_to_instant():
         to_instant(float("nan"))
     with pytest.raises(ValueError):
         to_instant(np.datetime64("NaT", "ns"))
+    with pytest.raises(ValueError, match="NaT"):
+        to_instant(pd.NaT)
+
+
+def test_to_instant_keeps_sub_millisecond_parts_of_large_floats():
+    assert to_instant(1714521600000.25, "ms") == (1714521600000250000, "ns")
+    assert to_instant(1714521600.5, "s") == (1714521600500000000, "ns")
+    assert to_instant(-1.25, "s") == (-1250000000, "ns")
+    tc = TimeColumn(np.array([1714521600000250], dtype=np.int64), "us")
+    assert tc.after(1714521600000.25, unit="ms").to_indices().tolist() == [0]
+    assert tc.before(1714521600000.25, unit="ms").to_indices().tolist() == []
 
 
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])

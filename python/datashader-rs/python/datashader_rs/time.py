@@ -139,8 +139,8 @@ def to_epoch(col: Any, unit: str | None = None) -> tuple[np.ndarray, str]:
 def to_instant(value: Any, unit: str = "ms") -> tuple[int, str] | None:
     """A window bound as ``(count, unit)``, ``None`` for an open side.
 
-    Datetime-like values keep their own resolution: ``datetime64`` its unit, pandas
-    ``Timestamp`` nanoseconds, ``datetime`` microseconds and ``date`` seconds. ISO strings are
+    Datetime-like values keep their own resolution: ``datetime64`` and pandas ``Timestamp``
+    their unit, ``datetime`` microseconds and ``date`` seconds. ISO strings are
     read by ``np.datetime64``. Numbers are counts of ``unit``; a number with a fractional part
     is rounded to the nanosecond.
     """
@@ -150,10 +150,10 @@ def to_instant(value: Any, unit: str = "ms") -> tuple[int, str] | None:
         import pandas as pd
     except ImportError:
         pd = None
+    if pd is not None and value is pd.NaT:
+        raise ValueError("NaT is not a window bound")
     if pd is not None and isinstance(value, pd.Timestamp):
-        if value is pd.NaT:
-            raise ValueError("NaT is not a window bound")
-        return int(value.value), "ns"
+        value = value.asm8
     if isinstance(value, _dt.datetime):
         if value.tzinfo is not None:
             value = value.astimezone(_dt.UTC).replace(tzinfo=None)
@@ -178,7 +178,8 @@ def to_instant(value: Any, unit: str = "ms") -> tuple[int, str] | None:
             raise ValueError(f"a window bound must be finite, got {v}")
         if v.is_integer():
             return int(v), unit
-        return round(v * _NS[unit]), "ns"
+        whole = int(np.floor(v))
+        return whole * _NS[unit] + round((v - whole) * _NS[unit]), "ns"
     raise TypeError(f"cannot read a time from {type(value).__name__}")
 
 
