@@ -369,7 +369,7 @@ service = AggregationService(x, y, {"type": kinds}, time=t)
 renderer = DatashaderRenderer(
     aggregation="server", x="x", y="y", agg="count_cat", category="type", tile_mode=True, tile_size=256
 )
-renderer.on_aggregate_request(service)
+renderer.on_aggregate_request(service.handle)
 renderer.on_tile_request(service)
 ```
 

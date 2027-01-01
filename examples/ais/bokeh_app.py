@@ -208,7 +208,9 @@ def select(attr, old, new):
     tr = rs.Tracks(
         x[mine], y[mine], cols["mmsi"][mine], t_ms[mine], max_gap=2 * HOUR, max_jump=60_000, coordinates="mercator"
     )
-    TrackAggregationService(tr).attach(tracks)
+    # The tracks are only drawn: answering their aggregates is enough, and replaces the last
+    # lasso's service instead of adding a selection listener per lasso.
+    tracks.on_aggregate_request(TrackAggregationService(tr).handle)
     tracks.visible = True
     tracks.refresh()
 
