@@ -3,11 +3,10 @@
 import json
 from pathlib import Path
 
+import datashader_rs as rs
 import numpy as np
 import pandas as pd
 import pytest
-
-import datashader_rs as rs
 
 ROOT = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "parity"
 CASES = json.loads((ROOT / "tracks.json").read_text())
