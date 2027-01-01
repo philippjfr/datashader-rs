@@ -156,7 +156,7 @@ def to_instant(value: Any, unit: str = "ms") -> tuple[int, str] | None:
         return int(value.value), "ns"
     if isinstance(value, _dt.datetime):
         if value.tzinfo is not None:
-            value = value.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+            value = value.astimezone(_dt.UTC).replace(tzinfo=None)
         return (value - _dt.datetime(1970, 1, 1)) // _dt.timedelta(microseconds=1), "us"
     if isinstance(value, _dt.date):
         return (value - _dt.date(1970, 1, 1)).days * 86400, "s"
