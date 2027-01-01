@@ -41,6 +41,7 @@ from ._native import (
     server_cell_counts,
     summary,
 )
+from ._native import _tiles
 from .time import TimeColumn
 
 __all__ = [
@@ -418,6 +419,11 @@ class AggregateRequest:
     since the epoch, milliseconds by default (what Bokeh's date sliders and JavaScript's
     ``Date`` use), strings of decimal digits holding such a count exactly (for nanosecond
     bounds past 2^53, which a JSON number would round), or ISO strings.
+
+    ``"tile": [z, x, y]`` asks for XYZ tile ``z/x/y`` (rows from the north) instead of ranges:
+    ``"tile_size"`` (256 or 512) pixels a side on the cells of its grid level, widened by
+    ``"tile_margin"`` cells on each side (0 to 64, for spreading across the tile's edges), with
+    the tile's id (``datashader_rs.tiles.tile_id``) as the request id unless one is given.
     """
 
     x_range: tuple[float, float]
@@ -450,17 +456,22 @@ class AggregateRequest:
             if not isinstance(window, (list, tuple)) or len(window) != 2:
                 raise ValueError(f"time_window must be [start, end], got {window!r}")
             window = tuple(_count(v) for v in window)
-        xr, yr = _project_ranges(
-            tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates") or "mercator"
-        )
+        tile = d.get("tile")
+        if tile is not None:
+            width, height, xr, yr, rid = _tile_request(d, tile)
+        else:
+            xr, yr = _project_ranges(
+                tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates") or "mercator"
+            )
+            width, height, rid = int(d["width"]), int(d["height"]), int(d.get("id") or 0)
         return cls(
             x_range=xr,
             y_range=yr,
-            width=int(d["width"]),
-            height=int(d["height"]),
+            width=width,
+            height=height,
             reduction=str(d.get("reduction") or d.get("agg") or "count"),
             column=d.get("column") or d.get("values") or d.get("category"),
-            id=int(d.get("id") or 0),
+            id=rid,
             summary=summary if summary in SUMMARIES or (summary == COLOR_SUM and key) else None,
             color_key=None if key is None else tuple((int(r), int(g), int(b)) for r, g, b in key),
             codec=codec if codec in CODECS else None,
@@ -468,6 +479,24 @@ class AggregateRequest:
             time_window=window,
             time_unit=str(d.get("time_unit") or "ms"),
         )
+
+
+def _tile_request(d, tile):
+    """Width, height, ranges and id of a tile request."""
+    if not isinstance(tile, (list, tuple)) or len(tile) != 3 or not all(isinstance(v, int) for v in tile):
+        raise ValueError(f"tile must be [z, x, y] integers, got {tile!r}")
+    size = d.get("tile_size") or 256
+    margin = d.get("tile_margin") or 0
+    if size not in (256, 512):
+        raise ValueError(f"tile_size must be 256 or 512, got {size!r}")
+    if not (isinstance(margin, int) and 0 <= margin <= 64):
+        raise ValueError(f"tile_margin must be an integer between 0 and 64, got {margin!r}")
+    z, x, y = tile
+    if min(z, x, y) < 0:
+        raise ValueError(f"tile indices must not be negative, got {tile!r}")
+    _, xr, yr, width, height = _tiles.tile_grid(z, x, y, size, margin)
+    rid = d.get("id")
+    return width, height, xr, yr, _tiles.tile_id(z, x, y) if rid is None else int(rid)
 
 
 def _or_default(value, default):
@@ -828,6 +857,38 @@ class AggregationService:
         """Aggregate and encode one request; the bytes carry the request id back."""
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
         return self.encode(self.aggregate(req, mask=mask), req)
+
+    def normalization(self, request: Mapping[str, Any]):
+        """The colour normalization every tile of one grid level shades with (see
+        `datashader_rs.tiles.normalization`): ``{"level": 12, "reduction": "count", "column":
+        None, "time_window": [start, end], "time_unit": "ms"}``, or ``"tile_zoom"`` and
+        ``"tile_size"`` instead of ``level``. count_cat, entropy and purity count the points of
+        the window (their tiles shade the totals)."""
+        from .tiles import normalization
+
+        if self.coordinates == "cartesian":
+            raise ValueError("tile normalization needs a service with coordinates='lnglat' or 'mercator'")
+        if "level" in request:
+            level = int(request["level"])
+        else:
+            level = int(request["tile_zoom"]) + (1 if request.get("tile_size") == 512 else 0)
+        reduction = str(request.get("reduction") or request.get("agg") or "count")
+        column = request.get("column") or request.get("values")
+        if reduction in ("count_cat", *MIXING):
+            reduction, column = "count", None
+        values = None
+        if reduction != "count":
+            if column not in self._values:
+                raise ValueError(f"{reduction} needs a values column, got {column!r}")
+            values = self._values[column]
+        window = request.get("time_window")
+        mask = None
+        if window is not None:
+            if self.time is None:
+                raise ValueError("a time_window needs a service with a time column (time=...)")
+            start, end = (_count(v) for v in window)
+            mask = self.time.select(start, end, unit=str(request.get("time_unit") or "ms"))
+        return normalization(self.x, self.y, values, reduction, level, mask)
 
     def encode(self, agg: np.ndarray | CategorySummary, request: AggregateRequest | Mapping[str, Any]) -> bytes:
         """Encodes an aggregate of ``request`` as `handle` sends it. A count_cat aggregate

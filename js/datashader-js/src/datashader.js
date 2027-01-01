@@ -16,6 +16,7 @@
 // The WGSL lives in crates/datashader-wgsl and is imported through the generated wgsl.js.
 
 import { projectLngLat, projectRanges } from './projection.js';
+import { applyEq } from './tiles.js';
 export { MAX_LATITUDE, lngLatToMeters, metersToLngLat, projectLngLat, projectRanges } from './projection.js';
 /**
  * Units of point coordinates: 'cartesian' (data units, float32 offsets), 'mercator' (Web
@@ -78,6 +79,10 @@ export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './label
 /** @typedef {import('./labels.js').LabelBox} LabelBox */
 /** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */
 export { ArrowError, ArrowTable, readArrow } from './arrow.js';
+export {
+  HALF_WORLD, WORLD, TileCache, TileEngine, applyEq, cellSize, edge, gridLevel, mapGrid, normalization as tileNormalization,
+  normalizationOf, snapToLevel, tileBounds, tileGrid, tileId, tileLevel, tileOfId, tileZoom, tilesCovering, visibleTiles,
+} from './tiles.js';
 export { NAT, TIME_UNITS, columnWindow, normalizeWindow, timeRange, toInstant, toTimes, windowBounds } from './time.js';
 
 // WGSL has no float atomics, so WebGPU sum and mean quantize each value to an i64,
@@ -132,6 +137,11 @@ const UPLOAD_CHUNK = 1 << 22;
  * @property {How} [how='eq_hist'] Normalization before colormapping.
  * @property {Range | null} [span=null] Fixed data span `[lo, hi]`; data is clipped to it. Not
  *   valid with eq_hist.
+ * @property {import('./tiles.js').Normalization | null} [normalization=null] A shared
+ *   normalization (see tiles.js `normalization`): `linear`, `log` and `cbrt` use its span and
+ *   `eq_hist` maps values through its table, with the colormap over the table's range, so that
+ *   images of different parts of a dataset (map tiles) colour each value alike. CPU `shade`
+ *   only; not with `span` or `percentiles`.
  * @property {Range | null} [percentiles=null] Robust span: `[lo, hi]` percentiles (0 to 100)
  *   of the non-empty cells, computed where the aggregate lives (on the GPU for GPU shading),
  *   so a few extreme cells don't wash out the rest. 2D aggregates only, not with `span` or
@@ -3026,7 +3036,13 @@ export function normalize(agg, how = 'eq_hist', span = null) {
   const out = new Float64Array(n);
   const fns = { linear: (d) => d, log: Math.log1p, cbrt: Math.cbrt };
   if (how !== 'eq_hist' && !fns[how]) throw new Error(`unknown how '${how}'`);
-  if (span && how === 'eq_hist') throw new Error('span is not (yet) valid to use with eq_hist');
+  // A shared normalization's eq_hist table arrives in place of a span (see shadeNoBackground).
+  const table = how === 'eq_hist' && span && !Array.isArray(span) ? /** @type {any} */ (span).eq : null;
+  if (span && how === 'eq_hist' && table == null) throw new Error('span is not (yet) valid to use with eq_hist');
+  if (table != null) {
+    for (let i = 0; i < n; i++) out[i] = isEmpty(src[i]) ? NaN : applyEq(table, src[i]);
+    return { values: out, lo: table.y[0], hi: table.y[table.y.length - 1] };
+  }
 
   let vmin = Infinity;
   let vmax = -Infinity;
@@ -3500,7 +3516,13 @@ function shadeNoBackground(agg, opts) {
   const { cmap = 'viridis', how = 'eq_hist', colorKey = null, categoryNames = null, alpha = 255, minAlpha = 40, colorBaseline = null } = opts;
   if (!agg.data) throw new Error('aggregate is on the GPU; await agg.read() or use shadeToCanvas');
   checkPercentiles(agg, opts);
-  const span = opts.percentiles ? percentileSpan(agg, opts.percentiles) : opts.span ?? null;
+  let span = opts.percentiles ? percentileSpan(agg, opts.percentiles) : opts.span ?? null;
+  const norm = opts.normalization ?? null;
+  if (norm != null) {
+    if (opts.span || opts.percentiles) throw new Error('give normalization, or span or percentiles, not both');
+    if (norm.span == null) return new ImageData(new Uint8ClampedArray(agg.width * agg.height * 4), agg.width, agg.height);
+    span = how === 'eq_hist' ? { eq: norm.eq } : norm.span;
+  }
   const { shading = 'mix', lightness = DEFAULT_LIGHTNESS } = opts;
   if (!SHADINGS.includes(shading)) throw new Error(`unknown shading '${shading}'`);
   if (agg.agg in SUMMARY_PLANES) {
@@ -3628,6 +3650,7 @@ function presenterFor(ctx, canvas, width, height) {
 export async function shadeToCanvas(agg, canvas, opts = {}) {
   const { cmap = 'viridis', how = 'eq_hist', span = null, background = null } = opts;
   if (!agg.gpu) throw new Error('shadeToCanvas needs an aggregate made with keepOnGpu: true');
+  if (opts.normalization != null) throw new Error('normalization is for shade on the CPU; read the aggregate back first');
   const { ctx } = agg.gpu;
   const p = presenterFor(ctx, canvas, agg.width, agg.height);
   const t0 = performance.now();

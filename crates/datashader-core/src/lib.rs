@@ -80,6 +80,7 @@ pub mod spread;
 mod strategy;
 #[cfg(feature = "parallel")]
 mod tiled;
+pub mod tiles;
 pub mod tracks;
 #[cfg(feature = "wire")]
 pub mod wire;
