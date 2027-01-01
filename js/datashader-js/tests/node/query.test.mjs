@@ -164,6 +164,21 @@ test('geometries and spherical radii compose with other query leaves', async () 
   }
 });
 
+test('radiusMeters keeps float32 poles on the wasm backend', async () => {
+  const ds = await import('../../src/datashader.js');
+  const { registerWasmBackend } = await import('../../src/wasm.js');
+  registerWasmBackend({ module: () => import('@holoviz/datashader-wasm/inline') });
+  for (const [pole, oy] of [[90, -85.3], [90, -45.1], [-90, 45.1]]) {
+    const pts = await ds.upload([0, 0], [oy, pole], null, { backend: 'wasm' });
+    try {
+      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lonlat')).words[0], 0b10, `${pole} from ${oy}`);
+      assert.equal((await pts.query({ radiusMeters: [0, pole, 1_000_000] })).words[0], 0b10);
+    } finally {
+      pts.destroy();
+    }
+  }
+});
+
 test('wasm backend: query matches the JS evaluation of the same leaves', async () => {
   const ds = await import('../../src/datashader.js');
   const { registerWasmBackend } = await import('../../src/wasm.js');

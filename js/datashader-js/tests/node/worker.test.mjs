@@ -343,3 +343,14 @@ test('worker backend maps wide out-of-range category codes to -1 on upload and w
     pts.destroy();
   }
 });
+
+test('radiusMeters keeps poles stored as float32 offsets in every shard', { skip }, async () => {
+  for (const [pole, oy] of [[90, -85.3], [-90, 45.1]]) {
+    const pts = await ds.upload([0, 0], [oy, pole], null, { backend: 'worker' });
+    try {
+      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lonlat')).words[0], 0b10, `${pole} from ${oy}`);
+    } finally {
+      pts.destroy();
+    }
+  }
+});

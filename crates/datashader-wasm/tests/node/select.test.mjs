@@ -90,6 +90,15 @@ test('radius in meters crosses the antimeridian in both coordinate systems', () 
   }
 });
 
+test('radius in meters keeps poles stored as float32 offsets from a nonzero origin', () => {
+  // 90 - (-85.3) rounds to float32 above 175.3, so the reconstructed latitude overshoots 90.
+  for (const [pole, oy] of [[90, -85.3], [90, -45.1], [90, -0.3], [-90, 45.1]]) {
+    const pts = upload([0, 0], [oy, pole]);
+    assert.equal(pts.selectRadiusMeters(0, pole, 1_000_000)[0], 0b10, `${pole} from ${oy}`);
+    pts.free();
+  }
+});
+
 test('radius in meters matches the spherical law of cosines on random global points', () => {
   let seed = 7;
   const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);

@@ -403,6 +403,24 @@ fn spherical_caps_match_great_circle_distance() {
     assert!(Haversine::new(180., 0., 0., Coordinates::LonLat)
         .unwrap()
         .contains(-180., 0.));
+    // Poles stored as float32 offsets from a nonzero origin round a few ulps past 90.
+    for (pole, oy) in [(90.0, -85.3), (90.0, -45.1), (90.0, -0.3), (-90.0, 45.1)] {
+        let y = f64::from((pole - oy) as f32);
+        assert_ne!(y + oy, pole);
+        let cap = Haversine::new(0., pole, 1e6, Coordinates::LonLat)
+            .unwrap()
+            .with_origin(0., oy);
+        assert!(cap.contains(0., y), "{pole} from {oy}");
+        assert_ne!(cap.classify(&Rect::new(0., y, 0., y)), Coverage::Outside);
+        let (xs, ys) = ([0f32, 0.], [0f32, y as f32]);
+        let mut words = vec![0u64; 1];
+        GridIndex::new(&xs, &ys)
+            .unwrap()
+            .select(&xs, &ys, &cap, &mut words)
+            .unwrap();
+        assert_eq!(words[0], 0b10, "{pole} from {oy}");
+        assert!(!cap.contains(0., pole - oy + pole.signum() * 1e-3));
+    }
 }
 
 /// A WKB MultiPolygon written independently of datashader-core's reader.

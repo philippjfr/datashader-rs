@@ -4,7 +4,7 @@
 
 - `shade_color_sum` and `shade_categorical` round identically for negative fractional baselines and reject non-finite `color_baseline` values. Categorical shading with a fractional `color_baseline` (either sign) can differ by one channel LSB from 0.3.0.
 - Dense and sparse predominance and entropy summaries right-shift all counts in an overflowing pixel by the smallest shift that fits the total in `u32`, keeping nonzero counts at least 1.
-- `index::Haversine`: a great-circle radius in metres around a lon/lat center, as a `Region` the grid and Hilbert indexes prune with, for points in lon/lat degrees or Web Mercator metres (`index::Coordinates`), across the antimeridian and over the poles. `selection::Shape::Haversine` uses it in a `Query`.
+- `index::Haversine`: a great-circle radius in metres around a lon/lat center, as a `Region` the grid and Hilbert indexes prune with, for points in lon/lat degrees or Web Mercator metres (`index::Coordinates`), across the antimeridian and over the poles. `selection::Shape::Haversine` uses it in a `Query`; adding the variant is a breaking change for code that matches on `Shape` exhaustively.
 - `Polygon::from_geojson`, `from_wkb` and `from_wkt` (and `index::PolygonRings` for the interleaved vertices and ring offsets) read GeoJSON `Polygon`, `MultiPolygon`, `Feature` and `FeatureCollection`, WKB (both byte orders, ISO and EWKB, Z and M ignored) and WKT polygons and multipolygons with holes, with a small built-in reader and no new dependencies.
 
 ## 0.3.0 (2026-12-30)

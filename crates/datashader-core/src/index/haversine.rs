@@ -55,6 +55,7 @@ impl std::str::FromStr for Coordinates {
 pub struct Haversine {
     coordinates: Coordinates,
     origin: (f64, f64),
+    pole: f64,
     lon: f64,
     lat: f64,
     cos_lat: f64,
@@ -92,6 +93,7 @@ impl Haversine {
         Ok(Self {
             coordinates,
             origin: (0.0, 0.0),
+            pole: FRAC_PI_2,
             lon: lon.to_radians(),
             lat,
             cos_lat: cos_lat(lat),
@@ -103,6 +105,13 @@ impl Haversine {
     /// For an index storing offsets from an origin in data coordinates.
     pub fn with_origin(mut self, x: f64, y: f64) -> Self {
         self.origin = (x, y);
+        // A float32 offset from a nonzero origin can land a pole up to half an ulp of 180
+        // degrees (about 1.1e-5) past it. Treat that as the pole, still rejecting 90.001.
+        self.pole = if (x, y) == (0.0, 0.0) {
+            FRAC_PI_2
+        } else {
+            FRAC_PI_2 + 1e-4_f64.to_radians()
+        };
         self
     }
 
@@ -137,7 +146,7 @@ impl Region for Haversine {
         let (ox, oy) = self.origin;
         let south = self.coordinates.lat(rect.y0 + oy);
         let north = self.coordinates.lat(rect.y1 + oy);
-        if south > FRAC_PI_2 || north < -FRAC_PI_2 {
+        if south > self.pole || north < -self.pole {
             return Coverage::Outside;
         }
         if south < -FRAC_PI_2 || north > FRAC_PI_2 {
@@ -165,7 +174,10 @@ impl Region for Haversine {
         let lat = self.coordinates.lat(y + self.origin.1);
         x.is_finite()
             && y.is_finite()
-            && lat.abs() <= FRAC_PI_2
-            && self.distance_hav(lon, lat).min(1.0) <= self.threshold
+            && lat.abs() <= self.pole
+            && self
+                .distance_hav(lon, lat.clamp(-FRAC_PI_2, FRAC_PI_2))
+                .min(1.0)
+                <= self.threshold
     }
 }
