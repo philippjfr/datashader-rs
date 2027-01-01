@@ -64,7 +64,7 @@ plot = figure(
     y_axis_type="mercator",
     active_scroll="wheel_zoom",
 )
-plot.add_tile("CartoDB Positron", retina=True)
+plot.add_tile("OpenStreetMap Mapnik")
 renderer = DatashaderRenderer(x="x", y="y", cmap="fire", how="eq_hist")
 if "client" in curdoc().session_context.request.arguments:
     renderer.source = ColumnDataSource(dict(x=x, y=y, t=t))
@@ -76,5 +76,6 @@ else:
     renderer.aggregation = "server"
     renderer.on_aggregate_request(service.handle, preview=service.preview, background=True)
 plot.renderers.append(renderer)
-slider = time_slider(renderer, t.min(), t.max(), window=6 * HOUR, play_step=HOUR, interval=150, width=780)
+end = START + np.timedelta64(DAYS, "D")
+slider = time_slider(renderer, START, end, window=6 * HOUR, play_step=HOUR, interval=150, width=780)
 curdoc().add_root(column(plot, slider.layout))
