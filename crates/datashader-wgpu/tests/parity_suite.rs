@@ -82,3 +82,38 @@ fn matches_datashader() {
         );
     }
 }
+
+/// Longitude and latitude projected on the host in float64 and uploaded with residuals, so
+/// the street views (zoom 18 and 20 tiles of a dataset spanning the globe) bin like float64.
+#[test]
+fn geo_matches_datashader_lnglat_to_meters() {
+    let Some(ctx) = ctx() else { return };
+    let m = parity::geo_manifest();
+    let data = datasets(&m);
+    let mut pts = std::collections::HashMap::new();
+    for case in cases(&m) {
+        let name = case["dataset"].as_str().unwrap();
+        let d = &data[name];
+        let pts = pts
+            .entry(name)
+            .or_insert_with(|| Points::from_lnglat(ctx, &d.x, &d.y, d.v.as_deref(), None).unwrap());
+        let given: datashader_core::Projection =
+            case["range_coordinates"].as_str().unwrap().parse().unwrap();
+        let (xr, yr) = ranges(case, "", false);
+        let (xr, yr) = given.ranges(xr, yr);
+        let (w, h) = size(case);
+        let canvas = Canvas::new(xr, yr, w, h).unwrap();
+        let id = case["id"].as_str().unwrap();
+        let agg = case["agg"].as_str().unwrap();
+        let (dtype, want) = expected(case, "float64");
+        let r: Reduction = agg.parse().unwrap();
+        match (
+            aggregate(ctx, pts, r, &canvas).unwrap().0.data,
+            dtype.as_str(),
+        ) {
+            (Output::U32(g), "uint32") => check_u32(id, &g, &want),
+            (Output::F64(g), "float64") => check_f64(id, agg, &g, &want),
+            _ => panic!("{id}: unexpected output type for {dtype}"),
+        }
+    }
+}

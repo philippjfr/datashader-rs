@@ -89,6 +89,18 @@ Unsupported calls go to datashader unchanged. So do small point calls that datas
 - `Canvas.polygons` and `Canvas.points(geometry=...)` support the same reductions on spatialpandas and GeoPandas polygons, multipolygons, points and multipoints, with null spatialpandas rows skipped. A hole wound like its shell stays empty, where datashader fills it ([datashader#1580](https://github.com/holoviz/datashader/issues/1580)), and a clockwise shell decides pixel centres exactly on an edge as a counterclockwise one does. Polygons with a non-finite vertex in a non-null row, GeoPandas geometry with z or m coordinates, empty spatialpandas polygons and GeoPandas columns without any geometry (which datashader rejects), and mixed geometry types go to datashader.
 - Falls through to datashader: areas, trimeshes, rasters and quadmeshes, other geometries, log axes, antialiasing, `first`, `last`, `std`, `var`, `where`, the `_n` reductions, `summary`, `by` with any other reduction or categorizer, and dask and cuDF sources. 1-D xarray Datasets that datashader turns into a pandas DataFrame are accelerated too.
 
+## Longitude and latitude
+
+Points in degrees are projected to Web Mercator metres once, in float64 with datashader's `lnglat_to_meters` formula, and aggregated in metres, so they line up with map tiles and street-level zooms (zoom 18 and beyond) stay exact. Ranges are metres, or degrees with `range_coordinates="lnglat"` (latitudes clamped to the Web Mercator square):
+
+```python
+degrees = dict(coordinates="lnglat", range_coordinates="lnglat")
+agg = datashader_rs.points_aggregate(lon, lat, (-74.03, -73.93), (40.70, 40.80), 800, 600, "count", **degrees)
+x, y = datashader_rs.lnglat_to_meters(lon, lat)  # multi-threaded, float64
+```
+
+`points_count_cat`, `server.aggregate`, `AggregationService` (requests may carry `"range_coordinates": "lnglat"`), `read_parquet` and `ParquetAggregationService` (which prune row groups on the projected statistics) and `datashader_rs.gpu` take the same `coordinates` (`"lnglat"`, `"mercator"` for metres or the default `"cartesian"`). Projected points bin in float64 and take no `origin`. `datashader_rs.datashader.register(lnglat=("lon", "lat"))` projects that column pair inside `ds.Canvas.points`, so HoloViews can draw `hv.Points(df, ["lon", "lat"])` over `hv.Tiles` (see [examples/holoviews/tiles.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/holoviews/tiles.py)). `quantize_mercator(x, y, zoom)` quantizes projected points per slippy-map tile. Latitudes beyond 85.0511 degrees land outside the map, as in datashader. [docs/notes/geo-projection.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/geo-projection.md) covers the precision scheme.
+
 ## 1D downsampling and HoloViews `downsample1d`
 
 `lttb`, `minmax`, `m4`, `minmax_lttb` and `downsample` downsample ascending 1D series (`x` may be `None` for implicit `0..n`, or float32, float64, integer or datetime64/timedelta64) and return `int64` row indices, so every other column follows the selection:

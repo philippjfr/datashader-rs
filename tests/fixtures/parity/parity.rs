@@ -61,6 +61,13 @@ pub fn manifest() -> Value {
     serde_json::from_slice(&read("manifest.json")).unwrap()
 }
 
+/// The longitude and latitude cases (`geo/manifest.json`): `x` and `y` of a dataset are
+/// degrees, and each case has only a `float64` expectation, over the metre ranges of
+/// `expected.float64` (`x_range` and `y_range` are given in `range_coordinates`).
+pub fn geo_manifest() -> Value {
+    serde_json::from_slice(&read("geo/manifest.json")).unwrap()
+}
+
 pub fn cases(m: &Value) -> &Vec<Value> {
     m["cases"].as_array().unwrap()
 }

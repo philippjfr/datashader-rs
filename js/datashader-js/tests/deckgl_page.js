@@ -159,7 +159,7 @@ export function fakeSource({ x, y, categories = null, ncat = 0, delay = 0 }) {
       const take = (col) => (rows == null || col == null ? col : Float64Array.from(rows, (i) => col[i]));
       const takeCats = (col) => (rows == null || col == null ? col : Int32Array.from(rows, (i) => col[i]));
       const cvs = new ds.Canvas({ width: req.width, height: req.height, xRange: req.x_range, yRange: req.y_range, backend: 'cpu' });
-      const agg = await cvs.points(take(x), take(y), { agg: req.agg, categories: takeCats(categories), ncat });
+      const agg = await cvs.points(take(x), take(y), { agg: req.agg, categories: takeCats(categories), ncat, coordinates: 'mercator' });
       return encodeWire(agg, req.id);
     },
     async select(req) {

@@ -5,8 +5,10 @@ Run from the repository root with datashader from conda-forge:
     pixi run -e rust python tests/fixtures/parity/generate.py          # rewrite
     pixi run -e rust python tests/fixtures/parity/generate.py --check  # recompute the aggregates of the committed data
 
-``--part points`` or ``--part geometry`` limits either to one part; the geometry cases need
-GeoPandas, shapely and spatialpandas, which the pixi environment does not install.
+``--part points``, ``--part geometry`` or ``--part geo`` limits either to one part; the
+geometry cases need GeoPandas, shapely and spatialpandas, which the pixi environment does not
+install. The geo part (``geo/``) holds longitude and latitude datasets whose oracle is
+datashader on ``datashader.utils.lnglat_to_meters`` of the points.
 
 Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
 the same files; see README.md for what each one is held to.
@@ -896,6 +898,222 @@ def multipoint_cases(committed=False):
     return cases
 
 
+# ---------------------------------------------------------------- geo: longitude and latitude
+#
+# Datasets in degrees and views over slippy-map tiles (or boxes in degrees), with datashader
+# on `datashader.utils.lnglat_to_meters` of the same points as the oracle. Every dataset
+# spans the globe, so float32 offsets from one per-dataset origin cannot resolve the city
+# and street views: the generator checks that such a float32 oracle differs there.
+
+HALF_WORLD = np.pi * 6378137
+MAX_LATITUDE = 85.0511287798066
+GEO_REDUCTIONS = ["count", "sum", "mean"]
+GEO_SIZE = (48, 40)
+
+
+def lnglat_to_meters(lng, lat):
+    from datashader.utils import lnglat_to_meters
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return lnglat_to_meters(np.asarray(lng, dtype=np.float64), np.asarray(lat, dtype=np.float64))
+
+
+def tile_ranges(zoom, lng, lat):
+    """Metre ranges of the slippy tile at ``zoom`` holding (lng, lat); row 0 is the north."""
+    size = 2 * HALF_WORLD / 2**zoom
+    x, y = lnglat_to_meters(lng, lat)
+    col, row = int((x + HALF_WORLD) // size), int((HALF_WORLD - y) // size)
+    return (col * size - HALF_WORLD, (col + 1) * size - HALF_WORLD), (
+        HALF_WORLD - (row + 1) * size,
+        HALF_WORLD - row * size,
+    )
+
+
+def lnglat_ranges(xr, yr):
+    """Metre ranges of ranges in degrees, latitudes clamped to the Web Mercator square."""
+    lat = np.clip(np.asarray(yr, dtype=np.float64), -MAX_LATITUDE, MAX_LATITUDE)
+    x, y = lnglat_to_meters(np.asarray(xr, dtype=np.float64), lat)
+    return (float(x[0]), float(x[1])), (float(y[0]), float(y[1]))
+
+
+# name: points as (share, centre lng, centre lat, sigma in degrees), then the views as
+# ("tile", zoom) over the tile holding the centre, or ("lnglat", x_range, y_range).
+GEO_DATASETS = {
+    "global": {
+        "seed": 10,
+        "n": 5000,
+        "centre": (10.0, 45.0),
+        "clusters": [],
+        "views": [("tile", 0), ("lnglat", (-180.0, 180.0), (-90.0, 90.0)), ("tile", 3)],
+    },
+    "city": {
+        "seed": 11,
+        "n": 5000,
+        "centre": (13.405, 52.52),
+        "clusters": [(0.8, 0.03, 0.02)],
+        "views": [("tile", 11), ("tile", 13), ("lnglat", (13.38, 13.43), (52.51, 52.53))],
+    },
+    "street": {
+        "seed": 12,
+        "n": 5000,
+        "centre": (-73.9857, 40.7484),
+        "clusters": [(0.5, 4e-4, 3e-4), (0.3, 4e-5, 3e-5)],
+        "views": [("tile", 18), ("tile", 20), ("lnglat", (-73.98585, -73.98555), (40.74835, 40.74855))],
+    },
+}
+
+
+def geo_views(spec):
+    """(label, x_range, y_range as given, range_coordinates, metre x_range, metre y_range)."""
+    out = []
+    for v in spec["views"]:
+        if v[0] == "tile":
+            xr, yr = tile_ranges(v[1], *spec["centre"])
+            out.append((f"z{v[1]}", xr, yr, "mercator", xr, yr))
+        else:
+            mxr, myr = lnglat_ranges(v[1], v[2])
+            out.append(("lnglat", v[1], v[2], "lnglat", mxr, myr))
+    return out
+
+
+def near_any_edge(v, lo, hi, n):
+    """Within EDGE_MARGIN pixels of any pixel edge, the range bounds included."""
+    f = (np.asarray(v, dtype=np.float64) - lo) * (n / (hi - lo))
+    with np.errstate(invalid="ignore"):
+        return (f > -1) & (f < n + 1) & (np.abs(f - np.round(f)) < EDGE_MARGIN)
+
+
+def make_geo_dataset(spec):
+    rng = np.random.default_rng(spec["seed"])
+    n = spec["n"]
+    lng = rng.uniform(-180.0, 180.0, n)
+    # Past the Web Mercator square on both sides, so some points project outside every view.
+    lat = rng.uniform(-89.0, 89.0, n)
+    start = 0
+    for share, sx, sy in spec["clusters"]:
+        k = int(share * n)
+        lng[start : start + k] = spec["centre"][0] + rng.normal(0, sx, k)
+        lat[start : start + k] = spec["centre"][1] + rng.normal(0, sy, k)
+        start += k
+    lng[rng.random(n) < 0.01] = np.nan
+    lat[rng.random(n) < 0.01] = np.nan
+    # The poles: +90 projects far north of the square and -90 to -inf.
+    lat[-2:] = [90.0, -90.0]
+    x, y = lnglat_to_meters(lng, lat)
+    bad = np.zeros(n, dtype=bool)
+    w, h = GEO_SIZE
+    for *_, mxr, myr in geo_views(spec):
+        bad |= near_any_edge(x, *mxr, w) | near_any_edge(y, *myr, h)
+    lng, lat = lng[~bad], lat[~bad]
+    m = len(lng)
+    v = rng.integers(-400, 800, m) / 8.0
+    v[rng.random(m) < 0.02] = np.nan
+    return {"x": lng, "y": lat, "v": v}
+
+
+def geo_expected(data, mxr, myr, agg, view="float64"):
+    x, y = lnglat_to_meters(data["x"], data["y"])
+    v = data["v"]
+    xr, yr = mxr, myr
+    if view == "float32":
+        # One origin for the whole dataset, as cartesian uploads store points.
+        fx, fy = np.isfinite(x), np.isfinite(y)
+        ox, oy = float(x[fx].min()), float(y[fy].min())
+        x, y = (x - ox).astype(np.float32), (y - oy).astype(np.float32)
+        xr = tuple(float(np.float32(b - ox)) for b in mxr)
+        yr = tuple(float(np.float32(b - oy)) for b in myr)
+    df = pd.DataFrame({"x": x, "y": y, "v": v})
+    red = ds.count("v") if agg == "count" else getattr(ds, agg)("v")
+    w, h = GEO_SIZE
+    out = ds.Canvas(plot_width=w, plot_height=h, x_range=xr, y_range=yr).points(df, "x", "y", agg=red).values
+    if agg == "count":
+        return out.astype("<u4")
+    return np.where(np.isnan(out), np.nan, out).astype("<f8")
+
+
+def load_committed_geo(name):
+    cols = json.loads((HERE / "geo" / "manifest.json").read_text())["datasets"][name]["columns"]
+    return {k: np.fromfile(HERE / c["file"], dtype="<f8") for k, c in cols.items()}
+
+
+def geo_files(committed=False):
+    """``geo/manifest.json`` in the layout of ``manifest.json`` (file paths relative to this
+    directory, ``x`` the longitude and ``y`` the latitude), with one ``float64`` expectation
+    per case, and its files."""
+    files = {}
+    manifest = {
+        "version": 1,
+        "generator": "tests/fixtures/parity/generate.py",
+        "datashader": ds.__version__,
+        "edge_margin": EDGE_MARGIN,
+        "coordinates": "lnglat",
+        "datasets": {},
+        "cases": [],
+    }
+    w, h = GEO_SIZE
+    # Like the datasets, the metre ranges of views given in degrees go through the platform's
+    # tan and log, which can round one ulp apart: --check uses the committed ones.
+    before = {}
+    if committed:
+        for c in json.loads((HERE / "geo" / "manifest.json").read_text())["cases"]:
+            before[c["id"].rsplit("-", 1)[0]] = c
+    for name, spec in GEO_DATASETS.items():
+        data = load_committed_geo(name) if committed else make_geo_dataset(spec)
+        cols = {}
+        for col, arr in data.items():
+            fname = f"geo/data/{name}_{col}.f64"
+            b = arr.astype("<f8").tobytes()
+            files[fname] = b
+            cols[col] = {"file": fname, "dtype": "float64", "sha256": sha256(b)}
+        manifest["datasets"][name] = {"n": len(data["x"]), "ncat": 0, "origin": [0.0, 0.0], "columns": cols}
+        for label, xr, yr, coords, mxr, myr in geo_views(spec):
+            # The per-dataset float32 offsets that cartesian uploads use lose these views.
+            lost = int(
+                (geo_expected(data, mxr, myr, "count", "float32") != geo_expected(data, mxr, myr, "count")).sum()
+            )
+            if name != "global":
+                assert lost > 0, (name, label)
+            old = before.get(f"geo-{name}-{label}")
+            if old is not None:
+                cxr, cyr = tuple(old["mercator"]["x_range"]), tuple(old["mercator"]["y_range"])
+                np.testing.assert_allclose(cxr + cyr, mxr + myr, rtol=1e-15, atol=0)
+                mxr, myr, lost = cxr, cyr, old["float32_offset_cells_differ"]
+            for agg in GEO_REDUCTIONS:
+                cid = f"geo-{name}-{label}-{agg}"
+                arr = geo_expected(data, mxr, myr, agg)
+                assert arr.shape == (h, w), cid
+                ext = "u32" if arr.dtype.kind == "u" else "f64"
+                fname = f"geo/expected/{cid}.{ext}"
+                b = arr.tobytes()
+                files[fname] = b
+                manifest["cases"].append(
+                    {
+                        "id": cid,
+                        "dataset": name,
+                        "agg": agg,
+                        "width": w,
+                        "height": h,
+                        "x_range": list(xr),
+                        "y_range": list(yr),
+                        "range_coordinates": coords,
+                        "mercator": {"x_range": list(mxr), "y_range": list(myr)},
+                        "float32_offset_cells_differ": lost,
+                        "expected": {
+                            "float64": {
+                                "file": fname,
+                                "dtype": "uint32" if ext == "u32" else "float64",
+                                "shape": [h, w],
+                                "sha256": sha256(b),
+                                "x_range": list(mxr),
+                                "y_range": list(myr),
+                            }
+                        },
+                    }
+                )
+    files["geo/manifest.json"] = (json.dumps(manifest, indent=1) + "\n").encode()
+    return files
+
+
 def _json(obj):
     return (json.dumps(obj) + "\n").replace("NaN", "null").encode()
 
@@ -903,6 +1121,7 @@ def _json(obj):
 PARTS = {
     "points": "the point datasets, their aggregates and the line cases",
     "geometry": "the polygon and multipoint cases, which need GeoPandas, shapely and spatialpandas",
+    "geo": "longitude and latitude datasets aggregated in Web Mercator (geo/)",
 }
 
 
@@ -911,6 +1130,8 @@ def build(committed=False, parts=tuple(PARTS)):
     if "geometry" in parts:
         files["polygons.json"] = _json(polygon_cases(committed))
         files["multipoints.json"] = _json(multipoint_cases(committed))
+    if "geo" in parts:
+        files.update(geo_files(committed))
     if "points" not in parts:
         return files
     manifest = {
@@ -1006,9 +1227,12 @@ def main():
             sys.exit(f"{len(diff)} files differ from a fresh build, e.g. {diff[:5]}")
         print(f"{len(files)} files match")
         return
-    for sub in ["data", "expected"] if "points" in parts else []:
+    subs = (["data", "expected"] if "points" in parts else []) + (
+        ["geo/data", "geo/expected"] if "geo" in parts else []
+    )
+    for sub in subs:
         d = HERE / sub
-        d.mkdir(exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True)
         for f in d.iterdir():
             f.unlink()
     for k, b in files.items():

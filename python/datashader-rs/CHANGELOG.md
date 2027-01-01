@@ -6,6 +6,9 @@ datashader-rs on PyPI.
 
 - `summary` scales category counts together when a pixel total exceeds `uint32`, keeping nonzero counts at least 1.
 - `tf.shade` on categorical aggregates rejects non-finite `color_baseline` values; shading with a fractional `color_baseline` (either sign) can differ by one channel LSB from 0.3.0.
+- Longitude and latitude in the kernels: `lnglat_to_meters` (datashader's formula, multi-threaded), and `coordinates="lnglat"` (projected to float64 Web Mercator metres once) or `"mercator"` with `range_coordinates="lnglat"` for ranges in degrees on `points_aggregate`, `points_count_cat`, `server.aggregate`, `AggregationService` (requests may carry `"range_coordinates": "lnglat"`), `ParquetPoints`/`read_parquet`/`ParquetAggregationService` (row-group pruning on projected statistics) and `datashader_rs.gpu` (`points_aggregate`, `points_count_cat`, `points_mixing`, `Points` and `backend="gpu"` services, which always upload map coordinates with their float32 residuals). `datashader_rs.datashader.register(lnglat=("lon", "lat"))` makes `ds.Canvas.points` project that column pair, so HoloViews and hvPlot can plot longitude and latitude over Web Mercator tiles. Projected points bin in float64 and take no float32 `origin`.
+- `quantize_mercator(x, y, zoom)` quantizes projected points per occupied slippy-map tile.
+- `datashader_rs.gpu`: the residuals of float32 offsets are no longer dropped by Metal's fast math, so deep zooms far from the data origin bin like float64.
 
 ## 0.3.0 (2026-12-30)
 

@@ -365,7 +365,10 @@ export class FrameEngine {
   // ---------------------------------------------------------------- inputs
 
   setData(data) {
-    this.data = data;
+    // The local selection index and aggregation share the projected columns.
+    this.data = data?.coordinates === 'lnglat'
+      ? { ...data, ...ds.projectLngLat(data.x, data.y), coordinates: 'mercator' }
+      : data;
     this.dataGen++;
     this.epoch++;
     this.selectId++;
@@ -706,6 +709,7 @@ export class FrameEngine {
     const epoch = this.epoch;
     const points = await ds.upload(data.x, data.y, data.values, {
       backend: this.backend,
+      coordinates: data.coordinates,
       categories: data.categories,
       ncat: data.categories ? data.ncat : 0,
     });

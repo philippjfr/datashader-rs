@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `upload` and `uploadArrow` take `coordinates: 'lnglat' | 'mercator' | 'cartesian'`. Longitude and latitude are projected to Web Mercator metres once on upload (`'lnglat'`), and map coordinates keep float64 precision on every backend: float64 columns on the CPU, WASM and worker backends, float32 offsets with their residuals on WebGPU, so views at zoom 18 and beyond of a dataset spanning the globe match datashader. `Canvas` takes `rangeCoordinates: 'lnglat'` for ranges in degrees. `projectLngLat`, `projectRanges`, `lngLatToMeters`, `metersToLngLat` and `MAX_LATITUDE` are exported; `DatashaderLayer` uses the same projection.
+- WebGPU: the residuals of float32 offsets are no longer lost when the shader compiler reassociates the bound arithmetic (as Metal's fast math may), so deep zooms far from the data origin bin points within an f32 ulp of a pixel edge correctly.
+
 ## 0.3.0 (2026-12-30)
 
 - `@holoviz/datashader-js/deckgl`: `DatashaderLayer`, a deck.gl 9 layer that aggregates the visible points at the screen's device-pixel size on every view change and draws the shaded image on the ground, keeping the previous one until the next is ready. Options take the names and defaults of datashader-bokeh's `DatashaderRenderer`; columns are longitude and latitude, Web Mercator metres or plain units for an `OrthographicView`. Hover reports the pixel's count, per-category counts or value; box and lasso selections work alongside the map's pan and zoom with Bokeh's modifier keys, plus `select`, `clearSelection`, `invertSelection`, the `selectionGeometry` prop and `onSelect`. Client selections follow datashader-core's rules, through its WASM index when datashader-wasm is loaded, so they match a server's row for row. `aggregateSource` takes frames in the aggregate wire format from a server, selections included. deck.gl is a peer dependency; `createDatashaderLayer` (also in `@holoviz/datashader-js/deckgl-layer`, which imports no deck.gl) builds the layer on a host's own deck.gl, and `dist/datashader-deckgl[-wasm][.min].mjs` bundle it with the rest of datashader-js and import nothing.

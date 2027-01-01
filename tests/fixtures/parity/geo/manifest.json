@@ -1,0 +1,1328 @@
+{
+ "version": 1,
+ "generator": "tests/fixtures/parity/generate.py",
+ "datashader": "0.19.1",
+ "edge_margin": 0.001,
+ "coordinates": "lnglat",
+ "datasets": {
+  "global": {
+   "n": 4983,
+   "ncat": 0,
+   "origin": [
+    0.0,
+    0.0
+   ],
+   "columns": {
+    "x": {
+     "file": "geo/data/global_x.f64",
+     "dtype": "float64",
+     "sha256": "58114493b58b2006430ec1bafe9c4a6648b0e11c4fa0cb93b93467f4a23a4eca"
+    },
+    "y": {
+     "file": "geo/data/global_y.f64",
+     "dtype": "float64",
+     "sha256": "e9c665b1d9e66b55551b20a0439cd059c13379d8534c9a304a49a8d75bc7d1e1"
+    },
+    "v": {
+     "file": "geo/data/global_v.f64",
+     "dtype": "float64",
+     "sha256": "e7a68f1158d4cb4c5781fca692e877cb0184258f921db6158bfc7900a0c9e8ad"
+    }
+   }
+  },
+  "city": {
+   "n": 4970,
+   "ncat": 0,
+   "origin": [
+    0.0,
+    0.0
+   ],
+   "columns": {
+    "x": {
+     "file": "geo/data/city_x.f64",
+     "dtype": "float64",
+     "sha256": "6b231575140ccbebcc814d42f206ff788237475a776cde03b5bf385de176ada8"
+    },
+    "y": {
+     "file": "geo/data/city_y.f64",
+     "dtype": "float64",
+     "sha256": "ad9fc3fe812c5d3dbf2218cf927747ad5c3dd0e5ccb601f3089686b16be97a0f"
+    },
+    "v": {
+     "file": "geo/data/city_v.f64",
+     "dtype": "float64",
+     "sha256": "b253c951120f4c3f05b2748965759cc171c75b4c93535c350ba53ab4fdbc8d35"
+    }
+   }
+  },
+  "street": {
+   "n": 4974,
+   "ncat": 0,
+   "origin": [
+    0.0,
+    0.0
+   ],
+   "columns": {
+    "x": {
+     "file": "geo/data/street_x.f64",
+     "dtype": "float64",
+     "sha256": "141cfe39db5d73a25cd845cc834d5ed8f18ecff375502b8bc46eab56efd88d6a"
+    },
+    "y": {
+     "file": "geo/data/street_y.f64",
+     "dtype": "float64",
+     "sha256": "ef331a1cb5ae39d9bf2ca04621ca988786757b002966320a92398129c1f2daa8"
+    },
+    "v": {
+     "file": "geo/data/street_v.f64",
+     "dtype": "float64",
+     "sha256": "0eb7dfe9c86c9e8115b8d8e269a76ae1b67ce7a3519d5c2689dbf9636490b30a"
+    }
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "geo-global-z0-count",
+   "dataset": "global",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -20037508.342789244,
+    20037508.342789244
+   ],
+   "y_range": [
+    -20037508.342789244,
+    20037508.342789244
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ],
+    "y_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-z0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "2176ee3c2355b8339ab4b6a4860ac49bd12679e7f10001db265060acca27ddbe",
+     "x_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ],
+     "y_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-z0-sum",
+   "dataset": "global",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -20037508.342789244,
+    20037508.342789244
+   ],
+   "y_range": [
+    -20037508.342789244,
+    20037508.342789244
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ],
+    "y_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-z0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "e16f8bbd3139a77a28b87923ca2e9f39a05c1ffdb26b5d0df7f6239eea3cc5f1",
+     "x_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ],
+     "y_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-z0-mean",
+   "dataset": "global",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -20037508.342789244,
+    20037508.342789244
+   ],
+   "y_range": [
+    -20037508.342789244,
+    20037508.342789244
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ],
+    "y_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-z0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "44566493422a0ddfa30d50bf2cf9391af383be4c558383c5ecac359b0de53f92",
+     "x_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ],
+     "y_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-lnglat-count",
+   "dataset": "global",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -180.0,
+    180.0
+   ],
+   "y_range": [
+    -90.0,
+    90.0
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ],
+    "y_range": [
+     -20037508.34278926,
+     20037508.342789277
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-lnglat-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "2176ee3c2355b8339ab4b6a4860ac49bd12679e7f10001db265060acca27ddbe",
+     "x_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ],
+     "y_range": [
+      -20037508.34278926,
+      20037508.342789277
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-lnglat-sum",
+   "dataset": "global",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -180.0,
+    180.0
+   ],
+   "y_range": [
+    -90.0,
+    90.0
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ],
+    "y_range": [
+     -20037508.34278926,
+     20037508.342789277
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-lnglat-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "e16f8bbd3139a77a28b87923ca2e9f39a05c1ffdb26b5d0df7f6239eea3cc5f1",
+     "x_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ],
+     "y_range": [
+      -20037508.34278926,
+      20037508.342789277
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-lnglat-mean",
+   "dataset": "global",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -180.0,
+    180.0
+   ],
+   "y_range": [
+    -90.0,
+    90.0
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     -20037508.342789244,
+     20037508.342789244
+    ],
+    "y_range": [
+     -20037508.34278926,
+     20037508.342789277
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-lnglat-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "44566493422a0ddfa30d50bf2cf9391af383be4c558383c5ecac359b0de53f92",
+     "x_range": [
+      -20037508.342789244,
+      20037508.342789244
+     ],
+     "y_range": [
+      -20037508.34278926,
+      20037508.342789277
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-z3-count",
+   "dataset": "global",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    0.0,
+    5009377.085697312
+   ],
+   "y_range": [
+    5009377.085697312,
+    10018754.171394622
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     0.0,
+     5009377.085697312
+    ],
+    "y_range": [
+     5009377.085697312,
+     10018754.171394622
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-z3-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "f1fa4e80bd376d097f160e0410ec3f659d0802985bafbfd50f95a8e26e588a3d",
+     "x_range": [
+      0.0,
+      5009377.085697312
+     ],
+     "y_range": [
+      5009377.085697312,
+      10018754.171394622
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-z3-sum",
+   "dataset": "global",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    0.0,
+    5009377.085697312
+   ],
+   "y_range": [
+    5009377.085697312,
+    10018754.171394622
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     0.0,
+     5009377.085697312
+    ],
+    "y_range": [
+     5009377.085697312,
+     10018754.171394622
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-z3-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "d91bbf8af9b7d8d6e832142da96f9bf516efaad7a8a9214be761647eb32257f3",
+     "x_range": [
+      0.0,
+      5009377.085697312
+     ],
+     "y_range": [
+      5009377.085697312,
+      10018754.171394622
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-global-z3-mean",
+   "dataset": "global",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    0.0,
+    5009377.085697312
+   ],
+   "y_range": [
+    5009377.085697312,
+    10018754.171394622
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     0.0,
+     5009377.085697312
+    ],
+    "y_range": [
+     5009377.085697312,
+     10018754.171394622
+    ]
+   },
+   "float32_offset_cells_differ": 0,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-global-z3-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "723b84656ad0a096747ef755e9566cefc5cc2182331773ee7410e370c1e5fee2",
+     "x_range": [
+      0.0,
+      5009377.085697312
+     ],
+     "y_range": [
+      5009377.085697312,
+      10018754.171394622
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-z11-count",
+   "dataset": "city",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    1487158.8223163895,
+    1506726.7015573941
+   ],
+   "y_range": [
+    6887893.4928338025,
+    6907461.372074807
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     1487158.8223163895,
+     1506726.7015573941
+    ],
+    "y_range": [
+     6887893.4928338025,
+     6907461.372074807
+    ]
+   },
+   "float32_offset_cells_differ": 11,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-z11-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "fd1e7f80b43c24598f04f923cd1c73e9902d8554daa21c28b1ec94f1609f4f30",
+     "x_range": [
+      1487158.8223163895,
+      1506726.7015573941
+     ],
+     "y_range": [
+      6887893.4928338025,
+      6907461.372074807
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-z11-sum",
+   "dataset": "city",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    1487158.8223163895,
+    1506726.7015573941
+   ],
+   "y_range": [
+    6887893.4928338025,
+    6907461.372074807
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     1487158.8223163895,
+     1506726.7015573941
+    ],
+    "y_range": [
+     6887893.4928338025,
+     6907461.372074807
+    ]
+   },
+   "float32_offset_cells_differ": 11,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-z11-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "d708fb298e89832ddbde6ea0e51e5037e5303f99110668c79fba31fac59988a2",
+     "x_range": [
+      1487158.8223163895,
+      1506726.7015573941
+     ],
+     "y_range": [
+      6887893.4928338025,
+      6907461.372074807
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-z11-mean",
+   "dataset": "city",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    1487158.8223163895,
+    1506726.7015573941
+   ],
+   "y_range": [
+    6887893.4928338025,
+    6907461.372074807
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     1487158.8223163895,
+     1506726.7015573941
+    ],
+    "y_range": [
+     6887893.4928338025,
+     6907461.372074807
+    ]
+   },
+   "float32_offset_cells_differ": 11,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-z11-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "9b7ca8c3c8efb55f0936d13b57958ca62b89c06f61c6a1103914b6e6271378fd",
+     "x_range": [
+      1487158.8223163895,
+      1506726.7015573941
+     ],
+     "y_range": [
+      6887893.4928338025,
+      6907461.372074807
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-z13-count",
+   "dataset": "city",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    1492050.7921266407,
+    1496942.7619368918
+   ],
+   "y_range": [
+    6892785.462644054,
+    6897677.432454305
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     1492050.7921266407,
+     1496942.7619368918
+    ],
+    "y_range": [
+     6892785.462644054,
+     6897677.432454305
+    ]
+   },
+   "float32_offset_cells_differ": 22,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-z13-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "8af610b5ec797189d60e7e71772072be33122a45e6c8e7b29596335935b2230e",
+     "x_range": [
+      1492050.7921266407,
+      1496942.7619368918
+     ],
+     "y_range": [
+      6892785.462644054,
+      6897677.432454305
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-z13-sum",
+   "dataset": "city",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    1492050.7921266407,
+    1496942.7619368918
+   ],
+   "y_range": [
+    6892785.462644054,
+    6897677.432454305
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     1492050.7921266407,
+     1496942.7619368918
+    ],
+    "y_range": [
+     6892785.462644054,
+     6897677.432454305
+    ]
+   },
+   "float32_offset_cells_differ": 22,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-z13-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "cd636c8bc008f428b1148253f75ffd05f3e4369ec9fe97e790a729450923d0c7",
+     "x_range": [
+      1492050.7921266407,
+      1496942.7619368918
+     ],
+     "y_range": [
+      6892785.462644054,
+      6897677.432454305
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-z13-mean",
+   "dataset": "city",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    1492050.7921266407,
+    1496942.7619368918
+   ],
+   "y_range": [
+    6892785.462644054,
+    6897677.432454305
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     1492050.7921266407,
+     1496942.7619368918
+    ],
+    "y_range": [
+     6892785.462644054,
+     6897677.432454305
+    ]
+   },
+   "float32_offset_cells_differ": 22,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-z13-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "352988bc1f8ced0feec91b0a5b005f544673345ad39bf2e205a1678140bc00cd",
+     "x_range": [
+      1492050.7921266407,
+      1496942.7619368918
+     ],
+     "y_range": [
+      6892785.462644054,
+      6897677.432454305
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-lnglat-count",
+   "dataset": "city",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    13.38,
+    13.43
+   ],
+   "y_range": [
+    52.51,
+    52.53
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     1489454.7868140005,
+     1495020.7613536643
+    ],
+    "y_range": [
+     6892870.554499138,
+     6896529.464486638
+    ]
+   },
+   "float32_offset_cells_differ": 26,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-lnglat-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "5ecaa87f800acf1933a066209d59bc9cd03ef19cc3f299a360a7dce51dc4f9ff",
+     "x_range": [
+      1489454.7868140005,
+      1495020.7613536643
+     ],
+     "y_range": [
+      6892870.554499138,
+      6896529.464486638
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-lnglat-sum",
+   "dataset": "city",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    13.38,
+    13.43
+   ],
+   "y_range": [
+    52.51,
+    52.53
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     1489454.7868140005,
+     1495020.7613536643
+    ],
+    "y_range": [
+     6892870.554499138,
+     6896529.464486638
+    ]
+   },
+   "float32_offset_cells_differ": 26,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-lnglat-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "3b06c656f21e9988bf67b7c062010d8220d670f7f57c01ad8abda9cbea0d7866",
+     "x_range": [
+      1489454.7868140005,
+      1495020.7613536643
+     ],
+     "y_range": [
+      6892870.554499138,
+      6896529.464486638
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-city-lnglat-mean",
+   "dataset": "city",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    13.38,
+    13.43
+   ],
+   "y_range": [
+    52.51,
+    52.53
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     1489454.7868140005,
+     1495020.7613536643
+    ],
+    "y_range": [
+     6892870.554499138,
+     6896529.464486638
+    ]
+   },
+   "float32_offset_cells_differ": 26,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-city-lnglat-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "c6865b7b130c48a6f961a648c8b70507eb3c2bbfa66a9268fc31f20bf62c0204",
+     "x_range": [
+      1489454.7868140005,
+      1495020.7613536643
+     ],
+     "y_range": [
+      6892870.554499138,
+      6896529.464486638
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-z18-count",
+   "dataset": "street",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -8236089.797727741,
+    -8235936.923671171
+   ],
+   "y_range": [
+    4975286.171082122,
+    4975439.0451386925
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -8236089.797727741,
+     -8235936.923671171
+    ],
+    "y_range": [
+     4975286.171082122,
+     4975439.0451386925
+    ]
+   },
+   "float32_offset_cells_differ": 553,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-z18-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "1119ac1a9f65dbab9f3a38f9dbeb52c261ffbbf04171ee55d027b49c5212c110",
+     "x_range": [
+      -8236089.797727741,
+      -8235936.923671171
+     ],
+     "y_range": [
+      4975286.171082122,
+      4975439.0451386925
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-z18-sum",
+   "dataset": "street",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -8236089.797727741,
+    -8235936.923671171
+   ],
+   "y_range": [
+    4975286.171082122,
+    4975439.0451386925
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -8236089.797727741,
+     -8235936.923671171
+    ],
+    "y_range": [
+     4975286.171082122,
+     4975439.0451386925
+    ]
+   },
+   "float32_offset_cells_differ": 553,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-z18-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "7d8361d510da8c3ea3a163bc3c51e12da12e6e53af2868022d1eb77376b13e44",
+     "x_range": [
+      -8236089.797727741,
+      -8235936.923671171
+     ],
+     "y_range": [
+      4975286.171082122,
+      4975439.0451386925
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-z18-mean",
+   "dataset": "street",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -8236089.797727741,
+    -8235936.923671171
+   ],
+   "y_range": [
+    4975286.171082122,
+    4975439.0451386925
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -8236089.797727741,
+     -8235936.923671171
+    ],
+    "y_range": [
+     4975286.171082122,
+     4975439.0451386925
+    ]
+   },
+   "float32_offset_cells_differ": 553,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-z18-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "ec631a171654698e29f61c159a1b78cf0fccadd13f6e177e605c05a07ef2c6cb",
+     "x_range": [
+      -8236089.797727741,
+      -8235936.923671171
+     ],
+     "y_range": [
+      4975286.171082122,
+      4975439.0451386925
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-z20-count",
+   "dataset": "street",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -8236051.579213599,
+    -8236013.360699456
+   ],
+   "y_range": [
+    4975286.171082122,
+    4975324.389596265
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -8236051.579213599,
+     -8236013.360699456
+    ],
+    "y_range": [
+     4975286.171082122,
+     4975324.389596265
+    ]
+   },
+   "float32_offset_cells_differ": 563,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-z20-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "c8bde4aab79fe7bfe5fe4cc426006fe5c709a49477b4808878d7ca13afb2507b",
+     "x_range": [
+      -8236051.579213599,
+      -8236013.360699456
+     ],
+     "y_range": [
+      4975286.171082122,
+      4975324.389596265
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-z20-sum",
+   "dataset": "street",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -8236051.579213599,
+    -8236013.360699456
+   ],
+   "y_range": [
+    4975286.171082122,
+    4975324.389596265
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -8236051.579213599,
+     -8236013.360699456
+    ],
+    "y_range": [
+     4975286.171082122,
+     4975324.389596265
+    ]
+   },
+   "float32_offset_cells_differ": 563,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-z20-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "3db92759ef501b99b79beb04c3c2c695f14a57d6b4169e2501141c5b231eabe5",
+     "x_range": [
+      -8236051.579213599,
+      -8236013.360699456
+     ],
+     "y_range": [
+      4975286.171082122,
+      4975324.389596265
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-z20-mean",
+   "dataset": "street",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -8236051.579213599,
+    -8236013.360699456
+   ],
+   "y_range": [
+    4975286.171082122,
+    4975324.389596265
+   ],
+   "range_coordinates": "mercator",
+   "mercator": {
+    "x_range": [
+     -8236051.579213599,
+     -8236013.360699456
+    ],
+    "y_range": [
+     4975286.171082122,
+     4975324.389596265
+    ]
+   },
+   "float32_offset_cells_differ": 563,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-z20-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "8405bb53ba902aed1daff25529579a93f085e14db4e3b0bde1f86f1cb011d89b",
+     "x_range": [
+      -8236051.579213599,
+      -8236013.360699456
+     ],
+     "y_range": [
+      4975286.171082122,
+      4975324.389596265
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-lnglat-count",
+   "dataset": "street",
+   "agg": "count",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -73.98585,
+    -73.98555
+   ],
+   "y_range": [
+    40.74835,
+    40.74855
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     -8236067.14790752,
+     -8236033.752060282
+    ],
+    "y_range": [
+     4975293.906778482,
+     4975323.294856947
+    ]
+   },
+   "float32_offset_cells_differ": 717,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-lnglat-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "4afe237cb323265ec2a652239376aa6f3f64abb2dd7ac56b77693cd93c585001",
+     "x_range": [
+      -8236067.14790752,
+      -8236033.752060282
+     ],
+     "y_range": [
+      4975293.906778482,
+      4975323.294856947
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-lnglat-sum",
+   "dataset": "street",
+   "agg": "sum",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -73.98585,
+    -73.98555
+   ],
+   "y_range": [
+    40.74835,
+    40.74855
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     -8236067.14790752,
+     -8236033.752060282
+    ],
+    "y_range": [
+     4975293.906778482,
+     4975323.294856947
+    ]
+   },
+   "float32_offset_cells_differ": 717,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-lnglat-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "1b39fe83006eb1e7f534251f71666c377fa4d2f2a74f4979f1ec12358aa76e26",
+     "x_range": [
+      -8236067.14790752,
+      -8236033.752060282
+     ],
+     "y_range": [
+      4975293.906778482,
+      4975323.294856947
+     ]
+    }
+   }
+  },
+  {
+   "id": "geo-street-lnglat-mean",
+   "dataset": "street",
+   "agg": "mean",
+   "width": 48,
+   "height": 40,
+   "x_range": [
+    -73.98585,
+    -73.98555
+   ],
+   "y_range": [
+    40.74835,
+    40.74855
+   ],
+   "range_coordinates": "lnglat",
+   "mercator": {
+    "x_range": [
+     -8236067.14790752,
+     -8236033.752060282
+    ],
+    "y_range": [
+     4975293.906778482,
+     4975323.294856947
+    ]
+   },
+   "float32_offset_cells_differ": 717,
+   "expected": {
+    "float64": {
+     "file": "geo/expected/geo-street-lnglat-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      40,
+      48
+     ],
+     "sha256": "f5517ac405f562d12853c680bafbd71aa759bc510af8ce4dbe1ce3e3b0a4dc61",
+     "x_range": [
+      -8236067.14790752,
+      -8236033.752060282
+     ],
+     "y_range": [
+      4975293.906778482,
+      4975323.294856947
+     ]
+    }
+   }
+  }
+ ]
+}

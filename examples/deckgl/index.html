@@ -10,6 +10,9 @@
     js/datashader-js, or pass ?ds=<url> to load a released bundle from cdn.holoviz.org:
       ?ds=https://cdn.holoviz.org/datashader-js/<version>/dist/datashader-deckgl-wasm.min.mjs
     Other options: ?n=<points> (default 5e6), ?backend=<auto|webgpu|wasm|cpu>.
+    The columns are longitude and latitude, projected to Web Mercator metres once on upload with
+    datashader's lnglat_to_meters and kept at float64 precision, so ?street zooms to a lattice of
+    points 1.1 m apart in Times Square that stays sharp at zoom 20 and beyond.
   -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
   <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
@@ -82,6 +85,13 @@
       const lat = new Float64Array(count);
       const kind = new Uint8Array(count);
       for (let i = 0; i < count; i++) {
+        // 2% on a 100 x 100 lattice with 1e-5 degree spacing (1.1 m of longitude).
+        if (rand() < 0.02) {
+          lng[i] = -73.98555 + (i % 100) * 1e-5;
+          lat[i] = 40.75795 + (Math.floor(i / 100) % 100) * 1e-5;
+          kind[i] = 0;
+          continue;
+        }
         let pick = rand() * total;
         let c = 0;
         while (pick > weights[c]) pick -= weights[c++];
@@ -113,8 +123,9 @@
     const map = new maplibregl.Map({
       container: "map",
       style: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-      center: [-74.0, 40.72],
-      zoom: 8,
+      center: params.has("street") ? [-73.98505, 40.75845] : [-74.0, 40.72],
+      zoom: params.has("street") ? 20 : 8,
+      maxZoom: 24,
       attributionControl: { compact: true },
     });
     map.addControl(new maplibregl.NavigationControl(), "top-right");

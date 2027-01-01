@@ -130,6 +130,79 @@ pub fn quantize<T: Float>(x: &[T], y: &[T]) -> Result<Quantized, Error> {
     Ok(Quantized { origin, step, xy })
 }
 
+/// One occupied slippy-map tile. Rows index the original columns, including
+/// values, categories and full-precision coordinates for refinement.
+#[derive(Debug)]
+pub struct MercatorTile {
+    pub column: u32,
+    pub row: u32,
+    pub rows: Vec<usize>,
+    pub points: Quantized,
+}
+
+/// Quantize Web Mercator metres independently in each tile at `zoom`.
+/// Tile rows count from the north, codes from the south. Missing points and
+/// coordinates outside the Web Mercator square are omitted.
+pub fn quantize_mercator(x: &[f64], y: &[f64], zoom: u32) -> Result<Vec<MercatorTile>, Error> {
+    use crate::projection::HALF_WORLD;
+    use std::collections::BTreeMap;
+
+    crate::check_len("y", y.len(), x.len())?;
+    if zoom > 30 {
+        return Err(Error::Invalid("zoom must be in 0..=30".into()));
+    }
+    let n = 1u32 << zoom;
+    let size = 2.0 * HALF_WORLD / n as f64;
+    let step = step_for(size);
+    let index = |v: f64| (((v + HALF_WORLD) / size) as u32).min(n - 1);
+    let mut tiles = BTreeMap::new();
+    for (i, (&a, &b)) in x.iter().zip(y).enumerate() {
+        if !(a.abs() <= HALF_WORLD && b.abs() <= HALF_WORLD) {
+            continue;
+        }
+        let (column, row) = (index(a), index(-b));
+        let tile = tiles.entry((row, column)).or_insert_with(|| MercatorTile {
+            column,
+            row,
+            rows: Vec::new(),
+            points: Quantized {
+                origin: (
+                    column as f64 * size - HALF_WORLD,
+                    HALF_WORLD - (row + 1) as f64 * size,
+                ),
+                step: (step, step),
+                xy: Vec::new(),
+            },
+        });
+        let (ox, oy) = tile.points.origin;
+        tile.rows.push(i);
+        tile.points
+            .xy
+            .push(code(a, ox, step) as u32 | (code(b, oy, step) as u32) << 16);
+    }
+    Ok(tiles.into_values().collect())
+}
+
+#[test]
+fn mercator_tiles_are_independent() {
+    let (x, y) = crate::Projection::WebMercator
+        .project(&[-120., 120., -120.000001, f64::NAN], &[45.; 4], false)
+        .unwrap();
+    let tiles = quantize_mercator(&x, &y, 18).unwrap();
+    assert_eq!(tiles.len(), 2);
+    assert_eq!(tiles[0].rows, [0, 2]);
+    assert_eq!(tiles[1].rows, [1]);
+    for tile in tiles {
+        let q = tile.points;
+        assert!(q.step().0 < 0.003);
+        let (dx, dy) = q.dequantize();
+        for (i, source) in tile.rows.into_iter().enumerate() {
+            assert!((x[source] - q.origin().0 - dx[i] as f64).abs() <= q.step().0 as f64 / 2.);
+            assert!((y[source] - q.origin().1 - dy[i] as f64).abs() <= q.step().1 as f64 / 2.);
+        }
+    }
+}
+
 impl Quantized {
     /// Quantized points from their parts, e.g. as received from a server. Fails if the origin
     /// is not finite or a step is not finite and positive.

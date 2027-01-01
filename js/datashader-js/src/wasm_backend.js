@@ -8,6 +8,19 @@ import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './data
 import { checkLabel } from './gpu_label.js';
 import { checkWhereColumn, clearTail } from './selection.js';
 
+// setX and setY copy through a float64 buffer in WASM memory, which never shrinks; chunking
+// keeps it small (as wasm_worker.js does).
+const CHUNK = 1 << 20;
+
+function setColumns(pts, x, y, start) {
+  const part = (a, i, j) => (a.subarray ? a.subarray(i, j) : a.slice(i, j));
+  for (let a = 0; a < x.length; a += CHUNK) {
+    const b = Math.min(a + CHUNK, x.length);
+    pts.setX(part(x, a, b), start + a);
+    pts.setY(part(y, a, b), start + a);
+  }
+}
+
 /**
  * Points resident in WASM memory: the same float32 offset columns and float64 origin as the
  * other backends, aggregated by datashader-core. Call `destroy()` to free the memory.
@@ -19,25 +32,30 @@ import { checkWhereColumn, clearTail } from './selection.js';
 export class WasmPoints extends Points {
   /**
    * @param {any} wasm The loaded datashader-wasm module.
-   * @param {Float32Array} x
-   * @param {Float32Array} y
-   * @param {Float32Array | null} values
+   * @param {import('./datashader.js').NumericArray} x
+   * @param {import('./datashader.js').NumericArray} y
+   * @param {import('./datashader.js').NumericArray | null} values
    * @param {number} ox
    * @param {number} oy
    * @param {ArrayLike<number> | null} cats
    * @param {number} ncat
    * @param {number} capacity Rows to allocate, at least `x.length`.
+   * @param {import('./datashader.js').Coordinates} [coordinates]
    */
-  constructor(wasm, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
+  constructor(wasm, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0, coordinates = 'cartesian') {
     super({ backend: 'wasm', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.capacity = Math.max(this.n, capacity);
-    const pts = new wasm.Points(this.capacity, 'float32', values !== null, cats ? ncat : 0);
+    this.coordinates = coordinates;
+    const geo = coordinates !== 'cartesian';
+    const pts = new wasm.Points(this.capacity, geo ? 'float64' : 'float32', values !== null, cats ? ncat : 0, coordinates);
     pts.originX = ox;
     pts.originY = oy;
-    // The columns are already offsets, so they go straight into the views. Each view is taken
-    // right before its write: an allocation in between could detach it.
-    pts.x().set(x);
-    pts.y().set(y);
+    if (geo) {
+      setColumns(pts, x, y, 0);
+    } else {
+      pts.x().set(x);
+      pts.y().set(y);
+    }
     if (values) pts.values().set(values);
     // Int32 storage: codes outside int32 map to -1 before narrowing so they never wrap into [0, ncat).
     if (cats) Points._writeCategoryCodes(cats, pts.categories(), 0);
@@ -63,22 +81,28 @@ export class WasmPoints extends Points {
    * @param {import('./datashader.js').CategoryCodes | null} [categories]
    */
   write(start, x, y, values = null, categories = null) {
-    const { k, xf, yf, vf, cats } = this._prepareWrite(start, x, y, values, categories);
     const pts = this.live();
-    pts.x().set(xf, start);
-    pts.y().set(yf, start);
-    if (vf) pts.values().set(vf, start);
-    if (cats) Points._writeCategoryCodes(cats, pts.categories(), start);
-    this.n = Math.max(this.n, start + k);
+    if (this.coordinates === 'cartesian') {
+      const { xf, yf, vf } = this._prepareWrite(start, x, y, values, categories);
+      pts.x().set(xf, start);
+      pts.y().set(yf, start);
+      if (vf) pts.values().set(vf, start);
+    } else {
+      this._checkWrite(start, x, y, values, categories);
+      setColumns(pts, x, y, start);
+      if (this.hasValues) pts.values().set(values, start);
+    }
+    if (this.hasCats) Points._writeCategoryCodes(categories, pts.categories(), start);
+    this.n = Math.max(this.n, start + x.length);
     this._writes = (this._writes ?? 0) + 1;
   }
 
-  /** @returns {Float32Array} Live view of the stored x offsets (used for the default data range). */
+  /** @returns {Float32Array | Float64Array} Live view of the stored x offsets (used for the default data range). */
   get x() {
     return this.live().x();
   }
 
-  /** @returns {Float32Array} */
+  /** @returns {Float32Array | Float64Array} */
   get y() {
     return this.live().y();
   }
@@ -237,7 +261,8 @@ export function registerWasm({ module, wasm, auto = true }) {
         const mod = await module();
         await mod.default(wasm === undefined ? undefined : { module_or_path: wasm });
         return {
-          upload: (/** @type {any[]} */ ...args) => new WasmPoints(mod, ...args),
+          upload: (x, y, v, ox, oy, cats, ncat, capacity) => new WasmPoints(mod, x, y, v, ox, oy, cats, ncat, capacity),
+          uploadGeo: (...args) => new WasmPoints(mod, ...args),
           // For the datashader-core algorithms that run on the main thread (cluster labels).
           module: mod,
         };
