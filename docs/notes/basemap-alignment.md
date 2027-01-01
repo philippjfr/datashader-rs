@@ -141,6 +141,10 @@ LRU. A tile whose render failed is not asked again under the same key until the 
 - The normalization pass reads every point once per level and key, and is cached. For the 1e7
   synthetic AIS reports it takes about 0.13 s in Rust (server mode) and 0.5 s in JS in the
   browser, which is the delay of the first visit to each zoom level in client tile mode.
+- A Parquet-backed `ParquetAggregationService` has no tile normalization (the sparse pass
+  needs every occupied cell of the file at once, past the service's memory budget at deep
+  levels). `supports_tiles` is False: `TileService` and `on_tile_request` refuse it, and a
+  renderer in tile mode over a Parquet file draws the view.
 
 ## Latency
 
