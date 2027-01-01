@@ -1852,14 +1852,14 @@ export const WINDOW_WGSL = `// Time-window selection on a resident timestamp col
 // pair (hi ^ 0x80000000, lo) in lexicographic order, which is the order of the signed 64-bit
 // values, so the test is exact over the whole int64 range and agrees bit for bit with
 // datashader-core's integer comparison. Hosts turn a half-open window [t0, t1) into the
-// inclusive keys of t0 and t1 - 1 (\`window_keys\` in datashader-wgsl, \`windowKeys\` in
-// gpu_select.js).
+// inclusive keys of t0 and t1 - 1 (\`window_keys\` in datashader-wgsl, \`windowBounds\` and
+// \`timeKey\` in datashader-js time.js).
 //
 // One thread per mask word: it tests 32 rows. With AND or AND_NOT the word is combined with
 // the mask already there (a selection uploaded first), so a window and a selection filter an
 // aggregation together without a round trip through the CPU.
 
-// Layout (32 bytes) must match the hosts: \`WindowParams\` in datashader-wgpu, \`gpu_select.js\`.
+// Layout (32 bytes) must match the hosts: \`WindowParams\` in datashader-wgpu, gpu_window.js.
 struct Params {
   n: u32,       // rows in this chunk
   offset: u32,  // first row of the chunk; a multiple of 32
