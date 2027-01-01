@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use datashader_core::selection::{TimeUnit, TimeWindow};
 use datashader_core::Float;
 use datashader_wgpu::{Context, Error, Report};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
@@ -127,9 +128,79 @@ pub(crate) struct Points {
     mask: Mutex<Option<datashader_wgpu::Mask>>,
     /// The labeling pipeline, compiled by the first `assign_label`.
     labeler: OnceLock<datashader_wgpu::Labeler>,
+    /// The time-window pipeline, compiled by the first windowed aggregate.
+    windower: OnceLock<datashader_wgpu::Windower>,
+}
+
+/// `time_window` as a core window on a column in `unit`, through `datashader_rs.time`, which
+/// reads datetimes, strings and numbers (counts of the column's unit).
+fn time_window(
+    py: Python<'_>,
+    window: Option<(Bound<'_, PyAny>, Bound<'_, PyAny>)>,
+    unit: Option<TimeUnit>,
+) -> PyResult<Option<TimeWindow>> {
+    let Some((start, end)) = window else {
+        return Ok(None);
+    };
+    let unit = unit
+        .ok_or_else(|| PyValueError::new_err("a time_window needs points uploaded with times"))?;
+    let (start, end, wu): (Option<i64>, Option<i64>, String) = py
+        .import("datashader_rs.time")?
+        .call_method1("_window", (start, end, unit.name()))?
+        .extract()?;
+    Ok(Some(TimeWindow {
+        start,
+        end,
+        unit: TimeUnit::parse(&wu).map_err(crate::value_error)?,
+    }))
 }
 
 impl Points {
+    /// Runs `f` with the filter of `selection` (or its complement with `unselected`) and
+    /// `window`: without a window the selection's mask, with one the window written on the
+    /// GPU into the resident mask, combined with the selection there.
+    fn with_rows<T>(
+        &self,
+        selection: Option<&Selection>,
+        unselected: bool,
+        window: Option<&TimeWindow>,
+        f: impl FnOnce(datashader_wgpu::Filter<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        use datashader_wgpu::{Combine, Filter, Mask};
+        let Some(window) = window else {
+            return self.with_mask(selection, |m| f(filter(m, unselected)));
+        };
+        let n = self.inner.len();
+        let mut slot = self.mask.lock().unwrap();
+        match (slot.as_mut(), selection) {
+            (Some(m), Some(sel)) if m.len() == sel.0.len() => m.update(&self.ctx, &sel.0)?,
+            (Some(m), None) if m.len() == n => {}
+            _ => {
+                *slot = None;
+                let empty;
+                let base = match selection {
+                    Some(sel) => &sel.0,
+                    None => {
+                        empty = datashader_core::selection::Selection::new(n);
+                        &empty
+                    }
+                };
+                *slot = Some(Mask::new(&self.ctx, base)?);
+            }
+        }
+        let mask = slot.as_mut().unwrap();
+        let combine = match (selection.is_some(), unselected) {
+            (false, _) => Combine::Replace,
+            (true, false) => Combine::And,
+            (true, true) => Combine::AndNot,
+        };
+        let windower = self
+            .windower
+            .get_or_init(|| datashader_wgpu::Windower::new(&self.ctx));
+        windower.apply(&self.ctx, &self.inner, window, mask, combine)?;
+        f(Filter::Selected(mask))
+    }
+
     /// Runs `f` with `selection` written to the resident mask; `None` without a selection.
     fn with_mask<T>(
         &self,
@@ -162,7 +233,11 @@ fn filter(mask: Option<&datashader_wgpu::Mask>, unselected: bool) -> datashader_
 #[pymethods]
 impl Points {
     #[new]
-    #[pyo3(signature = (x, y, values=None, codes=None, origin=None, *, coordinates="cartesian"))]
+    #[pyo3(signature = (
+        x, y, values=None, codes=None, origin=None, *, coordinates="cartesian", times=None,
+        time_unit=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn new<'py>(
         py: Python<'py>,
         x: &Bound<'py, PyAny>,
@@ -171,9 +246,20 @@ impl Points {
         codes: Option<PyReadonlyArray1<'py, i32>>,
         origin: Option<(f64, f64)>,
         coordinates: &str,
+        times: Option<&Bound<'py, PyAny>>,
+        time_unit: Option<&str>,
     ) -> PyResult<Self> {
         let ctx = context(py)?;
         let cs = codes.as_ref().map(|c| c.as_slice()).transpose()?;
+        let times = times
+            .map(|t| -> PyResult<(PyReadonlyArray1<'py, i64>, TimeUnit)> {
+                let (values, unit): (PyReadonlyArray1<'py, i64>, String) = py
+                    .import("datashader_rs.time")?
+                    .call_method1("to_epoch", (t, time_unit))?
+                    .extract()?;
+                Ok((values, TimeUnit::parse(&unit).map_err(crate::value_error)?))
+            })
+            .transpose()?;
         let t = Instant::now();
         let inner = if x.extract::<PyReadonlyArray1<'py, f32>>().is_ok() {
             upload::<f32>(py, &ctx, x, y, values, cs, origin, coordinates)?
@@ -184,6 +270,14 @@ impl Points {
                 "x must be a contiguous 1D float32 or float64 array",
             ));
         };
+        let inner = match &times {
+            Some((values, unit)) => {
+                let v = values.as_slice()?;
+                py.detach(|| inner.with_times(&ctx, v, *unit))
+                    .map_err(py_err)?
+            }
+            None => inner,
+        };
         Ok(Self {
             ctx,
             inner,
@@ -192,7 +286,14 @@ impl Points {
             upload_seconds: t.elapsed().as_secs_f64(),
             mask: Mutex::new(None),
             labeler: OnceLock::new(),
+            windower: OnceLock::new(),
         })
+    }
+
+    /// The unit of the timestamp column (`"s"`, `"ms"`, `"us"` or `"ns"`), None without one.
+    #[getter]
+    fn time_unit(&self) -> Option<&'static str> {
+        self.inner.time_unit().map(|u| u.name())
     }
 
     fn __len__(&self) -> usize {
@@ -239,9 +340,14 @@ impl Points {
     /// With a `selection` (a `datashader_rs.Selection` of `len(points)` rows) only the
     /// selected rows are aggregated, or only the others with `unselected=True`. The selection
     /// is written to a mask kept on the GPU; the points are not uploaded again.
+    ///
+    /// With a `time_window` (`(start, end)`, either side None) only the rows with
+    /// `start <= t < end` in the points' times are aggregated (within the selection, or its
+    /// complement, when there is one). The window is written into the mask on the GPU, where
+    /// the times stay; bounds are datetimes, ISO strings or counts of the times' unit.
     #[pyo3(signature = (
         x_range, y_range, width, height, reduction="count", timings=false,
-        selection=None, unselected=false, range_coordinates="mercator",
+        selection=None, unselected=false, range_coordinates="mercator", time_window=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn aggregate<'py>(
@@ -256,16 +362,17 @@ impl Points {
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
         range_coordinates: &str,
+        time_window: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let red = crate::reduction(reduction)?;
         let (x_range, y_range) =
             crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
+        let window = self::time_window(py, time_window, self.inner.time_unit())?;
         let (grid, report) = py
             .detach(|| {
-                self.with_mask(sel, |m| {
-                    let f = filter(m, unselected);
+                self.with_rows(sel, unselected, window.as_ref(), |f| {
                     datashader_wgpu::aggregate_filtered(&self.ctx, &self.inner, red, &canvas, f)
                 })
             })
@@ -276,11 +383,11 @@ impl Points {
     }
 
     /// Per-category count into a `(height, width, ncat)` uint32 grid; codes outside
-    /// `0..ncat` are skipped. `ncat` is at most 256. `selection` and `unselected` restrict
-    /// the rows as in `aggregate`.
+    /// `0..ncat` are skipped. `ncat` is at most 256. `selection`, `unselected` and
+    /// `time_window` restrict the rows as in `aggregate`.
     #[pyo3(signature = (
         ncat, x_range, y_range, width, height, timings=false, selection=None, unselected=false,
-        range_coordinates="mercator",
+        range_coordinates="mercator", time_window=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn count_cat<'py>(
@@ -295,15 +402,16 @@ impl Points {
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
         range_coordinates: &str,
+        time_window: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let (x_range, y_range) =
             crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
+        let window = self::time_window(py, time_window, self.inner.time_unit())?;
         let (grid, report) = py
             .detach(|| {
-                self.with_mask(sel, |m| {
-                    let f = filter(m, unselected);
+                self.with_rows(sel, unselected, window.as_ref(), |f| {
                     datashader_wgpu::count_cat_filtered(&self.ctx, &self.inner, ncat, &canvas, f)
                 })
             })
@@ -350,11 +458,11 @@ impl Points {
     /// How mixed the categories of each pixel are, like `datashader_rs.mixing` of
     /// `count_cat`: a `(height, width)` float64 grid, NaN for empty pixels. `measure` is
     /// `"entropy"` or `"purity"`. The counts stay on the GPU and are reduced there in float32,
-    /// within about 1e-6 of the CPU. `selection` and `unselected` restrict the rows as in
-    /// `aggregate`.
+    /// within about 1e-6 of the CPU. `selection`, `unselected` and `time_window` restrict the
+    /// rows as in `aggregate`.
     #[pyo3(signature = (
         ncat, x_range, y_range, width, height, measure, timings=false, selection=None,
-        unselected=false, range_coordinates="mercator",
+        unselected=false, range_coordinates="mercator", time_window=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn mixing<'py>(
@@ -370,16 +478,17 @@ impl Points {
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
         range_coordinates: &str,
+        time_window: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let m = crate::mixing_measure(measure)?;
         let (x_range, y_range) =
             crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
+        let window = self::time_window(py, time_window, self.inner.time_unit())?;
         let (grid, report) = py
             .detach(|| {
-                self.with_mask(sel, |mask| {
-                    let f = filter(mask, unselected);
+                self.with_rows(sel, unselected, window.as_ref(), |f| {
                     datashader_wgpu::mixing_filtered(&self.ctx, &self.inner, ncat, &canvas, m, f)
                 })
             })
@@ -484,9 +593,9 @@ fn points_aggregate<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     // Validate the view before paying for the upload.
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, values, None, None, coordinates)?;
+    let pts = Points::new(py, x, y, values, None, None, coordinates, None, None)?;
     let out = pts.aggregate(
-        py, x_range, y_range, width, height, reduction, timings, None, false, "mercator",
+        py, x_range, y_range, width, height, reduction, timings, None, false, "mercator", None,
     )?;
     if !timings {
         return Ok(out);
@@ -519,9 +628,9 @@ fn points_count_cat<'py>(
     let (x_range, y_range) =
         crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, None, Some(codes), None, coordinates)?;
+    let pts = Points::new(py, x, y, None, Some(codes), None, coordinates, None, None)?;
     pts.count_cat(
-        py, ncat, x_range, y_range, width, height, false, None, false, "mercator",
+        py, ncat, x_range, y_range, width, height, false, None, false, "mercator", None,
     )
 }
 
@@ -550,9 +659,9 @@ fn points_mixing<'py>(
     let (x_range, y_range) =
         crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, None, Some(codes), None, coordinates)?;
+    let pts = Points::new(py, x, y, None, Some(codes), None, coordinates, None, None)?;
     pts.mixing(
-        py, ncat, x_range, y_range, width, height, measure, false, None, false, "mercator",
+        py, ncat, x_range, y_range, width, height, measure, false, None, false, "mercator", None,
     )
 }
 

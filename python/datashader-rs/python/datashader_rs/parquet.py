@@ -829,6 +829,8 @@ class ParquetAggregationService(AggregationService):
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         """As `AggregationService.aggregate`; ``mask`` is over file rows."""
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
+        if req.time_window is not None:
+            raise ValueError("time windows need an in-memory AggregationService with a time column")
         values, codes, ncat = self._columns_for(req.reduction, req.column)
         groups = self._view_groups(req)
         p = self.points

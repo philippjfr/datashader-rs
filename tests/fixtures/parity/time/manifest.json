@@ -1,0 +1,7238 @@
+{
+ "version": 1,
+ "generator": "tests/fixtures/parity/generate.py",
+ "datashader": "0.19.1",
+ "edge_margin": 0.001,
+ "datasets": {
+  "decades": {
+   "n": 2995,
+   "ncat": 4,
+   "time_unit": "s",
+   "origin": [
+    -0.09875887314798325,
+    -0.0999299572414114
+   ],
+   "columns": {
+    "x": {
+     "file": "time/data/decades_x.f64",
+     "dtype": "float64",
+     "sha256": "f7e0dd55028414bd2fbd5a7541df50d0165b7de1bf09256052884ec50fe139db"
+    },
+    "y": {
+     "file": "time/data/decades_y.f64",
+     "dtype": "float64",
+     "sha256": "093d851e10e7f6de549a5755c22384562c8d03133f155410a3854c87c6045551"
+    },
+    "v": {
+     "file": "time/data/decades_v.f64",
+     "dtype": "float64",
+     "sha256": "58b49fc91b46cd8ebc62bf765ae7f2e76b9f2c5405d735a4663de4e54bc8b02e"
+    },
+    "c": {
+     "file": "time/data/decades_c.i32",
+     "dtype": "int32",
+     "sha256": "0fdbc87b284c6a811c21b9990799a7ab31aee02c34a00cd87ec5d6cb341b0a1f"
+    },
+    "t": {
+     "file": "time/data/decades_t.i64",
+     "dtype": "int64",
+     "sha256": "31a18cdf1210941ca8c482c44a79da801073a0ca979258c5e49aa0eb141ef901"
+    }
+   }
+  },
+  "days_ms": {
+   "n": 2985,
+   "ncat": 4,
+   "time_unit": "ms",
+   "origin": [
+    -0.09930977612947896,
+    -0.09979741800533048
+   ],
+   "columns": {
+    "x": {
+     "file": "time/data/days_ms_x.f64",
+     "dtype": "float64",
+     "sha256": "5017a0607ee7c980b0af167ea6446f50b3d5e160baa5668703bcec8c107ed799"
+    },
+    "y": {
+     "file": "time/data/days_ms_y.f64",
+     "dtype": "float64",
+     "sha256": "b01fe21f7f433a1f4ea3cac8b654635da88142a66f602ce7ca280d08a07b2164"
+    },
+    "v": {
+     "file": "time/data/days_ms_v.f64",
+     "dtype": "float64",
+     "sha256": "f76eb075a0808c90590758aa1437b9e19e7a0c370c40c1bcd0a3d83afc14b259"
+    },
+    "c": {
+     "file": "time/data/days_ms_c.i32",
+     "dtype": "int32",
+     "sha256": "7a13461513d6e3cb10a3f5907971e5d3350faa17cacb334806c59c85e2587d7d"
+    },
+    "t": {
+     "file": "time/data/days_ms_t.i64",
+     "dtype": "int64",
+     "sha256": "630a686769193fc903829eaff5cd20e9444de7cfdadbef3b42ea8c2594617da5"
+    }
+   }
+  },
+  "hours_us": {
+   "n": 2986,
+   "ncat": 4,
+   "time_unit": "us",
+   "origin": [
+    -0.09995795895638482,
+    -0.0997965634896989
+   ],
+   "columns": {
+    "x": {
+     "file": "time/data/hours_us_x.f64",
+     "dtype": "float64",
+     "sha256": "77eab422bee56b7c9240dd00d3408c4bc8ca236d153692704fc9ac6314ad09b1"
+    },
+    "y": {
+     "file": "time/data/hours_us_y.f64",
+     "dtype": "float64",
+     "sha256": "259f67f16a4f0632155a36124d21aeac3e8b7736f3840d643caf5a9d830e34dc"
+    },
+    "v": {
+     "file": "time/data/hours_us_v.f64",
+     "dtype": "float64",
+     "sha256": "f229064abcccc1c354786cc166d050d77da43976b7197520153f8dc5b418eaeb"
+    },
+    "c": {
+     "file": "time/data/hours_us_c.i32",
+     "dtype": "int32",
+     "sha256": "43e969b12df7b4945534ba6743ee9a604ca73b51bf4f6bb0b49030c760a2c8f7"
+    },
+    "t": {
+     "file": "time/data/hours_us_t.i64",
+     "dtype": "int64",
+     "sha256": "07d6150735f3d2dd640dd88780f6a76b6185e5912e26577d527ff2de0a95f1ff"
+    }
+   }
+  },
+  "nanos": {
+   "n": 2989,
+   "ncat": 4,
+   "time_unit": "ns",
+   "origin": [
+    -0.09988354030252983,
+    -0.09976276854410374
+   ],
+   "columns": {
+    "x": {
+     "file": "time/data/nanos_x.f64",
+     "dtype": "float64",
+     "sha256": "db535b4efc493b242060b8bc6cd41a05fdde4a3ef3a1320ba45ec39ca2538004"
+    },
+    "y": {
+     "file": "time/data/nanos_y.f64",
+     "dtype": "float64",
+     "sha256": "7af8b5832b454444f565a8b7c40bf1a53d708f6b1b9fe88d2add817d3bf65a0c"
+    },
+    "v": {
+     "file": "time/data/nanos_v.f64",
+     "dtype": "float64",
+     "sha256": "3b7ef1fe0b573066d93f5b44e5ec088eb3f670a08d3a4385c926ff21e1d0df5f"
+    },
+    "c": {
+     "file": "time/data/nanos_c.i32",
+     "dtype": "int32",
+     "sha256": "fb7045e7b4fd214a0e8525e3a5a8e076132c0a7cf81a9c845f21c05c19cebb95"
+    },
+    "t": {
+     "file": "time/data/nanos_t.i64",
+     "dtype": "int64",
+     "sha256": "a0463e17f6b1ef16805ee5eea0077a5da8272ad88dc0f909c1c1062b72a3f8d2"
+    }
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "time-decades-w0-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "56922a0a0f53108d26d5bfb9704c71a1eb42ca7ef42d71f4370efd2dac6183f4",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "ea92ac2784e7450fc6c1ed2dc93a2cbe6025c3ef49fde495f0107dae4e50aedd",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b3a61a324317d49d9cd82f29b73882c486e9c70158556ea9ef567c2ae3050771",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "19d79ce5fd97a7bffcded35ba800f00f133a390c338c2f2d2a2be7e618fc242a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "d2ed1308620dad4f6474f5f0bfcb6a3da8d1d57a71ca36e975f48681a395ffb6",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "294c3d20f09451b96290e414b32d2110fe6dc9405075597bd0959403f5306ac2",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "ec8e916589b7da64313165f4315fe61d8a64dcc46680e1db1d8653c0e54aed89",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w0-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "0",
+    "end": "946684800",
+    "unit": "s"
+   },
+   "rows": 666,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w0-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "8c533ac8ef5dcbee5acbf97344d8b14f9c440e2f31f7c45cd8569a2941802687",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "9dfdf61f1b65a3374990a90f13234ac1af1daaf3ad5bf33070f7ed7bc801cfab",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "f57e538696e15c9d4450196e16ae0c08344321e070d3ad5bf440f4a8e88c51b6",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "f57e538696e15c9d4450196e16ae0c08344321e070d3ad5bf440f4a8e88c51b6",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "f0ff18b6001331b256b8ea0a4ff221e61e11616df21ecb1337db04f0b3d67885",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "7636c9f8da9a82f9a9fcd804a25795a9c900e1c7e19f7442a7b113c8ccd64eb2",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w1-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "684380800",
+    "end": "684380801",
+    "unit": "s"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w1-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "71c642b31e5890a15ef92f3cbeba34edfb6e2e9f63079ecbda13a89d426f7d8b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c9329745012fa2671516c14c5cefb18c5a7563aa632c5e06a4c94c6fdcc60a98",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7673a447ad5c97058794123bc6e44482a1ed01f08fc00f613718f615f19bb25f",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "713507be574e8dc8b5b117df65da6a21b18a1b3289d2680e605bc46ac8a7efb1",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "d593057ce80e390901e028e4bb7ba8dff1a60d0345b2b10a388b7a79891a9567",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "597699a46c11da7d508e57aac7aab94990ebde3d0a43f2aba7d491c6c2a62ea1",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "355df7c94bbdac27549ceb56c6c40e10bf8678edc27a411d7c60acc2e6d25213",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "355df7c94bbdac27549ceb56c6c40e10bf8678edc27a411d7c60acc2e6d25213",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w2-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1684380800500",
+    "end": "2684380800250",
+    "unit": "ms"
+   },
+   "rows": 647,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w2-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "abaae85101f0750b9bb0f6b40e6ec209f03f4cbda5c1073d12a16d062580bf8b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c8e271d9493efdfba06e44c5439a8f0d7719761fc050aa6b38b2e06ba21f18da",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c7560043beafeef1188012f6e8f4d0d2fdab5a59ee8f872a7fb007380cb9bd92",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b78837be4d656f64477215b195a4a6478dfd040ab55e94a89e65abcc652bb7ce",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "3aea9cfc90420aace6dcd8c2a2721da21d9a9c0c93d109edc39908f1ecdd87de",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "9eb5f7b784ec23143e72ca069aef5a82cdcc051e47127d3980a385a61a23bc42",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "b7f8c48ba9ab3d1edbb80cc46ae26b057c4c47cffdba549f0cc40f085be5a2e0",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "319b816d489ef45bf1a45862044737cd9805f4021cf6fbddb070bf9a1d336125",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w3-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1184380800",
+    "unit": "s"
+   },
+   "rows": 1062,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w3-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "72e3d3aac90e19fa4323179b1f9cc71f105451c68e28d672c52816bb93890ceb",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "1a72f7bf2e85385bb7140914d0dbc72335f34726825c216ded978a2b9ca0bafa",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "234a91d349e3cc4a578d6fd95ad533e4feb20642bb0931cbd1e2444c92880fa6",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "43092896a62461eed0c2f721bc17aa0cce98b3d7b9e6d042f28bf2bce9e2622f",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "b694cc17de23cdf22030675f7527a595dff3dd90ff77f9e139080971f21c3d1e",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "b5bda9b7d35d50e58cb5dba77cca20eae20130902dae1505c308b6b70574f8aa",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "5326ffea2b091e46b55319b1d01044ab0e99b6b681bd40072dee123fc700e414",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "8b729b7450832f16d87bd228804fd89abb10d13d3c72f06a71b8dcf19896cdfb",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w4-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "2184380800",
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 1256,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w4-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "d5d975332f17743199230dced74cd9676f94dc5c69a276952eee3b3284a48578",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "e80232b4d18d0bb7e794be263ba937626f383f9917d4b8a737ba893a8f752293",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d42e7e83624f6c9d158bb8e427e58139814f5e5b5d4c26dfbcfb092db8815768",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "7636c9f8da9a82f9a9fcd804a25795a9c900e1c7e19f7442a7b113c8ccd64eb2",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w5-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "-315619193",
+    "end": "-315619193",
+    "unit": "s"
+   },
+   "rows": 0,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w5-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "71c642b31e5890a15ef92f3cbeba34edfb6e2e9f63079ecbda13a89d426f7d8b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v0-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "15c14ed02f6384703fa15ae497ac52b6a7b1d41787ef781f94b80526cfe44272",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v0-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "dc0cf942d9e3ddbf03ff90b9400bf714da5813515e213d03fe1de44e3a1b015f",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v0-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "8b679a5e3a11c029bcd0b0daf99d24bc1ffd5b35945bcb71002623efc9edf0fb",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v0-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "82ac13358547481d1da74c922f7d3d8aa97673d13c0809f346fd2a296e9516d1",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v1-count",
+   "dataset": "decades",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "7d109cf542447603555faef236b35d0224e34d5dc9811744ca3b6c7c01250b4b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v1-sum",
+   "dataset": "decades",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "f7e924f4dc4691ea2179070a20a59331466e586b0a876f2475a27949c0622f28",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v1-mean",
+   "dataset": "decades",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "3b77f63fd595515e38a4292ad4af415840631ea5ce54ca5462f0b9a4e7fbea57",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-decades-w6-v1-count_cat",
+   "dataset": "decades",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": null,
+    "unit": "s"
+   },
+   "rows": 2960,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-decades-w6-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "237bb05f604d4536ec334853da264aeb2c64461d9dfaea831f22d184e4217b7f",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v0-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b4c71d34104dc2ce4479991132045d7f1ed4a4169be8a56c1adc7363031d98d1",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v0-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "68793e45d332db9ff1d4853176cd41db1de13094cd24a3825262e5e9218676e8",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v0-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "6d441e7b9c522b44da7b1d89b9fc9cf72cfd3ae083e6027b06eaff162a0a714e",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v0-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "2c161408a546b8697a680cefc9b6af581c73b46af2a65a5786e9ca69d97b7595",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v1-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "1fe67b57a9dcc4a2157a4b86f5feacbdcd41d1a2bed222c970ec23cadd1da2e4",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v1-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "8aaba9280eb6365da021f0e3df35757c10b2fabd266e19dcd1f9e53ba9497c90",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v1-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "0341d2790164074e97ef45bf39ad7b62fb44c646471c2efdf8197aafbd252e3c",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w0-v1-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714608000000",
+    "end": "1714694400000",
+    "unit": "ms"
+   },
+   "rows": 958,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w0-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "9768e893d6056f2ed434736d868c9b609e25fd46e40542d165154ff31efca6f1",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v0-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "cdd242350174ae880d0840336555743e6598308deb03ad213921898951d4a5ad",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v0-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "db30d9a16840d158f25b05110e6d5bd9b60db6540e5df87a05e132608245b63c",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v0-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "db30d9a16840d158f25b05110e6d5bd9b60db6540e5df87a05e132608245b63c",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v0-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "540a312b46c4b3d6dc02df1a3f4406202a83b1cc45891a4fd60ebd02a59af6ff",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v1-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "7636c9f8da9a82f9a9fcd804a25795a9c900e1c7e19f7442a7b113c8ccd64eb2",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v1-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v1-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w1-v1-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714564800123",
+    "end": "1714564800124",
+    "unit": "ms"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w1-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "71c642b31e5890a15ef92f3cbeba34edfb6e2e9f63079ecbda13a89d426f7d8b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v0-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "02869ed6582ab9b3c0e0621b4d030bab9c1d6b0181757d8182ceb28d87b20573",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v0-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "481d500cbcd7f604a713ee19b9f1820bca7a1aabef8f68238a59a8c3e66ee8aa",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v0-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "481d500cbcd7f604a713ee19b9f1820bca7a1aabef8f68238a59a8c3e66ee8aa",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v0-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "100c2692defce6bf575c5af9c32547d9ca65d5cbdb25ffe0146be7721c10eca4",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v1-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "82677aed281c889701a898d9a22ad86084b3ac807383317bd7c3bb818f106a94",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v1-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "8b674c7496c342a041043a829ec4b0388df6c9bdfce5fb03b217494d5b840ba9",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v1-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "8b674c7496c342a041043a829ec4b0388df6c9bdfce5fb03b217494d5b840ba9",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w2-v1-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200",
+    "end": "1714528800",
+    "unit": "s"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w2-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "1125df43ca35cf58100a75984fe8dc3da7ddbb168b28067ee671c8d36619cc24",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v0-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "2895d95aa4e5d79422ce51a03226e0b62b6e8bfd36d74357e21999a634eb984e",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v0-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "be237aa718c9ddb81e2ff58c4f5396b381a359af3b0c8e5cf50eebf62e14c913",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v0-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "be237aa718c9ddb81e2ff58c4f5396b381a359af3b0c8e5cf50eebf62e14c913",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v0-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "a922e1466fee680de14feb38bf99c00c0f871a74a0ad2bc9318941d342bb084a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v1-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "82677aed281c889701a898d9a22ad86084b3ac807383317bd7c3bb818f106a94",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v1-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "8b674c7496c342a041043a829ec4b0388df6c9bdfce5fb03b217494d5b840ba9",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v1-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "8b674c7496c342a041043a829ec4b0388df6c9bdfce5fb03b217494d5b840ba9",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w3-v1-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000500",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 43,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w3-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "1125df43ca35cf58100a75984fe8dc3da7ddbb168b28067ee671c8d36619cc24",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v0-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "df0f67f12d2b9b4d7677ca247da69d7158a0a371164febab8cde93017d4ec054",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v0-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "28ce8d37856cf8bae52de9eb700e05d872331af912808a5d632ab6ca7cee06e9",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v0-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d6eff7bda01c0aefa5126ff88c74be5904347c673929009afade3ffd325ead82",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v0-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "370ce27ebbf7575ca8d7e40b0a5efe1570f17bf4eaf3b6dc391e1f988023115a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v1-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4a26c37a892ae153d9f0685f34a280562fee237f798a1e9a70da832e12d24f46",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v1-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "bfb4b547cb6dcc7e52f37a414a37938c123a93c5b749941f8d7e9496614ab329",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v1-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4a7385c18c3fb0c6824d1715380ce3683429cf65e6153b3b5faf2e4edd795a93",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w4-v1-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714621600000",
+    "unit": "ms"
+   },
+   "rows": 1146,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w4-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "5690850ca2b3da0ff4e6c76690d581249bb2f1df36e65da285ceea5348d259d5",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v0-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d06704c73416b281164eca3229ad88716e342a5a64859cd0d541dc76461274db",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v0-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "3af18c2c574648a99d0c77b84e28fc65317b246ab4827daaf2227caf1772a675",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v0-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "946a8fe6ea96bddc5af86c36cb90139ca33b79998a201c949913472f307d8ad0",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v0-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "3b92010fa20ef926f45ac4a817c0fd4889bd92f4dfe3f28400ca61efde97add9",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v1-count",
+   "dataset": "days_ms",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "eb0448031d85568a1f553f3d95d56d740af91cf674280f4c196ba47a894fc6dd",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v1-sum",
+   "dataset": "days_ms",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "ff35b9fafe34775b5415ebc8a8f61b8610f280d3a0edb44956393cfd38e8bb6f",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v1-mean",
+   "dataset": "days_ms",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "97a2a0ac7da0184a26cda303b8fefcfcb13ee1e1e504868810cc647069caf690",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-days_ms-w5-v1-count_cat",
+   "dataset": "days_ms",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714721600000",
+    "end": null,
+    "unit": "ms"
+   },
+   "rows": 675,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-days_ms-w5-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "c658e6d9145202db3484d10b6a602c0f5899a40b5ed663533161ac9168fdca9b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v0-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "4b6378d30c943e65ebbb5fd09cd9c400aa8f6dfccdd00946a6c7bdaee453e464",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v0-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "34a02ea9cb9f810c61b5579027810c7785e00f92735d2840683fe9d41ce88609",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v0-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "51a33346b4a1770584a9f9a9ef8290cc0243a3e7b40dc0af72dc844244e31b64",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v0-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "14770310c2299c63d267658500115bde23d0577413d1d0822d00f517bd63309a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v1-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "0230328c3f1109557a69bc4579c8dc35f9e8f4727be99706c6e96b9ee847f3ec",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v1-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "a39757855cf0b474a395d4b2ed34180dc3cf86d8e0ac6f16f722449d7ac0e0a3",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v1-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "a39757855cf0b474a395d4b2ed34180dc3cf86d8e0ac6f16f722449d7ac0e0a3",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w0-v1-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714525200000000",
+    "end": "1714528800000001",
+    "unit": "us"
+   },
+   "rows": 458,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w0-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "84696a37dc8a7fd80af167d5f19273adedb3a0392db64656fa0f44fdd79effe1",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v0-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "8651470168d6a48e733617a14bf067b16fda866539a3b25513bfb15e997fbb81",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v0-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7e921af00498920ef08d575c64d888042b72b23860867341792f42010ee59158",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v0-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "2f68f6afe5b6a4e8777ad15756de5cca2bb28165a6d8b8a8732cb605fe4ee103",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v0-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "82d0c4b93721d7ddee6228abf21438f697d913459eb91241ecd7891eee5540e4",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v1-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "265d7058a1916e64265178235774dc31ae129dce5a0317419880ef5789fe8fe8",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v1-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4f5d40dd9039a4dc58dbef45584343a44ffd9dc9bd3d152662a2e1ce7fbbc378",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v1-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "625a5aa32fe9be183f850c6a88e7a34e84edf8a53e37883ef13aafcad095da0f",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w1-v1-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 150,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w1-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "1d5d15c4745a7ed459b811fcd84086f877661725bf787331760d393a65913bf8",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v0-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "f324f6d9f82ff8fa37c456c39bb8060e029336e557cea09883326bbe4d70b4bb",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v0-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c1f5fa1e68d2dabe336acb341e6cd6ca826a1ed47009ccfb2332cf4309d5550d",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v0-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "c1f5fa1e68d2dabe336acb341e6cd6ca826a1ed47009ccfb2332cf4309d5550d",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v0-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "f724f23ca0b8a97146a6fd153e53264c80bd299a1b018d4604fc1669251fa6e8",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v1-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "35a62cc6273829b9cab39d3c17e802024c31f53dff9039d618163742f1ee3d14",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v1-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "0238c11b35f4d1bbd6a0101f672717e937e79598382dfd9b0159a62f6f0189d8",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v1-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "0238c11b35f4d1bbd6a0101f672717e937e79598382dfd9b0159a62f6f0189d8",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w2-v1-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522834567",
+    "end": "1714522834999",
+    "unit": "ms"
+   },
+   "rows": 3,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w2-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "390b1bfba3933decf3e2a60aa739963256baefc0e60573808f3af045186ddfef",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v0-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "86cca221f9e6a596bcd0e99307c7f784d2f55d950b085d647571c012139e5a6a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v0-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "0a3a64c267ccd7e5862e723a95315c806db971754a910d1a5cdb90448c3cc7aa",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v0-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "d37b5b072c11b46bb411519bba8ee46f4d4f8734395476fdc7ce3ec7d8c6dcc4",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v0-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "e8a3ed34b53741c1b98dab434a200a13110d66ccfaa618ee9326275115a70d68",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v1-count",
+   "dataset": "hours_us",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "f101ba12f51b291df8faecbbf9ed78ef83014a55b8dfd306bf5e348696b520a7",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v1-sum",
+   "dataset": "hours_us",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "fd82dcaa07228f4894a604f4aad568bfcae66c38589af81c250c1c0ac886124c",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v1-mean",
+   "dataset": "hours_us",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "588b8607312525571be7d99643de15bf20da762bb7199d385c55d2feecba0e22",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-hours_us-w3-v1-count_cat",
+   "dataset": "hours_us",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714526600000000999",
+    "end": "1714530600000000001",
+    "unit": "ns"
+   },
+   "rows": 529,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-hours_us-w3-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "81e1e75dfaf131b4978efe251815d82f8438fd038b8201fe221787e784f369de",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v0-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "6817ed7d03d331f8b6fdf554820fe279f98c9d80e9e892fdd583228f43b8449d",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v0-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "87e0f8ae3dfba1dd912da459eef4ec7118ba5157c5eb9c012b67113e5a70586f",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v0-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "7a7e397265558432275a2e9ad24dd1efc88c73dae3aca54a08659366b9ae2494",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v0-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "39d299ba1039a85b14589830613781f98d95c31f00a6aefccfc9bead8322d00e",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v1-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "6b055ade0e934a880647277ba272afbe4fb9f5e818ebc1ffef7587254bed07a2",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v1-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "232241199c2596a3b6808a856aeaf843bd4d230ff25d1d4a1966cdd468ed5b09",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v1-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "232241199c2596a3b6808a856aeaf843bd4d230ff25d1d4a1966cdd468ed5b09",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w0-v1-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714522600000000001",
+    "end": "1714523600000000003",
+    "unit": "ns"
+   },
+   "rows": 429,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w0-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "8bb00ae1ed5043d7d67d7113c7676422b5dcacea45b7bd8fdfd690ed161bafcf",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v0-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "8ff0d9caea14628ac22c5427cde96b7352dcaf67c3ed11d0ef83dd95e4192749",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v0-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "9621c5c12048c0aff85e396e50dc72d314d75593ba56badcb1ca55dd63573fb5",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v0-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "9621c5c12048c0aff85e396e50dc72d314d75593ba56badcb1ca55dd63573fb5",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v0-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "ba7fcf5a3598f4f491e274112341a0443b8a43f25989ad293d6cfc76d15d67bc",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v1-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "7636c9f8da9a82f9a9fcd804a25795a9c900e1c7e19f7442a7b113c8ccd64eb2",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v1-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v1-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "4438efc64ad0c4cb9177970c3a78ae28d20e1cdade5c2b565ef365e7cd775486",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w1-v1-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521600000000010",
+    "end": "1714521600000000011",
+    "unit": "ns"
+   },
+   "rows": 2,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w1-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "71c642b31e5890a15ef92f3cbeba34edfb6e2e9f63079ecbda13a89d426f7d8b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v0-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "ba1bb20d12288bc97fce7a9b35fad38d2ef4fd35675f7673d60c02dbb40cfbcd",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v0-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "a8363502ac0b206fe92bd4bbbcd3a6f96550b647183c5340847b5512b740e314",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v0-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "9bfe6b428f1416529560c953c8e999257fff4bb8b14eb572255ee1d83332c568",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v0-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "3057ccddcb62d538a68b1c593ef7f5bffeed45a4090ff90a5130d1643f4c066f",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v1-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "1be3443dbb297cf294c7eb58fcae0ec2e3317b5ea6587faf48e409c6711c2fde",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v1-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "5f48a1ede1174f7ab646cd4e7a37cfb375ed0d9566b2b3f615cb39c69548c83b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v1-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "5f48a1ede1174f7ab646cd4e7a37cfb375ed0d9566b2b3f615cb39c69548c83b",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w2-v1-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714523100000",
+    "end": "1714524100000",
+    "unit": "ms"
+   },
+   "rows": 426,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w2-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "21cbef8eb0d155129995d096a779dda1faeed238eefba68fa3b1521aa1e8954c",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v0-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "b457e996e874f6e5e5bffd0c8a487abf0908f97e9e917546d584e7f0b4a8b083",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v0-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "1ab59c1e5518abf1d7525a26038dd3e4653385ed77b3f7eecb1a4e1fcd47f8a4",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v0-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "09962fbda62d2683de8bf4905594dabf3a56c2be03460837333d78835882691b",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v0-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "7fc5ea48e6969930b0e271441d6cc8ef746f562f32e00dc3c589ddf029f0d5f2",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v1-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "1a5398955a559a9272c3c116c6328a336405604d42b6a6164d67e4e111c4c3ad",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v1-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "cfd962dbc8e896d631276fe9cf0d9c03e9c14042290ae42663eb89c307aba2f3",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v1-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "9b36027df5902feb5e7d2aaa278dab8bc5a7c025f617eb480d498ea95e0f2796",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w3-v1-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": "1714521700",
+    "end": "1714523600",
+    "unit": "s"
+   },
+   "rows": 766,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w3-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "3d6402f83fd36d49e96c4a316610f869d90c856e1510044f95b03d09f2b3e873",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v0-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v0-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "8ce70e69277649e4d250cf72ca531516d9c9404b92fe1da3a32f826f14bb3b34",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v0-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v0-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "8d2b23f2c4d4c5d4b7c0fe7072348c226e6d8c60ba6a113d8338a66e25625567",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v0-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v0-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      24,
+      32
+     ],
+     "sha256": "3db1ce9cb1e5e65ee5c92a8d3d689a623fc2879aa9c0384732bf70ef7ac05600",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v0-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 32,
+   "height": 24,
+   "x_range": [
+    -0.1,
+    1.1
+   ],
+   "y_range": [
+    -0.1,
+    1.1
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v0-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      24,
+      32,
+      4
+     ],
+     "sha256": "adbb252259a6d6a8ab6ddf5863bb40db36643ebf30b187479dd662890a6ef81a",
+     "x_range": [
+      -0.1,
+      1.1
+     ],
+     "y_range": [
+      -0.1,
+      1.1
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v1-count",
+   "dataset": "nanos",
+   "agg": "count",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v1-count.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "69e97355e1da7576aee447f1a971777619bf1f481976b4ce4e7831ba0849c247",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v1-sum",
+   "dataset": "nanos",
+   "agg": "sum",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v1-sum.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "92ed133ce25bbcd1b0e5b2769a1f0de1856b28fe902ec49e1472177b52a2b7a5",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v1-mean",
+   "dataset": "nanos",
+   "agg": "mean",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v1-mean.f64",
+     "dtype": "float64",
+     "shape": [
+      18,
+      24
+     ],
+     "sha256": "e239ef9fd9559134421e8c95628e42d088c2bb031bfc2dfde9da0c317168f254",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  },
+  {
+   "id": "time-nanos-w4-v1-count_cat",
+   "dataset": "nanos",
+   "agg": "count_cat",
+   "width": 24,
+   "height": 18,
+   "x_range": [
+    0.25,
+    0.6
+   ],
+   "y_range": [
+    0.3,
+    0.55
+   ],
+   "window": {
+    "start": null,
+    "end": "1714524600000000000",
+    "unit": "ns"
+   },
+   "rows": 1227,
+   "expected": {
+    "float64": {
+     "file": "time/expected/time-nanos-w4-v1-count_cat.u32",
+     "dtype": "uint32",
+     "shape": [
+      18,
+      24,
+      4
+     ],
+     "sha256": "ee1adc57bf3f8d1d62e185e82a6908e4410f3d90043224e4ffb7e7bf7d48d63d",
+     "x_range": [
+      0.25,
+      0.6
+     ],
+     "y_range": [
+      0.3,
+      0.55
+     ]
+    }
+   }
+  }
+ ]
+}

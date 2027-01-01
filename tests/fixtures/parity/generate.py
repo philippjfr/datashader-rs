@@ -5,10 +5,12 @@ Run from the repository root with datashader from conda-forge:
     pixi run -e rust python tests/fixtures/parity/generate.py          # rewrite
     pixi run -e rust python tests/fixtures/parity/generate.py --check  # recompute the aggregates of the committed data
 
-``--part points``, ``--part geometry`` or ``--part geo`` limits either to one part; the
+``--part points``, ``--part geometry``, ``--part geo`` or ``--part time`` limits either to one part; the
 geometry cases need GeoPandas, shapely and spatialpandas, which the pixi environment does not
 install. The geo part (``geo/``) holds longitude and latitude datasets whose oracle is
-datashader on ``datashader.utils.lnglat_to_meters`` of the points.
+datashader on ``datashader.utils.lnglat_to_meters`` of the points. The time part (``time/``)
+holds datasets with an int64 timestamp column whose oracle is datashader on the rows inside a
+time window.
 
 Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
 the same files; see README.md for what each one is held to.
@@ -1114,6 +1116,245 @@ def geo_files(committed=False):
     return files
 
 
+TIME_NS = {"s": 10**9, "ms": 10**6, "us": 10**3, "ns": 1}
+TIME_SIZES = [((-0.1, 1.1), (-0.1, 1.1), 32, 24), ((0.25, 0.6), (0.3, 0.55), 24, 18)]
+TIME_REDUCTIONS = ["count", "sum", "mean", "count_cat"]
+TIME_NCAT = 4
+# Each dataset's times are `origin + uniform(0, span)` counts of its unit, with 1% NaT and, for
+# every window bound, rows exactly on it and one unit either side. Windows are (start, end,
+# unit) in counts of `unit` relative to the dataset origin converted to that unit (None: open).
+TIME_DATASETS = {
+    # Seconds from 1960 to 2100: exact to the second across decades.
+    "decades": {
+        "seed": 20,
+        "n": 3000,
+        "unit": "s",
+        "origin": -315_619_200,  # 1960-01-01
+        "span": 4_418_064_000,  # to 2100-01-01
+        "windows": [
+            (315_619_200, 946_684_800 + 315_619_200, "s"),  # 1970 to 2000
+            (1_000_000_000, 1_000_000_001, "s"),  # one second
+            (2_000_000_000_500, 3_000_000_000_250, "ms"),  # finer bounds round up
+            (None, 1_500_000_000, "s"),
+            (2_500_000_000, None, "s"),
+            (7, 7, "s"),  # empty
+            (None, None, "s"),  # every time but NaT
+        ],
+    },
+    # Milliseconds over three days: exact to the millisecond within a window of days.
+    "days_ms": {
+        "seed": 21,
+        "n": 3000,
+        "unit": "ms",
+        "origin": 1_714_521_600_000,  # 2024-05-01
+        "span": 3 * 86_400_000,
+        "windows": [
+            (86_400_000, 2 * 86_400_000, "ms"),  # the second day
+            (43_200_123, 43_200_124, "ms"),  # one millisecond
+            (3_600, 7_200, "s"),  # coarser bounds
+            (3_600_000_500, 7_200_000_001, "us"),  # finer bounds round up
+            (None, 100_000_000, "ms"),
+            (200_000_000, None, "ms"),
+        ],
+    },
+    "hours_us": {
+        "seed": 22,
+        "n": 3000,
+        "unit": "us",
+        "origin": 1_714_521_600_000_000,
+        "span": 6 * 3_600_000_000,
+        "windows": [
+            (3_600_000_000, 7_200_000_001, "us"),
+            (1_000, 2_000, "s"),
+            (1_234_567, 1_234_999, "ms"),
+            (5_000_000_000_999, 9_000_000_000_001, "ns"),
+        ],
+    },
+    # Nanoseconds past 2^53 (a float64 cannot hold them): the comparison is on integers.
+    "nanos": {
+        "seed": 23,
+        "n": 3000,
+        "unit": "ns",
+        "origin": 1_714_521_600_000_000_000,
+        "span": 2 * 3_600_000_000_000,
+        "windows": [
+            (1_000_000_000_001, 2_000_000_000_003, "ns"),
+            (10, 11, "ns"),
+            (1_500_000, 2_500_000, "ms"),
+            (100, 2_000, "s"),
+            (None, 3_000_000_000_000, "ns"),
+        ],
+    },
+}
+
+
+def time_windows(spec):
+    """The windows of a dataset as absolute (start, end, unit), None for an open side."""
+    out = []
+    for a, b, unit in spec["windows"]:
+        origin = spec["origin"] * TIME_NS[spec["unit"]] // TIME_NS[unit]
+        out.append((None if a is None else origin + a, None if b is None else origin + b, unit))
+    return out
+
+
+def time_mask(t, unit, window):
+    """Rows with start <= t < end as instants, in exact integer nanoseconds; NaT is outside."""
+    nat = np.iinfo(np.int64).min
+    start, end, wu = window
+    ok = []
+    for v in t.tolist():
+        inst = v * TIME_NS[unit]
+        ok.append(
+            v != nat and (start is None or inst >= start * TIME_NS[wu]) and (end is None or inst < end * TIME_NS[wu])
+        )
+    return np.array(ok, dtype=bool)
+
+
+def make_time_dataset(spec):
+    rng = np.random.default_rng(spec["seed"])
+    n = spec["n"]
+    t = spec["origin"] + rng.integers(0, spec["span"], n, dtype=np.int64)
+    # Rows on every window bound and one unit either side, in the column's unit.
+    edges = []
+    for a, b, wu in time_windows(spec):
+        for bound in (a, b):
+            if bound is None:
+                continue
+            c = -((-bound * TIME_NS[wu]) // TIME_NS[spec["unit"]])  # ceil to the column unit
+            edges += [c - 1, c, c + 1]
+    k = len(edges)
+    t[:k] = edges
+    t[rng.random(n) < 0.01] = np.iinfo(np.int64).min
+    rng.shuffle(t)
+    x = rng.uniform(-0.1, 1.1, n)
+    y = rng.uniform(-0.1, 1.1, n)
+    bad = np.zeros(n, dtype=bool)
+    for xr, yr, w, h in TIME_SIZES:
+        bad |= near_any_edge(x, *xr, w) | near_any_edge(y, *yr, h)
+    x, y, t = x[~bad], y[~bad], t[~bad]
+    m = len(x)
+    v = rng.integers(-400, 800, m) / 8.0
+    v[rng.random(m) < 0.02] = np.nan
+    c = rng.integers(0, TIME_NCAT, m).astype(np.int32)
+    c[rng.random(m) < 0.02] = -1
+    return {"x": x, "y": y, "v": v, "c": c, "t": t}
+
+
+def time_expected(data, spec, window, xr, yr, w, h, agg, view="float64"):
+    """datashader on the rows inside the window."""
+    keep = time_mask(data["t"], spec["unit"], window)
+    sub = {k: data[k][keep] for k in ("x", "y", "v", "c")}
+    x, y, v = sub["x"], sub["y"], sub["v"]
+    if view == "float32":
+        # Offsets from the dataset's finite minimum, as browser and GPU uploads store them.
+        ox, oy = finite_min(data["x"]), finite_min(data["y"])
+        x, y = (x - ox).astype(np.float32), (y - oy).astype(np.float32)
+        xr = tuple(float(np.float32(b - ox)) for b in xr)
+        yr = tuple(float(np.float32(b - oy)) for b in yr)
+        v = v.astype(np.float32)
+    df = pd.DataFrame({"x": x, "y": y, "v": v})
+    if agg == "count_cat":
+        ok = sub["c"] >= 0
+        df = df[ok].copy()
+        df["c"] = pd.Categorical.from_codes(sub["c"][ok], categories=list(range(TIME_NCAT)))
+        red = ds.by("c", ds.count())
+    elif agg == "count":
+        red = ds.count("v")
+    else:
+        red = getattr(ds, agg)("v")
+    out = ds.Canvas(plot_width=w, plot_height=h, x_range=xr, y_range=yr).points(df, "x", "y", agg=red).values
+    if agg in ("count", "count_cat"):
+        return out.astype("<u4"), int(keep.sum())
+    return np.where(np.isnan(out), np.nan, out).astype("<f8"), int(keep.sum())
+
+
+def load_committed_time(name):
+    cols = json.loads((HERE / "time" / "manifest.json").read_text())["datasets"][name]["columns"]
+    dtypes = {"float64": "<f8", "int32": "<i4", "int64": "<i8"}
+    return {k: np.fromfile(HERE / c["file"], dtype=dtypes[c["dtype"]]) for k, c in cols.items()}
+
+
+def time_files(committed=False):
+    """``time/manifest.json``: point datasets with an int64 time column ``t`` in the unit the
+    dataset records, and windowed aggregates. Window bounds are decimal strings (nanosecond
+    counts do not fit a float64) or null for an open side. The one expectation, ``float64``,
+    is datashader on the rows inside the window; float32 offsets give the same grids, which
+    the generator checks."""
+    files = {}
+    manifest = {
+        "version": 1,
+        "generator": "tests/fixtures/parity/generate.py",
+        "datashader": ds.__version__,
+        "edge_margin": EDGE_MARGIN,
+        "datasets": {},
+        "cases": [],
+    }
+    ext = {"float64": ("f64", "<f8"), "int32": ("i32", "<i4"), "int64": ("i64", "<i8")}
+    for name, spec in TIME_DATASETS.items():
+        data = load_committed_time(name) if committed else make_time_dataset(spec)
+        cols = {}
+        for col, arr in data.items():
+            dtype = {"t": "int64", "c": "int32"}.get(col, "float64")
+            e, d = ext[dtype]
+            fname = f"time/data/{name}_{col}.{e}"
+            b = arr.astype(d).tobytes()
+            files[fname] = b
+            cols[col] = {"file": fname, "dtype": dtype, "sha256": sha256(b)}
+        manifest["datasets"][name] = {
+            "n": len(data["x"]),
+            "ncat": TIME_NCAT,
+            "time_unit": spec["unit"],
+            "origin": [finite_min(data["x"]), finite_min(data["y"])],
+            "columns": cols,
+        }
+        for wi, window in enumerate(time_windows(spec)):
+            for si, (xr, yr, w, h) in enumerate(TIME_SIZES):
+                for agg in TIME_REDUCTIONS:
+                    cid = f"time-{name}-w{wi}-v{si}-{agg}"
+                    arr, rows = time_expected(data, spec, window, xr, yr, w, h, agg)
+                    f32, _ = time_expected(data, spec, window, xr, yr, w, h, agg, "float32")
+                    if agg == "mean":
+                        np.testing.assert_allclose(f32, arr, rtol=2e-7, err_msg=cid)
+                    else:
+                        np.testing.assert_array_equal(f32, arr, err_msg=cid)
+                    shape = [h, w, TIME_NCAT] if agg == "count_cat" else [h, w]
+                    assert list(arr.shape) == shape, cid
+                    e = "u32" if arr.dtype.kind == "u" else "f64"
+                    fname = f"time/expected/{cid}.{e}"
+                    b = arr.tobytes()
+                    files[fname] = b
+                    start, end, unit = window
+                    manifest["cases"].append(
+                        {
+                            "id": cid,
+                            "dataset": name,
+                            "agg": agg,
+                            "width": w,
+                            "height": h,
+                            "x_range": list(xr),
+                            "y_range": list(yr),
+                            "window": {
+                                "start": None if start is None else str(start),
+                                "end": None if end is None else str(end),
+                                "unit": unit,
+                            },
+                            "rows": rows,
+                            "expected": {
+                                "float64": {
+                                    "file": fname,
+                                    "dtype": "uint32" if e == "u32" else "float64",
+                                    "shape": shape,
+                                    "sha256": sha256(b),
+                                    "x_range": list(xr),
+                                    "y_range": list(yr),
+                                }
+                            },
+                        }
+                    )
+    files["time/manifest.json"] = (json.dumps(manifest, indent=1) + "\n").encode()
+    return files
+
+
 def _json(obj):
     return (json.dumps(obj) + "\n").replace("NaN", "null").encode()
 
@@ -1122,6 +1363,7 @@ PARTS = {
     "points": "the point datasets, their aggregates and the line cases",
     "geometry": "the polygon and multipoint cases, which need GeoPandas, shapely and spatialpandas",
     "geo": "longitude and latitude datasets aggregated in Web Mercator (geo/)",
+    "time": "point datasets with a timestamp column, aggregated inside time windows (time/)",
 }
 
 
@@ -1132,6 +1374,8 @@ def build(committed=False, parts=tuple(PARTS)):
         files["multipoints.json"] = _json(multipoint_cases(committed))
     if "geo" in parts:
         files.update(geo_files(committed))
+    if "time" in parts:
+        files.update(time_files(committed))
     if "points" not in parts:
         return files
     manifest = {
@@ -1227,8 +1471,10 @@ def main():
             sys.exit(f"{len(diff)} files differ from a fresh build, e.g. {diff[:5]}")
         print(f"{len(files)} files match")
         return
-    subs = (["data", "expected"] if "points" in parts else []) + (
-        ["geo/data", "geo/expected"] if "geo" in parts else []
+    subs = (
+        (["data", "expected"] if "points" in parts else [])
+        + (["geo/data", "geo/expected"] if "geo" in parts else [])
+        + (["time/data", "time/expected"] if "time" in parts else [])
     )
     for sub in subs:
         d = HERE / sub
