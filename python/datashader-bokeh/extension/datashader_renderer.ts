@@ -773,11 +773,13 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           return null
         }
         region = {type: "rect", ...box}
-      } else {
+      } else if (geometry.type == "poly") {
         region = simplify_polygon(geometry, (x) => x_scale.compute(x), (y) => y_scale.compute(y))
         if (region == null && mode != "replace") {
           return null
         }
+      } else {
+        region = geometry
       }
       this.region_visuals = visuals
       this.model.report_geometry(region, mode)

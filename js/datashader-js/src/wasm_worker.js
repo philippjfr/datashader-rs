@@ -165,6 +165,14 @@ const ops = {
     return shard(h).pts.selectRadius(...args);
   },
 
+  selectRadiusMeters({ h, args }) {
+    return shard(h).pts.selectRadiusMeters(...args);
+  },
+
+  selectGeometry({ h, input, rangeCoordinates }) {
+    return shard(h).pts.selectGeometry(input, undefined, false, rangeCoordinates);
+  },
+
   selectPolygon({ h, coords, ringOffsets }) {
     return shard(h).pts.selectPolygon(coords, ringOffsets);
   },

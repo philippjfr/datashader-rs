@@ -664,6 +664,37 @@ def test_service_select_matches_brute_force(dtype):
         svc.select({"type": "circle"})
 
 
+def test_select_spatial_shapes_and_within():
+    svc = AggregationService(np.array([0.0, 1.0, 2.0, 3.0, 10.0]), np.full(5, 60.0))
+    shell = [[-1, 59], [4, 59], [4, 61], [-1, 61], [-1, 59]]
+    hole = [[0.5, 59.5], [2.5, 59.5], [2.5, 60.5], [0.5, 60.5], [0.5, 59.5]]
+    island = [[9, 59], [11, 59], [11, 61], [9, 61], [9, 59]]
+    multi = [[shell, hole], [island]]
+    polygon = dict(type="Polygon", coordinates=[shell, hole])
+    for shape, rows in [
+        (dict(type="Circle", coordinates=[1, 60], radius=1), [0, 1, 2]),
+        (dict(type="radius", center=[0, 60], radius=60000, units="meters"), [0, 1]),
+        (dict(type="polygon", polygon=multi), [0, 3, 4]),
+        (dict(type="MultiPolygon", coordinates=multi), [0, 3, 4]),
+        (dict(type="Feature", geometry=polygon), [0, 3]),
+        (polygon, [0, 3]),
+    ]:
+        assert svc.select(shape).to_indices().tolist() == rows
+        predicate = dict(field="x", y="y", op="within", values=[shape])
+        assert svc.select_predicates([predicate]).to_indices().tolist() == rows
+    # None (JSON null) units and projection mean the defaults, as in the browser.
+    assert svc.select(dict(type="Circle", coordinates=[1, 60], radius=1, units=None)).to_indices().tolist() == [0, 1, 2]
+    meters = dict(type="Circle", coordinates=[0, 60], radius=60000, units="meters", projection=None)
+    assert svc.select(meters).to_indices().tolist() == [0, 1]
+    for circle in (
+        dict(type="Circle", coordinates=[True, False], radius=True),
+        dict(type="Circle", coordinates=[1, 60], radius=True),
+        dict(type="Circle", coordinates=[False, 60], radius=60000, units="meters"),
+    ):
+        with pytest.raises(ValueError, match="circle"):
+            svc.select(circle)
+
+
 def test_service_nearest_rows():
     x = np.array([0.0, 1.0, 2.0, 1.0])
     y = np.array([0.0, 0.0, 0.0, 0.0])

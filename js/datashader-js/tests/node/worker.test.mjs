@@ -142,7 +142,11 @@ test('infinite sums and signed zeros merge across shards like wasm', { skip }, a
 
 test('selections and selected aggregation match wasm across shards', { skip }, async () => {
   const { worker, wasm } = await both(9_001);
+  const wkt = 'POLYGON ((1000000 0,1000001 0,1000000.5 1,1000000 0))';
+  const radius = { radiusMeters: [8.983157, 0, 0.7], coordinates: 'mercator' };
   const sels = [
+    [await worker.selectGeometry(wkt), await wasm.selectGeometry(wkt)],
+    [await worker.query(radius), await wasm.query(radius)],
     [await worker.selectBox(1e6 + 0.2, 1e6 + 0.9, 0.1, 0.7), await wasm.selectBox(1e6 + 0.2, 1e6 + 0.9, 0.1, 0.7)],
     [await worker.selectRadius(1e6 + 0.5, 0.5, 0.3), await wasm.selectRadius(1e6 + 0.5, 0.5, 0.3)],
     [
@@ -335,6 +339,49 @@ test('worker backend maps wide out-of-range category codes to -1 on upload and w
     same((await cv.points(pts, null, { agg: 'count_cat' })).data, [0, 1], 'upload');
     pts.write(0, [0.5], [0.5], null, [-4294967295]);
     same((await cv.points(pts, null, { agg: 'count_cat' })).data, [0, 1], 'write');
+  } finally {
+    pts.destroy();
+  }
+});
+
+test('radiusMeters keeps poles stored as float32 offsets in every shard', { skip }, async () => {
+  for (const [pole, oy] of [[90, -85.3], [-90, 45.1]]) {
+    const pts = await ds.upload([0, 0], [oy, pole], null, { backend: 'worker' });
+    try {
+      assert.equal((await pts.selectRadiusMeters(0, pole, 1_000_000, 'lnglat')).words[0], 0b10, `${pole} from ${oy}`);
+    } finally {
+      pts.destroy();
+    }
+  }
+});
+
+test("worker points uploaded as 'lnglat' select like unprojected points", { skip }, async () => {
+  const { selectRows } = await import('../../src/frame_engine.js');
+  let s = 29;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  const n = 20_000;
+  const lon = Float64Array.from({ length: n }, () => rnd() * 90 - 30);
+  const lat = Float64Array.from({ length: n }, () => rnd() * 89 - 10);
+  const geometry = {
+    type: 'Polygon',
+    coordinates: [[[0, 10], [50, 5], [40, 70], [-10, 60], [0, 10]], [[10, 20], [30, 25], [20, 50], [10, 20]]],
+  };
+  const pts = await ds.upload(lon, lat, null, { backend: 'worker', coordinates: 'lnglat', origin: [-3.3e6, -1.1e6] });
+  try {
+    const inside = selectRows(lon, lat, geometry);
+    assert.ok(inside.count() > 1000);
+    assert.deepEqual((await pts.selectGeometry({ type: 'Feature', geometry }, 'lnglat')).words, inside.words);
+    assert.deepEqual((await pts.query({ geometry, rangeCoordinates: 'lnglat' })).words, inside.words);
+    const rad = Math.PI / 180;
+    for (const [a, b, r] of [[20, 40, 1e6], [0, 78, 5e5]]) {
+      const expected = new ds.Selection(n);
+      for (let i = 0; i < n; i++) {
+        const dot = Math.sin(b * rad) * Math.sin(lat[i] * rad) + Math.cos(b * rad) * Math.cos(lat[i] * rad) * Math.cos((lon[i] - a) * rad);
+        if (Math.acos(Math.min(1, dot)) * 6371008.8 <= r) expected.words[i >> 5] |= 1 << (i & 31);
+      }
+      assert.deepEqual((await pts.selectRadiusMeters(a, b, r)).words, expected.words, `${a} ${b} ${r}`);
+      assert.deepEqual((await pts.query({ radiusMeters: [a, b, r] })).words, expected.words);
+    }
   } finally {
     pts.destroy();
   }

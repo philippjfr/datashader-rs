@@ -113,6 +113,28 @@ def test_selection_requests_are_rebuilt():
         assert check_selection_request({"id": 1, "geometry": POLY, "mode": mode})["mode"] == mode
 
 
+def test_geojson_positions_may_carry_elevation():
+    ring = [[0, 0, 5], [2, 0, 5, 1], [1, 2, 5]]
+    req = check_selection_request({"id": 1, "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    assert req["coordinates"] == [ring]
+    circle = {"type": "Circle", "coordinates": [10, 50], "radius": 1000, "units": "meters", "projection": "mercator"}
+    req = check_selection_request({"id": 2, "geometry": circle})
+    assert req == {"id": 2, "mode": "replace", **circle}
+
+
+def test_null_circle_options_and_empty_polygons_are_accepted():
+    # As in the browser, where null units and projection mean the defaults.
+    req = check_selection_request(
+        {"id": 1, "geometry": {"type": "Circle", "coordinates": [1, 2], "radius": 3, "units": None}}
+    )
+    assert req == {"id": 1, "mode": "replace", "type": "Circle", "coordinates": [1, 2], "radius": 3}
+    meters = {"type": "Circle", "coordinates": [1, 2], "radius": 3, "units": "meters", "projection": None}
+    assert check_selection_request({"id": 2, "geometry": meters})["projection"] == "lnglat"
+    for kind, coords in [("Polygon", []), ("MultiPolygon", []), ("MultiPolygon", [[]])]:
+        req = check_selection_request({"id": 3, "geometry": {"type": kind, "coordinates": coords}})
+        assert req["coordinates"] == coords
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -127,6 +149,10 @@ def test_selection_requests_are_rebuilt():
         {"id": 1, "geometry": None},
         {"id": 1, "geometry": POLY, "mode": "toggle"},
         {"id": 1, "geometry": POLY, "mode": None},
+        {"id": 1, "geometry": {"type": "Circle", "coordinates": [True, False], "radius": True}},
+        {"id": 1, "geometry": {"type": "Circle", "coordinates": [0, 0], "radius": 1, "units": "kilometers"}},
+        {"id": 1, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [True, 1]]]}},
+        {"id": 1, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1]]]}},
     ],
 )
 def test_invalid_selection_requests_are_ignored(bad):
@@ -417,6 +443,74 @@ def test_lasso_and_box_give_the_same_bitmask_in_both_modes(browser, sel_server, 
     assert srv["stats"]["local_selections"] == 0
     assert srv["stats"]["selection_requests"] == srv["stats"]["server_selections"] == 3
     assert srv["id"] == 2
+
+
+@pytest.mark.parametrize("mode", ["client", "server"])
+def test_geojson_selection_with_hole(browser, sel_server, mode):
+    pytest.importorskip("datashader_rs")
+    data = app_data()
+    x, y = data["x"], data["y"]
+    shell = [[-3, -3], [3, -3], [3, 3], [-3, 3], [-3, -3]]
+    hole = [[-2, -2], [0, -2], [0, 0], [-2, 0], [-2, -2]]
+    inside = (-3 <= x) & (x < 3) & (-3 <= y) & (y < 3)
+    excluded = (-2 <= x) & (x < 0) & (-2 <= y) & (y < 0)
+    pg = open_app(browser, sel_server, mode, "rs")
+    try:
+        result = pg.evaluate(SELECT_JS, {"type": "Polygon", "coordinates": [shell, hole]})
+        assert not pg.errors, pg.errors
+        assert excluded.any() and (inside & ~excluded).any()
+        np.testing.assert_array_equal(mask_of(result), inside & ~excluded)
+    finally:
+        pg.close()
+
+
+@pytest.mark.parametrize("projection", ["lnglat", "mercator"])
+@pytest.mark.parametrize("mode", ["client", "server"])
+def test_meter_circle_selection(browser, sel_server, mode, projection):
+    pytest.importorskip("datashader_rs")
+    data = app_data()
+    lon, lat = data["x"], data["y"]
+    if projection == "mercator":
+        # The app's points read as Web Mercator metres: their lon/lat for the reference.
+        lon, lat = np.degrees(lon / 6378137), np.degrees(np.arctan(np.sinh(lat / 6378137)))
+        center, meters = [0.0, 0.0], 1.5
+    else:
+        center, meters = [0.5, 1.0], 150_000.0
+    a, b = np.radians(center[1]), np.radians(lat)
+    h = np.sin((b - a) / 2) ** 2 + np.cos(a) * np.cos(b) * np.sin(np.radians(lon - center[0]) / 2) ** 2
+    d = 6371008.8 * 2 * np.arcsin(np.sqrt(h))
+    circle = {"type": "Circle", "coordinates": center, "radius": meters, "units": "meters", "projection": projection}
+    pg = open_app(browser, sel_server, mode, "rs")
+    try:
+        result = pg.evaluate(SELECT_JS, circle)
+        assert not pg.errors, pg.errors
+        got = mask_of(result)
+        sure = np.abs(d - meters) > meters * 1e-6
+        np.testing.assert_array_equal(got[sure], (d <= meters)[sure])
+        assert got.sum() > 100
+    finally:
+        pg.close()
+
+
+def test_unknown_circle_units_are_rejected_in_client_mode(browser, sel_server):
+    pg = open_app(browser, sel_server, "client", "stub")
+    try:
+        with pytest.raises(Exception, match="unknown radius units"):
+            pg.evaluate(SELECT_JS, {"type": "Circle", "coordinates": [0, 0], "radius": 1, "units": "kilometers"})
+        bad = [
+            {"coordinates": [True, False], "radius": 1},
+            {"coordinates": [None, None], "radius": 1},
+            {"coordinates": ["1", "0"], "radius": 0.5},
+            {"coordinates": [0, 0, 999], "radius": 1},
+            {"coordinates": [0, 0], "radius": True},
+            {"coordinates": [0, 0], "radius": None},
+            {"coordinates": [0, 0], "radius": -1},
+        ]
+        for shape in bad:
+            with pytest.raises(Exception, match="finite center"):
+                pg.evaluate(SELECT_JS, {"type": "Circle", **shape})
+    finally:
+        pg.close()
 
 
 @pytest.mark.parametrize("impl", IMPLS)

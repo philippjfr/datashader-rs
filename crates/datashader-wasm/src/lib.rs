@@ -198,6 +198,8 @@ pub struct Points {
     origin_x: f64,
     origin_y: f64,
     projection: datashader_core::Projection,
+    /// Created with 'lnglat' or 'mercator' coordinates, so stored as Web Mercator metres.
+    map: bool,
     /// Spatial index over the stored coordinates, built by the first selection query and
     /// dropped by `setX`/`setY`.
     index: Option<datashader_core::GridIndex>,
@@ -233,6 +235,7 @@ impl Points {
             origin_x: 0.0,
             origin_y: 0.0,
             projection: Default::default(),
+            map: false,
             index: None,
             color_key: Vec::new(),
             order: RefCell::new(None),
@@ -694,6 +697,7 @@ impl Points {
         let mut points =
             Self::try_new(len, dtype, has_values.unwrap_or(false), ncat).map_err(js_err)?;
         points.projection = projection;
+        points.map = geo;
         Ok(points)
     }
 

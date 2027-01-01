@@ -3,14 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use datashader_core::index::{Circle, Polygon, Rect};
+use datashader_core::index::{Circle, Coordinates, Geographic, Haversine, Polygon, Rect};
 use datashader_core::selection::{ColumnRef, Query, Shape, Table};
+use datashader_core::Projection;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use crate::index::{rings, Coords, SpatialIndex};
+use crate::index::{parse_polygon, Coords, SpatialIndex};
 use crate::selection::{predicate, Arg, Selection};
 use crate::value_error;
 
@@ -104,6 +105,10 @@ fn column_names(q: &Bound<'_, PyAny>, out: &mut Vec<String>, depth: usize) -> Py
 fn polygon(d: &Bound<'_, PyDict>, v: &Bound<'_, PyAny>) -> PyResult<Polygon> {
     // A flat list of interleaved coordinates with optional ring offsets, as datashader-js
     // takes it, or the nested rings SpatialIndex.select_polygon takes.
+    if v.is_instance_of::<pyo3::types::PyBytes>() || v.is_instance_of::<pyo3::types::PyByteArray>()
+    {
+        return parse_polygon(v);
+    }
     if let Ok(coords) = v.extract::<Vec<f64>>() {
         let offsets = match d.get_item("ringOffsets")?.or(d.get_item("ring_offsets")?) {
             Some(o) if !o.is_none() => o.extract::<Vec<u32>>()?,
@@ -111,9 +116,7 @@ fn polygon(d: &Bound<'_, PyDict>, v: &Bound<'_, PyAny>) -> PyResult<Polygon> {
         };
         return Polygon::from_interleaved(&coords, &offsets).map_err(value_error);
     }
-    let mut rs = Vec::new();
-    rings(v, 0, &mut rs)?;
-    Polygon::from_rings(rs).map_err(value_error)
+    parse_polygon(v)
 }
 
 fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<Query> {
@@ -158,6 +161,29 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
         let c = Circle::new(cx, cy, r).map_err(value_error)?;
         return Ok(Query::Within(Shape::Radius(c)));
     }
+    if let Some(v) = d.get_item("radiusMeters")?.or(d.get_item("radius_meters")?) {
+        let [lon, lat, r] = v
+            .extract::<[f64; 3]>()
+            .map_err(|_| PyValueError::new_err("\"radiusMeters\" takes [lon, lat, meters]"))?;
+        let cap = Haversine::new(lon, lat, r, coordinates(&d)?).map_err(value_error)?;
+        return Ok(Query::Within(Shape::Haversine(cap)));
+    }
+    if let Some(v) = d.get_item("geometry")? {
+        let poly = parse_polygon(&v)?;
+        let range = d
+            .get_item("range_coordinates")?
+            .or(d.get_item("rangeCoordinates")?);
+        let projection = match range {
+            Some(c) if !c.is_none() => c.extract::<String>()?.parse().map_err(value_error)?,
+            _ => Projection::None,
+        };
+        return Ok(Query::Within(match projection {
+            Projection::None => Shape::Polygon(Box::new(poly)),
+            Projection::WebMercator => {
+                Shape::GeoPolygon(Box::new(Geographic::new(poly, Coordinates::WebMercator)))
+            }
+        }));
+    }
     if let Some(v) = d.get_item("polygon")? {
         return Ok(Query::Within(Shape::Polygon(Box::new(polygon(&d, &v)?))));
     }
@@ -180,7 +206,7 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
     let keys: Vec<String> = d.keys().extract()?;
     Err(PyValueError::new_err(format!(
         "unknown query part with keys {keys:?}, expected one of and, or, not, rows, box, \
-         radius, polygon or where"
+         radius, radiusMeters, geometry, polygon or where"
     )))
 }
 
@@ -193,7 +219,8 @@ fn parse(q: &Bound<'_, PyAny>, cols: &BTreeMap<String, Column<'_>>) -> PyResult<
 /// - ``{"box": [x_min, x_max, y_min, y_max]}``, ``{"radius": [cx, cy, r]}`` and
 ///   ``{"polygon": coords}``, where ``coords`` is either interleaved ``[x0, y0, x1, ...]``
 ///   with optional ``"ringOffsets"`` or the rings ``SpatialIndex.select_polygon`` takes.
-///   Shapes need ``index``.
+///   Shapes need ``index``. Use ``{"radiusMeters": [lon, lat, meters]}`` for a great-circle
+///   distance, adding ``"coordinates": "mercator"`` for projected data.
 /// - ``{"rows": selection}``: given rows, such as an earlier selection.
 /// - ``{"and": [...]}``, ``{"or": [...]}``, ``{"not": expr}``. ``{"and": []}`` is every row,
 ///   ``{"or": []}`` none, and ``not`` the complement within all rows (NaN values included).
@@ -285,4 +312,13 @@ pub fn query(
         .detach(|| q.evaluate(&table, parallel))
         .map_err(value_error)?;
     Ok(Selection(sel))
+}
+
+/// A part's `"coordinates"`: what the indexed points hold for shapes given in degrees,
+/// `"lnglat"` (the default) or Web Mercator metres (`"mercator"`).
+fn coordinates(d: &Bound<'_, PyDict>) -> PyResult<Coordinates> {
+    match d.get_item("coordinates")? {
+        Some(c) if !c.is_none() => c.extract::<String>()?.parse().map_err(value_error),
+        _ => Ok(Coordinates::LngLat),
+    }
 }

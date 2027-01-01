@@ -165,3 +165,37 @@ WASM is single-threaded. `select` on the WASM side runs over the resident `Point
 | 5000000 | decode lasso 30% | 0.093 | 2.323 |
 | 5000000 | encode clustered | 0.108 | 1.041 |
 | 5000000 | decode clustered | 0.032 | 0.18 |
+
+## Geographic shapes
+
+Selections by admin boundaries, geofences and drawn shapes go through the same `GridIndex` and the same `Polygon` as the lasso. `Polygon::from_geojson`, `from_wkb` and `from_wkt` read GeoJSON `Polygon`, `MultiPolygon`, `Feature` and `FeatureCollection`, WKB in either byte order (ISO and EWKB, with Z and M ordinates skipped and an EWKB SRID ignored) and WKT polygons and multipolygons into interleaved vertices and ring offsets. Every ring is filled with the even-odd rule, so holes and multipolygons need no winding or nesting information, and points on an edge follow the lasso's half-open rule (`strict` for `ST_Contains`). The reader is about 400 lines of hand-written JSON, WKB and WKT parsing in datashader-core with no new dependencies: serde_json would also have added `PartialEq<serde_json::Value>` impls for the integer types, which break type inference in code that depends on datashader-core. The WKB reader never reserves memory from a count in the input, so a truncated or hostile header fails at the end of the bytes instead of allocating.
+
+Python accepts GeoJSON dicts and strings, WKT, WKB `bytes` or `bytearray` and any object with a `.wkb` attribute (shapely, without importing it); dicts are walked in place, since serializing a 20k-vertex dict with `json.dumps` for the Rust reader took 10.6 ms against 1.1 ms. datashader-wasm's `parsePolygon` hands the rings to `selectPolygon` on every backend, including the WebGPU polygon kernel, which already took GeoArrow ring offsets.
+
+`index::Haversine` is a closed spherical cap of a radius in metres on a sphere of the mean Earth radius (6,371,008.8 m), centred on a lon/lat point in degrees. The indexed points are lon/lat degrees or Web Mercator metres (`Coordinates::WebMercator`, converted back to degrees with `projection::lnglat`, the inverse of the projection `coordinates="lnglat"` uploads use), so a radius on Mercator data is still a distance on the sphere rather than a Euclidean circle in Mercator units, which would stretch by `1 / cos(lat)`. `bounds` only limits latitude (longitude wraps, and data may hold several copies of the world), and `classify` bounds the distance from the cap's center to every point of a cell by the distance to the cell's angular midpoint plus half its latitude span plus half its longitude span times the cosine of the midpoint's latitude (a walk along the parallel, which is never shorter than the great circle, then the meridian). That is exact across the antimeridian and conservative near the poles, where cells that reach past ±90° are always tested point by point. Each point is then tested with the haversine formula. The tests compare it with the spherical law of cosines on 40,000 random points at seven centers (the equator, 60°N and 80°S at the antimeridian, 89.8°N, the south pole and caps of 19,000 and 30,000 km).
+
+Median of 11 queries on 5e6 points uniform on the sphere, Apple M-series laptop, `SpatialIndex` from Python:
+
+| Query | ms |
+|---|---|
+| Euclidean circle of 4.5° (lon/lat) | < 0.1 |
+| haversine 500 km at 50°N, lon/lat or Mercator | 0.1 |
+| haversine 500 km at 85°N | 0.1 |
+| Euclidean circle of 18° | 0.1 |
+| haversine 2000 km at 50°N, lon/lat | 0.3 |
+| haversine 2000 km at 50°N, Mercator | 0.8 |
+| haversine 2000 km at 85°N | 0.3 |
+| polygon with a hole, 20k vertices, as nested lists | 2.7 |
+| the same as a GeoJSON string | 2.2 |
+| the same as a GeoJSON dict | 1.1 |
+| the same as a shapely geometry or WKB | 1.0 |
+
+A cap costs about what a Euclidean circle of the same extent does. On Mercator data the cells are converted with `exp` and `atan`, which shows at 2000 km. For a polygon, reading the input is most of the cost at this size; the selection itself is the same as the lasso's.
+
+### Shapes on projected points
+
+Points given as longitude and latitude with `coordinates="lnglat"` are stored as Web Mercator metres (see `geo-projection.md`). A GeoJSON polygon is a polygon in degrees: its edges are straight in degrees, not in Mercator, so projecting its vertices to metres would move a long slanted edge by kilometres. `index::Geographic` wraps any region given in degrees instead. A cell of the index (a box in metres, offset by the points' origin) maps to a box in degrees, since both axes convert monotonically, so the inner region prunes as before; the box is widened by a few ulps so that a point whose own conversion rounds differently from its cell's edges is still tested. Each point in a partial cell is converted back with `projection::lnglat` and tested in degrees. A degree polygon with a hole over 5e6 Mercator points selects in 0.94 ms, against 0.97 ms for the same polygon on the points in degrees.
+
+Shapes follow the rule of aggregate ranges: they are in the stored units (metres) unless the request says `range_coordinates="lnglat"` (`rangeCoordinates` in datashader-wasm and datashader-js). I kept that default because the select tools, the deck.gl layer and Bokeh `within` predicates all send GeoJSON-typed polygons in the plot's metres; reading every GeoJSON shape as degrees on projected points would break them. Meter circles are different: their center is always in degrees and a projected service or `Points` knows its points are metres, so they need no option. The tests select polygons with holes and meter circles (including near 84°N, 89°N and across the antimeridian) on points given as `lnglat`, against the same shape on the unprojected degrees: the core index on 60,000 points from three origins (oracle: `Polygon::contains` in degrees), `SpatialIndex`, `query`, `AggregationService` and `ParquetAggregationService` on 50,000 points (shapely and the haversine formula), and datashader-wasm and the datashader-js worker backend on 20,000 points stored from a nonzero origin.
+
+WebGPU `Points` have no great-circle kernel, so `selectRadiusMeters` and `selectGeometry` with `rangeCoordinates: 'lnglat'` report themselves unsupported there; the WASM and worker backends run datashader-core's test.

@@ -288,6 +288,32 @@ def test_selections_return_input_rows(data, path):
         a, b = mem.select(req), pq.select(req)
         assert len(b.to_indices()) > 0
         np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
+    holed = [star.tolist(), ([cx, cy] + 0.4 * (star - [cx, cy])).tolist()]
+    lon, lat = np.degrees(cx / 6378137), np.degrees(np.arctan(np.sinh(cy / 6378137)))
+    for req in (
+        {"type": "Polygon", "coordinates": holed},
+        {"type": "Feature", "geometry": {"type": "MultiPolygon", "coordinates": [holed, [(star + 6e5).tolist()]]}},
+        {"type": "Circle", "coordinates": [cx, cy], "radius": 2e5},
+        {"type": "Circle", "coordinates": [lon, lat], "radius": 2e5, "units": "meters", "projection": "mercator"},
+        {"type": "box", "coordinates": [[cx + 3e5, cy + 3e5], [cx - 3e5, cy - 3e5]]},
+    ):
+        a, b = mem.select(req), pq.select(req)
+        assert len(b.to_indices()) > 0, req["type"]
+        np.testing.assert_array_equal(np.asarray(a.to_indices()), np.asarray(b.to_indices()))
+
+
+def test_selections_of_empty_or_invalid_shapes(path):
+    p = read_parquet(path)
+    pq = AggregationService.from_parquet(p)
+    before = p.groups_read
+    for req in ({"type": "MultiPolygon", "coordinates": []}, {"type": "polygon", "polygon": []}):
+        assert pq.select(req).count() == 0
+    assert p.groups_read == before
+    x0, x1, y0, y1 = p.extent
+    far = [x1 + 10 * (x1 - x0), y1 + 10 * (y1 - y0)]
+    for center, radius in [(far, -5.0), (far, float("nan")), ([float("inf"), 0.0], 1.0)]:
+        with pytest.raises(ValueError, match="radius"):
+            pq.select({"type": "Circle", "coordinates": center, "radius": radius})
 
 
 def test_index_answers_like_the_spatial_index(data, path):

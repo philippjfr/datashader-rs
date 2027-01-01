@@ -1,7 +1,7 @@
 //! GridIndex queries against brute-force scans.
 
 use datashader_core::index::{words_for, Circle, Polygon, Rect, Region};
-use datashader_core::{Error, Float, GridIndex};
+use datashader_core::{Error, Float, GridIndex, Projection};
 
 struct Rng(u64);
 
@@ -342,6 +342,223 @@ fn country(r: &mut Rng) -> Vec<Vec<[f64; 2]>> {
 }
 
 #[test]
+fn spherical_caps_match_great_circle_distance() {
+    use datashader_core::index::{Coordinates, Coverage, Haversine};
+    use datashader_core::selection::{Query, Shape, Table};
+    let mut rng = Rng(2507);
+    let points: Vec<_> = (0..40_000)
+        .map(|_| (rng.range(-180., 180.), rng.range(-89.99, 89.99)))
+        .collect();
+    for coordinates in [Coordinates::LngLat, Coordinates::WebMercator] {
+        let (lng, lat): (Vec<_>, Vec<_>) = points.iter().copied().unzip();
+        let (x, y) = match coordinates {
+            Coordinates::LngLat => (lng, lat),
+            Coordinates::WebMercator => Projection::WebMercator.project(&lng, &lat, false).unwrap(),
+        };
+        let idx = GridIndex::new(&x, &y).unwrap();
+        let table = Table::new(x.len()).coords(&x, &y, &idx).unwrap();
+        for (lon, lat, r) in [
+            (0., 0., 1e6),
+            (179.8, 60., 3e5),
+            (-179.9, -80., 2e6),
+            (10., 89.8, 1e5),
+            (0., -90., 1e6),
+            (5., 40., 1.9e7),
+            (5., 40., 3e7),
+        ] {
+            let cap = Haversine::new(lon, lat, r, coordinates).unwrap();
+            let rows = Query::Within(Shape::Haversine(cap))
+                .evaluate(&table, false)
+                .unwrap();
+            let mut expected = vec![0; words_for(x.len())];
+            for (i, &(x, y)) in points.iter().enumerate() {
+                // Spherical law of cosines, independent of the haversine test.
+                let a = lat.to_radians();
+                let b = y.to_radians();
+                let dot = a.sin() * b.sin() + a.cos() * b.cos() * (x - lon).to_radians().cos();
+                if dot.acos() * 6_371_008.8 <= r {
+                    expected[i / 64] |= 1 << (i % 64);
+                }
+            }
+            assert_eq!(rows.words(), expected);
+        }
+    }
+    let cap = Haversine::new(180., 0., 1e5, Coordinates::LngLat).unwrap();
+    assert_eq!(
+        cap.classify(&Rect::new(-180., -0.1, -179.9, 0.1)),
+        Coverage::Inside
+    );
+    assert_eq!(
+        cap.classify(&Rect::new(-1., -1., 1., 1.)),
+        Coverage::Outside
+    );
+    assert!(Haversine::new(0., 90., 0., Coordinates::LngLat)
+        .unwrap()
+        .contains(180., 90.));
+    assert!(Haversine::new(180., 0., 0., Coordinates::LngLat)
+        .unwrap()
+        .contains(-180., 0.));
+    // Poles stored as float32 offsets from a nonzero origin round a few ulps past 90.
+    for (pole, oy) in [(90.0, -85.3), (90.0, -45.1), (90.0, -0.3), (-90.0, 45.1)] {
+        let y = f64::from((pole - oy) as f32);
+        assert_ne!(y + oy, pole);
+        let cap = Haversine::new(0., pole, 1e6, Coordinates::LngLat)
+            .unwrap()
+            .with_origin(0., oy);
+        assert!(cap.contains(0., y), "{pole} from {oy}");
+        assert_ne!(cap.classify(&Rect::new(0., y, 0., y)), Coverage::Outside);
+        let (xs, ys) = ([0f32, 0.], [0f32, y as f32]);
+        let mut words = vec![0u64; 1];
+        GridIndex::new(&xs, &ys)
+            .unwrap()
+            .select(&xs, &ys, &cap, &mut words)
+            .unwrap();
+        assert_eq!(words[0], 0b10, "{pole} from {oy}");
+        assert!(!cap.contains(0., pole - oy + pole.signum() * 1e-3));
+    }
+}
+
+/// A WKB MultiPolygon written independently of datashader-core's reader.
+fn wkb(
+    little: bool,
+    outer: u32,
+    inner: u32,
+    srid: Option<u32>,
+    extra: usize,
+    inner_little: bool,
+    parts: &[&[&[[f64; 2]]]],
+) -> Vec<u8> {
+    fn header(out: &mut Vec<u8>, little: bool, tag: u32) {
+        out.push(little as u8);
+        out.extend(if little {
+            tag.to_le_bytes()
+        } else {
+            tag.to_be_bytes()
+        });
+    }
+    let u32_ = |out: &mut Vec<u8>, little: bool, v: u32| {
+        out.extend(if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        })
+    };
+    let f64_ = |out: &mut Vec<u8>, little: bool, v: f64| {
+        out.extend(if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        })
+    };
+    let mut out = Vec::new();
+    header(&mut out, little, outer);
+    if let Some(srid) = srid {
+        u32_(&mut out, little, srid);
+    }
+    u32_(&mut out, little, parts.len() as u32);
+    for rings in parts {
+        let le = inner_little;
+        header(&mut out, le, inner);
+        u32_(&mut out, le, rings.len() as u32);
+        for ring in *rings {
+            u32_(&mut out, le, ring.len() as u32);
+            for &[px, py] in *ring {
+                f64_(&mut out, le, px);
+                f64_(&mut out, le, py);
+                for k in 0..extra {
+                    f64_(&mut out, le, 7.0 + k as f64);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn polygon_readers_preserve_rings_and_boundaries() {
+    let wkt = "MULTIPOLYGON (((0 0,6 0,6 6,0 6,0 0),(2 2,4 2,4 4,2 4,2 2)),((8 0,10 0,8 2,8 0)))";
+    let json = r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[6,0],[6,6],[0,6],[0,0]],[[2,2],[4,2],[4,4],[2,4],[2,2]]]}},
+        {"type":"Feature","geometry":{"type":"MultiPolygon","coordinates":[[[[8,0],[10,0],[8,2],[8,0]]]]}}
+    ]}"#;
+    let x = [1., 3., 5., 8.5, 9., 0., 2., 4., 6.];
+    let y = [1., 3., 3., 0.5, 1., 1., 3., 3., 1.];
+    for p in [
+        Polygon::from_geojson(json).unwrap(),
+        Polygon::from_wkt(wkt).unwrap(),
+    ] {
+        assert_eq!(scan(&x, &y, &p).0, [0b010101101]);
+        // shapely.contains_xy(shapely.from_wkt(wkt), x, y)
+        assert_eq!(scan(&x, &y, &p.strict(true)).0, [0b000001101]);
+    }
+    assert!(Polygon::from_wkb(&[1, 3, 0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255]).is_err());
+    // The WKT's multipolygon as WKB in each byte order and dimension flavour; inner headers
+    // may use another byte order than the outer one.
+    let shell = [[0., 0.], [6., 0.], [6., 6.], [0., 6.], [0., 0.]];
+    let hole = [[2., 2.], [4., 2.], [4., 4.], [2., 4.], [2., 2.]];
+    let island = [[8., 0.], [10., 0.], [8., 2.], [8., 0.]];
+    let parts: [&[&[[f64; 2]]]; 2] = [&[&shell, &hole], &[&island]];
+    const EWKB_Z: u32 = 0x8000_0000;
+    const EWKB_M: u32 = 0x4000_0000;
+    const EWKB_SRID: u32 = 0x2000_0000;
+    for (outer, inner, srid, extra, inner_little) in [
+        (6, 3, None, 0, true),
+        (6, 3, None, 0, false),
+        (1006, 1003, None, 1, true),
+        (2006, 2003, None, 1, false),
+        (3006, 3003, None, 2, true),
+        (EWKB_SRID | EWKB_Z | 6, EWKB_Z | 3, Some(4326), 1, true),
+        (
+            EWKB_SRID | EWKB_Z | EWKB_M | 6,
+            EWKB_Z | EWKB_M | 3,
+            Some(3857),
+            2,
+            false,
+        ),
+    ] {
+        for little in [true, false] {
+            let bytes = wkb(little, outer, inner, srid, extra, inner_little, &parts);
+            let p = Polygon::from_wkb(&bytes).unwrap();
+            assert_eq!(scan(&x, &y, &p).0, [0b010101101], "{outer:#x} {little}");
+            assert_eq!(scan(&x, &y, &p.strict(true)).0, [0b000001101]);
+            assert!(Polygon::from_wkb(&bytes[..bytes.len() - 1]).is_err());
+        }
+    }
+    let single = wkb(true, 3, 3, None, 0, true, &parts[..1]);
+    // A Polygon is the first part alone: its header, then the body of the inner one.
+    let single = [&single[..5], &single[14..]].concat();
+    let holed = Polygon::from_wkt("POLYGON ((0 0,6 0,6 6,0 6,0 0),(2 2,4 2,4 4,2 4,2 2))").unwrap();
+    assert_eq!(
+        scan(&x, &y, &Polygon::from_wkb(&single).unwrap()).0,
+        [0b010100101]
+    );
+    assert_eq!(scan(&x, &y, &holed).0, [0b010100101]);
+    assert!(Polygon::from_geojson(r#"{"type":"Point","coordinates":[0,1]}"#).is_err());
+    let props = r#" {"properties": {"name": "a \"quoted\" \\ name", "n": [null, true, -1.5e3]},
+        "geometry": {"type": "Polygon", "coordinates": [[[0, 0, 7], [6, 0, 7], [0, 6, 7]]]},
+        "type": "Feature"} "#;
+    assert_eq!(
+        scan(&x, &y, &Polygon::from_geojson(props).unwrap()).0,
+        [0b001100001]
+    );
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    for text in [
+        &props[..props.len() - 3],
+        "{\"type\": \"Polygon\"} x",
+        &deep,
+    ] {
+        assert!(Polygon::from_geojson(text).is_err());
+    }
+    for text in [
+        "POLYGON ((1 2,3 4))",
+        "POLYGON ((0 0,1 0,0 1)",
+        "POLYGON EMPTY trailing",
+    ] {
+        assert!(Polygon::from_wkt(text).is_err());
+    }
+}
+
+#[test]
 fn multipolygon_with_holes() {
     let (x, y) = clustered(40_000, 10);
     let index = GridIndex::new(&x, &y).unwrap();
@@ -353,6 +570,53 @@ fn multipolygon_with_holes() {
     for (xi, yi) in x.iter().zip(&y).take(5000) {
         assert_eq!(poly.contains(*xi, *yi), poly.contains_scan(*xi, *yi));
     }
+}
+
+#[test]
+fn polygons_in_degrees_on_projected_points() {
+    use datashader_core::index::{Coordinates, Geographic};
+    let mut r = Rng(31);
+    let (lng, lat): (Vec<f64>, Vec<f64>) = (0..60_000)
+        .map(|_| (r.range(-40.0, 60.0), r.range(-20.0, 88.0)))
+        .unzip();
+    // A country-like multipolygon with holes, scaled to span 20 to 80 degrees north.
+    let rings: Vec<Vec<[f64; 2]>> = country(&mut Rng(12))
+        .into_iter()
+        .map(|ring| {
+            ring.into_iter()
+                .map(|[x, y]| [10.0 + 3.0 * x, 50.0 + 2.5 * y])
+                .collect()
+        })
+        .collect();
+    let poly = Polygon::from_rings(rings).unwrap();
+    let inside: Vec<bool> = lng
+        .iter()
+        .zip(&lat)
+        .map(|(&a, &b)| poly.contains(a, b))
+        .collect();
+    let expected = inside.iter().filter(|&&v| v).count();
+    assert!(expected > 5000, "{expected}");
+    let (mx, my) = Projection::WebMercator.project(&lng, &lat, false).unwrap();
+    for (ox, oy) in [(0.0, 0.0), (-4.4e6, -2.3e6), (1.2e6, 9.5e6)] {
+        let x: Vec<f64> = mx.iter().map(|v| v - ox).collect();
+        let y: Vec<f64> = my.iter().map(|v| v - oy).collect();
+        let index = GridIndex::new(&x, &y).unwrap();
+        let region = Geographic::new(poly.clone(), Coordinates::WebMercator).with_origin(ox, oy);
+        assert_eq!(check(&index, &x, &y, &region), expected);
+        let mut words = vec![0u64; words_for(x.len())];
+        index.select(&x, &y, &region, &mut words).unwrap();
+        for (i, &v) in inside.iter().enumerate() {
+            assert_eq!(
+                words[i / 64] >> (i % 64) & 1 == 1,
+                v,
+                "row {i} from ({ox}, {oy})"
+            );
+        }
+    }
+    // Degrees stored as degrees need no conversion.
+    let index = GridIndex::new(&lng, &lat).unwrap();
+    let region = Geographic::new(poly, Coordinates::LngLat);
+    assert_eq!(check(&index, &lng, &lat, &region), expected);
 }
 
 #[test]

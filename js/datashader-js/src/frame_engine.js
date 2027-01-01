@@ -55,7 +55,9 @@ const CLIENT_BYTES_PER_GB = 24 * 2 ** 20;
 const MAX_SELECTION_ROWS = 2 ** 32 - 1;
 
 /** @typedef {{type: 'box', x_range: [number, number], y_range: [number, number]}
- *   | {type: 'polygon', polygon: [number, number][]}} Geometry */
+ *   | {type: 'polygon', polygon: [number, number][]}
+ *   | {type: 'Polygon', coordinates: number[][][]}
+ *   | {type: 'MultiPolygon', coordinates: number[][][][]}} Geometry */
 /** @typedef {'replace' | 'append' | 'intersect' | 'subtract' | 'xor'} SelectMode */
 /** @typedef {{xRange: [number, number], yRange: [number, number], width: number, height: number}} View */
 
@@ -85,6 +87,31 @@ export function combineSelections(current, next, mode) {
   }
 }
 
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * GeoJSON polygons' rings under datashader-core's reader rules: arrays all the way down,
+ * three or more vertices per ring and finite JSON numbers (no null, booleans or strings).
+ * @param {any} polygons
+ * @returns {number[][][]}
+ */
+function geoJsonRings(polygons) {
+  const bad = () => new Error('expected a Polygon or MultiPolygon with finite coordinates');
+  if (!Array.isArray(polygons)) throw bad();
+  const rings = [];
+  for (const polygon of polygons) {
+    if (!Array.isArray(polygon)) throw bad();
+    for (const ring of polygon) {
+      if (!Array.isArray(ring) || ring.length < 3) throw bad();
+      for (const p of ring) {
+        if (!Array.isArray(p) || !isNumber(p[0]) || !isNumber(p[1])) throw bad();
+      }
+      rings.push(ring);
+    }
+  }
+  return rings;
+}
+
 /**
  * The rows of `x`, `y` inside `geometry`, in float64, by datashader-core's rules: boxes include
  * their edges, polygons use the even-odd rule with core's crossing test. Edges are bucketed into horizontal bands, so each point tests only the
@@ -108,22 +135,29 @@ export function selectRows(x, y, geometry) {
     }
     return sel;
   }
-  if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
-  const poly = geometry.polygon;
-  const m = poly.length;
+  let rings;
+  if (geometry.type === 'polygon') rings = [geometry.polygon];
+  else if (geometry.type === 'Polygon') rings = geoJsonRings([geometry.coordinates]);
+  else if (geometry.type === 'MultiPolygon') rings = geoJsonRings(geometry.coordinates);
+  else throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
+  const m = rings.reduce((n, ring) => n + ring.length, 0);
   if (m < 3) return sel;
-  // Edges as [ax, ay, bx, by] with ay <= by, as datashader-core's Polygon holds them.
+  // Close each ring independently, then count crossings across all edges together.
   const e = new Float64Array(4 * m);
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (let k = 0; k < m; k++) {
-    const j = k === 0 ? m - 1 : k - 1;
-    let ax = +poly[j][0], ay = +poly[j][1], bx = +poly[k][0], by = +poly[k][1];
-    if (ay > by) [ax, ay, bx, by] = [bx, by, ax, ay];
-    e.set([ax, ay, bx, by], 4 * k);
-    x0 = Math.min(x0, ax, bx);
-    x1 = Math.max(x1, ax, bx);
-    y0 = Math.min(y0, ay);
-    y1 = Math.max(y1, by);
+  let offset = 0;
+  for (const poly of rings) {
+    for (let k = 0; k < poly.length; k++) {
+      const j = k === 0 ? poly.length - 1 : k - 1;
+      let ax = +poly[j][0], ay = +poly[j][1], bx = +poly[k][0], by = +poly[k][1];
+      if (ay > by) [ax, ay, bx, by] = [bx, by, ax, ay];
+      e.set([ax, ay, bx, by], offset);
+      offset += 4;
+      x0 = Math.min(x0, ax, bx);
+      x1 = Math.max(x1, ax, bx);
+      y0 = Math.min(y0, ay);
+      y1 = Math.max(y1, by);
+    }
   }
   if (!(y1 > y0) || !(x1 > x0)) return sel;
   const bands = Math.max(1, Math.min(1024, m));
@@ -1212,6 +1246,9 @@ function indexSelect(pts, n, geometry) {
     const [a, b] = geometry.x_range;
     const [c, d] = geometry.y_range;
     return Selection.fromWords(n, pts.selectBox(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d)));
+  }
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    return Selection.fromWords(n, pts.selectGeometry(geometry));
   }
   if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
   if (geometry.polygon.length < 3) return new Selection(n);

@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { createDatashaderLayer } from '../../src/deckgl_layer.js';
-import { FrameEngine, hexColor } from '../../src/frame_engine.js';
+import { FrameEngine, hexColor, selectRows } from '../../src/frame_engine.js';
 
 const WASM_BUILT = existsSync(new URL('../../../../crates/datashader-wasm/pkg/datashader_wasm_bg.wasm', import.meta.url));
 
@@ -507,4 +507,29 @@ test('WASM selection frames with transparent background and zero-alpha selection
       engine.destroy();
     }
   });
+});
+
+test('selectRows rejects GeoJSON rings the WASM reader rejects', () => {
+  const x = [0.5], y = [0.5];
+  const square = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
+  assert.equal(selectRows(x, y, { type: 'Polygon', coordinates: [square] }).count(), 1);
+  const rings = [
+    [[0, 0], [1, 1]],
+    [[0, 0], [1, 0], [NaN, 1]],
+    [[null, false], [1, 0], [1, 1], [0, 1]],
+    [[0, 0], [true, 0], [1, 1], [0, 1]],
+    [[0, 0], ['1', 0], [1, 1], [0, 1]],
+    [[0, 0], [1, 0], [1], [0, 1]],
+    [[0, 0], [1, 0], 'ab', [0, 1]],
+    'abc',
+  ];
+  for (const coordinates of ['', {}, ['abc'], [[[0, 0], [1, 0], [1, 1]], 'x']]) {
+    assert.throws(() => selectRows(x, y, { type: 'Polygon', coordinates }), /finite coordinates/);
+    assert.throws(() => selectRows(x, y, { type: 'MultiPolygon', coordinates }), /finite coordinates/);
+  }
+  for (const ring of rings) {
+    assert.throws(() => selectRows(x, y, { type: 'Polygon', coordinates: [ring] }), /finite coordinates/);
+    assert.throws(() => selectRows(x, y, { type: 'MultiPolygon', coordinates: [[square], [ring]] }), /finite coordinates/);
+  }
+  assert.equal(selectRows(x, y, { type: 'polygon', polygon: [[0, 0], [1, 1]] }).count(), 0);
 });

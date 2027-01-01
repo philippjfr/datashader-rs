@@ -166,13 +166,67 @@ def _request_id(rid):
     return rid
 
 
+def _number(value):
+    return (
+        isinstance(value, (int, float, np.integer, np.floating))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _valid_shape(shape):
+    def point(pair):
+        return isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(_number, pair))
+
+    def position(pos):
+        # GeoJSON positions may carry elevation (and a measure), which the selection ignores.
+        return (
+            isinstance(pos, (list, tuple))
+            and len(pos) >= 2
+            and all(map(_number, pos[:2]))
+            and all(isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool) for v in pos[2:])
+        )
+
+    if not isinstance(shape, dict):
+        return False
+    kind, coords = shape.get("type"), shape.get("coordinates")
+    if not isinstance(coords, (list, tuple)):
+        return False
+    if kind == "Box":
+        return len(coords) == 2 and all(map(point, coords))
+    if kind == "Circle":
+        radius = shape.get("radius")
+        if not point(coords) or not _number(radius) or radius < 0:
+            return False
+        # None (JSON null) means the default, as in the browser and AggregationService.
+        units, projection = shape.get("units"), shape.get("projection")
+        if units == "meters":
+            return abs(coords[0]) <= 180 and abs(coords[1]) <= 90 and projection in (None, "lnglat", "mercator")
+        return units in (None, "data")
+    if kind not in ("Polygon", "MultiPolygon"):
+        return False
+    # Empty polygons select nothing, as in datashader-rs and the browser's WASM index.
+    vertices = 0
+    for polygon in [coords] if kind == "Polygon" else coords:
+        if not isinstance(polygon, (list, tuple)):
+            return False
+        for ring in polygon:
+            if not isinstance(ring, (list, tuple)) or len(ring) < 3:
+                return False
+            vertices += len(ring)
+            if vertices > MAX_VERTICES or not all(map(position, ring)):
+                return False
+    return True
+
+
 def check_selection_request(request):
     """The browser's ``selection_request`` rebuilt from checked fields; raises ``ValueError``.
 
     Returns ``{"id", "mode", "type": "polygon", "polygon"}`` with an ``(n, 2)`` float64 array
     of vertices (a lasso or polygon tool), or ``{"id", "mode", "type": "box", "x_range",
     "y_range"}`` with ascending ranges (a box tool; a span covers the whole axis it does not
-    bound). ``mode`` is one of ``SELECT_MODES``, "replace" when the request has none.
+    bound). Programmatic selections can also send Polygon, MultiPolygon or Circle
+    shapes with coordinates. ``mode`` is one of ``SELECT_MODES``, "replace" when the request has none.
     """
     try:
         rid = _request_id(request["id"])
@@ -181,6 +235,15 @@ def check_selection_request(request):
             raise ValueError(f"unknown mode {mode!r}")
         geom = request["geometry"]
         kind = geom["type"]
+        if kind in ("Polygon", "MultiPolygon", "Circle"):
+            if not _valid_shape(geom):
+                raise ValueError(f"invalid {kind} or too many vertices")
+            checked = {"id": rid, "mode": mode, "type": kind, "coordinates": geom["coordinates"]}
+            if kind == "Circle":
+                checked["radius"] = geom["radius"]
+                if geom.get("units") == "meters":
+                    checked.update(units="meters", projection=geom.get("projection") or "lnglat")
+            return checked
         if kind == "poly":
             xs = [_finite(v) for v in geom["x"]]
             ys = [_finite(v) for v in geom["y"]]

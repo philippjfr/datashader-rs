@@ -1,7 +1,7 @@
 //! `HilbertIndex`: datashader-core's range index over columns in Hilbert order.
 
 use datashader_core::index::{
-    partitions as core_partitions, Circle, HilbertIndex as CoreIndex, Polygon, Rect, Region,
+    partitions as core_partitions, Circle, Haversine, HilbertIndex as CoreIndex, Rect, Region,
     RowRange,
 };
 use datashader_core::Float;
@@ -9,7 +9,7 @@ use numpy::{PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::index::{contiguous_pair, out_words, rings, with_xy, Coords};
+use crate::index::{contiguous_pair, out_words, parse_polygon, with_xy, Coords};
 use crate::value_error;
 
 /// Spatial index over coordinates sorted with ``RowOrder.hilbert``: a box query returns a
@@ -41,7 +41,7 @@ fn ranges_array<'py>(py: Python<'py>, ranges: &[RowRange]) -> Bound<'py, PyArray
 }
 
 impl HilbertIndex {
-    fn query<'py, R: Region>(
+    fn query<'py, R: Region + ?Sized>(
         &self,
         py: Python<'py>,
         region: &R,
@@ -199,18 +199,18 @@ impl HilbertIndex {
     /// Rows inside a polygon (even-odd rule), as a uint64 bitmask; see
     /// ``SpatialIndex.select_polygon``.
     /// With ``strict=True`` points exactly on an edge are excluded.
-    #[pyo3(signature = (polygon, out=None, *, strict=false))]
+    #[pyo3(signature = (polygon, out=None, *, strict=false, range_coordinates=None))]
     fn select_polygon<'py>(
         &self,
         py: Python<'py>,
         polygon: &Bound<'py, PyAny>,
         out: Option<Bound<'py, PyArray1<u64>>>,
         strict: bool,
+        range_coordinates: Option<&str>,
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
-        let mut rs = Vec::new();
-        rings(polygon, 0, &mut rs)?;
-        let poly = Polygon::from_rings(rs).map_err(value_error)?.strict(strict);
-        self.query(py, &poly, out)
+        let region =
+            crate::index::geo_polygon(parse_polygon(polygon)?.strict(strict), range_coordinates)?;
+        self.query(py, &*region, out)
     }
 
     /// Rows within Euclidean distance ``r`` of ``(x, y)``, as a uint64 bitmask.
@@ -225,6 +225,23 @@ impl HilbertIndex {
     ) -> PyResult<Bound<'py, PyArray1<u64>>> {
         let circle = Circle::new(x, y, r).map_err(value_error)?;
         self.query(py, &circle, out)
+    }
+
+    /// Rows within a great-circle radius in meters of (lon, lat) in degrees, on points in
+    /// degrees (``coordinates="lnglat"``) or Web Mercator metres (``"mercator"``).
+    #[pyo3(signature = (lon, lat, meters, out=None, *, coordinates="lnglat"))]
+    fn select_radius_meters<'py>(
+        &self,
+        py: Python<'py>,
+        lon: f64,
+        lat: f64,
+        meters: f64,
+        out: Option<Bound<'py, PyArray1<u64>>>,
+        coordinates: &str,
+    ) -> PyResult<Bound<'py, PyArray1<u64>>> {
+        let cap = Haversine::new(lon, lat, meters, coordinates.parse().map_err(value_error)?)
+            .map_err(value_error)?;
+        self.query(py, &cap, out)
     }
 
     /// Rows of the ``k`` points nearest to ``(x, y)``, nearest first and ties by row.

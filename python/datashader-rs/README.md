@@ -169,7 +169,27 @@ sel = datashader_rs.query(
 )
 ```
 
-Parts are `{"where": column, "op": op, "args": [...]}`, `{"box": [x0, x1, y0, y1]}`, `{"radius": [cx, cy, r]}`, `{"polygon": coords}`, `{"rows": selection}`, `{"and": [...]}`, `{"or": [...]}` and `{"not": expr}`. The spatial parts of an `and` run first and its predicates then only test the 64-row blocks they left non-empty, which pays off when rows are stored in spatial order (`RowOrder`).
+Parts are `{"where": column, "op": op, "args": [...]}`, `{"box": [x0, x1, y0, y1]}`, `{"radius": [cx, cy, r]}`, `{"radiusMeters": [lon, lat, meters]}`, `{"polygon": coords}`, `{"geometry": shape}`, `{"rows": selection}`, `{"and": [...]}`, `{"or": [...]}` and `{"not": expr}`. The spatial parts of an `and` run first and its predicates then only test the 64-row blocks they left non-empty, which pays off when rows are stored in spatial order (`RowOrder`).
+
+### Geographic shapes
+
+`SpatialIndex.select_polygon` (and the `polygon` and `geometry` query parts) also takes a GeoJSON `Polygon`, `MultiPolygon`, `Feature` or `FeatureCollection` as a dict or string, WKT text, WKB `bytes` or `bytearray` (either byte order, ISO or EWKB, Z and M ordinates ignored) or any object with a `.wkb` attribute such as a shapely geometry, without importing shapely. Every ring is filled with the even-odd rule, so holes and multipolygons such as admin boundaries select what they cover. A point on an edge follows the lasso's half-open rule: it is selected when the filled area lies to its right (or, on a horizontal edge, above it), so neighbouring polygons never both claim it; `strict=True` leaves out every point on an edge, as `shapely.contains_xy` does.
+
+`select_radius_meters(lon, lat, meters)` selects the points within a great-circle distance of a center given in degrees, on a sphere of the mean Earth radius (6,371,008.8 m), across the antimeridian and over the poles. Points stored as Web Mercator x/y in metres take `coordinates="mercator"`: the radius is still measured on the sphere, not as a circle in Mercator units, which would stretch by `1 / cos(lat)`. In `query` the same is `{"radiusMeters": [lon, lat, meters], "coordinates": "mercator"}`.
+
+```python
+idx = datashader_rs.SpatialIndex(lon, lat)
+in_city = idx.select_polygon(boundary)  # GeoJSON, WKB or a shapely (Multi)Polygon
+near_port = idx.select_radius_meters(4.40, 51.22, 25_000)
+```
+
+Points given with `coordinates="lnglat"` are stored as Web Mercator metres, and shapes sent to an `AggregationService` are in those metres, like aggregate ranges. Add `"range_coordinates": "lnglat"` to a box, polygon or GeoJSON shape to give it in degrees; it then selects the rows it would on the unprojected points. A `Circle` with `"units": "meters"` always takes its center in degrees and uses the service's metres. On an index over projected points, pass `select_polygon(shape, range_coordinates="lnglat")` and `select_radius_meters(..., coordinates="mercator")`.
+
+```python
+svc = datashader_rs.AggregationService(lon, lat, {"v": v}, coordinates="lnglat")
+in_city = svc.select({**boundary_feature, "range_coordinates": "lnglat"})
+near_port = svc.select({"type": "Circle", "coordinates": [4.40, 51.22], "radius": 25_000, "units": "meters"})
+```
 
 ## Shading and spreading
 
