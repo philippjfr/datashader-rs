@@ -1,6 +1,6 @@
 # Changelog
 
-## (unreleased)
+## Unreleased
 
 - `upload` and `uploadArrow` take `coordinates: 'lnglat' | 'mercator' | 'cartesian'`. Longitude and latitude are projected to Web Mercator metres once on upload (`'lnglat'`), and map coordinates keep float64 precision on every backend: float64 columns on the CPU, WASM and worker backends, float32 offsets with their residuals on WebGPU, so views at zoom 18 and beyond of a dataset spanning the globe match datashader. `Canvas` takes `rangeCoordinates: 'lnglat'` for ranges in degrees. `projectLngLat`, `projectRanges`, `lngLatToMeters`, `metersToLngLat` and `MAX_LATITUDE` are exported; `DatashaderLayer` uses the same projection.
 - WebGPU: the residuals of float32 offsets are no longer lost when the shader compiler reassociates the bound arithmetic (as Metal's fast math may), so deep zooms far from the data origin bin points within an f32 ulp of a pixel edge correctly.

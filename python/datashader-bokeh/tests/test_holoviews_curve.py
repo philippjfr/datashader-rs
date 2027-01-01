@@ -101,6 +101,377 @@ def test_above_threshold_downsamples_and_tracks_extra_columns(session_doc):
 
 
 @needs_rs
+@pytest.mark.parametrize("layers", [1, 16])
+def test_dense_curve_switch_and_rasterize(layers, session_doc):
+    import datashader as ds
+
+    from datashader_bokeh.wire import decode_aggregate
+    from test_holoviews_glyphs import reference
+
+    x = np.arange(16384 // layers, dtype=float)
+    curves = {}
+    for i in range(layers):
+        y = np.sin(x / 8 + i)
+        y[25:28] = np.nan
+        curves[i] = hv.Curve((x, y)).opts(downsample_threshold=12000, n_out=40)
+    el = hv.NdOverlay(curves) if layers > 1 else curves[0]
+    plot = served_plot(el, session_doc)
+    (ctrl,) = curve_controllers(plot)
+    ctrl._downsample_background = False
+    assert ctrl.aggregate_renderer.aggregation == "server"
+    assert len(ctrl.extra_sources) == layers - 1
+    dense = False
+    for i, (per_pixel, expected) in enumerate(
+        [(127, False), (128, True), (100, True), (64, True), (63, False), (100, False)]
+    ):
+        view = dict(width=64, height=39, x_range=(0, 64 * per_pixel // layers - 0.5), y_range=(-0.7, 0.9))
+        if i == 1:
+            # The rule counts CSS pixels, so a device-pixel grid at dpr 2 does not move the switch.
+            ctrl._answer(dict(view, width=128, height=78, extent_px=64, id=100, dense=False, n_out=40))
+            assert isinstance(ctrl.downsample_response["data"], bytes)
+        ctrl._answer(dict(view, id=i, dense=dense, n_out=40))
+        data = ctrl.downsample_response["data"]
+        dense = isinstance(data, bytes)
+        assert dense == expected
+        if dense:
+            header, grid = decode_aggregate(data)
+            assert header["id"] == i
+            np.testing.assert_array_equal(grid, reference(el, ds.count(), **view))
+        else:
+            lines = data if layers > 1 else [data]
+            assert len(lines) == layers
+            for j, line in enumerate(lines):
+                assert len(line["x"]) == 40
+                np.testing.assert_array_equal(line["y"], curves[j].dimension_values(1)[line["x"].astype(int)])
+
+
+@needs_rs
+@pytest.mark.parametrize("layers", [1, 8])
+def test_dense_curve_static_initial_view(layers, caplog):
+    from datashader_bokeh import DatashaderRenderer
+    from datashader_bokeh.wire import decode_aggregate
+
+    x = np.arange(20000 // layers, dtype=float)
+    curves = {i: hv.Curve((x, np.sin(x / 10 + i))).opts(downsample_threshold=10000) for i in range(layers)}
+    obj = hv.NdOverlay(curves) if layers > 1 else curves[0]
+    plot = hv.renderer("bokeh").get_plot(obj.opts(frame_width=100, frame_height=60, xlim=(10, x[-1]), ylim=(-1, 1)))
+    plot.document = plot.document
+    assert not curve_controllers(plot)
+    (renderer,) = plot.state.select(DatashaderRenderer)
+    header, data = decode_aggregate(renderer.static_aggregate)
+    assert tuple(header["x_range"]) == (10, x[-1])
+    assert data.shape == (60, 100) and data.any()
+    assert caplog.text.count("zooming will not re-aggregate") == 1
+
+
+@needs_rs
+def test_dense_curve_invert_axes_and_opt_outs(session_doc):
+    import datashader as ds
+
+    from datashader_bokeh.wire import decode_aggregate
+    from test_holoviews_glyphs import reference
+
+    x = np.arange(12000, dtype=float)
+    y = np.sin(x / 8)
+    curve = hv.Curve((x, y)).opts(downsample_threshold=1000, invert_axes=True, n_out=40)
+    plot = served_plot(curve, session_doc)
+    (ctrl,) = curve_controllers(plot)
+    ctrl._downsample_background = False
+    assert ctrl.aggregate_renderer.x == "y" and ctrl.aggregate_renderer.y == "x"
+    view = dict(width=39, height=64, x_range=(0.0, 9000.0), y_range=(-0.8, 0.8))
+    ctrl._answer(dict(view, id=1, dense=False, n_out=40))
+    header, grid = decode_aggregate(ctrl.downsample_response["data"])
+    assert (header["x_range"], header["y_range"]) == ([-0.8, 0.8], [0.0, 9000.0])
+    expected = reference(hv.Curve((y, x)), ds.count(), width=39, height=64, x_range=(-0.8, 0.8), y_range=(0.0, 9000.0))
+    np.testing.assert_array_equal(grid, expected)
+
+    # Non-linear axes, stepped interpolation and rasterize_threshold=None keep LTTB only.
+    for opts in [dict(rasterize_threshold=None), dict(logx=True), dict(logy=True), dict(interpolation="steps-post")]:
+        c = hv.Curve((x + 1.0, y + 2.0)).opts(downsample_threshold=1000, **opts)
+        (c_ctrl,) = curve_controllers(served_plot(c, session_doc))
+        assert c_ctrl.aggregate_renderer is None
+
+
+@needs_rs
+def test_dense_curve_stream_update_keeps_aggregate_renderer(session_doc, monkeypatch):
+    from panel.io.state import state
+
+    # Refresh on the event instead of on the next server tick.
+    monkeypatch.setattr(state, "_unblocked", lambda doc: True)
+    x = np.arange(40_000, dtype=float)
+    pipe = hv.streams.Pipe(data=(x, np.sin(x / 8)))
+    opts = dict(downsample_threshold=1000, n_out=40, frame_width=100, frame_height=60)
+    dmap = hv.DynamicMap(lambda data: hv.Curve(data).opts(**opts), streams=[pipe])
+    plot = served_plot(dmap, session_doc)
+    (ctrl,) = curve_controllers(plot)
+    ctrl._downsample_background = False
+    renderer = ctrl.aggregate_renderer
+    src = plot.handles["source"]
+    view = dict(width=100, height=60, y_range=(-1.0, 1.0), n_out=40)
+
+    def update(y):
+        generation = ctrl.generation
+        pipe.event(data=(x, y))
+        np.testing.assert_array_equal(plot.current_frame.dimension_values(1), y)
+        assert plot.handles["aggregate_renderer"] is renderer and renderer in plot.state.renderers
+        assert curve_controllers(plot) == [ctrl] and ctrl.aggregate_renderer is renderer
+        assert ctrl.generation > generation
+
+    # The browser shows the aggregate (400 samples/px): an update must not send lines.
+    ctrl._answer(dict(view, id=1, dense=False, x_range=(0.0, 40_000.0)))
+    assert isinstance(ctrl.downsample_response["data"], bytes)
+    update(np.cos(x / 8))
+    assert len(src.data["x"]) == 0
+
+    # In the hysteresis band (100 samples/px) the lines stay lines across an update.
+    ctrl._answer(dict(view, id=2, dense=True, x_range=(0.0, 5_000.0)))
+    assert not isinstance(ctrl.downsample_response["data"], bytes)
+    ctrl._answer(dict(view, id=3, dense=False, x_range=(0.0, 10_000.0)))
+    assert not isinstance(ctrl.downsample_response["data"], bytes)
+    update(np.sin(x / 8))
+    assert len(src.data["x"]) == 40
+
+
+@needs_rs
+def test_overlay_layers_are_not_rasterized_per_curve(session_doc):
+    x = np.arange(20_000, dtype=float)
+    opts = dict(downsample_threshold=1000)
+    a = hv.Curve((x, np.sin(x / 8)), label="a").opts(color="red", **opts)
+    b = hv.Curve((x, np.cos(x / 8)), label="b").opts(color="blue", **opts)
+    nd = hv.NdOverlay({i: hv.Curve((x, np.sin(x / 8 + i))).opts(**opts) for i in range(4)})
+    for obj in [a * b, hv.HoloMap({0: nd, 1: nd.map(lambda c: c.clone(), hv.Curve)})]:
+        plot = served_plot(obj, session_doc)
+        ctrls = curve_controllers(plot)
+        assert len(ctrls) == len(plot.subplots)
+        assert all(c.aggregate_renderer is None for c in ctrls)
+        assert not any(type(r).__name__ == "DatashaderRenderer" for r in plot.state.renderers)
+
+
+@needs_rs
+@pytest.mark.parametrize("layers", [1, 16])
+def test_browser_dense_curve_switches_across_threshold(browser, tmp_path, layers):
+    import datashader as ds
+    import datashader.transfer_functions as tf
+    import xarray as xr
+
+    from helpers import compare, grab_frame
+    from test_holoviews_glyphs import reference
+
+    n_per = 64_000 // layers
+    x = np.linspace(0.0, 1000.0, n_per)
+    curves = {i: hv.Curve((x, np.sin(x * 0.08 + i * 0.35) + 0.3 * np.cos(x * 1.7 + i))) for i in range(layers)}
+    ref_el = hv.NdOverlay(curves) if layers > 1 else curves[0]
+
+    app = tmp_path / f"dense_curve_{layers}"
+    app.mkdir()
+    (app / "main.py").write_text(
+        textwrap.dedent(f"""
+        import holoviews as hv
+        import numpy as np
+        from bokeh.models import Div
+        from bokeh.plotting import curdoc
+        import datashader_bokeh.holoviews as dsh
+
+        hv.extension("bokeh")
+        dsh.register()
+
+        layers = {layers}
+        n_per = {n_per}
+        x = np.linspace(0.0, 1000.0, n_per)
+        opts = dict(
+            downsample_threshold=5000,
+            rasterize_threshold=64,
+            n_out=120,
+            cmap="viridis",
+            how="eq_hist",
+        )
+        def y(i):
+            return np.sin(x * 0.08 + i * 0.35) + 0.3 * np.cos(x * 1.7 + i)
+
+        if layers > 1:
+            obj = hv.NdOverlay({{i: hv.Curve((x, y(i))).opts(**opts) for i in range(layers)}})
+        else:
+            # A stream update while dense must keep the aggregate on screen.
+            pipe = hv.streams.Pipe(data=(x, y(0)))
+            obj = hv.DynamicMap(lambda data: hv.Curve(data).opts(**opts), streams=[pipe])
+            trigger = Div(name="trigger", text="")
+            trigger.on_change("text", lambda attr, old, new: pipe.send((x.copy(), y(0))))
+        obj = obj.opts(frame_width=320, frame_height=200, xlim=(0.0, 1000.0), ylim=(-1.5, 1.5), show_grid=False)
+        plot = hv.renderer("bokeh").instance(mode="server").get_plot(obj, doc=curdoc()).state
+        curdoc().add_root(plot)
+        if layers == 1:
+            curdoc().add_root(trigger)
+        """)
+    )
+
+    state_js = """() => {
+        const pv = Object.values(window.Bokeh.index.roots)[0]
+        const views = Array.from(pv.renderer_views.values())
+        const rv = views.find(v => v.model.type.endsWith('DatashaderRenderer'))
+        const cv = views.find(v => v.model.type.endsWith('DatashaderCurve'))
+        const sources = [cv.model.source, ...cv.model.extra_sources]
+        return {
+            visible: rv.model.visible,
+            pending: rv.model.pending_curve != null,
+            busy: rv.busy,
+            frames: rv.stats.frames,
+            drawn: rv.stats.drawn,
+            responses: cv.stats.responses,
+            lengths: sources.map(s => s.data.x.length),
+            xr: [pv.frame.x_range.start, pv.frame.x_range.end],
+            yr: [pv.frame.y_range.start, pv.frame.y_range.end],
+        }
+    }"""
+
+    def assert_dense_frame_matches(page):
+        frame, geo = grab_frame(page)
+        grid = reference(ref_el, ds.count(), int(geo["width"]), int(geo["height"]), tuple(geo["xr"]), tuple(geo["yr"]))
+        cmap = page.evaluate("() => window.__ds().r.model.cmap")
+        img = tf.shade(xr.DataArray(grid), cmap=cmap, how="eq_hist")
+        same, _ = compare(frame, np.asarray(img.to_pil()), inked=True)
+        assert same > 0.99
+
+    with bokeh_serve(app, command="panel") as (url, _):
+        page = open_raw(browser, url)
+        try:
+            # Initial view [0, 1000]: 64,000 / 320 = 200 samples/px >= 64 -> dense aggregate.
+            page.wait_for_function(
+                f"""() => {{
+                    const s = ({state_js})()
+                    return s.visible && !s.pending && !s.busy && s.frames >= 1 && s.drawn === s.frames && s.lengths.every(n => n === 0)
+                }}""",
+                timeout=15000,
+            )
+            assert_dense_frame_matches(page)
+
+            # Track every visible transition across the zoom-in and zoom-out sequence.
+            page.evaluate("""() => {
+                const pv = Object.values(window.Bokeh.index.roots)[0]
+                const rv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderRenderer'))
+                window.__modes = []
+                rv.model.properties.visible.change.connect(() => {
+                    window.__modes.push(rv.model.visible ? 'dense' : 'line')
+                })
+            }""")
+
+            # Zoom in to hysteresis band [250, 500]: 16,000 / 320 = 50 samples/px (in [32, 64)) -> stays dense.
+            prev = page.evaluate(state_js)
+            page.evaluate(
+                "() => Object.values(window.Bokeh.index.roots)[0].model.x_range.setv({start: 250.0, end: 500.0})"
+            )
+            page.wait_for_function(
+                f"""(n) => {{
+                    const s = ({state_js})()
+                    return s.responses > n && s.visible && !s.pending && !s.busy && s.frames > {prev["frames"]} && s.drawn === s.frames
+                }}""",
+                arg=prev["responses"],
+                timeout=15000,
+            )
+            assert page.evaluate("() => window.__modes") == []
+            assert_dense_frame_matches(page)
+
+            # Zoom in below half-threshold [300, 400]: 6,400 / 320 = 20 samples/px < 32 -> switches to line once.
+            prev = page.evaluate(state_js)
+            page.evaluate(
+                "() => Object.values(window.Bokeh.index.roots)[0].model.x_range.setv({start: 300.0, end: 400.0})"
+            )
+            page.wait_for_function(
+                f"""(n) => {{
+                    const s = ({state_js})()
+                    return s.responses > n && !s.visible && s.lengths.every(len => len === 120)
+                }}""",
+                arg=prev["responses"],
+                timeout=15000,
+            )
+            assert page.evaluate("() => window.__modes") == ["line"]
+
+            # Zoom out into hysteresis band [250, 500]: 50 samples/px (< 64) -> stays line (no flicker).
+            prev = page.evaluate(state_js)
+            page.evaluate(
+                "() => Object.values(window.Bokeh.index.roots)[0].model.x_range.setv({start: 250.0, end: 500.0})"
+            )
+            page.wait_for_function(
+                f"""(n) => {{
+                    const s = ({state_js})()
+                    return s.responses > n && !s.visible && s.lengths.every(len => len === 120)
+                }}""",
+                arg=prev["responses"],
+                timeout=15000,
+            )
+            assert page.evaluate("() => window.__modes") == ["line"]
+
+            # Zoom out past upper threshold [100, 600]: 32,000 / 320 = 100 samples/px >= 64 -> switches back once.
+            prev = page.evaluate(state_js)
+            page.evaluate(
+                "() => Object.values(window.Bokeh.index.roots)[0].model.x_range.setv({start: 100.0, end: 600.0})"
+            )
+            page.wait_for_function(
+                f"""(n) => {{
+                    const s = ({state_js})()
+                    return s.responses > n && s.visible && !s.pending && !s.busy && s.frames > {prev["frames"]} && s.drawn === s.frames && s.lengths.every(len => len === 0)
+                }}""",
+                arg=prev["responses"],
+                timeout=15000,
+            )
+            assert page.evaluate("() => window.__modes") == ["line", "dense"]
+            assert_dense_frame_matches(page)
+
+            if layers == 1:
+                renderer_id = page.evaluate("""() => {
+                    const pv = Object.values(window.Bokeh.index.roots)[0]
+                    const cv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderCurve'))
+                    window.__rows = []
+                    cv.model.source.properties.data.change.connect(() => window.__rows.push(cv.model.source.data.x.length))
+                    return cv.model.aggregate_renderer.id
+                }""")
+                prev = page.evaluate(state_js)
+                page.evaluate("() => { window.Bokeh.documents[0].get_model_by_name('trigger').text = 'update' }")
+                page.wait_for_function(
+                    f"""(n) => {{
+                        const s = ({state_js})()
+                        return s.responses > n && s.visible && !s.pending && !s.busy && s.frames > {prev["frames"]} && s.drawn === s.frames
+                    }}""",
+                    arg=prev["responses"],
+                    timeout=15000,
+                )
+                assert page.evaluate("() => window.__modes") == ["line", "dense"]
+                assert set(page.evaluate("() => window.__rows")) <= {0}
+                assert (
+                    page.evaluate(
+                        """() => {
+                        const pv = Object.values(window.Bokeh.index.roots)[0]
+                        const rv = Array.from(pv.renderer_views.values()).find(v => v.model.type.endsWith('DatashaderRenderer'))
+                        return rv.model.id
+                    }"""
+                    )
+                    == renderer_id
+                )
+                assert_dense_frame_matches(page)
+            assert not page.errors
+        finally:
+            page.close()
+
+
+@needs_rs
+def test_browser_dense_curve_standalone_html(browser, tmp_path):
+    from helpers import open_page
+
+    x = np.linspace(0.0, 1000.0, 64_000)
+    curve = hv.Curve((x, np.sin(x * 0.05))).opts(
+        downsample_threshold=5000, rasterize_threshold=64, frame_width=320, frame_height=200
+    )
+    out = tmp_path / "dense_curve.html"
+    hv.save(curve, out, resources="inline")
+    pg = open_page(browser, out.as_uri())
+    try:
+        assert pg.evaluate("() => window.__ds().r.model.aggregate_request == null")
+        assert pg.evaluate("() => window.__ds().r.aggregate.data.some(v => v > 0)")
+        assert not pg.errors
+    finally:
+        pg.close()
+
+
+@needs_rs
 def test_datetime_x_and_nan_gaps(session_doc):
     n = 5000
     t = pd.date_range("2025-01-01", periods=n, freq="s")
@@ -202,7 +573,7 @@ def test_browser_zoom_replaces_line_with_denser_one_and_threshold_fallback(brows
         x = np.linspace(0.0, 1000.0, n)
         y = np.sin(x * 0.05) + 0.4 * np.sin(x * 2.5)
         big = hv.Curve((x, y), "x", "y").opts(
-            width=600, height=260, downsample_threshold=5000, algorithm="lttb", n_out=200
+            width=600, height=260, downsample_threshold=5000, rasterize_threshold=None, algorithm="lttb", n_out=200
         )
 
         # Small curve below downsample_threshold (plain Bokeh line, all rows sent).
@@ -1009,9 +1380,18 @@ def test_parquet_categorical_hover_shows_labels(session_doc, tmp_path):
             check(src.downsample(x_range=None, n_out=200, algorithm=algorithm))
             check(src.downsample(x_range=(1000.0, 1500.0), n_out=200, algorithm=algorithm))
 
-    # The served Parquet line carries the same labels and missing values as the in-memory one.
+    # The served Parquet and in-memory sampled lines carry the same labels and missing values
+    # as a plain CurvePlot (NaN, not the string 'nan').
     empty = pd.DataFrame({"x": np.empty(0), "y": np.empty(0), "category": pd.Categorical([], labels)})
     df = pd.DataFrame({"x": x, "y": y, "category": cat})
+    plain_cat = (
+        served_plot(
+            hv.Curve(df, "x", ["y", "category"]).opts(tools=["hover"], downsample_threshold=None),
+            session_doc,
+        )
+        .handles["source"]
+        .data["category"]
+    )
     opts = dict(tools=["hover"], n_out=200, downsample_threshold=100)
     initial, zoomed = [], []
     for curve in (
@@ -1026,9 +1406,29 @@ def test_parquet_categorical_hover_shows_labels(session_doc, tmp_path):
         zoomed.append(ctrl.downsample_response["data"])
     for pq_data, mem_data in (initial, zoomed):
         np.testing.assert_array_equal(pq_data["x"], mem_data["x"])
-        assert [str(v) for v in pq_data["category"]] == [str(v) for v in mem_data["category"]]
         rows = np.asarray(pq_data["x"], dtype=np.int64)
-        assert [str(v) for v in pq_data["category"]] == [str(v) if v is not None else "nan" for v in want[rows]]
+        missing = codes[rows] < 0
+        assert missing.any()
+        for data in (pq_data, mem_data):
+            col = data["category"]
+            assert isinstance(col, list)
+            for idx, (got_v, row) in enumerate(zip(col, rows, strict=True)):
+                plain_v = plain_cat[row]
+                if missing[idx]:
+                    assert isinstance(got_v, float) and np.isnan(got_v)
+                    assert isinstance(plain_v, float) and np.isnan(plain_v)
+                else:
+                    assert got_v == want[row] == plain_v
+
+    # Step interpolation also keeps missing categories as NaN, not 'nan'.
+    step_plot = served_plot(
+        hv.Curve(df, "x", ["y", "category"]).opts(interpolation="steps-post", **opts),
+        session_doc,
+    )
+    step_cat = step_plot.handles["source"].data["category"]
+    assert isinstance(step_cat, list)
+    assert any(isinstance(v, float) and np.isnan(v) for v in step_cat)
+    assert "nan" not in step_cat
 
 
 @needs_rs
@@ -1420,13 +1820,67 @@ def test_dynamic_curves_crossing_the_threshold_keep_their_own_source(session_doc
 
 
 @needs_rs
+def test_dynamic_curves_none_threshold_later_parquet_source_keep_own_source(session_doc, tmp_path):
+    import datashader_rs as rs
+
+    from datashader_bokeh.holoviews import DatashaderCurvePlot
+
+    x = np.arange(500.0)
+    df0 = pd.DataFrame({"x": x[:50], "y": np.sin(x[:50]), "z": np.cos(x[:50])})
+    df2 = pd.DataFrame({"x": x[:60], "y": np.sin(x[:60]), "z": np.cos(x[:60])})
+    paths = {}
+    for col, fn in (("y", np.sin), ("z", np.cos)):
+        path = tmp_path / f"{col}.parquet"
+        rs.write_parquet(path, x, fn(x), names=("x", col), row_group_rows=128, order="none")
+        paths[col] = str(path)
+
+    def make_dmap(col):
+        empty = pd.DataFrame({"x": np.empty(0), col: np.empty(0)})
+
+        def fn(i):
+            if i == 0:
+                return hv.Curve(df0, "x", col).opts(downsample_threshold=None, n_out=20)
+            if i == 1:
+                return hv.Curve(empty, "x", col).opts(downsample_threshold=None, source=paths[col], n_out=20)
+            return hv.Curve(df2, "x", col).opts(downsample_threshold=None, n_out=20)
+
+        return hv.DynamicMap(fn, kdims="i").redim.values(i=[0, 1, 2])
+
+    layout = (make_dmap("y") + make_dmap("z")).opts(shared_datasource=True)
+    plot = served_plot(layout, session_doc)
+    subplots = plot.traverse(lambda p: p, [DatashaderCurvePlot])
+    assert len(subplots) == 2
+
+    def check(n_rows):
+        sources = [p.handles["source"] for p in subplots]
+        assert sources[0] is not sources[1]
+        for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+            data = p.handles["source"].data
+            assert len(data["x"]) == len(data[col]) == n_rows
+            np.testing.assert_allclose(data[col], fn(np.asarray(data["x"], dtype=float)))
+
+    check(50)
+    plot.update((1,))
+    check(20)
+    for p, col, fn in zip(subplots, ("y", "z"), (np.sin, np.cos), strict=True):
+        (ctrl,) = [c for c in curve_controllers(p) if c.source is p.handles["source"]]
+        ctrl._downsample_background = False
+        ctrl._answer(dict(id=1, generation=ctrl.generation, x_range=[100.0, 300.0], n_out=30, algorithm="lttb"))
+        resp = ctrl.downsample_response["data"]
+        assert set(resp) == {"x", col}
+        np.testing.assert_allclose(resp[col], fn(np.asarray(resp["x"])))
+    plot.update((2,))
+    check(60)
+
+
+@needs_rs
 def test_overlay_without_legend_downsamples_each_curve(session_doc, tmp_path):
     import datashader_rs as rs
 
     from datashader_bokeh.holoviews import DatashaderCurvePlot
 
     x = np.arange(1000.0)
-    opts = dict(downsample_threshold=100, n_out=20)
+    opts = dict(downsample_threshold=100, rasterize_threshold=None, n_out=20)
     overlay = hv.NdOverlay({i: hv.Curve((x, np.sin(x) + i), "x", "y").opts(**opts) for i in range(2)}).opts(
         show_legend=False
     )

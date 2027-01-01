@@ -18,14 +18,16 @@ import numpy as np
 import param
 from bokeh.io import curdoc
 from bokeh.models import BoxSelectTool, ColumnDataSource, LassoSelectTool, LinearColorMapper
+from bokeh.util.serialization import convert_datetime_type
 from holoviews.core.dimension import Dimension
 from holoviews.core.options import Cycle, Store
+from holoviews.core.overlay import NdOverlay
 from holoviews.core.spaces import DynamicMap
 from holoviews.core.util import dimension_sanitizer
 from holoviews.element import Contours, Curve, Distribution, Graph, Path, Points, Polygons, Segments, Spikes
 from holoviews.operation import histogram as _hv_histogram
 from holoviews.plotting.bokeh.chart import CurvePlot, PointPlot, SpikesPlot
-from holoviews.plotting.bokeh.element import ElementPlot
+from holoviews.plotting.bokeh.element import ElementPlot, OverlayPlot
 from holoviews.plotting.bokeh.geometry import SegmentPlot
 from holoviews.plotting.bokeh.graphs import GraphPlot
 from holoviews.plotting.bokeh.path import ContourPlot, PathPlot, PolygonPlot
@@ -249,12 +251,13 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
         cmap = style.get("cmap", style.get("palette"))
         return _DEFAULT_CMAP if cmap is None else cmap
 
-    def _category_style(self, cmap, names):
-        if isinstance(cmap, dict):
-            color_key = {str(k): v for k, v in cmap.items()}
+    def _category_style(self, cmap, names, color_key=None):
+        color_key = cmap if color_key is None else color_key
+        if isinstance(color_key, dict):
+            color_key = {str(k): v for k, v in color_key.items()}
             color_key = [color_key.get(n, self._default_nan) for n in names]
         else:
-            color_key = process_cmap(cmap, len(names), categorical=True)
+            color_key = process_cmap(color_key, len(names), categorical=True)
         return {
             "agg": "count_cat",
             "category": CATEGORY_COLUMN,
@@ -1378,7 +1381,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
         service = GlyphAggregationService(element, name, categorical=categorical, invert=self.invert_axes, **options)
         cmap = self._cmap(style)
         if service.names:
-            props.update(self._category_style(self.color_key or cmap, service.names))
+            props.update(self._category_style(cmap, service.names, self.color_key))
             props["category"] = name
             # Unlike points, the line kernel builds the full cube even for summary shading.
             props["max_server_pixels"] = min(4_000_000, 16_000_000 // len(service.names))
@@ -1423,6 +1426,7 @@ class _ServerGlyphPlot(_DatashaderPlot):
             return super()._update_glyphs(element, ranges, style)
         plot = self.handles["plot"]
         self._stop_server()
+        self._track_legend_items(plot)
         old = self.handles.pop("glyph_renderer")
         index = plot.renderers.index(old)
         self._remove_renderer(plot, old)
@@ -1580,6 +1584,67 @@ def histogram(element=None, dimension=None, *, source=None, datashade_threshold=
     return AdaptiveHistogram(data, kdims=[dim], vdims=[label]).opts(**options)
 
 
+class _CurveViewport:
+    """One density decision and one count grid for all lines sharing a viewport."""
+
+    def __init__(self, element, backends, threshold, invert):
+        self.backends = backends
+        self.threshold = threshold
+        self.invert = invert
+        self.service = GlyphAggregationService(element, invert=invert)
+
+    def dense(self, x_range, pixels, was_dense=False):
+        # Only the last mode accepted by the browser counts. A skipped worker
+        # result must not move the next request to the other side of the band.
+        limit = self.threshold * pixels * (0.5 if was_dense else 1)
+        return sum(b.visible_count(x_range) for b in self.backends) >= limit
+
+    def frame(self, request):
+        xr, yr = request["x_range"], request["y_range"]
+        if self.invert:
+            xr, yr = yr, xr
+        width, height = capped_frame_size(request["width"], request["height"], 4_000_000, None, 4)
+        return self.service.handle(dict(id=request["id"], x_range=xr, y_range=yr, width=width, height=height))
+
+
+class _CurveOverlayPlot(OverlayPlot):
+    def _create_subplots(self, ranges):
+        subplots = super()._create_subplots(ranges)
+        plots = list(subplots.values())
+        # Changing membership, independent axes and heterogeneous sampling
+        # options need HoloViews' separate per-layer controllers.
+        if (
+            len(plots) < 2
+            or self.tabs
+            or self.multi_y
+            or self.subcoordinate_y
+            or isinstance(self.hmap, DynamicMap)
+            or len(self.hmap) != 1
+            or not all(isinstance(p, DatashaderCurvePlot) for p in plots)
+        ):
+            return subplots
+        first = plots[0]
+        if not all(
+            p._can_rasterize(grouped=True) and p._sampling_options() == first._sampling_options() for p in plots
+        ):
+            return subplots
+        overlay = self.hmap.last
+        if sum(map(len, overlay.values())) <= first.downsample_threshold:
+            return subplots
+        try:
+            backends = [p._build_backend(p.hmap.last) for p in plots]
+        except (ValueError, TypeError):
+            # Leave unsupported coordinates to the usual per-curve fallback.
+            return subplots
+        viewport = _CurveViewport(overlay, backends, first.rasterize_threshold, first.invert_axes)
+        for p, backend in zip(plots, backends, strict=True):
+            p._curve_group = plots
+            p._curve_backend = backend
+            p._viewport = viewport
+            p.shared_datasource = False
+        return subplots
+
+
 class DatashaderCurvePlot(_LivePlot, CurvePlot):
     """A ``CurvePlot`` that downsamples large 1D series on the server on every x-range change.
 
@@ -1596,6 +1661,24 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         doc="""
         Rows above which the curve is downsampled on the server; at or below it all rows are
         sent to the browser as a normal CurvePlot. 0 always downsamples, None never.""",
+    )
+
+    rasterize_threshold = param.Number(
+        default=128,
+        bounds=(0, None),
+        inclusive_bounds=(False, False),
+        allow_None=True,
+        doc="""
+        Visible samples per independent-axis pixel at which to show a line count grid.
+        Return to downsampling below half this density. None keeps downsampled lines.""",
+    )
+
+    cmap = param.Parameter(default=_DEFAULT_CMAP, doc="Palette for the dense curve count grid.")
+
+    how = param.Selector(
+        default="eq_hist",
+        objects=["linear", "log", "cbrt", "eq_hist"],
+        doc="Normalization before colormapping for the dense curve count grid, as in tf.shade.",
     )
 
     algorithm = param.Selector(
@@ -1633,6 +1716,9 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
     def __init__(self, element, plot=None, **params):
         self._warned = set()
         self._curve_backend = None
+        self._curve_group = None
+        self._viewport = None
+        self._last_dense = False
         self._curve_controller = None
         self._curve_parquet = None
         self._curve_parquet_source = None
@@ -1661,17 +1747,12 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         self.param.watch(self._on_source_param, "source")
         # A sampled curve owns its ColumnDataSource: HoloViews' sync_sources would merge it with
         # other plots of the same data, pairing one curve's y with another's sampled x. Sources
-        # are merged once, before later frames are known, so a DynamicMap that could cross the
-        # threshold or name a Parquet source on any frame opts out up front.
+        # are merged once, before later frames are known, so every DynamicMap curve opts out up
+        # front (any later frame may cross the threshold or name a Parquet source).
         if self.shared_datasource:
-            if isinstance(self.hmap, DynamicMap):
-                may_sample = (
-                    self.downsample_threshold is not None
-                    or self._plot_default_source is not None
-                    or any(self._above_threshold(el, check_batched=False) for el in self.hmap.values())
-                )
-            else:
-                may_sample = any(self._above_threshold(el, check_batched=False) for el in self.hmap.values())
+            may_sample = isinstance(self.hmap, DynamicMap) or any(
+                self._above_threshold(el, check_batched=False) for el in self.hmap.values()
+            )
             if may_sample:
                 self.shared_datasource = False
 
@@ -1757,9 +1838,32 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         rows = self._element_rows(element)
         return threshold == 0 or rows > threshold
 
+    def _can_rasterize(self, element=None, *, grouped=False):
+        target = self.hmap.last if element is None else element
+        return (
+            (grouped or not self.overlaid or self._curve_group is not None)
+            and self.rasterize_threshold is not None
+            and self.downsample_threshold is not None
+            and self.interpolation == "linear"
+            and not (self.logx or self.logy or self.subcoordinate_y)
+            and self._source_for_element(target) is None
+        )
+
+    def _sampling_options(self):
+        return (
+            self.downsample_threshold,
+            self.rasterize_threshold,
+            self.algorithm,
+            self.n_out,
+            self.minmax_ratio,
+            self.invert_axes,
+            self.cmap,
+            self.how,
+        )
+
     def _mode(self, element):
         """'curve' (normal Bokeh line), 'server' (live server downsampling), 'pending', or 'static'."""
-        if not self._above_threshold(element):
+        if self._curve_group is None and not self._above_threshold(element):
             return "curve"
         if not _has_downsample_rs():
             if self._source_for_element(element) is not None:
@@ -1783,11 +1887,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
             return
         if self._undecided:
             self._undecided = False
-            mode = "curve" if self._curve_backend is None else self._mode(frame)
-            if mode == "server":
-                self._attach_controller()
-            elif mode != "curve":
-                self._warn_no_server(frame)
+            self._place_curve(frame)
 
     def _warn_no_server(self, element):
         if self._above_threshold(element) and not self._live():
@@ -1944,14 +2044,23 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
                 sanitized = dimension_sanitizer(k.name)
                 if sanitized not in out:
                     out[sanitized] = [v] * n_rows
+        # HoloViews' decode_bytes re-wraps object ndarrays with np.asarray(), which turns
+        # missing categories (NaN) into the string 'nan'; lists preserve missing values as in
+        # plain CurvePlot.
+        for k, v in out.items():
+            if isinstance(v, np.ndarray) and v.dtype == object:
+                out[k] = v.tolist()
         return self._postprocess_data(out)
 
     def get_data(self, element, ranges, style):
         mode = self._mode(element)
+        if self._curve_group is None:
+            self._viewport = None
         if mode == "curve":
             self._curve_backend = None
             self._curve_parquet = None
             self._curve_parquet_source = None
+            self._last_dense = False
             self._undecided = False
             self._curve_generation += 1
             return super().get_data(element, ranges, style)
@@ -1963,7 +2072,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         # DynamicMap frames are only known now; this still runs before the layout syncs sources.
         self.shared_datasource = False
         try:
-            backend = self._build_backend(element)
+            backend = self._curve_backend if self._curve_group else self._build_backend(element)
         except (ValueError, TypeError) as err:
             if is_parquet:
                 raise
@@ -1974,42 +2083,131 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
                 f"Falling back to standard CurvePlot for this curve ({err}).",
             )
             self._curve_backend = None
+            self._last_dense = False
             self._undecided = False
             self._curve_generation += 1
             return super().get_data(element, ranges, style)
         self._curve_backend = backend
         self._curve_generation += 1
-        if mode == "static" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
-            self._warn_no_server(element)
-        active_range = self._active_x_range()
-        data = backend.downsample(
-            x_range=active_range,
-            n_out=self._initial_n_out(),
-            algorithm=self.algorithm,
-            minmax_ratio=self.minmax_ratio,
-        )
+        if self._curve_group is None and not is_parquet and self._can_rasterize(element):
+            self._viewport = _CurveViewport(element, [backend], self.rasterize_threshold, self.invert_axes)
+        owner = (self._curve_group or [self])[-1]
+        if self._viewport is None:
+            owner._last_dense = False
+        # A data update while the browser shows the aggregate leaves the lines empty: the
+        # controller re-requests the view for the new generation and the aggregate stays up.
+        if (
+            mode == "server"
+            and self._viewport is not None
+            and owner._curve_controller is not None
+            and owner.handles.get("aggregate_renderer") is not None
+            and owner._last_dense
+        ):
+            data = {name: col[:0] for name, col in backend.columns.items()}
+        else:
+            active_range = self._active_x_range()
+            data = backend.downsample(
+                x_range=active_range,
+                n_out=self._initial_n_out(),
+                algorithm=self.algorithm,
+                minmax_ratio=self.minmax_ratio,
+            )
         data = self._finalize_curve_data(data, dim_names[0], dim_names[1], dim_names, self.interpolation)
         return data, mapping, style
 
-    def _init_glyph(self, plot, mapping, properties):
-        renderer, glyph = super()._init_glyph(plot, mapping, properties)
-        mode = "curve" if self._curve_backend is None else self._mode(self.current_frame)
+    def _place_curve(self, frame):
+        # The last layer initializes after all line sources and owns the shared controller.
+        if self._curve_group and self is not self._curve_group[-1]:
+            return
+        mode = "curve" if self._curve_backend is None else self._mode(frame)
         self._undecided = mode == "pending"
+        if self._undecided:
+            return
+        plot = self.handles["plot"]
+        if mode != "server":
+            self._detach_controller()
+        renderer = self.handles.get("aggregate_renderer")
+        if renderer is not None and renderer not in plot.renderers:
+            renderer = None
+            self.handles.pop("aggregate_renderer", None)
+
+        keep_renderer = False
+        if self._viewport is not None:
+            width = self.frame_width or plot.frame_width or plot.width or 600
+            height = self.frame_height or plot.frame_height or plot.height or 400
+            xr = self._active_x_range()
+            dense = self._viewport.dense(xr, height if self.invert_axes else width)
+            if mode == "server" or dense:
+                keep_renderer = True
+                dims = frame.dimensions(label=True)
+                x_label, y_label = (dims[1], dims[0]) if self.invert_axes else (dims[0], dims[1])
+                props = {
+                    "x": x_label,
+                    "y": y_label,
+                    "cmap": _DatashaderPlot._palette(self.cmap),
+                    "how": self.how,
+                    "x_range_name": "default",
+                    "y_range_name": "default",
+                    **_DatashaderPlot._range_names(self, plot),
+                }
+                if renderer is None:
+                    renderer = DatashaderRenderer(
+                        aggregation="server",
+                        dynspread=False,
+                        visible=False,
+                        **props,
+                    )
+                    self.handles["aggregate_renderer"] = renderer
+                    plot.renderers.append(renderer)
+                else:
+                    if mode == "server" and renderer.static_aggregate is not None:
+                        props.update(static_aggregate=None, visible=False)
+                    renderer.update(**props)
+                if mode == "static":
+                    self._warn_once("server", "No live server: zooming will not re-aggregate the initial view.")
+
+                    def bounds(axis):
+                        rng = self.handles[axis]
+                        return sorted(
+                            convert_datetime_type(v) if _is_temporal_value(v) else v for v in (rng.start, rng.end)
+                        )
+
+                    x, y = bounds("x_range"), bounds("y_range")
+                    if self.invert_axes:
+                        x, y = y, x
+                    renderer.static_aggregate = self._viewport.frame(
+                        dict(id=0, x_range=x, y_range=y, width=width, height=height)
+                    )
+                    renderer.visible = True
+                    for p in self._curve_group or [self]:
+                        src = p.handles["source"]
+                        src.data = {name: col[:0] for name, col in src.data.items()}
+                    return
+
+        if not keep_renderer and renderer is not None:
+            self.handles.pop("aggregate_renderer", None)
+            if renderer in plot.renderers:
+                plot.renderers.remove(renderer)
+            self._last_dense = False
+
         if mode == "server":
             self._attach_controller()
-        return renderer, glyph
+        elif mode == "static":
+            self._warn_no_server(frame)
 
     def _attach_controller(self):
         if self._curve_backend is None or "plot" not in self.handles or "source" not in self.handles:
             return
         plot = self.handles["plot"]
-        source = self.handles["source"]
+        layers = self._curve_group or [self]
         xr = self.handles["x_range"]
         yr = self.handles["y_range"]
         xr_name = xr.name if xr.name in getattr(plot, "extra_x_ranges", {}) else "default"
         yr_name = yr.name if yr.name in getattr(plot, "extra_y_ranges", {}) else "default"
         props = dict(
-            source=source,
+            source=layers[0].handles["source"],
+            extra_sources=[p.handles["source"] for p in layers[1:]],
+            aggregate_renderer=self.handles.get("aggregate_renderer"),
             server=True,
             algorithm=self.algorithm,
             n_out=self.n_out,
@@ -2028,6 +2226,30 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
         else:
             controller.update(**props)
 
+        viewport = self._viewport
+        samplers = [p._sampler() for p in layers]
+        plot_ref = weakref.ref(self)
+
+        def answer(req):
+            if viewport is not None and "y_range" in req:
+                pixels = req.get("extent_px") or req["height" if viewport.invert else "width"]
+                if viewport.dense(req["x_range"], pixels, req["dense"]):
+                    p_obj = plot_ref()
+                    if p_obj is not None:
+                        p_obj._last_dense = True
+                    return viewport.frame(req)
+            p_obj = plot_ref()
+            if p_obj is not None:
+                p_obj._last_dense = False
+            if len(samplers) == 1:
+                return samplers[0](req)
+            return [sample(req) for sample in samplers]
+
+        controller.on_downsample_request(answer, background=True, unlocked=_panel_unlocked())
+        self._watch_session()
+        self._push_over_comm(controller)
+
+    def _sampler(self):
         backend = self._curve_backend
         interpolation = self.interpolation
         dim_names = [d.name for d in self.current_frame.dimensions()]
@@ -2056,9 +2278,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
                 )
             return DatashaderCurvePlot._apply_step_interpolation(data, x_key, y_key, interpolation)
 
-        controller.on_downsample_request(answer, background=True, unlocked=_panel_unlocked())
-        self._watch_session()
-        self._push_over_comm(controller)
+        return answer
 
     def _detach_controller(self):
         controller, self._curve_controller = self._curve_controller, None
@@ -2072,12 +2292,7 @@ class DatashaderCurvePlot(_LivePlot, CurvePlot):
 
     def _update_glyph(self, renderer, properties, mapping, glyph, source, data):
         super()._update_glyph(renderer, properties, mapping, glyph, source, data)
-        mode = "curve" if self._curve_backend is None else self._mode(self.current_frame)
-        self._undecided = mode == "pending"
-        if mode == "server":
-            self._attach_controller()
-        elif mode != "pending":
-            self._detach_controller()
+        self._place_curve(self.current_frame)
 
     def _watch_session(self):
         doc = self.document if self.document is not None else _current_document()
@@ -2161,6 +2376,7 @@ def register(backend="bokeh"):
         if hasattr(rs, "polygons_aggregate"):
             to_register.update(
                 {
+                    NdOverlay: _CurveOverlayPlot,
                     Path: DatashaderPathPlot,
                     Contours: DatashaderContourPlot,
                     Polygons: DatashaderPolygonPlot,
