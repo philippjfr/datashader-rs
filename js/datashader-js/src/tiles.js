@@ -495,6 +495,7 @@ export class TileEngine {
     this.normalize = normalize;
     this.shadeFn = shade;
     this.present = present;
+    this.release = release;
     this.onTile = onTile;
     this.onError = onError;
     this.concurrency = concurrency;
@@ -640,7 +641,7 @@ export class TileEngine {
       const s = this.tileSize;
       const cropped = margin > 0 ? crop(img, margin, s) : img;
       const handle = await this.present(cropped, tile);
-      if (gen !== this.gen || this.destroyed) return;
+      if (gen !== this.gen || this.destroyed) return this.release(handle);
       this.images.set(`${aggKey}|${style.key}|${this.tileKey(tile)}`, handle, s * s * 4);
       if (key === this.imageKey(tile)) this.onTile(tile);
     } catch (error) {

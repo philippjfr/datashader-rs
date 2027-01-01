@@ -403,6 +403,8 @@ export function createDatashaderLayer(deck) {
       const source = props.aggregateSource ?? null;
       const toClient = source == null && oldProps.aggregateSource != null;
       engine.setSource(source);
+      // Tiles of the old data or source are never drawn again: free them now, not on eviction.
+      if (source !== (oldProps.aggregateSource ?? null)) this.state.tiles?.engine.invalidate();
       if (source == null && (toClient || changeFlags.dataChanged || DATA_PROPS.some((k) => props[k] !== oldProps[k]))) {
         this._loadData();
       }
@@ -513,6 +515,7 @@ export function createDatashaderLayer(deck) {
         maxGap: props.maxGap,
         maxJump: props.maxJump,
       });
+      this.state.tiles?.engine.invalidate();
       this.state.columns = signature;
     }
 
