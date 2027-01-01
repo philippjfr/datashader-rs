@@ -276,11 +276,13 @@ export function registerWasm({ module, wasm, auto = true }) {
           // For the datashader-core algorithms that run on the main thread (cluster labels).
           module: mod,
         };
-      })();
+      })().catch((error) => {
+        loading = null;
+        throw error;
+      });
       try {
         return await loading;
       } catch (e) {
-        // A failed load stays failed (no refetch per upload); 'auto' moves on to the CPU.
         if (explicit) throw new Error(`backend 'wasm' failed to load: ${e instanceof Error ? e.message : e}`);
         console.warn('datashader-wasm failed to load, using the next backend:', e);
         return null;

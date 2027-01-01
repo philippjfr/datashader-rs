@@ -12,6 +12,7 @@
 - `DatashaderCurvePlot` now opts every `DynamicMap` curve out of `shared_datasource` merging, so a curve with `downsample_threshold=None` whose later frame names a Parquet `source` keeps its own `ColumnDataSource`.
 - Sampled curves now pass object columns as lists, so missing categories stay missing (`NaN`) like a plain `hv.Curve` instead of rendering as the string `'nan'`.
 - Programmatic selections and `within` predicates take GeoJSON `Polygon` and `MultiPolygon` geometries with holes and `Circle` shapes, in client and server mode, and a `Circle` can have a great-circle radius in metres (`"units": "meters"`, with `"projection": "mercator"` for Web Mercator plots).
+- Client-side selections and hover row queries recover after a transient `datashader-wasm` load failure instead of failing for the rest of the page.
 
 ## 0.3.0 (2026-12-30)
 

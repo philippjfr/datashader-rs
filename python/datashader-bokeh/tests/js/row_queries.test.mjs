@@ -1,7 +1,30 @@
 import assert from "node:assert/strict"
 import {test} from "node:test"
 
+import {wasmModule} from "../../../../js/datashader-js/src/datashader.js"
 import {LocalIndex} from "../../extension/row_queries.ts"
+
+test("LocalIndex shares a failed backend instantiation and retries on the next query", async (t) => {
+  const idx = new LocalIndex(() => [[0, 5], [0, 5]])
+  t.mock.method(console, "warn", () => {})
+  const original = WebAssembly.instantiate
+  let calls = 0
+  t.mock.method(WebAssembly, "instantiate", async (...args) => {
+    if (++calls === 1) throw new Error("transient failure")
+    return original.apply(WebAssembly, args)
+  })
+  const [mod] = await Promise.all([
+    wasmModule(),
+    assert.rejects(idx.nearest(5, 5, 1, 2), /datashader-wasm/),
+  ])
+  assert.equal(mod, null)
+  assert.equal(calls, 1)
+  assert.deepEqual(await idx.nearest(5, 5, 1, 2), [1])
+  assert.equal(calls, 2)
+  assert.ok(await wasmModule())
+  assert.equal(calls, 2)
+  idx.invalidate()
+})
 
 test("concurrent queries awaiting an invalidated cold build rebuild with new coordinates", async () => {
   let coords = [new Float64Array([0, 5, 10]), new Float64Array([0, 5, 10])]
