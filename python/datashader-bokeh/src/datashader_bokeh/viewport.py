@@ -455,6 +455,9 @@ class ViewportHybrid:
             r._selection_callback = None
             r._hover_callback = None
             r._cells_callback = None
+        if self.service is not None and getattr(r, "_tile_service", None) is self.service:
+            r._tile_service = None
+            r.tile_server = False
         self._stream = None
         self._pending = None
         self.region = None

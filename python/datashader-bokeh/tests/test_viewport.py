@@ -187,6 +187,16 @@ def test_a_parquet_file_draws_the_view_in_tile_mode(tmp_path):
     h.close()
 
 
+def test_close_stops_answering_tiles():
+    r = renderer(agg="count")
+    r.tile_mode = True
+    pytest.importorskip("datashader_rs")
+    h = ViewportHybrid(r, make(), preview_frames=False)
+    assert r.tile_server and r._tile_service is h.service
+    h.close()
+    assert not r.tile_server and r._tile_service is None
+
+
 def test_a_parquet_file_must_match_the_renderer(tmp_path):
     rs = pytest.importorskip("datashader_rs")
     data = make()
