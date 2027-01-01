@@ -38,11 +38,13 @@ from ._native import (
     _parquet_codes,
     _parquet_floats,
     _parquet_layout,
+    _project_axis,
     mixing,
     partitions,
     server_cell_counts,
 )
 from .server import (
+    _PROJECTED_ORIGIN,
     MIXING,
     AggregateRequest,
     AggregationService,
@@ -229,7 +231,10 @@ class ParquetPoints:
     to rows of the input. ``bytes_read`` and ``groups_read`` count the column chunks read.
     """
 
-    def __init__(self, path, *, x: str | None = None, y: str | None = None):
+    def __init__(self, path, *, x: str | None = None, y: str | None = None, coordinates="cartesian"):
+        if coordinates not in ("cartesian", "lnglat", "mercator"):
+            raise ValueError(f"unknown coordinates {coordinates!r}")
+        self.coordinates = coordinates
         self.path = os.fspath(path)
         with open(self.path, "rb") as fh:
             stat = os.fstat(fh.fileno())
@@ -259,6 +264,13 @@ class ParquetPoints:
                 )
             if f["type"] not in ("float32", "float64"):
                 raise ValueError(f"coordinate column {name!r} is {f['type']}, not float")
+        if coordinates == "lnglat":
+            if self.x_name == self.y_name:
+                raise ValueError("longitude and latitude must be different columns")
+            # Both transforms are monotone, so pruning needs only footer statistics.
+            for name in (self.x_name, self.y_name):
+                for key in ("min", "max"):
+                    self._fields[name][key] = self._project(name, self._fields[name][key])
         self.group_rows = layout["group_rows"].astype(np.int64)
         self.group_start = layout["group_first_row"].astype(np.int64)
         fx, fy = self._fields[self.x_name], self._fields[self.y_name]
@@ -354,6 +366,8 @@ class ParquetPoints:
     def dtype(self, name: str) -> str:
         """``float32``, ``float64``, ``int32``, ``int64``, ``uint32``, ``dictionary`` or
         ``other`` (not readable)."""
+        if self.coordinates != "cartesian" and name in (self.x_name, self.y_name):
+            return "float64"
         try:
             return self._fields[name]["type"]
         except KeyError:
@@ -371,12 +385,22 @@ class ParquetPoints:
             hit = (b[:, 0] <= x1) & (b[:, 1] >= x0) & (b[:, 2] <= y1) & (b[:, 3] >= y0)
         return np.flatnonzero(hit)
 
+    def _project(self, name, data):
+        if self.coordinates == "lnglat" and name in (self.x_name, self.y_name):
+            return _project_axis(data, name == self.y_name)
+        if self.coordinates == "mercator" and name in (self.x_name, self.y_name):
+            return data.astype(np.float64, copy=False)
+        return data
+
     def read(self, name: str, groups=None) -> np.ndarray:
         """A column over the row groups ``groups`` (all by default), concatenated in file order.
 
-        Numbers of one row group are a read-only view on the map; categorical columns are
-        int32 codes, -1 for missing.
+        Unprojected numbers of one row group are a read-only view on the map; categorical
+        columns are int32 codes, -1 for missing.
         """
+        return self._project(name, self._read_raw(name, groups))
+
+    def _read_raw(self, name, groups):
         f = self._field(name)
         groups = np.arange(self.row_groups) if groups is None else np.asarray(groups, np.int64)
         rows = self.group_rows[groups]
@@ -409,7 +433,11 @@ class ParquetPoints:
         offsets from it (``datashader_rs.server``'s rule), gathered in parallel in one pass."""
         f = self._field(name)
         groups = np.asarray(groups, np.int64)
-        if (origin is None and len(groups) == 1) or f["type"] not in ("float32", "float64"):
+        if (
+            (self.coordinates != "cartesian" and name in (self.x_name, self.y_name))
+            or (origin is None and len(groups) == 1)
+            or f["type"] not in ("float32", "float64")
+        ):
             col = self.read(name, groups)
             return col if origin is None else _offsets(col, origin)
         self.groups_read += len(groups)
@@ -442,7 +470,7 @@ class ParquetPoints:
             starts = np.concatenate([[0], np.cumsum(self.group_rows[groups])[:-1]])
             return data[starts[inverse] + rows - self.group_start[group]]
         f = self._field(name)
-        dtype = np.int32 if f["type"] == "dictionary" else np.dtype(_DTYPES[f["type"]])
+        dtype = np.int32 if f["type"] == "dictionary" else np.dtype(_DTYPES[self.dtype(name)])
         out = np.empty(len(rows), dtype=dtype)
         for batch in self.batches(groups, batch_rows):
             mask = (group >= batch[0]) & (group <= batch[-1])
@@ -491,9 +519,9 @@ def _finite_min(points, name):
     return _finite_min_of_groups(points, name, np.flatnonzero(np.asarray(points.group_rows) > 0))
 
 
-def read_parquet(path, *, x: str | None = None, y: str | None = None) -> ParquetPoints:
+def read_parquet(path, *, x: str | None = None, y: str | None = None, coordinates="cartesian") -> ParquetPoints:
     """Memory-maps a Parquet file written by `write_parquet` (see `ParquetPoints`)."""
-    return ParquetPoints(path, x=x, y=y)
+    return ParquetPoints(path, x=x, y=y, coordinates=coordinates)
 
 
 class ParquetColumn:
@@ -693,16 +721,24 @@ class ParquetAggregationService(AggregationService):
         max_cells: int = 64_000_000,
         value_dtype: str | None = None,
         origin=None,
+        coordinates=None,
         pyramid_budget: int = 256 << 20,
         memory_budget: int = 1 << 30,
         aliases: Mapping[str, str] | None = None,
     ):
-        self.points = read_parquet(source) if isinstance(source, (str, os.PathLike)) else source
+        if isinstance(source, (str, os.PathLike)):
+            source = read_parquet(source, coordinates=coordinates or "cartesian")
+        elif coordinates is not None and coordinates != getattr(source, "coordinates", "cartesian"):
+            raise ValueError("set coordinates when opening the ParquetPoints source")
+        self.points = source
         p = self.points
         self.aliases = dict(aliases or {})
         for name in self.aliases.values():
             p.dtype(name)
         dtype = np.dtype(_DTYPES[p.dtype(p.x_name)])
+        if origin is not None and getattr(p, "coordinates", "cartesian") != "cartesian":
+            # Checked here too so that origin="min" does not scan the file first.
+            raise ValueError(_PROJECTED_ORIGIN)
         if isinstance(origin, str):
             if origin != "min":
                 raise ValueError(f"origin must be None, 'min' or (x, y), got {origin!r}")
@@ -719,6 +755,7 @@ class ParquetAggregationService(AggregationService):
             max_cells=max_cells,
             value_dtype=value_dtype,
             origin=origin,
+            coordinates=getattr(p, "coordinates", "cartesian"),
             index_share=0,
             pyramid_budget=pyramid_budget,
         )
@@ -764,6 +801,8 @@ class ParquetAggregationService(AggregationService):
 
     def _bytes_per_row(self, values: str | None, codes: str | None) -> int:
         n = 2 * self._dtype.itemsize * (2 if self.origin is not None else 1)
+        if self.coordinates != "cartesian":
+            n += 16
         if values is not None:
             n += 8 + 8
         if codes is not None:

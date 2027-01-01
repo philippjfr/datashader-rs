@@ -226,3 +226,11 @@ test('CPU shade handles a one-stop cmap and rejects an empty cmap', async () => 
     else globalThis.ImageData = prev;
   }
 });
+
+test('Canvas rejects unknown rangeCoordinates with or without ranges', async () => {
+  const ds = await import('../../src/datashader.js');
+  for (const opts of [{}, { xRange: [-10, 10] }, { xRange: [0, 1], yRange: [0, 1] }]) {
+    assert.throws(() => new ds.Canvas({ ...opts, rangeCoordinates: 'bogus' }), /rangeCoordinates must be/);
+  }
+  assert.doesNotThrow(() => new ds.Canvas({ rangeCoordinates: 'mercator' }));
+});

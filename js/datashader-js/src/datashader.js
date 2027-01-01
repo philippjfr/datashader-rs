@@ -15,6 +15,13 @@
 // WebGPU sum/mean accumulate exactly in 96-bit fixed point; the CPU backend uses float64.
 // The WGSL lives in crates/datashader-wgsl and is imported through the generated wgsl.js.
 
+import { projectLngLat, projectRanges } from './projection.js';
+export { MAX_LATITUDE, lngLatToMeters, metersToLngLat, projectLngLat, projectRanges } from './projection.js';
+/**
+ * Units of point coordinates: 'cartesian' (data units, float32 offsets), 'mercator' (Web
+ * Mercator metres, kept float64) or 'lnglat' (degrees, projected to float64 metres on upload).
+ * @typedef {'lnglat' | 'mercator' | 'cartesian'} Coordinates
+ */
 import { CMAP_TABLES } from './cmaps.js';
 import { downsampleBackend } from './downsample.js';
 import { histogramBackend } from './histogram.js';
@@ -459,7 +466,17 @@ function writeOffsets(x, y, ox, oy, xf, yf, residuals = null) {
 }
 
 /** {@link writeOffsets} into new arrays. */
-function offsetColumns(x, y, ox, oy, withResiduals) {
+function offsetColumns(x, y, ox, oy, withResiduals, coordinates = 'cartesian') {
+  if (coordinates !== 'cartesian') {
+    const { x: xf, y: yf } = coordinates === 'lnglat' ? projectLngLat(x, y) : { x: Float64Array.from(x), y: Float64Array.from(y) };
+    if (ox || oy) {
+      for (let i = 0; i < xf.length; i++) {
+        xf[i] -= ox;
+        yf[i] -= oy;
+      }
+    }
+    return { xf, yf, residuals: null };
+  }
   const xf = new Float32Array(x.length);
   const yf = new Float32Array(x.length);
   const alloc = withResiduals ? () => new Float32Array(2 * x.length) : null;
@@ -712,6 +729,8 @@ export class Points {
   constructor({ backend, n, ox, oy, hasValues, hasCats, ncat }) {
     /** Name of the backend holding the points. */
     this.backend = backend;
+    /** @type {Coordinates} Input units for subsequent writes. */
+    this.coordinates = 'cartesian';
     /** Number of points. */
     this.n = n;
     this.ox = ox;
@@ -779,7 +798,7 @@ export class Points {
     const k = x.length;
     return {
       k,
-      ...offsetColumns(x, y, this.ox, this.oy, false),
+      ...offsetColumns(x, y, this.ox, this.oy, false, this.coordinates),
       vf: this.hasValues ? toF32(values) : null,
       cats: this.hasCats ? categories : null,
     };
@@ -945,8 +964,8 @@ class CpuPoints extends Points {
       return out;
     };
     if (cap > x.length) {
-      x = copy(x, Float32Array);
-      y = copy(y, Float32Array);
+      x = copy(x, x.constructor);
+      y = copy(y, y.constructor);
     }
     values = copy(values, Float32Array);
     if (cats !== null) {
@@ -1009,11 +1028,15 @@ class GpuBasePoints extends Points {
 // Takes the columns as given and converts them chunk by chunk on the way to the GPU (see
 // _writeRows), for upload and write alike.
 class GpuPoints extends GpuBasePoints {
-  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0) {
+  constructor(ctx, x, y, values, ox, oy, cats = null, ncat = 0, capacity = 0, coordinates = 'cartesian') {
     super({ backend: 'webgpu', n: x.length, ox, oy, hasValues: values !== null, hasCats: cats !== null, ncat });
     this.ctx = ctx;
     this.capacity = Math.max(this.n, capacity);
     const { device } = ctx;
+    this.coordinates = coordinates;
+    if (coordinates !== 'cartesian' && !this._residualBytes()) {
+      throw new Error('projected coordinates exceed the WebGPU residual buffer limit');
+    }
     const bytes = this.capacity * 4;
     if (!ctx.fits(bytes)) {
       const { maxStorageBufferBindingSize: maxBind, maxBufferSize: maxBuf } = device.limits;
@@ -1089,7 +1112,11 @@ class GpuPoints extends GpuBasePoints {
     for (let i = 0; i < n; i += chunk) {
       const k = Math.min(chunk, n - i);
       const at = (start + i) * 4;
-      const r = writeOffsets(rows(x, i, k), rows(y, i, k), this.ox, this.oy, xs, ys, residuals);
+      let a = rows(x, i, k), b = rows(y, i, k);
+      if (this.coordinates === 'lnglat') ({ x: a, y: b } = projectLngLat(a, b));
+      // Map coordinates always keep the residuals, so the view bounds are split too and a
+      // street-level view of a dataset spanning the globe bins like float64.
+      const r = writeOffsets(a, b, this.ox, this.oy, xs, ys, residuals) ?? (this.coordinates === 'cartesian' ? null : residuals());
       queue.writeBuffer(this.xBuf, at, xs, 0, k);
       queue.writeBuffer(this.yBuf, at, ys, 0, k);
       if (r) queue.writeBuffer(this.rBuf, 2 * at, r, 0, 2 * k);
@@ -1719,6 +1746,9 @@ export async function gpuInfo() {
  *   offset, interleaved, for backends that set `residuals: true`; null when all are 0.
  * @property {boolean} [residuals] Whether upload wants the residuals.
  * @property {(x: NumericArray, y: NumericArray, values: NumericArray | null, ox: number,
+ *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number,
+ *   coordinates: Coordinates) => Points} [uploadGeo] Receives raw columns for map uploads.
+ * @property {(x: NumericArray, y: NumericArray, values: NumericArray | null, ox: number,
  *   oy: number, categories: CategoryCodes | null, ncat: number, capacity: number) => Points}
  *   [uploadColumns] Used instead of `upload` when present (a backend has one of the two):
  *   takes the validated columns as given, for backends that convert them straight into their
@@ -1859,6 +1889,7 @@ registerBackend(
     return (
       ctx && {
         uploadColumns: (...args) => new GpuPoints(ctx, ...args),
+        uploadGeo: (...args) => new GpuPoints(ctx, ...args),
         uploadQuantized: (q, values, cats, ncat) => new QuantGpuPoints(ctx, q, values, cats, ncat),
       }
     );
@@ -1866,7 +1897,15 @@ registerBackend(
   { auto: true, gpu: true },
 );
 
-const cpuBackend = { upload: (...args) => new CpuPoints(...args) };
+const cpuBackend = {
+  upload: (...args) => new CpuPoints(...args),
+  uploadGeo(x, y, values, ox, oy, cats, ncat, capacity, coordinates) {
+    const { xf, yf } = offsetColumns(x, y, ox, oy, false, coordinates);
+    const pts = new CpuPoints(xf, yf, toF32(values), ox, oy, cats, ncat, capacity);
+    pts.coordinates = coordinates;
+    return pts;
+  },
+};
 registerBackend('cpu', () => cpuBackend, { auto: true });
 
 function checkCategories(categories, n, ncat, target) {
@@ -1898,6 +1937,7 @@ function toF32(values) {
  * @param {number} [options.ncat=0] Number of categories, 1 to {@link MAX_CATEGORIES}.
  * @param {number} [options.capacity=0] Rows to reserve, for backends that support
  *   {@link Points#write} (webgpu, wasm and cpu); others ignore it.
+ * @param {Coordinates} [options.coordinates='cartesian'] Project 'lnglat' degrees once, or use 'mercator' metres.
  * @param {[number, number] | null} [options.origin] Float64 `[x, y]` origin of the stored
  *   offsets; defaults to the data minimum.
  * @returns {Promise<Points>}
@@ -1906,7 +1946,7 @@ export async function upload(
   x,
   y,
   values = null,
-  { backend = 'auto', categories = null, ncat = 0, capacity = 0, origin = null } = {},
+  { backend = 'auto', categories = null, ncat = 0, capacity = 0, origin = null, coordinates = 'cartesian' } = {},
 ) {
   if (x.length !== y.length) throw new Error('x and y must have the same length');
   if (values && values.length !== x.length) throw new Error('values must match x in length');
@@ -1915,6 +1955,12 @@ export async function upload(
   }
   const impl = await resolveBackend(backend);
   checkCategories(categories, x.length, ncat, 'x');
+  if (coordinates !== 'cartesian') {
+    if (coordinates !== 'lnglat' && coordinates !== 'mercator') throw new Error(`unknown coordinates '${coordinates}'`);
+    if (!impl.uploadGeo) throw new NotSupportedError('map coordinates', backend);
+    const [ox, oy] = origin ?? [0, 0];
+    return impl.uploadGeo(x, y, values, ox, oy, categories, ncat, capacity, coordinates);
+  }
   const [ox, oy] = origin != null ? origin : finiteMins(x, y);
   if (impl.uploadColumns) return impl.uploadColumns(x, y, values, ox, oy, categories, ncat, capacity);
   // Only backends that read them get the float32 residuals of the offsets.
@@ -1947,12 +1993,13 @@ export async function upload(
  * @param {number} [columns.ncat]
  * @param {BackendName} [columns.backend='auto']
  * @param {number} [columns.capacity=0]
+ * @param {Coordinates} [columns.coordinates='cartesian']
  * @param {[number, number] | null} [columns.origin]
  * @returns {Promise<Points>}
  */
 export async function uploadArrow(
   source,
-  { x, y, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null },
+  { x, y, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null, coordinates = 'cartesian' },
 ) {
   const table = source instanceof ArrowTable ? source : readArrow(source);
   const v = values == null ? null : table.column(values);
@@ -1975,6 +2022,7 @@ export async function uploadArrow(
     backend,
     categories: codes,
     ncat: ncat ?? 0,
+    coordinates,
     capacity,
     origin,
   });
@@ -2043,11 +2091,21 @@ export class Canvas {
    * @param {number} [options.height=600] Grid height in pixels.
    * @param {Range} [options.xRange] View x range; defaults to the data extent (CPU points only).
    * @param {Range} [options.yRange] View y range; defaults to the data extent (CPU points only).
+   * @param {Coordinates} [options.rangeCoordinates='mercator'] Units of `xRange` and `yRange`:
+   *   'lnglat' gives them in degrees, projected to Web Mercator metres (latitudes clamped to
+   *   the square).
    * @param {BackendName} [options.backend='auto'] Backend for arrays passed to points().
    * @param {number} [options.memoryLimit] Cap in bytes on a count_cat aggregate
    *   (default {@link DEFAULT_MEMORY_LIMIT}).
    */
-  constructor({ width = 600, height = 600, xRange, yRange, backend = 'auto', memoryLimit = DEFAULT_MEMORY_LIMIT } = {}) {
+  constructor({ width = 600, height = 600, xRange, yRange, backend = 'auto', memoryLimit = DEFAULT_MEMORY_LIMIT, rangeCoordinates = 'mercator' } = {}) {
+    if (!['cartesian', 'mercator', 'lnglat'].includes(rangeCoordinates)) {
+      throw new Error(`rangeCoordinates must be 'cartesian', 'mercator' or 'lnglat', got '${rangeCoordinates}'`);
+    }
+    if (rangeCoordinates === 'lnglat' && (!xRange || !yRange)) {
+      throw new Error("rangeCoordinates 'lnglat' needs both xRange and yRange");
+    }
+    if (xRange && yRange) [xRange, yRange] = projectRanges(rangeCoordinates, xRange, yRange);
     if (!(width > 0 && height > 0)) throw new Error('width and height must be positive');
     /** @type {number} */
     this.width = width | 0;
@@ -2083,6 +2141,7 @@ export class Canvas {
    * @param {NumericArray | null} [y]
    * @param {object} [options]
    * @param {Reduction} [options.agg='count']
+   * @param {Coordinates} [options.coordinates='cartesian'] Input units for non-resident columns.
    * @param {NumericArray | null} [options.values] Needed by sum, mean, min and max.
    * @param {boolean} [options.keepOnGpu=false]
    * @param {CategoryCodes | null} [options.categories] Needed by count_cat and color_sum.
@@ -2104,6 +2163,7 @@ export class Canvas {
     y,
     {
       agg = 'count',
+      coordinates = 'cartesian',
       values = null,
       keepOnGpu = false,
       categories = null,
@@ -2132,7 +2192,7 @@ export class Canvas {
     const byCat = cat || colorSum || summary || MIXING_REDUCTIONS.includes(agg);
     if (!resident && agg !== 'count' && !byCat && !values) throw new Error(`agg '${agg}' needs values`);
     if (!resident && byCat && !categories) throw new Error(`agg '${agg}' needs categories`);
-    const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat });
+    const pts = resident ? x : await upload(x, y, values, { backend: this.backend, categories, ncat, coordinates });
     try {
       // Backends without entropy and purity (the frozen JS CPU loop) reduce a count_cat
       // aggregate here instead.
@@ -2274,8 +2334,9 @@ function aggregateCpu(pts, width, height, xRange, yRange, agg, opts = {}) {
   const view = relativeView(pts, xRange, yRange, width, height);
   const { x, y, values, n } = pts;
   const ncell = width * height;
-  // Same float32 arithmetic as the shader so both backends agree cell for cell.
-  const f = Math.fround;
+  // Same float32 arithmetic as the shader so both backends agree cell for cell; map
+  // coordinates are float64 metres and bin in float64.
+  const f = pts.coordinates === 'cartesian' ? Math.fround : (v) => v;
   const xlo = f(view.xlo);
   const xhi = f(view.xhi);
   const ylo = f(view.ylo);

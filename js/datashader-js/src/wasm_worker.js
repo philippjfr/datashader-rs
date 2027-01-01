@@ -94,8 +94,8 @@ const ops = {
     return wasm[name](algorithm, x, y, nOut, xMin, xMax, neighbors, minmaxRatio);
   },
 
-  upload({ h, capacity, hasValues, ncat, ox, oy, cols }) {
-    const pts = new wasm.Points(capacity, 'float32', hasValues, ncat);
+  upload({ h, capacity, hasValues, ncat, ox, oy, coordinates, cols }) {
+    const pts = new wasm.Points(capacity, coordinates === 'cartesian' ? 'float32' : 'float64', hasValues, ncat, coordinates);
     pts.originX = ox;
     pts.originY = oy;
     const s = { pts };

@@ -15,6 +15,7 @@ screenshots/
 examples/bokeh/demo.html
 examples/holoviews/points.html
 examples/holoviews/labels.html
+examples/holoviews/tiles.html
 python/datashader-bokeh/extension/.bokeh
 *_results.json
 *_results.jsonl

@@ -206,7 +206,7 @@ def direct_image(page, backend, info, opts, agg="count"):
     return page.evaluate(
         """async ([backend, info, opts, agg]) => {
           const {x, y} = T.layerModule.projectLngLat(D.lng, D.lat);
-          const pts = await ds.upload(x, y, D.v, {backend, categories: D.cat, ncat: 3});
+          const pts = await ds.upload(x, y, D.v, {backend, categories: D.cat, ncat: 3, coordinates: 'mercator'});
           const cvs = new ds.Canvas({width: info.width, height: info.height, xRange: info.xRange, yRange: info.yRange, backend});
           const gpu = pts.backend === 'webgpu';
           const a = await cvs.points(pts, null, {agg, keepOnGpu: gpu, colorKey: opts.colorKey});
@@ -999,8 +999,7 @@ def python_server(page, points):
     rs = _import_datashader_rs()
     from datashader_rs.server import AggregationService
 
-    x, y = lnglat_to_meters(points["lng"], points["lat"])
-    svc = AggregationService(x, y, {"v": points["v"]}, origin="min")
+    svc = AggregationService(points["lng"], points["lat"], {"v": points["v"]}, coordinates="lnglat")
     state = {"sel": None}
 
     def answer(kind, req):
@@ -1015,7 +1014,7 @@ def python_server(page, points):
             state["sel"] = None
             return {"count": 0}
         found = svc.select(geometry).to_bools()
-        cur = state["sel"].to_bools() if state["sel"] is not None else np.zeros(len(x), bool)
+        cur = state["sel"].to_bools() if state["sel"] is not None else np.zeros(len(svc), bool)
         out = {
             "replace": found,
             "append": cur | found,
@@ -1040,7 +1039,7 @@ def python_server(page, points):
 
 
 def test_python_server_matches_client(page, points, python_server):
-    """AggregationService (origin 'min', as the browser bins) answers the layer's requests with
+    """AggregationService (projecting longitude and latitude, as the layer does) answers the layer's requests with
     the frames the layer computes itself, and selects the rows numpy finds."""
     make_deck(page, "{backend: 'cpu', cmap: 'fire'}")
     client = page.evaluate("() => Array.from(T.readFrameImage(dk).data)")

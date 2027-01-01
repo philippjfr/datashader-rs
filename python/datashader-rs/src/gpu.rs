@@ -74,6 +74,7 @@ fn with_timings<'py>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upload<'py, T: Float + numpy::Element>(
     py: Python<'py>,
     ctx: &Context,
@@ -82,6 +83,7 @@ fn upload<'py, T: Float + numpy::Element>(
     values: Option<&Bound<'py, PyAny>>,
     codes: Option<&[i32]>,
     origin: Option<(f64, f64)>,
+    coordinates: &str,
 ) -> PyResult<datashader_wgpu::Points> {
     let x = x.extract::<PyReadonlyArray1<'py, T>>()?;
     let y = y.extract::<PyReadonlyArray1<'py, T>>()?;
@@ -91,7 +93,15 @@ fn upload<'py, T: Float + numpy::Element>(
     let (xs, ys) = (x.as_slice()?, y.as_slice()?);
     let vs = v.as_ref().map(|v| v.as_slice()).transpose()?;
     py.detach(|| {
-        let pts = datashader_wgpu::Points::with_origin(ctx, xs, ys, vs, origin)?;
+        // Parsed first so that an unknown name is rejected whatever it would have matched.
+        let projection: datashader_core::Projection = coordinates.parse()?;
+        let pts = match (projection, coordinates) {
+            (datashader_core::Projection::WebMercator, _) => {
+                datashader_wgpu::Points::from_lnglat(ctx, xs, ys, vs, origin)?
+            }
+            (_, "mercator") => datashader_wgpu::Points::from_mercator(ctx, xs, ys, vs, origin)?,
+            _ => datashader_wgpu::Points::with_origin(ctx, xs, ys, vs, origin)?,
+        };
         match codes {
             Some(c) => pts.with_codes(ctx, c),
             None => Ok(pts),
@@ -152,7 +162,7 @@ fn filter(mask: Option<&datashader_wgpu::Mask>, unselected: bool) -> datashader_
 #[pymethods]
 impl Points {
     #[new]
-    #[pyo3(signature = (x, y, values=None, codes=None, origin=None))]
+    #[pyo3(signature = (x, y, values=None, codes=None, origin=None, *, coordinates="cartesian"))]
     fn new<'py>(
         py: Python<'py>,
         x: &Bound<'py, PyAny>,
@@ -160,14 +170,15 @@ impl Points {
         values: Option<&Bound<'py, PyAny>>,
         codes: Option<PyReadonlyArray1<'py, i32>>,
         origin: Option<(f64, f64)>,
+        coordinates: &str,
     ) -> PyResult<Self> {
         let ctx = context(py)?;
         let cs = codes.as_ref().map(|c| c.as_slice()).transpose()?;
         let t = Instant::now();
         let inner = if x.extract::<PyReadonlyArray1<'py, f32>>().is_ok() {
-            upload::<f32>(py, &ctx, x, y, values, cs, origin)?
+            upload::<f32>(py, &ctx, x, y, values, cs, origin, coordinates)?
         } else if x.extract::<PyReadonlyArray1<'py, f64>>().is_ok() {
-            upload::<f64>(py, &ctx, x, y, values, cs, origin)?
+            upload::<f64>(py, &ctx, x, y, values, cs, origin, coordinates)?
         } else {
             return Err(PyTypeError::new_err(
                 "x must be a contiguous 1D float32 or float64 array",
@@ -230,7 +241,7 @@ impl Points {
     /// is written to a mask kept on the GPU; the points are not uploaded again.
     #[pyo3(signature = (
         x_range, y_range, width, height, reduction="count", timings=false,
-        selection=None, unselected=false,
+        selection=None, unselected=false, range_coordinates="mercator",
     ))]
     #[allow(clippy::too_many_arguments)]
     fn aggregate<'py>(
@@ -244,8 +255,11 @@ impl Points {
         timings: bool,
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
+        range_coordinates: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let red = crate::reduction(reduction)?;
+        let (x_range, y_range) =
+            crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
         let (grid, report) = py
@@ -266,6 +280,7 @@ impl Points {
     /// the rows as in `aggregate`.
     #[pyo3(signature = (
         ncat, x_range, y_range, width, height, timings=false, selection=None, unselected=false,
+        range_coordinates="mercator",
     ))]
     #[allow(clippy::too_many_arguments)]
     fn count_cat<'py>(
@@ -279,7 +294,10 @@ impl Points {
         timings: bool,
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
+        range_coordinates: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let (x_range, y_range) =
+            crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
         let (grid, report) = py
@@ -299,7 +317,10 @@ impl Points {
     /// counts stay on the GPU and two or three words a pixel come back. The predominance
     /// planes equal the CPU's; the entropy is computed in float32, so it can differ by one
     /// step of 4095.
-    #[pyo3(signature = (ncat, x_range, y_range, width, height, kind="predominance", timings=false))]
+    #[pyo3(signature = (
+        ncat, x_range, y_range, width, height, kind="predominance", timings=false,
+        range_coordinates="mercator",
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn summary<'py>(
         &self,
@@ -311,8 +332,11 @@ impl Points {
         height: usize,
         kind: &str,
         timings: bool,
+        range_coordinates: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let kind = crate::summary_kind(kind)?;
+        let (x_range, y_range) =
+            crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let (data, report) = py
             .detach(|| datashader_wgpu::summary(&self.ctx, &self.inner, ncat, &canvas, kind))
@@ -330,7 +354,7 @@ impl Points {
     /// `aggregate`.
     #[pyo3(signature = (
         ncat, x_range, y_range, width, height, measure, timings=false, selection=None,
-        unselected=false,
+        unselected=false, range_coordinates="mercator",
     ))]
     #[allow(clippy::too_many_arguments)]
     fn mixing<'py>(
@@ -345,8 +369,11 @@ impl Points {
         timings: bool,
         selection: Option<PyRef<'py, Selection>>,
         unselected: bool,
+        range_coordinates: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let m = crate::mixing_measure(measure)?;
+        let (x_range, y_range) =
+            crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = selection.as_deref();
         let (grid, report) = py
@@ -405,7 +432,9 @@ impl Points {
     /// Counts every point by whether `selection` selects it: a `(height, width, 2)` uint32
     /// grid of `[unselected, selected]` counts, like `datashader_rs.count_split`, for drawing
     /// the selection over a dimmed base from one aggregate. The points need no codes.
-    #[pyo3(signature = (selection, x_range, y_range, width, height, timings=false))]
+    #[pyo3(signature = (
+        selection, x_range, y_range, width, height, timings=false, range_coordinates="mercator",
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn count_split<'py>(
         &self,
@@ -416,7 +445,10 @@ impl Points {
         width: usize,
         height: usize,
         timings: bool,
+        range_coordinates: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let (x_range, y_range) =
+            crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
         let canvas = canvas(x_range, y_range, width, height)?;
         let sel = &*selection;
         let (grid, report) = py
@@ -435,7 +467,7 @@ impl Points {
 
 /// Upload, aggregate and drop the points in one call. See `Points.aggregate`.
 #[pyfunction]
-#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, timings=false))]
+#[pyo3(signature = (x, y, x_range, y_range, width, height, reduction, values=None, timings=false, coordinates="cartesian"))]
 #[allow(clippy::too_many_arguments)]
 fn points_aggregate<'py>(
     py: Python<'py>,
@@ -448,12 +480,13 @@ fn points_aggregate<'py>(
     reduction: &str,
     values: Option<&Bound<'py, PyAny>>,
     timings: bool,
+    coordinates: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     // Validate the view before paying for the upload.
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, values, None, None)?;
+    let pts = Points::new(py, x, y, values, None, None, coordinates)?;
     let out = pts.aggregate(
-        py, x_range, y_range, width, height, reduction, timings, None, false,
+        py, x_range, y_range, width, height, reduction, timings, None, false, "mercator",
     )?;
     if !timings {
         return Ok(out);
@@ -465,7 +498,10 @@ fn points_aggregate<'py>(
 
 /// Upload and count per category in one call. See `Points.count_cat`.
 #[pyfunction]
-#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height))]
+#[pyo3(signature = (
+    x, y, codes, ncat, x_range, y_range, width, height, *, coordinates="cartesian",
+    range_coordinates="mercator",
+))]
 #[allow(clippy::too_many_arguments)]
 fn points_count_cat<'py>(
     py: Python<'py>,
@@ -477,17 +513,24 @@ fn points_count_cat<'py>(
     y_range: (f64, f64),
     width: usize,
     height: usize,
+    coordinates: &str,
+    range_coordinates: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let (x_range, y_range) =
+        crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, None, Some(codes), None)?;
+    let pts = Points::new(py, x, y, None, Some(codes), None, coordinates)?;
     pts.count_cat(
-        py, ncat, x_range, y_range, width, height, false, None, false,
+        py, ncat, x_range, y_range, width, height, false, None, false, "mercator",
     )
 }
 
 /// Upload and compute a mixing measure in one call. See `Points.mixing`.
 #[pyfunction]
-#[pyo3(signature = (x, y, codes, ncat, x_range, y_range, width, height, measure))]
+#[pyo3(signature = (
+    x, y, codes, ncat, x_range, y_range, width, height, measure, *, coordinates="cartesian",
+    range_coordinates="mercator",
+))]
 #[allow(clippy::too_many_arguments)]
 fn points_mixing<'py>(
     py: Python<'py>,
@@ -500,12 +543,16 @@ fn points_mixing<'py>(
     width: usize,
     height: usize,
     measure: &str,
+    coordinates: &str,
+    range_coordinates: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     crate::mixing_measure(measure)?;
+    let (x_range, y_range) =
+        crate::projection::_project_ranges(x_range, y_range, range_coordinates)?;
     canvas(x_range, y_range, width, height)?;
-    let pts = Points::new(py, x, y, None, Some(codes), None)?;
+    let pts = Points::new(py, x, y, None, Some(codes), None, coordinates)?;
     pts.mixing(
-        py, ncat, x_range, y_range, width, height, measure, false, None, false,
+        py, ncat, x_range, y_range, width, height, measure, false, None, false, "mercator",
     )
 }
 

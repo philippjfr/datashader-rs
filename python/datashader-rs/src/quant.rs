@@ -20,6 +20,33 @@ use crate::{grid_to_numpy, reduction, value_error};
 #[pyclass(module = "datashader_rs", frozen)]
 pub struct Quantized(CoreQuantized);
 
+type Tile<'py> = (u32, u32, Bound<'py, PyArray1<usize>>, Quantized);
+
+/// Pack projected float64 metres as (column, row, source rows, Quantized) per occupied tile.
+#[pyfunction]
+pub fn quantize_mercator<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray1<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    zoom: u32,
+) -> PyResult<Vec<Tile<'py>>> {
+    let (x, y) = (x.as_slice()?, y.as_slice()?);
+    let tiles = py
+        .detach(|| quant::quantize_mercator(x, y, zoom))
+        .map_err(value_error)?;
+    Ok(tiles
+        .into_iter()
+        .map(|t| {
+            (
+                t.column,
+                t.row,
+                PyArray1::from_vec(py, t.rows),
+                Quantized(t.points),
+            )
+        })
+        .collect())
+}
+
 fn view(
     q: &CoreQuantized,
     x_range: (f64, f64),

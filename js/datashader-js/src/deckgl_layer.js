@@ -14,10 +14,9 @@ import { FrameEngine, RENDER_DEFAULTS, StaleError, selectRows, combineSelections
 
 export { RENDER_DEFAULTS, selectRows, combineSelections };
 
-const EARTH_RADIUS = 6378137;
-const ORIGIN_SHIFT = Math.PI * EARTH_RADIUS;
-// The latitude where Web Mercator is square; deck.gl's maps stop there.
-const MAX_LATITUDE = 85.051129;
+import { MAX_LATITUDE, lngLatToMeters, metersToLngLat } from './projection.js';
+export { lngLatToMeters, metersToLngLat, projectLngLat } from './projection.js';
+
 // A pitched view's ground footprint is larger than the screen; its grid keeps the resolution at
 // the view's centre but holds at most this many times the screen's device pixels.
 const MAX_GRID_FACTOR = 4;
@@ -28,44 +27,6 @@ const LASSO_STEP_PX = 2;
 const TEXTURE_USAGE = 0x04 | 0x02; // luma.gl Texture.SAMPLE | Texture.COPY_DST
 const GESTURE_FILL = [128, 128, 128, 64];
 const GESTURE_LINE = [32, 32, 32, 220];
-
-/**
- * Web Mercator metres (EPSG:3857) of a longitude and latitude, by the formula of datashader's
- * `datashader.utils.lnglat_to_meters`, with its operations in the same order.
- * @param {number} lng
- * @param {number} lat
- * @returns {[number, number]}
- */
-export function lngLatToMeters(lng, lat) {
-  return [(lng * ORIGIN_SHIFT) / 180, (Math.log(Math.tan(((90 + lat) * Math.PI) / 360)) * ORIGIN_SHIFT) / Math.PI];
-}
-
-/**
- * Longitude and latitude of Web Mercator metres.
- * @param {number} x
- * @param {number} y
- * @returns {[number, number]}
- */
-export function metersToLngLat(x, y) {
-  return [(x / ORIGIN_SHIFT) * 180, ((2 * Math.atan(Math.exp(y / EARTH_RADIUS)) - Math.PI / 2) * 180) / Math.PI];
-}
-
-/**
- * Projects longitude and latitude columns to Web Mercator metres.
- * @param {ArrayLike<number>} lng
- * @param {ArrayLike<number>} lat
- * @returns {{x: Float64Array, y: Float64Array}}
- */
-export function projectLngLat(lng, lat) {
-  const n = lng.length;
-  const x = new Float64Array(n);
-  const y = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    x[i] = (lng[i] * ORIGIN_SHIFT) / 180;
-    y[i] = (Math.log(Math.tan(((90 + lat[i]) * Math.PI) / 360)) * ORIGIN_SHIFT) / Math.PI;
-  }
-  return { x, y };
-}
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const NARROW_INT_ARRAYS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array];
@@ -447,11 +408,8 @@ export function createDatashaderLayer(deck) {
       if (cats != null && !(cats.ncat >= 1 && cats.ncat <= MAX_CATEGORIES)) {
         throw new Error(`DatashaderLayer: ncat must be between 1 and ${MAX_CATEGORIES}, got ${cats.ncat}`);
       }
-      let xs = x, ys = y;
-      if (props.coordinates === 'lnglat') ({ x: xs, y: ys } = projectLngLat(x, y));
       this.state.engine.setData({
-        x: xs,
-        y: ys,
+        x, y, coordinates: props.coordinates,
         values: values ?? null,
         categories: cats?.codes ?? null,
         ncat: cats?.ncat ?? 0,

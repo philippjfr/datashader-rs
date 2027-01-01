@@ -34,12 +34,14 @@ Results are row-major JavaScript typed arrays of `height * width` cells with row
 
 ### Points
 
-`new Points(length, dtype = 'float32', hasValues = false, ncat = 0)` allocates the columns; all coordinates start as NaN, so unwritten points are dropped.
+`new Points(length, dtype = 'float32', hasValues = false, ncat = 0, coordinates = 'cartesian')` allocates the columns; all coordinates start as NaN, so unwritten points are dropped.
 
 - `'float32'` halves the memory. Coordinates are stored as `value - origin`, subtracted in float64, which keeps their resolution for data far from zero (timestamps, projected coordinates). Range bounds are rounded to float32 the same way, so points on a bound stay inside. Set `originX`/`originY` before writing, usually to the data minimum.
 - `'float64'` stores coordinates and values as given and matches datashader on float64 data bit for bit (sums and means up to summation order).
 - `hasValues` adds the values column needed by `sum`, `mean`, `min` and `max`. With values, `count` counts only the points whose value is not NaN, like `ds.count('v')`.
 - `ncat > 0` adds an `Int32Array` of category codes for `count_cat`; codes outside `[0, ncat)` are skipped.
+
+- `coordinates` (the fifth argument) is `'cartesian'` by default, `'mercator'` for Web Mercator metres or `'lnglat'` for longitude and latitude in degrees, which `setX` and `setY` project to metres with datashader's `lnglat_to_meters` formula. Both need, and default to, `'float64'`, so street-level views bin exactly. Ranges stay metres; `projectRanges('lnglat', x0, x1, y0, y1)` converts ranges in degrees.
 
 `setX(src, start = 0)`, `setY`, `setValues` and `setCategories` copy into the columns from index `start`, so large inputs can be written in chunks. `x()`, `y()`, `values()` and `categories()` return live views into WASM memory for writing without a temporary copy. A view is detached when WASM memory grows, which any allocation can trigger, so take it right before writing and don't keep it:
 

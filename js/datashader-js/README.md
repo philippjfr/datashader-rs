@@ -61,6 +61,8 @@ gpuAgg.destroy();
 - `capabilities({bandwidthUrl})` reports what this browser can aggregate locally, as versioned JSON for a server to decide where aggregation runs: the WebGPU adapter, its features and limits (without creating a device), `deviceMemory`, the JS heap limit, cores, WASM SIMD and threads, the registered backends, `navigator.connection` hints and a bandwidth estimate. The estimate times a fetch of `bandwidthUrl` when given (or `measureBandwidth(url)` directly), else the page's own larger downloads from resource timing.
 - `gpuInfo()` reports the WebGPU adapter and limits, or null. `onDeviceLost(fn)` is called when the GPU device is lost (GPU reset, driver crash). Operations in flight reject with `DeviceLostError`; the next call creates a new device, but resident points and GPU aggregates must be recreated. `shadeToCanvas` rejects with `GpuValidationError` when the device is alive but cannot draw on the canvas; drawing again fails the same way, so switch to `fallbackBackend()`.
 
+- Longitude and latitude: `upload(lng, lat, values, {coordinates: 'lnglat'})` (or `uploadArrow`) projects them to Web Mercator metres once, with datashader's `lnglat_to_meters` formula in float64, and keeps them precise enough for street-level zooms on every backend (float64 on the CPU, WASM and worker backends, float32 offsets with their residuals on WebGPU). `coordinates: 'mercator'` takes metres. Ranges are metres, or degrees with `new Canvas({rangeCoordinates: 'lnglat', ...})`. `projectLngLat`, `projectRanges`, `lngLatToMeters` and `metersToLngLat` are exported; `DatashaderLayer` uses the same projection.
+
 The generated declarations (`src/*.d.ts`) document every option.
 
 ### Zoomable histograms
@@ -203,7 +205,7 @@ new DatashaderLayer({
 });
 ```
 
-Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms, answers to older requests are dropped, and a frame's header id must match its request. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`.
+Requests carry the view's ranges in Web Mercator metres, its size in device pixels and the shading's `agg`, `values` and `category`, in the fields `datashader_rs.server.AggregationService.handle` takes; requests are debounced by 50 ms, answers to older requests are dropped, and a frame's header id must match its request. A selection request is `{id, geometry, mode}` with the geometry in metres, in the format `AggregationService.select` takes. While a selection is drawn, aggregate requests ask for the `'selected'` or `'unselected'` rows of the source's current selection, which the server answers with `handle(req, mask=...)`. `AggregationService(lng, lat, columns, coordinates="lnglat")` projects the points the way the layer does, so its frames match the layer's own.
 
 ### With your own deck.gl: CDN bundles and layer modules
 

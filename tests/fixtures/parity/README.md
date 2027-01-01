@@ -50,6 +50,21 @@ The JS CPU backend derives them from `count_cat`; the CUDA prototype has no mixi
 | datashader.js CPU, WASM and WebGPU in Chromium | `js/datashader-js/tests/test_parity_suite.py` | float32 |
 | datashader-bokeh server vs client (WASM, JS CPU, WebGPU) | `python/datashader-bokeh/tests/test_parity.py` | cell-for-cell aggregate and pixel equality on WASM/JS CPU; WebGPU within `WEBGPU_EDGE_CELLS` / `WEBGPU_SHADE_LEVELS` |
 
+## Longitude and latitude
+
+`geo/manifest.json` has the layout of `manifest.json` (file paths relative to this directory), with `x` and `y` in degrees. Three datasets span the globe: uniform points (some beyond 85.0511 degrees of latitude, and the two poles), a city cluster around Berlin and a street cluster around Midtown Manhattan with a core a few metres wide. Each is viewed over the slippy tiles holding its centre (zooms 0 and 3, 11 and 13, 18 and 20) and over a box given in degrees, on a 48 by 40 canvas with count, sum and mean. A case's `x_range` and `y_range` are in `range_coordinates` (`mercator` or `lnglat`) and `mercator` holds them in metres, latitudes clamped to the Web Mercator square. The one expectation, `float64`, is datashader on `datashader.utils.lnglat_to_meters` of the points over the metre ranges. Points within 1e-3 pixels of any pixel edge of any view, the range bounds included, are dropped. `float32_offset_cells_differ` counts the cells that float32 offsets from one origin per dataset (what cartesian uploads store) get wrong; the generator requires it to be positive for every city and street view, so the cases show the precision that map coordinates keep.
+
+| Backend | Test |
+| --- | --- |
+| datashader-core, every strategy, serial and parallel | `parity_suite.rs::geo_matches_datashader_lnglat_to_meters` |
+| Native wgpu host | `crates/datashader-wgpu/tests/parity_suite.rs` |
+| PyO3 module, server, Parquet, `register(lnglat=...)` and `datashader_rs.gpu` | `python/datashader-rs/tests/test_geo.py` |
+| datashader-wasm in Node | `crates/datashader-wasm/tests/node/parity_suite.test.mjs` |
+| datashader.js CPU in Node | `js/datashader-js/tests/node/parity_suite.test.mjs` |
+| datashader.js CPU, WASM, worker and WebGPU in Chromium | `js/datashader-js/tests/test_parity_suite.py::test_geo_parity_suite` |
+
+`--part geo` limits the generator and `--check` to these cases.
+
 `parity.mjs` (Node and browser) and `parity.rs` (included with `#[path]`) load the committed
 fixtures and compare results; `parity.py` generates the shared Bokeh parity datasets and
 checks their pinned SHA-256 digests (and `parity.mjs` checks every manifest sha256).
