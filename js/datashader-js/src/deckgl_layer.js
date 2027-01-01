@@ -9,13 +9,14 @@
 // those bounds, so pitch, bearing and basemap interleaving behave like any other deck.gl layer.
 // The previous image stays up, on the ground where it was computed, until the next one is ready.
 
-import { MAX_CATEGORIES, Points } from './datashader.js';
+import { MAX_CATEGORIES, Points, shade } from './datashader.js';
 import { FrameEngine, RENDER_DEFAULTS, StaleError, selectRows, combineSelections, parseHexRgb } from './frame_engine.js';
 
 export { RENDER_DEFAULTS, selectRows, combineSelections };
 
 import { MAX_LATITUDE, lngLatToMeters, metersToLngLat } from './projection.js';
 export { lngLatToMeters, metersToLngLat, projectLngLat } from './projection.js';
+import { TileEngine, WORLD, mapGrid, tileBounds, tileZoom, visibleTiles } from './tiles.js';
 
 // A pitched view's ground footprint is larger than the screen; its grid keeps the resolution at
 // the view's centre but holds at most this many times the screen's device pixels.
@@ -26,6 +27,10 @@ const DRAG_THRESHOLD_PX = 4;
 const LASSO_STEP_PX = 2;
 const TEXTURE_USAGE = 0x04 | 0x02; // luma.gl Texture.SAMPLE | Texture.COPY_DST
 const GESTURE_FILL = [128, 128, 128, 64];
+// Most tiles requested for one view (a pitched view can see far more).
+const MAX_TILES = 192;
+// Cached ancestors drawn under a tile still loading are at most this many zooms up.
+const PLACEHOLDER_ZOOMS = 6;
 const GESTURE_LINE = [32, 32, 32, 220];
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -151,6 +156,11 @@ const TRACK_HOVER_PX = 5;
  * @property {(request: AggregateRequest) => Promise<ArrayBuffer | ArrayBufferView>} request
  * @property {(request: SelectionRequest) => Promise<ArrayBuffer | ArrayBufferView |
  *   {count: number, selection?: ArrayBuffer | ArrayBufferView | null}>} [select]
+ * @property {(request: {level: number, agg: string, values: string | null,
+ *   time_window?: any[], time_unit?: string}) => Promise<import('./tiles.js').Normalization>} [normalization]
+ *   For `tileMode`: the normalization of a grid level, as
+ *   `datashader_rs.AggregationService.normalization(request).to_dict()` returns it. Tile requests
+ *   carry `tile: [z, x, y]`, `tile_size` and `tile_margin` instead of ranges and a size.
  */
 
 /**
@@ -252,6 +262,17 @@ const TRACK_HOVER_PX = 5;
  * @property {number | null} [max_server_pixels=4000000]
  * @property {number | null} [max_server_bytes=67108864]
  * @property {number | null} [server_color_sum_categories=8]
+ * @property {boolean} [alignToMap=true] On a flat (unpitched, unrotated) map, snap the
+ *   aggregate to the map's pixel grid: the ranges widen to the edges of the tile pixels of the
+ *   zoom closest to the view's device-pixel resolution, so each cell is one tile pixel (one
+ *   device pixel at integer zoom) and lines up with raster basemap tiles.
+ * @property {boolean} [tileMode=false] On a map, draw XYZ tiles instead of one image of the
+ *   view: each tile is aggregated (or asked of the aggregateSource), shaded with the
+ *   normalization of its zoom, so that tiles agree at their seams, and cached; panning and
+ *   zooming back draw cached tiles without aggregating again. Draws count, sum, mean, min, max
+ *   and count_cat of points (not tracks), without selections or dynspread (spread applies).
+ * @property {256 | 512 | null} [tileSize=null] Tile size in pixels; null picks 512 at a
+ *   device-pixel ratio of 1.5 or more, 256 otherwise.
  * @property {AggregateSource | null} [aggregateSource=null]
  * @property {'box' | 'lasso' | null} [selectionTool=null]
  * @property {SelectMode} [selectionMode='replace']
@@ -277,6 +298,9 @@ const defaultProps = {
   maxGap: null,
   maxJump: null,
   trackDensity: 'segments',
+  alignToMap: true,
+  tileMode: false,
+  tileSize: null,
   ...RENDER_DEFAULTS,
   aggregateSource: null,
   selectionTool: null,
@@ -404,8 +428,15 @@ export function createDatashaderLayer(deck) {
       } catch (e) {
         this._onError(e);
       }
-      const view = this._view();
-      if (view != null) engine.setView(view);
+      const tiles = this._tilesWanted();
+      engine.setPaused(tiles);
+      if (tiles) {
+        this._updateTiles();
+      } else {
+        this._dropTiles();
+        const view = this._view();
+        if (view != null) engine.setView(view);
+      }
       this._updateGestures();
       // A geometry or null applies when it differs from the last one passed; undefined leaves the
       // selection to the tools and methods, so passing null again later clears again.
@@ -422,6 +453,7 @@ export function createDatashaderLayer(deck) {
     finalizeState(context) {
       const { engine, frame, retired, gestures } = this.state;
       gestures?.detach();
+      this._dropTiles();
       engine.destroy();
       for (const l of frame?.layers ?? []) if (l.image != null) this._release(l.image);
       for (const t of retired) this._release(t);
@@ -523,6 +555,12 @@ export function createDatashaderLayer(deck) {
       if (!(xRange[1] > xRange[0] && yRange[1] > yRange[0])) return null;
       w = Math.round(w);
       h = Math.round(h);
+      if (viewport.isGeospatial && this.props.alignToMap && !(viewport.pitch > 0) && !viewport.bearing && w > 0 && h > 0) {
+        const g = mapGrid(xRange, yRange, w, h);
+        if (g.width * g.height <= MAX_GRID_FACTOR * screen) {
+          ({ xRange, yRange, width: w, height: h } = g);
+        }
+      }
       if (w * h > MAX_GRID_FACTOR * screen) {
         const k = Math.sqrt((MAX_GRID_FACTOR * screen) / (w * h));
         w = Math.floor(w * k);
@@ -530,6 +568,129 @@ export function createDatashaderLayer(deck) {
       }
       const width = clamp(w, 1, maxDim), height = clamp(h, 1, maxDim);
       return { xRange, yRange, width, height };
+    }
+
+    // ---------------------------------------------------------------- tiles
+
+    /** @private */
+    _tilesWanted() {
+      const { viewport } = this.context;
+      if (!this.props.tileMode || !viewport?.isGeospatial || this.props.coordinates === 'cartesian') return false;
+      const problem = this.state.engine.tileProblem();
+      if (problem != null) {
+        if (this.state.tileWarned !== problem) {
+          this.state.tileWarned = problem;
+          console.warn(`DatashaderLayer: ${problem}; drawing the view instead`);
+        }
+        return false;
+      }
+      return true;
+    }
+
+    /** @private */
+    _dpr() {
+      const { device } = this.context;
+      return device?.canvasContext?.cssToDeviceRatio?.() ?? globalThis.devicePixelRatio ?? 1;
+    }
+
+    /** @private */
+    _tileSize() {
+      const size = this.props.tileSize ?? (this._dpr() >= 1.5 ? 512 : 256);
+      if (size !== 256 && size !== 512) throw new Error(`DatashaderLayer: tileSize must be 256 or 512, got ${size}`);
+      return size;
+    }
+
+    /** @private */
+    _tileStyle() {
+      const o = this.state.engine.shadeOptions();
+      // dynspread picks its radius per image, which tiles cannot share.
+      const spread = o.spread?.mode === 'spread' ? o.spread : null;
+      return { ...o, spread, colorBaseline: o.colorBaseline ?? 0 };
+    }
+
+    /** @private */
+    _updateTiles() {
+      const { engine } = this.state;
+      const size = this._tileSize();
+      let tiles = this.state.tiles;
+      if (tiles == null || tiles.size !== size) {
+        this._dropTiles();
+        const layer = () => /** @type {DatashaderLayer} */ (this.getCurrentLayer() ?? this);
+        const te = new TileEngine({
+          tileSize: size,
+          render: (tile) => engine.tileAggregate(tile, size),
+          normalize: (level) => engine.tileNormalization(level),
+          shade,
+          present: (img) => layer()._present(img, img.width, img.height),
+          // A texture the current sublayers may still draw goes with the next update.
+          release: (texture) => layer().state.retired.push(texture),
+          onTile: () => {
+            const l = layer();
+            if (l.state.tiles?.engine === te) l.setState({ tileTick: (l.state.tileTick ?? 0) + 1 });
+          },
+          onError: (error) => layer()._onError(error),
+        });
+        tiles = { engine: te, size, z: 0, list: [] };
+        this.state.tiles = tiles;
+        this._clearFrame();
+      }
+      const te = tiles.engine;
+      te.setKey(engine.tileKey(size));
+      te.setStyle(this._tileStyle());
+      const { viewport } = this.context;
+      if (viewport == null || !(viewport.width > 0)) return;
+      const [west, s, east, n] = viewport.getBounds();
+      const [x0, y0] = lngLatToMeters(west, clamp(s, -MAX_LATITUDE, MAX_LATITUDE));
+      const [x1, y1] = lngLatToMeters(east, clamp(n, -MAX_LATITUDE, MAX_LATITUDE));
+      if (!(x1 > x0 && y1 > y0)) return;
+      // deck.gl's zoom draws the world 512 * 2^zoom CSS pixels wide.
+      const res = WORLD / (512 * 2 ** viewport.zoom) / this._dpr();
+      const z = tileZoom(res, size);
+      tiles.z = z;
+      tiles.list = visibleTiles([x0, x1], [y0, y1], z, MAX_TILES);
+      te.request(tiles.list);
+    }
+
+    /** @private */
+    _dropTiles() {
+      const tiles = this.state.tiles;
+      if (tiles == null) return;
+      this.state.tiles = null;
+      tiles.engine.destroy();
+    }
+
+    /** @private */
+    _tileLayers() {
+      const tiles = this.state.tiles;
+      if (tiles == null) return [];
+      const te = tiles.engine;
+      const bounds = ({ z, x, y }) => {
+        const [[mx0, mx1], [my0, my1]] = tileBounds(z, x, y);
+        const [w, s] = metersToLngLat(mx0, my0), [e, n] = metersToLngLat(mx1, my1);
+        return [w, s, e, n];
+      };
+      const bitmap = (id, tile, image) => new BitmapLayer(this.getSubLayerProps({
+        id, image, bounds: bounds(tile), opacity: this.props.opacity, pickable: false,
+      }));
+      const under = new Map();
+      const over = [];
+      for (const t of tiles.list) {
+        const image = te.image(t);
+        if (image !== undefined) {
+          over.push(bitmap(`tile-${t.z}-${t.x}-${t.y}`, t, image));
+          continue;
+        }
+        for (let dz = 1; dz <= PLACEHOLDER_ZOOMS && t.z - dz >= 0; dz++) {
+          const p = { z: t.z - dz, x: Math.floor(t.x / 2 ** dz), y: Math.floor(t.y / 2 ** dz) };
+          const k = `${p.z}-${p.x}-${p.y}`;
+          if (under.has(k)) break;
+          if (te.cached(p)) {
+            under.set(k, bitmap(`under-${k}`, p, te.image(p)));
+            break;
+          }
+        }
+      }
+      return [...[...under.entries()].sort((a, b) => Number(a[0].split('-')[0]) - Number(b[0].split('-')[0])).map((e) => e[1]), ...over];
     }
 
     /** @private */
@@ -609,8 +770,8 @@ export function createDatashaderLayer(deck) {
           for (const t of retired) this._release(t);
         }, 0);
       }
-      const layers = [];
-      if (frame != null) {
+      const layers = this._tileLayers();
+      if (frame != null && this.state.tiles == null) {
         const bounds = this._bounds(frame);
         const [w, s, e, n] = bounds;
         frame.layers.forEach((l, i) => {
@@ -765,7 +926,16 @@ export function createDatashaderLayer(deck) {
      * @returns {Record<string, any>}
      */
     getStats() {
-      return { ...this.state.engine.stats, textures: this.state.textures, idle: this.state.engine.idle };
+      const tiles = this.state.tiles;
+      const stats = { ...this.state.engine.stats, textures: this.state.textures, idle: this.state.engine.idle };
+      if (tiles != null) {
+        const te = tiles.engine;
+        Object.assign(stats, {
+          idle: te.idle,
+          tiles: { zoom: tiles.z, size: tiles.size, visible: tiles.list.length, cached: te.images.size, ...te.stats, cache: { ...te.images.stats } },
+        });
+      }
+      return stats;
     }
 
     /** @private */

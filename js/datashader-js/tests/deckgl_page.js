@@ -70,6 +70,38 @@ export async function settle(dk, { n = 1, timeout = 30000 } = {}) {
   throw new Error(`no frame within ${timeout} ms: ${JSON.stringify(layerOf(dk)?.getStats())}`);
 }
 
+/** Tile mode: waits until every visible tile is drawn and nothing is in flight. */
+export async function settleTiles(dk, { timeout = 30000 } = {}) {
+  const t0 = performance.now();
+  let stable = 0;
+  while (performance.now() - t0 < timeout) {
+    await frame();
+    const stats = layerOf(dk)?.getStats();
+    const t = stats?.tiles;
+    const tiles = layerOf(dk)?.state.tiles;
+    const drawn = tiles != null && tiles.list.every((tile) => tiles.engine.cached(tile));
+    if (t != null && stats.idle && drawn && !dk.needsRedraw({ clearRedrawFlags: false })) {
+      if (++stable >= 3) {
+        await frame();
+        return stats;
+      }
+    } else {
+      stable = 0;
+    }
+  }
+  throw new Error(`tiles not drawn within ${timeout} ms: ${JSON.stringify(layerOf(dk)?.getStats())}`);
+}
+
+/** The visible tiles and the RGBA texels of each one's texture, top row first. */
+export function tileImages(dk) {
+  const { engine, list } = layerOf(dk).state.tiles;
+  return list.map((t) => {
+    const texture = engine.image(t);
+    const data = dk.device.readPixelsToArrayWebGL(texture);
+    return { ...t, width: texture.width, height: texture.height, data: Array.from(data) };
+  });
+}
+
 /** The deck.gl canvas as straight-alpha RGBA, top row first. */
 export function readCanvas(dk) {
   dk.redraw('test');
@@ -151,6 +183,10 @@ export function fakeSource({ x, y, categories = null, ncat = 0, delay = 0 }) {
     async request(req) {
       log.requests.push(req);
       if (delay) await sleep(typeof delay === 'function' ? delay(req) : delay);
+      if (req.tile != null) {
+        const g = ds.tileGrid(...req.tile, req.tile_size, req.tile_margin);
+        req = { ...req, x_range: g.xRange, y_range: g.yRange, width: g.width, height: g.height };
+      }
       let rows = null;
       if (req.selection != null && current != null) {
         const mask = req.selection === 'selected' ? current : current.clone().invert();
@@ -161,6 +197,10 @@ export function fakeSource({ x, y, categories = null, ncat = 0, delay = 0 }) {
       const cvs = new ds.Canvas({ width: req.width, height: req.height, xRange: req.x_range, yRange: req.y_range, backend: 'cpu' });
       const agg = await cvs.points(take(x), take(y), { agg: req.agg, categories: takeCats(categories), ncat, coordinates: 'mercator' });
       return encodeWire(agg, req.id);
+    },
+    async normalization(req) {
+      log.normalizations = [...(log.normalizations ?? []), req];
+      return ds.tileNormalization(x, y, null, 'count', req.level);
     },
     async select(req) {
       log.selects.push(req);
