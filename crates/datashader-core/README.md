@@ -67,6 +67,19 @@ let grid = aggregate(Reduction::Count, &x, &y, None, &Canvas::new(xr, yr, 800, 6
 `quant::quantize_mercator` quantizes projected points per slippy-map tile, each with its own origin and step.
 
 
+## Time windows
+
+`selection::TimeColumn` wraps an int64 column of seconds, milliseconds, microseconds or nanoseconds since the epoch (`NAT`, `i64::MIN`, is a missing time) and selects the rows of a half-open `TimeWindow`:
+
+```rust
+use datashader_core::selection::{TimeColumn, TimeUnit, TimeWindow};
+
+let col = TimeColumn::new(&times, TimeUnit::Millis);          // checks once whether it is sorted
+let rows = col.select(&TimeWindow::between(t0, t1, TimeUnit::Seconds), true);
+```
+
+Bounds are rounded up to the column's unit in exact integer arithmetic, so `after(a)` and `before(b)` together equal `between(a, b)`. A sorted column is windowed by binary search. `TimeWindow::predicate` gives the window as a `Predicate` for a `Query`.
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.

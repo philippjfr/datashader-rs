@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Time windows: `selection::TimeColumn` holds an int64 timestamp column (`TimeUnit` seconds, milliseconds, microseconds or nanoseconds since the epoch, `NAT` for a missing time) and `select` returns the rows of a half-open `TimeWindow` as a `Selection`, by binary search when the column is sorted. Bounds in any unit are rounded up to the column's unit in exact integer arithmetic, so `after(a)` and `before(b)` together equal `between(a, b)`; `TimeWindow::predicate` combines a window with other predicates in a `Query`.
 - `shade_color_sum` and `shade_categorical` round identically for negative fractional baselines and reject non-finite `color_baseline` values. Categorical shading with a fractional `color_baseline` (either sign) can differ by one channel LSB from 0.3.0.
 - Dense and sparse predominance and entropy summaries right-shift all counts in an overflowing pixel by the smallest shift that fits the total in `u32`, keeping nonzero counts at least 1.
 - `projection` module: `Projection::WebMercator` projects longitude and latitude to Web Mercator metres with the formula of `datashader.utils.lnglat_to_meters`, in float64, as a pre-pass at ingest (`project`, `project_into`, multi-threaded with `parallel`); `Projection::ranges` projects canvas ranges given in degrees, with latitudes clamped to the Web Mercator square. `easting`, `northing`, `lnglat` (the inverse), `HALF_WORLD` and `MAX_LATITUDE` are public.
