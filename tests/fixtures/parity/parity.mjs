@@ -7,7 +7,7 @@ async function sha256(buf) {
   return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const TYPES = { float64: Float64Array, int32: Int32Array, uint32: Uint32Array };
+const TYPES = { float64: Float64Array, int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array };
 
 async function load(read, entry) {
   const buf = await read(entry.file);
@@ -21,6 +21,9 @@ async function load(read, entry) {
  * categories, ncat, origin}}, expected(case, view)}`. Every file is checked against its sha256.
  * `file` 'geo/manifest.json' loads the longitude and latitude cases instead: `x` and `y` are
  * degrees, each case gives its ranges in `range_coordinates` and has a `float64` view only.
+ * 'time/manifest.json' loads the time-window cases: each dataset adds `times` (a BigInt64Array
+ * of counts of `timeUnit`) and each case a `window` (see {@link windowOf}) and a `float64`
+ * view only.
  */
 export async function loadSuite(read, file = 'manifest.json') {
   const manifest = JSON.parse(new TextDecoder().decode(await read(file)));
@@ -34,6 +37,8 @@ export async function loadSuite(read, file = 'manifest.json') {
       categories: await col('c'),
       ncat: d.ncat,
       origin: d.origin,
+      times: await col('t'),
+      timeUnit: d.time_unit ?? null,
     };
   }
   return {
@@ -42,6 +47,16 @@ export async function loadSuite(read, file = 'manifest.json') {
     datasets,
     expected: (c, view) => load(read, c.expected[view]),
   };
+}
+
+/**
+ * The half-open window `[start, end)` of a time case: bigint bounds (null for an open side)
+ * counted in `unit`.
+ * @returns {{start: bigint | null, end: bigint | null, unit: string}}
+ */
+export function windowOf(c) {
+  const b = (v) => (v === null ? null : BigInt(v));
+  return { start: b(c.window.start), end: b(c.window.end), unit: c.window.unit };
 }
 
 const ULP32 = 2 ** -23;
