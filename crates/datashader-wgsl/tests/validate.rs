@@ -29,6 +29,7 @@ fn shaders_validate() {
     validate("shade.wgsl", datashader_wgsl::SHADE);
     validate("select.wgsl", datashader_wgsl::SELECT);
     validate("where.wgsl", datashader_wgsl::WHERE);
+    validate("window.wgsl", datashader_wgsl::WINDOW);
     validate("label.wgsl", datashader_wgsl::LABEL);
     for format in ["rgba8unorm", "bgra8unorm"] {
         let src = datashader_wgsl::SPREAD.replacen(
@@ -87,6 +88,7 @@ fn entry_points() {
         ["select_box", "select_radius", "select_polygon"]
     );
     assert_eq!(entries(WHERE), ["select_where"]);
+    assert_eq!(entries(WINDOW), ["select_window"]);
     assert_eq!(entries(LABEL), ["assign_label"]);
     assert!(SPREAD.contains(SPREAD_TEXTURE_DECL));
 }
@@ -95,7 +97,9 @@ fn entry_points() {
 fn constants_match_shaders() {
     use datashader_wgsl::*;
     let has = |src: &str, decl: String| assert!(src.contains(&decl), "missing `{decl}`");
-    for src in [AGGREGATE, HISTOGRAM, RESOLVE, MIXING, SELECT, WHERE, LABEL] {
+    for src in [
+        AGGREGATE, HISTOGRAM, RESOLVE, MIXING, SELECT, WHERE, WINDOW, LABEL,
+    ] {
         has(src, format!("const WORKGROUP: u32 = {WORKGROUP}u;"));
     }
     has(SHADE, format!("const WG = {WORKGROUP};"));
@@ -128,12 +132,45 @@ fn constants_match_shaders() {
         WHERE,
         format!("const MAX_MEMBERS: u32 = {WHERE_MAX_MEMBERS}u;"),
     );
+    has(WINDOW, format!("const AND: u32 = {WINDOW_AND}u;"));
+    has(WINDOW, format!("const AND_NOT: u32 = {WINDOW_AND_NOT}u;"));
     has(SELECT, format!("const PRECISE: u32 = {FLAG_PRECISE}u;"));
     has(
         SELECT,
         format!("const MAX_EDGES: u32 = {SELECT_MAX_EDGES}u;"),
     );
     has(SPREAD, format!("const SPREAD_MAX_PX = {SPREAD_MAX_PX};"));
+}
+
+#[test]
+fn window_keys_order_like_i64() {
+    use datashader_wgsl::{key_i64, window_keys};
+    let vals = [
+        i64::MIN,
+        i64::MIN + 1,
+        -(1 << 32) - 1,
+        -(1 << 32),
+        -1,
+        0,
+        1,
+        (1 << 32) - 1,
+        1 << 32,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let key = |v: i64| {
+        let [lo, hi] = key_i64(v);
+        (hi, lo)
+    };
+    for w in vals.windows(2) {
+        assert!(key(w[0]) < key(w[1]), "{} {}", w[0], w[1]);
+    }
+    assert_eq!(window_keys(5, 4), None);
+    assert_eq!(
+        window_keys(i128::MIN, i128::MAX),
+        Some((key_i64(i64::MIN), key_i64(i64::MAX)))
+    );
+    assert_eq!(window_keys(i64::MAX as i128 + 1, i128::MAX), None);
 }
 
 #[test]

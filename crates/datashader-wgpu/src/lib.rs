@@ -55,10 +55,12 @@ pub use label::Labeler;
 pub use mask::{aggregate_filtered, count_cat_filtered, count_split, mixing_filtered};
 pub use mask::{count_cat_filtered_async, count_split_async, mixing_filtered_async, Filter, Mask};
 pub use select::{where_params, Selector, Shape, WhereColumn, WhereTest};
+pub use window::{Combine, Windower};
 
 mod label;
 mod mask;
 mod select;
+mod window;
 use wgpu::util::DeviceExt;
 
 use datashader_core::quant::{Quantized, TileSet};
@@ -657,6 +659,8 @@ pub struct Points {
     codes: Option<Tracked>,
     /// (x, y) residuals of the f32 offsets, interleaved; None when every residual is 0.
     residuals: Option<Tracked>,
+    /// The timestamp planes of [`Points::with_times`].
+    times: Option<window::Times>,
     n: u32,
     origin: (f64, f64),
     has_values: bool,
@@ -917,6 +921,7 @@ impl Points {
             values: ctx.storage_from("values", values.unwrap_or(&[]), nan, to_f32)?,
             codes: None,
             residuals,
+            times: None,
             n,
             origin,
             has_values: values.is_some(),
@@ -975,6 +980,7 @@ impl Points {
             values: ctx.storage_from("values", values.unwrap_or(&[]), nan, to_f32)?,
             codes: None,
             residuals: None,
+            times: None,
             n,
             origin: q.origin(),
             has_values: values.is_some(),
