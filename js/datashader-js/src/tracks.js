@@ -11,42 +11,53 @@ const TRACK_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'c
 
 /**
  * The ids of a track column as datashader-wasm takes them: BigInt64Array and Int32Array as
- * they are (Int32Array codes below 0 are missing ids), labels (strings) factorized to codes in
- * order of first appearance, other numbers as float64.
+ * they are (Int32Array codes below 0 are missing ids), arrays of numbers as float64 and of
+ * numbers and BigInts as int64. Anything else (strings, or numbers mixed with null or
+ * undefined) is factorized to codes in order of first appearance, null and undefined being
+ * missing ids that belong to no track.
  * @param {ArrayLike<any>} ids
  * @returns {{ids: BigInt64Array | Int32Array | Float64Array, labels: any[] | null}}
  */
 function trackIds(ids) {
   if (ids instanceof BigInt64Array || ids instanceof Int32Array) return { ids, labels: null };
-  if (ids.length > 0 && typeof ids[0] !== 'number' && typeof ids[0] !== 'bigint') {
-    const index = new Map();
-    const labels = [];
-    const codes = new Int32Array(ids.length);
-    for (let i = 0; i < ids.length; i++) {
-      const v = ids[i];
-      if (v == null) {
-        codes[i] = -1;
-        continue;
-      }
-      let c = index.get(v);
-      if (c === undefined) {
-        c = labels.length;
-        index.set(v, c);
-        labels.push(v);
-      }
-      codes[i] = c;
+  if (ids instanceof BigUint64Array) return { ids: BigInt64Array.from(ids), labels: null };
+  if (ArrayBuffer.isView(ids)) return { ids: Float64Array.from(/** @type {ArrayLike<number>} */ (ids)), labels: null };
+  let kind = 'number';
+  for (let i = 0; i < ids.length; i++) {
+    const t = typeof ids[i];
+    if (t === 'bigint') kind = 'bigint';
+    else if (t !== 'number') {
+      kind = 'labels';
+      break;
     }
-    return { ids: codes, labels };
   }
-  if (ids.length > 0 && typeof ids[0] === 'bigint') return { ids: BigInt64Array.from(/** @type {ArrayLike<bigint>} */ (ids)), labels: null };
-  return { ids: Float64Array.from(ids), labels: null };
+  if (kind === 'bigint') return { ids: BigInt64Array.from(ids, (v) => BigInt(v)), labels: null };
+  if (kind === 'number') return { ids: Float64Array.from(ids), labels: null };
+  const index = new Map();
+  const labels = [];
+  const codes = new Int32Array(ids.length);
+  for (let i = 0; i < ids.length; i++) {
+    const v = ids[i];
+    if (v == null) {
+      codes[i] = -1;
+      continue;
+    }
+    let c = index.get(v);
+    if (c === undefined) {
+      c = labels.length;
+      index.set(v, c);
+      labels.push(v);
+    }
+    codes[i] = c;
+  }
+  return { ids: codes, labels };
 }
 
 function trackTimes(time) {
   if (time == null) return null;
   if (time instanceof BigInt64Array || time instanceof Float64Array) return time;
   if (time.length > 0 && typeof time[0] === 'bigint') return BigInt64Array.from(time);
-  return Float64Array.from(time, (t) => (t instanceof Date ? t.getTime() : Number(t)));
+  return Float64Array.from(time, (t) => (t == null ? NaN : t instanceof Date ? t.getTime() : Number(t)));
 }
 
 /**
@@ -103,7 +114,8 @@ export class TrackPoints extends Points {
   }
 
   /**
-   * Bytes held in WASM memory by the track index (order, offsets, ids, bounds).
+   * Bytes held in WASM memory by the tracks: the x and y columns (float64), the value and
+   * category columns when given, and the track index (order, offsets, ids, bounds).
    * @returns {number}
    */
   get byteLength() {
@@ -228,7 +240,7 @@ export class TrackPoints extends Points {
       const index = new Map(this.labels.map((l, i) => [l, i]));
       wanted = wanted.map((v) => index.get(v)).filter((v) => v !== undefined);
     }
-    const arg = wanted.length > 0 && typeof wanted[0] === 'bigint' ? BigInt64Array.from(wanted) : Float64Array.from(wanted, Number);
+    const arg = wanted.some((v) => typeof v === 'bigint') ? BigInt64Array.from(wanted, (v) => BigInt(v)) : Float64Array.from(wanted, Number);
     return this._rows(this.live().withIds(arg));
   }
 

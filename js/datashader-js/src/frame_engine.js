@@ -1312,6 +1312,19 @@ async function trackSelect(tracks, geometry) {
     return tracks.selectBox(Math.min(a, b), Math.max(a, b), Math.min(c, d), Math.max(c, d));
   }
   if (geometry.type === 'circle') return tracks.selectRadius(geometry.x, geometry.y, geometry.r);
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+    const coords = [];
+    const ringOffsets = [0];
+    for (const polygon of polygons) {
+      for (const ring of polygon) {
+        for (const [x, y] of ring) coords.push(x, y);
+        ringOffsets.push(coords.length / 2);
+      }
+    }
+    if (coords.length < 6) return new Selection(tracks.n);
+    return tracks.selectPolygon(coords, ringOffsets);
+  }
   if (geometry.type !== 'polygon') throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
   if (geometry.polygon.length < 3) return new Selection(tracks.n);
   return tracks.selectPolygon(geometry.polygon.flat());

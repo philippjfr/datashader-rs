@@ -237,6 +237,15 @@ class _DatashaderPlot(_LivePlot, param.Parameterized):
             props["visible"] = bool(style["visible"])
         return props
 
+    @staticmethod
+    def _selection_style(user, style, props):
+        for k in ("selection_color", "nonselection_color"):
+            if k in user and isinstance(style.get(k), str):
+                props[k] = style[k]
+        if isinstance(style.get("nonselection_alpha"), int | float):
+            props["nonselection_alpha"] = float(style["nonselection_alpha"])
+        return props
+
     def _set_reduction(self, props, *, markers=False):
         if self.agg is not None:
             props["agg"] = self.agg
@@ -449,7 +458,7 @@ class _TrackPlot(param.Parameterized):
     def _tracks_renderer(self, plot, element):
         tracks, service_cls, xd, yd = self._tracks_columns(element)
         style, user = self.style[self.cyclic_index], self._user_style(element)
-        props = self._renderer_style(user, style)
+        props = self._selection_style(user, style, self._renderer_style(user, style))
         color = getattr(self, "by", None) or style.get("color")
         if isinstance(color, dim):
             if color.ops:
@@ -560,13 +569,19 @@ class _TrackPlot(param.Parameterized):
         for i, tool in enumerate(tools):
             if tool == "box_select" or type(tool) is BoxSelectTool:
                 tools[i] = DatashaderPointPlot._select_tool(DatashaderBoxSelectTool, tool)
+                self.handles["box_select"] = tools[i]
             elif tool == "lasso_select" or type(tool) is LassoSelectTool:
                 tools[i] = DatashaderPointPlot._select_tool(DatashaderLassoSelectTool, tool)
+                self.handles["lasso_select"] = tools[i]
             elif tool == "tap" or type(tool) is TapTool:
                 tools[i] = DatashaderPointPlot._select_tool(DatashaderTapTool, tool)
             elif tool == "hover" or type(tool) is HoverTool:
                 tools[i] = DatashaderHoverTool(rows=True, tooltips=TRACK_TOOLTIPS)
                 self.handles.pop("hover", None)
+        box, lasso = self.handles.get("box_select"), self.handles.get("lasso_select")
+        if box is not None and lasso is not None:
+            box.js_link("mode", lasso, "mode")
+            lasso.js_link("mode", box, "mode")
         return tools
 
     def _tracks_watch_selection(self, renderer):
@@ -941,13 +956,7 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
                 f"{', '.join(ignored)} {'has' if len(ignored) == 1 else 'have'} no effect when the points are "
                 f"drawn by a DatashaderRenderer and {'is' if len(ignored) == 1 else 'are'} ignored.",
             )
-        props = self._renderer_style(user, style)
-        for k in ("selection_color", "nonselection_color"):
-            if k in user and isinstance(style.get(k), str):
-                props[k] = style[k]
-        if isinstance(style.get("nonselection_alpha"), int | float):
-            props["nonselection_alpha"] = float(style["nonselection_alpha"])
-        return props
+        return self._selection_style(user, style, self._renderer_style(user, style))
 
     def _color_dim(self, element, style):
         color = style.get("color")

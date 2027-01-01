@@ -44,18 +44,30 @@ def _series(a):
     return getattr(a, "array", a)
 
 
+def _pandas_dtype(values):
+    """Whether ``values`` has a pandas extension dtype (categorical, tz-aware datetime, ...)."""
+    dtype = getattr(values, "dtype", None)
+    return dtype is not None and not isinstance(dtype, np.dtype)
+
+
 def _ids(ids):
     """``(array, codes, labels)`` for the native index: int64 ids, or int32 codes with the
     labels they stand for (categoricals, strings and other objects)."""
+    values = _series(ids)
+    if _pandas_dtype(values):
+        import pandas as pd
+
+        if isinstance(values.dtype, pd.CategoricalDtype):
+            codes = np.ascontiguousarray(np.asarray(values.codes), dtype=np.int32)
+            return codes, True, np.asarray(values.categories)
+    arr = np.asarray(values)
+    if arr.dtype.kind in "iub":
+        return np.ascontiguousarray(arr, dtype=np.int64), False, None
+    if arr.dtype.kind in "US":
+        labels, codes = np.unique(arr, return_inverse=True)
+        return np.ascontiguousarray(codes.ravel(), dtype=np.int32), True, labels
     import pandas as pd
 
-    values = _series(ids)
-    if isinstance(getattr(values, "dtype", None), pd.CategoricalDtype):
-        codes = np.ascontiguousarray(np.asarray(values.codes), dtype=np.int32)
-        return codes, True, np.asarray(values.categories)
-    arr = np.asarray(values)
-    if arr.dtype.kind in "iu" or arr.dtype.kind == "b":
-        return np.ascontiguousarray(arr, dtype=np.int64), False, None
     codes, labels = pd.factorize(arr, use_na_sentinel=True)
     return np.ascontiguousarray(codes, dtype=np.int32), True, np.asarray(labels)
 
@@ -65,11 +77,13 @@ def _times(time, max_gap):
     unit), float64 otherwise, with ``max_gap`` in the same unit."""
     if time is None:
         return None, None, None
-    import pandas as pd
+    values = _series(time)
+    if _pandas_dtype(values):
+        import pandas as pd
 
-    arr = np.asarray(_series(time))
-    if isinstance(_series(time).dtype, pd.DatetimeTZDtype):
-        arr = np.asarray(_series(time).tz_convert("UTC").tz_localize(None))
+        if isinstance(values.dtype, pd.DatetimeTZDtype):
+            values = values.tz_convert("UTC").tz_localize(None)
+    arr = np.asarray(values)
     unit = None
     if arr.dtype.kind == "M":
         unit = np.datetime_data(arr.dtype)[0]
@@ -79,24 +93,21 @@ def _times(time, max_gap):
     else:
         times = np.ascontiguousarray(arr, dtype=np.float64)
     if max_gap is not None:
-        if isinstance(max_gap, (datetime.timedelta, np.timedelta64, pd.Timedelta)):
+        if isinstance(max_gap, (datetime.timedelta, np.timedelta64)):
             if unit is None:
                 raise ValueError("a timedelta max_gap needs a datetime time column")
-            max_gap = float(pd.Timedelta(max_gap) / pd.Timedelta(1, unit=unit))
+            gap = getattr(max_gap, "to_timedelta64", None)
+            gap = gap() if gap is not None else np.timedelta64(max_gap)
+            max_gap = gap / np.timedelta64(1, unit)
         max_gap = float(max_gap)
     return times, max_gap, unit
 
 
-def _project_polygon(polygon):
-    """A polygon in degrees (an ``(n, 2)`` ring, rings or polygons) with its vertices in
-    Web Mercator metres."""
-    try:
-        ring = np.asarray(polygon, dtype=np.float64)
-    except ValueError:
-        ring = None
-    if ring is not None and ring.ndim == 2 and ring.shape[1] == 2:
-        return np.column_stack(lnglat_to_meters(ring[:, 0].copy(), ring[:, 1].copy()))
-    return [_project_polygon(part) for part in polygon]
+def _projection(coordinates):
+    """Whether ``coordinates`` (None, 'cartesian', 'mercator' or 'lnglat') are degrees."""
+    if coordinates not in (None, "cartesian", "mercator", "lnglat"):
+        raise ValueError(f"coordinates must be 'cartesian', 'mercator' or 'lnglat', got {coordinates!r}")
+    return coordinates == "lnglat"
 
 
 class Tracks:
@@ -108,6 +119,7 @@ class Tracks:
     each row: integers, or a categorical, strings or other objects (factorized, a missing
     id belonging to no track). ``time`` orders each track: datetimes, integers (epoch
     nanoseconds or milliseconds, say) or floats (seconds); without it, rows keep their order.
+    Drop rows with a missing time (NaT or NaN) first: they sort to one end of their track.
 
     ``max_gap`` breaks a track between consecutive points further apart in time: a
     ``timedelta`` for a datetime column, otherwise a number in the column's unit. ``max_jump``
@@ -142,6 +154,7 @@ class Tracks:
         else:
             x, y = np.ascontiguousarray(x), np.ascontiguousarray(y)
         id_array, codes, self._labels = _ids(ids)
+        self._label_codes = None
         times, max_gap, self._unit = _times(time, max_gap)
         if max_jump is not None:
             max_jump = float(max_jump)
@@ -195,10 +208,10 @@ class Tracks:
         ids = np.asarray(ids)
         if self._labels is None:
             return np.ascontiguousarray(ids, dtype=np.int64)
-        import pandas as pd
-
-        codes = pd.Index(self._labels).get_indexer(ids.ravel())
-        return np.ascontiguousarray(codes[codes >= 0], dtype=np.int64)
+        if self._label_codes is None:
+            self._label_codes = {v: i for i, v in enumerate(self._labels.tolist())}
+        codes = [self._label_codes.get(v) for v in ids.ravel().tolist()]
+        return np.array([c for c in codes if c is not None], dtype=np.int64)
 
     def rows_of(self, track):
         """The rows of track ``track`` (an index into `ids`), in track order."""
@@ -292,7 +305,7 @@ class Tracks:
         return TrackSelection(self._native.rows(tracks), tracks, self._id_values(self._native.selected_ids(tracks)))
 
     def _point(self, x, y, coordinates):
-        if coordinates == "lnglat":
+        if _projection(coordinates):
             px, py = lnglat_to_meters(np.array([x], dtype=np.float64), np.array([y], dtype=np.float64))
             return float(px[0]), float(py[0])
         return float(x), float(y)
@@ -304,11 +317,11 @@ class Tracks:
 
     def select_polygon(self, polygon, *, coordinates=None, parallel=True):
         """Every track with a segment that meets the polygon (an ``(n, 2)`` array, a list of
-        rings or of polygons, filled with the even-odd rule). ``coordinates="lnglat"``
-        projects its vertices from degrees; edges stay straight in metres."""
-        if coordinates == "lnglat":
-            polygon = _project_polygon(polygon)
-        return self._result(self._native.select_polygon(polygon, parallel))
+        rings or of polygons, a GeoJSON Polygon or MultiPolygon, WKT, WKB or a shapely
+        geometry; filled with the even-odd rule). ``coordinates="lnglat"`` projects its
+        vertices from degrees; edges stay straight in metres."""
+        _projection(coordinates)
+        return self._result(self._native.select_polygon(polygon, coordinates, parallel))
 
     def select_radius(self, x, y, r, *, coordinates=None, parallel=True):
         """Every track with a segment within ``r`` of ``(x, y)``. ``r`` is in the aggregate's

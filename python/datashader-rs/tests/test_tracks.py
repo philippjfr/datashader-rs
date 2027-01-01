@@ -166,3 +166,62 @@ def test_invalid_inputs():
         rs.Tracks(x, x, np.zeros(3, np.int64), np.arange(3.0), max_gap=pd.Timedelta("1s"))
     with pytest.raises(ValueError):
         rs.Tracks(x, x, np.zeros(3, np.int64), coordinates="polar")
+    with pytest.raises(ValueError, match="coordinates"):
+        rs.Tracks(x, x, np.zeros(3, np.int64)).select_radius(0, 0, 1, coordinates="degrees")
+    with pytest.raises(ValueError, match="coordinates"):
+        rs.Tracks(x, x, np.zeros(3, np.int64)).select_polygon([(0, 0), (1, 0), (0, 1)], coordinates="degrees")
+
+
+def _ships():
+    lon = np.array([3.0, 3.1, 3.2, 4.0, 4.0])
+    lat = np.array([54.0, 54.0, 54.0, 55.0, 55.1])
+    return rs.Tracks(lon, lat, np.array([7, 7, 7, 9, 9]), np.arange(5.0), coordinates="lnglat")
+
+
+def test_lnglat_polygon_inputs():
+    tr = _ships()
+    ring = [(3.9, 54.9), (4.1, 54.9), (4.1, 55.2), (3.9, 55.2), (3.9, 54.9)]
+    geojson = {"type": "Polygon", "coordinates": [[list(p) for p in ring]]}
+    wkt = "POLYGON ((" + ", ".join(f"{x} {y}" for x, y in ring) + "))"
+    inputs = [
+        ring,
+        [ring],
+        geojson,
+        json.dumps(geojson),
+        wkt,
+        {"type": "MultiPolygon", "coordinates": [[[[x, y, 10.0] for x, y in ring]]]},
+    ]
+    try:
+        import shapely
+
+        inputs += [shapely.Polygon(ring), shapely.to_wkb(shapely.Polygon(ring))]
+    except ImportError:
+        pass
+    for polygon in inputs:
+        sel = tr.select_polygon(polygon, coordinates="lnglat")
+        assert list(sel.ids) == [9], polygon
+        assert list(sel.rows.to_indices()) == [3, 4]
+    # Unprojected, the same degrees are nowhere near the tracks in metres.
+    assert len(tr.select_polygon(geojson).ids) == 0
+
+
+def test_time_as_list():
+    tr = rs.Tracks([0.0, 1.0, 2.0], [0.0, 1.0, 0.0], [1, 1, 1], [0.0, 1.0, 5.0], max_gap=2.0)
+    assert tr.count == 1 and tr.num_parts == 2
+
+
+def test_numpy_only(monkeypatch):
+    import datetime
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pandas", None)
+    x = np.array([0.0, 1.0, 2.0, 5.0, 6.0])
+    t = np.array([0, 60, 7200, 0, 60], dtype="datetime64[s]")
+    for gap in (np.timedelta64(1, "h"), datetime.timedelta(hours=1)):
+        tr = rs.Tracks(x, x, np.array([1, 1, 1, 2, 2]), t, max_gap=gap)
+        assert tr.count == 2 and tr.num_parts == 3
+    tr = rs.Tracks(x, x, np.array(["b", "b", "b", "a", "a"]), np.arange(5.0))
+    assert list(tr.ids) == ["b", "a"]
+    sel = tr.select_ids(["a", "zz"])
+    assert list(sel.ids) == ["a"] and list(sel.rows.to_indices()) == [3, 4]
+    assert list(tr.select_box((-1, 1.5), (-1, 1.5)).ids) == ["b"]

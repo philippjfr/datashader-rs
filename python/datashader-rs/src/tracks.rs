@@ -235,14 +235,20 @@ impl _Tracks {
         self.region(py, &Rect::new(x0, y0, x1, y1), parallel)
     }
 
-    #[pyo3(signature = (polygon, parallel=true))]
+    /// `coordinates="lnglat"` projects the polygon's vertices from degrees to Web Mercator
+    /// metres; its edges stay straight in metres.
+    #[pyo3(signature = (polygon, coordinates=None, parallel=true))]
     fn select_polygon(
         &self,
         py: Python<'_>,
         polygon: &Bound<'_, PyAny>,
+        coordinates: Option<&str>,
         parallel: bool,
     ) -> PyResult<Selection> {
-        let poly = parse_polygon(polygon)?;
+        let projection = crate::projection::parse(coordinates.unwrap_or("cartesian"))?;
+        let poly = parse_polygon(polygon)?
+            .projected(projection)
+            .map_err(value_error)?;
         self.region(py, &poly, parallel)
     }
 

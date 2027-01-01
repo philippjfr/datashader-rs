@@ -24,6 +24,10 @@ codes, times as i64 or f64) and never copies them. It
 5. breaks each track into parts where the time gap exceeds `max_gap` or the distance exceeds
    `max_jump`, and records each track's bounds.
 
+Missing times get no special treatment: NaT is the smallest int64, so it sorts first in its
+track, and NaN sorts last and never exceeds `max_gap`, so either joins the track to a point it
+should not. Drop rows without a time before building.
+
 Steps 4 and 5 run per track on rayon. The result is `order` (or none), offsets of tracks and
 parts (`u32`), one `i64` id and one bounding box per track.
 

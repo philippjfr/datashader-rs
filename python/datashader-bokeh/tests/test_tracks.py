@@ -96,6 +96,35 @@ def test_selection_is_whole_tracks_and_highlights_them():
     ring = [[0.9, -1.35], [1.1, -1.35], [1.1, -1.25], [0.9, -1.25], [0.9, -1.35]]
     polygon = svc.select(check_selection_request({"id": 4, "geometry": {"type": "Polygon", "coordinates": [ring]}}))
     assert set(df["ship"][polygon.to_bools()]) == {1007}
+    # Positions with an elevation, as GeoJSON allows.
+    ring3 = [[x, y, 5.0] for x, y in ring]
+    for geometry in ({"type": "Polygon", "coordinates": [ring3]}, {"type": "MultiPolygon", "coordinates": [[ring3]]}):
+        found = svc.select(check_selection_request({"id": 5, "geometry": geometry}))
+        assert set(df["ship"][found.to_bools()]) == {1007}
+
+
+def test_attach_twice_listens_once():
+    df = ships()
+    svc = service(df)
+    r = DatashaderRenderer(aggregation="server", x="x", y="y")
+    svc.attach(r)
+    svc.attach(r)
+    calls = []
+    highlight = svc.highlight
+    svc.highlight = lambda sel: calls.append(sel) or highlight(sel)
+    r.selection = svc.select({"type": "box", "x_range": (-0.2, 0.2), "y_range": (-1.05, -0.55)}).encode()
+    assert len(calls) == 1
+
+
+def test_integer_category_codes():
+    df = ships()
+    tracks = rs.Tracks.from_dataframe(df, "x", "y", "ship", "t")
+    codes = np.where(df["kind"] == "cargo", 0, 2).astype(np.int32)
+    svc = TrackAggregationService(tracks, categories={"kind": codes})
+    counts = svc.aggregate(dict(REQ, agg="count_cat", column="kind"))
+    assert counts.shape == (60, 80, 3) and counts[..., 1].sum() == 0
+    labelled = service(df).aggregate(dict(REQ, agg="count_cat", column="kind"))
+    np.testing.assert_array_equal(counts[..., [0, 2]], labelled)
 
 
 def test_hover_gives_the_nearest_track():

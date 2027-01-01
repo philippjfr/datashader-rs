@@ -41,22 +41,32 @@ fn ids_of(v: &JsValue) -> Result<(Vec<i64>, Vec<i32>, u8), JsError> {
     if let Some(a) = v.dyn_ref::<Int32Array>() {
         return Ok((vec![], a.to_vec(), 1));
     }
-    let arr: Vec<f64> = if let Some(a) = v.dyn_ref::<Float64Array>() {
-        a.to_vec()
+    let not_integer = || js_err("ids must be integers".into());
+    let int = |v: f64| {
+        (v.fract() == 0.0 && v.is_finite())
+            .then_some(v as i64)
+            .ok_or_else(not_integer)
+    };
+    let ids = if let Some(a) = v.dyn_ref::<Float64Array>() {
+        a.to_vec().into_iter().map(int).collect::<Result<_, _>>()?
     } else if js_sys::Array::is_array(v) || v.is_object() {
+        // Numbers and BigInts may mix in one Array: ids past 2^53 only fit a BigInt.
         js_sys::Array::from(v)
             .iter()
-            .map(|e| e.as_f64().unwrap_or(f64::NAN))
-            .collect()
+            .map(|e| {
+                if e.is_bigint() {
+                    i64::try_from(e).map_err(|_| js_err("ids must fit in 64 bits".into()))
+                } else {
+                    e.as_f64().ok_or_else(not_integer).and_then(int)
+                }
+            })
+            .collect::<Result<_, _>>()?
     } else {
         return Err(js_err(
             "ids must be a typed array or an Array of integers".into(),
         ));
     };
-    if arr.iter().any(|v| v.fract() != 0.0 || !v.is_finite()) {
-        return Err(js_err("ids must be integers".into()));
-    }
-    Ok((arr.iter().map(|&v| v as i64).collect(), vec![], 0))
+    Ok((ids, vec![], 0))
 }
 
 enum Times {

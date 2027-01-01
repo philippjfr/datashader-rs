@@ -72,8 +72,13 @@ class TrackAggregationService:
             codes = np.ascontiguousarray(codes, dtype=np.int32)
             if len(codes) != n:
                 raise ValueError(f"category column {name!r} has {len(codes)} rows, expected {n}")
-            self._categories[name] = (codes, list(names) if names is not None else None)
+            if names is not None:
+                names, ncat = list(names), len(names)
+            else:
+                ncat = int(codes.max()) + 1 if len(codes) and codes.max() >= 0 else 0
+            self._categories[name] = (codes, names, ncat)
         self.selected_ids = None
+        self._listeners = {}
 
     def __len__(self):
         return len(self.tracks)
@@ -90,15 +95,15 @@ class TrackAggregationService:
         from datashader_rs.server import AggregateRequest
 
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
-        ncat = len(self._categories[req.column][1] or []) if req.column in self._categories else 0
+        ncat = self._categories[req.column][2] if req.column in self._categories else 0
         if req.width * req.height * max(1, ncat) > 64_000_000:
             raise ValueError("track aggregate exceeds 64 million cells")
         view = dict(x_range=req.x_range, y_range=req.y_range, width=req.width, height=req.height, tracks=tracks)
         if req.reduction in ("count_cat", "entropy", "purity"):
             if req.column not in self._categories:
                 raise ValueError(f"{req.reduction} needs a categorical column, got {req.column!r}")
-            codes, names = self._categories[req.column]
-            counts = self.tracks.count_cat(codes, len(names), **view)
+            codes, _, ncat = self._categories[req.column]
+            counts = self.tracks.count_cat(codes, ncat, **view)
             return counts if req.reduction == "count_cat" else mixing(counts, req.reduction)
         if req.reduction == "count":
             return self.tracks.aggregate(reduction="count_tracks" if self.density == "tracks" else "count", **view)
@@ -150,7 +155,7 @@ class TrackAggregationService:
         elif kind == "box":
             found = self.tracks.select_box(tuple(request["x_range"]), tuple(request["y_range"]))
         elif kind in ("Polygon", "MultiPolygon"):
-            found = self.tracks.select_polygon(request["coordinates"])
+            found = self.tracks.select_polygon({"type": kind, "coordinates": request["coordinates"]})
         elif kind == "Circle":
             if request.get("units") not in (None, "data"):
                 raise ValueError("tracks take circles with a radius in data units")
@@ -203,6 +208,8 @@ class TrackAggregationService:
         renderer.on_aggregate_request(self.handle, overlay=self.handle_overlay, **options)
         renderer.on_selection_request(self.select)
         renderer.on_hover_request(self.nearest_rows)
+        if renderer.id in self._listeners:
+            return renderer
 
         def changed(attr, old, new):
             try:
@@ -211,4 +218,5 @@ class TrackAggregationService:
                 log.warning("TrackAggregationService: ignoring selection: %s", e)
 
         renderer.on_change("selection", changed)
+        self._listeners[renderer.id] = changed
         return renderer

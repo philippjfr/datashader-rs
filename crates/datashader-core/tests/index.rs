@@ -746,3 +746,19 @@ fn queries_accumulate_and_check_lengths() {
     let all = index.nearest(&x, &y, 0.0, 0.0, usize::MAX, None).unwrap();
     assert_eq!(all.len(), index.indexed());
 }
+
+#[test]
+fn polygon_projected_to_web_mercator() {
+    use datashader_core::projection::{easting, northing};
+    let ring = [[3.9, 54.9], [4.1, 54.9], [4.1, 55.2], [3.9, 55.2]];
+    let degrees = Polygon::from_rings([ring]).unwrap();
+    let metres = degrees.projected(Projection::WebMercator).unwrap();
+    let want = Polygon::from_rings([ring.map(|[x, y]| [easting(x), northing(y)])]).unwrap();
+    assert_eq!(metres.edges(), want.edges());
+    assert_eq!(
+        degrees.projected(Projection::None).unwrap().edges(),
+        degrees.edges()
+    );
+    let pole = Polygon::from_rings([[[0.0, 0.0], [1.0, 0.0], [1.0, 100.0]]]).unwrap();
+    assert!(pole.projected(Projection::WebMercator).is_err());
+}

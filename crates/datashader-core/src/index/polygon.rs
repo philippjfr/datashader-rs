@@ -1,5 +1,5 @@
 use super::region::{Coverage, Rect, Region};
-use crate::Error;
+use crate::{Error, Projection};
 
 /// A polygon query: any number of rings filled with the even-odd rule.
 ///
@@ -228,6 +228,25 @@ impl Polygon {
             grid,
             strict: false,
         })
+    }
+
+    /// The polygon with every vertex projected by `projection`, edges straight between the
+    /// projected vertices.
+    pub fn projected(&self, projection: Projection) -> Result<Self, Error> {
+        if projection == Projection::None {
+            return Ok(self.clone());
+        }
+        let edges = self
+            .edges
+            .iter()
+            .map(|e| {
+                edge(
+                    [projection.x(e[0]), projection.y(e[1])],
+                    [projection.x(e[2]), projection.y(e[3])],
+                )
+            })
+            .collect();
+        Ok(Self::from_edges(edges)?.strict(self.strict))
     }
 
     /// Exclude points on any edge, as in SQL ST_Contains, instead of using half-open edges.

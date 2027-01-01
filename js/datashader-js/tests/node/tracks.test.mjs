@@ -97,6 +97,30 @@ test('uploadTracks summary, nearest and labels', { skip }, async () => {
   }
 });
 
+test('uploadTracks keeps missing ids and times missing and selects BigInt ids', { skip }, async () => {
+  const ds = await load();
+  const big = 2n ** 60n + 1n;
+  // A null id after numbers is a missing id, not track 0; a null time is NaN, not 0.
+  const tracks = await ds.uploadTracks([0, 1, 2, 3, 4], [0, 0, 0, 1, 1], [1, null, 1, 0, 0], { time: [10, 15, 20, null, 1] });
+  const wide = await ds.uploadTracks([0, 1, 2, 3], [0, 0, 1, 1], [1, 1, big, big]);
+  try {
+    assert.equal(tracks.trackCount, 2);
+    assert.deepEqual(Array.from(tracks.selectIds([0]).toIndices()), [3, 4]);
+    assert.deepEqual(Array.from(tracks.selectIds([1]).toIndices()), [0, 2]);
+    assert.equal(tracks.nearest(4, 1, 0.5)?.start, 1);
+    assert.equal(wide.trackCount, 2);
+    for (const ids of [[1, big], [big, 1], [1n, big]]) {
+      const sel = wide.selectIds(ids);
+      assert.deepEqual(Array.from(sel.toIndices()), [0, 1, 2, 3]);
+      assert.deepEqual(wide.selectedIds(sel), [1, big]);
+    }
+    assert.deepEqual(Array.from(wide.selectIds([big]).toIndices()), [2, 3]);
+  } finally {
+    tracks.destroy();
+    wide.destroy();
+  }
+});
+
 test('FrameEngine selects and draws whole tracks', { skip }, async () => {
   const ds = await load();
   const { FrameEngine } = await import('../../src/frame_engine.js');
@@ -132,6 +156,15 @@ test('FrameEngine selects and draws whole tracks', { skip }, async () => {
     assert.equal(frames.at(-1).layers.length, 2);
     const inverted = await engine.invertSelection();
     assert.deepEqual(Array.from(inverted.sel.toIndices()), [3, 4]);
+    // GeoJSON Polygon and MultiPolygon, as DatashaderLayer.select takes them.
+    const lower = [[3, 0.5], [5, 0.5], [5, 1.5], [3, 1.5], [3, 0.5]];
+    const top = [[3, 2.5], [5, 2.5], [5, 3.5], [3, 3.5], [3, 2.5]];
+    const polygon = await engine.select({ type: 'Polygon', coordinates: [lower] });
+    assert.deepEqual(Array.from(polygon.sel.toIndices()), [0, 1, 2]);
+    const multi = await engine.select({ type: 'MultiPolygon', coordinates: [[lower], [top]] });
+    assert.deepEqual(Array.from(multi.sel.toIndices()), [0, 1, 2, 3, 4]);
+    const upper = await engine.select({ type: 'Polygon', coordinates: [[[3.5, 2.5], [4.5, 2.5], [4.5, 3.5], [3.5, 2.5]]] });
+    assert.deepEqual(Array.from(upper.sel.toIndices()), [3, 4]);
     assert.deepEqual(errors, []);
     assert.ok(ds.TrackPoints != null);
     // DatashaderLayer's onSelect report lists the selected track ids.

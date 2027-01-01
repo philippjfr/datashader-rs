@@ -86,3 +86,18 @@ test('tracks summary and nearest', () => {
   assert.throws(() => new ds.Tracks([0], [0, 1], [1]));
   assert.throws(() => new ds.Tracks([0], [0], [1], undefined, -1));
 });
+
+test('tracks take BigInt ids in Arrays', () => {
+  const big = 2n ** 60n + 1n;
+  const tr = new ds.Tracks([0, 1, 2, 3], [0, 0, 1, 1], [1, 1n, big, big]);
+  assert.equal(tr.count, 2);
+  const sel = tr.withIds([1n, big]);
+  assert.deepEqual(Array.from(tr.selectedIds(sel)), [1n, big]);
+  sel.free();
+  const one = tr.withIds([1]);
+  assert.deepEqual(Array.from(tr.selectedIds(one)), [1n]);
+  one.free();
+  assert.throws(() => tr.withIds([1.5]), /integers/);
+  assert.throws(() => tr.withIds([2n ** 64n]), /64 bits/);
+  tr.free();
+});

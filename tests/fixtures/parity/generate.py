@@ -10,7 +10,9 @@ one part; the geometry cases need GeoPandas, shapely and spatialpandas and the t
 shapely, which the pixi environment does not install:
 
     pixi exec -s python=3.14 -s datashader=0.19.1 -s shapely \
-        python tests/fixtures/parity/generate.py --part tracks The geo part (``geo/``) holds longitude and latitude datasets whose oracle is
+        python tests/fixtures/parity/generate.py --part tracks
+
+The geo part (``geo/``) holds longitude and latitude datasets whose oracle is
 datashader on ``datashader.utils.lnglat_to_meters`` of the points.
 
 Every backend (core, the PyO3 module, the native wgpu host, WASM, JS CPU and WebGPU) reads
