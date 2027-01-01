@@ -258,8 +258,13 @@ def test_tile_requests_are_checked(ships):
             ships.handle(bad)
     with pytest.raises(ValueError):
         ships.handle({"tile": [2, 4, 0]})
-    with pytest.raises(ValueError):
-        AggregationService(np.zeros(2), np.zeros(2)).normalization({"level": 3})
+    plain = AggregationService(np.zeros(2), np.zeros(2))
+    # Cartesian coordinates are taken as Web Mercator metres, as on a Bokeh map.
+    assert plain.normalization({"level": 3}).span == (2.0, 2.0)
+    with pytest.raises(ValueError, match="values column"):
+        plain.normalization({"level": 3, "reduction": "mean", "column": "v"})
+    with pytest.raises(ValueError, match="time column"):
+        plain.normalization({"level": 3, "time_window": [0, 1]})
 
 
 def test_tornado_handler(ships):

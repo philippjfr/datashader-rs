@@ -31,6 +31,7 @@ from ._native import (
     _polygon_bounds,
     _project_ranges,
     _radius_meters_bounds,
+    _tiles,
     color_sum,
     decode_aggregate,
     encode_aggregate,
@@ -41,7 +42,6 @@ from ._native import (
     server_cell_counts,
     summary,
 )
-from ._native import _tiles
 from .time import TimeColumn
 
 __all__ = [
@@ -461,7 +461,9 @@ class AggregateRequest:
             width, height, xr, yr, rid = _tile_request(d, tile)
         else:
             xr, yr = _project_ranges(
-                tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates") or "mercator"
+                tuple(map(float, d["x_range"])),
+                tuple(map(float, d["y_range"])),
+                d.get("range_coordinates") or "mercator",
             )
             width, height, rid = int(d["width"]), int(d["height"]), int(d.get("id") or 0)
         return cls(
@@ -866,6 +868,7 @@ class AggregationService:
         the window (their tiles shade the totals). A service with ``coordinates="cartesian"``
         is taken to hold Web Mercator metres, as a Bokeh plot over a basemap does."""
         from .tiles import normalization
+
         if "level" in request:
             level = int(request["level"])
         else:

@@ -21,3 +21,4 @@ python/datashader-bokeh/extension/.bokeh
 *_results.jsonl
 !docs/notes/data/*_results.json
 js/datashader-js/tests/.deck/
+examples/ais/data/

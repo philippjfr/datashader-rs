@@ -156,7 +156,7 @@ def resolve_cmap(cmap):
         name = cmap[4:] if cmap.startswith("mpl_") else cmap
         if name in colormaps:
             table = colormaps[name](np.linspace(0, 1, 256))[:, :3]
-            return ["#%02x%02x%02x" % tuple(int(round(c * 255)) for c in rgb) for rgb in table]
+            return ["#{:02x}{:02x}{:02x}".format(*(round(c * 255) for c in rgb)) for rgb in table]
     except ImportError:
         pass
     return cmap
@@ -215,7 +215,8 @@ def shade_tile(
             img = np.zeros(data.shape, np.uint32)
         else:
             img = np.asarray(
-                tf.shade(t, cmap=resolve_cmap(cmap), how="linear", alpha=alpha, min_alpha=min_alpha, span=(lo, hi)), np.uint32
+                tf.shade(t, cmap=resolve_cmap(cmap), how="linear", alpha=alpha, min_alpha=min_alpha, span=(lo, hi)),
+                np.uint32,
             )
     if spread:
         img = np.asarray(tf.spread(img, px=int(spread), shape=shape), np.uint32)
@@ -237,7 +238,12 @@ def encode_png(img) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
 
     head = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)) + chunk(b"IEND", b"")
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + chunk(b"IDAT", zlib.compress(raw.tobytes(), 6))
+        + chunk(b"IEND", b"")
+    )
 
 
 def _spec_key(spec: Mapping[str, Any]) -> str:
@@ -410,9 +416,10 @@ class TileService:
     def handler(self, prefix: str = "/tiles"):
         """A Tornado ``(pattern, handler)`` pair serving ``/{z}/{x}/{y}.png`` and
         ``/{z}/{x}/{y}.wire``, plus ``/normalization/{z}.json``, under ``prefix``, for Bokeh's or
-        Panel's ``extra_patterns`` or any Tornado application. Query arguments ``how``, ``cmap``, ``reduction``, ``column``, ``time_start`` and
-        ``time_end`` (numbers of ``time_unit``, milliseconds by default) override the defaults,
-        so a client changes the colormap or window by changing the URL (and so the cache key)."""
+        Panel's ``extra_patterns`` or any Tornado application. Query arguments ``how``, ``cmap``,
+        ``reduction``, ``column``, ``time_start`` and ``time_end`` (numbers of ``time_unit``,
+        milliseconds by default) override the defaults, so a client changes the colormap or
+        window by changing the URL (and so the cache key)."""
         from tornado.web import HTTPError, RequestHandler
 
         svc = self
