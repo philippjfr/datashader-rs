@@ -217,6 +217,15 @@ def select(attr, old, new):
 
 density.on_change("selection_geometry", select)
 
+
+def reselect(attr, old, new):
+    # The table and tracks are of the reports in the time window, as on the deck.gl page.
+    if density.selection_geometry is not None:
+        select(attr, None, density.selection_geometry)
+
+
+density.on_change("time_window", reselect)
+
 curdoc().theme = "dark_minimal"
 curdoc().title = "Synthetic AIS traffic"
 curdoc().add_root(

@@ -145,6 +145,10 @@ LRU. A tile whose render failed is not asked again under the same key until the 
   needs every occupied cell of the file at once, past the service's memory budget at deep
   levels). `supports_tiles` is False: `TileService` and `on_tile_request` refuse it, and a
   renderer in tile mode over a Parquet file draws the view.
+- In Bokeh server mode the browser's tile cache is dropped when the renderer's source or
+  options change, not when only the server's rows do. A HoloViews `DynamicMap` whose frames
+  replace server-side columns (above `server_threshold`) with `tile_mode=True` keeps drawing the
+  previous frame's cached tiles; use the view (`tile_mode=False`) for such plots for now.
 
 ## Latency
 
