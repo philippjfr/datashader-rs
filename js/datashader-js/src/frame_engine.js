@@ -565,7 +565,7 @@ export class FrameEngine {
     const shade = JSON.stringify(this.shadeOptions());
     const sel = this.selectionStyle();
     if (this.server) return JSON.stringify(['server', this.serverSeq, shade, sel]);
-    return JSON.stringify(['client', this.view, this.dataGen, this.localAgg(), this.opts.max_client_bytes, this.backend, shade, sel, this.timeKey]);
+    return JSON.stringify(['client', this.view, this.dataGen, this.localAgg(), this.opts.max_client_bytes, this.backend, shade, sel, this.timeKey, this.opts.track_density ?? 'segments']);
   }
 
   selectionStyle() {
@@ -635,7 +635,7 @@ export class FrameEngine {
     const size = await this.clientSize(view, points, mask != null ? 3 : 1);
     const agg = this.localAgg();
     const { colorKey, categoryNames } = this.shadeOptions();
-    const aggKey = JSON.stringify([view, size, agg, this.dataGen, agg === 'color_sum' ? [colorKey, categoryNames] : null, this.timeKey, this.opts.track_density]);
+    const aggKey = JSON.stringify([view, size, agg, this.dataGen, agg === 'color_sum' ? [colorKey, categoryNames] : null, this.timeKey, this.opts.track_density ?? 'segments']);
     const t0 = performance.now();
     if (this.aggregate == null || this.aggKey !== aggKey) {
       this.dropAggregate();

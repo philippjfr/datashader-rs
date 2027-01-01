@@ -182,6 +182,49 @@ test('FrameEngine selects and draws whole tracks', { skip }, async () => {
   }
 });
 
+test('FrameEngine redraws when track_density changes', { skip }, async () => {
+  const { FrameEngine } = await import('../../src/frame_engine.js');
+  const frames = [];
+  const errors = [];
+  const engine = new FrameEngine({
+    present: (source) => source,
+    release: () => {},
+    onFrame: (f) => frames.push(f),
+    onError: (e) => errors.push(e),
+  });
+  const idle = async () => {
+    const deadline = Date.now() + 5000;
+    while (!engine.idle && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  };
+  const peak = () => Math.max(...Array.from(/** @type {any} */ (engine.aggregate).data, Number));
+  try {
+    // One track zigzagging over y = 1 five times: five segments but one track per pixel.
+    engine.setData({
+      x: new Float64Array([0.5, 7.5, 0.5, 7.5, 0.5, 7.5]),
+      y: new Float64Array([1.5, 1.5, 1.5, 1.5, 1.5, 1.5]),
+      values: null, categories: null, ncat: 0, names: null, coordinates: 'cartesian',
+      track: [1, 1, 1, 1, 1, 1],
+      times: null,
+    });
+    engine.setOptions({ backend: 'wasm', agg: 'count', track_density: 'segments' });
+    engine.setView({ width: 8, height: 4, xRange: [0, 8], yRange: [0, 4] });
+    await idle();
+    const before = frames.length;
+    assert.ok(before > 0);
+    assert.equal(peak(), 5);
+    engine.setOptions({ backend: 'wasm', agg: 'count', track_density: 'tracks' });
+    await idle();
+    assert.ok(frames.length > before);
+    assert.equal(peak(), 1);
+    engine.setOptions({ backend: 'wasm', agg: 'count', track_density: 'segments' });
+    await idle();
+    assert.equal(peak(), 5);
+    assert.deepEqual(errors, []);
+  } finally {
+    engine.destroy();
+  }
+});
+
 test('DatashaderLayer passes track, time, maxGap and maxJump to the engine', async () => {
   const { createDatashaderLayer } = await import('../../src/deckgl_layer.js');
   class CompositeLayer {}
