@@ -5,6 +5,8 @@
 import { axisScale } from './aggregate_wire.js';
 import { DEFAULT_MEMORY_LIMIT, NotSupportedError, Points, Selection, wasmModule } from './datashader.js';
 
+/** @typedef {import('./datashader.js').Reduction} Reduction */
+
 const TRACK_REDUCTIONS = Object.freeze(['count', 'sum', 'mean', 'min', 'max', 'count_cat']);
 
 /**
@@ -79,7 +81,7 @@ export class TrackPoints extends Points {
     return true;
   }
 
-  /** @returns {readonly import('./datashader.js').Reduction[]} */
+  /** @returns {readonly Reduction[]} */
   get reductions() {
     return TRACK_REDUCTIONS;
   }
