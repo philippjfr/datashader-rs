@@ -883,6 +883,8 @@ class SelectionGestures {
   }
 
   onDown(event) {
+    const cur = this.pending ?? this.active;
+    if (cur != null && event.isPrimary !== false && cur.id !== event.pointerId) this._cancel();
     if (this.pending != null || this.active != null || event.button !== 0 || event.isPrimary === false) return;
     const canvas = this.target(event);
     if (canvas == null) return;
@@ -891,9 +893,10 @@ class SelectionGestures {
     const mod = event.ctrlKey || event.metaKey;
     // Bokeh's select tools: shift appends, ctrl intersects, both subtract.
     const mode = event.shiftKey && mod ? 'subtract' : mod ? 'intersect' : event.shiftKey ? 'append' : props.selectionMode;
-    // Suppress compat mousedown so basemaps (e.g. MapLibre's shift+drag box zoom) do not arm,
-    // without stopping propagation so deck.gl still gets pointerdown, pointerup and click.
-    event.preventDefault();
+    // Suppress compat mousedown only when shift is held so basemaps (e.g. MapLibre's
+    // shift+drag box zoom) do not arm; plain presses keep mousedown so MapLibre updates
+    // its click reference point (onMapMove still blocks panning while pending or active).
+    if (event.shiftKey) event.preventDefault();
     /** @type {HTMLElement | null} */ (event.target)?.focus?.({ preventScroll: true });
     this.pending = { id: event.pointerId, canvas, down: event, kind: props.selectionTool, mode, points: [this.point(event, canvas)] };
   }

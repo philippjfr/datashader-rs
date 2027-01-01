@@ -644,33 +644,56 @@ def test_client_selection_gestures(page, backend, points, tool):
 
 @pytest.mark.parametrize(("tool", "jitter"), [("box", 0), ("lasso", 1)])
 def test_select_tool_preserves_click_and_picking(page, tool, jitter):
-    """A click on another layer still picks it (even with small pointer jitter), slow drags do not
-    pan the map before taking over, and compat mousedown is suppressed so basemaps (e.g. MapLibre's
-    shift+drag box zoom) do not arm."""
-    make_deck(page, f"{{backend: 'cpu', selectionTool: '{tool}'}}")
+    """Plain clicks reach deck.gl and basemaps (updating mousedown position so MapLibre's 3 px
+    click tolerance accepts clicks after an earlier click elsewhere), slow drags do not pan before
+    taking over, and shift+drag suppresses compat mousedown so basemaps do not arm box zoom."""
+    make_deck(page, "{backend: 'cpu'}")
     page.evaluate(
         """async () => {
           const {ScatterplotLayer} = await import('@deck.gl/layers');
           window.clicks = [];
           window.mapMousedowns = 0;
           window.mapClicks = 0;
+          window.lastMousedownPos = null;
+          window.maplibreClickOk = null;
           const el = document.querySelector('#map');
-          el.addEventListener('mousedown', () => window.mapMousedowns++, true);
-          el.addEventListener('click', () => window.mapClicks++);
-          const marker = new ScatterplotLayer({id: 'marker', pickable: true, radiusUnits: 'pixels',
+          el.addEventListener('mousedown', e => {
+            window.mapMousedowns++;
+            window.lastMousedownPos = [e.clientX, e.clientY];
+          }, true);
+          el.addEventListener('click', e => {
+            window.mapClicks++;
+            const p = window.lastMousedownPos;
+            window.maplibreClickOk = p != null && Math.hypot(e.clientX - p[0], e.clientY - p[1]) < 3;
+          });
+          window.marker = new ScatterplotLayer({id: 'marker', pickable: true, radiusUnits: 'pixels',
             data: [{position: [-73.95, 40.72]}], getRadius: 20});
-          dk.setProps({layers: [new T.DatashaderLayer(layerProps), marker],
+          dk.setProps({layers: [new T.DatashaderLayer(layerProps), window.marker],
                        onClick: info => clicks.push(info.layer?.id)});
           await T.settle(dk);
         }"""
     )
+    # Click elsewhere with the tool off first so lastMousedownPos is far from the marker.
+    page.mouse.click(200, 200)
+    assert page.evaluate("mapMousedowns") == 1
+    assert page.evaluate("lastMousedownPos") == [200, 200]
+    page.evaluate(
+        f"""async () => {{
+          Object.assign(layerProps, {{selectionTool: '{tool}'}});
+          dk.setProps({{layers: [new T.DatashaderLayer(layerProps), window.marker]}});
+          await T.settle(dk);
+        }}"""
+    )
     view_before = page.evaluate("() => dk.viewManager.getViewState('map')")
+    mousedowns_before_shift = page.evaluate("mapMousedowns")
     # A slow 1px diagonal buildup before dragging (with Shift held) must not pan or fire mousedown.
     drag(page, [(300, 200), (301, 201), (302, 202), *LASSO[1:]], modifiers=["Shift"])
     last_selection(page)
     assert page.evaluate("() => dk.viewManager.getViewState('map')") == view_before
-    assert page.evaluate("mapMousedowns") == 0
+    assert page.evaluate("mapMousedowns") == mousedowns_before_shift
     map_clicks_before = page.evaluate("mapClicks")
+    map_mousedowns_before = page.evaluate("mapMousedowns")
+    page.evaluate("() => { window.clicks = []; window.maplibreClickOk = null; }")
     page.mouse.move(400, 300)
     page.mouse.down()
     if jitter:
@@ -679,7 +702,8 @@ def test_select_tool_preserves_click_and_picking(page, tool, jitter):
     page.wait_for_function("() => clicks.length > 0", timeout=3000)
     assert page.evaluate("clicks") == ["marker"]
     assert page.evaluate("mapClicks") == map_clicks_before + 1
-    assert page.evaluate("mapMousedowns") == 0
+    assert page.evaluate("mapMousedowns") == map_mousedowns_before + 1
+    assert page.evaluate("maplibreClickOk") is True
     assert page.evaluate("selected.length") == 1
     assert page.errors == []
 
@@ -694,16 +718,16 @@ def test_escape_is_scoped_to_deck(page):
           document.querySelector('#map').appendChild(document.createElement('input'));
         }"""
     )
-    # Focus an external control first, then drag: focus moves to the canvas despite preventDefault.
+    # Focus an external control first, then shift-drag: focus moves to the canvas despite preventDefault.
     page.locator("button").focus()
-    drag(page, [(250, 150), (550, 450)])
+    drag(page, [(250, 150), (550, 450)], modifiers=["Shift"])
     last_selection(page)
     for target in ["button", "#map input"]:
         page.locator(target).press("Escape")
         assert page.evaluate("selected.length") == 1
     # Dragging again from focused button restores canvas focus so bare Escape clears.
     page.locator("button").focus()
-    drag(page, [(260, 160), (540, 440)])
+    drag(page, [(260, 160), (540, 440)], modifiers=["Shift"])
     page.wait_for_function("() => selected.length === 2")
     page.keyboard.press("Escape")
     page.wait_for_function("() => selected.at(-1) === null")
@@ -720,7 +744,7 @@ def test_escape_is_scoped_to_deck(page):
 
 
 def test_select_tool_recovers_from_lost_pointerup(page):
-    """A lost pointerup (button-less pointermove) drops a pending gesture instead of sticking."""
+    """A lost pointerup (button-less pointermove or a new primary pointer) drops a stale gesture."""
     make_deck(page, "{backend: 'cpu', selectionTool: 'box'}")
     page.evaluate(
         """() => {
@@ -737,6 +761,20 @@ def test_select_tool_recovers_from_lost_pointerup(page):
     )
     assert page.evaluate("selected.length") == 0
     drag(page, [(250, 150), (550, 450)])
+    assert last_selection(page)["count"] > 0
+    # A lost touch pointerup leaves a stale gesture with a different pointerId and no hover moves;
+    # the next primary press cancels it instead of staying blocked.
+    page.evaluate(
+        """() => {
+          const canvas = document.querySelector('#map canvas');
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, cancelable: true, pointerId: 99, button: 0, buttons: 1,
+            isPrimary: true, pointerType: 'touch', clientX: 300, clientY: 300,
+          }));
+        }"""
+    )
+    drag(page, [(260, 160), (540, 440)])
+    page.wait_for_function("() => selected.length === 2")
     assert last_selection(page)["count"] > 0
 
 

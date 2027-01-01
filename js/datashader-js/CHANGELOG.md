@@ -1,9 +1,9 @@
 # Changelog
 
-## (unreleased)
+## Unreleased
 
 - `wasmModule()` and the `'wasm'` backend retry after a failed instantiation instead of caching the failure permanently; concurrent callers during one attempt still share the same load.
-- `DatashaderLayer` select tools wait for 4 px of pointer movement before taking over from deck.gl (while suppressing compatibility `mousedown` events so basemaps such as MapLibre do not box-zoom on shift+drag), letting plain clicks and picking on other layers reach deck.gl. Escape is scoped to the deck container, and `updateState` warns once per layer when `coordinates` does not match the viewport type.
+- `DatashaderLayer` select tools wait for 4 px of pointer movement before taking over from deck.gl so plain clicks and picking on other layers still reach deck.gl and MapLibre without triggering shift+drag box zoom. Escape is scoped to the deck container, and `DatashaderLayer` warns once when `coordinates` does not fit the view.
 
 ## 0.3.0 (2026-12-30)
 
