@@ -39,8 +39,9 @@ the basemap's pixels, four to a pixel.
 plot has a `TileRenderer` with a Mercator tile source, both scales are linear and both ranges
 increase; `True` and `False` force it. deck.gl's `DatashaderLayer` has `alignToMap` (on by
 default) and aligns on a geospatial view with no pitch or bearing. Either side falls back to the
-view's own ranges when the snapped grid would be more than twice the view's pixels (which only
-happens for degenerate views). A plot without a basemap is not touched: `"auto"` is then a
+view's own ranges when the snapped grid would be more than four times the view's pixels. A
+view just past `z + 0.5` snaps to level `z + 1`, which is about twice its pixels plus the cells
+snapped outward at the edges, so the bound sits well above that; only degenerate views pass it. A plot without a basemap is not touched: `"auto"` is then a
 no-op, and the frame covers exactly the view as before.
 
 ## Tile mode
@@ -84,9 +85,12 @@ What makes tiles seamless is that they do not each normalize themselves. There i
 > level `g`, and the values of the non-empty cells give the span (`linear`, `log`, `cbrt`) and
 > the eq_hist table.
 
-- The pass is sparse: Rust sorts the cell keys of the points (in row order for the values, so
-  float sums come out in the same order as JS), JS uses a dense grid when the data's extent is
-  at most 2^24 cells and sorted keys otherwise. Both produce identical bits.
+- The pass is sparse. A cell's key is its index within the points' extent at the level
+  (`(row - row0) * width + (col - col0)`, below 2^53), not its absolute row and column, which
+  pass 2^32 from level 25. Rust sorts the keys (in row order for the values, so float sums come
+  out in the same order as JS); JS uses a dense grid when the extent is at most 2^24 cells and
+  an open-addressing hash table of the occupied cells otherwise, adding in row order within
+  each cell. Both produce identical bits.
 - The span is `(min, max)` of the non-empty cell values. The eq_hist table follows datashader's
   `eq_hist`: when the value range holds fewer than 65536 integers (counts), it is the exact
   step function over the distinct values; otherwise a 65536-bin histogram with bin centres,

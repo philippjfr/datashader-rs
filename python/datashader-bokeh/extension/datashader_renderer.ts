@@ -1271,6 +1271,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     if (this.tiles_wanted(screen)) {
       this.tiles_hidden = false
+      // Markers shown while a selection held the tiles back give way to the tiles.
+      this.leave_points(null)
       this.paint_tiles(ctx, screen)
       return
     }
@@ -1293,7 +1295,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     // mode points_renderer draws the rows instead.
     const hide = this.points_mode || this.model.pending_curve != null
     const r = hide ? null : this.result
-    if (!held) {
+    if (!hide && !held) {
       this.paint_overview(ctx, r)
     }
     if (r != null) {
@@ -1360,7 +1362,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return view
     }
     const g = ds.mapGrid(view.xr, view.yr, view.w, view.h)
-    if (g.width*g.height > 2.01*view.w*view.h) {
+    if (g.width*g.height > 4*view.w*view.h) {
       return view
     }
     return {...view, xr: g.xRange, yr: g.yRange, w: g.width, h: g.height}
@@ -1449,7 +1451,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       model.active_backend = server ? "server" : this.points!.backend
     }
     const spec = this.tile_spec()
-    const key = JSON.stringify([this.data_revision, server, spec])
+    const key = JSON.stringify([this.data_revision, server, this.backend, spec])
     const res = Math.max((view.xr[1] - view.xr[0])/view.w, (view.yr[1] - view.yr[0])/view.h)
     layer.update(key, this.tile_style(), view.xr, view.yr, res)
 
