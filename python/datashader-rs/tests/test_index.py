@@ -1,3 +1,5 @@
+import struct
+
 import numpy as np
 import pytest
 from datashader_rs import HilbertIndex, SpatialIndex, query
@@ -163,10 +165,40 @@ def test_geojson_dicts_and_strings_reject_the_same_rings(as_string):
     import json
 
     idx = SpatialIndex(np.array([0.5]), np.array([0.5]))
-    for coords in ([[[0, 0], [1, 1]]], [[[0, 0], [1, 0], [float("nan"), 1]]], [[[0, 0], [1, 0], [0]]]):
-        geo = {"type": "Polygon", "coordinates": coords}
+    square = [[False, False], [True, False], [True, True], [False, True]]
+    bad = [
+        {"type": "Polygon", "coordinates": coords}
+        for coords in (
+            [[[0, 0], [1, 1]]],
+            [[[0, 0], [1, 0], [float("nan"), 1]]],
+            [[[0, 0], [1, 0], [0]]],
+            "",
+            {},
+            ["abc"],
+            [[[0, 0], [1, 0], "ab"]],
+            [square],
+            [[[0, 0], [1, 0], [1, None]]],
+        )
+    ]
+    bad += [
+        {"type": "MultiPolygon", "coordinates": ""},
+        {"type": "MultiPolygon", "coordinates": {}},
+        {"type": "FeatureCollection", "features": ""},
+        {"type": "FeatureCollection", "features": {}},
+    ]
+    for geo in bad:
         with pytest.raises(ValueError):
             idx.select_polygon(json.dumps(geo) if as_string else geo)
+    unit = {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]}
+    assert mask(idx.select_polygon(json.dumps(unit) if as_string else unit), 1).tolist() == [True]
+
+
+def test_wkb_attribute_may_be_a_bytearray():
+    class Geometry:
+        wkb = bytearray(struct.pack("<BIII", 1, 3, 1, 4) + struct.pack("<8d", 0, 0, 1, 0, 1, 1, 0, 1))
+
+    idx = SpatialIndex(np.array([0.5, 2.0]), np.array([0.5, 2.0]))
+    assert mask(idx.select_polygon(Geometry()), 2).tolist() == [True, False]
 
 
 @pytest.mark.parametrize("coordinates", ["lonlat", "mercator"])

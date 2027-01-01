@@ -87,6 +87,31 @@ export function combineSelections(current, next, mode) {
   }
 }
 
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * GeoJSON polygons' rings under datashader-core's reader rules: arrays all the way down,
+ * three or more vertices per ring and finite JSON numbers (no null, booleans or strings).
+ * @param {any} polygons
+ * @returns {number[][][]}
+ */
+function geoJsonRings(polygons) {
+  const bad = () => new Error('expected a Polygon or MultiPolygon with finite coordinates');
+  if (!Array.isArray(polygons)) throw bad();
+  const rings = [];
+  for (const polygon of polygons) {
+    if (!Array.isArray(polygon)) throw bad();
+    for (const ring of polygon) {
+      if (!Array.isArray(ring) || ring.length < 3) throw bad();
+      for (const p of ring) {
+        if (!Array.isArray(p) || !isNumber(p[0]) || !isNumber(p[1])) throw bad();
+      }
+      rings.push(ring);
+    }
+  }
+  return rings;
+}
+
 /**
  * The rows of `x`, `y` inside `geometry`, in float64, by datashader-core's rules: boxes include
  * their edges, polygons use the even-odd rule with core's crossing test. Edges are bucketed into horizontal bands, so each point tests only the
@@ -112,17 +137,9 @@ export function selectRows(x, y, geometry) {
   }
   let rings;
   if (geometry.type === 'polygon') rings = [geometry.polygon];
-  else if (geometry.type === 'Polygon') rings = geometry.coordinates;
-  else if (geometry.type === 'MultiPolygon') rings = geometry.coordinates.flat();
+  else if (geometry.type === 'Polygon') rings = geoJsonRings([geometry.coordinates]);
+  else if (geometry.type === 'MultiPolygon') rings = geoJsonRings(geometry.coordinates);
   else throw new Error(`unknown geometry type '${/** @type {any} */ (geometry).type}'`);
-  if (geometry.type !== 'polygon') {
-    // GeoJSON rings follow datashader-core's reader: three or more finite vertices each.
-    for (const ring of rings) {
-      if (ring.length < 3 || !ring.every((p) => Number.isFinite(+p[0]) && Number.isFinite(+p[1]))) {
-        throw new Error('expected a Polygon or MultiPolygon with finite coordinates');
-      }
-    }
-  }
   const m = rings.reduce((n, ring) => n + ring.length, 0);
   if (m < 3) return sel;
   // Close each ring independently, then count crossings across all edges together.

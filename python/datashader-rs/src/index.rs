@@ -7,7 +7,7 @@ use datashader_core::{Float, GridIndex};
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyString};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple};
 
 use crate::value_error;
 
@@ -104,12 +104,17 @@ fn query<'py, R: Region>(
     Ok(out)
 }
 
-pub(crate) fn parse_polygon(obj: &Bound<'_, PyAny>) -> PyResult<Polygon> {
+fn wkb(obj: &Bound<'_, PyAny>) -> Option<PyResult<Polygon>> {
     if let Ok(bytes) = obj.cast::<PyBytes>() {
-        return Polygon::from_wkb(bytes.as_bytes()).map_err(value_error);
+        return Some(Polygon::from_wkb(bytes.as_bytes()).map_err(value_error));
     }
-    if let Ok(bytes) = obj.cast::<PyByteArray>() {
-        return Polygon::from_wkb(&bytes.to_vec()).map_err(value_error);
+    let bytes = obj.cast::<PyByteArray>().ok()?;
+    Some(Polygon::from_wkb(&bytes.to_vec()).map_err(value_error))
+}
+
+pub(crate) fn parse_polygon(obj: &Bound<'_, PyAny>) -> PyResult<Polygon> {
+    if let Some(polygon) = wkb(obj) {
+        return polygon;
     }
     if let Ok(s) = obj.cast::<PyString>() {
         let text = s.to_str()?.trim_start();
@@ -127,7 +132,11 @@ pub(crate) fn parse_polygon(obj: &Bound<'_, PyAny>) -> PyResult<Polygon> {
     }
     match obj.getattr("wkb") {
         Ok(bytes) => {
-            return Polygon::from_wkb(bytes.cast::<PyBytes>()?.as_bytes()).map_err(value_error)
+            return wkb(&bytes).unwrap_or_else(|| {
+                Err(pyo3::exceptions::PyTypeError::new_err(
+                    "the wkb attribute must be bytes or bytearray",
+                ))
+            })
         }
         Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(obj.py()) => (),
         Err(e) => return Err(e),
@@ -180,26 +189,73 @@ fn geojson(obj: &Bound<'_, PyAny>, top: bool, out: &mut Vec<Vec<[f64; 2]>>) -> P
     }
 }
 
+/// Items of a JSON array. Strings, bytes and mappings are iterable in Python but not arrays.
 fn items<'py>(v: Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    if v.is_instance_of::<PyString>()
+        || v.is_instance_of::<PyBytes>()
+        || v.is_instance_of::<PyByteArray>()
+        || v.is_instance_of::<PyDict>()
+    {
+        return Err(not_geojson());
+    }
     v.try_iter()
         .map_err(|_| not_geojson())?
         .collect::<PyResult<_>>()
 }
 
+/// A finite JSON number: `bool` is an `int` in Python but not a number in JSON.
+fn ordinate(v: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if let Ok(f) = v.cast::<PyFloat>() {
+        let x = f.value();
+        return if x.is_finite() {
+            Ok(x)
+        } else {
+            Err(not_geojson())
+        };
+    }
+    if v.is_instance_of::<PyBool>() {
+        return Err(not_geojson());
+    }
+    match v.extract::<f64>() {
+        Ok(x) if x.is_finite() => Ok(x),
+        _ => Err(not_geojson()),
+    }
+}
+
+/// Positions may carry a third or fourth ordinate, which the selection ignores.
+fn position(p: &Bound<'_, PyAny>) -> PyResult<[f64; 2]> {
+    let xy = |x: PyResult<Bound<'_, PyAny>>, y: PyResult<Bound<'_, PyAny>>| {
+        Ok([ordinate(&x?)?, ordinate(&y?)?])
+    };
+    // Lists and tuples (json.loads, __geo_interface__) without collecting each position.
+    if let Ok(list) = p.cast::<PyList>() {
+        return match list.len() {
+            ..2 => Err(not_geojson()),
+            _ => xy(list.get_item(0), list.get_item(1)),
+        };
+    }
+    if let Ok(tuple) = p.cast::<PyTuple>() {
+        return match tuple.len() {
+            ..2 => Err(not_geojson()),
+            _ => xy(tuple.get_item(0), tuple.get_item(1)),
+        };
+    }
+    match &items(p.clone())?[..] {
+        [x, y, ..] => Ok([ordinate(x)?, ordinate(y)?]),
+        _ => Err(not_geojson()),
+    }
+}
+
 fn geojson_polygon(coords: Bound<'_, PyAny>, out: &mut Vec<Vec<[f64; 2]>>) -> PyResult<()> {
-    for ring in coords.try_iter().map_err(|_| not_geojson())? {
-        // Positions may carry a third or fourth ordinate, which the selection ignores.
-        let positions: Vec<Vec<f64>> = ring?.extract().map_err(|_| not_geojson())?;
+    for ring in items(coords)? {
+        let positions = items(ring)?;
         // Same rules as datashader-core's GeoJSON reader: three or more finite vertices.
         if positions.len() < 3 {
             return Err(not_geojson());
         }
         let ring = positions
-            .iter()
-            .map(|p| match p[..] {
-                [x, y, ..] if x.is_finite() && y.is_finite() => Ok([x, y]),
-                _ => Err(not_geojson()),
-            })
+            .into_iter()
+            .map(|p| position(&p))
             .collect::<PyResult<_>>()?;
         out.push(ring);
     }

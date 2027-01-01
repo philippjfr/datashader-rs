@@ -482,7 +482,21 @@ test('selectRows rejects GeoJSON rings the WASM reader rejects', () => {
   const x = [0.5], y = [0.5];
   const square = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
   assert.equal(selectRows(x, y, { type: 'Polygon', coordinates: [square] }).count(), 1);
-  for (const ring of [[[0, 0], [1, 1]], [[0, 0], [1, 0], [NaN, 1]]]) {
+  const rings = [
+    [[0, 0], [1, 1]],
+    [[0, 0], [1, 0], [NaN, 1]],
+    [[null, false], [1, 0], [1, 1], [0, 1]],
+    [[0, 0], [true, 0], [1, 1], [0, 1]],
+    [[0, 0], ['1', 0], [1, 1], [0, 1]],
+    [[0, 0], [1, 0], [1], [0, 1]],
+    [[0, 0], [1, 0], 'ab', [0, 1]],
+    'abc',
+  ];
+  for (const coordinates of ['', {}, ['abc'], [[[0, 0], [1, 0], [1, 1]], 'x']]) {
+    assert.throws(() => selectRows(x, y, { type: 'Polygon', coordinates }), /finite coordinates/);
+    assert.throws(() => selectRows(x, y, { type: 'MultiPolygon', coordinates }), /finite coordinates/);
+  }
+  for (const ring of rings) {
     assert.throws(() => selectRows(x, y, { type: 'Polygon', coordinates: [ring] }), /finite coordinates/);
     assert.throws(() => selectRows(x, y, { type: 'MultiPolygon', coordinates: [[square], [ring]] }), /finite coordinates/);
   }
