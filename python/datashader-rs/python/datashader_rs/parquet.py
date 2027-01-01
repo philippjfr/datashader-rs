@@ -866,7 +866,7 @@ class ParquetAggregationService(AggregationService):
     def select(self, request: Mapping[str, Any]) -> Selection:
         """The input rows inside a shape (see `AggregationService.select`), reading only the
         row groups that meet its bounds."""
-        if request.get("type") == "box":
+        if request.get("type") == "box" and "x_range" in request:
             rows = self._index.rows_box(tuple(request["x_range"]), tuple(request["y_range"]))
         else:
             query, bounds = _spatial_query(request, strict=False)

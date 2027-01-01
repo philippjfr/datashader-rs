@@ -405,6 +405,10 @@ class AggregateRequest:
         )
 
 
+def _or_default(value, default):
+    return default if value is None else value
+
+
 def _spatial_query(shape, *, strict):
     """A selection shape as ``(query, bounds)``: ``query(index)`` returns the bitmask of a
     ``SpatialIndex`` or ``HilbertIndex``, and ``bounds()`` an ``(x_range, y_range)`` holding
@@ -428,19 +432,22 @@ def _spatial_query(shape, *, strict):
         if center is None or "radius" not in shape:
             raise ValueError("a circle needs a center and radius")
         (cx, cy), r = center, shape["radius"]
-        units = shape.get("units", "data")
+        # Checked here rather than by the index, which a file-backed service never calls
+        # when no row group meets the circle. Booleans are Real but not JSON numbers.
+        if not (
+            all(isinstance(v, Real) and not isinstance(v, bool) and math.isfinite(v) for v in (cx, cy, r)) and r >= 0
+        ):
+            raise ValueError("circle needs a finite center and a finite radius >= 0")
+        # An explicit None (JSON null) means the default, as for the browser's shapes.
+        units = _or_default(shape.get("units"), "data")
         if units == "meters":
-            coordinates = shape.get("projection", "lonlat")
+            coordinates = _or_default(shape.get("projection"), "lonlat")
             return (
                 lambda index: index.select_radius_meters(cx, cy, r, coordinates=coordinates),
                 lambda: _radius_meters_bounds(cx, cy, r, coordinates=coordinates),
             )
         if units != "data":
             raise ValueError(f"unknown radius units {units!r}")
-        # Checked here rather than by the index, which a file-backed service never calls
-        # when no row group meets the circle.
-        if not (all(isinstance(v, Real) and math.isfinite(v) for v in (cx, cy, r)) and r >= 0):
-            raise ValueError("circle needs a finite center and a finite radius >= 0")
         return (lambda index: index.select_radius(cx, cy, r)), lambda: ((cx - r, cx + r), (cy - r, cy + r))
     if kind in ("Polygon", "MultiPolygon") and "polygon" not in shape:
         # Read as GeoJSON, so positions may carry elevation.

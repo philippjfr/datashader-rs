@@ -190,7 +190,7 @@ def _valid_shape(shape):
     if not isinstance(shape, dict):
         return False
     kind, coords = shape.get("type"), shape.get("coordinates")
-    if not isinstance(coords, (list, tuple)) or not coords:
+    if not isinstance(coords, (list, tuple)):
         return False
     if kind == "Box":
         return len(coords) == 2 and all(map(point, coords))
@@ -198,18 +198,17 @@ def _valid_shape(shape):
         radius = shape.get("radius")
         if not point(coords) or not _number(radius) or radius < 0:
             return False
-        if shape.get("units") == "meters":
-            return (
-                abs(coords[0]) <= 180
-                and abs(coords[1]) <= 90
-                and shape.get("projection", "lonlat") in ("lonlat", "mercator")
-            )
-        return shape.get("units", "data") == "data"
+        # None (JSON null) means the default, as in the browser and AggregationService.
+        units, projection = shape.get("units"), shape.get("projection")
+        if units == "meters":
+            return abs(coords[0]) <= 180 and abs(coords[1]) <= 90 and projection in (None, "lonlat", "mercator")
+        return units in (None, "data")
     if kind not in ("Polygon", "MultiPolygon"):
         return False
+    # Empty polygons select nothing, as in datashader-rs and the browser's WASM index.
     vertices = 0
     for polygon in [coords] if kind == "Polygon" else coords:
-        if not isinstance(polygon, (list, tuple)) or not polygon:
+        if not isinstance(polygon, (list, tuple)):
             return False
         for ring in polygon:
             if not isinstance(ring, (list, tuple)) or len(ring) < 3:
@@ -243,7 +242,7 @@ def check_selection_request(request):
             if kind == "Circle":
                 checked["radius"] = geom["radius"]
                 if geom.get("units") == "meters":
-                    checked.update(units="meters", projection=geom.get("projection", "lonlat"))
+                    checked.update(units="meters", projection=geom.get("projection") or "lonlat")
             return checked
         if kind == "poly":
             xs = [_finite(v) for v in geom["x"]]

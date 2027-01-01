@@ -295,6 +295,7 @@ def test_selections_return_input_rows(data, path):
         {"type": "Feature", "geometry": {"type": "MultiPolygon", "coordinates": [holed, [(star + 6e5).tolist()]]}},
         {"type": "Circle", "coordinates": [cx, cy], "radius": 2e5},
         {"type": "Circle", "coordinates": [lon, lat], "radius": 2e5, "units": "meters", "projection": "mercator"},
+        {"type": "box", "coordinates": [[cx + 3e5, cy + 3e5], [cx - 3e5, cy - 3e5]]},
     ):
         a, b = mem.select(req), pq.select(req)
         assert len(b.to_indices()) > 0, req["type"]

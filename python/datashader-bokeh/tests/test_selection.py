@@ -122,6 +122,19 @@ def test_geojson_positions_may_carry_elevation():
     assert req == {"id": 2, "mode": "replace", **circle}
 
 
+def test_null_circle_options_and_empty_polygons_are_accepted():
+    # As in the browser, where null units and projection mean the defaults.
+    req = check_selection_request(
+        {"id": 1, "geometry": {"type": "Circle", "coordinates": [1, 2], "radius": 3, "units": None}}
+    )
+    assert req == {"id": 1, "mode": "replace", "type": "Circle", "coordinates": [1, 2], "radius": 3}
+    meters = {"type": "Circle", "coordinates": [1, 2], "radius": 3, "units": "meters", "projection": None}
+    assert check_selection_request({"id": 2, "geometry": meters})["projection"] == "lonlat"
+    for kind, coords in [("Polygon", []), ("MultiPolygon", []), ("MultiPolygon", [[]])]:
+        req = check_selection_request({"id": 3, "geometry": {"type": kind, "coordinates": coords}})
+        assert req["coordinates"] == coords
+
+
 @pytest.mark.parametrize(
     "bad",
     [

@@ -682,6 +682,17 @@ def test_select_spatial_shapes_and_within():
         assert svc.select(shape).to_indices().tolist() == rows
         predicate = dict(field="x", y="y", op="within", values=[shape])
         assert svc.select_predicates([predicate]).to_indices().tolist() == rows
+    # None (JSON null) units and projection mean the defaults, as in the browser.
+    assert svc.select(dict(type="Circle", coordinates=[1, 60], radius=1, units=None)).to_indices().tolist() == [0, 1, 2]
+    meters = dict(type="Circle", coordinates=[0, 60], radius=60000, units="meters", projection=None)
+    assert svc.select(meters).to_indices().tolist() == [0, 1]
+    for circle in (
+        dict(type="Circle", coordinates=[True, False], radius=True),
+        dict(type="Circle", coordinates=[1, 60], radius=True),
+        dict(type="Circle", coordinates=[False, 60], radius=60000, units="meters"),
+    ):
+        with pytest.raises(ValueError, match="circle"):
+            svc.select(circle)
 
 
 def test_service_nearest_rows():
