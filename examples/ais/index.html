@@ -31,7 +31,7 @@
     button { font: inherit; background: #1d2230; color: #e6e9ef; border: 1px solid #343b4f; border-radius: 4px; padding: 3px 8px; }
     button[aria-pressed="true"] { background: #4c8bf5; border-color: #4c8bf5; }
     #status, .hint { color: #8a94a6; white-space: pre-line; }
-    #ships { max-height: 40vh; overflow: auto; margin-top: 6px; }
+    #ships { max-height: 32vh; overflow: auto; margin-top: 6px; }
     #ships table { border-collapse: collapse; width: 100%; font-size: 12px; }
     #ships td, #ships th { padding: 1px 4px; text-align: left; }
     #timeline {
@@ -60,9 +60,9 @@
     <button id="play" aria-pressed="false">Play</button>
     <select id="width">
       <option value="6">6 hours</option>
-      <option value="24" selected>1 day</option>
+      <option value="24">1 day</option>
       <option value="72">3 days</option>
-      <option value="0">All</option>
+      <option value="0" selected>All</option>
     </select>
     <input id="start" type="range" min="0" value="0" step="1">
     <span id="when"></span>
@@ -76,6 +76,8 @@
     const DatashaderLayer = createDatashaderLayer(deck);
     const status = document.getElementById("status");
     const HOUR = 3_600_000;
+    // Tracks are drawn for at most this many of the selected ships.
+    const MAX_TRACKS = 150;
 
     const load = async (name, Type) => new Type(await (await fetch(new URL(`data/${name}`, location.href))).arrayBuffer());
     const meta = await (await fetch(new URL("data/meta.json", location.href))).json();
@@ -136,7 +138,7 @@
       if (trackData != null) {
         out.push(new DatashaderLayer({
           id: "tracks", data: trackData, x: "lon", y: "lat", track: "mmsi", time: "time", maxGap: 2 * HOUR,
-          maxJump: 60_000, backend: "wasm", cmap: ["#d8f3ff", "#ffffff"], how: "log", spread: 1, dynspread: false,
+          maxJump: 60_000, backend: "wasm", cmap: ["#5fd3ff", "#ffffff"], how: "eq_hist", spread: 0, dynspread: false,
           beforeId, tileMode: false,
         }));
       }
@@ -172,7 +174,7 @@
         if (s == null) picked.set(mmsi[i], { type: type[i], reports: 1 });
         else s.reports++;
       }
-      const chosen = new Set(picked.keys());
+      const chosen = new Set([...picked.keys()].sort((a, b) => a - b).slice(0, MAX_TRACKS));
       let m = 0;
       for (let i = 0; i < n; i++) if (chosen.has(mmsi[i])) m++;
       const sub = { lon: new Float32Array(m), lat: new Float32Array(m), time: new Float64Array(m), mmsi: new Uint32Array(m) };
@@ -183,9 +185,10 @@
       }
       trackData = m > 0 ? sub : null;
       const counts = meta.types.map((t, k) => [t, [...picked.values()].filter((s) => s.type === k).length]).filter(([, c]) => c);
-      const list = [...picked.entries()].sort((a, b) => b[1].reports - a[1].reports).slice(0, 200);
+      const list = [...picked.entries()].sort((a, b) => a[0] - b[0]).slice(0, 200);
       shipsDiv.innerHTML = `<b>${picked.size.toLocaleString()} ships</b>, ${inWindow.toLocaleString()} reports in the area<br>` +
         counts.map(([t, c]) => `${c} ${t.toLowerCase()}`).join(", ") +
+        (picked.size > MAX_TRACKS ? `<br><span class="hint">Tracks of the first ${MAX_TRACKS} drawn.</span>` : "") +
         `<table><tr><th>MMSI</th><th>Type</th><th>Reports</th></tr>${list.map(([id, s]) =>
           `<tr><td>${id}</td><td style="color:${meta.colors[s.type]}">${meta.types[s.type]}</td><td>${s.reports}</td></tr>`).join("")}</table>`;
       report();
@@ -221,7 +224,8 @@
         window_ = [a, a + width * HOUR];
         when.textContent = `${fmt(window_[0])} to ${fmt(window_[1])}`;
       }
-      redraw();
+      if (selection != null) showSelection();
+      else redraw();
     }
     startInput.addEventListener("input", setWindow);
     widthInput.addEventListener("change", setWindow);

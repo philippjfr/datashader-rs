@@ -17,10 +17,18 @@ from pathlib import Path
 import datashader_rs as rs
 import numpy as np
 import pandas as pd
-import xyzservices.providers as xyz
 from bokeh.io import curdoc
 from bokeh.layouts import column, row
-from bokeh.models import ColumnDataSource, DataTable, Div, LabelSet, NumberFormatter, TableColumn
+from bokeh.models import (
+    ColumnDataSource,
+    DataTable,
+    Div,
+    InlineStyleSheet,
+    LabelSet,
+    NumberFormatter,
+    TableColumn,
+    WMTSTileSource,
+)
 from bokeh.plotting import figure
 from datashader_rs.server import AggregationService
 
@@ -30,7 +38,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 import ais  # noqa: E402
 
 HOUR = 3_600_000
-MAX_SHIPS = 400
+DARK_TABLE = InlineStyleSheet(
+    css=""".slick-header-column, .slick-cell { background: #141824 !important; color: #e6e9ef; border-color: #232a3a; }
+.slick-row.odd .slick-cell { background: #181d2b !important; }
+.slick-viewport, .bk-data-table { background: #141824; }"""
+)
+DARK_WIDGET = InlineStyleSheet(css=":host, .bk-slider-title { color: #e6e9ef; }")
+MAX_SHIPS = 150
 
 cols = ais.generate(int(os.environ.get("AIS_SHIPS", 5000)), int(os.environ.get("AIS_REPORTS", 2000)))
 n = len(cols["lon"])
@@ -50,14 +64,21 @@ plot = figure(
     tools="pan,wheel_zoom,reset",
     active_scroll="wheel_zoom",
     match_aspect=True,
-    background_fill_color="#0b0d12",
+    # Bokeh leaves hairline gaps between basemap tiles; the basemap's own grey hides them.
+    background_fill_color="#222327",
     border_fill_color="#0b0d12",
     outline_line_color=None,
     toolbar_location="above",
 )
 plot.axis.visible = False
 plot.grid.visible = False
-plot.add_tile(xyz.CartoDB.DarkMatterNoLabels)
+plot.add_tile(
+    WMTSTileSource(
+        url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{Z}/{Y}/{X}",
+        attribution="Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors",
+        max_zoom=16,
+    )
+)
 
 density = DatashaderRenderer(
     x="x",
@@ -83,9 +104,9 @@ tracks = DatashaderRenderer(
     y="y",
     aggregation="server",
     agg="count",
-    cmap=["#d8f3ff", "#ffffff"],
-    how="log",
-    spread=1,
+    cmap=["#5fd3ff", "#ffffff"],
+    how="eq_hist",
+    spread=0,
     dynspread=False,
     visible=False,
 )
@@ -108,11 +129,13 @@ slider = time_slider(
     density,
     ais.START,
     ais.START + np.timedelta64(ais.DAYS, "D"),
+    value=(ais.START, ais.START + np.timedelta64(ais.DAYS, "D")),
     window=24 * HOUR,
     play_step=2 * HOUR,
     interval=250,
     sizing_mode="stretch_width",
 )
+slider.slider.stylesheets = [DARK_WIDGET]
 
 legend = " ".join(
     f"<span style='color:{c}'>&#9679;</span> {name}" for name, c in zip(ais.TYPES, ais.COLORS, strict=True)
@@ -120,7 +143,7 @@ legend = " ".join(
 header = Div(
     text=f"<b>{n:,} synthetic AIS reports</b> from {len(np.unique(cols['mmsi'])):,} ships over {ais.DAYS} days "
     f"&nbsp; {legend}<br><span style='color:#8a94a6'>Lasso an area to see the tracks of the ships that crossed it "
-    "in the time window.</span>",
+    "in the time window; narrow the window and press play to replay the fortnight.</span>",
     styles={"color": "#e6e9ef", "font-size": "13px"},
     sizing_mode="stretch_width",
 )
@@ -137,6 +160,7 @@ table = DataTable(
     width=340,
     height=560,
     index_position=None,
+    stylesheets=[DARK_TABLE],
 )
 
 

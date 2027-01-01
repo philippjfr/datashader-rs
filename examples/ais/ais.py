@@ -114,7 +114,7 @@ FISHING_GROUNDS = [(2.0, 54.8), (5.5, 56.5), (0.5, 57.8), (3.0, 58.5), (6.5, 55.
 SERVICE_PORTS = ["Rotterdam", "Antwerp", "Hamburg", "Felixstowe", "London Gateway", "Le Havre", "Bremerhaven"]
 
 TYPES = ["Cargo", "Tanker", "Passenger", "Fishing", "Service"]
-TYPE_SHARE = [0.42, 0.2, 0.08, 0.2, 0.1]
+TYPE_SHARE = [0.47, 0.2, 0.08, 0.15, 0.1]
 COLORS = ["#4cc9f0", "#f72585", "#fee440", "#80ed99", "#ff9e00"]
 
 START = np.datetime64("2026-06-01T00:00", "ms")
@@ -184,24 +184,34 @@ def _ships(rng, kind, reports, t):
         home = ground + rng.normal(0, 0.45, (fish.size, 2)) * [1.6, 1.0]
         ox = np.zeros((fish.size, reports))
         oy = np.zeros((fish.size, reports))
-        for period_h, km in ((5, 3.0), (31, 9.0), (170, 18.0)):
+        for period_h, km in ((5, 2.5), (31, 7.0), (170, 12.0)):
             period = rng.uniform(0.6, 1.4, (fish.size, 1)) * period_h * 3600
             r = rng.uniform(0.5, 1.0, (fish.size, 1)) * km
             a = 2 * np.pi * t[fish] / period + rng.uniform(0, 2 * np.pi, (fish.size, 1))
             ox += r * np.cos(a)
             oy += r * np.sin(a) * rng.uniform(0.5, 1.0, (fish.size, 1))
+        # Trawling zigzags a few hundred metres either side of the loop.
+        ox += rng.normal(0, 0.8, (fish.size, reports))
+        oy += rng.normal(0, 0.8, (fish.size, reports))
         lon[fish] = home[:, :1] + ox / KM_PER_DEG / np.cos(np.radians(home[:, 1:]))
         lat[fish] = home[:, 1:] + oy / KM_PER_DEG
         speed[fish] = rng.uniform(2, 6, (fish.size, reports))
 
-    # Tugs and pilots: short trips around a port, pulled back towards it.
+    # Tugs and pilots: small irregular loops near a port, a few kilometres across.
     svc = np.flatnonzero(kind == 4)
     if svc.size:
         port = np.array([PORTS[p] for p in SERVICE_PORTS])[rng.integers(0, len(SERVICE_PORTS), svc.size)]
-        r = (2 + 6 * np.abs(np.sin(t[svc] / rng.uniform(2, 6, (svc.size, 1)) / 3600))) / KM_PER_DEG
-        a = np.cumsum(rng.normal(0, 0.05, (svc.size, reports)), axis=1) + rng.uniform(0, 2 * np.pi, (svc.size, 1))
-        lon[svc] = port[:, :1] + r * np.cos(a) / np.cos(np.radians(port[:, 1:]))
-        lat[svc] = port[:, 1:] + r * np.sin(a) * 0.6
+        base = port + rng.normal(0, 2.5, (svc.size, 2)) / KM_PER_DEG
+        ox = np.zeros((svc.size, reports))
+        oy = np.zeros((svc.size, reports))
+        for period_h, km in ((1.5, 0.6), (7, 1.5), (40, 2.5)):
+            period = rng.uniform(0.6, 1.4, (svc.size, 1)) * period_h * 3600
+            r = rng.uniform(0.3, 1.0, (svc.size, 1)) * km
+            a = 2 * np.pi * t[svc] / period + rng.uniform(0, 2 * np.pi, (svc.size, 1))
+            ox += r * np.cos(a)
+            oy += r * np.sin(a)
+        lon[svc] = base[:, :1] + ox / KM_PER_DEG / np.cos(np.radians(base[:, 1:]))
+        lat[svc] = base[:, 1:] + oy / KM_PER_DEG
         speed[svc] = rng.uniform(0, 10, (svc.size, reports))
 
     noise = rng.normal(0, 15, (2, n, reports)) / 1000 / KM_PER_DEG
