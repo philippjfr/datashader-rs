@@ -56,15 +56,15 @@ function best(fn) {
   }
   return [ms, out];
 }
-const row = (name, ms, note = '') => console.log(`${name.padEnd(40)} ${ms.toFixed(1).padStart(9)} ms  ${note}`);
+const row = (name, ms, note = '') => console.log(`${name.padEnd(44)} ${ms.toFixed(1).padStart(9)} ms  ${note}`);
 
 console.log(`${n.toLocaleString()} points, ${T.toLocaleString()} tracks, ${W}x${H}, datashader-wasm in Node`);
 const GAP = 30 * 60 * 1e9, JUMP = 50_000;
-let [ms, tracks] = best(() => new ds.Tracks(x, y, ids, t, GAP, JUMP, 'mercator'));
-row('build (grouped, sorted)', ms, `${tracks.numParts.toLocaleString()} parts, index ${(tracks.byteLength / 2 ** 20).toFixed(0)} MB`);
-tracks.free();
-[ms, tracks] = best(() => new ds.Tracks(feed.x, feed.y, feed.ids, feed.t, GAP, JUMP, 'mercator'));
-row('build (feed order)', ms, `index ${(tracks.byteLength / 2 ** 20).toFixed(0)} MB`);
+// byteLength includes the float64 copies of x and y (16 bytes per row).
+const [groupedMs, grouped] = best(() => new ds.Tracks(x, y, ids, t, GAP, JUMP, 'mercator'));
+row('build (grouped, sorted)', groupedMs, `${grouped.numParts.toLocaleString()} parts, ${(grouped.byteLength / 2 ** 20).toFixed(0)} MB`);
+const [feedMs, tracks] = best(() => new ds.Tracks(feed.x, feed.y, feed.ids, feed.t, GAP, JUMP, 'mercator'));
+row('build (feed order)', feedMs, `${(tracks.byteLength / 2 ** 20).toFixed(0)} MB`);
 
 let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
 for (let i = 0; i < n; i++) {
@@ -72,7 +72,10 @@ for (let i = 0; i < n; i++) {
   hi = [Math.max(hi[0], x[i]), Math.max(hi[1], y[i])];
 }
 const view = [lo[0], hi[0], lo[1], hi[1], W, H];
-for (const agg of ['count', 'count_tracks']) row(`aggregate ${agg}`, best(() => tracks.aggregate(agg, ...view))[0]);
+for (const [label, index] of [['grouped, sorted', grouped], ['feed order', tracks]]) {
+  for (const agg of ['count', 'count_tracks']) row(`aggregate ${agg} (${label})`, best(() => index.aggregate(agg, ...view))[0]);
+}
+grouped.free();
 
 const lasso = new Float64Array(128);
 for (let i = 0; i < 64; i++) {

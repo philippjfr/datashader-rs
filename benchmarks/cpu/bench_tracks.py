@@ -70,8 +70,9 @@ def main():
 
     def row(name, ms, note=""):
         rows.append((name, ms, note))
-        print(f"{name:<44} {ms:9.1f} ms  {note}")
+        print(f"{name:<52} {ms:9.1f} ms  {note}")
 
+    built = {}
     for label, cols in (("grouped, sorted", grouped), ("feed order", feed)):
         for parallel in (True, False):
             ms, tracks = best(
@@ -85,13 +86,16 @@ def main():
                 ms,
                 f"{tracks.num_parts:,} parts, index {tracks.nbytes / 2**20:.1f} MB",
             )
-    for parallel in (True, False):
-        kind = "parallel" if parallel else "serial"
-        for reduction in ("count", "count_tracks"):
-            ms, _ = best(
-                lambda r=reduction, p=parallel: tracks.aggregate(*ranges, WIDTH, HEIGHT, r, parallel=p), args.repeat
-            )
-            row(f"aggregate {reduction} ({kind})", ms)
+        built[label] = tracks
+    for label, tracks in built.items():
+        for parallel in (True, False):
+            kind = "parallel" if parallel else "serial"
+            for reduction in ("count", "count_tracks"):
+                ms, _ = best(
+                    lambda t=tracks, r=reduction, p=parallel: t.aggregate(*ranges, WIDTH, HEIGHT, r, parallel=p),
+                    args.repeat,
+                )
+                row(f"aggregate {reduction} ({label}, {kind})", ms)
     polygon = lasso(SIZE * 0.5, SIZE * 0.5, SIZE * 0.08)
     for parallel in (True, False):
         kind = "parallel" if parallel else "serial"
@@ -112,10 +116,10 @@ def main():
         import pandas as pd
 
         def separated():
-            order = np.lexsort((grouped["time"], grouped["ids"]))
-            t = grouped["time"][order]
-            ids = grouped["ids"][order]
-            x, y = grouped["x"][order], grouped["y"][order]
+            order = np.lexsort((feed["time"], feed["ids"]))
+            t = feed["time"][order]
+            ids = feed["ids"][order]
+            x, y = feed["x"][order], feed["y"][order]
             brk = (
                 (ids[1:] != ids[:-1])
                 | (np.diff(t) > opts["max_gap"])
@@ -125,7 +129,7 @@ def main():
             return pd.DataFrame({"x": np.insert(x, at, np.nan), "y": np.insert(y, at, np.nan)})
 
         ms, df = best(separated, 1)
-        row("datashader: sort and NaN separators", ms)
+        row("datashader: sort feed order, NaN separators", ms)
         canvas = ds.Canvas(WIDTH, HEIGHT, *ranges)
         ms, _ = best(lambda: canvas.line(df, "x", "y", ds.count()), args.repeat)
         row("datashader: Canvas.line count", ms)
