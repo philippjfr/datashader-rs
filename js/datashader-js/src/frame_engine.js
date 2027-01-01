@@ -48,6 +48,7 @@ export const REQUEST_DEBOUNCE_MS = 50;
 const MAX_LOSSES = 3;
 const LOSS_WINDOW_MS = 10_000;
 const NO_ID = 2n ** 64n - 1n;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const CELL_CACHE = 64;
 // datashader-bokeh's default max_client_bytes, less on devices that report little memory.
 const CLIENT_BYTES = 192 * 2 ** 20;
@@ -321,9 +322,12 @@ export class FrameEngine {
     this.opts = { ...RENDER_DEFAULTS };
     /** @type {{x: ArrayLike<number>, y: ArrayLike<number>, values: ArrayLike<number> | null,
      *   categories: ArrayLike<number> | null, ncat: number, names: string[] | null,
-     *   track?: ArrayLike<any> | null, time?: ArrayLike<any> | null, maxGap?: number | null,
+     *   times?: any, timeUnit?: string, track?: ArrayLike<any> | null, maxGap?: number | null,
      *   maxJump?: number | null} | null} */
     this.data = null;
+    /** The time window aggregated, as bigint bounds in one unit, or null for every row. */
+    this.timeWindow = null;
+    this.timeKey = null;
     this.dataGen = 0;
     /** @type {any} */
     this.source = null;
@@ -455,6 +459,20 @@ export class FrameEngine {
     this.update();
   }
 
+  /**
+   * Only the rows whose time is inside `window` (see datashader.js TimeWindow) are drawn, on the
+   * client as on the server; null draws every row.
+   * @param {import('./time.js').TimeWindow | null} window
+   */
+  setTimeWindow(window) {
+    const w = window == null ? null : ds.normalizeWindow(window);
+    const key = w == null ? null : JSON.stringify([String(w.start), String(w.end), w.unit]);
+    if (key === this.timeKey) return;
+    this.timeWindow = w;
+    this.timeKey = key;
+    this.update();
+  }
+
   /** @param {View} view */
   setView(view) {
     if (this.view && JSON.stringify(view) === JSON.stringify(this.view)) return;
@@ -547,7 +565,7 @@ export class FrameEngine {
     const shade = JSON.stringify(this.shadeOptions());
     const sel = this.selectionStyle();
     if (this.server) return JSON.stringify(['server', this.serverSeq, shade, sel]);
-    return JSON.stringify(['client', this.view, this.dataGen, this.localAgg(), this.opts.max_client_bytes, this.backend, shade, sel]);
+    return JSON.stringify(['client', this.view, this.dataGen, this.localAgg(), this.opts.max_client_bytes, this.backend, shade, sel, this.timeKey]);
   }
 
   selectionStyle() {
@@ -617,7 +635,7 @@ export class FrameEngine {
     const size = await this.clientSize(view, points, mask != null ? 3 : 1);
     const agg = this.localAgg();
     const { colorKey, categoryNames } = this.shadeOptions();
-    const aggKey = JSON.stringify([view, size, agg, this.dataGen, agg === 'color_sum' ? [colorKey, categoryNames] : null, this.opts.track_density]);
+    const aggKey = JSON.stringify([view, size, agg, this.dataGen, agg === 'color_sum' ? [colorKey, categoryNames] : null, this.timeKey, this.opts.track_density]);
     const t0 = performance.now();
     if (this.aggregate == null || this.aggKey !== aggKey) {
       this.dropAggregate();
@@ -761,7 +779,7 @@ export class FrameEngine {
     const epoch = this.epoch;
     const points = data.track != null
       ? await uploadTracks(data.x, data.y, data.track, {
-        time: data.time,
+        time: data.times,
         maxGap: data.maxGap,
         maxJump: data.maxJump,
         coordinates: data.coordinates,
@@ -775,6 +793,8 @@ export class FrameEngine {
         coordinates: data.coordinates,
         categories: data.categories,
         ncat: data.categories ? data.ncat : 0,
+        times: data.times ?? null,
+        timeUnit: data.timeUnit ?? 'ms',
       });
     // New data, another backend or a server source arrived during the upload.
     this.checkEpoch(epoch, points);
@@ -820,7 +840,7 @@ export class FrameEngine {
   async aggregatePoints(points, view, size, extra = {}) {
     const canvas = this.clientCanvas(view, size);
     const { colorKey, categoryNames } = this.shadeOptions();
-    const opts = { agg: this.localAgg(), keepOnGpu: this.gpu, colorKey, categoryNames, ...extra };
+    const opts = { agg: this.localAgg(), keepOnGpu: this.gpu, colorKey, categoryNames, timeWindow: this.timeWindow, ...extra };
     if (points.tracks != null) points.density = this.opts.track_density ?? 'segments';
     const aggregate = await canvas.points(points, null, opts);
     // On the CPU, datashader's default color_baseline needs the counts once every pixel holds
@@ -857,6 +877,14 @@ export class FrameEngine {
       codecs: ['deflate'],
     };
     if (summary != null) base.summary = summary;
+    if (this.timeWindow != null) {
+      // A bound past 2^53 (nanoseconds after April 1970) goes as a decimal string, which a
+      // JSON number would round.
+      const { start, end, unit } = this.timeWindow;
+      const bound = (v) => (v == null ? null : -MAX_SAFE <= v && v <= MAX_SAFE ? Number(v) : String(v));
+      base.time_window = [bound(start), bound(end)];
+      base.time_unit = unit;
+    }
     const key = sums ? this.colorKeyRgb(ncat) : null;
     if (sums) base.color_key = key;
     if (!o.show_selection || this.selection == null) return [base];

@@ -829,6 +829,8 @@ class ParquetAggregationService(AggregationService):
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         """As `AggregationService.aggregate`; ``mask`` is over file rows."""
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
+        if req.time_window is not None:
+            raise ValueError("time windows need an in-memory AggregationService with a time column")
         values, codes, ncat = self._columns_for(req.reduction, req.column)
         groups = self._view_groups(req)
         p = self.points
@@ -914,6 +916,8 @@ class ParquetAggregationService(AggregationService):
 
     def cell_counts(self, request: Mapping[str, Any]) -> list[int]:
         """See `AggregationService.cell_counts`; reads only the pixel's row groups."""
+        if request.get("time_window") is not None:
+            raise ValueError("time windows need an in-memory AggregationService with a time column")
         column = self.aliases.get(request.get("column"), request.get("column"))
         if column not in self._category_names:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")

@@ -7,6 +7,7 @@ import { axisScale } from './aggregate_wire.js';
 import { DEFAULT_MEMORY_LIMIT, Points, Selection, registerBackend } from './datashader.js';
 import { checkLabel } from './gpu_label.js';
 import { checkWhereColumn, clearTail } from './selection.js';
+import { columnWindow } from './time.js';
 
 // setX and setY copy through a float64 buffer in WASM memory, which never shrinks; chunking
 // keeps it small (as wasm_worker.js does).
@@ -73,14 +74,23 @@ export class WasmPoints extends Points {
     return true;
   }
 
+  get timed() {
+    return true;
+  }
+
+  _writeTimes(start, times, unit) {
+    this.live().setTimes(times, unit, start);
+  }
+
   /**
    * @param {number} start
    * @param {import('./datashader.js').NumericArray} x
    * @param {import('./datashader.js').NumericArray} y
    * @param {import('./datashader.js').NumericArray | null} [values]
    * @param {import('./datashader.js').CategoryCodes | null} [categories]
+   * @param {BigInt64Array | ArrayLike<number | Date | null> | null} [times]
    */
-  write(start, x, y, values = null, categories = null) {
+  write(start, x, y, values = null, categories = null, times = null) {
     const pts = this.live();
     if (this.coordinates === 'cartesian') {
       const { xf, yf, vf } = this._prepareWrite(start, x, y, values, categories);
@@ -95,6 +105,7 @@ export class WasmPoints extends Points {
     if (this.hasCats) Points._writeCategoryCodes(categories, pts.categories(), start);
     this.n = Math.max(this.n, start + x.length);
     this._writes = (this._writes ?? 0) + 1;
+    this._writeRowTimes(start, x.length, times);
   }
 
   /** @returns {Float32Array | Float64Array} Live view of the stored x offsets (used for the default data range). */
@@ -121,7 +132,14 @@ export class WasmPoints extends Points {
    * @param {string} agg One of {@link REDUCTIONS}.
    * @param {import('./datashader.js').AggregateOptions} [opts]
    */
-  aggregate(width, height, xRange, yRange, agg, { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null } = {}) {
+  aggregate(
+    width,
+    height,
+    xRange,
+    yRange,
+    agg,
+    { memoryLimit = DEFAULT_MEMORY_LIMIT, selection = null, selectionMode = 'selected', colors = null, timeWindow = null } = {},
+  ) {
     const pts = this.live();
     if (agg === 'color_sum') pts.setColorKey(Uint8Array.from(colors.flat()));
     axisScale(xRange[0], xRange[1], width, 'x');
@@ -130,12 +148,40 @@ export class WasmPoints extends Points {
     // float64 working grid of the other reductions, so a huge canvas fails with a message
     // instead of exhausting WASM memory.
     const view = [xRange[0], xRange[1], yRange[0], yRange[1], width, height, memoryLimit];
-    if (!selection) return { data: pts.aggregate(agg, ...view), backend: 'wasm' };
-    const sel = this.wasmSelection(selection);
+    if (!selection && !timeWindow) return { data: pts.aggregate(agg, ...view), backend: 'wasm' };
+    let sel = selection ? this.wasmSelection(selection) : null;
     try {
-      if (selectionMode === 'split') return { data: pts.countSplit(sel, ...view), backend: 'wasm' };
-      if (selectionMode === 'unselected') sel.invert();
+      if (selectionMode === 'split' && sel) return { data: pts.countSplit(sel, ...view), backend: 'wasm' };
+      if (selectionMode === 'unselected') sel?.invert();
+      if (timeWindow) {
+        const rows = this._timeRows(timeWindow);
+        if (sel) {
+          rows.and(sel);
+          sel.free();
+        }
+        sel = rows;
+      }
       return { data: pts.aggregateSelected(sel, agg, ...view), backend: 'wasm' };
+    } finally {
+      sel?.free();
+    }
+  }
+
+  /**
+   * The rows of the `capacity` rows inside a time window, as a datashader-wasm Selection.
+   * @private
+   */
+  _timeRows(window) {
+    const w = columnWindow(window, this.timeUnit);
+    const pts = this.live();
+    return w ? pts.selectTime(w.start, w.end, this.timeUnit) : new this.mod.Selection(this.capacity);
+  }
+
+  async selectTime(window) {
+    this._checkTimes();
+    const sel = this._timeRows(window);
+    try {
+      return this._selection(sel.words());
     } finally {
       sel.free();
     }

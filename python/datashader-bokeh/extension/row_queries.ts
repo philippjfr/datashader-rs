@@ -21,9 +21,12 @@ export type SelectMode = "replace" | "append" | "intersect" | "subtract" | "xor"
 export type SelectionRequest = {id: number, geometry: Geometry, mode: SelectMode}
 export type HoverRequest = {id: number, x: number, y: number, max_dist: number, k: number, tap?: boolean}
 export type HoverRows = {rows: number[], data: Dict<unknown[]>}
-// The per-category counts of pixel (col, row) of a frame with these ranges and size.
+// The time window [start, end) in milliseconds since the epoch, either side open.
+export type TimeWindow = [number | null, number | null]
+// The per-category counts of pixel (col, row) of a frame with these ranges and size, counting
+// only the rows in the frame's time window.
 export type CellRequest = {id: number, cell: {x_range: [number, number], y_range: [number, number], width: number,
-  height: number, col: number, row: number}}
+  height: number, col: number, row: number}, time_window?: TimeWindow}
 
 type WasmPoints = {
   free(): void

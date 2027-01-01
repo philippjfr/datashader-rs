@@ -52,6 +52,8 @@ for (let i = 0; i < n; i++) xs[i] = x[i] - pts.originX;
 
 `bounds()` returns `[xMin, xMax, yMin, yMax]` of the stored points. `length`, `dtype`, `hasValues`, `hasCategories`, `ncat` and `byteLength` describe the columns.
 
+`setTimes(times, unit, start = 0)` stores an int64 time column (a `BigInt64Array` of `'s'`, `'ms'`, `'us'` or `'ns'` since the epoch; unwritten rows have no time) and `selectTime(start, end, unit)` returns the rows with `start <= t < end` (bigints, undefined for an open side) as a `Selection` for `aggregateSelected`. Bounds are rounded up to the column's unit exactly, as in datashader-core; a sorted column is windowed by binary search. `timeUnit` and `timeRange()` describe the column.
+
 ### Aggregating
 
 `aggregate(agg, xMin, xMax, yMin, yMax, width, height, memoryLimit?)`

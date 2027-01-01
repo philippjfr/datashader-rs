@@ -88,6 +88,19 @@ let rows = tracks.rows(&picked)?;
 
 `TrackLines` is a glyph like `line::Lines`, so a track aggregates as datashader's `Canvas.line` over its ordered points with a NaN row at every break; `count_tracks` counts each track once per pixel. `select` takes a `Rect`, `Circle` or `Polygon` and returns every track with a segment in it as a selection over tracks, which `rows` widens to rows and `TrackLines::only` draws alone; `expand` turns a row selection (a predicate, say) into whole tracks. `nearest` and `summary` answer hover. See [docs/notes/tracks.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/tracks.md).
 
+## Time windows
+
+`selection::TimeColumn` wraps an int64 column of seconds, milliseconds, microseconds or nanoseconds since the epoch (`NAT`, `i64::MIN`, is a missing time) and selects the rows of a half-open `TimeWindow`:
+
+```rust
+use datashader_core::selection::{TimeColumn, TimeUnit, TimeWindow};
+
+let col = TimeColumn::new(&times, TimeUnit::Millis);          // checks once whether it is sorted
+let rows = col.select(&TimeWindow::between(t0, t1, TimeUnit::Seconds), true);
+```
+
+Bounds are rounded up to the column's unit in exact integer arithmetic, so `after(a)` and `before(b)` together equal `between(a, b)`. A sorted column is windowed by binary search. `TimeWindow::predicate` gives the window as a `Predicate` for a `Query`.
+
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.

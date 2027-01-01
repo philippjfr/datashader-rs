@@ -24,6 +24,7 @@ mod raster;
 mod selection;
 mod server;
 mod stats;
+mod time;
 mod tracks;
 
 use columns::{grid3, with_floats, Column};
@@ -410,6 +411,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     server::register(m)?;
     stats::register(m)?;
+    time::register(m)?;
     labels::register(m)?;
     let tf = PyModule::new(m.py(), "_tf")?;
     shade::register(&tf)?;

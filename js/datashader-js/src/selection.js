@@ -618,6 +618,8 @@ export function select(values, op, args = []) {
  * - `{box: [xMin, xMax, yMin, yMax]}`, `{radius: [cx, cy, r]}`,
  *   `{polygon: coords, ringOffsets?}`: spatial parts in data coordinates.
  * - `{rows: selection}`: given rows, such as an earlier selection.
+ * - `{time: window}`: the rows whose time is inside a half-open window (see
+ *   `Points.selectTime`), for points holding times.
  * - `{and: [...]}`, `{or: [...]}`, `{not: expr}`. `{and: []}` is every row and `{or: []}`
  *   none; `not` is the complement within all rows, so it includes NaN values.
  * @typedef {{where: string, op: PredicateOp, args?: ArrayLike<number>}
@@ -625,7 +627,8 @@ export function select(values, op, args = []) {
  *   | {radiusMeters: number[], coordinates?: 'lnglat' | 'mercator'}
  *   | {geometry: object | string | Uint8Array, rangeCoordinates?: 'cartesian' | 'mercator' | 'lnglat'}
  *   | {polygon: ArrayLike<number>, ringOffsets?: ArrayLike<number> | null}
- *   | {rows: Selection} | {and: Query[]} | {or: Query[]} | {not: Query}} Query
+ *   | {rows: Selection} | {time: import('./time.js').TimeWindow}
+ *   | {and: Query[]} | {or: Query[]} | {not: Query}} Query
  */
 
 const f64 = new Float64Array(1);
@@ -672,7 +675,7 @@ function coordinateBox(axis, op, args) {
 // predicates, so that an empty result stops before the column scans.
 function cost(q) {
   if ('rows' in q) return 0;
-  if ('box' in q || 'radius' in q || 'radiusMeters' in q || 'geometry' in q || 'polygon' in q) return 1;
+  if ('box' in q || 'radius' in q || 'radiusMeters' in q || 'geometry' in q || 'polygon' in q || 'time' in q) return 1;
   if ('and' in q || 'or' in q || 'not' in q) return 2;
   return 3;
 }
@@ -681,7 +684,8 @@ function cost(q) {
  * Evaluate `query` (see {@link Query}) on resident points through their `selectBox`,
  * `selectRadius`, `selectPolygon` and `selectWhere` methods.
  * @param {{n: number, selectBox: Function, selectRadius: Function, selectPolygon: Function,
- *   selectRadiusMeters: Function, selectGeometry: Function, selectWhere: Function}} points
+ *   selectRadiusMeters: Function, selectGeometry: Function, selectWhere: Function,
+ *   selectTime?: Function}} points
  * @param {Query} query
  * @returns {Promise<Selection>}
  */
@@ -720,6 +724,10 @@ export async function evaluateQuery(points, query) {
     }
     if ('geometry' in q) return points.selectGeometry(q.geometry, q.rangeCoordinates ?? 'cartesian');
     if ('polygon' in q) return points.selectPolygon(q.polygon, q.ringOffsets ?? null);
+    if ('time' in q) {
+      if (typeof points.selectTime !== 'function') throw new TypeError('these points have no selectTime');
+      return points.selectTime(q.time);
+    }
     if ('where' in q) {
       const args = q.args ?? [];
       if (q.where === 'x' || q.where === 'y') {

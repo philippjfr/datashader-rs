@@ -143,7 +143,7 @@ test('FrameEngine selects and draws whole tracks', { skip }, async () => {
       y: new Float64Array([1, 1, 1, 3, 3]),
       values: null, categories: null, ncat: 0, names: null, coordinates: 'cartesian',
       track: [7, 7, 7, 8, 8],
-      time: null,
+      times: null,
     });
     engine.setOptions({ backend: 'wasm', agg: 'count' });
     engine.setView({ width: 8, height: 4, xRange: [0, 8], yRange: [0, 4] });
@@ -197,7 +197,7 @@ test('DatashaderLayer passes track, time, maxGap and maxJump to the engine', asy
   layer._loadData();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].track, ship);
-  assert.equal(calls[0].time, t);
+  assert.equal(calls[0].times, t);
   assert.equal(calls[0].maxGap, 60);
   assert.equal(calls[0].maxJump, 5000);
   layer.props = { ...base, maxGap: 120, data: { x, y, ship, t } };
@@ -205,8 +205,11 @@ test('DatashaderLayer passes track, time, maxGap and maxJump to the engine', asy
   assert.equal(calls.length, 2);
   layer.props = { ...base, data: { x, y, t } };
   assert.throws(() => layer._loadData(), /no track column 'ship'/);
+  // Without a track, time is the timeWindow column.
   layer.props = { ...base, track: null, data: { x, y, t } };
-  assert.throws(() => layer._loadData(), /set track too/);
+  layer._loadData();
+  assert.equal(calls.at(-1).track, null);
+  assert.equal(calls.at(-1).times, t);
   layer.props = { ...base, data: { x, y, ship: ['a'], t } };
   assert.throws(() => layer._loadData(), /track has 1 rows/);
 });

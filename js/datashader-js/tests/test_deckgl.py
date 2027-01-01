@@ -84,7 +84,9 @@ def points():
     spread = np.array([[0.05, 0.04], [0.02, 0.02], [0.01, 0.03]])
     lng = centers[k, 0] + rng.normal(0, 1, n) * spread[k, 0]
     lat = centers[k, 1] + rng.normal(0, 1, n) * spread[k, 1]
-    return {"lng": lng, "lat": lat, "v": rng.random(n), "cat": k.astype(np.uint8)}
+    # Event times over 30 days in float milliseconds, as Bokeh and Date.getTime() give them.
+    t = 1.7e12 + rng.random(n) * 30 * 86_400_000
+    return {"lng": lng, "lat": lat, "v": rng.random(n), "cat": k.astype(np.uint8), "t": np.floor(t)}
 
 
 def serve_bytes(body):
@@ -1149,3 +1151,65 @@ def test_bundle(browser_gpu, static_server, deck_bundle, points, bundle):
         assert page.errors == []
     finally:
         page.close()
+
+
+# ------------------------------------------------------------------------------- time windows
+
+
+@pytest.mark.parametrize("backend", ["webgpu", "wasm"])
+def test_time_window_prop_reaggregates_without_upload(request, page, backend):
+    """timeWindow draws only the rows in the window, as datashader-js aggregates them, and a new
+    window re-aggregates the resident points without uploading them again."""
+    if backend == "wasm":
+        load_wasm(page)
+    else:
+        request.getfixturevalue("require_webgpu")
+    page.evaluate("async () => { D.t = await T.fetchArray('/_data/t.bin'); }")
+    day = 86_400_000
+    t0 = 1.7e12 + 3 * day
+    data = "{data: {lng: D.lng, lat: D.lat, t: D.t}, time: 't'}"
+    make_deck(page, f"{{...{data}, backend: '{backend}', timeWindow: [{t0}, {t0 + day}], dynspread: false}}")
+    want_js = """async ([backend, info, window]) => {
+      const {x, y} = T.layerModule.projectLngLat(D.lng, D.lat);
+      const pts = await ds.upload(x, y, null, {backend, coordinates: 'mercator', times: D.t});
+      const cvs = new ds.Canvas({width: info.width, height: info.height, xRange: info.xRange, yRange: info.yRange, backend});
+      const a = await cvs.points(pts, null, {timeWindow: window});
+      const total = a.data.reduce((s, v) => s + v, 0);
+      a.destroy(); pts.destroy();
+      return total;
+    }"""
+    got_js = """async () => {
+      const data = await T.layerOf(dk).state.engine.aggregate.read();
+      return data.reduce((s, v) => s + v, 0);
+    }"""
+    info = page.evaluate("() => T.frameInfo(dk)")
+    before = stats(page)
+    assert before["uploads"] == 1
+    want = page.evaluate(want_js, [backend, info, [t0, t0 + day]])
+    everything = page.evaluate(want_js, [backend, info, [None, None]])
+    assert 0 < want < everything
+    assert page.evaluate(got_js) == want
+    for k in range(1, 4):
+        window = [t0 + k * day, t0 + (k + 1) * day]
+        set_layer(page, f"{{timeWindow: {json.dumps(window)}}}")
+        s = stats(page)
+        assert s["uploads"] == 1
+        assert s["aggregations"] == before["aggregations"] + k
+        assert page.evaluate(got_js) == page.evaluate(want_js, [backend, info, window])
+    assert page.evaluate("() => T.layerOf(dk).state.engine.aggregate.isGpu") == (backend == "webgpu")
+    set_layer(page, "{timeWindow: null}")
+    assert page.errors == []
+
+
+def test_time_window_goes_to_the_server(page):
+    """With an aggregateSource the window is sent as time_window in the window's unit."""
+    fake_source(page)
+    make_deck(page, "{aggregateSource: src, timeWindow: {start: 5n, end: 9n, unit: 's'}}")
+    req = page.evaluate("() => src.log.requests.at(-1)")
+    assert req["time_window"] == [5, 9]
+    assert req["time_unit"] == "s"
+    set_layer(page, "{timeWindow: [new Date(1000), null]}")
+    req = page.evaluate("() => src.log.requests.at(-1)")
+    assert req["time_window"] == [1000, None]
+    assert req["time_unit"] == "ms"
+    assert page.errors == []

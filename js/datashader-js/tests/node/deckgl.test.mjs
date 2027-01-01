@@ -533,3 +533,60 @@ test('selectRows rejects GeoJSON rings the WASM reader rejects', () => {
   }
   assert.equal(selectRows(x, y, { type: 'polygon', polygon: [[0, 0], [1, 1]] }).count(), 0);
 });
+
+test('a time window re-aggregates the resident points and goes into server requests', { skip: !WASM_BUILT && 'datashader-wasm is not built' }, async () => {
+  await import('../../src/wasm_inline.js');
+  await withImageData(async () => {
+    const errors = [];
+    const engine = new FrameEngine({ present: (source) => source, release: () => {}, onFrame: () => {}, onError: (e) => errors.push(e) });
+    try {
+      const n = 100;
+      engine.setData({
+        x: Float64Array.from({ length: n }, (_, i) => (i % 10) + 0.5),
+        y: Float64Array.from({ length: n }, (_, i) => Math.floor(i / 10) + 0.5),
+        values: null,
+        categories: null,
+        ncat: 0,
+        names: null,
+        times: Array.from({ length: n }, (_, i) => Date.UTC(2024, 0, 1) + i * 3_600_000),
+        timeUnit: 'ms',
+      });
+      engine.setOptions({ backend: 'wasm' });
+      const total = () => engine.aggregate.data.reduce((s, v) => s + v, 0);
+      await waitFrame(engine, () => engine.setView({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] }));
+      assert.equal(total(), n);
+      const day = [new Date(Date.UTC(2024, 0, 2)), new Date(Date.UTC(2024, 0, 3))];
+      await waitFrame(engine, () => engine.setTimeWindow(day));
+      assert.equal(total(), 24);
+      const uploads = engine.stats.uploads;
+      await waitFrame(engine, () => engine.setTimeWindow({ start: BigInt(Date.UTC(2024, 0, 4)), end: null }));
+      assert.equal(total(), n - 72);
+      assert.equal(engine.stats.uploads, uploads);
+      // The same window again does not draw again.
+      const frames = engine.stats.frames;
+      engine.setTimeWindow({ start: Date.UTC(2024, 0, 4), end: null, unit: 'ms' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(engine.stats.frames, frames);
+      await waitFrame(engine, () => engine.setTimeWindow(null));
+      assert.equal(total(), n);
+      // Server requests carry the window in its unit.
+      engine.setTimeWindow(day);
+      const [req] = engine.serverRequests({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] });
+      assert.deepEqual(req.time_window, [Date.UTC(2024, 0, 2), Date.UTC(2024, 0, 3)]);
+      assert.equal(req.time_unit, 'ms');
+      // Nanosecond bounds past 2^53 go as decimal strings, which JSON numbers would round.
+      const ns = 1714521600000000123n;
+      engine.setTimeWindow({ start: ns, end: ns + 1n, unit: 'ns' });
+      const [nsReq] = engine.serverRequests({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] });
+      assert.deepEqual(JSON.parse(JSON.stringify(nsReq.time_window)), [String(ns), String(ns + 1n)]);
+      assert.equal(nsReq.time_unit, 'ns');
+      engine.setTimeWindow({ start: -(2n ** 53n), end: 2n ** 53n - 1n, unit: 'ns' });
+      const [edgeReq] = engine.serverRequests({ width: 10, height: 10, xRange: [0, 10], yRange: [0, 10] });
+      assert.deepEqual(edgeReq.time_window, [String(-(2n ** 53n)), 2 ** 53 - 1]);
+      assert.throws(() => engine.setTimeWindow([1]), /\[start, end\]/);
+      assert.deepEqual(errors, []);
+    } finally {
+      engine.destroy();
+    }
+  });
+});

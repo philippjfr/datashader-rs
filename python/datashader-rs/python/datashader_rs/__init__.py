@@ -90,6 +90,7 @@ from .lines import lines_aggregate, lines_count_cat, lines_mixing
 from .parquet import ParquetPoints, read_parquet, write_parquet
 from .raster import raster
 from .server import AggregationService
+from .time import TimeColumn, time_window
 from .tracks import Tracks, TrackSelection
 
 __all__ = [
@@ -103,6 +104,7 @@ __all__ = [
     "RowOrder",
     "Selection",
     "SpatialIndex",
+    "TimeColumn",
     "TrackSelection",
     "Tracks",
     "__version__",
@@ -144,6 +146,7 @@ __all__ = [
     "quantiles",
     "query",
     "raster",
+    "time_window",
     "read_ipc",
     "read_parquet",
     "select",

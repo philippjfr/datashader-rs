@@ -33,7 +33,7 @@ import type {Stage} from "./frame_budget"
 import {legend_layer, matching_rows, split_predicates} from "./highlight"
 import type {Predicate} from "./highlight"
 import {DEFAULT_ROW_RADIUS, LocalIndex, MAX_HOVER_ROWS, ServerQueries, combine, plain_geometry, tool_selecting} from "./row_queries"
-import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest} from "./row_queries"
+import type {CellRequest, Geometry, HoverRequest, HoverRows, SelectMode, SelectionRequest, TimeWindow} from "./row_queries"
 
 type View = {xr: [number, number], yr: [number, number], w: number, h: number, dpr: number}
 // x0, x1, y0, y1 in data coordinates.
@@ -70,6 +70,9 @@ export type AggregateRequest = {
   summary?: "predominance" | "entropy" | "color_sum"
   color_key?: ds.RGB[]
   hover?: boolean
+  // The time window [start, end) in milliseconds since the epoch, as time_window holds it.
+  time_window?: TimeWindow
+  time_unit?: "ms"
   // Wire codecs this browser can decode, in preference order. "zstd" is listed only when
   // the renderer opts in (server_codec) and the datashader-wasm decoder has loaded.
   codecs?: ("zstd" | "deflate")[]
@@ -154,6 +157,7 @@ type Sent = {
   wire_base: string
   decoded_bpp: number
   stage: Stage
+  time_window: TimeWindow | null
 }
 
 export class DatashaderRendererView extends RendererView implements Record<typeof auto_ranged, true> {
@@ -324,13 +328,19 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       this.connect_source(this.model.source)
       this.data_changed()
     })
-    for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend, pr.origin]) {
+    for (const prop of [pr.x, pr.y, pr.values, pr.category, pr.categories, pr.backend, pr.origin, pr.time]) {
       this.connect(prop.change, () => {
         this.drop_overview()
         this.data_changed()
       })
     }
     this.connect(pr.aggregation.change, () => this.aggregation_changed())
+    // A new window re-aggregates the resident points (or asks the server), with no upload.
+    this.connect(pr.time_window.change, () => {
+      this.drop_overview()
+      this.points_box = null
+      this.request_paint()
+    })
     for (const prop of [pr.points_renderer, pr.points_threshold, pr.points_density_alpha, pr.points_density_color]) {
       this.connect(prop.change, () => {
         if (prop === pr.points_renderer) {
@@ -690,6 +700,16 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   private column(name: string): Float32Array | Float64Array {
     return float_column(this.model.source, name)
+  }
+
+  // Times in milliseconds, with a missing time (null in a plain list, where Float64Array.from
+  // would read 0) as NaN, which is in no window.
+  private time_column(name: string): Float64Array | Float32Array {
+    const col = raw_column(this.model.source, name)
+    if (col instanceof Float32Array || col instanceof Float64Array) {
+      return col
+    }
+    return Float64Array.from(col as ArrayLike<number | null>, (v) => v ?? NaN)
   }
 
   // Integer codes, category count and names. Python sends codes; string columns (from a
@@ -1257,7 +1277,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
     const {points_renderer, points_threshold} = this.model
     const key = JSON.stringify([view, this.model.agg, this.model.max_client_bytes, this.shade_options(), this.selection_style_key(),
-                                points_renderer?.id ?? null, points_threshold])
+                                points_renderer?.id ?? null, points_threshold, this.model.time_window])
     if (key == this.last_key && !this.data_dirty && this.streams.length == 0) {
       this.mark_finished()
       return
@@ -1305,7 +1325,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   }
 
   private overview_key(): string {
-    return JSON.stringify([this.model.agg, this.shade_options(), this.highlight_key()])
+    return JSON.stringify([this.model.agg, this.shade_options(), this.highlight_key(), this.model.time_window ?? null])
+  }
+
+  private window_key(): string {
+    return JSON.stringify(this.model.time_window ?? null)
   }
 
   private drop_overview(): void {
@@ -1319,7 +1343,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const key = this.overview_key()
     const area = (f: Frame) => Math.abs((f.xr[1] - f.xr[0])*(f.yr[1] - f.yr[0]))
     const o = this.overview
-    if (o == null || o.key != key || area(frame) >= area(o)) {
+    // A frame asked for before the window moved shows another window's points.
+    const sent = this.sent.get(id)
+    const stale = sent != null && JSON.stringify(sent.time_window) != this.window_key()
+    if (!stale && (o == null || o.key != key || area(frame) >= area(o))) {
       const gen = this.overview_gen
       void createImageBitmap(frame.bitmap).then((bitmap) => {
         // Torn down, or the data, agg or shading changed while the copy was made.
@@ -1396,6 +1423,10 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     if (color_key != null) {
       request.color_key = color_key
       request.hover = this.hover_shows_counts()
+    }
+    if (this.model.time_window != null) {
+      request.time_window = this.model.time_window
+      request.time_unit = "ms"
     }
     const request_key = JSON.stringify(request)
     if (this.model.static_aggregate == null && request_key != this.request_key) {
@@ -1483,7 +1514,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
 
   // The per-category counts of one pixel of a colour-sum frame from the server; its total when
   // the server does not answer. Empty pixels need no question.
-  private async server_cell_counts(aggregate: ds.Aggregate, col: number, row: number): Promise<Uint32Array | number> {
+  private async server_cell_counts(aggregate: ds.Aggregate, col: number, row: number,
+                                   time_window: TimeWindow | null): Promise<Uint32Array | number> {
     const total = aggregate.data![row*aggregate.width + col]
     if (total == 0) {
       return new Uint32Array(aggregate.ncat)
@@ -1491,7 +1523,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const cell = {x_range: aggregate.xRange, y_range: aggregate.yRange, width: aggregate.width, height: aggregate.height, col, row}
     this.stats.hover_requests++
     const counts = await this.cell_hovers.request((id) => {
-      this.model.hover_request = {id, cell} satisfies CellRequest
+      this.model.hover_request = (time_window == null ? {id, cell} : {id, cell, time_window}) satisfies CellRequest
     }, HOVER_TIMEOUT_MS)
     return counts ?? total
   }
@@ -1564,7 +1596,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         }
       }
       this.sent.set(id, {t: performance.now(), xr: request.x_range, yr: request.y_range, trace, colors: request.color_key ?? null,
-        wire_base, decoded_bpp, stage})
+        wire_base, decoded_bpp, stage, time_window: request.time_window ?? null})
       const codecs: ("zstd" | "deflate")[] = has_zstd ? ["zstd", "deflate"] : ["deflate"]
       this.model.aggregate_request = {id, ...request, codecs}
     } finally {
@@ -1637,7 +1669,8 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         // server_cell_counts falls back to the pixel total on timeout; Aggregate.readCell
         // accepts either result while keeping the published cellCounts typedef as Uint32Array.
         const target: {cellCounts?: ((col: number, row: number) => Promise<Uint32Array | number>) | null} = aggregate
-        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row)
+        const window = sent != null ? sent.time_window : this.model.time_window ?? null
+        target.cellCounts = (col, row) => this.server_cell_counts(aggregate, col, row, window)
       }
       this.stats.decode_ms = performance.now() - arrived
       // u64::MAX means no request id: a push from the server, drawn like the latest response.
@@ -1993,14 +2026,20 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
   private local_agg_key(view: View, size: [number, number] | null): string {
     const agg = this.local_agg()
     const {colorKey, categoryNames} = this.shade_options()
-    return JSON.stringify([view, size, agg, agg == "color_sum" ? [colorKey, categoryNames] : null])
+    return JSON.stringify([view, size, agg, agg == "color_sum" ? [colorKey, categoryNames] : null, this.model.time_window])
+  }
+
+  // The window the aggregation takes: time_window, for points uploaded with times.
+  private time_window(points: Points | null): [number | null, number | null] | null {
+    const w = this.model.time_window
+    return w == null || points == null || points.timeUnit == null ? null : w
   }
 
   private async aggregate_points(points: Points, view: View, size: [number, number],
       extra: {selection?: ds.Selection, selectionMode?: "selected" | "unselected", colorKey?: string[]} = {}): Promise<Aggregate> {
     const canvas = this.client_canvas(view, size)
     const {colorKey, categoryNames} = this.shade_options()
-    const opts = {agg: this.local_agg(), keepOnGpu: this.gpu, colorKey, categoryNames, ...extra}
+    const opts = {agg: this.local_agg(), keepOnGpu: this.gpu, colorKey, categoryNames, timeWindow: this.time_window(points), ...extra}
     const aggregate = await canvas.points(points, null, opts)
     // Shading on the CPU takes datashader's default color_baseline, the smallest count of any
     // pixel and category, which the sums only know once a pixel lacks a category.
@@ -2116,7 +2155,9 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     const n = x.length
     const values = model.values != null ? this.column(model.values) : null
     const cats = model.category != null ? this.category_codes() : null
-    const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0, origin: model.origin}
+    // Bokeh sends datetime columns as float milliseconds.
+    const times = model.time != null ? ds.toTimes(this.time_column(model.time), "ms") : null
+    const opts = {backend: this.backend, categories: cats?.codes ?? null, ncat: cats?.ncat ?? 0, origin: model.origin, times, timeUnit: "ms" as const}
     // A streaming source gets room to grow: twice the rows, but no more than the rollover.
     const rollover = streams[streams.length - 1]?.rollover ?? null
     const incoming = this.prefilling ? model.incoming_rows : null
@@ -2197,6 +2238,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
         this.slice(model.y, row, end),
         pts.hasValues && model.values != null ? this.slice(model.values, row, end) : null,
         codes,
+        pts.timeUnit != null && model.time != null ? this.slice(model.time, row, end) : null,
       ))
     }
     for (const write of writes) {
@@ -2268,10 +2310,11 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
       return {rows: this.points_shown, box}
     }
     const x = this.column(this.model.x), y = this.column(this.model.y)
+    const keep = this.time_filter()
     const limit = this.points_mode ? Math.floor(threshold*POINTS_HYSTERESIS) : threshold
     const t0 = performance.now()
     let found: {rows: Int32Array, box: Region} | null = null
-    const rows = rows_in_view(x, y, view.xr, view.yr, limit)
+    const rows = rows_in_view(x, y, view.xr, view.yr, limit, keep)
     if (rows != null) {
       found = {rows, box: [...view.xr, ...view.yr]}
       for (const pad of POINTS_PADDING) {
@@ -2281,7 +2324,7 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
           continue
         }
         const [x0, x1] = grow(view.xr, pad), [y0, y1] = grow(view.yr, pad)
-        const padded = rows_in_view(x, y, [x0, x1], [y0, y1], threshold)
+        const padded = rows_in_view(x, y, [x0, x1], [y0, y1], threshold, keep)
         if (padded != null) {
           found = {rows: padded, box: [x0, x1, y0, y1]}
           break
@@ -2290,6 +2333,25 @@ export class DatashaderRendererView extends RendererView implements Record<typeo
     }
     this.stats.points_pass_ms = performance.now() - t0
     return found
+  }
+
+  // Whether a row's time is in time_window, for the markers, by the rule the aggregation uses
+  // on the times floored to milliseconds; null without a window.
+  private time_filter(): ((i: number) => boolean) | null {
+    const {time, time_window} = this.model
+    if (time == null || time_window == null) {
+      return null
+    }
+    const t = this.time_column(time)
+    const b = ds.windowBounds(time_window, "ms")
+    if (b == null) {
+      return () => false
+    }
+    const lo = Number(b[0]), hi = Number(b[1])
+    return (i) => {
+      const v = Math.floor(t[i])
+      return v >= lo && v <= hi
+    }
   }
 
   private show_points(rows: Int32Array, box: Region, view: View, size: [number, number], started: number): void {
@@ -3094,7 +3156,7 @@ function inside(view: View, region: [number, number, number, number] | null): bo
 // The rows with x in xr and y in yr, in order, or null when there are more than `limit`. Stops
 // at the first row over the limit, so a wide view costs little.
 function rows_in_view(x: ArrayLike<number>, y: ArrayLike<number>, xr: [number, number], yr: [number, number],
-    limit: number): Int32Array | null {
+    limit: number, keep: ((i: number) => boolean) | null = null): Int32Array | null {
   const x0 = Math.min(xr[0], xr[1]), x1 = Math.max(xr[0], xr[1])
   const y0 = Math.min(yr[0], yr[1]), y1 = Math.max(yr[0], yr[1])
   const out = new Int32Array(limit)
@@ -3102,7 +3164,7 @@ function rows_in_view(x: ArrayLike<number>, y: ArrayLike<number>, xr: [number, n
   const n = Math.min(x.length, y.length)
   for (let i = 0; i < n; i++) {
     const xi = x[i], yi = y[i]
-    if (xi >= x0 && xi <= x1 && yi >= y0 && yi <= y1) {
+    if (xi >= x0 && xi <= x1 && yi >= y0 && yi <= y1 && (keep == null || keep(i))) {
       if (k == limit) {
         return null
       }
@@ -3172,6 +3234,8 @@ export namespace DatashaderRenderer {
     y: p.Property<string>
     values: p.Property<string | null>
     category: p.Property<string | null>
+    time: p.Property<string | null>
+    time_window: p.Property<[number | null, number | null] | null>
     categories: p.Property<string[] | null>
     agg: p.Property<Reduction>
     how: p.Property<How>
@@ -3278,6 +3342,8 @@ export class DatashaderRenderer extends Renderer {
       y:              [ Str ],
       values:         [ Nullable(Str), null ],
       category:       [ Nullable(Str), null ],
+      time:           [ Nullable(Str), null ],
+      time_window:    [ Nullable(Tuple(Nullable(Float), Nullable(Float))), null ],
       categories:     [ Nullable(List(Str)), null ],
       agg:            [ Enum("count", "sum", "mean", "min", "max", "count_cat", "entropy", "purity"), "count" ],
       how:            [ Enum("linear", "log", "cbrt", "eq_hist"), "eq_hist" ],

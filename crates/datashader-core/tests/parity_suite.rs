@@ -610,6 +610,94 @@ fn geo_matches_datashader_lnglat_to_meters() {
     assert!(runs > 500, "{runs}");
 }
 
+/// Aggregation of the rows inside a time window, selected by `TimeColumn` (a scan, and binary
+/// search on a time-sorted copy), against datashader on the filtered rows, in float64 and as
+/// float32 offsets, serial and parallel.
+#[test]
+fn time_windows_match_datashader_on_the_filtered_rows() {
+    use datashader_core::selection::{
+        aggregate_selected, count_cat_selected, Selection, TimeColumn, TimeUnit, TimeWindow,
+    };
+    let m = parity::time_manifest();
+    let data = datasets(&m);
+    let mut runs = 0;
+    for case in cases(&m) {
+        let id = case["id"].as_str().unwrap();
+        let name = case["dataset"].as_str().unwrap();
+        let d = &data[name];
+        let (t, unit) = parity::times(&m, name);
+        let unit = TimeUnit::parse(&unit).unwrap();
+        let (start, end, wu) = parity::window(case);
+        let win = TimeWindow {
+            start,
+            end,
+            unit: TimeUnit::parse(&wu).unwrap(),
+        };
+        let sel = TimeColumn::new(&t, unit).select(&win, true);
+        assert_eq!(sel.count() as u64, case["rows"].as_u64().unwrap(), "{id}");
+        // The same rows found by binary search in a time-sorted order.
+        let mut order: Vec<u32> = (0..t.len() as u32).collect();
+        order.sort_by_key(|&i| t[i as usize]);
+        let sorted: Vec<i64> = order.iter().map(|&i| t[i as usize]).collect();
+        let col = TimeColumn::new(&sorted, unit);
+        assert!(col.is_sorted());
+        let rows: Vec<u32> = col
+            .select(&win, false)
+            .iter()
+            .map(|i| order[i as usize])
+            .collect();
+        assert_eq!(
+            Selection::from_indices(t.len(), &rows).unwrap(),
+            sel,
+            "{id}"
+        );
+
+        let agg = case["agg"].as_str().unwrap();
+        let (xr, yr) = ranges(case, "float64", false);
+        let (w, h) = size(case);
+        let (_, want) = expected(case, "float64");
+        let (ox, oy) = d.origin;
+        let shift = |r: (f64, f64), o: f64| (((r.0 - o) as f32) as f64, ((r.1 - o) as f32) as f64);
+        let (fx, fy) = d.offsets();
+        let fv: Vec<f32> = d.v.as_ref().unwrap().iter().map(|&a| a as f32).collect();
+        for parallel in [false, true] {
+            let opts = Options {
+                parallel,
+                ..Default::default()
+            };
+            let c64 = Canvas::new(xr, yr, w, h).unwrap();
+            let c32 = Canvas::new(shift(xr, ox), shift(yr, oy), w, h).unwrap();
+            let tag = format!("{id} parallel={parallel}");
+            if agg == "count_cat" {
+                let codes = d.c.as_deref().unwrap();
+                let g = count_cat_selected(&d.x, &d.y, codes, d.ncat, &sel, &c64, &opts).unwrap();
+                check_u32(&tag, &g.data, &want);
+                let g = count_cat_selected(&fx, &fy, codes, d.ncat, &sel, &c32, &opts).unwrap();
+                check_u32(&tag, &g.data, &want);
+            } else {
+                let r: Reduction = agg.parse().unwrap();
+                let check = |out: Output| match out {
+                    Output::U32(g) => check_u32(&tag, &g, &want),
+                    Output::F64(g) => check_f64(&tag, agg, &g, &want),
+                };
+                let v = d.v.as_deref();
+                check(
+                    aggregate_selected(r, &d.x, &d.y, v, &sel, &c64, &opts)
+                        .unwrap()
+                        .data,
+                );
+                check(
+                    aggregate_selected(r, &fx, &fy, Some(&fv), &sel, &c32, &opts)
+                        .unwrap()
+                        .data,
+                );
+            }
+            runs += 1;
+        }
+    }
+    assert!(runs > 300, "{runs}");
+}
+
 #[test]
 fn manifest_covers_every_reduction() {
     let m = manifest();

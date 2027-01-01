@@ -63,6 +63,7 @@ from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool, Da
 from .viewport import ViewportHybrid, _parquet_points
 
 __all__ = [
+    "time_window_hook",
     "DatashaderContourPlot",
     "DatashaderCurvePlot",
     "DatashaderGraphPlot",
@@ -78,6 +79,8 @@ __all__ = [
 #: Source columns holding the category codes and the values of a ``color`` dimension.
 CATEGORY_COLUMN = "_ds_category"
 VALUES_COLUMN = "_ds_values"
+#: Source column holding the times of the ``time`` dimension, in milliseconds since the epoch.
+TIME_COLUMN = "_ds_time"
 #: Source columns holding the codes of the ``labels`` and ``fine_labels`` dimensions.
 LABEL_COLUMN = "_ds_label"
 FINE_LABEL_COLUMN = "_ds_fine_label"
@@ -688,6 +691,24 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         doc="Further DatashaderLabels properties, such as font_size, max_labels or category_colors.",
     )
 
+    time = param.String(
+        default=None,
+        doc="""
+        A dimension of the element with the time of each point (datetimes or numbers of
+        milliseconds since the epoch), sent to the browser for time_window. Applies while the
+        rows are in the browser, not above server_threshold.""",
+    )
+
+    time_window = param.Tuple(
+        default=None,
+        length=2,
+        doc="""
+        Draw only the points whose time is in [start, end) (datetimes or milliseconds, None
+        for an open side); needs ``time``. To move it without re-rendering the element, link a
+        datashader_bokeh.time_slider with ``hooks=[slider.hook]`` or a stream with
+        ``hooks=[time_window_hook(stream)]``.""",
+    )
+
     def __init__(self, element, plot=None, **params):
         self._datashaded = None
         self._scatter_hover = None
@@ -924,6 +945,7 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         self._set_reduction(props, markers=self.points_threshold)
         self._label_columns(element, style, data, props)
         mode = self._mode(element)
+        self._time_props(element, data, props, mode)
         # A server-mode renderer hands the plot its document next, which decides it.
         if mode == "client" and not (self.document is None and getattr(self.renderer, "mode", None) == "server"):
             self._warn_no_server(element)
@@ -934,6 +956,25 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
                 self._hybrid_columns = data
             data = {}
         return data, mapping, props
+
+    def _time_props(self, element, data, props, mode):
+        """The ``time`` column (milliseconds) and ``time_window`` of the renderer."""
+        props["time"] = None
+        props["time_window"] = None
+        if self.time is None or self.static_source:
+            return
+        if mode in ("hybrid", "pending"):
+            self._warn_once(
+                "time", "time windows apply to rows held in the browser; above server_threshold they are ignored."
+            )
+            return
+        if self.time not in element:
+            self._warn_once("time", f"time={self.time!r} is not a dimension of the element; no time window is drawn.")
+            return
+        data[TIME_COLUMN] = _epoch_ms(element.dimension_values(self.time))
+        props["time"] = TIME_COLUMN
+        if self.time_window is not None:
+            props["time_window"] = tuple(_window_ms(v) for v in self.time_window)
 
     def _apply_transforms(self, element, data, ranges, style, group=None):
         if self._datashade(element):
@@ -1481,6 +1522,61 @@ def _column_values(element, d):
 def _hybrid_key(renderer):
     """What a ViewportHybrid's columns depend on besides the data."""
     return (renderer.x, renderer.y, renderer.values, renderer.category, tuple(renderer.categories or ()), renderer.agg)
+
+
+def _epoch_ms(values):
+    """Times as float64 milliseconds since the epoch, NaN where missing."""
+    values = np.asarray(values)
+    if values.dtype.kind == "M":
+        ms = values.astype("datetime64[ms]")
+        out = ms.astype(np.int64).astype(np.float64)
+        out[np.isnat(ms)] = np.nan
+        return out
+    if values.dtype.kind == "O":
+        return np.array([np.nan if v is None else _window_ms(v) for v in values], dtype=np.float64)
+    return values.astype(np.float64)
+
+
+def _window_ms(value):
+    if value is None:
+        return None
+    if isinstance(value, int | float | np.integer | np.floating):
+        return float(value)
+    return float(convert_datetime_type(value))
+
+
+def time_window_hook(stream, parameter="time_window"):
+    """A plot hook that sets the plot's DatashaderRenderer ``time_window`` from ``stream``.
+
+    Whenever ``stream`` triggers, its ``parameter`` (a ``(start, end)`` pair of datetimes or
+    milliseconds since the epoch, or None) becomes the renderer's window, which the browser
+    draws by re-aggregating its resident points, without re-rendering the element. Needs a
+    live session (Bokeh or Panel server, or a notebook kernel) for the stream's events::
+
+        window = hv.streams.Stream.define("Window", time_window=(t0, t1))()
+        points.opts(time="t", hooks=[time_window_hook(window)])
+        window.event(time_window=(t1, t2))
+    """
+    linked = weakref.WeakSet()
+
+    def update(**kwargs):
+        if parameter not in kwargs:
+            return
+        value = kwargs[parameter]
+        window = None if value is None else tuple(_window_ms(v) for v in value)
+        for renderer in list(linked):
+            renderer.time_window = window
+
+    stream.add_subscriber(update)
+
+    def hook(plot, element):
+        renderer = plot.handles.get("glyph_renderer")
+        if isinstance(renderer, DatashaderRenderer) and renderer not in linked:
+            linked.add(renderer)
+            value = stream.contents.get(parameter)
+            renderer.time_window = None if value is None else tuple(_window_ms(v) for v in value)
+
+    return hook
 
 
 def _same_columns(old, new):

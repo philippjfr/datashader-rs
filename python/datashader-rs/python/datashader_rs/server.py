@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
@@ -40,6 +41,7 @@ from ._native import (
     server_cell_counts,
     summary,
 )
+from .time import TimeColumn
 
 __all__ = [
     "REDUCTIONS",
@@ -384,6 +386,16 @@ def _dispatch(
     return out
 
 
+_DIGITS = re.compile(r"-?[0-9]+")
+
+
+def _count(bound):
+    """A window bound, with a string of decimal digits read as an exact count."""
+    if isinstance(bound, str) and _DIGITS.fullmatch(bound):
+        return int(bound)
+    return bound
+
+
 @dataclass(frozen=True)
 class AggregateRequest:
     """One aggregate request from a client.
@@ -400,6 +412,12 @@ class AggregateRequest:
     default colour mixing needs: 4 planes whatever the number of categories. Where they cannot
     stand in for the counts (every pixel holds at least ``ncat`` points, so datashader's
     default ``color_baseline`` may not be 0) the counts are sent instead.
+
+    ``"time_window": [start, end]`` aggregates only the rows of the service's time column with
+    ``start <= t < end`` (null for an open side). The bounds are numbers of ``"time_unit"``
+    since the epoch, milliseconds by default (what Bokeh's date sliders and JavaScript's
+    ``Date`` use), strings of decimal digits holding such a count exactly (for nanosecond
+    bounds past 2^53, which a JSON number would round), or ISO strings.
     """
 
     x_range: tuple[float, float]
@@ -413,6 +431,8 @@ class AggregateRequest:
     color_key: tuple[tuple[int, int, int], ...] | None = None
     codec: str | None = None
     codecs: tuple[str, ...] | None = None
+    time_window: tuple[Any, Any] | None = None
+    time_unit: str = "ms"
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> AggregateRequest:
@@ -425,6 +445,11 @@ class AggregateRequest:
             if isinstance(raw_codecs, (list, tuple))
             else None
         )
+        window = d.get("time_window")
+        if window is not None:
+            if not isinstance(window, (list, tuple)) or len(window) != 2:
+                raise ValueError(f"time_window must be [start, end], got {window!r}")
+            window = tuple(_count(v) for v in window)
         xr, yr = _project_ranges(
             tuple(map(float, d["x_range"])), tuple(map(float, d["y_range"])), d.get("range_coordinates") or "mercator"
         )
@@ -440,6 +465,8 @@ class AggregateRequest:
             color_key=None if key is None else tuple((int(r), int(g), int(b)) for r, g, b in key),
             codec=codec if codec in CODECS else None,
             codecs=codecs,
+            time_window=window,
+            time_unit=str(d.get("time_unit") or "ms"),
         )
 
 
@@ -578,6 +605,12 @@ class AggregationService:
     The view is checked against ``index_share`` by the rows of those slices, which can hold
     a few more points than the view.
 
+    ``time`` is a timestamp column (numpy ``datetime64``, pandas or Arrow timestamps, or
+    integers with ``time_unit``; see `datashader_rs.time.to_epoch`). A request with a
+    ``time_window`` then aggregates only the rows inside it, filtered by a bitmask without
+    copying any column; a time-sorted column finds the window by binary search. Windowed
+    requests skip the pyramid preview and the index shortcut, which cover every row.
+
     ``codec`` is the wire codec of the responses: ``"deflate"`` (the default), ``"zstd"`` or
     ``"none"``, at ``level`` (``None`` picks the codec's default; ``level`` applies only to
     that codec). zstd goes only to requests whose ``codecs`` list includes ``"zstd"``: with
@@ -605,6 +638,8 @@ class AggregationService:
         pyramid_budget: int = 256 << 20,
         spatial_index: str = "grid",
         predicate_columns: Mapping[str, Any] | None = None,
+        time=None,
+        time_unit: str | None = None,
     ):
         self.x, self.y = _coordinates(x, y, coordinates)
         self.coordinates = coordinates
@@ -652,6 +687,11 @@ class AggregationService:
             raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
         self.index_share = float(index_share)
         self.pyramid_budget = int(pyramid_budget)
+        self.time: TimeColumn | None = None
+        if time is not None:
+            self.time = time if isinstance(time, TimeColumn) else TimeColumn(time, time_unit)
+            if len(self.time) != len(self.x):
+                raise ValueError(f"time has length {len(self.time)}, expected {len(self.x)}")
 
     @classmethod
     def from_parquet(cls, source, **kwargs) -> AggregationService:
@@ -700,6 +740,7 @@ class AggregationService:
 
     def aggregate(self, request: AggregateRequest | Mapping[str, Any], mask=None) -> np.ndarray | CategorySummary:
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
+        mask = self._window_mask(req, mask)
         values, codes, ncat = self._columns_for(req.reduction, req.column, cache=True)
         x, y, backend = self._bx, self._by, self.backend
         take = None if mask is not None else self._view_rows(req)
@@ -708,6 +749,19 @@ class AggregationService:
             values = None if values is None else take(values)
             codes = None if codes is None else take(codes)
         return self._aggregate_rows(req, x, y, values, codes, ncat, mask, backend)
+
+    def _window_mask(self, req: AggregateRequest, mask=None):
+        """``mask`` limited to the request's time window, as a `Selection`; ``mask`` itself
+        when the request has none."""
+        if req.time_window is None:
+            return mask
+        if self.time is None:
+            raise ValueError("a time_window needs a service with a time column (time=...)")
+        within = mask
+        if mask is not None and not isinstance(mask, Selection):
+            within = Selection.from_bools(np.ascontiguousarray(mask, dtype=bool))
+        start, end = req.time_window
+        return self.time.select(start, end, unit=req.time_unit, within=within)
 
     def _aggregate_rows(self, req, x, y, values, codes, ncat, mask, backend):
         """Aggregates ``req`` over these binned columns on ``backend``."""
@@ -941,6 +995,8 @@ class AggregationService:
         ``min_rows`` rows in the view, where the exact aggregate is cheap.
         """
         req = request if isinstance(request, AggregateRequest) else AggregateRequest.from_dict(request)
+        if req.time_window is not None:
+            return None
         p = self.pyramid(req.reduction, req.column, build=False)
         if p is None:
             self._build_in_background(req.reduction, req.column)
@@ -1065,19 +1121,36 @@ class AggregationService:
         categorical ``column`` and the pixel's ``col`` and ``row`` (row 0 at ``y_range[0]``),
         as ``DatashaderRenderer.on_hover_request`` passes it with ``cells``. The points are
         binned exactly as `aggregate` bins them; once the spatial index is built only the rows
-        around the pixel are scanned.
+        around the pixel are scanned. With ``time_window`` (and ``time_unit``, as in
+        `AggregateRequest`) only the rows inside the window are counted.
         """
         column = request.get("column")
         if column not in self._categories:
             raise ValueError(f"cell counts need a categorical column, got {column!r}")
         codes, ncat = self._categories[column]
         x_range, y_range, width, height, col, row = _parse_cell_request(request)
+        window = request.get("time_window")
+        bounds = None
+        if window is not None:
+            if self.time is None:
+                raise ValueError("a time_window needs a service with a time column (time=...)")
+            if not isinstance(window, (list, tuple)) or len(window) != 2:
+                raise ValueError(f"time_window must be [start, end], got {window!r}")
+            start, end = (_count(v) for v in window)
+            bounds = self.time.bounds(start, end, unit=str(request.get("time_unit") or "ms"))
+            if bounds is None:
+                return [0] * ncat
         x, y = self._bx, self._by
+        times = None if bounds is None else self.time.values
         if self._index is not None:
             pixel = _pixel_request(x_range, y_range, width, height, col, row)
             take = self._view_rows(pixel)
             if take is not None:
                 x, y, codes = take(x), take(y), take(codes)
+                times = None if times is None else take(times)
+        if bounds is not None:
+            keep = (times >= bounds[0]) & (times <= bounds[1])
+            x, y, codes = x[keep], y[keep], codes[keep]
         counts = server_cell_counts(x, y, codes, ncat, x_range, y_range, width, height, col, row, origin=self.origin)
         return counts.tolist()
 

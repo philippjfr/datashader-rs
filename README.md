@@ -77,6 +77,12 @@ For large 1D time series, [server-downsampled curves](python/datashader-bokeh/RE
 keep `hv.Curve` as a real Bokeh line using LTTB, MinMax, M4 and MinMaxLTTB on every zoom and pan.
 Try the [Panel example](examples/holoviews/curve.py) with `pixi run panel serve examples/holoviews/curve.py`.
 
+Time windows run on every backend: a timestamp column (numpy `datetime64`, pandas, Arrow or
+JS times) stays with the points and a half-open window filters the aggregation exactly, moved by
+a [Bokeh time slider](python/datashader-bokeh/README.md#time-windows) or deck.gl's `timeWindow`.
+Try `pixi run bokeh serve examples/bokeh/time_window.py`; [docs/notes/time-windows.md](docs/notes/time-windows.md)
+has the rule, the GPU encoding and timings.
+
 ## Browser requirements
 
 WebGPU needs a secure context (https or localhost) and a browser that ships it: Chrome and Edge 113+, Safari 26+, Firefox 141+ on Windows. Without it, datashader-js and datashader-bokeh run on the CPU, in WebAssembly where the WASM backend is loaded and in plain JavaScript otherwise, which needs only ES2022. Points per column are capped by the adapter's storage buffer size, commonly 32M to 1G points.

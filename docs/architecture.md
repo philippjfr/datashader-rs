@@ -48,6 +48,7 @@ Workers merge private grids using the point reductions. Parallel sums and means 
 - [docs/interactivity.md](interactivity.md): Hybrid server/client viewport, progressive previews, hover readback, and linked selections.
 - [docs/benchmarks.md](benchmarks.md): Benchmark harness and target measurements.
 - [docs/notes/geo-projection.md](notes/geo-projection.md): Longitude and latitude projected to Web Mercator at ingest, and how each backend keeps street-level precision.
+- [docs/notes/time-windows.md](notes/time-windows.md): Timestamp columns, the half-open window rule every backend applies, and the exact int64 comparison on GPUs.
 - [docs/notes/tracks.md](notes/tracks.md): Tracks built from points by id and time, drawn through the line kernels, and selected whole; memory at 1e7 to 1e8 points.
 - `tests/fixtures/`: Shared golden fixtures (`aggregate-wire`, `arrow`, `oklab`, `parity`, including longitude and latitude cases in `parity/geo` and tracks in `parity/tracks.json`) verified across Rust, Python, WASM, and JS test suites.
 

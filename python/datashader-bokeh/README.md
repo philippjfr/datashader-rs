@@ -342,6 +342,22 @@ labels = DatashaderLabels(points=renderer, fine_by="subtype", fine_categories=li
 labels.serve(service, background=True)
 ```
 
+## Time windows
+
+With a `time` column (datetimes, which Bokeh sends as milliseconds since the epoch), `time_window=(start, end)` draws only the points with `start <= time < end`. `time_slider` adds a date-time range slider over the data's time range, linked to `time_window` in the browser, and a play button that steps the window:
+
+```python
+from bokeh.layouts import column
+from datashader_bokeh import DatashaderRenderer, time_slider
+
+renderer = DatashaderRenderer(source=ColumnDataSource({"x": x, "y": y, "t": t}), x="x", y="y", time="t")
+fig.renderers.append(renderer)
+slider = time_slider(renderer, t.min(), t.max(), window=6 * 3_600_000, play_step=3_600_000)
+show(column(fig, slider.layout))
+```
+
+In client mode each new window re-aggregates the points already in the browser (on the GPU with WebGPU), with no upload. In server mode the aggregate requests carry `"time_window"` and `"time_unit": "ms"` after the same debounce as a pan, and `datashader_rs.AggregationService(x, y, time=t)` answers them. Any widget can drive the window instead, for example `widget.js_link("value", renderer, "time_window")`. The JS CPU backend has no time windows. [examples/bokeh/time_window.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/bokeh/time_window.py) scrubs two weeks of synthetic vessel positions over a map.
+
 ## HoloViews
 
 `datashader_bokeh.holoviews` draws `hv.Points` through a `DatashaderRenderer` once they have more than `datashade_threshold` rows (100,000 by default), so a normal HoloViews workflow works with millions of points. At or below the threshold the plot is HoloViews' own `PointPlot` with its scatter glyph. It needs HoloViews (`pip install datashader-bokeh[holoviews]`); `import datashader_bokeh` does not import it.
@@ -364,6 +380,25 @@ Zoomed in to at most `points_threshold` rows in view (50,000 by default, 0 turns
 `hover` becomes a `DatashaderHoverTool` showing the aggregate under the cursor, or the hovered marker's coordinates and colour dimension when zoomed in to markers, and `box_select` and `lasso_select` become `DatashaderBoxSelectTool` and `DatashaderLassoSelectTool`. A `Selection1D` stream on the element receives the selected rows, and the `selected` plot option sets the selection.
 
 When a `DynamicMap`, `HoloMap` or stream update crosses the threshold, the plot swaps the renderer, the hover tool and the legend in place and keeps the data source. `datashade_threshold=0` always uses the `DatashaderRenderer` and `None` never does. Without `register()`, `DatashaderPointPlot(element, renderer=hv.renderer("bokeh"), datashade_threshold=0)` builds the plot directly; the new options are only accepted by `.opts` once it is registered.
+
+### Time windows in HoloViews
+
+The `time` plot option names a dimension with the time of each point and `time_window` sets the window. A `time_slider` or a stream moves the window through a hook, without re-rendering the element:
+
+```python
+from datashader_bokeh import time_slider
+from datashader_bokeh.holoviews import time_window_hook
+
+slider = time_slider(None, df.t.min(), df.t.max(), window=pd.Timedelta("6h"))
+points = hv.Points(df, ["x", "y"], ["t"]).opts(time="t", hooks=[slider.hook])
+pn.Column(points, slider.layout)
+
+window = hv.streams.Stream.define("Window", time_window=(t0, t1))()
+points = hv.Points(df, ["x", "y"], ["t"]).opts(time="t", hooks=[time_window_hook(window)])
+window.event(time_window=(t1, t2))  # in a live session
+```
+
+Windows apply while the rows are in the browser, not above `server_threshold`.
 
 ### Paths, polygons and graph edges
 

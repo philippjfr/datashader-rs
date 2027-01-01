@@ -85,6 +85,46 @@ def expected(path):
     return {"num_rows": tbl.num_rows, "columns": cols}
 
 
+def time_frame(start, n):
+    """Timestamps in every unit (one with a timezone), date32 and date64, with nulls, spanning
+    the 1900s to the 2100s so the int64 values cross 2^32 and 2^53."""
+    rows = range(start, start + n)
+    secs = [None if i % 5 == 2 else (i - 20) * 314_159_265 + i for i in rows]
+    ns = [None if s is None else s * 1_000_000_000 + i * 7 for s, i in zip(secs, rows, strict=True)]
+    return {
+        "x": pa.array([(i % 8) / 8 for i in rows], pa.float64()),
+        "y": pa.array([(i // 8) / 8 for i in rows], pa.float32()),
+        "ts_s": pa.array(secs, pa.timestamp("s")),
+        "ts_ms": pa.array(
+            [None if s is None else s * 1000 + i for s, i in zip(secs, rows, strict=True)], pa.timestamp("ms")
+        ),
+        "ts_us": pa.array(
+            [None if s is None else s * 1_000_000 - i for s, i in zip(secs, rows, strict=True)],
+            pa.timestamp("us", tz="Europe/Berlin"),
+        ),
+        "ts_ns": pa.array(ns, pa.timestamp("ns")),
+        "d32": pa.array([None if s is None else s // 86400 for s in secs], pa.date32()),
+        "d64": pa.array([None if s is None else (s // 86400) * 86_400_000 for s in secs], pa.date64()),
+    }
+
+
+def expected_times(path):
+    """The int64 epoch counts pyarrow reads back (as strings, nulls as None) and their unit."""
+    data = path.read_bytes()
+    tbl = ipc.open_stream(data).read_all()
+    units = {"ts_s": "s", "ts_ms": "ms", "ts_us": "us", "ts_ns": "ns", "d32": "s", "d64": "ms"}
+    cols = {}
+    for name in units:
+        col = tbl.column(name)
+        if pa.types.is_date32(col.type):
+            col = col.cast(pa.int32()).cast(pa.int64())
+            values = [None if v is None else str(v * 86400) for v in col.to_pylist()]
+        else:
+            values = [None if v is None else str(v) for v in col.cast(pa.int64()).to_pylist()]
+        cols[name] = {"unit": units[name], "values": values}
+    return {"num_rows": tbl.num_rows, "columns": cols}
+
+
 def nested_schema(path, depth, fanout):
     """A schema-only stream of float16 fields nested `depth` deep, each listing its child
     `fanout` times (one table, so the file stays small). pyarrow never shares tables, so it
@@ -183,9 +223,14 @@ def main():
     (HERE / "truncated.arrows").write_bytes(data[: len(data) // 2])
     errors["truncated.arrows"] = "past the end"
 
-    files = sorted(list(cases) + list(errors))
+    # Timestamp and date columns, read as int64 epoch counts by datashader.js (ArrowTable.times).
+    times = {
+        "times.arrows": expected_times(write_stream(HERE / "times.arrows", [time_frame(0, 24), time_frame(24, 17)]))
+    }
+
+    files = sorted(list(cases) + list(errors) + list(times))
     sha = {f: hashlib.sha256((HERE / f).read_bytes()).hexdigest() for f in files}
-    out = {"pyarrow": pa.__version__, "cases": cases, "errors": errors, "sha256": sha}
+    out = {"pyarrow": pa.__version__, "cases": cases, "errors": errors, "times": times, "sha256": sha}
     (HERE / "expected.json").write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
 
 

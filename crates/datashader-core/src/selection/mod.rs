@@ -26,6 +26,7 @@ mod labels;
 mod predicate;
 mod query;
 mod stats;
+mod time;
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -41,6 +42,7 @@ pub use stats::{
     aggregate_selected, category_counts, color_sum_selected, column_stats, count_cat_selected,
     count_split, histogram, histogram_bins, percentile_span, quantiles, ColumnStats, Histogram,
 };
+pub use time::{TimeColumn, TimeUnit, TimeWindow, NAT};
 
 /// The largest number of rows a selection can hold; row indices are `u32`.
 pub const MAX_LEN: usize = u32::MAX as usize;

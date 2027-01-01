@@ -101,7 +101,7 @@ function mapGeometry(geometry, f) {
   throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}'`);
 }
 
-const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'track', 'time', 'maxGap', 'maxJump'];
+const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'time', 'timeUnit', 'track', 'maxGap', 'maxJump'];
 const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'categories'];
 // Hover finds the track within this many CSS pixels of the pointer.
 const TRACK_HOVER_PX = 5;
@@ -207,13 +207,21 @@ const TRACK_HOVER_PX = 5;
  * @property {string} [y='y']
  * @property {string | null} [values=null] Values column for sum, mean, min and max.
  * @property {string | null} [category=null] Category column (integer codes or labels).
+ * @property {string | null} [time=null] Time column for `timeWindow`, and the order of each
+ *   track with `track`: a BigInt64Array, or numbers or Dates (see datashader.js `toTimes`),
+ *   counted in `timeUnit` since the epoch.
+ * @property {import('./time.js').TimeUnit} [timeUnit='ms']
+ * @property {import('./time.js').TimeWindow | null} [timeWindow=null] Draws only the rows whose
+ *   time is in this half-open window `[start, end)`, e.g. `[Date, Date]` or `{start, end, unit}`;
+ *   null draws every row. Changing it re-aggregates the resident points (on WebGPU the window
+ *   runs on the GPU) or, with an `aggregateSource`, sends `time_window` and `time_unit` in the
+ *   requests. Not on the JS CPU backend.
  * @property {string[] | null} [categories=null] Category names, in code order.
  * @property {'lnglat' | 'mercator' | 'cartesian'} [coordinates='lnglat']
  * @property {string | null} [track=null] Track id column (integers or labels): rows with the
- *   same id are joined into a path, drawn as lines, and selections select whole tracks. Needs
- *   the 'wasm' backend; client data only.
- * @property {string | null} [time=null] Orders the rows of each track (epoch numbers or a
- *   BigInt64Array); without it rows keep their order.
+ *   same id are joined into a path in `time` order (row order without `time`), drawn as lines,
+ *   and selections select whole tracks. Needs the 'wasm' backend; client data only, and no
+ *   `timeWindow` yet.
  * @property {number | null} [maxGap=null] Breaks a track where consecutive rows are more than
  *   this apart in `time` (in its unit).
  * @property {number | null} [maxJump=null] Breaks a track where consecutive rows are more than
@@ -264,6 +272,8 @@ const defaultProps = {
   coordinates: 'lnglat',
   track: null,
   time: null,
+  timeUnit: 'ms',
+  timeWindow: { type: 'object', value: null, compare: true },
   maxGap: null,
   maxJump: null,
   trackDensity: 'segments',
@@ -389,6 +399,11 @@ export function createDatashaderLayer(deck) {
         const expected = geo ? "'lnglat' or 'mercator' for a map" : "'cartesian' for a non-geospatial view";
         console.warn(`DatashaderLayer: coordinates '${props.coordinates}' do not match the view. Use ${expected}.`);
       }
+      try {
+        engine.setTimeWindow(props.timeWindow ?? null);
+      } catch (e) {
+        this._onError(e);
+      }
       const view = this._view();
       if (view != null) engine.setView(view);
       this._updateGestures();
@@ -430,8 +445,8 @@ export function createDatashaderLayer(deck) {
       const values = column(data, props.values);
       const cat = column(data, props.category);
       const track = column(data, props.track);
-      const time = column(data, props.time);
-      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), track, time, props.maxGap, props.maxJump];
+      const times = column(data, props.time);
+      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), times, props.timeUnit, track, props.maxGap, props.maxJump];
       const prev = this.state.columns;
       const same = prev != null && prev.length === signature.length && prev.every((v, i) => v === signature[i]);
       if (x == null || y == null) {
@@ -449,14 +464,15 @@ export function createDatashaderLayer(deck) {
       if (cat != null && cat.length !== x.length) {
         throw new Error(`DatashaderLayer: category has ${cat.length} rows and x ${x.length}`);
       }
+      if (times != null && times.length !== x.length) {
+        throw new Error(`DatashaderLayer: time has ${times.length} rows and x ${x.length}`);
+      }
       if (props.coordinates !== 'lnglat' && props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
         throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
       }
       if (props.track != null && track == null) throw new Error(`DatashaderLayer: no track column '${props.track}'`);
       if (track != null && track.length !== x.length) throw new Error(`DatashaderLayer: track has ${track.length} rows and x ${x.length}`);
-      if (props.time != null && time == null) throw new Error(`DatashaderLayer: no time column '${props.time}'`);
-      if (time != null && track == null) throw new Error('DatashaderLayer: time orders tracks; set track too');
-      if (time != null && time.length !== x.length) throw new Error(`DatashaderLayer: time has ${time.length} rows and x ${x.length}`);
+      if (props.time != null && times == null) throw new Error(`DatashaderLayer: no time column '${props.time}'`);
       const cats = cat != null ? categoryCodes(cat, props.categories) : null;
       if (cats != null && !(cats.ncat >= 1 && cats.ncat <= MAX_CATEGORIES)) {
         throw new Error(`DatashaderLayer: ncat must be between 1 and ${MAX_CATEGORIES}, got ${cats.ncat}`);
@@ -468,7 +484,8 @@ export function createDatashaderLayer(deck) {
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
         track,
-        time,
+        times: times ?? null,
+        timeUnit: props.timeUnit,
         maxGap: props.maxGap,
         maxJump: props.maxJump,
       });
