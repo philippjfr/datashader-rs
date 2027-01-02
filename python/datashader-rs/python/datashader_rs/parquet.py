@@ -521,9 +521,20 @@ def _finite_min(points, name):
     return _finite_min_of_groups(points, name, np.flatnonzero(np.asarray(points.group_rows) > 0))
 
 
-def read_parquet(path, *, x: str | None = None, y: str | None = None, coordinates="cartesian") -> ParquetPoints:
-    """Memory-maps a Parquet file written by `write_parquet` (see `ParquetPoints`)."""
-    return ParquetPoints(path, x=x, y=y, coordinates=coordinates)
+def read_parquet(path, *, x: str | None = None, y: str | None = None, coordinates=None) -> ParquetPoints:
+    """Memory-maps a Parquet file written by `write_parquet` (see `ParquetPoints`).
+
+    A GeoParquet file of points, when ``x`` and ``y`` are not given, opens as
+    `datashader_rs.geoparquet.GeoParquetPoints`, with the coordinates of its CRS.
+    """
+    from .geoparquet import GeoParquetPoints, is_geoparquet
+
+    if x is None and y is None and is_geoparquet(path):
+        points = GeoParquetPoints(path)
+        if coordinates is not None and coordinates != points.coordinates:
+            raise ValueError(f"{path} holds {points.coordinates} coordinates (from its CRS), not {coordinates}")
+        return points
+    return ParquetPoints(path, x=x, y=y, coordinates=coordinates or "cartesian")
 
 
 class ParquetColumn:
@@ -692,6 +703,11 @@ class ParquetAggregationService(AggregationService):
     """An `AggregationService` over a Parquet file written by `write_parquet` (a path, a
     `ParquetPoints` or another reader with its interface), for datasets larger than memory.
 
+    A GeoParquet file (a path or a `datashader_rs.GeoParquetFile`) is served by its geometry
+    type: points by this class (`datashader_rs.geoparquet.GeoParquetPoints`), multipoints,
+    lines and polygons by `datashader_rs.geoparquet.GeoParquetGlyphService`, which this
+    constructor returns instead.
+
     Every request reads only the row groups whose bounds meet its view (widened by a pixel, as
     the in-memory service widens its index lookups); a view holding more than
     ``memory_budget`` bytes of the columns it needs is aggregated in batches of row groups and
@@ -710,6 +726,23 @@ class ParquetAggregationService(AggregationService):
     statistics do not give it (all of them for a reader without `ParquetPoints.finite_min`).
     """
 
+    def __new__(cls, source, **kwargs):
+        from .geoarrow import GeoParquetFile
+        from .geoparquet import GeoParquetGlyphService, GeoParquetPoints, is_geoparquet
+
+        if is_geoparquet(source):
+            source = GeoParquetFile(source)
+        if isinstance(source, GeoParquetFile):
+            if source.type != "point":
+                coordinates = kwargs.pop("coordinates", None)
+                if coordinates is not None and coordinates != source.coordinates:
+                    raise ValueError(f"{source.path} holds {source.coordinates} coordinates (from its CRS)")
+                return GeoParquetGlyphService(source, **kwargs)
+            source = GeoParquetPoints(source)
+        self = super().__new__(cls)
+        self._source = source
+        return self
+
     def __init__(
         self,
         source,
@@ -725,6 +758,7 @@ class ParquetAggregationService(AggregationService):
         memory_budget: int = 1 << 30,
         aliases: Mapping[str, str] | None = None,
     ):
+        source = getattr(self, "_source", source)
         if isinstance(source, (str, os.PathLike)):
             source = read_parquet(source, coordinates=coordinates or "cartesian")
         elif coordinates is not None and coordinates != getattr(source, "coordinates", "cartesian"):

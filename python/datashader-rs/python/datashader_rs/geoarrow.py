@@ -331,21 +331,19 @@ def _wkb(a, coordinates: str, parallel: bool = True) -> Geometry:
 
 def _geopandas(obj):
     """A GeoSeries or GeoDataFrame's geometry as a pyarrow array and its field."""
+    import geopandas
     import pyarrow as pa
 
     series = obj.geometry if hasattr(obj, "set_geometry") else obj
-    crs = series.crs
+    # A table keeps the GeoArrow extension as field metadata when pyarrow has no extension
+    # type registered for it; a bare array would lose it.
+    frame = geopandas.GeoDataFrame(geometry=series.rename("geometry"))
     try:
-        arr = series.to_arrow(geometry_encoding="geoarrow")
+        table = pa.table(frame.to_arrow(geometry_encoding="geoarrow", index=False))
     except (ValueError, NotImplementedError):
         # Mixed geometry types have no native encoding.
-        arr = series.to_arrow(geometry_encoding="WKB")
-    arr = pa.array(arr)
-    name = "geometry"
-    field = pa.field(name, arr.type)
-    if not isinstance(arr.type, pa.ExtensionType) and crs is not None:
-        raise ValueError("GeoPandas returned geometry without its GeoArrow extension type")
-    return arr, field
+        table = pa.table(frame.to_arrow(geometry_encoding="WKB", index=False))
+    return table.column("geometry"), table.schema.field("geometry")
 
 
 def from_arrow(data, column: str | None = None, *, parallel: bool = True) -> Geometry:
@@ -368,6 +366,11 @@ def from_arrow(data, column: str | None = None, *, parallel: bool = True) -> Geo
         if hasattr(data, "__arrow_c_stream__"):
             data = pa.table(data)
         elif hasattr(data, "__arrow_c_array__"):
+            schema_capsule, _ = data.__arrow_c_array__()
+            field = pa.Field._import_from_c_capsule(schema_capsule)
+            if not pa.types.is_struct(field.type) or _geo_extension(field) is not None:
+                # One geometry array (GeoSeries.to_arrow), not a batch of columns.
+                return _array(pa.array(data), field.with_name(column or field.name or "geometry"), parallel)
             data = pa.record_batch(data)
         else:
             raise TypeError(f"cannot read GeoArrow geometry from {type(data).__name__}")
@@ -451,6 +454,7 @@ class GeoParquetFile:
         self._fields = {f["name"]: f for f in layout["fields"]}
         self._native = GeoParquetLayout(self._buf)
         self._pq = None
+        self._attributes = None
         self._categories_cache: dict[str, list[str]] = {}
         self.engine = "native"
         self.groups_read = 0
@@ -495,7 +499,8 @@ class GeoParquetFile:
         out = []
         for f in self._fields.values():
             top = f["path"][0]
-            if top not in geo and top not in out and len(f["path"]) == 1:
+            # pandas writes its index as __index_level_0__; it is not an attribute.
+            if top not in geo and top not in out and len(f["path"]) == 1 and not top.startswith("__index_level_"):
                 out.append(top)
         return out
 
@@ -572,11 +577,36 @@ class GeoParquetFile:
         groups = range(self.row_groups) if groups is None else groups
         return self._read_geometry(groups)
 
+    def _pyarrow_file(self):
+        if self._pq is not None:
+            return self._pq
+        if self._attributes is None:
+            import pyarrow.parquet as pq
+
+            self._attributes = pq.ParquetFile(self.path, memory_map=True)
+        return self._attributes
+
     def dtype(self, name: str) -> str:
+        """``float32``, ``float64``, ``int32``, ``int64``, ``uint32``, ``dictionary`` (strings)
+        or ``other``. Columns only pyarrow reads are ``float64`` when numeric."""
         f = self._fields.get(name)
         if f is None:
             raise KeyError(f"no column {name!r} in {self.path}")
-        return f["type"]
+        if f["reason"] is None and self._pq is None:
+            return f["type"]
+        try:
+            import pyarrow as pa
+
+            t = self._pyarrow_file().schema_arrow.field(name).type
+        except (ImportError, KeyError):
+            return "other"
+        if pa.types.is_dictionary(t):
+            t = t.value_type
+        if pa.types.is_string(t) or pa.types.is_large_string(t):
+            return "dictionary"
+        if pa.types.is_integer(t) or pa.types.is_floating(t) or pa.types.is_boolean(t):
+            return "float64"
+        return "other"
 
     def categories(self, name: str) -> list[str] | None:
         """The categories of a string or dictionary column, or None for numbers. Read with
@@ -586,9 +616,9 @@ class GeoParquetFile:
             raise KeyError(f"no column {name!r} in {self.path}")
         if self._pq is None and f["reason"] is None:
             return f["categories"]
-        import pyarrow.parquet as pq
-
-        return self._pyarrow_categories(name, self._pq or pq.ParquetFile(self.path, memory_map=True))
+        if self.dtype(name) != "dictionary":
+            return None
+        return self._pyarrow_categories(name, self._pyarrow_file())
 
     def _pyarrow_categories(self, name, pf):
         import pyarrow as pa
@@ -615,11 +645,10 @@ class GeoParquetFile:
             raise KeyError(f"no column {name!r} in {self.path}")
         if f["reason"] is not None:
             try:
-                import pyarrow.parquet as pq
+                pf = self._pyarrow_file()
             except ImportError:
                 raise ValueError(f"column {name!r} is not readable without pyarrow: {f['reason']}") from None
-            self._attributes = getattr(self, "_attributes", None) or pq.ParquetFile(self.path, memory_map=True)
-            return self._read_pyarrow(name, groups, self._attributes)
+            return self._read_pyarrow(name, groups, pf)
         rows = self.group_rows[groups]
         if f["type"] == "dictionary":
             out = np.empty(int(rows.sum()), np.int32)

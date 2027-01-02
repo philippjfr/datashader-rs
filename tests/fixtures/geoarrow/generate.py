@@ -44,7 +44,11 @@ PROJJSON_CRS84 = {
     "id": {"authority": "OGC", "code": "CRS84"},
 }
 PROJJSON_3857 = {"type": "ProjectedCRS", "name": "WGS 84 / Pseudo-Mercator", "id": {"authority": "EPSG", "code": 3857}}
-PROJJSON_27700 = {"type": "ProjectedCRS", "name": "OSGB36 / British National Grid", "id": {"authority": "EPSG", "code": 27700}}
+PROJJSON_27700 = {
+    "type": "ProjectedCRS",
+    "name": "OSGB36 / British National Grid",
+    "id": {"authority": "EPSG", "code": 27700},
+}
 PROJJSON_NO_ID = {"type": "ProjectedCRS", "name": "Custom Lambert"}
 WKT_4326 = (
     'GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],'
@@ -75,7 +79,12 @@ CRS_CASES = [
     {"source": "geoarrow", "crs": "ESRI:102100", "expected": "mercator"},
     {"source": "geoarrow", "crs": "4326", "crs_type": "srid", "expected": "lnglat"},
     {"source": "geoarrow", "crs": WKT_4326, "crs_type": "wkt2:2019", "expected": "lnglat"},
-    {"source": "geoarrow", "crs": WKT_27700, "crs_type": "wkt2:2019", "expected": {"error": "unsupported CRS EPSG:27700"}},
+    {
+        "source": "geoarrow",
+        "crs": WKT_27700,
+        "crs_type": "wkt2:2019",
+        "expected": {"error": "unsupported CRS EPSG:27700"},
+    },
     {"source": "geoarrow", "crs": "EPSG:27700", "expected": {"error": "unsupported CRS EPSG:27700"}},
 ]
 
@@ -136,11 +145,19 @@ def wkb_cases():
     valid = [True, True, False, True, True]
     case("points little endian", hexes(pts, 1), decoded("point", xy, [], valid))
     case("points big endian", hexes(pts, 0), decoded("point", xy, [], valid))
-    case("points z dropped", hexes(g("POINT Z (1 2 3)", "POINT Z (4 5 6)"), 1, output_dimension=3),
-         decoded("point", [(1, 2), (4, 5)], []))
+    case(
+        "points z dropped",
+        hexes(g("POINT Z (1 2 3)", "POINT Z (4 5 6)"), 1, output_dimension=3),
+        decoded("point", [(1, 2), (4, 5)], []),
+    )
     case(
         "points ewkb with srid",
-        hexes([shapely.set_srid(p, 4326) for p in g("POINT Z (1 2 3)", "POINT (7 8)")], 0, include_srid=True, output_dimension=3),
+        hexes(
+            [shapely.set_srid(p, 4326) for p in g("POINT Z (1 2 3)", "POINT (7 8)")],
+            0,
+            include_srid=True,
+            output_dimension=3,
+        ),
         decoded("point", [(1, 2), (7, 8)], []),
     )
     # ISO M and ZM codes, written by hand (shapely writes no M before 2.1).
@@ -182,7 +199,21 @@ def wkb_cases():
         hexes(poly, 1),
         decoded(
             "polygon",
-            [(0, 0), (4, 0), (4, 4), (0, 4), (0, 0), (1, 1), (1, 2), (2, 2), (1, 1), (10, 10), (11, 10), (10, 11), (10, 10)],
+            [
+                (0, 0),
+                (4, 0),
+                (4, 4),
+                (0, 4),
+                (0, 0),
+                (1, 1),
+                (1, 2),
+                (2, 2),
+                (1, 1),
+                (10, 10),
+                (11, 10),
+                (10, 11),
+                (10, 10),
+            ],
             [[0, 5, 9, 13], [0, 2, 2, 2, 3]],
             [True, True, False, True],
         ),
@@ -197,15 +228,37 @@ def wkb_cases():
         mixed_endian(mpoly),
         decoded(
             "multipolygon",
-            [(0, 0), (1, 0), (0, 1), (0, 0), (5, 5), (6, 5), (5, 6), (5, 5), (5.1, 5.1), (5.2, 5.1), (5.1, 5.2), (5.1, 5.1),
-             (10, 10), (11, 10), (10, 11), (10, 10)],
+            [
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (0, 0),
+                (5, 5),
+                (6, 5),
+                (5, 6),
+                (5, 5),
+                (5.1, 5.1),
+                (5.2, 5.1),
+                (5.1, 5.2),
+                (5.1, 5.1),
+                (10, 10),
+                (11, 10),
+                (10, 11),
+                (10, 10),
+            ],
             [[0, 4, 8, 12, 16], [0, 1, 3, 4], [0, 2, 3, 3]],
         ),
     )
-    case("all null", [None, None], {"type": "point", "x": [None, None], "y": [None, None], "offsets": [], "valid": [False, False]})
+    case(
+        "all null",
+        [None, None],
+        {"type": "point", "x": [None, None], "y": [None, None], "offsets": [], "valid": [False, False]},
+    )
     case("no rows", [], {"type": "point", "x": [], "y": [], "offsets": [], "valid": None})
     case("points and lines", hexes(g("POINT (0 0)", "LINESTRING (0 0, 1 1)")), {"error": "mixed geometry types"})
-    case("geometry collection", hexes(g("GEOMETRYCOLLECTION (POINT (0 0))")), {"error": "unsupported WKB geometry type"})
+    case(
+        "geometry collection", hexes(g("GEOMETRYCOLLECTION (POINT (0 0))")), {"error": "unsupported WKB geometry type"}
+    )
     case("truncated", [hexes(g("LINESTRING (0 0, 1 1)"))[0][:-8]], {"error": "truncated WKB"})
     case("bad byte order", ["02" + hexes(g("POINT (0 0)"))[0][2:]], {"error": "invalid WKB byte order"})
     return cases
@@ -254,75 +307,172 @@ def ipc_cases():
         schema = pa.schema([field, pa.field("value", pa.float64())])
         with ipc.new_stream(HERE / file, schema) as w:
             for b, v in zip(batches, values, strict=True):
-                w.write_batch(pa.RecordBatch.from_arrays([b.cast(field.type) if b.type != field.type else b, v], schema=schema))
+                w.write_batch(
+                    pa.RecordBatch.from_arrays([b.cast(field.type) if b.type != field.type else b, v], schema=schema)
+                )
         files[file] = {**expected_geom, "coordinates": coordinates, "column": field.name}
 
     xy = [(13.4, 52.5), (-74.0, 40.7), (nan, nan), (151.2, -33.9)]
     valid = [True, True, False, True]
     arr = coords(xy, False)
     arr = pa.StructArray.from_arrays(arr.flatten(), fields=list(COORD_STRUCT), mask=pa.array([not v for v in valid]))
-    add("point_struct.arrows", [arr], geo_field("geometry", COORD_STRUCT, "geoarrow.point", "OGC:CRS84"),
-        decoded("point", xy, [], valid), "lnglat")
+    add(
+        "point_struct.arrows",
+        [arr],
+        geo_field("geometry", COORD_STRUCT, "geoarrow.point", "OGC:CRS84"),
+        decoded("point", xy, [], valid),
+        "lnglat",
+    )
 
     xy2 = [(0.0, 1.0), (2.0, 3.0), (4.0, 5.0)]
-    add("point_interleaved.arrows", [coords(xy2, True)],
+    add(
+        "point_interleaved.arrows",
+        [coords(xy2, True)],
         geo_field("geom", COORD_INTERLEAVED, "geoarrow.point", PROJJSON_3857, nullable=False),
-        decoded("point", xy2, []), "mercator")
+        decoded("point", xy2, []),
+        "mercator",
+    )
 
     # Two record batches: readers concatenate them.
     a, b = coords(xy2[:2], False), coords(xy2[2:], False)
-    add("point_chunked.arrows", [a, b], geo_field("geometry", COORD_STRUCT, "geoarrow.point"),
-        decoded("point", xy2, []), "cartesian")
+    add(
+        "point_chunked.arrows",
+        [a, b],
+        geo_field("geometry", COORD_STRUCT, "geoarrow.point"),
+        decoded("point", xy2, []),
+        "cartesian",
+    )
 
     mxy = [(0, 0), (1, 1), (5, 5)]
-    add("multipoint.arrows", [nest(coords(mxy, False), [[0, 2, 3, 3]])],
+    add(
+        "multipoint.arrows",
+        [nest(coords(mxy, False), [[0, 2, 3, 3]])],
         geo_field("geometry", pa.list_(pa.field("points", COORD_STRUCT, nullable=False)), "geoarrow.multipoint"),
-        decoded("multipoint", mxy, [[0, 2, 3, 3]]), "cartesian")
+        decoded("multipoint", mxy, [[0, 2, 3, 3]]),
+        "cartesian",
+    )
 
     lxy = [(0, 0), (1, 1), (2, 0), (9, 9), (5, 5), (6, 6)]
     # The null row's span is not empty: readers must use the validity, not the offsets.
-    add("linestring.arrows", [nest(coords(lxy, True), [[0, 3, 4, 6]], mask=[False, True, False])],
-        geo_field("geometry", pa.list_(pa.field("vertices", COORD_INTERLEAVED, nullable=False)), "geoarrow.linestring", "EPSG:4326"),
-        decoded("linestring", lxy, [[0, 3, 4, 6]], [True, False, True]), "lnglat")
+    add(
+        "linestring.arrows",
+        [nest(coords(lxy, True), [[0, 3, 4, 6]], mask=[False, True, False])],
+        geo_field(
+            "geometry",
+            pa.list_(pa.field("vertices", COORD_INTERLEAVED, nullable=False)),
+            "geoarrow.linestring",
+            "EPSG:4326",
+        ),
+        decoded("linestring", lxy, [[0, 3, 4, 6]], [True, False, True]),
+        "lnglat",
+    )
 
     mlxy = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (9, 9), (8, 8)]
-    add("multilinestring.arrows", [nest(coords(mlxy, False), [[0, 2, 5, 7], [0, 2, 3]], large=True)],
-        geo_field("geometry", pa.large_list(pa.field("linestrings", pa.large_list(pa.field("vertices", COORD_STRUCT, nullable=False)), nullable=False)), "geoarrow.multilinestring"),
-        decoded("multilinestring", mlxy, [[0, 2, 5, 7], [0, 2, 3]]), "cartesian")
+    add(
+        "multilinestring.arrows",
+        [nest(coords(mlxy, False), [[0, 2, 5, 7], [0, 2, 3]], large=True)],
+        geo_field(
+            "geometry",
+            pa.large_list(
+                pa.field(
+                    "linestrings", pa.large_list(pa.field("vertices", COORD_STRUCT, nullable=False)), nullable=False
+                )
+            ),
+            "geoarrow.multilinestring",
+        ),
+        decoded("multilinestring", mlxy, [[0, 2, 5, 7], [0, 2, 3]]),
+        "cartesian",
+    )
 
-    pxy = [(0, 0), (4, 0), (4, 4), (0, 4), (0, 0), (1, 1), (1, 2), (2, 2), (1, 1), (10, 10), (11, 10), (10, 11), (10, 10)]
-    poly_type = pa.list_(pa.field("rings", pa.list_(pa.field("vertices", COORD_STRUCT, nullable=False)), nullable=False))
-    add("polygon.arrows", [nest(coords(pxy, False), [[0, 5, 9, 13], [0, 2, 2, 3]])],
+    pxy = [
+        (0, 0),
+        (4, 0),
+        (4, 4),
+        (0, 4),
+        (0, 0),
+        (1, 1),
+        (1, 2),
+        (2, 2),
+        (1, 1),
+        (10, 10),
+        (11, 10),
+        (10, 11),
+        (10, 10),
+    ]
+    poly_type = pa.list_(
+        pa.field("rings", pa.list_(pa.field("vertices", COORD_STRUCT, nullable=False)), nullable=False)
+    )
+    add(
+        "polygon.arrows",
+        [nest(coords(pxy, False), [[0, 5, 9, 13], [0, 2, 2, 3]])],
         geo_field("geometry", poly_type, "geoarrow.polygon", PROJJSON_4326),
-        decoded("polygon", pxy, [[0, 5, 9, 13], [0, 2, 2, 3]]), "lnglat")
+        decoded("polygon", pxy, [[0, 5, 9, 13], [0, 2, 2, 3]]),
+        "lnglat",
+    )
 
     # Two batches; the second's offsets start past unused coordinates and rings, which
     # readers must skip when they join the batches.
     first = nest(coords(pxy[:9], False), [[0, 5, 9], [0, 2]])
     pad = [(99, 99)] * 3 + pxy[9:]
     second = nest(coords(pad, False), [[0, 3, 7], [1, 1, 2]])
-    add("polygon_chunked.arrows", [first, second], geo_field("geometry", poly_type, "geoarrow.polygon", None),
-        decoded("polygon", pxy, [[0, 5, 9, 13], [0, 2, 2, 3]]), "cartesian")
+    add(
+        "polygon_chunked.arrows",
+        [first, second],
+        geo_field("geometry", poly_type, "geoarrow.polygon", None),
+        decoded("polygon", pxy, [[0, 5, 9, 13], [0, 2, 2, 3]]),
+        "cartesian",
+    )
 
     mpxy = [(0, 0), (1, 0), (0, 1), (0, 0), (5, 5), (6, 5), (5, 6), (5, 5)]
-    mpoly_type = pa.list_(pa.field("polygons", pa.list_(pa.field("rings", pa.list_(pa.field("vertices", COORD_INTERLEAVED, nullable=False)), nullable=False)), nullable=False))
-    add("multipolygon.arrows", [nest(coords(mpxy, True), [[0, 4, 8], [0, 1, 2], [0, 2, 2]])],
+    mpoly_type = pa.list_(
+        pa.field(
+            "polygons",
+            pa.list_(
+                pa.field("rings", pa.list_(pa.field("vertices", COORD_INTERLEAVED, nullable=False)), nullable=False)
+            ),
+            nullable=False,
+        )
+    )
+    add(
+        "multipolygon.arrows",
+        [nest(coords(mpxy, True), [[0, 4, 8], [0, 1, 2], [0, 2, 2]])],
         geo_field("geometry", mpoly_type, "geoarrow.multipolygon"),
-        decoded("multipolygon", mpxy, [[0, 4, 8], [0, 1, 2], [0, 2, 2]]), "cartesian")
+        decoded("multipolygon", mpxy, [[0, 4, 8], [0, 1, 2], [0, 2, 2]]),
+        "cartesian",
+    )
 
     wkb_geoms = g("POINT (13.4 52.5)", None, "POINT EMPTY", "POINT (-74 40.7)")
     blobs = [None if h is None else bytes.fromhex(h) for h in mixed_endian(wkb_geoms)]
-    add("wkb.arrows", [pa.array(blobs, pa.binary())], geo_field("geometry", pa.binary(), "geoarrow.wkb", PROJJSON_4326),
-        decoded("point", [(13.4, 52.5), (nan, nan), (nan, nan), (-74, 40.7)], [], [True, False, True, True]), "lnglat")
+    add(
+        "wkb.arrows",
+        [pa.array(blobs, pa.binary())],
+        geo_field("geometry", pa.binary(), "geoarrow.wkb", PROJJSON_4326),
+        decoded("point", [(13.4, 52.5), (nan, nan), (nan, nan), (-74, 40.7)], [], [True, False, True, True]),
+        "lnglat",
+    )
 
-    poly_blobs = [bytes.fromhex(h) for h in hexes(g("POLYGON ((0 0, 1 0, 0 1, 0 0))", "MULTIPOLYGON (((5 5, 6 5, 5 6, 5 5)))"), 0)]
-    add("wkb_large.arrows", [pa.array(poly_blobs, pa.large_binary())],
+    poly_blobs = [
+        bytes.fromhex(h) for h in hexes(g("POLYGON ((0 0, 1 0, 0 1, 0 0))", "MULTIPOLYGON (((5 5, 6 5, 5 6, 5 5)))"), 0)
+    ]
+    add(
+        "wkb_large.arrows",
+        [pa.array(poly_blobs, pa.large_binary())],
         geo_field("geometry", pa.large_binary(), "geoarrow.wkb", "EPSG:3857", nullable=False),
-        decoded("multipolygon", [(0, 0), (1, 0), (0, 1), (0, 0), (5, 5), (6, 5), (5, 6), (5, 5)], [[0, 4, 8], [0, 1, 2], [0, 1, 2]]),
-        "mercator")
+        decoded(
+            "multipolygon",
+            [(0, 0), (1, 0), (0, 1), (0, 0), (5, 5), (6, 5), (5, 6), (5, 5)],
+            [[0, 4, 8], [0, 1, 2], [0, 1, 2]],
+        ),
+        "mercator",
+    )
 
-    add("unsupported_crs.arrows", [coords(xy2, False)], geo_field("geometry", COORD_STRUCT, "geoarrow.point", "EPSG:27700"),
-        {"error": "unsupported CRS EPSG:27700"}, None)
+    add(
+        "unsupported_crs.arrows",
+        [coords(xy2, False)],
+        geo_field("geometry", COORD_STRUCT, "geoarrow.point", "EPSG:27700"),
+        {"error": "unsupported CRS EPSG:27700"},
+        None,
+    )
     return files
 
 
