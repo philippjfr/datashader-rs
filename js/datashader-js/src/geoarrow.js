@@ -74,15 +74,16 @@ class Reader {
     if (order > 1) throw new Error(`invalid WKB byte order ${order} in row ${this.row}`);
     this.little = order === 1;
     const raw = this.u32();
-    // EWKB flags in the top bits, ISO dimensions as thousands.
-    let dims = 2 + (raw & 0x80000000 ? 1 : 0) + (raw & 0x40000000 ? 1 : 0);
+    // EWKB flags in the top bits, ISO dimensions as thousands; either (or both) marks Z or M.
     const code = raw & 0x0fffffff;
     const base = code % 1000;
     const iso = Math.floor(code / 1000);
     if (iso > 3 || base < 1 || base > 6) {
       throw new Error(`unsupported WKB geometry type ${code} in row ${this.row}: only points, lines, polygons and their multi types decode`);
     }
-    dims += [0, 1, 1, 2][iso];
+    const z = raw & 0x80000000 || iso === 1 || iso === 3;
+    const m = raw & 0x40000000 || iso === 2 || iso === 3;
+    const dims = 2 + (z ? 1 : 0) + (m ? 1 : 0);
     if (raw & 0x20000000) this.u32();
     return { base, dims };
   }
@@ -270,11 +271,55 @@ export function decodeWkb(blobs) {
 
 // ------------------------------------------------------------------------------- CRS
 
-const LNGLAT = new Set(['EPSG:4326', 'OGC:CRS84', 'CRS:84']);
-const MERCATOR = new Set(['EPSG:3857', 'EPSG:900913', 'ESRI:102100', 'ESRI:102113']);
+const LNGLAT = new Set(['EPSG:4326', 'OGC:CRS84', 'CRS:84', 'OGC:84']);
+const MERCATOR = new Set(['EPSG:3857', 'EPSG:900913', 'EPSG:3785', 'ESRI:102100', 'ESRI:102113']);
 
 function authorityCode(auth, code) {
   return `${String(auth).trim().toUpperCase()}:${String(code).trim().toUpperCase()}`;
+}
+
+const unquote = (p) => p.trim().replace(/^"+|"+$/g, '');
+
+// The root's own ID["AUTH",CODE] (WKT2) or AUTHORITY["AUTH","CODE"] (WKT1), the last if it has
+// several, and its name. Identifiers nested in its children (a base CRS, a datum, an ellipsoid,
+// a unit) do not identify it.
+function wktRoot(s) {
+  let depth = 0;
+  let quoted = false;
+  let word = 0;
+  let child = -1;
+  let id = null;
+  let nameStart = -1;
+  let name = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quoted) {
+      if (c === '"') {
+        quoted = false;
+        if (depth === 1 && name == null && nameStart >= 0) name = s.slice(nameStart, i);
+      }
+      continue;
+    }
+    if (c === '"') {
+      quoted = true;
+      if (depth === 1 && nameStart < 0) nameStart = i + 1;
+    } else if (c === '[' || c === '(') {
+      depth++;
+      if (depth === 2 && /^(ID|AUTHORITY)$/i.test(s.slice(word, i).trim())) child = i + 1;
+      word = i + 1;
+    } else if (c === ']' || c === ')') {
+      if (depth === 2 && child >= 0) {
+        const parts = s.slice(child, i).split(',');
+        if (parts.length >= 2) id = [unquote(parts[0]), unquote(parts[1])];
+        child = -1;
+      }
+      depth = Math.max(0, depth - 1);
+      word = i + 1;
+    } else if (c === ',') {
+      word = i + 1;
+    }
+  }
+  return { id, name };
 }
 
 // "AUTH:CODE" of a CRS value, or {name} for one that names no authority.
@@ -282,7 +327,7 @@ function identify(crs, crsType) {
   if (typeof crs === 'object') {
     const id = crs.id ?? (Array.isArray(crs.ids) ? crs.ids[0] : null);
     if (id?.authority != null && id.code != null) return { key: authorityCode(id.authority, id.code) };
-    return { name: crs.name ?? JSON.stringify(crs) };
+    return { name: crs.name ?? 'without an id' };
   }
   const s = String(crs).trim();
   if (s.startsWith('{')) {
@@ -292,31 +337,33 @@ function identify(crs, crsType) {
     } catch {
       // Not PROJJSON after all; reported as the string below.
     }
-    if (parsed != null && typeof parsed === 'object') return identify(parsed, crsType);
+    if (parsed != null && typeof parsed === 'object' && !Array.isArray(parsed)) return identify(parsed, crsType);
   }
+  if (/^\d+$/.test(s)) return crsType === 'srid' ? { key: `EPSG:${s}` } : { name: s };
   const urn = /^urn:ogc:def:crs:([^:]+):[^:]*:(.+)$/i.exec(s);
   if (urn) return { key: authorityCode(urn[1], urn[2]) };
-  if (crsType === 'srid' && /^\d+$/.test(s)) return { key: `EPSG:${s}` };
-  if (s.includes('[')) {
-    // WKT2 (and WKT1's AUTHORITY): the CRS's own identifier is the last one.
-    const ids = [...s.matchAll(/\b(?:ID|AUTHORITY)\[\s*"([^"]+)"\s*,\s*"?([^",\]]+?)"?\s*[,\]]/gi)];
-    if (ids.length) return { key: authorityCode(ids[ids.length - 1][1], ids[ids.length - 1][2]) };
-    return { name: s };
-  }
-  const code = /^([A-Za-z][\w.-]*):(\w+)$/.exec(s);
+  const code = /^([^:[\s]+):([^:]+)$/.exec(s);
   if (code) return { key: authorityCode(code[1], code[2]) };
+  if (s.includes('[') || s.includes('(')) {
+    const { id, name } = wktRoot(s);
+    if (id) return { key: authorityCode(id[0], id[1]) };
+    return { name: name ?? s };
+  }
   return { name: s };
 }
 
 /**
  * What a GeoParquet or GeoArrow CRS means for the coordinates: 'lnglat' (EPSG:4326,
- * OGC:CRS84), 'mercator' (EPSG:3857 and its aliases EPSG:900913, ESRI:102100, ESRI:102113) or
- * 'cartesian' (no CRS). Any other CRS throws an Error starting "unsupported CRS", naming it.
+ * OGC:CRS84 and its aliases CRS:84, OGC:84), 'mercator' (EPSG:3857 and its aliases
+ * EPSG:900913, EPSG:3785, ESRI:102100, ESRI:102113) or 'cartesian' (no CRS). Any other CRS
+ * throws an Error starting "unsupported CRS", naming it. datashader-core's `crs_coordinates`
+ * follows the same rules.
  *
- * `crs` is the value as stored: a PROJJSON object (identified by its `id`), an
- * "AUTHORITY:CODE" string, an OGC URN, WKT2 (its last `ID`) or, with `crsType` 'srid', an
- * EPSG code. A missing CRS (`undefined`) is OGC:CRS84 in GeoParquet and unknown in GeoArrow;
- * `null` is unknown in both, and unknown CRSs are 'cartesian'.
+ * `crs` is the value as stored: a PROJJSON object (identified by its `id`) or such an object as
+ * a JSON string, an "AUTHORITY:CODE" string, an OGC URN, WKT (the root's own `ID` or
+ * `AUTHORITY`) or, with `crsType` 'srid', an EPSG code (digits or a number). A missing CRS
+ * (`undefined`) is OGC:CRS84 in GeoParquet and unknown in GeoArrow; `null` and `''` are
+ * unknown in both, and unknown CRSs are 'cartesian'.
  *
  * @param {any} crs
  * @param {'geoparquet' | 'geoarrow'} [source='geoarrow']
@@ -326,7 +373,7 @@ function identify(crs, crsType) {
 export function crsCoordinates(crs, source = 'geoarrow', crsType = null) {
   if (source !== 'geoparquet' && source !== 'geoarrow') throw new Error(`unknown CRS source '${source}', expected 'geoparquet' or 'geoarrow'`);
   if (crs === undefined) return source === 'geoparquet' ? 'lnglat' : 'cartesian';
-  if (crs === null || crs === '') return 'cartesian';
+  if (crs === null || (typeof crs === 'string' && crs.trim() === '')) return 'cartesian';
   const { key, name } = identify(crs, crsType);
   if (key && LNGLAT.has(key)) return 'lnglat';
   if (key && MERCATOR.has(key)) return 'mercator';
@@ -399,6 +446,8 @@ export function decodeNative(type, chunks) {
       for (let i = 0; i < outer.length; i++) valid[row + i] = !outer.validity || bit(outer.validity, outer.offset + i) ? 1 : 0;
     }
     row += outer.length;
+    // An empty chunk may have no offsets at all; it adds nothing.
+    if (outer.length === 0) continue;
     // Walk the list levels from the outside in, rebasing each level's offsets on what the
     // earlier chunks added to it.
     let node = outer;

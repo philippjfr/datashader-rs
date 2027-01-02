@@ -56,6 +56,20 @@ WKT_4326 = (
     'ID["EPSG",4326]]'
 )
 WKT_27700 = 'PROJCRS["OSGB36 / British National Grid",BASEGEOGCRS["OSGB36"],ID["EPSG",27700]]'
+# A projected CRS with no ID of its own: the ID of its base CRS does not identify it.
+WKT_CUSTOM = (
+    'PROJCRS["Custom grid",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",'
+    'ELLIPSOID["WGS 84",6378137,298.257223563]],ID["EPSG",4326]],'
+    'CONVERSION["Custom",METHOD["Transverse Mercator",ID["EPSG",9807]]],CS[Cartesian,2],'
+    'AXIS["easting",east],AXIS["northing",north],LENGTHUNIT["metre",1]]'
+)
+WKT_NO_ID = (
+    'GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],CS[ellipsoidal,2]]'
+)
+WKT1_4326 = (
+    'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],'
+    'AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]'
+)
 
 CRS_CASES = [
     # GeoParquet: a missing crs is OGC:CRS84, null is unknown.
@@ -86,6 +100,23 @@ CRS_CASES = [
         "expected": {"error": "unsupported CRS EPSG:27700"},
     },
     {"source": "geoarrow", "crs": "EPSG:27700", "expected": {"error": "unsupported CRS EPSG:27700"}},
+    {
+        "source": "geoarrow",
+        "crs": WKT_CUSTOM,
+        "crs_type": "wkt2:2019",
+        "expected": {"error": "unsupported CRS Custom grid"},
+    },
+    {"source": "geoarrow", "crs": WKT_NO_ID, "crs_type": "wkt2:2019", "expected": {"error": "unsupported CRS WGS 84"}},
+    {"source": "geoarrow", "crs": WKT1_4326, "expected": "lnglat"},
+    {"source": "geoarrow", "crs": "EPSG:3785", "expected": "mercator"},
+    {"source": "geoarrow", "crs": "OGC:84", "expected": "lnglat"},
+    {"source": "geoarrow", "crs": "CRS:84", "expected": "lnglat"},
+    {"source": "geoarrow", "crs": '{"id": {"authority": "EPSG", "code": 3857}}', "expected": "mercator"},
+    {"source": "geoarrow", "crs": "", "expected": "cartesian"},
+    # Digits are an EPSG code only when crs_type says so.
+    {"source": "geoarrow", "crs": "4326", "expected": {"error": "unsupported CRS 4326"}},
+    {"source": "geoarrow", "crs": 4326, "crs_type": "srid", "expected": "lnglat"},
+    {"source": "geoarrow", "crs": 4326, "expected": {"error": "unsupported CRS 4326"}},
 ]
 
 
@@ -249,6 +280,21 @@ def wkb_cases():
             [[0, 4, 8, 12, 16], [0, 1, 3, 4], [0, 2, 3, 3]],
         ),
     )
+    # An empty single linestring or polygon in a multi column is an empty multi, no part.
+    case(
+        "empty linestring in a multilinestring column",
+        hexes(g("LINESTRING EMPTY", "MULTILINESTRING ((0 0, 1 1))")),
+        decoded("multilinestring", [(0, 0), (1, 1)], [[0, 2], [0, 0, 1]]),
+    )
+    case(
+        "empty polygon in a multipolygon column",
+        hexes(g("POLYGON EMPTY", "MULTIPOLYGON (((0 0, 1 0, 0 1, 0 0)))"), 0),
+        decoded("multipolygon", [(0, 0), (1, 0), (0, 1), (0, 0)], [[0, 4], [0, 1], [0, 0, 1]]),
+    )
+    # EWKB's Z flag and ISO's Z code on one point: still three ordinates.
+    both_z = struct.pack("<BI3d", 1, 0x80000000 | 1001, 1.0, 2.0, 3.0).hex()
+    case("point with ewkb and iso z", [both_z], decoded("point", [(1, 2)], []))
+    case("truncated point z", [struct.pack("<BI2d", 1, 1001, 1.0, 2.0).hex()], {"error": "truncated WKB"})
     case(
         "all null",
         [None, None],

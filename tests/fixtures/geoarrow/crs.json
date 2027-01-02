@@ -173,6 +173,72 @@
    "expected": {
     "error": "unsupported CRS EPSG:27700"
    }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "PROJCRS[\"Custom grid\",BASEGEOGCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",ELLIPSOID[\"WGS 84\",6378137,298.257223563]],ID[\"EPSG\",4326]],CONVERSION[\"Custom\",METHOD[\"Transverse Mercator\",ID[\"EPSG\",9807]]],CS[Cartesian,2],AXIS[\"easting\",east],AXIS[\"northing\",north],LENGTHUNIT[\"metre\",1]]",
+   "crs_type": "wkt2:2019",
+   "expected": {
+    "error": "unsupported CRS Custom grid"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "GEOGCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",ELLIPSOID[\"WGS 84\",6378137,298.257223563]],CS[ellipsoidal,2]]",
+   "crs_type": "wkt2:2019",
+   "expected": {
+    "error": "unsupported CRS WGS 84"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433],AUTHORITY[\"EPSG\",\"4326\"]]",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "EPSG:3785",
+   "expected": "mercator"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "OGC:84",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "CRS:84",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "{\"id\": {\"authority\": \"EPSG\", \"code\": 3857}}",
+   "expected": "mercator"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "",
+   "expected": "cartesian"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "4326",
+   "expected": {
+    "error": "unsupported CRS 4326"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": 4326,
+   "crs_type": "srid",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": 4326,
+   "expected": {
+    "error": "unsupported CRS 4326"
+   }
   }
  ]
 }

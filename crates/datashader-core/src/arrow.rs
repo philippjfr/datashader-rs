@@ -1152,13 +1152,14 @@ impl Ipc {
                         };
                         usize::try_from(v).ok()
                     };
-                    let (a, e) = (off(k)?, off(k + 1)?);
                     let data = t.buffers[2];
-                    // An out-of-bounds blob reads as empty, which decoding reports as truncated.
-                    Some(if a <= e && e <= data.len {
-                        &bytes[data.offset + a..data.offset + e]
-                    } else {
-                        &[]
+                    // A blob with negative or out-of-bounds offsets reads as empty, which
+                    // decoding reports as truncated.
+                    Some(match (off(k), off(k + 1)) {
+                        (Some(a), Some(e)) if a <= e && e <= data.len => {
+                            &bytes[data.offset + a..data.offset + e]
+                        }
+                        _ => &[],
                     })
                 };
                 let mut buffers = decode_wkb(self.num_rows, blob, parallel)?;
@@ -1208,6 +1209,10 @@ impl Ipc {
         // Per batch: offsets per level (outermost first) and the coordinates they index.
         let mut parts: Vec<(Vec<OffsetBuffer<'a>>, Coords<'a>)> = Vec::new();
         for t in trees {
+            // An empty batch may have no offsets buffer at all; it adds nothing.
+            if t.len == 0 {
+                continue;
+            }
             let mut offsets = Vec::new();
             let mut node_t = t;
             for &large in &levels {

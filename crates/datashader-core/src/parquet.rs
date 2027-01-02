@@ -1539,21 +1539,29 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
     if first_row != num_rows {
         return Err(err("row groups do not add up to the file's rows"));
     }
-    let key_value = meta
-        .list(5)
-        .iter()
-        .filter_map(|v| match v {
-            Value::Struct(f) => Some((f.string(1)?, f.string(2).unwrap_or_default())),
-            _ => None,
-        })
-        .collect();
     Ok(Layout {
         num_rows,
         fields,
         leaves,
         row_groups,
-        key_value,
+        key_value: key_value_of(&meta),
     })
+}
+
+fn key_value_of(meta: &Fields<'_>) -> Vec<(String, String)> {
+    meta.list(5)
+        .iter()
+        .filter_map(|v| match v {
+            Value::Struct(f) => Some((f.string(1)?, f.string(2).unwrap_or_default())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The key-value metadata of a Parquet footer (the thrift `FileMetaData` between the data
+/// and the footer length), without reading the chunks it describes.
+pub fn read_key_value(footer: &[u8]) -> Result<Vec<(String, String)>, Error> {
+    Ok(key_value_of(&parse_struct(footer)?.0))
 }
 
 /// The codes of a dictionary-encoded chunk ([`FieldKind::Dictionary`]) into `out`, with -1
@@ -1818,7 +1826,7 @@ pub fn read_geometry<'a>(
     groups: &[usize],
     parallel: bool,
 ) -> Result<GeometryColumn<'a>, Error> {
-    use crate::geoarrow::{decode_wkb, Encoding};
+    use crate::geoarrow::{decode_wkb_as, Encoding};
     let name = column.name.as_str();
     let coordinates = column.coordinates.clone()?;
     let leaves = geometry_leaves(layout, name);
@@ -1870,7 +1878,8 @@ pub fn read_geometry<'a>(
                     return Err(err("binary column does not hold one value per row"));
                 }
             }
-            let decoded = decode_wkb(blobs.len(), |i| blobs[i], parallel)?;
+            let column_type = column.geometry_type()?;
+            let decoded = decode_wkb_as(blobs.len(), |i| blobs[i], parallel, column_type)?;
             return Ok(GeometryColumn::from_buffers(decoded, coordinates));
         }
         Encoding::Native(kind) => kind,
@@ -1922,9 +1931,10 @@ pub fn read_geometry<'a>(
             def.extend(d);
         }
         let mut present_y = Vec::new();
+        let leaf_y = &layout.leaves[fy];
         for p in &py {
-            let d = levels_of(p.def, leaf.max_def, p.n)?;
-            let m = d.iter().filter(|&&v| v == leaf.max_def).count();
+            let d = levels_of(p.def, leaf_y.max_def, p.n)?;
+            let m = d.iter().filter(|&&v| v == leaf_y.max_def).count();
             present_y.push(f64_values(
                 p.values
                     .get(..m * 8)

@@ -298,26 +298,87 @@ fn unsupported(name: &str) -> Error {
     ))
 }
 
-/// The last `ID["AUTH",CODE]` (WKT2) or `AUTHORITY["AUTH","CODE"]` (WKT1) of a WKT string.
-fn wkt_id(wkt: &str) -> Option<(String, String)> {
-    let upper = wkt.to_ascii_uppercase();
-    let at = [upper.rfind("ID["), upper.rfind("AUTHORITY[")]
-        .into_iter()
-        .flatten()
-        .max()?;
-    let rest = &wkt[at..];
-    let open = rest.find('[')?;
-    let close = rest.find(']')?;
-    let mut parts = rest[open + 1..close]
-        .split(',')
-        .map(|p| p.trim().trim_matches('"').to_string());
-    Some((parts.next()?, parts.next()?))
+/// The root's own `ID["AUTH",CODE]` (WKT2) or `AUTHORITY["AUTH","CODE"]` (WKT1), the last if
+/// it has several, and its name. Identifiers nested in its children (a base CRS, a datum, an
+/// ellipsoid, a unit) do not identify it.
+fn wkt_root(wkt: &str) -> (Option<(String, String)>, Option<&str>) {
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut word = 0usize;
+    let mut child = None;
+    let mut id = None;
+    let mut name_start = None;
+    let mut name = None;
+    for (i, c) in wkt.char_indices() {
+        if quoted {
+            if c == '"' {
+                quoted = false;
+                if depth == 1 && name.is_none() {
+                    name = name_start.map(|s| &wkt[s..i]);
+                }
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                quoted = true;
+                if depth == 1 && name_start.is_none() {
+                    name_start = Some(i + 1);
+                }
+            }
+            '[' | '(' => {
+                depth += 1;
+                let keyword = wkt[word..i].trim();
+                if depth == 2
+                    && (keyword.eq_ignore_ascii_case("ID")
+                        || keyword.eq_ignore_ascii_case("AUTHORITY"))
+                {
+                    child = Some(i + 1);
+                }
+                word = i + 1;
+            }
+            ']' | ')' => {
+                if depth == 2 {
+                    if let Some(s) = child.take() {
+                        let mut parts = wkt[s..i]
+                            .split(',')
+                            .map(|p| p.trim().trim_matches('"').to_string());
+                        if let (Some(a), Some(c)) = (parts.next(), parts.next()) {
+                            id = Some((a, c));
+                        }
+                    }
+                }
+                depth = depth.saturating_sub(1);
+                word = i + 1;
+            }
+            ',' => word = i + 1,
+            _ => {}
+        }
+    }
+    (id, name)
+}
+
+/// An EPSG code given as a bare number, which only `crs_type` `"srid"` makes one.
+fn srid(code: &str, crs_type: Option<&str>) -> Result<Coordinates, Error> {
+    if crs_type == Some("srid") {
+        authority_code("EPSG", code)
+    } else {
+        Err(unsupported(code))
+    }
 }
 
 fn crs_string(s: &str, crs_type: Option<&str>) -> Result<Coordinates, Error> {
     let t = s.trim();
-    if crs_type == Some("srid") || t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty() {
-        return authority_code("EPSG", t);
+    if t.is_empty() {
+        return Ok(Coordinates::Cartesian);
+    }
+    if t.starts_with('{') {
+        if let Ok(json @ Json::Object(_)) = Json::parse(t) {
+            return crs_coordinates(Some(&json), crs_type);
+        }
+    }
+    if t.bytes().all(|b| b.is_ascii_digit()) {
+        return srid(t, crs_type);
     }
     let upper = t.to_ascii_uppercase();
     if let Some(rest) = upper.strip_prefix("URN:OGC:DEF:CRS:") {
@@ -332,22 +393,27 @@ fn crs_string(s: &str, crs_type: Option<&str>) -> Result<Coordinates, Error> {
             return authority_code(a, c);
         }
     }
-    if let Some((a, c)) = wkt_id(t) {
-        return authority_code(&a, &c);
+    if t.contains(['[', '(']) {
+        return match wkt_root(t) {
+            (Some((a, c)), _) => authority_code(&a, &c),
+            (None, Some(name)) => Err(unsupported(name)),
+            (None, None) => Err(unsupported(t)),
+        };
     }
     Err(unsupported(t))
 }
 
 /// Resolves a CRS as GeoArrow extension metadata or GeoParquet column metadata holds it: a
-/// PROJJSON object (by its `id`), or a string that is an `AUTHORITY:CODE`, an OGC URN, an
-/// SRID (`crs_type` `"srid"`, or only digits) or WKT (by its last `ID`). `None` and JSON null
-/// are an unknown CRS ([`Coordinates::Cartesian`]); callers apply their format's default for
-/// a missing one.
+/// PROJJSON object (by its `id`) or such an object as a JSON string, or a string that is an
+/// `AUTHORITY:CODE`, an OGC URN, an EPSG code (digits, with `crs_type` `"srid"`) or WKT (by
+/// the root's own `ID`). `None`, JSON null and the empty string are an unknown CRS
+/// ([`Coordinates::Cartesian`]); callers apply their format's default for a missing one.
+/// datashader-js's `crsCoordinates` follows the same rules.
 pub fn crs_coordinates(crs: Option<&Json>, crs_type: Option<&str>) -> Result<Coordinates, Error> {
     match crs {
         None | Some(Json::Null) => Ok(Coordinates::Cartesian),
         Some(Json::String(s)) => crs_string(s, crs_type),
-        Some(Json::Number(n)) => authority_code("EPSG", &format!("{n}")),
+        Some(Json::Number(n)) => srid(&format!("{n}"), crs_type),
         Some(obj @ Json::Object(_)) => {
             let id = obj.get("id").or_else(|| {
                 obj.get("ids")
@@ -971,6 +1037,10 @@ impl Sink {
                     self.y.push(y);
                 }
             }
+            // An empty linestring or polygon in a multi column is an empty multi (no part),
+            // as an empty point in a multipoint column is.
+            GeometryType::LineString | GeometryType::Polygon
+                if kind.is_multi() && Reader { at: r.at, ..r }.u32()? == 0 => {}
             GeometryType::LineString => self.line(&mut r, dims, 0)?,
             GeometryType::Polygon => self.polygon(&mut r, dims, 0)?,
             multi => {
@@ -1046,6 +1116,18 @@ pub fn decode_wkb<'a>(
     blob: impl Fn(usize) -> Option<&'a [u8]> + Sync,
     parallel: bool,
 ) -> Result<GeoBuffers, Error> {
+    decode_wkb_as(n, blob, parallel, None)
+}
+
+/// [`decode_wkb`] into at least `column_type`, the type of the whole column (from GeoParquet
+/// metadata, say), so that a batch of only nulls, or only the single type of a column that
+/// mixes single and multi types, decodes as the rest of the column does.
+pub fn decode_wkb_as<'a>(
+    n: usize,
+    blob: impl Fn(usize) -> Option<&'a [u8]> + Sync,
+    parallel: bool,
+    column_type: Option<GeometryType>,
+) -> Result<GeoBuffers, Error> {
     let mut types = [false; 6];
     let mut nulls = false;
     for i in 0..n {
@@ -1062,7 +1144,11 @@ pub fn decode_wkb<'a>(
         GeometryType::MultiLineString,
         GeometryType::MultiPolygon,
     ];
-    let geometry_type = GeometryType::common(all.into_iter().filter(|&t| types[t as usize]))?;
+    let geometry_type = GeometryType::common(
+        column_type
+            .into_iter()
+            .chain(all.into_iter().filter(|&t| types[t as usize])),
+    )?;
     let kind = geometry_type.unwrap_or(GeometryType::Point);
     let valid = nulls.then(|| (0..n).map(|i| blob(i).is_some()).collect());
     if kind == GeometryType::Point {
@@ -1106,9 +1192,12 @@ fn decode_points<'a>(
         for (k, (xo, yo)) in xs.iter_mut().zip(ys.iter_mut()).enumerate() {
             if let Some(b) = blob(start + k) {
                 let mut r = Reader { b, at: 0, le: true };
-                r.header()?;
+                let (_, dims) = r.header()?;
                 *xo = r.f64()?;
                 *yo = r.f64()?;
+                for _ in 2..dims {
+                    r.f64()?;
+                }
             }
         }
         Ok(())

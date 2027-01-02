@@ -212,6 +212,19 @@ test('apache-arrow tables read like Arrow IPC', async () => {
   assert.equal((await cv.points(pts, null, { agg: 'count' })).data.reduce((s, v) => s + v, 0), 3);
 });
 
+test('an empty chunk without offsets adds no rows', () => {
+  const LIST = { typeId: 12, children: [{ name: 'vertices', type: POINT }] };
+  const meta = { 'ARROW:extension:name': 'geoarrow.linestring', 'ARROW:extension:metadata': '{}' };
+  const empty = data(LIST, 0, { valueOffsets: new Int32Array(0), children: [pointChunk([], [])] });
+  const line = data(LIST, 1, { valueOffsets: Int32Array.of(0, 2), children: [pointChunk([0, 1], [0, 1])] });
+  for (const chunks of [[empty, line], [empty]]) {
+    const g = asArrowTable(jsTable([{ name: 'g', type: LIST, metadata: meta, data: chunks }])).geometry('g');
+    const want = chunks.length === 2 ? [[0, 2]] : [[0]];
+    assert.deepEqual(g.offsets.map((o) => Array.from(o)), want);
+    assert.deepEqual(Array.from(g.x), chunks.length === 2 ? [0, 1] : []);
+  }
+});
+
 test('apache-arrow single chunks without nulls are views; WKB binary decodes', () => {
   const xs = Float64Array.of(1, 2, 3);
   const vals = Float64Array.of(5, 6, 7);
