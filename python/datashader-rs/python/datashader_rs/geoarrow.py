@@ -132,9 +132,23 @@ class Geometry:
         return Geometry(self.type, x, y, self.offsets, self.valid, "mercator")
 
     def bounds(self) -> tuple[float, float, float, float] | None:
-        """``(x0, x1, y0, y1)`` of the finite vertices the rows reach, in ``coordinates``."""
-        a, b = self.vertex_range()
-        x, y = (c[a:b] for c in self.xy())
+        """``(x0, x1, y0, y1)`` of the finite vertices of the rows that are not null, in
+        ``coordinates``."""
+        x, y = self.xy()
+        if self.valid is None:
+            a, b = self.vertex_range()
+            x, y = x[a:b], y[a:b]
+        elif not self.offsets:
+            valid = np.asarray(self.valid, dtype=bool)
+            x, y = x[: len(valid)][valid], y[: len(valid)][valid]
+        else:
+            lo = np.flatnonzero(self.valid)
+            hi = lo + 1
+            for o in reversed(self.offsets):
+                o = np.asarray(o)
+                lo, hi = o[lo], o[hi]
+            idx = _ranges(lo, hi)
+            x, y = x[idx], y[idx]
         ok = np.isfinite(x) & np.isfinite(y)
         if not ok.any():
             return None
@@ -413,8 +427,9 @@ class GeoParquetFile:
 
     Files whose geometry is uncompressed with PLAIN values (as `write_geoparquet` writes them,
     or pyarrow with ``compression="none", use_dictionary=False``) are read in place without
-    pyarrow. Other files (compressed, dictionary-encoded, version 2 pages) are read with
-    pyarrow, a row group at a time; ``engine`` says which (``"native"`` or ``"pyarrow"``).
+    pyarrow, from version 1 or 2 data pages. Other files (compressed or dictionary-encoded in
+    any row group) are read with pyarrow, a row group at a time; ``engine`` says which
+    (``"native"`` or ``"pyarrow"``).
 
     ``column`` is the geometry column (the primary one by default), ``type`` its geometry
     type (for WKB without ``geometry_types`` in the metadata, the common type of every row
@@ -460,9 +475,8 @@ class GeoParquetFile:
         self.engine = "native"
         self.groups_read = 0
         self._hint: str | None = meta["geometry_type"]
-        probe = [int(np.argmin(self.group_rows))] if len(self.group_rows) else []
         try:
-            first = self._read_geometry(probe)
+            self._native.check(self._buf, self.column)
         except ValueError as e:
             if "not readable here" not in str(e):
                 raise
@@ -472,7 +486,9 @@ class GeoParquetFile:
                 raise ValueError(f"{e}; install pyarrow to read this file") from None
             self._pq = pq.ParquetFile(self.path, memory_map=True)
             self.engine = "pyarrow"
-            first = self._read_geometry(probe)
+        rows = np.where(self.group_rows > 0, self.group_rows, np.iinfo(np.int64).max)
+        probe = [int(np.argmin(rows))] if len(rows) else []
+        first = self._read_geometry(probe)
         self._scanned: dict[int, tuple | None] = {}
         self.type: str = meta["geometry_type"] or self._scan_type(first)
         self.groups_read = 0

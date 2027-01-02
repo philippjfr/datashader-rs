@@ -61,10 +61,12 @@ def test_points_source(session_doc, tmp_path, writer, dsh):
     assert xr.start < -1e6 and xr.end > 3e6
 
 
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:3857"])
 @pytest.mark.parametrize("opener", ["read_geoparquet", "read_parquet"])
-def test_points_source_opened(session_doc, tmp_path, opener, dsh):
-    """A GeoParquetFile, or read_parquet's GeoParquetPoints in degrees, serves as a path does."""
-    gdf = _frame("point")
+def test_points_source_opened(session_doc, tmp_path, opener, crs, dsh):
+    """A GeoParquetFile, or read_parquet's GeoParquetPoints in degrees or Web Mercator, serves
+    as a path does."""
+    gdf = _frame("point").to_crs(crs)
     path = _write(gdf, tmp_path / "points.parquet", "native")
     el = dsh.from_geoparquet(path, **OPTS).opts(source=getattr(rs, opener)(path))
     plot = served_plot(el, session_doc)

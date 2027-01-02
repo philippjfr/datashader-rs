@@ -644,3 +644,47 @@ def test_write_geoparquet_explicit_crs(tmp_path, coordinates, crs, want):
     geom = Geometry("point", np.array([1.0, 2.0]), np.array([3.0, 4.0]), [], None, coordinates)
     write_geoparquet(path, geom, crs=crs)
     assert read_geoparquet(path).coordinates == want
+
+
+def test_glyph_service_skips_missing_values(tmp_path):
+    """mean and count of a column skip its NaNs, as Geometry.aggregate does, across batches."""
+    square_x, square_y = [0.0, 1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0, 0.0]
+    n = 4
+    geom = Geometry(
+        "polygon",
+        np.tile(square_x, n),
+        np.tile(square_y, n),
+        [np.arange(0, 5 * n + 1, 5, dtype=np.int64), np.arange(n + 1, dtype=np.int64)],
+    )
+    v = np.array([10.0, np.nan, 20.0, np.nan])
+    path = tmp_path / "squares.parquet"
+    write_geoparquet(path, geom, {"v": v}, row_group_rows=1, order="none")
+    view = {"x_range": (-0.5, 1.5), "y_range": (-0.5, 1.5), "width": 4, "height": 4}
+    for budget in (1 << 30, 64):
+        svc = AggregationService.from_parquet(path, memory_budget=budget)
+        assert isinstance(svc, GeoParquetGlyphService)
+        mean = svc.aggregate({"reduction": "mean", "column": "v", **view})
+        np.testing.assert_allclose(mean, geom.aggregate(reduction="mean", values=v, **view), equal_nan=True)
+        assert np.nanmax(mean) == 15.0
+        count = svc.aggregate({"reduction": "count", "column": "v", **view})
+        np.testing.assert_array_equal(count, geom.aggregate(reduction="count", values=v, **view))
+        assert count.max() == 2
+        assert svc.aggregate({"reduction": "count", **view}).max() == n
+
+
+def test_bounds_skip_null_rows():
+    """A null row's coordinates (Arrow lets its offsets span vertices) are not in the bounds."""
+    lines = read_ipc((FIXTURES / "linestring.arrows").read_bytes()).geometry("geometry")
+    assert list(lines.valid) == [True, False, True]
+    assert lines.bounds() == (0.0, 6.0, 0.0, 6.0)
+    points = Geometry("point", np.array([1.0, 999.0, 2.0]), np.array([3.0, 999.0, 4.0]), [], np.array([1, 0, 1], bool))
+    assert points.bounds() == (1.0, 2.0, 3.0, 4.0)
+    polygons = Geometry(
+        "polygon",
+        np.array([0.0, 1.0, 0.0, 50.0, 60.0, 50.0, 2.0, 3.0, 2.0]),
+        np.array([0.0, 0.0, 1.0, 50.0, 50.0, 60.0, 2.0, 2.0, 3.0]),
+        [np.array([0, 3, 6, 9]), np.array([0, 1, 2, 3])],
+        np.array([True, False, True]),
+    )
+    assert polygons.bounds() == (0.0, 3.0, 0.0, 3.0)
+    assert Geometry("point", np.array([5.0]), np.array([5.0]), [], np.array([False])).bounds() is None

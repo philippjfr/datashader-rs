@@ -766,26 +766,8 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         if self.source is None:
             return None
         if self._source_points is None:
-            try:
-                from datashader_rs.geoarrow import GeoParquetFile
-                from datashader_rs.geoparquet import GeoParquetPoints, is_geoparquet
-            except ImportError:
-                GeoParquetFile = GeoParquetPoints = is_geoparquet = None
-            source = self.source
-            # The hybrid bins float32 offsets from an origin, so longitude and latitude are read
-            # as Web Mercator metres.
-            if is_geoparquet is not None and (
-                isinstance(source, GeoParquetFile) or (isinstance(source, (str, os.PathLike)) and is_geoparquet(source))
-            ):
-                self._source_points = GeoParquetPoints(source, projected=True)
-            elif is_geoparquet is not None and isinstance(source, GeoParquetPoints) and source.coordinates == "lnglat":
-                self._source_points = GeoParquetPoints(source.file, projected=True)
-            elif isinstance(source, (str, os.PathLike)):
-                from datashader_rs import read_parquet
-
-                self._source_points = read_parquet(source)
-            else:
-                self._source_points = source
+            points = _parquet_points(self.source, projected=True)
+            self._source_points = self.source if points is None else points
         return self._source_points
 
     def _element_rows(self, element):

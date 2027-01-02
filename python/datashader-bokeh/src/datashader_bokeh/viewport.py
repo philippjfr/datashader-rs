@@ -129,9 +129,22 @@ def _covers(box, bounds):
     return x0 <= bx0 and bx1 <= x1 and y0 <= by0 and by1 <= y1
 
 
-def _parquet_points(data):
+def _parquet_points(data, projected=False):
     """``data`` as a ``datashader_rs.ParquetPoints``-compatible reader when it is one or the path
-    of a Parquet file, else None."""
+    of a Parquet file, else None. ``projected=True`` reads GeoParquet points in Web Mercator
+    metres as cartesian coordinates, for the hybrid, which bins float32 offsets from an origin."""
+    try:
+        from datashader_rs.geoarrow import GeoParquetFile
+        from datashader_rs.geoparquet import GeoParquetPoints, is_geoparquet
+    except ImportError:
+        GeoParquetFile = GeoParquetPoints = None
+    if GeoParquetFile is not None:
+        if isinstance(data, GeoParquetFile) or (
+            projected and isinstance(data, (str, os.PathLike)) and is_geoparquet(data)
+        ):
+            return GeoParquetPoints(data, projected=projected)
+        if projected and isinstance(data, GeoParquetPoints) and data.coordinates != "cartesian":
+            return GeoParquetPoints(data.file, projected=True)
     if isinstance(data, (str, os.PathLike)):
         from datashader_rs import read_parquet
 
@@ -291,7 +304,7 @@ class ViewportHybrid:
         if budget is not None and budget < 0:
             raise ValueError(f"budget must be non-negative, got {budget}")
         self.renderer = renderer
-        self.points = _parquet_points(data)
+        self.points = _parquet_points(data, projected=True)
         self.aliases = dict(aliases or {})
         if self.aliases and self.points is None:
             raise ValueError("aliases name the columns of a Parquet file")

@@ -281,7 +281,7 @@ class GeoParquetGlyphService(AggregationService):
                 if r == "count_cat":
                     part = geom.count_cat(c, ncat, **view)
                 else:
-                    part = geom.aggregate(reduction=r, values=v if r != "count" else None, **view)
+                    part = geom.aggregate(reduction=r, values=v, **view)
                 acc[r] = _combine(r, acc[r], part)
         if req.reduction == "mean":
             with np.errstate(invalid="ignore", divide="ignore"):

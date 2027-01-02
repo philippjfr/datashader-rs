@@ -1624,7 +1624,8 @@ struct Page<'a> {
     values: &'a [u8],
 }
 
-/// The data pages of an uncompressed chunk with PLAIN values (version 1 pages, any number).
+/// The data pages of an uncompressed chunk with PLAIN values (version 1 or 2 pages, any
+/// number).
 fn pages<'a>(
     buf: &'a [u8],
     raw: &RawChunk,
@@ -1814,11 +1815,22 @@ fn geometry_leaves(layout: &Layout, name: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Whether [`read_geometry`] can read column `name` in every row group, from the chunk
+/// metadata and page headers alone; the error says why not.
+pub fn check_geometry(buf: &[u8], layout: &Layout, name: &str) -> Result<(), Error> {
+    for f in geometry_leaves(layout, name) {
+        for rg in &layout.row_groups {
+            pages(buf, &rg.raw[f], &layout.leaves[f], name)?;
+        }
+    }
+    Ok(())
+}
+
 /// The geometry of GeoParquet column `column` in row groups `groups`, in order: native
 /// encodings with their `x` and `y` values borrowed from `buf` when they are one aligned page
 /// of one group without nulls (offsets are decoded from the levels), WKB decoded once.
 /// Readable chunks are uncompressed, not dictionary-encoded, with PLAIN values in version 1
-/// data pages, as [`Writer`] writes them; others fail with the reason.
+/// or 2 data pages, as [`Writer`] writes them; others fail with the reason.
 pub fn read_geometry<'a>(
     buf: &'a [u8],
     layout: &Layout,
@@ -2372,5 +2384,45 @@ mod tests {
                 assert_eq!(layout.fields[0].1, FieldKind::F64);
             }
         }
+    }
+
+    #[test]
+    fn check_geometry_looks_at_every_row_group() {
+        use crate::geoarrow::GeometryType as G;
+        let mut w = Writer::new(
+            Vec::new(),
+            vec![("geometry".into(), FieldType::Geometry(G::Point))],
+            vec![],
+        )
+        .unwrap();
+        let (xs, ys) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
+        w.write_row_group(&[ColumnData::Geometry {
+            x: &xs[..1],
+            y: &ys[..1],
+            offsets: &[],
+        }])
+        .unwrap();
+        w.write_row_group(&[ColumnData::Geometry {
+            x: &xs[1..],
+            y: &ys[1..],
+            offsets: &[],
+        }])
+        .unwrap();
+        let buf = w.finish().unwrap();
+        let mut layout = read_layout(&buf).unwrap();
+        check_geometry(&buf, &layout, "geometry").unwrap();
+        // A later row group that the reader cannot read fails the check, not only its read.
+        let x = layout
+            .fields
+            .iter()
+            .position(|(n, _)| n == "geometry.x")
+            .unwrap();
+        layout.row_groups[1].raw[x].codec = 1;
+        let e = check_geometry(&buf, &layout, "geometry").unwrap_err();
+        assert!(e.to_string().contains("compressed"), "{e}");
+        layout.row_groups[1].raw[x].codec = 0;
+        layout.row_groups[1].raw[x].dictionary_page = Some(0);
+        let e = check_geometry(&buf, &layout, "geometry").unwrap_err();
+        assert!(e.to_string().contains("dictionary"), "{e}");
     }
 }

@@ -8,7 +8,7 @@ use datashader_core::geoarrow::{
     crs_coordinates, decode_wkb_as, extension, Coordinates, Encoding, GeoMetadata, GeometryColumn,
     GeometryType, Json, OffsetBuffer,
 };
-use datashader_core::parquet::{read_geometry, read_layout, Layout};
+use datashader_core::parquet::{check_geometry, read_geometry, read_layout, Layout};
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -252,6 +252,14 @@ impl GeoParquetLayout {
             .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("not a GeoParquet file"))?;
         let meta = GeoMetadata::parse(&geo.1).map_err(value_error)?;
         Ok(Self { layout, meta })
+    }
+
+    /// Raises ``ValueError`` when ``geometry`` cannot read ``column`` in some row group, from
+    /// the chunk metadata and page headers alone.
+    fn check(&self, py: Python<'_>, data: PyReadonlyArray1<'_, u8>, column: &str) -> PyResult<()> {
+        let bytes = data.as_slice()?;
+        py.detach(|| check_geometry(bytes, &self.layout, column))
+            .map_err(value_error)
     }
 
     /// The geometry of ``column`` over row groups ``groups`` (in order), WKB decoded as at
