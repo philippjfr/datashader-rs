@@ -21,6 +21,7 @@ import argparse
 import json
 import statistics
 import time
+from functools import partial
 
 import datashader_rs as rs
 import numpy as np
@@ -97,12 +98,16 @@ def run(name, polys, ns, baseline):
         window = rs.TimeColumn(t, "ms")
         sel = window.select(T0 + 10 * DAY, T0 + 13 * DAY)
         row = {"n": n}
-        row["count"] = best_ms(lambda: zones.aggregate(x, y))
-        row["count_serial"] = best_ms(lambda: zones.aggregate(x, y, parallel=False), reps=2)
-        row["mean"] = best_ms(lambda: zones.aggregate(x, y, "mean", v))
-        row["count_cat"] = best_ms(lambda: zones.aggregate(x, y, "count_cat", c))
-        row["window"] = best_ms(lambda: zones.aggregate(x, y, selection=sel))
-        row["mercator"] = best_ms(lambda: zones.aggregate(mx, my, coordinates="mercator"))
+        cases = {
+            "count": ((x, y), {}),
+            "count_serial": ((x, y), {"parallel": False}),
+            "mean": ((x, y, "mean", v), {}),
+            "count_cat": ((x, y, "count_cat", c), {}),
+            "window": ((x, y), {"selection": sel}),
+            "mercator": ((mx, my), {"coordinates": "mercator"}),
+        }
+        for key, (args, kwargs) in cases.items():
+            row[key] = best_ms(partial(zones.aggregate, *args, **kwargs), reps=2 if key == "count_serial" else 5)
         counts = zones.aggregate(x, y)
         if baseline and n <= 1_000_000:
             ms, ref = sjoin_ms(polys, x, y)
