@@ -199,3 +199,66 @@ def test_errors_and_metadata():
         zones.aggregate(x, y, coordinates="wgs84")
     with pytest.raises(ValueError, match="non-finite"):
         rs.Zones((np.array([[0, 0], [1, np.nan], [1, 1.0]]), [np.array([0, 3]), np.array([0, 1])]))
+
+
+def _service_case():
+    case = CASES["geo"]
+    x, y, v, codes = _points(case)
+    t = np.arange(len(x), dtype=np.int64) * 1000
+    cats = pd.Categorical.from_codes(codes, ["a", "b"])
+    return case, x, y, v, cats, t
+
+
+@pytest.mark.parametrize("spatial_index", ["grid", "hilbert"])
+def test_service_zonal(spatial_index):
+    case, x, y, v, cats, t = _service_case()
+    if spatial_index == "hilbert":
+        order = rs.RowOrder.hilbert(x, y)
+        x, y, v, t = (order.apply(a) for a in (x, y, v, t))
+        cats = pd.Categorical.from_codes(order.apply(cats.codes.astype(np.int32)), ["a", "b"])
+    svc = rs.AggregationService(
+        x, y, {"v": v, "c": cats}, coordinates="mercator", time=t, time_unit="ms", spatial_index=spatial_index
+    )
+    zones = svc.add_zones("boxes", _zones(case))
+    assert svc.zones("boxes") is zones
+    np.testing.assert_array_equal(svc.zonal({"zones": "boxes"}), case["expected"]["count"])
+    mean = svc.zonal({"zones": "boxes", "reduction": "mean", "column": "v"})
+    np.testing.assert_array_equal(mean, _floats(case["expected"]["mean"]))
+    cat = svc.zonal({"zones": "boxes", "reduction": "count_cat", "column": "c"})
+    np.testing.assert_array_equal(cat.ravel(), case["expected"]["count_cat"])
+
+    window = {"zones": "boxes", "time_window": [1_000_000, 2_500_000], "time_unit": "ms"}
+    keep = (t >= 1_000_000) & (t < 2_500_000)
+    expect = zones.aggregate(x, y, selection=keep, coordinates="mercator")
+    np.testing.assert_array_equal(svc.zonal(window), expect)
+
+    pred = [{"field": "v", "op": "range", "values": [0, 2]}]
+    keep2 = keep & (v >= 0) & (v <= 2)
+    np.testing.assert_array_equal(
+        svc.zonal({**window, "predicates": pred}), zones.aggregate(x, y, selection=keep2, coordinates="mercator")
+    )
+
+    # Once the index is built, polygons over a small share of the rows read only those rows.
+    svc.index  # noqa: B018
+    small = svc.add_zones("one", _geoms(case)[[8]], coordinates="lnglat")
+    got = svc.zonal({"zones": "one", "reduction": "sum", "column": "v"})
+    np.testing.assert_array_equal(got, _floats(case["expected"]["sum"])[[8]])
+    assert svc._zone_rows(small, "mercator") is not None
+    np.testing.assert_array_equal(svc.zonal({"zones": "boxes"}), case["expected"]["count"])
+
+
+def test_service_handle_zonal_frame():
+    case, x, y, v, cats, t = _service_case()
+    svc = rs.AggregationService(x, y, {"v": v, "c": cats}, coordinates="mercator", time=t, time_unit="ms")
+    svc.add_zones("boxes", _zones(case))
+    counts, header = rs.decode_aggregate(svc.handle_zonal({"zones": "boxes", "id": 7}))
+    assert counts.dtype == np.uint32 and counts.shape == (1, 24)
+    assert header["id"] == 7 and header["x_range"] == (0.0, 24.0)
+    np.testing.assert_array_equal(counts[0], case["expected"]["count"])
+    mean, _ = rs.decode_aggregate(svc.handle_zonal({"zones": "boxes", "reduction": "mean", "column": "v"}))
+    np.testing.assert_array_equal(mean[0], _floats(case["expected"]["mean"]))
+    cat, header = rs.decode_aggregate(svc.handle_zonal({"zones": "boxes", "reduction": "count_cat", "column": "c"}))
+    assert cat.shape == (1, 24, 2) and header["ncat"] == 2
+    np.testing.assert_array_equal(cat.ravel(), case["expected"]["count_cat"])
+    with pytest.raises(KeyError, match="add_zones"):
+        svc.zonal({"zones": "nope"})

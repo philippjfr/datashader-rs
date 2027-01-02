@@ -260,7 +260,11 @@ def zonal(
 
     >>> counts = zonal(pings, counties, polygon_coordinates="lnglat", coordinates="lnglat")
     """
-    zones = polygons if isinstance(polygons, Zones) else Zones(polygons, coordinates=polygon_coordinates, max_cells=max_cells)
+    zones = (
+        polygons
+        if isinstance(polygons, Zones)
+        else Zones(polygons, coordinates=polygon_coordinates, max_cells=max_cells)
+    )
     values = None if column is None else points[column]
     return zones.aggregate(
         points[x],
@@ -276,7 +280,9 @@ def zonal(
     )
 
 
-def zonal_frame(points, polygons, reduction: str = "count", column: str | None = None, *, name: str | None = None, **kwargs: Any):
+def zonal_frame(
+    points, polygons, reduction: str = "count", column: str | None = None, *, name: str | None = None, **kwargs: Any
+):
     """A copy of a GeoDataFrame (or a GeoSeries, made into one) with the `zonal` result as a
     column named ``name`` (by default the reduction, or ``"{reduction}_{column}"``). A
     ``count_cat`` result becomes one column per category, named after the category labels.
