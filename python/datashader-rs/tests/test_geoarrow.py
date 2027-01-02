@@ -489,3 +489,17 @@ def test_geoparquet_file_repr_and_extent(point_files):
     assert "point" in repr(f)
     x0, x1, y0, y1 = f.extent
     assert x0 < 0 < x1 and y0 > 4e6
+
+
+@pytest.mark.parametrize("pyproj", [True, False])
+@pytest.mark.parametrize(("crs", "coordinates"), [("EPSG:4326", "lnglat"), ("EPSG:3857", "mercator")])
+def test_write_geoparquet_crs_reads_in_geopandas(tmp_path, monkeypatch, pyproj, crs, coordinates):
+    gpd = pytest.importorskip("geopandas")
+    if not pyproj:
+        monkeypatch.setitem(__import__("sys").modules, "pyproj", None)
+    path = tmp_path / "points.parquet"
+    geom = Geometry("point", np.array([1.0, 2.0]), np.array([3.0, 4.0]), [], None, coordinates)
+    write_geoparquet(path, geom, crs=crs)
+    monkeypatch.undo()
+    assert read_geoparquet(path).coordinates == coordinates
+    assert gpd.read_parquet(path).crs.to_string() == crs

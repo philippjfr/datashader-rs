@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from ._native import mixing
+from ._native import _project_axis, mixing
 from .geoarrow import Geometry, GeoParquetFile
 from .parquet import ParquetPoints, _combine
 from .server import MIXING, AggregateRequest, AggregationService, _offsets, _summarize
@@ -57,15 +57,20 @@ class GeoParquetPoints(ParquetPoints):
     Native points of files `read_geoparquet` reads in place are views on the map; WKB and
     files read with pyarrow are decoded a batch of row groups at a time, the last batch kept
     for the other coordinate.
+
+    ``projected=True`` reads longitude and latitude as Web Mercator metres and reports
+    ``coordinates="cartesian"``, for readers that bin float32 offsets from an origin, such as
+    datashader-bokeh's ViewportHybrid.
     """
 
-    def __init__(self, source, column: str | None = None):
+    def __init__(self, source, column: str | None = None, *, projected: bool = False):
         self.file = f = open_geoparquet(source, column)
         if f.type != "point":
             raise ValueError(f"{f.path}: GeoParquetPoints reads point geometry, not {f.type}")
         self.path = f.path
         self.file_id = f.file_id
-        self.coordinates = f.coordinates
+        self.coordinates = "cartesian" if projected else f.coordinates
+        self._project_lnglat = projected and f.coordinates == "lnglat"
         self.num_rows = f.num_rows
         self.metadata = {}
         self.x_name, self.y_name = f"{f.column}.x", f"{f.column}.y"
@@ -134,6 +139,8 @@ class GeoParquetPoints(ParquetPoints):
         self.bytes_read += 8 * len(col)
         if g.valid is not None:
             col = np.where(g.valid, col, np.nan)
+        if self._project_lnglat:
+            col = _project_axis(np.ascontiguousarray(col, dtype=np.float64), name == self.y_name)
         return col
 
     def read_offsets(self, name: str, groups, origin: float | None) -> np.ndarray:

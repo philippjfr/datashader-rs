@@ -685,8 +685,9 @@ def read_geoparquet(path, column: str | None = None) -> GeoParquetFile:
 
 
 def _crs_json(crs) -> Any:
-    """GeoParquet's ``crs`` value for ``crs``: PROJJSON from pyproj when it is a pyproj CRS,
-    else an ``AUTHORITY:CODE`` string turned into the minimal PROJJSON with its id."""
+    """GeoParquet's ``crs`` value (PROJJSON) for ``crs``: a pyproj CRS's own, a dict as it is,
+    and an ``AUTHORITY:CODE`` string's from pyproj, or without pyproj the PROJJSON of the
+    longitude and latitude or Web Mercator CRS it resolves to."""
     if crs is None:
         return None
     if hasattr(crs, "to_json_dict"):
@@ -694,9 +695,23 @@ def _crs_json(crs) -> Any:
     if isinstance(crs, Mapping):
         return dict(crs)
     text = str(crs)
-    _crs_coordinates(json.dumps(text))
-    auth, _, code = text.partition(":")
-    return {"id": {"authority": auth.upper(), "code": int(code) if code.isdigit() else code}}
+    coordinates = _crs_coordinates(json.dumps(text))
+    try:
+        import pyproj
+    except ImportError:
+        pyproj = None
+    if pyproj is not None:
+        return pyproj.CRS.from_user_input(text).to_json_dict()
+    from ._projjson import PROJJSON
+
+    key = text.upper()
+    if key in PROJJSON:
+        return PROJJSON[key]
+    if coordinates == "lnglat":
+        return PROJJSON["OGC:CRS84" if "CRS84" in key or "CRS:84" in key else "EPSG:4326"]
+    if coordinates == "mercator":
+        return PROJJSON["EPSG:3857"]
+    raise ValueError(f"cannot write CRS {text!r} without pyproj; pass a pyproj CRS or PROJJSON")
 
 
 def write_geoparquet(
