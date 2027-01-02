@@ -37,7 +37,8 @@ import { encodeWindowGpu, selectTimeGpu, windowCombine, writeTimesGpu } from './
 import { checkTimeUnit, normalizeWindow, toTimes } from './time.js';
 /** @typedef {import('./time.js').TimeUnit} TimeUnit */
 /** @typedef {import('./time.js').TimeWindow} TimeWindow */
-import { ArrowTable, readArrow } from './arrow.js';
+import { asArrowTable } from './arrow.js';
+import { pointGeometry } from './geoarrow.js';
 /** @typedef {import('./selection.js').Query} Query */
 /** @typedef {import('./selection.js').PredicateOp} PredicateOp */
 import { PLANES, SUMMARY_PLANES, axisScale, decodeAggregate, readCpuCell, setWireWasmLoader } from './aggregate_wire.js';
@@ -81,7 +82,12 @@ export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './label
 /** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
 /** @typedef {import('./labels.js').LabelBox} LabelBox */
 /** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */
-export { ArrowError, ArrowTable, readArrow } from './arrow.js';
+export { ArrowError, ArrowJSTable, ArrowTable, asArrowTable, isArrowJSTable, readArrow } from './arrow.js';
+/** @typedef {import('./arrow.js').ArrowJSTableLike} ArrowJSTableLike */
+export { crsCoordinates, decodeWkb } from './geoarrow.js';
+/** @typedef {import('./geoarrow.js').Geometry} Geometry */
+/** @typedef {import('./geoarrow.js').DecodedGeometry} DecodedGeometry */
+/** @typedef {import('./geoarrow.js').GeometryType} GeometryType */
 export {
   HALF_WORLD, WORLD, TileCache, TileEngine, applyEq, cellSize, edge, gridLevel, mapGrid, normalization as tileNormalization,
   normalizationOf, snapToLevel, tileBounds, tileGrid, tileId, tileLevel, tileOfId, tileZoom, tilesCovering, visibleTiles,
@@ -2126,11 +2132,17 @@ export async function upload(
 }
 
 /**
- * Upload columns of Arrow IPC data, see {@link readArrow}. Columns are passed to
- * {@link upload} as typed arrays viewing the IPC buffer, so float32 and float64 columns are
- * not converted on the way in. `categories` names a dictionary-encoded string column (its
- * strings become `points.categoryNames`) or an integer column; `ncat` defaults to the
- * dictionary's size, or the largest code plus one.
+ * Upload columns of Arrow IPC data, see {@link readArrow}, or of an apache-arrow JS `Table`.
+ * Columns are passed to {@link upload} as typed arrays viewing the IPC buffer, so float32 and
+ * float64 columns are not converted on the way in. `categories` names a dictionary-encoded
+ * string column (its strings become `points.categoryNames`) or an integer column; `ncat`
+ * defaults to the dictionary's size, or the largest code plus one.
+ *
+ * Without `x` and `y`, the points come from a GeoArrow point column: `geometry`, or the
+ * table's first GeoArrow column (geoarrow.point, or geoarrow.wkb holding points). Its CRS
+ * sets `coordinates` (EPSG:4326 and OGC:CRS84 'lnglat', EPSG:3857 'mercator', none
+ * 'cartesian'; others throw) unless `coordinates` is given. Null and empty points are NaN and
+ * never counted. datashader-js aggregates points only: other geometry types throw.
  *
  * @example
  * const pts = await uploadArrow(await (await fetch('cells.arrows')).arrayBuffer(), {
@@ -2139,16 +2151,18 @@ export async function upload(
  * const agg = await cvs.points(pts, null, { agg: 'count_cat' });
  * const img = shade(agg, { categoryNames: pts.categoryNames });
  *
- * @param {ArrowTable | ArrayBuffer | ArrayBufferView} source
+ * @param {import('./arrow.js').ArrowTable | import('./arrow.js').ArrowJSTable | ArrowJSTableLike | ArrayBuffer | ArrayBufferView} source
  * @param {object} columns
- * @param {string} columns.x
- * @param {string} columns.y
+ * @param {string | null} [columns.x]
+ * @param {string | null} [columns.y]
+ * @param {string | null} [columns.geometry] A GeoArrow point column, used without `x` and `y`.
  * @param {string | null} [columns.values]
  * @param {string | null} [columns.categories]
  * @param {number} [columns.ncat]
  * @param {BackendName} [columns.backend='auto']
  * @param {number} [columns.capacity=0]
- * @param {Coordinates} [columns.coordinates='cartesian']
+ * @param {Coordinates | null} [columns.coordinates] Defaults to 'cartesian' for `x` and `y`, and
+ *   to what the CRS of a geometry column says.
  * @param {[number, number] | null} [columns.origin]
  * @param {string | null} [columns.times] A timestamp or date column, kept for time windows in
  *   its own unit (see {@link ArrowTable#times}).
@@ -2156,9 +2170,21 @@ export async function upload(
  */
 export async function uploadArrow(
   source,
-  { x, y, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null, coordinates = 'cartesian', times = null },
+  { x = null, y = null, geometry = null, values = null, categories = null, ncat, backend = 'auto', capacity = 0, origin = null, coordinates = null, times = null },
 ) {
-  const table = source instanceof ArrowTable ? source : readArrow(source);
+  const table = asArrowTable(source);
+  let xs;
+  let ys;
+  if (x == null && y == null) {
+    const g = pointGeometry(table, geometry, coordinates, 'uploadArrow');
+    xs = g.x;
+    ys = g.y;
+    coordinates = g.coordinates;
+  } else {
+    if (x == null || y == null) throw new Error('uploadArrow needs both x and y, or neither to use a GeoArrow geometry column');
+    xs = table.column(x);
+    ys = table.column(y);
+  }
   const t = times == null ? null : table.times(times);
   const v = values == null ? null : table.column(values);
   let codes = null;
@@ -2176,11 +2202,11 @@ export async function uploadArrow(
       }
     }
   }
-  const pts = await upload(table.column(x), table.column(y), v, {
+  const pts = await upload(xs, ys, v, {
     backend,
     categories: codes,
     ncat: ncat ?? 0,
-    coordinates,
+    coordinates: coordinates ?? 'cartesian',
     capacity,
     origin,
     times: t?.times ?? null,

@@ -25,7 +25,11 @@ import {
   uploadArrow,
   readArrow,
   ArrowTable,
+  asArrowTable,
+  crsCoordinates,
+  decodeWkb,
   type Backend,
+  type Geometry,
   type BandwidthEstimate,
   type Capabilities,
   type DownsampleAlgorithm,
@@ -56,6 +60,15 @@ export async function usage(canvas: HTMLCanvasElement): Promise<void> {
   const names: string[] | null = table.categories('cat');
   const arrowPts: Points = await uploadArrow(table, { x: 'x', y: 'y', categories: 'cat', backend: 'webgpu' });
   const catNames: string[] | null = arrowPts.categoryNames;
+  const geoCols: string[] = table.geometryColumns();
+  const ext: string | undefined = table.metadata('geometry')['ARROW:extension:name'];
+  const geom: Geometry = table.geometry(geoCols[0], { coordinates: 'mercator' });
+  const offsets: Int32Array[] = geom.offsets;
+  const wkb = decodeWkb([new Uint8Array(21), null]);
+  const geoCoords: 'lnglat' | 'mercator' | 'cartesian' = crsCoordinates('EPSG:4326', 'geoarrow') ?? geom.coordinates;
+  const jsTable = asArrowTable({ schema: { fields: [] }, getChild: () => null });
+  const geoPts: Points = await uploadArrow(jsTable, { geometry: 'geometry', backend: 'cpu' });
+  void [ext, offsets, wkb.valid, geoCoords, geoPts];
   const box: Selection = Selection.fromIndices(2, [1]);
   const split: Aggregate = await cvs.points(pts, null, { selection: box, selectionMode: 'split', keepOnGpu: true });
   const { shade_ms } = await shadeToCanvas(gpuAgg, canvas, { colorKey: ['#ff0000'], background: '#000000' });

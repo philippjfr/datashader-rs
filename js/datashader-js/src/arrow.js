@@ -9,6 +9,10 @@
  */
 
 import { NAT } from './time.js';
+import { decodeColumn, geoarrowNames } from './geoarrow.js';
+
+/** @typedef {import('./geoarrow.js').Geometry} Geometry */
+/** @typedef {import('./geoarrow.js').ArrayChunk} ArrayChunk */
 
 const TYPE_NAMES = [
   'none', 'null', 'int', 'float', 'binary', 'utf8', 'bool', 'decimal', 'date', 'time', 'timestamp',
@@ -136,6 +140,17 @@ function intType(t, dflt = 0) {
 // The deepest nesting of child fields accepted in a schema.
 const MAX_DEPTH = 64;
 
+// A Field's custom_metadata: KeyValue tables of a key and a value string.
+function fieldMetadata(field) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const kv of field.tables(6)) {
+    const key = kv.string(0);
+    if (key != null) out[key] = kv.string(1) ?? '';
+  }
+  return out;
+}
+
 function parseNode(field, depth, budget) {
   if (depth > MAX_DEPTH) fail(`schema nested deeper than ${MAX_DEPTH} levels`);
   if (--budget.left < 0) fail('schema lists more fields than its metadata can hold');
@@ -210,13 +225,18 @@ function parseNode(field, depth, budget) {
   // A dictionary-encoded field stores only its indices (validity and data) in a batch; the
   // value type's children live in the dictionary batch.
   return {
+    name: field.string(0) ?? '',
     type,
     dictionary,
     buffers: dictionary ? 2 : buffers,
     variadic: dictionary ? false : variadic,
     children: dictionary ? [] : children,
+    listSize: typeId === 16 && ty ? ty.i32(0, 0) : 0,
   };
 }
+
+// Types kept with their buffers and children for GeoArrow columns.
+const NESTED = new Set(['list', 'large_list', 'struct', 'fixed_size_list', 'binary', 'large_binary']);
 
 const WIDTH = { int8: 1, uint8: 1, int16: 2, uint16: 2, int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
 
@@ -269,15 +289,22 @@ class BatchCursor {
   }
 
   skip(node) {
-    this.node();
+    this.raw(node);
+  }
+
+  // A field's node and buffers, and its children's, as stored.
+  raw(node) {
+    const [len, nullCount] = this.node();
     let n = node.buffers;
     if (this.version < 4 && node.type === 'union' && !node.dictionary) n += 1;
     if (node.variadic) {
       if (this.nextVariadic >= this.variadic[1]) fail('missing variadic buffer count');
       n += Math.max(0, this.i64(this.variadic[0] + 8 * this.nextVariadic++));
     }
-    for (let i = 0; i < n; i++) this.buffer();
-    for (const c of node.children) this.skip(c);
+    const buffers = [];
+    for (let i = 0; i < n; i++) buffers.push(this.buffer());
+    const children = node.children.map((c) => this.raw(c));
+    return { raw: true, node, len, nullCount, buffers, children };
   }
 
   chunk(node) {
@@ -285,6 +312,7 @@ class BatchCursor {
     const utf8 = type === 'utf8' || type === 'large_utf8';
     const width = utf8 ? 0 : WIDTH[type];
     if (width === undefined) {
+      if (!node.dictionary && NESTED.has(node.type)) return this.raw(node);
       this.skip(node);
       return null;
     }
@@ -379,7 +407,7 @@ export function readArrow(source) {
       const budget = { left: Math.floor(len / 8) };
       nodes = fs.map((f) => parseNode(f, 0, budget));
       fields.length = 0;
-      fs.forEach((f, i) => fields.push({ name: f.string(0) ?? '', type: nodes[i].type, dictionary: nodes[i].dictionary }));
+      fs.forEach((f, i) => fields.push({ name: nodes[i].name, type: nodes[i].type, dictionary: nodes[i].dictionary, metadata: fieldMetadata(f) }));
       chunks.length = 0;
       for (let i = 0; i < nodes.length; i++) chunks.push([]);
     } else if (headerType === 2 && header) {
@@ -427,7 +455,48 @@ export function readArrow(source) {
 // Buffer offsets are read relative to the message metadata; make them relative to `bytes`.
 function shift(chunk, by) {
   const s = (b) => b && { offset: b.offset + by, len: b.len };
+  if (chunk.raw) return { ...chunk, buffers: chunk.buffers.map(s), children: chunk.children.map((c) => shift(c, by)) };
   return { ...chunk, validity: s(chunk.validity), offsets: s(chunk.offsets), data: s(chunk.data) };
+}
+
+// A typed array over a buffer of `bytes`: a view when aligned, else a copy.
+function typed(bytes, buf, Type) {
+  const n = Math.floor(buf.len / Type.BYTES_PER_ELEMENT);
+  const at = bytes.byteOffset + buf.offset;
+  if (at % Type.BYTES_PER_ELEMENT === 0) return new Type(bytes.buffer, at, n);
+  return new Type(bytes.slice(buf.offset, buf.offset + n * Type.BYTES_PER_ELEMENT).buffer);
+}
+
+const FLOATS = { float32: Float32Array, float64: Float64Array };
+
+// A raw IPC chunk in the layout the GeoArrow decoder reads.
+/** @returns {ArrayChunk} */
+function arrayChunk(bytes, raw) {
+  const { node, len, nullCount, buffers } = raw;
+  const type = node.type;
+  const validity = nullCount > 0 && buffers[0]?.len > 0 ? bytes.subarray(buffers[0].offset, buffers[0].offset + buffers[0].len) : null;
+  if (validity && validity.length < Math.ceil(len / 8)) fail('validity bitmap shorter than the column');
+  let offsets = null;
+  let values = null;
+  if (type === 'list' || type === 'large_list' || type === 'binary' || type === 'large_binary') {
+    offsets = typed(bytes, buffers[1], type.startsWith('large') ? BigInt64Array : Int32Array);
+    if (len > 0 && offsets.length < len + 1) fail('offsets shorter than the column');
+    if (type.endsWith('binary')) values = bytes.subarray(buffers[2].offset, buffers[2].offset + buffers[2].len);
+  } else if (type in FLOATS && !node.dictionary) {
+    values = typed(bytes, buffers[1], FLOATS[type]);
+  }
+  return {
+    type,
+    length: len,
+    offset: 0,
+    nullCount,
+    validity,
+    offsets,
+    values,
+    children: raw.children.map((c) => arrayChunk(bytes, c)),
+    names: node.children.map((c) => c.name),
+    listSize: node.listSize,
+  };
 }
 
 function isValid(bytes, validity, i) {
@@ -579,6 +648,43 @@ export class ArrowTable {
     return out;
   }
 
+  /**
+   * The key/value metadata of a column's field, e.g. `ARROW:extension:name`.
+   * @param {string} name
+   * @returns {Record<string, string>}
+   */
+  metadata(name) {
+    return { ...this._fields[this._index(name)].metadata };
+  }
+
+  /**
+   * Names of the GeoArrow geometry columns (an `ARROW:extension:name` of `geoarrow.*`), in
+   * schema order.
+   * @returns {string[]}
+   */
+  geometryColumns() {
+    return geoarrowNames(this._fields);
+  }
+
+  /**
+   * The geometry of a GeoArrow column: geoarrow.point, linestring, polygon, multipoint,
+   * multilinestring or multipolygon with separated (struct) or interleaved coordinates, or
+   * geoarrow.wkb in binary or large_binary. Separated float64 coordinates of one record batch
+   * view the IPC buffer; others are copied once. `coordinates` comes from the column's CRS
+   * (see {@link crsCoordinates}), which throws for a CRS other than longitude and latitude or
+   * Web Mercator unless `options.coordinates` is given.
+   * @param {string} name
+   * @param {{coordinates?: import('./datashader.js').Coordinates | null}} [options]
+   * @returns {Geometry}
+   */
+  geometry(name, options = {}) {
+    const c = this._index(name);
+    const f = this._fields[c];
+    if (f.dictionary) fail(`column ${JSON.stringify(name)} is dictionary-encoded, not a GeoArrow geometry`);
+    const chunks = this._chunks[c].map((ch) => arrayChunk(this._bytes, ch));
+    return decodeColumn(name, f.metadata, chunks, options);
+  }
+
   _read(c, codes) {
     const f = this._fields[c];
     const type = f.dictionary ? f.dictionary.index : f.type;
@@ -620,4 +726,258 @@ export class ArrowTable {
     }
     return out;
   }
+}
+
+// ------------------------------------------------------------------------------- apache-arrow tables
+
+/**
+ * The parts of an apache-arrow JS `Table` that datashader-js reads: field metadata and each
+ * column's `Data` chunks. Duck-typed, so no apache-arrow import is needed.
+ * @typedef {{schema: {fields: any[]}, getChild(name: string): any, numRows?: number}} ArrowJSTableLike
+ */
+
+const UNITS = ['s', 'ms', 'us', 'ns'];
+
+const validAt = (d, i) => !(d.nullCount > 0 && d.nullBitmap?.length) || (d.nullBitmap[(d.offset + i) >> 3] & (1 << ((d.offset + i) & 7))) !== 0;
+
+function metadataObject(m) {
+  if (m == null) return {};
+  if (m instanceof Map) return Object.fromEntries(m);
+  return { ...m };
+}
+
+function typeName(type) {
+  switch (type?.typeId) {
+    case 2: return `${type.isSigned ? '' : 'u'}int${type.bitWidth}`;
+    case 3: return ['float16', 'float32', 'float64'][type.precision] ?? 'float';
+    case 4: return 'binary';
+    case 5: return 'utf8';
+    case 8: return type.unit === 0 ? 'date32' : 'date64';
+    case 10: return `timestamp[${UNITS[type.unit] ?? '?'}]`;
+    case 12: return 'list';
+    case 13: return 'struct';
+    case 16: return 'fixed_size_list';
+    case 19: return 'large_binary';
+    case 20: return 'large_utf8';
+    case 21: return 'large_list';
+    case -1: return `dictionary<${typeName(type.indices)}, ${typeName(type.dictionary)}>`;
+    default: return `type ${type?.typeId}`;
+  }
+}
+
+/** @returns {ArrayChunk} */
+function dataChunk(d) {
+  return {
+    type: typeName(d.type),
+    length: d.length,
+    offset: d.offset ?? 0,
+    nullCount: d.nullCount ?? 0,
+    validity: d.nullCount > 0 && d.nullBitmap?.length ? d.nullBitmap : null,
+    offsets: d.valueOffsets ?? null,
+    values: d.values ?? null,
+    children: (d.children ?? []).map(dataChunk),
+    names: (d.type?.children ?? []).map((f) => f.name),
+    listSize: d.type?.listSize ?? 0,
+  };
+}
+
+// int64 stored as pairs of int32 (apache-arrow before 15) viewed as BigInt64Array.
+function int64Values(v) {
+  return v instanceof Int32Array || v instanceof Uint32Array ? new BigInt64Array(v.buffer, v.byteOffset, v.length >> 1) : v;
+}
+
+/**
+ * An apache-arrow JS `Table` read through the {@link ArrowTable} methods that
+ * {@link uploadArrow} and `DatashaderLayer` use, with the same rules (views of single chunks
+ * without nulls, nulls as NaN or -1 codes). Made by {@link asArrowTable}.
+ */
+export class ArrowJSTable {
+  /** @param {ArrowJSTableLike} table */
+  constructor(table) {
+    this._table = table;
+    this._fields = table.schema.fields.map((f) => ({ name: f.name, type: f.type, metadata: metadataObject(f.metadata) }));
+    const first = this._fields.length ? this._data(this._fields[0].name) : [];
+    /** @type {number} */
+    this.numRows = table.numRows ?? first.reduce((s, d) => s + d.length, 0);
+  }
+
+  /** @type {string[]} */
+  get names() {
+    return this._fields.map((f) => f.name);
+  }
+
+  _field(name) {
+    const f = this._fields.find((g) => g.name === name);
+    if (f == null) fail(`no column ${JSON.stringify(name)} in the Arrow table`);
+    return f;
+  }
+
+  /** @returns {any[]} */
+  _data(name) {
+    const v = this._table.getChild(name);
+    if (v == null) fail(`no column ${JSON.stringify(name)} in the Arrow table`);
+    return v.data ?? [];
+  }
+
+  /** @param {string} name */
+  dtype(name) {
+    return typeName(this._field(name).type);
+  }
+
+  /**
+   * @param {string} name
+   * @returns {ColumnArray}
+   */
+  column(name) {
+    const type = this._field(name).type;
+    if (type?.typeId === -1) return this.codes(name);
+    if (type?.typeId !== 2 && !(type?.typeId === 3 && type.precision > 0)) {
+      fail(`column ${JSON.stringify(name)} has unsupported type ${this.dtype(name)}`);
+    }
+    const datas = this._data(name);
+    const wide = type.typeId === 2 && type.bitWidth === 64;
+    const nulls = datas.some((d) => d.nullCount > 0);
+    if (datas.length === 1 && !nulls && !wide) return datas[0].values.subarray(0, datas[0].length);
+    const Src = datas[0]?.values?.constructor ?? Float64Array;
+    const Out = wide || (nulls && type.typeId === 2) ? Float64Array : Src;
+    const out = new Out(this.numRows);
+    let k = 0;
+    for (const d of datas) {
+      const vals = wide ? int64Values(d.values) : d.values;
+      for (let i = 0; i < d.length; i++, k++) out[k] = validAt(d, i) ? Number(vals[i]) : NaN;
+    }
+    return out;
+  }
+
+  /**
+   * @param {string} name
+   * @returns {Int32Array}
+   */
+  codes(name) {
+    const type = this._field(name).type;
+    const int = type?.typeId === -1 ? type.indices : type;
+    if (int?.typeId !== 2) fail(`column ${JSON.stringify(name)} has type ${this.dtype(name)}; categories need integers or a dictionary`);
+    const out = new Int32Array(this.numRows);
+    let k = 0;
+    for (const d of this._data(name)) {
+      const vals = int.bitWidth === 64 ? int64Values(d.values) : d.values;
+      for (let i = 0; i < d.length; i++, k++) {
+        const v = Number(vals[i]);
+        out[k] = validAt(d, i) && v >= -2147483648 && v <= 2147483647 ? v : -1;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * @param {string} name
+   * @returns {ColumnArray}
+   */
+  rawCodes(name) {
+    const type = this._field(name).type;
+    const datas = this._data(name);
+    if (type?.typeId === -1 && datas.length === 1 && !(datas[0].nullCount > 0)) {
+      const v = datas[0].values;
+      if (v instanceof Int8Array || v instanceof Uint8Array || v instanceof Int16Array || v instanceof Uint16Array || v instanceof Int32Array) {
+        return v.subarray(0, datas[0].length);
+      }
+    }
+    return this.codes(name);
+  }
+
+  /**
+   * @param {string} name
+   * @returns {string[] | null}
+   */
+  categories(name) {
+    const type = this._field(name).type;
+    if (type?.typeId !== -1 || (type.dictionary?.typeId !== 5 && type.dictionary?.typeId !== 20)) return null;
+    const dict = this._data(name).at(-1)?.dictionary;
+    if (dict == null) return [];
+    const values = typeof dict.toArray === 'function' ? dict.toArray() : dict;
+    return Array.from(values, (v) => (v == null ? '' : String(v)));
+  }
+
+  /**
+   * @param {string} name
+   * @returns {{times: BigInt64Array, unit: 's' | 'ms' | 'us' | 'ns'}}
+   */
+  times(name) {
+    const type = this._field(name).type;
+    let unit;
+    let days = false;
+    if (type?.typeId === 10) {
+      unit = UNITS[type.unit];
+    } else if (type?.typeId === 8) {
+      days = type.unit === 0;
+      unit = days ? 's' : 'ms';
+    }
+    if (unit == null) fail(`column ${JSON.stringify(name)} has type ${this.dtype(name)}, not a timestamp or date`);
+    const datas = this._data(name);
+    if (!days && datas.length === 1 && !(datas[0].nullCount > 0)) {
+      return { times: int64Values(datas[0].values).subarray(0, datas[0].length), unit };
+    }
+    const out = new BigInt64Array(this.numRows);
+    let k = 0;
+    for (const d of datas) {
+      const vals = days ? d.values : int64Values(d.values);
+      for (let i = 0; i < d.length; i++, k++) {
+        if (!validAt(d, i)) out[k] = NAT;
+        else out[k] = days ? BigInt(vals[i]) * 86400n : vals[i];
+      }
+    }
+    return { times: out, unit: /** @type {'s' | 'ms' | 'us' | 'ns'} */ (unit) };
+  }
+
+  /**
+   * @param {string} name
+   * @returns {Record<string, string>}
+   */
+  metadata(name) {
+    return { ...this._field(name).metadata };
+  }
+
+  /** @returns {string[]} */
+  geometryColumns() {
+    return geoarrowNames(this._fields);
+  }
+
+  /**
+   * @param {string} name
+   * @param {{coordinates?: import('./datashader.js').Coordinates | null}} [options]
+   * @returns {Geometry}
+   */
+  geometry(name, options = {}) {
+    const f = this._field(name);
+    return decodeColumn(name, f.metadata, this._data(name).map(dataChunk), options);
+  }
+}
+
+const wrapped = new WeakMap();
+
+/**
+ * An Arrow table for {@link uploadArrow}, `DatashaderLayer` and GeoArrow reads: an
+ * {@link ArrowTable} as it is, an apache-arrow JS `Table` wrapped in an {@link ArrowJSTable}
+ * (once per table), or Arrow IPC bytes parsed by {@link readArrow}.
+ * @param {ArrowTable | ArrowJSTable | ArrowJSTableLike | ArrayBuffer | ArrayBufferView} source
+ * @returns {ArrowTable | ArrowJSTable}
+ */
+export function asArrowTable(source) {
+  if (source instanceof ArrowTable || source instanceof ArrowJSTable) return source;
+  if (isArrowJSTable(source)) {
+    const t = /** @type {ArrowJSTableLike} */ (source);
+    let w = wrapped.get(t);
+    if (w == null) wrapped.set(t, (w = new ArrowJSTable(t)));
+    return w;
+  }
+  return readArrow(/** @type {ArrayBuffer | ArrayBufferView} */ (source));
+}
+
+/**
+ * Whether `x` looks like an apache-arrow JS `Table`.
+ * @param {any} x
+ * @returns {boolean}
+ */
+export function isArrowJSTable(x) {
+  return x != null && typeof x === 'object' && typeof x.getChild === 'function' && Array.isArray(x.schema?.fields);
 }
