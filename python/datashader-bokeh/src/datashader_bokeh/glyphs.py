@@ -241,3 +241,38 @@ class GlyphAggregationService:
                     agg.data, agg.reduction, req.x_range, req.y_range, id=req.id, codec=codec, ncat=agg.ncat
                 )
         return encode_aggregate(agg, req.reduction, req.x_range, req.y_range, id=req.id, codec=codec)
+
+
+class GeoParquetGlyphs:
+    """A viewport over the lines or polygons of a GeoParquet file (a path or a
+    ``datashader_rs.GeoParquetFile``) with one optional reduction column, with the interface of
+    `GlyphAggregationService`. Requests read only the row groups they meet
+    (``datashader_rs.geoparquet.GeoParquetGlyphService``)."""
+
+    def __init__(self, source, column=None, *, categorical=False, invert=False):
+        from datashader_rs.geoparquet import GeoParquetGlyphService, open_geoparquet
+
+        if invert:
+            raise ValueError("invert_axes is not supported with a GeoParquet source")
+        file = open_geoparquet(source)
+        if file.kind == "points":
+            raise ValueError(f"{file.path} holds {file.type} geometry; plot it with hv.Points(...).opts(source=...)")
+        self.service = GeoParquetGlyphService(file)
+        self.file = file
+        self.column = column
+        self.names = self.values = None
+        if column is not None:
+            if column in self.service._category_names:
+                self.names = [str(c) for c in self.service._category_names[column]]
+            elif categorical:
+                raise ValueError(f"{column!r} is not a categorical column of {file.path}")
+            elif column in self.service._value_names:
+                self.values = column
+            else:
+                raise ValueError(f"no column {column!r} in {file.path}")
+
+    def aggregate(self, request):
+        return self.service.aggregate(request)
+
+    def handle(self, request):
+        return self.service.handle(request)
