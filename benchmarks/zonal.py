@@ -22,9 +22,8 @@ import json
 import statistics
 import time
 
-import numpy as np
-
 import datashader_rs as rs
+import numpy as np
 
 BOX = (-125.0, 24.0, -66.0, 50.0)
 DAY = 86_400_000
