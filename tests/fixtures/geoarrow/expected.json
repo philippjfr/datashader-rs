@@ -1,0 +1,323 @@
+{
+ "pyarrow": "27.0.0",
+ "files": {
+  "point_struct.arrows": {
+   "type": "point",
+   "x": [
+    13.4,
+    -74.0,
+    null,
+    151.2
+   ],
+   "y": [
+    52.5,
+    40.7,
+    null,
+    -33.9
+   ],
+   "offsets": [],
+   "valid": [
+    true,
+    true,
+    false,
+    true
+   ],
+   "coordinates": "lnglat",
+   "column": "geometry"
+  },
+  "point_interleaved.arrows": {
+   "type": "point",
+   "x": [
+    0.0,
+    2.0,
+    4.0
+   ],
+   "y": [
+    1.0,
+    3.0,
+    5.0
+   ],
+   "offsets": [],
+   "valid": null,
+   "coordinates": "mercator",
+   "column": "geom"
+  },
+  "point_chunked.arrows": {
+   "type": "point",
+   "x": [
+    0.0,
+    2.0,
+    4.0
+   ],
+   "y": [
+    1.0,
+    3.0,
+    5.0
+   ],
+   "offsets": [],
+   "valid": null,
+   "coordinates": "cartesian",
+   "column": "geometry"
+  },
+  "multipoint.arrows": {
+   "type": "multipoint",
+   "x": [
+    0.0,
+    1.0,
+    5.0
+   ],
+   "y": [
+    0.0,
+    1.0,
+    5.0
+   ],
+   "offsets": [
+    [
+     0,
+     2,
+     3,
+     3
+    ]
+   ],
+   "valid": null,
+   "coordinates": "cartesian",
+   "column": "geometry"
+  },
+  "linestring.arrows": {
+   "type": "linestring",
+   "x": [
+    0.0,
+    1.0,
+    2.0,
+    9.0,
+    5.0,
+    6.0
+   ],
+   "y": [
+    0.0,
+    1.0,
+    0.0,
+    9.0,
+    5.0,
+    6.0
+   ],
+   "offsets": [
+    [
+     0,
+     3,
+     4,
+     6
+    ]
+   ],
+   "valid": [
+    true,
+    false,
+    true
+   ],
+   "coordinates": "lnglat",
+   "column": "geometry"
+  },
+  "multilinestring.arrows": {
+   "type": "multilinestring",
+   "x": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    9.0,
+    8.0
+   ],
+   "y": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    9.0,
+    8.0
+   ],
+   "offsets": [
+    [
+     0,
+     2,
+     5,
+     7
+    ],
+    [
+     0,
+     2,
+     3
+    ]
+   ],
+   "valid": null,
+   "coordinates": "cartesian",
+   "column": "geometry"
+  },
+  "polygon.arrows": {
+   "type": "polygon",
+   "x": [
+    0.0,
+    4.0,
+    4.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    2.0,
+    1.0,
+    10.0,
+    11.0,
+    10.0,
+    10.0
+   ],
+   "y": [
+    0.0,
+    0.0,
+    4.0,
+    4.0,
+    0.0,
+    1.0,
+    2.0,
+    2.0,
+    1.0,
+    10.0,
+    10.0,
+    11.0,
+    10.0
+   ],
+   "offsets": [
+    [
+     0,
+     5,
+     9,
+     13
+    ],
+    [
+     0,
+     2,
+     2,
+     3
+    ]
+   ],
+   "valid": null,
+   "coordinates": "lnglat",
+   "column": "geometry"
+  },
+  "multipolygon.arrows": {
+   "type": "multipolygon",
+   "x": [
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    5.0,
+    6.0,
+    5.0,
+    5.0
+   ],
+   "y": [
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    5.0,
+    5.0,
+    6.0,
+    5.0
+   ],
+   "offsets": [
+    [
+     0,
+     4,
+     8
+    ],
+    [
+     0,
+     1,
+     2
+    ],
+    [
+     0,
+     2,
+     2
+    ]
+   ],
+   "valid": null,
+   "coordinates": "cartesian",
+   "column": "geometry"
+  },
+  "wkb.arrows": {
+   "type": "point",
+   "x": [
+    13.4,
+    null,
+    null,
+    -74.0
+   ],
+   "y": [
+    52.5,
+    null,
+    null,
+    40.7
+   ],
+   "offsets": [],
+   "valid": [
+    true,
+    false,
+    true,
+    true
+   ],
+   "coordinates": "lnglat",
+   "column": "geometry"
+  },
+  "wkb_large.arrows": {
+   "type": "multipolygon",
+   "x": [
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    5.0,
+    6.0,
+    5.0,
+    5.0
+   ],
+   "y": [
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    5.0,
+    5.0,
+    6.0,
+    5.0
+   ],
+   "offsets": [
+    [
+     0,
+     4,
+     8
+    ],
+    [
+     0,
+     1,
+     2
+    ],
+    [
+     0,
+     1,
+     2
+    ]
+   ],
+   "valid": null,
+   "coordinates": "mercator",
+   "column": "geometry"
+  },
+  "unsupported_crs.arrows": {
+   "error": "unsupported CRS EPSG:27700",
+   "coordinates": null,
+   "column": "geometry"
+  }
+ }
+}
