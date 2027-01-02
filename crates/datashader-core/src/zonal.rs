@@ -28,6 +28,7 @@ use std::ops::Range;
 
 use crate::geometry::{Offsets, Vertices};
 use crate::index::{Coordinates, Coverage, Polygon, Rect, Region};
+use crate::projection::{latitude, longitude};
 use crate::selection::Selection;
 use crate::{check_len, Error, Float, Projection, Reduction};
 
@@ -267,12 +268,18 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
         self
     }
 
+    /// The point's coordinates with the origin added, before any conversion.
     #[inline(always)]
-    fn at(&self, i: usize) -> (f64, f64) {
-        let (x, y) = (
+    fn raw(&self, i: usize) -> (f64, f64) {
+        (
             self.x[i].to_f64() + self.origin.0,
             self.y[i].to_f64() + self.origin.1,
-        );
+        )
+    }
+
+    #[inline(always)]
+    fn at(&self, i: usize) -> (f64, f64) {
+        let (x, y) = self.raw(i);
         match self.map {
             Map::Same => (x, y),
             Map::Degrees(c) => (c.lng(x), c.lat(y)),
@@ -624,10 +631,15 @@ impl Zones {
     /// Calls `f` with every zone containing `(x, y)`, given in the zones' coordinates, in zone
     /// order.
     #[inline]
-    pub fn each_zone(&self, x: f64, y: f64, mut f: impl FnMut(usize)) {
-        let Some(c) = self.grid.cell(x, y) else {
-            return;
-        };
+    pub fn each_zone(&self, x: f64, y: f64, f: impl FnMut(usize)) {
+        if let Some(c) = self.grid.cell(x, y) {
+            self.each_in(c, x, || y, f);
+        }
+    }
+
+    /// The zones of a point in cell `c`, whose y is computed only if a boundary is tested.
+    #[inline(always)]
+    fn each_in(&self, c: usize, x: f64, y: impl FnOnce() -> f64, mut f: impl FnMut(usize)) {
         let v = self.cells[c];
         if v == EMPTY {
             return;
@@ -636,11 +648,45 @@ impl Zones {
             return f(v as usize);
         }
         let k = (v & !MIXED) as usize;
+        let mut y = Lazy::Pending(Some(y));
         for &item in &self.items[self.offsets[k] as usize..self.offsets[k + 1] as usize] {
             let z = (item & !PARTIAL) as usize;
-            if item & PARTIAL == 0 || self.zones[z].contains(x, y) {
+            if item & PARTIAL == 0 || self.zones[z].contains(x, y.get()) {
                 f(z);
             }
+        }
+    }
+
+    /// For Web Mercator points in zones given in degrees, the table that finds a point's raster
+    /// row from its northing, so that only points tested against a boundary pay for the
+    /// conversion back to latitude.
+    fn row_table<T: Float>(&self, points: &ZonalPoints<'_, T>) -> Option<RowTable> {
+        match points.map {
+            Map::Degrees(Coordinates::WebMercator) => RowTable::new(&self.grid),
+            _ => None,
+        }
+    }
+
+    /// Calls `f` with every zone containing point `i`.
+    #[inline(always)]
+    fn visit<T: Float>(
+        &self,
+        points: &ZonalPoints<'_, T>,
+        rows: Option<&RowTable>,
+        i: usize,
+        f: impl FnMut(usize),
+    ) {
+        let Some(t) = rows else {
+            let (x, y) = points.at(i);
+            return self.each_zone(x, y, f);
+        };
+        let (x, y) = points.raw(i);
+        let (g, lng) = (&self.grid, longitude(x));
+        if !(lng >= g.extent.x0 - g.eps_x && lng <= g.extent.x1 + g.eps_x) {
+            return;
+        }
+        if let Some(r) = t.row(y) {
+            self.each_in(r * g.nx + g.col(lng), lng, || latitude(y), f);
         }
     }
 
@@ -659,10 +705,10 @@ impl Zones {
         out: &mut [i64],
     ) -> Result<(), Error> {
         check_len("out", out.len(), points.x.len())?;
+        let rows = self.row_table(points);
         let first = |i: usize| {
-            let (x, y) = points.at(i);
             let mut zone = -1i64;
-            self.each_zone(x, y, |z| {
+            self.visit(points, rows.as_ref(), i, |z| {
                 if zone < 0 {
                     zone = z as i64
                 }
@@ -747,10 +793,10 @@ impl Zones {
     }
 
     fn run<T: Float, A: Acc>(&self, points: &ZonalPoints<'_, T>, make: impl Fn() -> A + Sync) -> A {
+        let rows = self.row_table(points);
         let scan = |part: Range<usize>, acc: &mut A| {
             points.each(part, |i| {
-                let (x, y) = points.at(i);
-                self.each_zone(x, y, |z| acc.add(z, i));
+                self.visit(points, rows.as_ref(), i, |z| acc.add(z, i));
             });
         };
         let work = points.work();
@@ -772,6 +818,94 @@ impl Zones {
         let mut acc = make();
         scan(0..work, &mut acc);
         acc
+    }
+}
+
+/// A value computed on first use.
+enum Lazy<F> {
+    Pending(Option<F>),
+    Done(f64),
+}
+
+impl<F: FnOnce() -> f64> Lazy<F> {
+    #[inline(always)]
+    fn get(&mut self) -> f64 {
+        if let Self::Pending(f) = self {
+            *self = Self::Done(f.take().expect("pending")());
+        }
+        match self {
+            Self::Done(v) => *v,
+            Self::Pending(_) => unreachable!(),
+        }
+    }
+}
+
+/// The raster rows of a zone raster in degrees by Web Mercator northing: `bounds[r]` is the
+/// northing of the bottom of row `r`, and `start[b]` the row holding the bottom of bucket `b`
+/// of a uniform split of the northings, from which a point's row is a short scan up.
+///
+/// A point near a row boundary may land in the row next to the one its converted latitude
+/// falls in, by the rounding of the two conversions; rows are classified widened by far more
+/// than that, so the point's zones are the same.
+struct RowTable {
+    bounds: Vec<f64>,
+    start: Vec<u32>,
+    scale: f64,
+    lo: f64,
+    hi: f64,
+}
+
+impl RowTable {
+    /// Rows per bucket on average; more buckets than rows keep the scan short where Mercator
+    /// stretches rows near the poles.
+    const BUCKETS_PER_ROW: usize = 4;
+
+    fn new(grid: &Grid) -> Option<Self> {
+        let north = |lat: f64| Coordinates::WebMercator.y(lat);
+        let e = &grid.extent;
+        let (lo, hi) = (north(e.y0 - grid.eps_y), north(e.y1 + grid.eps_y));
+        if grid.sy == 0.0 || !lo.is_finite() || !hi.is_finite() {
+            return None;
+        }
+        let ny = grid.ny;
+        let mut bounds: Vec<f64> = (0..ny).map(|r| north(e.y0 + r as f64 / grid.sy)).collect();
+        bounds.push(north(e.y1));
+        let span = bounds[ny] - bounds[0];
+        if span.is_nan() || span <= 0.0 {
+            return None;
+        }
+        let nb = ny * Self::BUCKETS_PER_ROW;
+        let scale = nb as f64 / span;
+        let mut start = Vec::with_capacity(nb);
+        let mut r = 0;
+        for b in 0..nb {
+            let y = bounds[0] + b as f64 / scale;
+            while r + 1 < ny && bounds[r + 1] <= y {
+                r += 1;
+            }
+            start.push(r as u32);
+        }
+        Some(Self {
+            bounds,
+            start,
+            scale,
+            lo,
+            hi,
+        })
+    }
+
+    #[inline(always)]
+    fn row(&self, y: f64) -> Option<usize> {
+        if !(y >= self.lo && y <= self.hi) {
+            return None;
+        }
+        let b = (((y - self.bounds[0]) * self.scale) as usize).min(self.start.len() - 1);
+        let mut r = self.start[b] as usize;
+        let last = self.bounds.len() - 2;
+        while r < last && y >= self.bounds[r + 1] {
+            r += 1;
+        }
+        Some(r)
     }
 }
 
@@ -1088,6 +1222,72 @@ mod tests {
             .unwrap()
             .units("wgs84", "lnglat")
             .is_err());
+    }
+
+    #[test]
+    fn mercator_rows_match_the_converted_points() {
+        use crate::projection::{easting, latitude, longitude, northing};
+        let mut seed = 99u64;
+        let mut rnd = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut rings = Vec::new();
+        for _ in 0..30 {
+            let (cx, cy, r) = (
+                rnd() * 300.0 - 150.0,
+                rnd() * 160.0 - 80.0,
+                1.0 + rnd() * 10.0,
+            );
+            let n = 3 + (rnd() * 20.0) as usize;
+            let ring: Vec<[f64; 2]> = (0..n)
+                .map(|k| {
+                    let a = k as f64 / n as f64 * std::f64::consts::TAU;
+                    let rr = r * (0.3 + 0.7 * rnd());
+                    [cx + rr * a.cos(), (cy + rr * a.sin()).clamp(-84.0, 84.0)]
+                })
+                .collect();
+            rings.push(vec![ring]);
+        }
+        let z = zones(rings, 1 << 14);
+        let [nx, ny] = z.grid_shape();
+        let e = z.extent().unwrap();
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        for _ in 0..20000 {
+            x.push(easting(rnd() * 320.0 - 160.0));
+            y.push(northing(rnd() * 176.0 - 88.0));
+        }
+        for r in 0..=ny {
+            let lat = e.y0 + (e.y1 - e.y0) * r as f64 / ny as f64;
+            for k in 0..20 {
+                let lng = e.x0 + (e.x1 - e.x0) * k as f64 / 19.0;
+                let (px, py) = (easting(lng), northing(lat));
+                for d in [-1.0, 0.0, 1.0] {
+                    x.push(px);
+                    y.push(py + d * py.abs().max(1.0) * f64::EPSILON);
+                }
+            }
+        }
+        let lng: Vec<f64> = x.iter().map(|&v| longitude(v)).collect();
+        let lat: Vec<f64> = y.iter().map(|&v| latitude(v)).collect();
+        let merc = ZonalPoints::new(&x, &y)
+            .unwrap()
+            .coordinates(Coordinates::WebMercator);
+        let deg = ZonalPoints::new(&lng, &lat).unwrap();
+        assert!(z.row_table(&merc).is_some() && nx > 0);
+        let (mut a, mut b) = (vec![0i64; x.len()], vec![0i64; x.len()]);
+        z.locate(&merc, &mut a).unwrap();
+        z.locate(&deg, &mut b).unwrap();
+        assert_eq!(a, b);
+        assert!(a.iter().any(|&v| v >= 0));
+        let count = |p: &ZonalPoints<'_, f64>| match z.aggregate(p, Reduction::Count).unwrap() {
+            ZonalValues::Count(c) => c,
+            _ => unreachable!(),
+        };
+        assert_eq!(count(&merc), count(&deg));
     }
 
     #[test]

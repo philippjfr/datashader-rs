@@ -85,8 +85,12 @@ Polygons and points may be in different units. Each side is `cartesian`, `lnglat
   datashader-wasm and datashader-js store them): each point is converted back to longitude and
   latitude (`projection::lnglat`) and located in degrees, so it lands where its longitude and
   latitude would, and polygon edges are straight in degrees, as shapely and GeoPandas treat
-  EPSG:4326 geometry. This is the rule `index::Geographic` selects with. It costs an `atan` and
-  an `exp` per point: about 1.5 to 3x the per-point cost of a count.
+  EPSG:4326 geometry. This is the rule `index::Geographic` selects with. The raster row comes
+  from a table of the rows' northings (a bucket lookup and a short scan), so only points in
+  boundary cells pay for the latitude's `atan` and `exp`; a point the rounding of the two
+  conversions puts in the row next to its latitude's is within the cells' widening, so its
+  zones do not change. Mercator points cost about 1.2x a count of points in degrees natively,
+  1.4x in WASM.
 - Polygons in metres, points in degrees: each point is projected.
 - Anything else, including `cartesian` on either side, is used as it is.
 
@@ -134,7 +138,19 @@ US in degrees: 3,000 Voronoi regions with boundaries densified to about 720 vert
 200 centres and half uniform, in longitude and latitude. Times are the best of 5 on an Apple
 M5 Pro (12 cores), in ms.
 
-MEASUREMENTS
+3,000 county-sized regions (raster 2123 x 936, 9.8% mixed cells, 10 MB, built in 35 ms):
+
+| points | count | count, 1 thread | mean | count_cat | 10% time window | Mercator points | sjoin |
+|---|---|---|---|---|---|---|---|
+| 1e6 | 4.6 | 36 | 4.8 | 4.8 | 0.8 | 5.5 | 791 |
+| 1e7 | 28.6 | 288 | 31.4 | 30.7 | 4.7 | 34.5 | |
+
+50,000 small regions (raster 4362 x 1922, 18.8% mixed cells, 50 MB, built in 123 ms):
+
+| points | count | count, 1 thread | mean | count_cat | 10% time window | Mercator points | sjoin |
+|---|---|---|---|---|---|---|---|
+| 1e6 | 9.6 | 86 | 10.1 | 11.5 | 2.0 | 11.3 | 739 |
+| 1e7 | 68.1 | 732 | 77.1 | 80.2 | 11.6 | 79.9 | |
 
 The baseline is `geopandas.sjoin(points, regions, predicate="within")` and a group-by, which
 agrees with the counts exactly at 1e6 (random points never land on an edge). 1e8 points were
@@ -142,6 +158,6 @@ not run on this machine, which keeps heavy runs at 1e7; `python benchmarks/zonal
 runs them where there is room (about 5 GB).
 
 In datashader-wasm under Node (one thread, `crates/datashader-wasm/tests/node/bench_zonal.mjs`,
-a grid of 3,000 cells of 720 vertices each) a count of 1e6 points takes WASM_1E6 and of 1e7
-WASM_1E7; points stored as Web Mercator metres take about 3x longer for the conversion back
-to degrees.
+a grid of 3,000 cells of 720 vertices each, raster built in 320 ms) a count of 1e6 points
+takes 9.0 ms and of 1e7 86 ms; mean and count_cat cost about the same. Points stored as Web
+Mercator metres, as datashader-js uploads longitude and latitude, take 13 ms and 124 ms.
