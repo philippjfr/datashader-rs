@@ -198,6 +198,17 @@ payload = svc.handle(
 
 The aggregates equal those of an `AggregationService` over the same points in memory; selections and hovers answer with input rows. The files are uncompressed Parquet that pyarrow, DuckDB or polars read too. `read_parquet` opens one as a `ParquetPoints` for reading columns or row groups directly. datashader-bokeh's `ViewportHybrid` and `DatashaderPointPlot(source=...)` take these files as well.
 
+## GeoArrow and GeoParquet
+
+`from_arrow` reads a geometry column from pyarrow, anything with the Arrow PyCapsule interface, or a GeoPandas `GeoSeries` or `GeoDataFrame`; `read_ipc(...).geometry()` reads one from Arrow IPC without pyarrow; `read_geoparquet` memory-maps a GeoParquet file. Native GeoArrow encodings (points, lines, polygons and their multi forms) are viewed in place, and WKB is decoded once. The result is a `Geometry` that aggregates as points, lines or polygons by its type:
+
+```python
+geom = datashader_rs.from_arrow(gdf)  # a GeoDataFrame in EPSG:4326
+agg = geom.aggregate(x_range=(-1e6, 3e6), y_range=(4e6, 8e6), width=800, height=600)
+```
+
+A CRS of longitude and latitude (EPSG:4326, OGC:CRS84) is projected to Web Mercator metres once, EPSG:3857 is used as it is, and no CRS is cartesian; other CRSs raise a `ValueError` naming them, so reproject first (GeoPandas `to_crs`). `AggregationService.from_parquet` serves a GeoParquet file by its geometry type, reading only the row groups a view meets by their bbox covering or coordinate statistics: points with every reduction, tiles and selections, and multipoints, lines and polygons with the numeric and categorical reductions. `write_geoparquet(path, geometry, columns)` writes GeoParquet laid out to be read in place and pruned well, which GeoPandas reads back. See [docs/notes/geoarrow.md](../../docs/notes/geoarrow.md).
+
 ## Selections
 
 `SpatialIndex(x, y)` answers box, polygon (lasso), radius and nearest-neighbour queries, `select(values, op, *args)` tests one column (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`), and both return or build a `Selection` bitmask. `query(expr, columns, index=None)` combines them in one expression, the same dicts datashader-js's `Points.query` takes:

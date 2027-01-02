@@ -187,6 +187,28 @@ def test_a_parquet_file_draws_the_view_in_tile_mode(tmp_path):
     h.close()
 
 
+@pytest.mark.parametrize("coordinates", ["lnglat", "mercator"])
+def test_a_geoparquet_file_is_read_in_web_mercator(tmp_path, coordinates):
+    """GeoParquet points in degrees or Web Mercator are binned as cartesian metres, from a path
+    or an opened file."""
+    rs = pytest.importorskip("datashader_rs")
+    rng = np.random.default_rng(5)
+    lon, lat = rng.uniform(-10, 30, 3000), rng.uniform(35, 60, 3000)
+    geom = rs.Geometry("point", lon, lat, [], None, "lnglat")
+    if coordinates == "mercator":
+        geom = geom.to_mercator()
+    path = tmp_path / "points.parquet"
+    rs.write_geoparquet(path, geom, {"v": rng.normal(size=3000)}, row_group_rows=500)
+    view = {"x_range": (-5e5, 2.5e6), "y_range": (4.5e6, 8e6), "width": 40, "height": 30}
+    want = geom.to_mercator().aggregate(**view)
+    for source in (path, rs.read_geoparquet(path), rs.read_parquet(path)):
+        r = DatashaderRenderer(x="geometry.x", y="geometry.y", agg="count")
+        h = ViewportHybrid(r, source, preview_frames=False)
+        assert h.rows == 3000 and h.points.coordinates == "cartesian"
+        np.testing.assert_array_equal(h.service.aggregate({"reduction": "count", **view}), want)
+        h.close()
+
+
 def test_close_stops_answering_tiles():
     r = renderer(agg="count")
     r.tile_mode = True

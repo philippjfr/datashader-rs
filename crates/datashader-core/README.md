@@ -51,6 +51,10 @@ assert_eq!(grid.data.as_u32().unwrap(), &[1, 1, 1, 1, 1, 1]);
 
 The fill reproduces datashader's `Canvas.polygons` pixel for pixel on polygons whose shells wind counterclockwise and holes clockwise (by signed area, as spatialpandas orients them): pixel centres inside by the nonzero winding rule over all rings of one polygon, with every ring drawn as if oriented that way, so neither holes (which datashader fills when wound like their shell, [datashader#1580](https://github.com/holoviz/datashader/issues/1580)) nor pixel centres exactly on an edge depend on how the rings wind, multipolygon parts filled separately, edge coordinates rounded to `f32` as datashader stores them, and a polygon one pixel wide or high filling that row or column of its bounding box. Each scanline counts its edges once instead of testing every edge at every pixel.
 
+## GeoArrow and GeoParquet
+
+The `geoarrow` module reads GeoArrow geometry (points, lines, polygons and their multi forms, separate or interleaved coordinates, and WKB in either byte order) into a `GeometryColumn`: borrowed x and y (or interleaved) buffers, offsets innermost first and a validity mask, whose `glyph()` draws through `glyph::aggregate` and `glyph::count_cat` as points, lines or polygons by type. `arrow::Ipc::geometry` reads a column of Arrow IPC data (feature `arrow`) and `parquet::read_geometry` one of a GeoParquet file (feature `parquet`), viewing native single-batch or single-row-group buffers in place and decoding WKB once (`decode_wkb`). `GeoMetadata::parse` reads the file's `geo` metadata, and `crs_coordinates` resolves a CRS without proj: longitude and latitude (EPSG:4326, OGC:CRS84) and Web Mercator (EPSG:3857) are drawn, other CRSs are an error naming them.
+
 ## Longitude and latitude
 
 `Projection::WebMercator` projects longitude and latitude to Web Mercator metres with datashader's `lnglat_to_meters` formula, in float64, once before aggregating; the kernels stay linear. `Projection::ranges` projects ranges given in degrees, clamping latitudes to the Web Mercator square.
@@ -136,7 +140,7 @@ A view and the tiles covering it bin every point into the same cell, so stitched
 ## Features
 
 - `parallel` (default) runs calls with `Options::parallel()` on rayon's thread pool. An automatic strategy picks between per-thread canvases and a tiled pass that bins points into stripes, based on canvas size, point count and how spread out the points are.
-- `parquet` adds a dependency-free Parquet writer and reader (`parquet::Writer`, `parquet::read_layout`) for uncompressed files whose numeric values are 64-byte aligned, so a memory-mapped row group can be read in place.
+- `parquet` adds a dependency-free Parquet writer and reader (`parquet::Writer`, `parquet::read_layout`) for uncompressed files whose numeric values are 64-byte aligned, so a memory-mapped row group can be read in place, including native GeoArrow geometry columns (`FieldType::Geometry`, `parquet::read_geometry`).
 - Without default features the crate has no dependencies and builds for `wasm32-unknown-unknown`.
 
 The Python package [datashader-rs](https://pypi.org/project/datashader-rs/) wraps this crate for numpy arrays.

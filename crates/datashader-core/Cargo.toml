@@ -12,6 +12,7 @@ license.workspace = true
 repository.workspace = true
 exclude = [
     "tests/arrow_fixtures.rs",
+    "tests/geoarrow_fixtures.rs",
     "tests/parity_suite.rs",
     "tests/raster_parity.rs",
     "tests/selection.rs",

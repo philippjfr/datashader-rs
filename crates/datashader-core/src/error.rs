@@ -43,6 +43,8 @@ pub enum Error {
     /// A Parquet file could not be written, parsed, or is laid out in a way the reader does
     /// not support.
     InvalidParquet(String),
+    /// Geometry could not be decoded (WKB), its metadata parsed, or its CRS drawn.
+    InvalidGeometry(String),
 }
 
 impl fmt::Display for Error {
@@ -64,7 +66,8 @@ impl fmt::Display for Error {
             | Self::InvalidSelection(msg)
             | Self::InvalidQuery(msg)
             | Self::InvalidArrow(msg)
-            | Self::InvalidParquet(msg) => f.write_str(msg),
+            | Self::InvalidParquet(msg)
+            | Self::InvalidGeometry(msg) => f.write_str(msg),
             Self::BufferLimit {
                 round,
                 needed,

@@ -21,7 +21,7 @@ from collections.abc import Iterator, Mapping
 
 import numpy as np
 
-from ._native import _ipc_layout
+from ._native import _geoarrow_extension, _ipc_geometry, _ipc_layout
 
 __all__ = ["ArrowTable", "read_ipc"]
 
@@ -68,6 +68,38 @@ class ArrowTable(Mapping):
     def categories(self, name: str) -> list[str] | None:
         """The strings of a dictionary-encoded column, indexed by its codes."""
         return self._field(name)["categories"]
+
+    def metadata(self, name: str) -> dict[str, str]:
+        """The custom metadata of a column's field, e.g. ``ARROW:extension:name``."""
+        return dict(self._field(name)["metadata"])
+
+    @property
+    def geometry_columns(self) -> list[str]:
+        """The GeoArrow columns (``geoarrow.*`` extension names), in schema order."""
+        out = []
+        for name, f in self._fields.items():
+            ext = f["metadata"].get("ARROW:extension:name")
+            if ext is not None and ext.startswith("geoarrow."):
+                out.append(name)
+        return out
+
+    def geometry(self, name: str | None = None, *, parallel: bool = True):
+        """The `datashader_rs.geoarrow.Geometry` of a GeoArrow column (the first by default):
+        native coordinates and offsets of one record batch are views on the input, several
+        batches are joined into a copy and WKB is decoded once. Raises ValueError for a CRS
+        that is neither longitude and latitude nor Web Mercator."""
+        from .geoarrow import _from_dict
+
+        if name is None:
+            cols = self.geometry_columns
+            if not cols:
+                raise ValueError("no GeoArrow geometry column in the Arrow data")
+            name = cols[0]
+        f = self._field(name)
+        _geoarrow_extension(
+            f["metadata"].get("ARROW:extension:name", ""), f["metadata"].get("ARROW:extension:metadata")
+        )
+        return _from_dict(_ipc_geometry(self._buf, name, parallel), self._buf)
 
     def _field(self, name: str) -> dict:
         try:

@@ -1,0 +1,244 @@
+{
+ "cases": [
+  {
+   "source": "geoparquet",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoparquet",
+   "crs": null,
+   "expected": "cartesian"
+  },
+  {
+   "source": "geoparquet",
+   "crs": {
+    "$schema": "https://proj.org/schemas/v0.7/projjson.schema.json",
+    "type": "GeographicCRS",
+    "name": "WGS 84",
+    "datum_ensemble": {
+     "name": "World Geodetic System 1984 ensemble",
+     "ellipsoid": {
+      "name": "WGS 84"
+     }
+    },
+    "coordinate_system": {
+     "subtype": "ellipsoidal",
+     "axis": []
+    },
+    "id": {
+     "authority": "EPSG",
+     "code": 4326
+    }
+   },
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoparquet",
+   "crs": {
+    "type": "GeographicCRS",
+    "name": "WGS 84 (CRS84)",
+    "id": {
+     "authority": "OGC",
+     "code": "CRS84"
+    }
+   },
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoparquet",
+   "crs": {
+    "type": "ProjectedCRS",
+    "name": "WGS 84 / Pseudo-Mercator",
+    "id": {
+     "authority": "EPSG",
+     "code": 3857
+    }
+   },
+   "expected": "mercator"
+  },
+  {
+   "source": "geoparquet",
+   "crs": {
+    "type": "ProjectedCRS",
+    "name": "OSGB36 / British National Grid",
+    "id": {
+     "authority": "EPSG",
+     "code": 27700
+    }
+   },
+   "expected": {
+    "error": "unsupported CRS EPSG:27700"
+   }
+  },
+  {
+   "source": "geoparquet",
+   "crs": {
+    "type": "ProjectedCRS",
+    "name": "Custom Lambert"
+   },
+   "expected": {
+    "error": "unsupported CRS Custom Lambert"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "expected": "cartesian"
+  },
+  {
+   "source": "geoarrow",
+   "crs": null,
+   "expected": "cartesian"
+  },
+  {
+   "source": "geoarrow",
+   "crs": {
+    "$schema": "https://proj.org/schemas/v0.7/projjson.schema.json",
+    "type": "GeographicCRS",
+    "name": "WGS 84",
+    "datum_ensemble": {
+     "name": "World Geodetic System 1984 ensemble",
+     "ellipsoid": {
+      "name": "WGS 84"
+     }
+    },
+    "coordinate_system": {
+     "subtype": "ellipsoidal",
+     "axis": []
+    },
+    "id": {
+     "authority": "EPSG",
+     "code": 4326
+    }
+   },
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "EPSG:4326",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "epsg:4326",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "OGC:CRS84",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "urn:ogc:def:crs:OGC:1.3:CRS84",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "urn:ogc:def:crs:EPSG::4326",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "EPSG:3857",
+   "expected": "mercator"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "ESRI:102100",
+   "expected": "mercator"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "4326",
+   "crs_type": "srid",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "GEOGCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",ELLIPSOID[\"WGS 84\",6378137,298.257223563]],CS[ellipsoidal,2],AXIS[\"geodetic latitude (Lat)\",north],AXIS[\"geodetic longitude (Lon)\",east],ID[\"EPSG\",4326]]",
+   "crs_type": "wkt2:2019",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "PROJCRS[\"OSGB36 / British National Grid\",BASEGEOGCRS[\"OSGB36\"],ID[\"EPSG\",27700]]",
+   "crs_type": "wkt2:2019",
+   "expected": {
+    "error": "unsupported CRS EPSG:27700"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "EPSG:27700",
+   "expected": {
+    "error": "unsupported CRS EPSG:27700"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "PROJCRS[\"Custom grid\",BASEGEOGCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",ELLIPSOID[\"WGS 84\",6378137,298.257223563]],ID[\"EPSG\",4326]],CONVERSION[\"Custom\",METHOD[\"Transverse Mercator\",ID[\"EPSG\",9807]]],CS[Cartesian,2],AXIS[\"easting\",east],AXIS[\"northing\",north],LENGTHUNIT[\"metre\",1]]",
+   "crs_type": "wkt2:2019",
+   "expected": {
+    "error": "unsupported CRS Custom grid"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "GEOGCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",ELLIPSOID[\"WGS 84\",6378137,298.257223563]],CS[ellipsoidal,2]]",
+   "crs_type": "wkt2:2019",
+   "expected": {
+    "error": "unsupported CRS WGS 84"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433],AUTHORITY[\"EPSG\",\"4326\"]]",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "EPSG:3785",
+   "expected": "mercator"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "OGC:84",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "CRS:84",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "{\"id\": {\"authority\": \"EPSG\", \"code\": 3857}}",
+   "expected": "mercator"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "",
+   "expected": "cartesian"
+  },
+  {
+   "source": "geoarrow",
+   "crs": "4326",
+   "expected": {
+    "error": "unsupported CRS 4326"
+   }
+  },
+  {
+   "source": "geoarrow",
+   "crs": 4326,
+   "crs_type": "srid",
+   "expected": "lnglat"
+  },
+  {
+   "source": "geoarrow",
+   "crs": 4326,
+   "expected": {
+    "error": "unsupported CRS 4326"
+   }
+  }
+ ]
+}

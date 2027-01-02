@@ -16,6 +16,7 @@ export function deckLayer(source: AggregateSource | null): DatashaderLayer {
     pickable: true,
     onSelect: (s: SelectionReport | null) => void s?.indices(),
   });
+  new DatashaderLayer({ id: 'geo', data: new ArrayBuffer(0), geometry: 'geometry', values: 'value', coordinates: null });
   // @ts-expect-error selectionTool is 'box', 'lasso' or null
   new DatashaderLayer({ selectionTool: 'circle' });
   return layer;

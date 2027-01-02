@@ -53,7 +53,7 @@ from .curve import (
     _split_source,
     _validate_n_out,
 )
-from .glyphs import GlyphAggregationService, glyph_size
+from .glyphs import GeoParquetGlyphs, GlyphAggregationService, glyph_size
 from .histogram import _update_histogram, add_histogram
 from .hover import DatashaderHoverTool
 from .labels import DatashaderLabels
@@ -72,6 +72,7 @@ __all__ = [
     "DatashaderPolygonPlot",
     "DatashaderSegmentPlot",
     "DatashaderSpikesPlot",
+    "from_geoparquet",
     "register",
     "unregister",
 ]
@@ -663,12 +664,15 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         default=None,
         doc="""
         A Parquet file written by datashader_rs.write_parquet (its path or a
-        datashader_rs.ParquetPoints) holding the element's points, for datasets larger than
-        memory. The element then only names the dimensions (an empty DataFrame with the same
-        columns will do): in a live session the plot serves the file through a ViewportHybrid,
-        which reads only the row groups each view meets, and Selection1D streams get rows of the
-        data the file was written from. The key dimensions are the file's coordinates and the
-        color dimension one of its columns, with the file's categories.""",
+        datashader_rs.ParquetPoints), or a GeoParquet file of points (its path, a
+        datashader_rs.GeoParquetFile or what datashader_rs.read_parquet gives for it),
+        holding the element's points, for datasets larger than memory. The element then only names the dimensions
+        (an empty DataFrame with the same columns will do): in a live session the plot serves
+        the file through a ViewportHybrid, which reads only the row groups each view meets, and
+        Selection1D streams get rows of the data the file was written from. The key dimensions
+        are the file's coordinates and the color dimension one of its columns, with the file's
+        categories. GeoParquet longitude and latitude are drawn in Web Mercator metres
+        (datashader_bokeh.holoviews.from_geoparquet builds the element).""",
     )
 
     tile_mode = param.Boolean(
@@ -762,12 +766,8 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         if self.source is None:
             return None
         if self._source_points is None:
-            if isinstance(self.source, (str, os.PathLike)):
-                from datashader_rs import read_parquet
-
-                self._source_points = read_parquet(self.source)
-            else:
-                self._source_points = self.source
+            points = _parquet_points(self.source, projected=True)
+            self._source_points = self.source if points is None else points
         return self._source_points
 
     def _element_rows(self, element):
@@ -1656,10 +1656,41 @@ class _ServerGlyphPlot(_TrackPlot, _DatashaderPlot):
         aggregate on the server. Zero always aggregates and None keeps Bokeh glyphs.""",
     )
 
+    source = param.Parameter(
+        default=None,
+        doc="""
+        A GeoParquet file of lines or polygons (its path or a datashader_rs.GeoParquetFile),
+        for datasets larger than memory. The element then only names the dimensions (an
+        empty element with the value dimensions to colour by will do) and the plot always
+        aggregates on the server, reading only the row groups each view meets. Longitude and
+        latitude are drawn in Web Mercator metres, to overlay hv.Tiles.""",
+    )
+
     _service = None
+    _source_file = None
     _element_rows = staticmethod(glyph_size)
 
+    def _geoparquet(self):
+        if self.source is None:
+            return None
+        if self._source_file is None or self._source_file[0] is not self.source:
+            from datashader_rs.geoparquet import open_geoparquet
+
+            self._source_file = (self.source, open_geoparquet(self.source))
+        return self._source_file[1]
+
+    def _get_range_extents(self, element, ranges, range_type, xdim, ydim, zdim):
+        file = self._geoparquet()
+        extent = None if file is None or element is None else file.extent
+        if extent is not None:
+            ranges = _with_data_spans(ranges, element.kdims[:2], (extent[:2], extent[2:]))
+        return super()._get_range_extents(element, ranges, range_type, xdim, ydim, zdim)
+
     def _mode(self, element):
+        if self.source is not None and not self.track:
+            if self.logx or self.logy:
+                raise ValueError("a GeoParquet source needs linear axes")
+            return self._placement()
         if not self._above_threshold(element, self.server_threshold):
             return "glyph"
         if self.logx or self.logy:
@@ -1740,7 +1771,12 @@ class _ServerGlyphPlot(_TrackPlot, _DatashaderPlot):
             opts = self.lookup_options(element, "plot").options
             options = dict(position=self.position, spike_length=opts.get("spike_length"))
         name = None if column is None else column.name
-        service = GlyphAggregationService(element, name, categorical=categorical, invert=self.invert_axes, **options)
+        if self.source is not None:
+            service = GeoParquetGlyphs(self._geoparquet(), name, categorical=categorical, invert=self.invert_axes)
+        else:
+            service = GlyphAggregationService(
+                element, name, categorical=categorical, invert=self.invert_axes, **options
+            )
         cmap = self._cmap(style)
         if service.names:
             props.update(self._category_style(cmap, service.names, self.color_key))
@@ -2723,6 +2759,27 @@ def _current_document():
         state = None
     doc = getattr(state, "curdoc", None)
     return doc if doc is not None else curdoc()
+
+
+def from_geoparquet(source, *, column: str | None = None, **opts):
+    """An empty HoloViews element drawing the geometry of a GeoParquet file from the server,
+    picked by its geometry type: ``hv.Points`` for points, ``hv.Path`` for lines and
+    ``hv.Polygons`` for polygons, with ``source`` set and the file's attribute columns as value
+    dimensions. ``column`` picks a geometry column other than the primary one; ``opts`` are
+    passed to ``.opts``. Longitude and latitude are in Web Mercator metres, to overlay
+    ``hv.Tiles``. Needs `register()` and a live session."""
+    from datashader_rs.geoparquet import GeoParquetPoints, open_geoparquet
+
+    file = open_geoparquet(source, column)
+    names = [n for n in file.names if file.dtype(n) != "other"]
+    if file.type == "point":
+        points = GeoParquetPoints(file, projected=True)
+        empty = pd.DataFrame({n: pd.Series(dtype=float) for n in ("x", "y", *names)})
+        return Points(empty, ["x", "y"], names).opts(source=points, **opts)
+    if file.kind == "points":
+        raise ValueError(f"{file.path} holds multipoints; aggregate them with datashader_rs.GeoParquetGlyphService")
+    element = Polygons if file.kind == "polygons" else Path
+    return element([], ["x", "y"], names).opts(source=file, **opts)
 
 
 _previous = {}

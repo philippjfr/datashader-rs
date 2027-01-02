@@ -4,8 +4,9 @@
 use std::fs::File;
 use std::io::BufWriter;
 
+use datashader_core::geoarrow::GeometryType;
 use datashader_core::parquet::{
-    read_codes, read_layout, Chunk, ColumnData, FieldKind, FieldType, Writer,
+    read_codes, read_key_value, read_layout, Chunk, ColumnData, FieldKind, FieldType, Writer,
 };
 use datashader_core::pyramid::{Pyramid as CorePyramid, PyramidBuilder as CoreBuilder};
 use numpy::{PyArray1, PyReadonlyArray1, PyReadwriteArray1};
@@ -48,6 +49,11 @@ impl ParquetWriter {
                     ("int64", None) => FieldType::I64,
                     ("uint32", None) => FieldType::U32,
                     ("dictionary", Some(c)) => FieldType::Dictionary(c),
+                    (t, None) if t.starts_with("geometry:") => FieldType::Geometry(
+                        GeometryType::parse(&t["geometry:".len()..]).ok_or_else(|| {
+                            PyValueError::new_err(format!("unknown geometry type {t:?}"))
+                        })?,
+                    ),
                     (t, _) => {
                         return Err(PyValueError::new_err(format!(
                             "field {name:?}: unsupported type {t:?} (or categories given with a \
@@ -91,6 +97,11 @@ impl ParquetWriter {
             I32(PyReadonlyArray1<'py, i32>),
             I64(PyReadonlyArray1<'py, i64>),
             U32(PyReadonlyArray1<'py, u32>),
+            Geometry(
+                PyReadonlyArray1<'py, f64>,
+                PyReadonlyArray1<'py, f64>,
+                Vec<PyReadonlyArray1<'py, i64>>,
+            ),
         }
         let mut held = Vec::with_capacity(columns.len());
         for (c, ty) in columns.iter().zip(&self.types) {
@@ -103,12 +114,29 @@ impl ParquetWriter {
                 }
                 FieldType::I64 => Held::I64(c.extract().map_err(|_| bad())?),
                 FieldType::U32 => Held::U32(c.extract().map_err(|_| bad())?),
+                FieldType::Geometry(_) => {
+                    let (x, y, o) = c.extract().map_err(|_| {
+                        PyTypeError::new_err(
+                            "a geometry column is (x, y, offsets): float64 x and y and a list \
+                             of int64 offsets, innermost first",
+                        )
+                    })?;
+                    Held::Geometry(x, y, o)
+                }
             });
         }
+        let offsets: Vec<Vec<&[i64]>> = held
+            .iter()
+            .map(|h| match h {
+                Held::Geometry(_, _, o) => o.iter().map(|a| a.as_slice()).collect(),
+                _ => Ok(Vec::new()),
+            })
+            .collect::<Result<_, _>>()?;
         let data = held
             .iter()
             .zip(&self.types)
-            .map(|(h, ty)| {
+            .zip(&offsets)
+            .map(|((h, ty), offsets)| {
                 Ok(match h {
                     Held::F32(a) => ColumnData::F32(a.as_slice()?),
                     Held::F64(a) => ColumnData::F64(a.as_slice()?),
@@ -118,6 +146,11 @@ impl ParquetWriter {
                     Held::I32(a) => ColumnData::I32(a.as_slice()?),
                     Held::I64(a) => ColumnData::I64(a.as_slice()?),
                     Held::U32(a) => ColumnData::U32(a.as_slice()?),
+                    Held::Geometry(x, y, _) => ColumnData::Geometry {
+                        x: x.as_slice()?,
+                        y: y.as_slice()?,
+                        offsets,
+                    },
                 })
             })
             .collect::<PyResult<Vec<_>>>()?;
@@ -131,6 +164,12 @@ impl ParquetWriter {
         }
         Ok(())
     }
+}
+
+/// The key-value metadata of a Parquet footer (the bytes before the footer length).
+#[pyfunction]
+pub(crate) fn _parquet_key_value(footer: &[u8]) -> PyResult<Vec<(String, String)>> {
+    read_key_value(footer).map_err(value_error)
 }
 
 /// Where the row groups and chunks of a Parquet file live in it, as numpy arrays per field
@@ -178,6 +217,19 @@ pub(crate) fn _parquet_layout<'py>(
         f.set_item("size", ints(&|c| c.size as i64))?;
         f.set_item("min", floats(&|c| c.min))?;
         f.set_item("max", floats(&|c| c.max))?;
+        let leaf = &layout.leaves[i];
+        f.set_item("path", &leaf.path)?;
+        f.set_item("max_rep", leaf.max_rep)?;
+        // Statistics whether or not the chunks are readable here, e.g. of the bbox covering
+        // columns of a compressed GeoParquet file.
+        let raw = |g: &dyn Fn(&datashader_core::parquet::RawChunk) -> Option<f64>| {
+            PyArray1::from_iter(
+                py,
+                groups.iter().map(|rg| g(&rg.raw[i]).unwrap_or(f64::NAN)),
+            )
+        };
+        f.set_item("stat_min", raw(&|c| c.min))?;
+        f.set_item("stat_max", raw(&|c| c.max))?;
         fields.append(f)?;
     }
     out.set_item("fields", fields)?;

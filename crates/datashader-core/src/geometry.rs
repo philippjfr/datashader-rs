@@ -7,9 +7,9 @@ use crate::{check_len, Error, Float};
 /// or as interleaved xy pairs (a GeoArrow fixed-size list of two).
 #[derive(Clone, Copy)]
 pub struct Vertices<'a, T> {
-    x: &'a [T],
-    y: &'a [T],
-    interleaved: bool,
+    pub(crate) x: &'a [T],
+    pub(crate) y: &'a [T],
+    pub(crate) interleaved: bool,
 }
 
 impl<'a, T: Float> Vertices<'a, T> {

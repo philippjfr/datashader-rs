@@ -10,6 +10,11 @@ a few hours. 5000 ships with 2000 reports each over two weeks make 1e7 reports.
 
 writes the columns as little-endian binary files (lon.f32, lat.f32, time.f64 in ms since the
 epoch, type.u8, mmsi.u32 and meta.json) for the deck.gl page; the Bokeh app calls `generate`.
+
+    python examples/ais/ais.py --geoparquet examples/ais/data/ais.parquet
+
+writes the reports as a GeoParquet file of points in longitude and latitude instead (needs
+datashader-rs), which the Bokeh app reads with AIS_GEOPARQUET set to its path.
 """
 
 import argparse
@@ -272,12 +277,61 @@ def write(columns, out):
     (out / "meta.json").write_text(json.dumps(meta))
 
 
+def write_geoparquet(columns, path):
+    """Writes the reports to ``path`` as GeoParquet points (EPSG:4326) with ``type`` (a
+    category), ``time`` (ms since the epoch), ``mmsi`` and ``speed`` columns."""
+    import datashader_rs as rs
+    import pandas as pd
+
+    lon, lat = (np.asarray(columns[k], np.float64) for k in ("lon", "lat"))
+    geometry = rs.Geometry("point", lon, lat, [], None, "lnglat")
+    rs.write_geoparquet(
+        path,
+        geometry,
+        {
+            "type": pd.Categorical.from_codes(columns["type"], TYPES),
+            "time": columns["time"].astype("datetime64[ms]").astype(np.int64),
+            "mmsi": columns["mmsi"].astype(np.uint32),
+            "speed": columns["speed"].astype(np.float32),
+        },
+        crs="EPSG:4326",
+    )
+
+
+def read_geoparquet(path):
+    """The columns `generate` returns, from a GeoParquet file of points with the columns
+    `write_geoparquet` writes (in whatever order its rows are)."""
+    import datashader_rs as rs
+
+    f = rs.read_geoparquet(path)
+    if f.type != "point" or f.coordinates != "lnglat":
+        raise ValueError(f"{path} holds {f.type} geometry in {f.coordinates} coordinates, not lon/lat points")
+    lon, lat = (np.asarray(c, np.float64) for c in f.geometry().xy())
+    names = f.categories("type")
+    codes = np.asarray(f.read("type"))
+    # The file's categories may be in another order than TYPES.
+    type_codes = np.array([TYPES.index(t) for t in names], np.uint8)[codes]
+    return {
+        "mmsi": np.asarray(f.read("mmsi")).astype(np.uint32),
+        "time": np.asarray(f.read("time")).astype(np.int64).astype("datetime64[ms]"),
+        "lon": lon,
+        "lat": lat,
+        "type": type_codes,
+        "speed": np.asarray(f.read("speed"), np.float32),
+    }
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out", default=str(Path(__file__).parent / "data"))
     p.add_argument("--ships", type=int, default=5000)
     p.add_argument("--reports", type=int, default=2000)
+    p.add_argument("--geoparquet", help="write a GeoParquet file to this path instead of the binary columns")
     args = p.parse_args()
     cols = generate(args.ships, args.reports)
-    write(cols, args.out)
-    print(f"{len(cols['lon']):,} reports of {args.ships:,} ships written to {args.out}")
+    out = args.geoparquet or args.out
+    if args.geoparquet:
+        write_geoparquet(cols, args.geoparquet)
+    else:
+        write(cols, args.out)
+    print(f"{len(cols['lon']):,} reports of {args.ships:,} ships written to {out}")

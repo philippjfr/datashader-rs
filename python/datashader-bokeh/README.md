@@ -507,6 +507,21 @@ only to ordinary glyphs.
 Try `pixi run bokeh serve examples/holoviews/paths.py` or
 `pixi run bokeh serve examples/holoviews/polygons.py` from the repository root.
 
+### GeoParquet
+
+`from_geoparquet(path)` returns an element for a GeoParquet file, picked by its geometry type: `hv.Points` for points, `hv.Path` for lines and `hv.Polygons` for polygons, with the file's attribute columns as value dimensions and `source` set to the file. In a live session the file stays on disk and each view reads only the row groups it meets; longitude and latitude are drawn in Web Mercator metres, over `hv.Tiles`:
+
+```python
+import holoviews as hv
+from datashader_bokeh.holoviews import from_geoparquet, register
+
+hv.extension("bokeh")
+register()
+hv.Tiles("https://tile.openstreetmap.org/{Z}/{X}/{Y}.png") * from_geoparquet("parcels.parquet", color="area")
+```
+
+`hv.Points(...).opts(source=path)`, `hv.Path(...).opts(source=path)` and `hv.Polygons(...).opts(source=path)` do the same with an element you build. Lines and polygons from a file take the reductions of [Paths, polygons and graph edges](#paths-polygons-and-graph-edges) (`color` for a numeric column, `by` for a categorical one) but no hover or selection. See [docs/notes/geoarrow.md](../../docs/notes/geoarrow.md).
+
 ### Tracks
 
 `track` draws the rows of `hv.Points` or `hv.Path` as tracks, one path per value of that dimension (a ship's MMSI, a vehicle id), ordered by `track_time` and broken where consecutive points are more than `max_gap` apart in time (a `pd.Timedelta` for datetimes) or `max_jump` apart in distance:

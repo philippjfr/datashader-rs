@@ -1,5 +1,6 @@
 use datashader_core::geometry::{Offsets, Vertices};
 use datashader_core::glyph::{self, Glyph};
+use datashader_core::line::Lines;
 use datashader_core::multipoint::MultiPoints;
 use datashader_core::polygon::Polygons;
 use datashader_core::selection::Selection;
@@ -46,8 +47,9 @@ impl<G: Glyph> DynRun for G {
     }
 }
 
-/// Polygons (two or three offset levels: rings, polygons, multipolygons) or multipoints
-/// (zero or one level) over interleaved or separate coordinates.
+/// Polygons (two or three offset levels: rings, polygons, multipolygons), lines (one or two:
+/// linestrings, multilinestrings) or multipoints (zero or one level) over interleaved or
+/// separate coordinates.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (kind, x, y, offsets, x_range, y_range, width, height, op, values, codes, ncat, parallel, strategy, selection))]
@@ -103,6 +105,8 @@ pub(crate) fn _geometry<'py>(
                 ("polygon", &[rings, polygons, multi]) => {
                     run(&Polygons::multi(vertices, rings, polygons, multi)?)
                 }
+                ("line", &[o]) => run(&Lines::geometry(vertices, o, None)?),
+                ("line", &[o, parts]) => run(&Lines::geometry(vertices, o, Some(parts))?),
                 ("multipoint", &[]) => run(&MultiPoints::points(vertices)),
                 ("multipoint", &[o]) => run(&MultiPoints::multi(vertices, o)?),
                 _ => Err(Error::Invalid(format!(

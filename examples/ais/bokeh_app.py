@@ -8,6 +8,8 @@ the lasso to pick the ships that passed through it within the window: their trac
 over the density and listed on the right.
 
 AIS_SHIPS and AIS_REPORTS set the fleet size and reports per ship (5000 x 2000 by default).
+AIS_GEOPARQUET reads the reports from a GeoParquet file instead, such as the one
+`python examples/ais/ais.py --geoparquet examples/ais/data/ais.parquet` writes.
 """
 
 import os
@@ -46,7 +48,10 @@ DARK_TABLE = InlineStyleSheet(
 DARK_WIDGET = InlineStyleSheet(css=":host, .bk-slider-title { color: #e6e9ef; }")
 MAX_SHIPS = 150
 
-cols = ais.generate(int(os.environ.get("AIS_SHIPS", 5000)), int(os.environ.get("AIS_REPORTS", 2000)))
+if os.environ.get("AIS_GEOPARQUET"):
+    cols = ais.read_geoparquet(os.environ["AIS_GEOPARQUET"])
+else:
+    cols = ais.generate(int(os.environ.get("AIS_SHIPS", 5000)), int(os.environ.get("AIS_REPORTS", 2000)))
 n = len(cols["lon"])
 x, y = rs.lnglat_to_meters(cols["lon"], cols["lat"])
 t_ms = cols["time"].astype(np.int64)

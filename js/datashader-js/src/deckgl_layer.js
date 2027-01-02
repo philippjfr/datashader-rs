@@ -19,6 +19,8 @@ export * from './deckgl_zonal.js';
 import { MAX_LATITUDE, lngLatToMeters, metersToLngLat } from './projection.js';
 export { lngLatToMeters, metersToLngLat, projectLngLat } from './projection.js';
 import { TileEngine, WORLD, mapGrid, tileBounds, tileZoom, visibleTiles } from './tiles.js';
+import { ArrowJSTable, ArrowTable, asArrowTable, isArrowJSTable } from './arrow.js';
+import { pointGeometry } from './geoarrow.js';
 
 // A pitched view's ground footprint is larger than the screen; its grid keeps the resolution at
 // the view's centre but holds at most this many times the screen's device pixels.
@@ -54,7 +56,13 @@ function mapGeometry(geometry, f) {
   throw new Error(`DatashaderLayer: unknown geometry type '${geometry.type}'`);
 }
 
-const DATA_PROPS = ['x', 'y', 'values', 'category', 'categories', 'coordinates', 'time', 'timeUnit', 'track', 'maxGap', 'maxJump'];
+// `data` as an Arrow table: an ArrowTable, an apache-arrow Table or Arrow IPC bytes.
+function isTable(data) {
+  return data instanceof ArrowTable || data instanceof ArrowJSTable || isArrowJSTable(data)
+    || data instanceof ArrayBuffer || ArrayBuffer.isView(data);
+}
+
+const DATA_PROPS = ['x', 'y', 'geometry', 'values', 'category', 'categories', 'coordinates', 'time', 'timeUnit', 'track', 'maxGap', 'maxJump'];
 const OPTION_PROPS = [...Object.keys(RENDER_DEFAULTS), 'values', 'category', 'categories'];
 // Hover finds the track within this many CSS pixels of the pointer.
 const TRACK_HOVER_PX = 5;
@@ -161,9 +169,14 @@ const TRACK_HOVER_PX = 5;
 
 /**
  * @typedef {object} DatashaderLayerProps
- * @property {any} [data] Columns: an object of arrays, or `{length, attributes: {name: {value}}}`.
+ * @property {any} [data] Columns: an object of arrays, or `{length, attributes: {name: {value}}}`;
+ *   or an Arrow table with a GeoArrow point column: an `ArrowTable`, Arrow IPC bytes
+ *   (ArrayBuffer or typed array) or an apache-arrow `Table`. A table's points come from
+ *   `geometry`, and `values`, `category`, `time` and `track` name its columns.
  * @property {string} [x='x']
  * @property {string} [y='y']
+ * @property {string | null} [geometry=null] The GeoArrow point column (geoarrow.point, or
+ *   geoarrow.wkb holding points) of a table in `data`; null takes its first GeoArrow column.
  * @property {string | null} [values=null] Values column for sum, mean, min and max.
  * @property {string | null} [category=null] Category column (integer codes or labels).
  * @property {string | null} [time=null] Time column for `timeWindow`, and the order of each
@@ -176,7 +189,11 @@ const TRACK_HOVER_PX = 5;
  *   runs on the GPU) or, with an `aggregateSource`, sends `time_window` and `time_unit` in the
  *   requests. Not on the JS CPU backend.
  * @property {string[] | null} [categories=null] Category names, in code order.
- * @property {'lnglat' | 'mercator' | 'cartesian'} [coordinates='lnglat']
+ * @property {'lnglat' | 'mercator' | 'cartesian' | null} [coordinates=null] What x and y hold.
+ *   null (the default) means 'lnglat' for columns and, for a GeoArrow table, what the
+ *   geometry column's CRS says: 'lnglat' for EPSG:4326 and OGC:CRS84, 'mercator' for
+ *   EPSG:3857, 'cartesian' without a CRS (other CRSs throw). A value given here wins over the
+ *   CRS.
  * @property {string | null} [track=null] Track id column (integers or labels): rows with the
  *   same id are joined into a path in `time` order (row order without `time`), drawn as lines,
  *   and selections select whole tracks. Needs the 'wasm' backend; client data only, and no
@@ -236,10 +253,11 @@ const TRACK_HOVER_PX = 5;
 const defaultProps = {
   x: 'x',
   y: 'y',
+  geometry: null,
   values: null,
   category: null,
   categories: null,
-  coordinates: 'lnglat',
+  coordinates: null,
   track: null,
   time: null,
   timeUnit: 'ms',
@@ -369,10 +387,11 @@ export function createDatashaderLayer(deck) {
       opts.track_density = density;
       engine.setOptions(opts);
       const geo = this.context.viewport?.isGeospatial;
-      if (!this.state.warnedCoordinates && geo != null && geo === (props.coordinates === 'cartesian')) {
+      const coordinates = this._coordinates();
+      if (!this.state.warnedCoordinates && geo != null && geo === (coordinates === 'cartesian')) {
         this.state.warnedCoordinates = true;
         const expected = geo ? "'lnglat' or 'mercator' for a map" : "'cartesian' for a non-geospatial view";
-        console.warn(`DatashaderLayer: coordinates '${props.coordinates}' do not match the view. Use ${expected}.`);
+        console.warn(`DatashaderLayer: coordinates '${coordinates}' do not match the view. Use ${expected}.`);
       }
       try {
         engine.setTimeWindow(props.timeWindow ?? null);
@@ -407,21 +426,70 @@ export function createDatashaderLayer(deck) {
 
     // ---------------------------------------------------------------- data
 
+    // The coordinates of the layer's points and geometries: the prop, else the CRS of a
+    // GeoArrow table in `data`, else 'lnglat'.
+    /** @private */
+    _coordinates() {
+      const { props } = this;
+      if (props.coordinates != null) return props.coordinates;
+      if (props.aggregateSource == null && this.state?.tableCoordinates != null) return this.state.tableCoordinates;
+      return 'lnglat';
+    }
+
+    // The columns of a table in `data`, read once per table and set of column props.
+    /** @private */
+    _tableColumns(props) {
+      const key = [props.data, props.geometry, props.coordinates, props.values, props.category, props.time, props.track];
+      const memo = this.state.tableMemo;
+      if (memo != null && memo.key.every((v, i) => v === key[i])) return memo.columns;
+      const table = asArrowTable(props.data);
+      const g = pointGeometry(table, props.geometry ?? null, props.coordinates ?? null, 'DatashaderLayer');
+      const t = props.time != null ? table.times(props.time) : null;
+      const columns = {
+        x: g.x,
+        y: g.y,
+        coordinates: g.coordinates,
+        values: props.values != null ? table.column(props.values) : null,
+        cat: props.category != null ? table.rawCodes(props.category) : null,
+        names: props.category != null ? table.categories(props.category) : null,
+        track: props.track != null ? table.column(props.track) : null,
+        times: t?.times ?? null,
+        timeUnit: t?.unit ?? null,
+      };
+      this.state.tableMemo = { key, columns };
+      return columns;
+    }
+
     /** @private */
     _loadData() {
       const { props } = this;
       const { data } = props;
-      let x = column(data, props.x);
-      let y = column(data, props.y);
-      if (x == null || y == null) {
-        const p = positions(data);
-        if (p != null) ({ x, y } = p);
+      let x, y, values, cat, track, times;
+      let names = null;
+      let timeUnit = props.timeUnit;
+      let coordinates = props.coordinates ?? 'lnglat';
+      if (isTable(data)) {
+        const c = this._tableColumns(props);
+        ({ x, y, values, cat, track, times } = c);
+        names = c.names;
+        timeUnit = c.timeUnit ?? timeUnit;
+        coordinates = c.coordinates;
+        this.state.tableCoordinates = c.coordinates;
+      } else {
+        this.state.tableCoordinates = null;
+        this.state.tableMemo = null;
+        x = column(data, props.x);
+        y = column(data, props.y);
+        if (x == null || y == null) {
+          const p = positions(data);
+          if (p != null) ({ x, y } = p);
+        }
+        values = column(data, props.values);
+        cat = column(data, props.category);
+        track = column(data, props.track);
+        times = column(data, props.time);
       }
-      const values = column(data, props.values);
-      const cat = column(data, props.category);
-      const track = column(data, props.track);
-      const times = column(data, props.time);
-      const signature = [x, y, values, cat, props.coordinates, JSON.stringify(props.categories), times, props.timeUnit, track, props.maxGap, props.maxJump];
+      const signature = [x, y, values, cat, coordinates, JSON.stringify(props.categories), times, timeUnit, track, props.maxGap, props.maxJump];
       const prev = this.state.columns;
       const same = prev != null && prev.length === signature.length && prev.every((v, i) => v === signature[i]);
       if (x == null || y == null) {
@@ -442,25 +510,25 @@ export function createDatashaderLayer(deck) {
       if (times != null && times.length !== x.length) {
         throw new Error(`DatashaderLayer: time has ${times.length} rows and x ${x.length}`);
       }
-      if (props.coordinates !== 'lnglat' && props.coordinates !== 'mercator' && props.coordinates !== 'cartesian') {
-        throw new Error(`DatashaderLayer: unknown coordinates '${props.coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
+      if (coordinates !== 'lnglat' && coordinates !== 'mercator' && coordinates !== 'cartesian') {
+        throw new Error(`DatashaderLayer: unknown coordinates '${coordinates}', expected 'lnglat', 'mercator' or 'cartesian'`);
       }
       if (props.track != null && track == null) throw new Error(`DatashaderLayer: no track column '${props.track}'`);
       if (track != null && track.length !== x.length) throw new Error(`DatashaderLayer: track has ${track.length} rows and x ${x.length}`);
       if (props.time != null && times == null) throw new Error(`DatashaderLayer: no time column '${props.time}'`);
-      const cats = cat != null ? categoryCodes(cat, props.categories) : null;
+      const cats = cat != null ? categoryCodes(cat, props.categories ?? names) : null;
       if (cats != null && !(cats.ncat >= 1 && cats.ncat <= MAX_CATEGORIES)) {
         throw new Error(`DatashaderLayer: ncat must be between 1 and ${MAX_CATEGORIES}, got ${cats.ncat}`);
       }
       this.state.engine.setData({
-        x, y, coordinates: props.coordinates,
+        x, y, coordinates,
         values: values ?? null,
         categories: cats?.codes ?? null,
         ncat: cats?.ncat ?? 0,
         names: cats?.names ?? null,
         track,
         times: times ?? null,
-        timeUnit: props.timeUnit,
+        timeUnit,
         maxGap: props.maxGap,
         maxJump: props.maxJump,
       });
@@ -539,7 +607,7 @@ export function createDatashaderLayer(deck) {
     /** @private */
     _tilesWanted() {
       const { viewport } = this.context;
-      if (!this.props.tileMode || !viewport?.isGeospatial || this.props.coordinates === 'cartesian') return false;
+      if (!this.props.tileMode || !viewport?.isGeospatial || this._coordinates() === 'cartesian') return false;
       const problem = this.state.engine.tileProblem();
       if (problem != null) {
         if (this.state.tileWarned !== problem) {
@@ -724,7 +792,7 @@ export function createDatashaderLayer(deck) {
     /** @private */
     _bounds(frame) {
       const [x0, x1] = frame.xRange, [y0, y1] = frame.yRange;
-      if (this.props.coordinates === 'cartesian') return [x0, y0, x1, y1];
+      if (this._coordinates() === 'cartesian') return [x0, y0, x1, y1];
       const [w, s] = metersToLngLat(x0, y0), [e, n] = metersToLngLat(x1, y1);
       return [w, s, e, n];
     }
@@ -790,13 +858,13 @@ export function createDatashaderLayer(deck) {
       if (engine == null || info.coordinate == null) return info;
       const [gx, gy] = info.coordinate;
       // info.coordinate is longitude and latitude on a map, whatever the layer's coordinates.
-      const ground = this.props.coordinates === 'cartesian';
+      const ground = this._coordinates() === 'cartesian';
       const [mx, my] = ground ? [gx, gy] : lngLatToMeters(gx, clamp(gy, -MAX_LATITUDE, MAX_LATITUDE));
       const peek = engine.peekCell(mx, my);
       let cell = null;
       if (peek.ready) cell = peek.cell;
       else if (mode === 'hover') engine.requestCell(mx, my, () => this.getCurrentLayer()?._refreshHover());
-      const [x, y] = this.props.coordinates === 'mercator' ? [mx, my] : [gx, gy];
+      const [x, y] = this._coordinates() === 'mercator' ? [mx, my] : [gx, gy];
       const track = this._trackAt(mx, my);
       info.object = cell == null && track == null ? null : { ...cell, x, y, ...(track != null && { track }) };
       info.index = info.object == null ? -1 : (track?.first ?? 0);
@@ -837,7 +905,7 @@ export function createDatashaderLayer(deck) {
     // Aggregation units (Web Mercator metres, or data units) of a point in layer coordinates.
     /** @private */
     _toAggregate(x, y) {
-      return this.props.coordinates === 'lnglat' ? lngLatToMeters(x, clamp(y, -MAX_LATITUDE, MAX_LATITUDE)) : [x, y];
+      return this._coordinates() === 'lnglat' ? lngLatToMeters(x, clamp(y, -MAX_LATITUDE, MAX_LATITUDE)) : [x, y];
     }
 
     /** @private */
@@ -1005,7 +1073,7 @@ export function createDatashaderLayer(deck) {
     // A geometry in the viewport's coordinates (degrees on a map) in the layer's coordinates.
     /** @private */
     _fromGround(geometry) {
-      return this.props.coordinates !== 'mercator' ? geometry : mapGeometry(geometry, lngLatToMeters);
+      return this._coordinates() !== 'mercator' ? geometry : mapGeometry(geometry, lngLatToMeters);
     }
   }
 

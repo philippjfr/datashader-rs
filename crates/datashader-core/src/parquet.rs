@@ -14,8 +14,10 @@
 //! other encodings are reported per field as [`FieldKind::Other`] with the reason, and the
 //! other fields stay readable.
 
+use std::borrow::Cow;
 use std::io::Write;
 
+use crate::geoarrow::{GeometryColumn, GeometryType, OffsetBuffer};
 use crate::Error;
 
 fn err(msg: impl Into<String>) -> Error {
@@ -41,6 +43,7 @@ const ENC_RLE: i32 = 3;
 const ENC_RLE_DICTIONARY: i32 = 8;
 const PAGE_DATA: i32 = 0;
 const PAGE_DICTIONARY: i32 = 2;
+const PAGE_DATA_V2: i32 = 3;
 const CONVERTED_UTF8: i32 = 0;
 const CONVERTED_UINT_32: i32 = 13;
 
@@ -484,6 +487,9 @@ pub enum FieldType {
     /// Strings stored as a dictionary of these categories and int32 codes into it; negative
     /// codes are nulls.
     Dictionary(Vec<String>),
+    /// GeoParquet's native encoding of this geometry type: a group of float64 `x` and `y`
+    /// inside as many required lists as the type has offset levels, with no nulls.
+    Geometry(GeometryType),
 }
 
 /// One row group's data for a field of the same [`FieldType`].
@@ -496,11 +502,21 @@ pub enum ColumnData<'a> {
     U32(&'a [u32]),
     /// Codes into the field's categories.
     Codes(&'a [i32]),
+    /// Vertices and GeoArrow offsets (innermost first) of a [`FieldType::Geometry`] field.
+    Geometry {
+        x: &'a [f64],
+        y: &'a [f64],
+        offsets: &'a [&'a [i64]],
+    },
 }
 
 impl ColumnData<'_> {
     fn len(&self) -> usize {
         match self {
+            ColumnData::Geometry { x, offsets, .. } => match offsets.last() {
+                Some(o) => o.len().saturating_sub(1),
+                None => x.len(),
+            },
             ColumnData::F32(v) => v.len(),
             ColumnData::F64(v) => v.len(),
             ColumnData::I32(v) | ColumnData::Codes(v) => v.len(),
@@ -511,7 +527,8 @@ impl ColumnData<'_> {
 }
 
 struct ChunkMeta {
-    field: usize,
+    path: Vec<String>,
+    physical: i32,
     num_values: i64,
     size: i64,
     data_page_offset: i64,
@@ -576,11 +593,65 @@ fn page_header(kind: i32, size: usize, num_values: usize, encoding: i32) -> Resu
     Ok(t.buf)
 }
 
+const REPEATED: i32 = 2;
+const CONVERTED_LIST: i32 = 3;
+
+/// The dotted path of a native geometry leaf: GeoParquet's lists use Parquet's standard
+/// three-level layout (`list` and `element`).
+fn geometry_path(name: &str, levels: usize, leaf: &str) -> Vec<String> {
+    let mut p = vec![name.to_string()];
+    for _ in 0..levels {
+        p.push("list".into());
+        p.push("element".into());
+    }
+    p.push(leaf.into());
+    p
+}
+
+/// Repetition and definition levels of GeoArrow offsets (innermost first) over required
+/// lists: an empty list at depth k has definition level k, a vertex the full depth.
+fn geometry_levels(offsets: &[&[i64]]) -> (Vec<u32>, Vec<u32>) {
+    struct Out<'a> {
+        offsets: &'a [&'a [i64]],
+        rep: Vec<u32>,
+        def: Vec<u32>,
+    }
+    fn emit(o: &mut Out<'_>, k: usize, lo: usize, hi: usize, r: u32) {
+        let depth = o.offsets.len();
+        if lo == hi {
+            o.rep.push(r);
+            o.def.push(k as u32);
+            return;
+        }
+        for (j, e) in (lo..hi).enumerate() {
+            let rr = if j == 0 { r } else { k as u32 + 1 };
+            if k + 1 == depth {
+                o.rep.push(rr);
+                o.def.push(depth as u32);
+            } else {
+                let inner = o.offsets[depth - 2 - k];
+                emit(o, k + 1, inner[e] as usize, inner[e + 1] as usize, rr);
+            }
+        }
+    }
+    let mut o = Out {
+        offsets,
+        rep: Vec::new(),
+        def: Vec::new(),
+    };
+    if let Some(rows) = offsets.last() {
+        for i in 0..rows.len().saturating_sub(1) {
+            emit(&mut o, 0, rows[i] as usize, rows[i + 1] as usize, 0);
+        }
+    }
+    (o.rep, o.def)
+}
+
 impl FieldType {
     fn physical(&self) -> i32 {
         match self {
             Self::F32 => T_FLOAT,
-            Self::F64 => T_DOUBLE,
+            Self::F64 | Self::Geometry(_) => T_DOUBLE,
             Self::I32 | Self::U32 => T_INT32,
             Self::I64 => T_INT64,
             Self::Dictionary(_) => T_BYTE_ARRAY,
@@ -658,6 +729,7 @@ impl<W: Write> Writer<W> {
                 ColumnData::I64(v) => std::mem::size_of_val(*v),
                 ColumnData::U32(v) => std::mem::size_of_val(*v),
                 ColumnData::Codes(_) => 0,
+                ColumnData::Geometry { x, .. } => std::mem::size_of_val(*x),
             };
             if plain_bytes > i32::MAX as usize {
                 return Err(err(format!(
@@ -667,7 +739,14 @@ impl<W: Write> Writer<W> {
         }
         let mut chunks = Vec::with_capacity(columns.len());
         for (f, col) in columns.iter().enumerate() {
-            chunks.push(self.write_chunk(f, *col)?);
+            if let (FieldType::Geometry(kind), ColumnData::Geometry { x, y, offsets }) =
+                (&self.fields[f].1, col)
+            {
+                let kind = *kind;
+                chunks.extend(self.write_geometry(f, kind, x, y, offsets)?);
+            } else {
+                chunks.push(self.write_chunk(f, *col)?);
+            }
         }
         self.groups.push(GroupMeta {
             num_rows: n as i64,
@@ -695,8 +774,10 @@ impl<W: Write> Writer<W> {
             Some((lo, hi)) => (Some(lo), Some(hi)),
             None => (None, None),
         };
+        let (name, ty) = &self.fields[field];
         Ok(ChunkMeta {
-            field,
+            path: vec![name.clone()],
+            physical: ty.physical(),
             num_values: n as i64,
             size: (header.len() + values.len()) as i64,
             data_page_offset: offset,
@@ -705,6 +786,79 @@ impl<W: Write> Writer<W> {
             max,
             null_count: 0,
         })
+    }
+
+    /// The x and y chunks of a native geometry column: repetition and definition levels
+    /// from the offsets (outermost first in the file), then the PLAIN vertices, aligned.
+    fn write_geometry(
+        &mut self,
+        field: usize,
+        kind: GeometryType,
+        x: &[f64],
+        y: &[f64],
+        offsets: &[&[i64]],
+    ) -> Result<Vec<ChunkMeta>, Error> {
+        let name = self.fields[field].0.clone();
+        crate::check_len("y", y.len(), x.len())?;
+        if offsets.len() != kind.levels() {
+            return Err(err(format!(
+                "{} geometry needs {} offset levels, got {}",
+                kind.name(),
+                kind.levels(),
+                offsets.len()
+            )));
+        }
+        let mut below = x.len();
+        for o in offsets {
+            below = crate::line::Offsets::I64(o).validate(below)?;
+            if o[0] != 0 {
+                return Err(err("geometry offsets must start at 0"));
+            }
+        }
+        let levels = geometry_levels(offsets);
+        let depth = kind.levels() as u32;
+        let mut prefix = Vec::new();
+        if depth > 0 {
+            let width = bit_width(depth as usize + 1);
+            for vals in [&levels.0, &levels.1] {
+                let start = prefix.len();
+                prefix.extend_from_slice(&[0u8; 4]);
+                encode_hybrid(&mut prefix, vals, width);
+                let len = u32::try_from(prefix.len() - start - 4)
+                    .map_err(|_| err("Parquet page exceeds 2^31 - 1 bytes"))?;
+                prefix[start..start + 4].copy_from_slice(&len.to_le_bytes());
+            }
+        }
+        let entries = if depth > 0 { levels.0.len() } else { x.len() };
+        let mut out = Vec::with_capacity(2);
+        for (leaf, v) in [("x", x), ("y", y)] {
+            let values = as_bytes(v);
+            let header = page_header(PAGE_DATA, prefix.len() + values.len(), entries, ENC_PLAIN)?;
+            self.pad_for(header.len() + prefix.len())?;
+            let offset = self.pos as i64;
+            self.write(&header)?;
+            self.write(&prefix)?;
+            self.write(values)?;
+            let (min, max) = match min_max(v, |x| !x.is_nan()) {
+                Some((lo, hi)) => (
+                    Some(lo.to_le_bytes().to_vec()),
+                    Some(hi.to_le_bytes().to_vec()),
+                ),
+                None => (None, None),
+            };
+            out.push(ChunkMeta {
+                path: geometry_path(&name, kind.levels(), leaf),
+                physical: T_DOUBLE,
+                num_values: entries as i64,
+                size: (header.len() + prefix.len() + values.len()) as i64,
+                data_page_offset: offset,
+                dictionary_page_offset: None,
+                min,
+                max,
+                null_count: (entries - v.len()) as i64,
+            });
+        }
+        Ok(out)
     }
 
     fn write_chunk(&mut self, field: usize, col: ColumnData<'_>) -> Result<ChunkMeta, Error> {
@@ -760,6 +914,7 @@ impl<W: Write> Writer<W> {
                 body.push(width);
                 encode_hybrid(&mut body, &present, width);
                 let data_header = page_header(PAGE_DATA, body.len(), n, ENC_RLE_DICTIONARY)?;
+                let path = vec![name.clone()];
 
                 let dict_offset = self.pos as i64;
                 self.write(&dict_header)?;
@@ -768,7 +923,8 @@ impl<W: Write> Writer<W> {
                 self.write(&data_header)?;
                 self.write(&body)?;
                 Ok(ChunkMeta {
-                    field,
+                    path,
+                    physical: T_BYTE_ARRAY,
                     num_values: n as i64,
                     size: (dict_header.len() + dict.len() + data_header.len() + body.len()) as i64,
                     data_page_offset: data_offset,
@@ -787,12 +943,60 @@ impl<W: Write> Writer<W> {
         let mut t = ThriftWriter::default();
         t.begin();
         t.i32(1, 1);
-        t.list(2, CT_STRUCT, self.fields.len() + 1);
+        let elements: usize = self
+            .fields
+            .iter()
+            .map(|(_, ty)| match ty {
+                FieldType::Geometry(kind) => 3 + 2 * kind.levels(),
+                _ => 1,
+            })
+            .sum();
+        t.list(2, CT_STRUCT, elements + 1);
         t.begin();
         t.binary(4, b"schema");
         t.i32(5, self.fields.len() as i32);
         t.end();
+        let mut leaves = 0;
         for (name, ty) in &self.fields {
+            if let FieldType::Geometry(kind) = ty {
+                let levels = kind.levels();
+                let group =
+                    |t: &mut ThriftWriter, name: &str, rep: i32, children: i32, list: bool| {
+                        t.begin();
+                        t.i32(3, rep);
+                        t.binary(4, name.as_bytes());
+                        t.i32(5, children);
+                        if list {
+                            t.i32(6, CONVERTED_LIST);
+                            t.struct_field(10);
+                            t.empty_struct(3);
+                            t.end();
+                        }
+                        t.end();
+                    };
+                group(
+                    &mut t,
+                    name,
+                    REQUIRED,
+                    if levels == 0 { 2 } else { 1 },
+                    levels > 0,
+                );
+                for k in 0..levels {
+                    group(&mut t, "list", REPEATED, 1, false);
+                    let last = k + 1 == levels;
+                    group(&mut t, "element", REQUIRED, if last { 2 } else { 1 }, !last);
+                }
+                for leaf in ["x", "y"] {
+                    t.begin();
+                    t.i32(1, T_DOUBLE);
+                    t.i32(3, REQUIRED);
+                    t.binary(4, leaf.as_bytes());
+                    t.end();
+                }
+                leaves += 2;
+                continue;
+            }
+            leaves += 1;
             t.begin();
             t.i32(1, ty.physical());
             let dictionary = matches!(ty, FieldType::Dictionary(_));
@@ -825,20 +1029,21 @@ impl<W: Write> Writer<W> {
             t.begin();
             t.list(1, CT_STRUCT, g.chunks.len());
             for c in &g.chunks {
-                let (name, ty) = &self.fields[c.field];
                 let start = c.dictionary_page_offset.unwrap_or(c.data_page_offset);
                 t.begin();
                 t.i64(2, start);
                 t.struct_field(3);
-                let encodings: &[i32] = if matches!(ty, FieldType::Dictionary(_)) {
+                let encodings: &[i32] = if c.dictionary_page_offset.is_some() {
                     &[ENC_PLAIN, ENC_RLE, ENC_RLE_DICTIONARY]
                 } else {
                     &[ENC_PLAIN, ENC_RLE]
                 };
-                t.i32(1, ty.physical());
+                t.i32(1, c.physical);
                 t.i32_list(2, encodings);
-                t.list(3, CT_BINARY, 1);
-                t.raw_binary(name.as_bytes());
+                t.list(3, CT_BINARY, c.path.len());
+                for p in &c.path {
+                    t.raw_binary(p.as_bytes());
+                }
                 t.i32(4, 0);
                 t.i64(5, c.num_values);
                 t.i64(6, c.size);
@@ -879,8 +1084,8 @@ impl<W: Write> Writer<W> {
             concat!("datashader-rs version ", env!("CARGO_PKG_VERSION")).as_bytes(),
         );
         // TypeDefinedOrder for every column, so readers trust min_value and max_value.
-        t.list(7, CT_STRUCT, self.fields.len());
-        for _ in &self.fields {
+        t.list(7, CT_STRUCT, leaves);
+        for _ in 0..leaves {
             t.begin();
             t.empty_struct(1);
             t.end();
@@ -967,12 +1172,46 @@ pub struct RowGroup {
     pub first_row: usize,
     /// One per field; default (empty) for fields that are [`FieldKind::Other`].
     pub chunks: Vec<Chunk>,
+    /// One per field, whatever its kind: where its pages start and its statistics.
+    pub raw: Vec<RawChunk>,
+}
+
+/// A column chunk as its metadata describes it, for readers that walk its pages themselves
+/// (the geometry reader) or only need its statistics (pruning by a bbox covering column).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawChunk {
+    /// Compression codec; 0 is uncompressed.
+    pub codec: i64,
+    /// Values including nulls and empty lists (one per repetition/definition level entry).
+    pub num_values: usize,
+    pub data_page: usize,
+    pub dictionary_page: Option<usize>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub null_count: Option<u64>,
+    pub size: usize,
+}
+
+/// Where a field sits in the schema tree.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leaf {
+    /// Names from the top-level column down; the field's name is them joined by dots.
+    pub path: Vec<String>,
+    /// Parquet physical type (parquet.thrift's `Type`).
+    pub physical: i32,
+    pub max_def: u16,
+    pub max_rep: u16,
+    /// Per repeated ancestor, outermost first: the definition level at which its list is
+    /// present (not null) and at which it has an element.
+    pub lists: Vec<(u16, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub num_rows: usize,
     pub fields: Vec<(String, FieldKind)>,
+    /// One per field.
+    pub leaves: Vec<Leaf>,
     pub row_groups: Vec<RowGroup>,
     pub key_value: Vec<(String, String)>,
 }
@@ -987,6 +1226,38 @@ fn stat(bytes: Option<&[u8]>, kind: &FieldKind) -> Option<f64> {
         (FieldKind::I64, 8) => i64::from_le_bytes(b.try_into().ok()?) as f64,
         _ => return None,
     })
+}
+
+fn raw_stat(bytes: Option<&[u8]>, physical: i32) -> Option<f64> {
+    let kind = match physical {
+        T_FLOAT => FieldKind::F32,
+        T_DOUBLE => FieldKind::F64,
+        T_INT32 => FieldKind::I32,
+        T_INT64 => FieldKind::I64,
+        _ => return None,
+    };
+    stat(bytes, &kind)
+}
+
+fn raw_chunk(meta: &Fields<'_>, physical: i32) -> RawChunk {
+    let stats = meta.strukt(12);
+    let (min, max) = match stats {
+        Some(s) => (
+            raw_stat(s.binary(6).or_else(|| s.binary(2)), physical),
+            raw_stat(s.binary(5).or_else(|| s.binary(1)), physical),
+        ),
+        None => (None, None),
+    };
+    RawChunk {
+        codec: meta.int(4).unwrap_or(0),
+        num_values: meta.int(5).unwrap_or(0).max(0) as usize,
+        data_page: meta.int(9).unwrap_or(0).max(0) as usize,
+        dictionary_page: meta.int(11).map(|v| v.max(0) as usize),
+        min,
+        max,
+        null_count: stats.and_then(|s| s.int(3)).map(|v| v.max(0) as u64),
+        size: meta.int(7).unwrap_or(0).max(0) as usize,
+    }
 }
 
 /// The schema type of a leaf, or why it is not readable.
@@ -1139,8 +1410,9 @@ fn read_chunk(
 }
 
 /// Parses the footer of a Parquet file and the page headers of its chunks; see the [module
-/// documentation](self). Fails only when the file itself is malformed or nested (columns
-/// inside structs or lists).
+/// documentation](self). Fails only when the file itself is malformed. Columns inside
+/// structs are fields named by their dotted path (`geometry.x`); columns inside lists are
+/// [`FieldKind::Other`] here and read by [`read_geometry`].
 pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
     let n = buf.len();
     if n < 12 || &buf[..4] != MAGIC || &buf[n - 4..] != MAGIC {
@@ -1163,14 +1435,52 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
     if schema.is_empty() {
         return Err(err("Parquet schema is empty"));
     }
-    let mut fields = Vec::with_capacity(schema.len() - 1);
-    let mut optional = Vec::with_capacity(schema.len() - 1);
+    // Flatten the schema tree (depth first, each group followed by its children) into its
+    // leaves, tracking definition and repetition levels down each path.
+    let mut fields = Vec::new();
+    let mut optional = Vec::new();
+    let mut leaves = Vec::new();
+    let mut stack: Vec<(usize, Leaf)> = vec![(
+        schema[0].int(5).unwrap_or(0).max(0) as usize,
+        Leaf::default(),
+    )];
     for e in &schema[1..] {
-        if e.int(5).unwrap_or(0) > 0 {
-            return Err(err("nested Parquet columns are not supported"));
+        while stack.last().is_some_and(|(left, _)| *left == 0) {
+            stack.pop();
         }
-        fields.push((e.string(4).unwrap_or_default(), leaf_kind(e)));
-        optional.push(e.int(3) == Some(OPTIONAL as i64));
+        let Some((left, parent)) = stack.last_mut() else {
+            return Err(err("Parquet schema has more elements than its groups hold"));
+        };
+        *left -= 1;
+        let mut leaf = parent.clone();
+        leaf.path.push(e.string(4).unwrap_or_default());
+        match e.int(3).map(|r| r as i32) {
+            Some(OPTIONAL) => leaf.max_def += 1,
+            Some(REPEATED) => {
+                let present = leaf.max_def;
+                leaf.max_def += 1;
+                leaf.max_rep += 1;
+                leaf.lists.push((present, leaf.max_def));
+            }
+            _ => {}
+        }
+        if stack.len() > MAX_DEPTH {
+            return Err(err("Parquet schema is nested too deeply"));
+        }
+        let children = e.int(5).unwrap_or(0).max(0) as usize;
+        if children > 0 {
+            stack.push((children, leaf));
+            continue;
+        }
+        leaf.physical = e.int(1).unwrap_or(-1) as i32;
+        let kind = if leaf.max_rep > 0 {
+            FieldKind::Other("a list column; read it as geometry".into())
+        } else {
+            leaf_kind(e)
+        };
+        fields.push((leaf.path.join("."), kind));
+        optional.push(leaf.max_def > 0);
+        leaves.push(leaf);
     }
     let mut row_groups = Vec::new();
     let mut first_row = 0usize;
@@ -1184,11 +1494,18 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
             return Err(err("row group has the wrong number of columns"));
         }
         let mut chunks = Vec::with_capacity(cols.len());
-        for ((c, (name, kind)), &optional) in cols.iter().zip(fields.iter_mut()).zip(&optional) {
+        let mut raw = Vec::with_capacity(cols.len());
+        for (((c, (name, kind)), &optional), leaf) in cols
+            .iter()
+            .zip(fields.iter_mut())
+            .zip(&optional)
+            .zip(&leaves)
+        {
             let meta = match c {
                 Value::Struct(f) => f.strukt(3),
                 _ => None,
             };
+            raw.push(meta.map_or_else(RawChunk::default, |m| raw_chunk(m, leaf.physical)));
             let chunk = match (&kind, meta) {
                 (FieldKind::Other(_), _) => Chunk::default(),
                 (_, None) => {
@@ -1213,6 +1530,7 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
             num_rows: rows,
             first_row,
             chunks,
+            raw,
         });
         first_row = first_row
             .checked_add(rows)
@@ -1221,20 +1539,29 @@ pub fn read_layout(buf: &[u8]) -> Result<Layout, Error> {
     if first_row != num_rows {
         return Err(err("row groups do not add up to the file's rows"));
     }
-    let key_value = meta
-        .list(5)
+    Ok(Layout {
+        num_rows,
+        fields,
+        leaves,
+        row_groups,
+        key_value: key_value_of(&meta),
+    })
+}
+
+fn key_value_of(meta: &Fields<'_>) -> Vec<(String, String)> {
+    meta.list(5)
         .iter()
         .filter_map(|v| match v {
             Value::Struct(f) => Some((f.string(1)?, f.string(2).unwrap_or_default())),
             _ => None,
         })
-        .collect();
-    Ok(Layout {
-        num_rows,
-        fields,
-        row_groups,
-        key_value,
-    })
+        .collect()
+}
+
+/// The key-value metadata of a Parquet footer (the thrift `FileMetaData` between the data
+/// and the footer length), without reading the chunks it describes.
+pub fn read_key_value(footer: &[u8]) -> Result<Vec<(String, String)>, Error> {
+    Ok(key_value_of(&parse_struct(footer)?.0))
 }
 
 /// The codes of a dictionary-encoded chunk ([`FieldKind::Dictionary`]) into `out`, with -1
@@ -1283,6 +1610,406 @@ pub fn read_codes(buf: &[u8], chunk: &Chunk, out: &mut [i32]) -> Result<(), Erro
         *slot = it.next().unwrap_or(-1);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Geometry.
+// ---------------------------------------------------------------------------
+
+/// One data page of a chunk: its levels (hybrid-encoded) and values.
+struct Page<'a> {
+    n: usize,
+    rep: &'a [u8],
+    def: &'a [u8],
+    values: &'a [u8],
+}
+
+/// The data pages of an uncompressed chunk with PLAIN values (version 1 or 2 pages, any
+/// number).
+fn pages<'a>(
+    buf: &'a [u8],
+    raw: &RawChunk,
+    leaf: &Leaf,
+    name: &str,
+) -> Result<Vec<Page<'a>>, Error> {
+    let unreadable = |why: &str| {
+        err(format!(
+            "geometry column {name:?} is not readable here: {why}. Write it with \
+             datashader_rs.write_geoparquet, or without compression and dictionary encoding \
+             (pyarrow: compression='none', use_dictionary=False), or read it with pyarrow"
+        ))
+    };
+    if raw.codec != 0 {
+        return Err(unreadable("it is compressed"));
+    }
+    if raw.dictionary_page.is_some() {
+        return Err(unreadable("it is dictionary-encoded"));
+    }
+    let mut out = Vec::new();
+    let mut at = raw.data_page;
+    let mut seen = 0usize;
+    while seen < raw.num_values {
+        let (h, len) = parse_struct(buf.get(at..).ok_or_else(|| err("page out of bounds"))?)?;
+        let body = at + len;
+        let size = usize::try_from(h.int(3).unwrap_or(-1)).map_err(|_| err("bad page size"))?;
+        let end = body
+            .checked_add(size)
+            .filter(|&e| e <= buf.len())
+            .ok_or_else(|| err("page out of bounds"))?;
+        let (n, rep, def, values_at) = match h.int(1).map(|t| t as i32) {
+            Some(PAGE_DATA) => {
+                let dh = h
+                    .strukt(5)
+                    .ok_or_else(|| err("data page without its header"))?;
+                if dh.int(2).map(|e| e as i32) != Some(ENC_PLAIN) {
+                    return Err(unreadable("its values are not PLAIN-encoded"));
+                }
+                let n = usize::try_from(dh.int(1).unwrap_or(-1))
+                    .map_err(|_| err("bad page value count"))?;
+                // Version 1: each level section is its length (4 bytes) and the levels.
+                let mut p = body;
+                let mut levels = |present: bool| -> Result<&'a [u8], Error> {
+                    if !present {
+                        return Ok(&[]);
+                    }
+                    let l = buf
+                        .get(p..p + 4)
+                        .filter(|_| p + 4 <= end)
+                        .ok_or_else(|| err("levels run past the page"))?;
+                    let l = u32::from_le_bytes(l.try_into().unwrap()) as usize;
+                    let s = p + 4;
+                    let e = s
+                        .checked_add(l)
+                        .filter(|&e| e <= end)
+                        .ok_or_else(|| err("levels run past the page"))?;
+                    p = e;
+                    Ok(&buf[s..e])
+                };
+                let rep = levels(leaf.max_rep > 0)?;
+                let def = levels(leaf.max_def > 0)?;
+                (n, rep, def, p)
+            }
+            Some(PAGE_DATA_V2) => {
+                let dh = h
+                    .strukt(8)
+                    .ok_or_else(|| err("data page without its header"))?;
+                if dh.int(4).map(|e| e as i32) != Some(ENC_PLAIN) {
+                    return Err(unreadable("its values are not PLAIN-encoded"));
+                }
+                let n = usize::try_from(dh.int(1).unwrap_or(-1))
+                    .map_err(|_| err("bad page value count"))?;
+                // Version 2: the level lengths are in the header, the levels unprefixed.
+                let len = |id| {
+                    usize::try_from(dh.int(id).unwrap_or(0)).map_err(|_| err("bad level length"))
+                };
+                let (dl, rl) = (len(5)?, len(6)?);
+                let r_end = body.checked_add(rl).filter(|&e| e <= end);
+                let d_end = r_end.and_then(|r| r.checked_add(dl)).filter(|&e| e <= end);
+                let (Some(r_end), Some(d_end)) = (r_end, d_end) else {
+                    return Err(err("levels run past the page"));
+                };
+                (n, &buf[body..r_end], &buf[r_end..d_end], d_end)
+            }
+            Some(PAGE_DICTIONARY) => return Err(unreadable("it is dictionary-encoded")),
+            _ => return Err(unreadable("it has a page type this reader does not know")),
+        };
+        out.push(Page {
+            n,
+            rep,
+            def,
+            values: &buf[values_at..end],
+        });
+        seen = seen
+            .checked_add(n)
+            .ok_or_else(|| err("page value count overflow"))?;
+        at = end;
+    }
+    if seen != raw.num_values {
+        return Err(err("pages hold more values than their chunk"));
+    }
+    Ok(out)
+}
+
+fn levels_of(bytes: &[u8], max: u16, n: usize) -> Result<Vec<u16>, Error> {
+    if max == 0 {
+        return Ok(vec![0; n]);
+    }
+    let mut out = Vec::with_capacity(n);
+    decode_hybrid(bytes, bit_width(max as usize + 1), n, |v| {
+        out.push(v as u16)
+    })?;
+    if out.iter().any(|&v| v > max) {
+        return Err(err("level above its maximum"));
+    }
+    Ok(out)
+}
+
+/// Offsets per list level (outermost first), row validity and the number of values.
+type LevelOffsets = (Vec<Vec<i64>>, Vec<bool>, usize);
+
+/// GeoArrow offsets (outermost first) and row validity from repetition and definition
+/// levels, and the number of values (entries at the full definition level).
+fn level_offsets(rep: &[u16], def: &[u16], leaf: &Leaf) -> Result<LevelOffsets, Error> {
+    let depth = leaf.lists.len();
+    let mut starts: Vec<Vec<i64>> = vec![Vec::new(); depth];
+    let mut counts = vec![0i64; depth];
+    let mut valid = Vec::new();
+    let mut values = 0usize;
+    let row_present = leaf.lists.first().map_or(leaf.max_def, |l| l.0);
+    for (&r, &d) in rep.iter().zip(def) {
+        let r = r as usize;
+        if r == 0 {
+            valid.push(d >= row_present);
+        } else if valid.is_empty() || r > depth {
+            return Err(err("repetition levels do not start a row"));
+        }
+        for k in r..depth {
+            if k == 0 || d >= leaf.lists[k - 1].1 {
+                starts[k].push(counts[k]);
+            } else {
+                break;
+            }
+        }
+        let first = r.saturating_sub(1);
+        for (count, list) in counts[first..].iter_mut().zip(&leaf.lists[first..]) {
+            if d < list.1 {
+                break;
+            }
+            *count += 1;
+        }
+        if d == leaf.max_def {
+            values += 1;
+        } else if depth > 0 && d >= leaf.lists[depth - 1].1 {
+            return Err(err("null coordinates inside a geometry are not supported"));
+        }
+    }
+    for (s, &c) in starts.iter_mut().zip(&counts) {
+        s.push(c);
+    }
+    Ok((starts, valid, values))
+}
+
+/// Borrows aligned little-endian float64 values, copies them otherwise.
+fn f64_values(raw: &[u8]) -> Cow<'_, [f64]> {
+    // SAFETY: f64 is valid for every bit pattern; reinterpreted only when aligned on a
+    // little-endian target.
+    let (head, body, tail) = unsafe { raw.align_to::<f64>() };
+    if head.is_empty() && tail.is_empty() && cfg!(target_endian = "little") {
+        return Cow::Borrowed(body);
+    }
+    Cow::Owned(
+        raw.chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .collect(),
+    )
+}
+
+/// The leaves of geometry column `name`: its WKB leaf, or its `x` and `y` leaves.
+fn geometry_leaves(layout: &Layout, name: &str) -> Vec<usize> {
+    layout
+        .leaves
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.path.first().map(String::as_str) == Some(name))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Whether [`read_geometry`] can read column `name` in every row group, from the chunk
+/// metadata and page headers alone; the error says why not.
+pub fn check_geometry(buf: &[u8], layout: &Layout, name: &str) -> Result<(), Error> {
+    for f in geometry_leaves(layout, name) {
+        for rg in &layout.row_groups {
+            pages(buf, &rg.raw[f], &layout.leaves[f], name)?;
+        }
+    }
+    Ok(())
+}
+
+/// The geometry of GeoParquet column `column` in row groups `groups`, in order: native
+/// encodings with their `x` and `y` values borrowed from `buf` when they are one aligned page
+/// of one group without nulls (offsets are decoded from the levels), WKB decoded once.
+/// Readable chunks are uncompressed, not dictionary-encoded, with PLAIN values in version 1
+/// or 2 data pages, as [`Writer`] writes them; others fail with the reason.
+pub fn read_geometry<'a>(
+    buf: &'a [u8],
+    layout: &Layout,
+    column: &crate::geoarrow::GeoColumn,
+    groups: &[usize],
+    parallel: bool,
+) -> Result<GeometryColumn<'a>, Error> {
+    use crate::geoarrow::{decode_wkb_as, Encoding};
+    let name = column.name.as_str();
+    let coordinates = column.coordinates.clone()?;
+    let leaves = geometry_leaves(layout, name);
+    for &g in groups {
+        if g >= layout.row_groups.len() {
+            return Err(err(format!("no row group {g}")));
+        }
+    }
+    let kind = match column.encoding {
+        Encoding::Wkb => {
+            let &[f] = leaves.as_slice() else {
+                return Err(err(format!(
+                    "WKB column {name:?} must be one binary column"
+                )));
+            };
+            let leaf = &layout.leaves[f];
+            if leaf.physical != T_BYTE_ARRAY || leaf.max_rep > 0 {
+                return Err(err(format!(
+                    "WKB column {name:?} must be one binary column"
+                )));
+            }
+            let mut blobs: Vec<Option<&'a [u8]>> = Vec::new();
+            let mut expected = 0usize;
+            for &g in groups {
+                let rg = &layout.row_groups[g];
+                for page in pages(buf, &rg.raw[f], leaf, name)? {
+                    let def = levels_of(page.def, leaf.max_def, page.n)?;
+                    let mut at = 0usize;
+                    for d in def {
+                        if d < leaf.max_def {
+                            blobs.push(None);
+                            continue;
+                        }
+                        let l = page
+                            .values
+                            .get(at..at + 4)
+                            .ok_or_else(|| err("truncated binary value"))?;
+                        let l = u32::from_le_bytes(l.try_into().unwrap()) as usize;
+                        let v = page
+                            .values
+                            .get(at + 4..at + 4 + l)
+                            .ok_or_else(|| err("truncated binary value"))?;
+                        blobs.push(Some(v));
+                        at += 4 + l;
+                    }
+                }
+                expected += rg.num_rows;
+                if blobs.len() != expected {
+                    return Err(err("binary column does not hold one value per row"));
+                }
+            }
+            let column_type = column.geometry_type()?;
+            let decoded = decode_wkb_as(blobs.len(), |i| blobs[i], parallel, column_type)?;
+            return Ok(GeometryColumn::from_buffers(decoded, coordinates));
+        }
+        Encoding::Native(kind) => kind,
+    };
+    let find = |leaf: &str| {
+        leaves
+            .iter()
+            .copied()
+            .find(|&i| layout.leaves[i].path.last().map(String::as_str) == Some(leaf))
+            .ok_or_else(|| {
+                err(format!(
+                    "native geometry column {name:?} has no {leaf} values"
+                ))
+            })
+    };
+    let (fx, fy) = (find("x")?, find("y")?);
+    let leaf = &layout.leaves[fx];
+    if leaf.lists.len() != kind.levels() || layout.leaves[fy].lists != leaf.lists {
+        return Err(err(format!(
+            "native {} column {name:?} needs {} list levels",
+            kind.name(),
+            kind.levels()
+        )));
+    }
+    if leaf.physical != T_DOUBLE || layout.leaves[fy].physical != T_DOUBLE {
+        return Err(err(format!("coordinates of {name:?} must be float64")));
+    }
+    let mut out_offsets: Vec<Vec<i64>> = vec![vec![0]; kind.levels()];
+    let mut valid = Vec::new();
+    let mut xs: Vec<Cow<'a, [f64]>> = Vec::new();
+    let mut ys: Vec<Cow<'a, [f64]>> = Vec::new();
+    for &g in groups {
+        let rg = &layout.row_groups[g];
+        let px = pages(buf, &rg.raw[fx], leaf, name)?;
+        let py = pages(buf, &rg.raw[fy], &layout.leaves[fy], name)?;
+        let mut rep = Vec::new();
+        let mut def = Vec::new();
+        let mut present_x: Vec<Cow<'a, [f64]>> = Vec::new();
+        for p in &px {
+            let r = levels_of(p.rep, leaf.max_rep, p.n)?;
+            let d = levels_of(p.def, leaf.max_def, p.n)?;
+            let m = d.iter().filter(|&&v| v == leaf.max_def).count();
+            present_x.push(f64_values(
+                p.values
+                    .get(..m * 8)
+                    .ok_or_else(|| err("page is shorter than its values"))?,
+            ));
+            rep.extend(r);
+            def.extend(d);
+        }
+        let mut present_y = Vec::new();
+        let leaf_y = &layout.leaves[fy];
+        for p in &py {
+            let d = levels_of(p.def, leaf_y.max_def, p.n)?;
+            let m = d.iter().filter(|&&v| v == leaf_y.max_def).count();
+            present_y.push(f64_values(
+                p.values
+                    .get(..m * 8)
+                    .ok_or_else(|| err("page is shorter than its values"))?,
+            ));
+        }
+        let (offsets, v, values) = if kind.levels() == 0 {
+            let v: Vec<bool> = def.iter().map(|&d| d == leaf.max_def).collect();
+            let n = v.iter().filter(|&&b| b).count();
+            (Vec::new(), v, n)
+        } else {
+            level_offsets(&rep, &def, leaf)?
+        };
+        if v.len() != rg.num_rows {
+            return Err(err("geometry levels do not hold one entry per row"));
+        }
+        let got_x: usize = present_x.iter().map(|c| c.len()).sum();
+        let got_y: usize = present_y.iter().map(|c| c.len()).sum();
+        if got_x != values || got_y != values {
+            return Err(err("x and y of a geometry hold different vertices"));
+        }
+        // Offsets, outermost first in the levels, are appended innermost first and rebased.
+        for (l, o) in offsets.into_iter().rev().enumerate() {
+            let base = *out_offsets[l].last().unwrap();
+            out_offsets[l].extend(o[1..].iter().map(|&i| i + base));
+        }
+        if kind.levels() == 0 && v.iter().any(|&b| !b) {
+            // Null points are NaN rows.
+            let scatter = |parts: Vec<Cow<'a, [f64]>>| {
+                let mut it = parts.iter().flat_map(|c| c.iter().copied());
+                Cow::Owned(
+                    v.iter()
+                        .map(|&b| if b { it.next().unwrap() } else { f64::NAN })
+                        .collect(),
+                )
+            };
+            xs.push(scatter(present_x));
+            ys.push(scatter(present_y));
+        } else {
+            xs.extend(present_x);
+            ys.extend(present_y);
+        }
+        valid.extend(v);
+    }
+    let join = |mut parts: Vec<Cow<'a, [f64]>>| -> Cow<'a, [f64]> {
+        match parts.len() {
+            0 => Cow::Owned(Vec::new()),
+            1 => parts.pop().unwrap(),
+            _ => Cow::Owned(parts.iter().flat_map(|c| c.iter().copied()).collect()),
+        }
+    };
+    Ok(GeometryColumn {
+        geometry_type: kind,
+        coordinates,
+        x: join(xs),
+        y: join(ys),
+        interleaved: false,
+        offsets: out_offsets
+            .into_iter()
+            .map(|o| OffsetBuffer::I64(Cow::Owned(o)))
+            .collect(),
+        valid: valid.iter().any(|&b| !b).then_some(valid),
+    })
 }
 
 #[cfg(test)]
@@ -1535,5 +2262,167 @@ mod tests {
             "expected FieldKind::Other for overflowing num_values, got {:?}",
             layout.fields[0].1
         );
+    }
+
+    #[test]
+    fn native_geometry_round_trips() {
+        use crate::geoarrow::{Coordinates, Encoding, GeoColumn, GeometryType as G};
+        // Two row groups of each type, with empty geometries at the edges of lists.
+        type Case = (G, Vec<Vec<Vec<i64>>>, usize);
+        let cases: Vec<Case> = vec![
+            (G::Point, vec![vec![], vec![]], 6),
+            (
+                G::LineString,
+                vec![vec![vec![0, 2, 2, 5]], vec![vec![0, 0, 1]]],
+                6,
+            ),
+            (
+                G::MultiPoint,
+                vec![vec![vec![0, 0, 3]], vec![vec![0, 1]]],
+                4,
+            ),
+            (
+                G::Polygon,
+                vec![
+                    vec![vec![0, 3, 5], vec![0, 0, 2, 2]],
+                    vec![vec![0, 4], vec![0, 1]],
+                ],
+                9,
+            ),
+            (
+                G::MultiLineString,
+                vec![
+                    vec![vec![0, 2, 2], vec![0, 2]],
+                    vec![vec![0], vec![0, 0, 0]],
+                ],
+                2,
+            ),
+            (
+                G::MultiPolygon,
+                vec![
+                    vec![vec![0, 3, 4, 4], vec![0, 2, 3], vec![0, 0, 2]],
+                    vec![vec![0, 1], vec![0, 0, 1], vec![0, 2]],
+                ],
+                5,
+            ),
+        ];
+        for (kind, groups, total) in cases {
+            let mut w = Writer::new(
+                Vec::new(),
+                vec![
+                    ("geometry".into(), FieldType::Geometry(kind)),
+                    ("v".into(), FieldType::F64),
+                ],
+                vec![],
+            )
+            .unwrap();
+            let xs: Vec<f64> = (0..total).map(|i| i as f64 * 1.5).collect();
+            let ys: Vec<f64> = (0..total).map(|i| -(i as f64)).collect();
+            let mut at = 0;
+            let mut want: Vec<Vec<i64>> = vec![vec![0]; kind.levels()];
+            for offsets in &groups {
+                let nv = match offsets.first() {
+                    Some(o) => *o.last().unwrap() as usize,
+                    None => 3,
+                };
+                let refs: Vec<&[i64]> = offsets.iter().map(|o| o.as_slice()).collect();
+                let rows = refs.last().map_or(nv, |o| o.len() - 1);
+                let v = vec![1.0; rows];
+                w.write_row_group(&[
+                    ColumnData::Geometry {
+                        x: &xs[at..at + nv],
+                        y: &ys[at..at + nv],
+                        offsets: &refs,
+                    },
+                    ColumnData::F64(&v),
+                ])
+                .unwrap();
+                for (l, o) in offsets.iter().enumerate() {
+                    let base = *want[l].last().unwrap();
+                    want[l].extend(o.iter().skip(1).map(|i| i + base));
+                }
+                at += nv;
+            }
+            let buf = w.finish().unwrap();
+            let layout = read_layout(&buf).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            let column = GeoColumn {
+                name: "geometry".into(),
+                encoding: Encoding::Native(kind),
+                geometry_types: vec![],
+                coordinates: Ok(Coordinates::Cartesian),
+                bbox: None,
+                covering: None,
+            };
+            let got = read_geometry(&buf, &layout, &column, &[0, 1], false).unwrap();
+            assert_eq!(got.x.as_ref(), &xs[..], "{kind:?}");
+            assert_eq!(got.y.as_ref(), &ys[..], "{kind:?}");
+            let offsets: Vec<Vec<i64>> = got
+                .offsets
+                .iter()
+                .map(|o| match o {
+                    OffsetBuffer::I64(v) => v.to_vec(),
+                    OffsetBuffer::I32(v) => v.iter().map(|&i| i as i64).collect(),
+                })
+                .collect();
+            assert_eq!(offsets, want, "{kind:?}");
+            assert_eq!(got.valid, None);
+            // One row group's values are views on the file, aligned by the writer.
+            let one = read_geometry(&buf, &layout, &column, &[0], false).unwrap();
+            assert!(matches!(one.x, Cow::Borrowed(_)), "{kind:?}");
+            // x and y statistics bound the vertices of each group.
+            let xi = layout
+                .fields
+                .iter()
+                .position(|(n, _)| n.ends_with(".x"))
+                .unwrap();
+            let r = &layout.row_groups[0].raw[xi];
+            if r.num_values > 0 && kind != G::MultiLineString {
+                assert_eq!(r.min, Some(0.0), "{kind:?}");
+            }
+            if kind == G::Point {
+                assert_eq!(layout.fields[0].0, "geometry.x");
+                assert_eq!(layout.fields[0].1, FieldKind::F64);
+            }
+        }
+    }
+
+    #[test]
+    fn check_geometry_looks_at_every_row_group() {
+        use crate::geoarrow::GeometryType as G;
+        let mut w = Writer::new(
+            Vec::new(),
+            vec![("geometry".into(), FieldType::Geometry(G::Point))],
+            vec![],
+        )
+        .unwrap();
+        let (xs, ys) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
+        w.write_row_group(&[ColumnData::Geometry {
+            x: &xs[..1],
+            y: &ys[..1],
+            offsets: &[],
+        }])
+        .unwrap();
+        w.write_row_group(&[ColumnData::Geometry {
+            x: &xs[1..],
+            y: &ys[1..],
+            offsets: &[],
+        }])
+        .unwrap();
+        let buf = w.finish().unwrap();
+        let mut layout = read_layout(&buf).unwrap();
+        check_geometry(&buf, &layout, "geometry").unwrap();
+        // A later row group that the reader cannot read fails the check, not only its read.
+        let x = layout
+            .fields
+            .iter()
+            .position(|(n, _)| n == "geometry.x")
+            .unwrap();
+        layout.row_groups[1].raw[x].codec = 1;
+        let e = check_geometry(&buf, &layout, "geometry").unwrap_err();
+        assert!(e.to_string().contains("compressed"), "{e}");
+        layout.row_groups[1].raw[x].codec = 0;
+        layout.row_groups[1].raw[x].dictionary_page = Some(0);
+        let e = check_geometry(&buf, &layout, "geometry").unwrap_err();
+        assert!(e.to_string().contains("dictionary"), "{e}");
     }
 }

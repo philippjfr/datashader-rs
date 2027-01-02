@@ -9,6 +9,7 @@ mod shade;
 
 mod columns;
 mod downsample;
+mod geoarrow;
 mod geometry;
 mod hilbert;
 mod index;
@@ -373,6 +374,7 @@ fn auto_strategy(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lines::_lines, m)?)?;
     m.add_function(wrap_pyfunction!(geometry::_geometry, m)?)?;
+    geoarrow::register(m)?;
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;
@@ -386,6 +388,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(query::query, m)?)?;
     m.add_function(wrap_pyfunction!(columns::_ipc_layout, m)?)?;
     m.add_function(wrap_pyfunction!(parquet::_parquet_layout, m)?)?;
+    m.add_function(wrap_pyfunction!(parquet::_parquet_key_value, m)?)?;
     m.add_function(wrap_pyfunction!(parquet::_parquet_codes, m)?)?;
     m.add_function(wrap_pyfunction!(parquet::_parquet_floats, m)?)?;
     m.add_class::<parquet::ParquetWriter>()?;

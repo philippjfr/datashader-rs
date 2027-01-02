@@ -112,6 +112,11 @@ pub(crate) fn _ipc_layout<'py>(
         let f = PyDict::new(py);
         f.set_item("name", &field.name)?;
         f.set_item("type", field.data_type.name())?;
+        let meta = PyDict::new(py);
+        for (k, v) in &field.metadata {
+            meta.set_item(k, v)?;
+        }
+        f.set_item("metadata", meta)?;
         match &field.dictionary {
             Some(d) => {
                 f.set_item("index", d.index.name())?;

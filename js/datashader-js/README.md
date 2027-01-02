@@ -66,6 +66,18 @@ gpuAgg.destroy();
 
 - Longitude and latitude: `upload(lng, lat, values, {coordinates: 'lnglat'})` (or `uploadArrow`) projects them to Web Mercator metres once, with datashader's `lnglat_to_meters` formula in float64, and keeps them precise enough for street-level zooms on every backend (float64 on the CPU, WASM and worker backends, float32 offsets with their residuals on WebGPU). `coordinates: 'mercator'` takes metres. Ranges are metres, or degrees with `new Canvas({rangeCoordinates: 'lnglat', ...})`. `projectLngLat`, `projectRanges`, `lngLatToMeters` and `metersToLngLat` are exported; `DatashaderLayer` uses the same projection.
 
+### GeoArrow and WKB
+
+`uploadArrow` and `DatashaderLayer` read points from a [GeoArrow](https://geoarrow.org) geometry column, in Arrow IPC bytes, an `ArrowTable` from `readArrow` or an apache-arrow JS `Table` (used as it is, with no apache-arrow dependency here): `geoarrow.point` with separate (struct) or interleaved coordinates, or `geoarrow.wkb` holding points. Give `x` and `y` as before, or leave them out to use the column named by `geometry` (by default the table's first GeoArrow column):
+
+```js
+const pts = await uploadArrow(await (await fetch('places.arrows')).arrayBuffer(), { values: 'population' });
+```
+
+The column's CRS decides `coordinates`: EPSG:4326 or OGC:CRS84 are longitude and latitude (`'lnglat'`), EPSG:3857 is Web Mercator (`'mercator'`) and no CRS is `'cartesian'`. Other CRSs throw "unsupported CRS ..."; reproject those first, or pass `coordinates` yourself, which always wins over the CRS. Null and empty points are dropped like NaN. datashader-js aggregates points only: a column of lines, polygons or multipoints throws, and those aggregate with datashader_rs in Python. Single-batch struct coordinates are read in place; interleaved or multi-batch columns are copied once.
+
+`table.geometryColumns()`, `table.metadata(name)` and `table.geometry(name)` give the GeoArrow columns, a field's metadata and any GeoArrow column decoded to `{type, x, y, offsets, valid, coordinates, crs}` (lines and polygons included), `asArrowTable(table)` wraps an apache-arrow `Table` in the same methods, `decodeWkb(blobs)` decodes WKB (ISO or EWKB, either byte order) and `crsCoordinates(crs, 'geoparquet' | 'geoarrow')` applies the CRS rules to a CRS taken from GeoParquet or GeoArrow metadata.
+
 The generated declarations (`src/*.d.ts`) document every option.
 
 ### Zoomable histograms
@@ -180,7 +192,9 @@ new Deck({
 });
 ```
 
-`data` is an object of columns or deck.gl's binary form `{length, attributes: {name: {value}}}` (an interleaved `getPosition` attribute works too); columns are only uploaded again when a different array is passed. `coordinates` says what x and y are: `'lnglat'` (the default, projected to Web Mercator once on upload), `'mercator'` (Web Mercator metres) or `'cartesian'` for an `OrthographicView`. `category` takes integer codes or labels. The shading options have the names and defaults of datashader-bokeh's `DatashaderRenderer`: `agg`, `how`, `cmap`, `color_key`, `shading`, `lightness`, `alpha`, `min_alpha`, `spread`, `dynspread` (on by default), `threshold`, `max_px` and `background`, plus `backend` and `max_client_bytes`. A style change shades the same aggregate again without aggregating.
+`data` is an object of columns or deck.gl's binary form `{length, attributes: {name: {value}}}` (an interleaved `getPosition` attribute works too); columns are only uploaded again when a different array is passed. `coordinates` says what x and y are: `'lnglat'` (the default for columns, projected to Web Mercator once on upload), `'mercator'` (Web Mercator metres) or `'cartesian'` for an `OrthographicView`. `category` takes integer codes or labels. The shading options have the names and defaults of datashader-bokeh's `DatashaderRenderer`: `agg`, `how`, `cmap`, `color_key`, `shading`, `lightness`, `alpha`, `min_alpha`, `spread`, `dynspread` (on by default), `threshold`, `max_px` and `background`, plus `backend` and `max_client_bytes`. A style change shades the same aggregate again without aggregating.
+
+`data` can also be a GeoArrow table (Arrow IPC bytes, an `ArrowTable` or an apache-arrow `Table`): the points come from its `geometry` column (by default the first GeoArrow column, see [GeoArrow and WKB](#geoarrow-and-wkb)) and `values`, `category` and `time` name its columns. `coordinates` defaults to null, which means the geometry column's CRS for a table and `'lnglat'` for plain columns; a value you pass wins over the CRS.
 
 `time` names a column of times (a `BigInt64Array`, or numbers or `Date`s in `timeUnit`, default `'ms'`) and `timeWindow` (`[start, end]` or `{start, end, unit}`, null for every row) draws only the points in that half-open window. A new window re-aggregates the resident points without uploading them; with an `aggregateSource` the requests carry `time_window` and `time_unit`.
 
