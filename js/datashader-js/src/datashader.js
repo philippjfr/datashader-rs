@@ -78,6 +78,11 @@ export { CAPABILITIES_VERSION, capabilities, measureBandwidth } from './capabili
 /** @typedef {import('./capabilities.js').BandwidthEstimate} BandwidthEstimate */
 export { Selection, evaluateQuery, select } from './selection.js';
 export { LABEL_DEFAULTS, labelAnchors, labelParents, placeLabels } from './labels.js';
+export { ZONAL_REDUCTIONS, Zones, decodeZonal, uploadZones, zonalColors } from './zonal.js';
+/** @typedef {import('./zonal.js').ZonalReduction} ZonalReduction */
+/** @typedef {import('./zonal.js').ZoneBuffers} ZoneBuffers */
+/** @typedef {import('./zonal.js').ZoneOptions} ZoneOptions */
+/** @typedef {import('./zonal.js').ZonalOptions} ZonalOptions */
 /** @typedef {import('./labels.js').LabelAnchor} LabelAnchor */
 /** @typedef {import('./labels.js').LabelBox} LabelBox */
 /** @typedef {import('./labels.js').PlacedLabel} PlacedLabel */

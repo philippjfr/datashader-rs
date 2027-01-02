@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Synthetic trips per district: ZonalLayer on MapLibre</title>
+  <!--
+    A choropleth straight from points: a week of synthetic trips (generated in this page, no
+    real data) counted per district, districts being Voronoi cells of random seeds over Berlin.
+    Each district is coloured by the trips inside it that started in the time window, computed
+    exactly on datashader-wasm whenever the window moves. Build the bundle first, then serve the
+    repository root:
+      cd js/datashader-js && npm run build
+      python -m http.server 8000            (open /examples/zonal/index.html)
+    ?ds=<url> loads another bundle, ?n=<points> sets the number of trips (default 1e6),
+    ?zones=<count> the number of districts (default 150).
+  -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/deck.gl@9.4.2/dist.min.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; background: #0b0d12; color: #e6e9ef; }
+    #map { position: absolute; inset: 0 0 64px 0; }
+    #panel {
+      position: absolute; top: 10px; left: 10px; z-index: 1; padding: 10px 12px; width: 280px;
+      background: rgba(14, 16, 22, 0.88); border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+    }
+    #panel h1 { font-size: 14px; margin: 0 0 6px; }
+    .row { display: flex; gap: 6px; margin: 8px 0; align-items: center; }
+    select, button { font: inherit; background: #1d2230; color: #e6e9ef; border: 1px solid #343b4f; border-radius: 4px; padding: 3px 8px; }
+    button[aria-pressed="true"] { background: #4c8bf5; border-color: #4c8bf5; }
+    #status, .hint { color: #8a94a6; white-space: pre-line; }
+    #timeline {
+      position: absolute; left: 0; right: 0; bottom: 0; height: 64px; display: flex; gap: 10px;
+      align-items: center; padding: 0 16px; box-sizing: border-box; background: #0e1016;
+    }
+    #timeline input[type=range] { flex: 1; }
+    #when { width: 240px; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel">
+    <h1>Synthetic trips per district</h1>
+    <div class="row">
+      <label for="agg">Colour by</label>
+      <select id="agg">
+        <option value="count">Trips</option>
+        <option value="mean">Mean fare</option>
+        <option value="count_cat">Trip type</option>
+      </select>
+    </div>
+    <div class="row">
+      <label><input id="points" type="checkbox"> Show the trips</label>
+    </div>
+    <div class="hint" id="legend"></div>
+    <div id="status">Generating trips...</div>
+  </div>
+  <div id="timeline">
+    <button id="play" aria-pressed="false">Play</button>
+    <select id="width">
+      <option value="1">1 hour</option>
+      <option value="3" selected>3 hours</option>
+      <option value="24">1 day</option>
+      <option value="0">All</option>
+    </select>
+    <input id="start" type="range" min="0" value="8" step="1">
+    <span id="when"></span>
+  </div>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const dsUrl = params.get("ds") ?? "../../js/datashader-js/dist/datashader-deckgl-wasm.min.mjs";
+    const { createZonalLayer, createDatashaderLayer } = await import(new URL(dsUrl, location.href).href);
+    const ZonalLayer = createZonalLayer(deck);
+    const DatashaderLayer = createDatashaderLayer(deck);
+    const status = document.getElementById("status");
+    const N = Number(params.get("n") ?? 1e6);
+    const NZONES = Number(params.get("zones") ?? 150);
+    const HOUR = 3_600_000;
+    const DAYS = 7;
+    const START = Date.UTC(2026, 5, 1);
+    const BOUNDS = [13.08, 52.34, 13.76, 52.68];
+    const TYPES = ["Commute", "Leisure", "Night"];
+    const TYPE_COLORS = ["#4c8bf5", "#3ecf8e", "#f5a623"];
+
+    // A seeded xorshift, so every load draws the same city.
+    let seed = 7;
+    const rand = () => {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      return (seed >>> 0) / 4294967296;
+    };
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
+
+    // Districts: Voronoi cells of random seeds, each the bounding box clipped by the half-planes
+    // closer to its seed than to any other, in a frame where a degree of longitude is as long as
+    // one of latitude.
+    const k = Math.cos((52.5 * Math.PI) / 180);
+    const seeds = Array.from({ length: NZONES }, () => [
+      BOUNDS[0] + rand() * (BOUNDS[2] - BOUNDS[0]), BOUNDS[1] + rand() * (BOUNDS[3] - BOUNDS[1]),
+    ]);
+    function clip(poly, [ax, ay], [bx, by]) {
+      const nx = (bx - ax) * k * k, ny = by - ay;
+      const c = (nx * (ax + bx) + ny * (ay + by)) / 2;
+      const side = ([x, y]) => nx * x + ny * y - c;
+      const out = [];
+      for (let i = 0; i < poly.length; i++) {
+        const p = poly[i], q = poly[(i + 1) % poly.length];
+        const sp = side(p), sq = side(q);
+        if (sp <= 0) out.push(p);
+        if ((sp < 0 && sq > 0) || (sp > 0 && sq < 0)) {
+          const t = sp / (sp - sq);
+          out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+        }
+      }
+      return out;
+    }
+    const [w, s, e, n] = BOUNDS;
+    const districts = {
+      type: "FeatureCollection",
+      features: seeds.map((a, i) => {
+        let cell = [[w, s], [e, s], [e, n], [w, n]];
+        for (const b of seeds) if (b !== a && cell.length > 0) cell = clip(cell, a, b);
+        return {
+          type: "Feature",
+          properties: { name: `District ${i + 1}` },
+          geometry: { type: "Polygon", coordinates: [[...cell, cell[0]]] },
+        };
+      }),
+    };
+
+    // Trips: hotspots whose busy hours differ (offices by day, nightlife at night), plus a
+    // uniform background. Each trip has a start time in the week, a fare and a type.
+    const hotspots = Array.from({ length: 10 }, (_, i) => ({
+      x: 13.25 + rand() * 0.35, y: 52.43 + rand() * 0.17, spread: 0.006 + rand() * 0.02,
+      peak: [8, 13, 18, 23][i % 4], amp: 0.6 + rand() * 0.4, type: i % 4 === 3 ? 2 : i % 2,
+    }));
+    const lon = new Float32Array(N), lat = new Float32Array(N), time = new Float64Array(N);
+    const fare = new Float32Array(N), type = new Uint8Array(N);
+    const weights = new Float64Array(hotspots.length);
+    for (let i = 0; i < N; i++) {
+      const t = START + rand() * DAYS * 24 * HOUR;
+      const hour = ((t - START) / HOUR) % 24;
+      time[i] = Math.floor(t);
+      if (rand() < 0.2) {
+        lon[i] = w + rand() * (e - w);
+        lat[i] = s + rand() * (n - s);
+        type[i] = 1;
+        fare[i] = 8 + rand() * 20;
+        continue;
+      }
+      let total = 0;
+      hotspots.forEach((h, j) => {
+        total += 1 + h.amp * Math.cos((2 * Math.PI * (hour - h.peak)) / 24);
+        weights[j] = total;
+      });
+      const r = rand() * total;
+      let j = 0;
+      while (weights[j] < r) j++;
+      const h = hotspots[j];
+      lon[i] = h.x + (gauss() * h.spread) / k;
+      lat[i] = h.y + gauss() * h.spread;
+      type[i] = h.type;
+      fare[i] = 6 + Math.abs(gauss()) * 12 + (h.type === 2 ? 8 : 0);
+    }
+    const trips = { lon, lat, time, fare, type };
+
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+      center: [13.42, 52.51],
+      zoom: 10.2,
+      attributionControl: { compact: true },
+    });
+    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    await map.once("load");
+    const beforeId = map.getStyle().layers.find((l) => l.type === "symbol")?.id;
+
+    let window_ = null;
+    let agg = "count";
+    let showPoints = false;
+    let lastValues = null;
+    const fmtValue = (v) => (agg === "mean" ? `${v.toFixed(2)} EUR` : Math.round(v).toLocaleString());
+
+    function layers() {
+      const out = [new ZonalLayer({
+        id: "districts",
+        data: districts,
+        points: trips,
+        x: "lon", y: "lat", time: "time",
+        values: "fare",
+        category: "type", categories: TYPES, color_key: TYPE_COLORS,
+        agg,
+        timeWindow: window_,
+        cmap: "fire", how: "eq_hist",
+        opacity: 0.75,
+        lineColor: [255, 255, 255, 60],
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 60],
+        beforeId,
+        onValues: ({ values, ms }) => {
+          lastValues = { values, ms };
+          report();
+        },
+        onError: (error) => {
+          status.textContent = `Error: ${error.message ?? error}`;
+        },
+      })];
+      if (showPoints) {
+        out.push(new DatashaderLayer({
+          id: "trips", data: trips, x: "lon", y: "lat", time: "time", timeWindow: window_,
+          backend: "wasm", cmap: ["#9ad0ff", "#ffffff"], how: "eq_hist", beforeId,
+        }));
+      }
+      return out;
+    }
+
+    const overlay = new deck.MapboxOverlay({
+      interleaved: true,
+      layers: [],
+      getTooltip: ({ object }) => {
+        if (object == null) return null;
+        const name = object.feature?.properties?.name ?? `District ${object.index + 1}`;
+        if (object.value == null) return name;
+        if (object.categories) {
+          const rows = Object.entries(object.categories).map(([t, c]) => `${t}: ${c.toLocaleString()}`).join("<br>");
+          return { html: `<b>${name}</b><br>${rows}` };
+        }
+        return { html: `<b>${name}</b><br>${Number.isNaN(object.value) ? "no trips" : fmtValue(object.value)}` };
+      },
+    });
+    map.addControl(overlay);
+    const redraw = () => overlay.setProps({ layers: layers() });
+
+    function report() {
+      const lines = [`${N.toLocaleString()} trips in ${NZONES} districts`];
+      if (lastValues != null) {
+        const { values, ms } = lastValues;
+        let total = 0;
+        if (agg === "count" || agg === "count_cat") for (const v of values) total += v;
+        if (agg !== "mean") lines.push(`${total.toLocaleString()} trips in the window`);
+        lines.push(`computed in ${ms.toFixed(1)} ms`);
+      }
+      status.textContent = lines.join("\n");
+    }
+
+    const legend = document.getElementById("legend");
+    function setAgg() {
+      agg = document.getElementById("agg").value;
+      legend.innerHTML = agg === "count_cat"
+        ? TYPES.map((t, i) => `<span style="color:${TYPE_COLORS[i]}">&#9679;</span> ${t}`).join("&nbsp; ")
+        : "Darker to brighter: fewer to more " + (agg === "mean" ? "euros per trip" : "trips") + " (ranked)";
+      redraw();
+    }
+    document.getElementById("agg").addEventListener("change", setAgg);
+    document.getElementById("points").addEventListener("change", (ev) => {
+      showPoints = ev.target.checked;
+      redraw();
+    });
+
+    // Timeline: a window of `width` hours starting at the slider's hour.
+    const startInput = document.getElementById("start");
+    const widthInput = document.getElementById("width");
+    const when = document.getElementById("when");
+    const fmt = (ms) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+    function setWindow() {
+      const width = Number(widthInput.value);
+      startInput.disabled = width === 0;
+      startInput.max = String(DAYS * 24 - Math.max(width, 1));
+      if (width === 0) {
+        window_ = null;
+        when.textContent = `${fmt(START)} to ${fmt(START + DAYS * 24 * HOUR)}`;
+      } else {
+        const a = START + Number(startInput.value) * HOUR;
+        window_ = [a, a + width * HOUR];
+        when.textContent = `${fmt(window_[0])} to ${fmt(window_[1])}`;
+      }
+      redraw();
+    }
+    startInput.addEventListener("input", setWindow);
+    widthInput.addEventListener("change", setWindow);
+    let timer = null;
+    document.getElementById("play").addEventListener("click", (ev) => {
+      const on = ev.target.getAttribute("aria-pressed") !== "true";
+      ev.target.setAttribute("aria-pressed", String(on));
+      ev.target.textContent = on ? "Pause" : "Play";
+      clearInterval(timer);
+      if (on) {
+        if (widthInput.value === "0") widthInput.value = "3";
+        timer = setInterval(() => {
+          const next = Number(startInput.value) + 1;
+          startInput.value = String(next > Number(startInput.max) ? 0 : next);
+          setWindow();
+        }, 250);
+      }
+    });
+    setAgg();
+    setWindow();
+  </script>
+</body>
+</html>
