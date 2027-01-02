@@ -218,4 +218,5 @@ test('zonalColors shades one colour per zone as shade does', async () => {
   const k = ds.zonalColors([2, 0, 0, 0, 0, 0], { agg: 'count_cat', ncat: 2, colorKey: ['#ff0000', '#0000ff'] });
   assert.deepEqual(Array.from(k.subarray(0, 3)), [255, 0, 0]);
   assert.ok(k[3] > 0 && k[7] === 0 && k[11] === 0);
+  assert.throws(() => ds.zonalColors([1, 2, 3], { agg: 'count_cat', ncat: 2 }), RangeError);
 });
