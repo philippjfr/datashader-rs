@@ -323,6 +323,9 @@ class ZonalChoropleth:
             if self.value_name in self.properties or self.value_name in ("xs", "ys", "zone"):
                 raise ValueError(f"value_name {self.value_name!r} is also a property; pass another value_name")
             self.mapper = MAPPERS[how](palette=_palette(cmap), nan_color=nan_color)
+            if how == "log" and reduction == "count":
+                # Zero counts fall below the log mapper's low end; draw them empty.
+                self.mapper.low_color = nan_color
             field = self.value_name
 
         xs, ys = _multipolygons(*self._vertices)
@@ -502,7 +505,7 @@ class ZonalChoropleth:
             geom = {
                 "x": np.concatenate(xs) if xs else np.zeros(0),
                 "y": np.concatenate(ys) if ys else np.zeros(0),
-                "holes": holes,
+                "holes": holes or [[]],
             }
             for name, col in {**self.properties, **cols}.items():
                 geom[name] = col[i]

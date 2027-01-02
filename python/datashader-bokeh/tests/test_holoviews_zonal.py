@@ -45,3 +45,26 @@ def test_element_values_and_dynamic_map(dsh, registered):
     )
     # element() does not change the choropleth's own state.
     assert ch.time_window is None
+
+
+def test_element_with_holes_multipolygons_and_empty(dsh, registered):
+    hv = pytest.importorskip("holoviews")
+    square = [(0, 0), (4, 0), (4, 4), (0, 4), (0, 0)]
+    hole = [(1, 1), (1, 3), (3, 3), (3, 1), (1, 1)]
+    right = [(5, 0), (6, 0), (6, 1), (5, 1), (5, 0)]
+    top = [(5, 3), (6, 3), (6, 4), (5, 4), (5, 3)]
+    coords = np.array(square + hole + right + top, dtype=np.float64)
+    # Zone 0: a square with a hole; zone 1: two squares; zone 2: empty.
+    offsets = [np.array([0, 5, 10, 15, 20]), np.array([0, 2, 3, 4]), np.array([0, 1, 3, 3])]
+    x = np.array([0.5, 2.0, 5.5, 5.5, 8.0])
+    y = np.array([0.5, 2.0, 0.5, 3.5, 8.0])
+    ch = ZonalChoropleth({"x": x, "y": y}, (coords, offsets))
+    np.testing.assert_array_equal(ch.values, [1, 2, 0])
+    el = ch.element()
+    assert len(el) == 3
+    data = ch.polygon_data()
+    assert [len(d["holes"]) for d in data] == [1, 2, 1]
+    assert len(data[0]["holes"][0]) == 1 and data[2]["holes"] == [[]]
+    plot = hv.renderer("bokeh").get_plot(el.opts(color="count", tools=["hover"]))
+    # HoloViews draws nothing for the empty zone.
+    np.testing.assert_array_equal(plot.handles["source"].data["count"], [1, 2])

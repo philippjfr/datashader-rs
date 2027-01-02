@@ -225,7 +225,6 @@ def test_client_mode_needs_wasm(page):
 def zonal_server(page, points):
     """AggregationService in this process answering the page's zonalSource."""
     _import_datashader_rs()
-    shapely = pytest.importorskip("shapely")
     from datashader_rs.server import AggregationService
 
     svc = AggregationService(
@@ -236,8 +235,15 @@ def zonal_server(page, points):
         time=points["t"].astype(np.int64),
         time_unit="ms",
     )
-    polygons = [shapely.box(X_EDGES[i], Y_EDGES[j], X_EDGES[i + 1], Y_EDGES[j + 1]) for j in range(3) for i in range(3)]
-    svc.add_zones("grid", [*polygons, shapely.Polygon()], coordinates="lnglat")
+    # The 3x3 boxes and an empty polygon, as GeoArrow buffers.
+    coords = [
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        for y0, y1 in zip(Y_EDGES[:-1], Y_EDGES[1:], strict=True)
+        for x0, x1 in zip(X_EDGES[:-1], X_EDGES[1:], strict=True)
+    ]
+    rings = np.arange(0, 5 * 9 + 1, 5, dtype=np.int32)
+    polygons = np.array([*range(10), 9], dtype=np.int32)
+    svc.add_zones("grid", (np.array(coords, dtype=np.float64).reshape(-1, 2), [rings, polygons]), coordinates="lnglat")
     page.expose_function("pyZonal", lambda req: base64.b64encode(svc.handle_zonal(req)).decode())
     page.evaluate(
         """() => {

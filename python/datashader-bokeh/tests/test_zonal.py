@@ -182,6 +182,7 @@ def test_mapper_span(data):
     log = ZonalChoropleth(svc, grid(nx=5), how="log")
     assert isinstance(log.mapper, LogColorMapper)
     assert (log.mapper.low, log.mapper.high) == (lin.values[lin.values > 0].min(), lin.values.max())
+    assert log.mapper.low_color == log.mapper.nan_color
     assert isinstance(ZonalChoropleth(svc, grid(), how="eq_hist").mapper, EqHistColorMapper)
     # The span follows every update, unless fixed.
     lin.update(time_window=(T0, T0 + DAY))
