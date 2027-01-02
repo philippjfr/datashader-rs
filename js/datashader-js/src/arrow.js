@@ -13,6 +13,7 @@ import { decodeColumn, geoarrowNames } from './geoarrow.js';
 
 /** @typedef {import('./geoarrow.js').Geometry} Geometry */
 /** @typedef {import('./geoarrow.js').ArrayChunk} ArrayChunk */
+/** @typedef {import('./datashader.js').Coordinates} Coordinates */
 
 const TYPE_NAMES = [
   'none', 'null', 'int', 'float', 'binary', 'utf8', 'bool', 'decimal', 'date', 'time', 'timestamp',
@@ -674,7 +675,7 @@ export class ArrowTable {
    * (see {@link crsCoordinates}), which throws for a CRS other than longitude and latitude or
    * Web Mercator unless `options.coordinates` is given.
    * @param {string} name
-   * @param {{coordinates?: import('./datashader.js').Coordinates | null}} [options]
+   * @param {{coordinates?: Coordinates | null}} [options]
    * @returns {Geometry}
    */
   geometry(name, options = {}) {
@@ -944,7 +945,7 @@ export class ArrowJSTable {
 
   /**
    * @param {string} name
-   * @param {{coordinates?: import('./datashader.js').Coordinates | null}} [options]
+   * @param {{coordinates?: Coordinates | null}} [options]
    * @returns {Geometry}
    */
   geometry(name, options = {}) {
