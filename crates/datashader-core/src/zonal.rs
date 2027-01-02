@@ -476,18 +476,43 @@ impl Zones {
         multipolygons: Option<Offsets<'_>>,
         max_cells: usize,
     ) -> Result<Self, Error> {
+        Self::with_validity(vertices, rings, polygons, multipolygons, max_cells, None)
+    }
+
+    /// [`Zones::with_max_cells`] where the zones `valid` leaves out (null rows of a GeoArrow
+    /// or spatialpandas array) are empty whatever their offsets say.
+    pub fn with_validity<T: Float>(
+        vertices: Vertices<'_, T>,
+        rings: Offsets<'_>,
+        polygons: Offsets<'_>,
+        multipolygons: Option<Offsets<'_>>,
+        max_cells: usize,
+        valid: Option<&Selection>,
+    ) -> Result<Self, Error> {
         let nrings = rings.validate(vertices.len())?;
         let nparts = polygons.validate(nrings)?;
         let n = match multipolygons {
             Some(m) => m.validate(nparts)?,
             None => nparts,
         };
+        if let Some(v) = valid {
+            if v.len() != n {
+                return Err(Error::Invalid(format!(
+                    "the validity has {} rows, the zones {n}",
+                    v.len()
+                )));
+            }
+        }
         let parts = |i: usize| match multipolygons {
             Some(m) => m.at(i)..m.at(i + 1),
             None => i..i + 1,
         };
         let zone = |i: usize| -> Result<Polygon, Error> {
-            let p = parts(i);
+            let p = if valid.is_some_and(|v| !v.get(i)) {
+                0..0
+            } else {
+                parts(i)
+            };
             let (r0, r1) = (polygons.at(p.start), polygons.at(p.end));
             Polygon::from_rings((r0..r1).map(|r| {
                 (rings.at(r)..rings.at(r + 1)).map(|j| {
@@ -517,7 +542,8 @@ impl Zones {
                 zones.len()
             )));
         }
-        let (nx, ny, extent) = shape(&zones, max_cells.max(1));
+        // Cell and list indices share a u32 with the MIXED bit.
+        let (nx, ny, extent) = shape(&zones, max_cells.clamp(1, MAX_ZONES));
         let grid = Grid::new(extent, nx, ny);
         let cover = |(id, zone): (usize, &Polygon)| {
             let mut out = Vec::new();
@@ -537,6 +563,11 @@ impl Zones {
         #[cfg(not(feature = "parallel"))]
         let covers: Vec<Vec<(u32, u32)>> = zones.iter().enumerate().map(cover).collect();
 
+        if covers.iter().map(Vec::len).sum::<usize>() >= u32::MAX as usize {
+            return Err(Error::Invalid(
+                "the zones cover too many raster cells, lower max_cells".into(),
+            ));
+        }
         // Count the zones of every cell (the top bit marks a partial one), then give each cell
         // with several zones, or a partial one, a list.
         let mut cells = vec![0u32; nx * ny];

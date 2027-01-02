@@ -19,6 +19,18 @@ def _zones(case, **kwargs):
     return rs.Zones((coords, offsets), coordinates=case["zone_coordinates"], **kwargs)
 
 
+def _zone_buffers(case, i):
+    """The GeoArrow buffers of zone ``i`` alone."""
+    z = case["zones"]
+    coords = np.array(z["coords"], dtype=np.float64).reshape(-1, 2)
+    rings, polys, multi = (np.array(z[k], dtype=np.int32) for k in ("rings", "polygons", "multipolygons"))
+    p0, p1 = multi[i], multi[i + 1]
+    r0, r1 = polys[p0], polys[p1]
+    v0, v1 = rings[r0], rings[r1]
+    offsets = [rings[r0 : r1 + 1] - v0, polys[p0 : p1 + 1] - r0, np.array([0, p1 - p0], np.int32)]
+    return coords[v0:v1], offsets
+
+
 def _points(case):
     x, y, v = (_floats(case[k]) for k in ("x", "y", "values"))
     return x, y, v, np.array(case["codes"], dtype=np.int32)
@@ -59,10 +71,12 @@ def test_float32_points():
     np.testing.assert_array_equal(zones.aggregate(x32, y32, "sum", v32), _floats(case["expected"]["sum"]))
 
 
-shapely = pytest.importorskip("shapely", minversion="2")
+def _shapely():
+    return pytest.importorskip("shapely", minversion="2")
 
 
 def _geoms(case):
+    shapely = _shapely()
     z = case["zones"]
     coords = np.array(z["coords"]).reshape(-1, 2)
     offsets = [np.array(z[k], dtype=np.int64) for k in ("rings", "polygons", "multipolygons")]
@@ -129,6 +143,31 @@ def test_spatialpandas_polygons():
     np.testing.assert_array_equal(rs.Zones(arr).aggregate(x, y), case["expected"]["count"])
 
 
+def test_null_rows_are_empty_zones(monkeypatch):
+    # spatialpandas keeps the buffers of a null row: here zone 1, a triangle.
+    import sys
+
+    zonal = sys.modules["datashader_rs.zonal"]
+
+    box = np.array([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [5.0, 5.0], [9.0, 5.0], [9.0, 9.0]])
+    offsets = [np.array([0, 4, 7], np.int32), np.array([0, 1, 2], np.int32)]
+    buffers = box, offsets
+    prepare = zonal._prepare
+
+    def with_null(polygons, *args):
+        x, y, offs, values, _ = prepare(polygons, *args)
+        return x, y, offs, values, rs.Selection.from_bools(np.array([True, False]))
+
+    monkeypatch.setattr(zonal, "_prepare", with_null)
+    zones = rs.Zones(buffers)
+    assert zones.extent == (0.0, 0.0, 2.0, 2.0)
+    assert zones.zones_at(1, 1) == [0] and zones.zones_at(7, 6) == []
+    x, y = np.array([1.0, 7.0, 8.0]), np.array([1.0, 6.0, 8.5])
+    np.testing.assert_array_equal(zones.aggregate(x, y), [1, 0])
+    np.testing.assert_array_equal(zones.aggregate(x, y, "sum", np.ones(3)), [1, np.nan])
+    np.testing.assert_array_equal(zones.locate(x, y), [0, -1, -1])
+
+
 def test_time_window_selection_and_rows():
     case = CASES["planar"]
     zones = _zones(case)
@@ -157,6 +196,7 @@ def test_time_window_selection_and_rows():
 
 
 def test_random_polygons_against_shapely():
+    shapely = _shapely()
     rng = np.random.default_rng(11)
     polys = []
     for _ in range(60):
@@ -240,11 +280,38 @@ def test_service_zonal(spatial_index):
 
     # Once the index is built, polygons over a small share of the rows read only those rows.
     svc.index  # noqa: B018
-    small = svc.add_zones("one", _geoms(case)[[8]], coordinates="lnglat")
+    small = svc.add_zones("one", _zone_buffers(case, 8), coordinates="lnglat")
     got = svc.zonal({"zones": "one", "reduction": "sum", "column": "v"})
     np.testing.assert_array_equal(got, _floats(case["expected"]["sum"])[[8]])
     assert svc._zone_rows(small, "mercator") is not None
     np.testing.assert_array_equal(svc.zonal({"zones": "boxes"}), case["expected"]["count"])
+
+
+@pytest.mark.parametrize("spatial_index", ["grid", "hilbert"])
+def test_service_index_keeps_edge_and_polar_points(spatial_index):
+    # A point one ulp west of the zone's Mercator edge maps back onto the edge in degrees, so
+    # it is inside by the half-open rule; a point above 89.9 degrees is inside a polar zone.
+    west = float(rs.lnglat_to_meters(np.array([-178.0]), np.array([0.0]))[0][0])
+    edge = np.nextafter(west, -np.inf)
+    px, py = rs.lnglat_to_meters(np.array([0.0]), np.array([89.92]))
+    rng = np.random.default_rng(3)
+    fx, fy = rs.lnglat_to_meters(rng.uniform(-170, 170, 5000), rng.uniform(-60, 60, 5000))
+    x = np.concatenate([[edge, float(px[0])], fx])
+    y = np.concatenate([[0.5 * 111_000, float(py[0])], fy])
+    if spatial_index == "hilbert":
+        order = rs.RowOrder.hilbert(x, y)
+        x, y = order.apply(x), order.apply(y)
+    svc = rs.AggregationService(x, y, coordinates="mercator", spatial_index=spatial_index)
+    box = np.array([[-178.0, 0.0], [-177.0, 0.0], [-177.0, 1.0], [-178.0, 1.0], [-178.0, 0.0]])
+    polar = np.array([[-1.0, 89.0], [1.0, 89.0], [1.0, 89.95], [-1.0, 89.95], [-1.0, 89.0]])
+    offsets = [np.array([0, 5], np.int32), np.array([0, 1], np.int32)]
+    svc.add_zones("edge", (box, offsets), coordinates="lnglat")
+    svc.add_zones("polar", (polar, offsets), coordinates="lnglat")
+    before = svc.zonal({"zones": "edge"}), svc.zonal({"zones": "polar"})
+    assert before[0][0] >= 1 and before[1][0] == 1
+    svc.index  # noqa: B018
+    np.testing.assert_array_equal(svc.zonal({"zones": "edge"}), before[0])
+    np.testing.assert_array_equal(svc.zonal({"zones": "polar"}), before[1])
 
 
 def test_service_handle_zonal_frame():

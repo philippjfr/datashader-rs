@@ -43,15 +43,16 @@ fn offsets<'a>(arrays: &'a [OffsetArray<'_>]) -> PyResult<Vec<Offsets<'a>>> {
 impl _Zones {
     /// Zones from GeoArrow buffers: interleaved ``x`` (with ``y=None``) or separate ``x`` and
     /// ``y`` vertices, and two (rings, polygons) or three (and multipolygons) offset arrays,
-    /// innermost first.
+    /// innermost first. Zones that ``valid`` leaves out are empty.
     #[new]
-    #[pyo3(signature = (x, y, offsets, max_cells=None))]
+    #[pyo3(signature = (x, y, offsets, max_cells=None, valid=None))]
     fn new(
         py: Python<'_>,
         x: &Bound<'_, PyAny>,
         y: Option<&Bound<'_, PyAny>>,
         offsets: Vec<OffsetArray<'_>>,
         max_cells: Option<usize>,
+        valid: Option<PyRef<'_, Selection>>,
     ) -> PyResult<Self> {
         let cx = Column::extract("x", x)?;
         let cy = y.map(|y| Column::extract("y", y)).transpose()?;
@@ -61,11 +62,14 @@ impl _Zones {
             v: Vertices<'_, T>,
             levels: &[Offsets<'_>],
             max_cells: usize,
+            valid: Option<&datashader_core::selection::Selection>,
         ) -> Result<Zones, datashader_core::Error> {
             match *levels {
-                [rings, polygons] => Zones::with_max_cells(v, rings, polygons, None, max_cells),
+                [rings, polygons] => {
+                    Zones::with_validity(v, rings, polygons, None, max_cells, valid)
+                }
                 [rings, polygons, multi] => {
-                    Zones::with_max_cells(v, rings, polygons, Some(multi), max_cells)
+                    Zones::with_validity(v, rings, polygons, Some(multi), max_cells, valid)
                 }
                 _ => Err(datashader_core::Error::Invalid(format!(
                     "expected 2 or 3 offset arrays for polygons, got {}",
@@ -75,17 +79,26 @@ impl _Zones {
         }
         let xs = cx.borrow_slice()?;
         let ys = cy.as_ref().map(Column::borrow_slice).transpose()?;
+        let valid = valid.as_deref().map(|v| &v.0);
         let zones = py
             .detach(|| match (xs, ys) {
-                (FloatSlice::F32(x), None) => build(Vertices::interleaved(x)?, &levels, max_cells),
-                (FloatSlice::F32(x), Some(FloatSlice::F32(y))) => {
-                    build(Vertices::separate(x, y)?, &levels, max_cells)
+                (FloatSlice::F32(x), None) => {
+                    build(Vertices::interleaved(x)?, &levels, max_cells, valid)
                 }
-                (x, None) => build(Vertices::interleaved(&x.widen())?, &levels, max_cells),
+                (FloatSlice::F32(x), Some(FloatSlice::F32(y))) => {
+                    build(Vertices::separate(x, y)?, &levels, max_cells, valid)
+                }
+                (x, None) => build(
+                    Vertices::interleaved(&x.widen())?,
+                    &levels,
+                    max_cells,
+                    valid,
+                ),
                 (x, Some(y)) => build(
                     Vertices::separate(&x.widen(), &y.widen())?,
                     &levels,
                     max_cells,
+                    valid,
                 ),
             })
             .map_err(value_error)?;

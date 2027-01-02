@@ -107,9 +107,8 @@ class Zones:
         self.coordinates = _units(coordinates or _crs_units(polygons) or "cartesian", "coordinates")
         self.index = getattr(polygons, "index", None)
         x, y, offsets, _, valid = _prepare(polygons, "polygon", None, None)
-        self._native = _Zones(x, y, offsets, max_cells)
-        # spatialpandas null rows: keep them empty whatever their offsets say.
-        self._valid = None if valid is None else valid.to_bools()
+        # spatialpandas null rows are empty zones whatever their offsets say.
+        self._native = _Zones(x, y, offsets, max_cells, valid)
 
     def __len__(self) -> int:
         return len(self._native)
@@ -149,11 +148,6 @@ class Zones:
 
     def _point_units(self, coordinates):
         return (self.coordinates, _units(coordinates or "cartesian", "point coordinates"))
-
-    def _finish(self, out):
-        if self._valid is not None:
-            out[~self._valid] = np.nan if out.dtype.kind == "f" else 0
-        return out
 
     def aggregate(
         self,
@@ -196,7 +190,7 @@ class Zones:
                 raise ValueError("count_cat needs a categorical column or int codes as values")
             codes, found = _codes(values)
             ncat = found if ncat is None else int(ncat)
-            return self._finish(self._native.count_cat(x, y, codes, ncat, **kw))
+            return self._native.count_cat(x, y, codes, ncat, **kw)
         if values is not None:
             from .server import _float_column
 
@@ -205,7 +199,7 @@ class Zones:
                 raise ValueError(f"values has {len(values)} rows, expected {len(x)}")
         elif reduction != "count":
             raise ValueError(f"{reduction} needs values")
-        return self._finish(self._native.aggregate(x, y, reduction, values, **kw))
+        return self._native.aggregate(x, y, reduction, values, **kw)
 
     def count_cat(self, x, y, categories, **kwargs) -> np.ndarray:
         """Points per zone and category: ``aggregate(x, y, "count_cat", categories)``."""

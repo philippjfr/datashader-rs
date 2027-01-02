@@ -593,6 +593,10 @@ def _spatial_query(shape, *, strict, coordinates="cartesian"):
     )
 
 
+def _ulps(v: float) -> float:
+    return 8 * np.finfo(np.float64).eps * max(abs(v), 1.0)
+
+
 class AggregationService:
     """Resident columns of one dataset, aggregated on request.
 
@@ -1252,7 +1256,17 @@ class AggregationService:
             return np.zeros(0, np.uint32)
         x0, y0, x1, y1 = extent
         if zones.coordinates == "lnglat" and units == "mercator":
-            (x0, x1), (y0, y1) = lnglat_to_meters(np.array([x0, x1]), np.clip([y0, y1], -89.9, 89.9))
+            # Beyond the clamp of lnglat_to_meters the box would miss polar points.
+            if y0 <= -89.9 or y1 >= 89.9:
+                return None
+            # Widened like Geographic::bounds, so a point whose Mercator value rounds back onto
+            # the extent's edge in degrees is never left out.
+            (x0, x1), (y0, y1) = lnglat_to_meters(np.array([x0, x1]), np.array([y0, y1]))
+            x0, x1, y0, y1 = (float(v) for v in (x0, x1, y0, y1))
+            if not all(np.isfinite([x0, x1, y0, y1])):
+                return None
+            x0, y0 = x0 - _ulps(x0), y0 - _ulps(y0)
+            x1, y1 = x1 + _ulps(x1), y1 + _ulps(y1)
         elif zones.coordinates == "mercator" and units == "cartesian":
             return None
         box = ((float(x0), float(x1)), (float(y0), float(y1)))
