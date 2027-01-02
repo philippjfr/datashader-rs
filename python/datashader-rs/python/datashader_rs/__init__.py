@@ -34,6 +34,8 @@ hvPlot code speeds up unchanged.
 `Tracks` builds paths from points that share a track id (AIS ship positions, say), ordered
 by time and broken at gaps, aggregates them (``count_tracks`` counts tracks per pixel rather
 than segments) and selects whole tracks.
+`zonal` counts, sums or averages points per polygon (a choropleth straight from raw points),
+exactly and in one pass over the points, through `Zones`, a raster of polygon ids built once.
 `read_ipc` reads Arrow IPC streams and files into numpy arrays that view the input.
 `write_parquet` writes points to Parquet sorted along a Hilbert curve, and `read_parquet` maps
 such a file so that a view reads only the row groups it meets; `AggregationService.from_parquet`
@@ -92,6 +94,7 @@ from .raster import raster
 from .server import AggregationService
 from .time import TimeColumn, time_window
 from .tracks import Tracks, TrackSelection
+from .zonal import Zones, zonal, zonal_frame
 
 __all__ = [
     "AggregationService",
@@ -107,6 +110,7 @@ __all__ = [
     "TimeColumn",
     "TrackSelection",
     "Tracks",
+    "Zones",
     "__version__",
     "assign_label",
     "auto_strategy",
@@ -152,4 +156,6 @@ __all__ = [
     "select",
     "summary",
     "write_parquet",
+    "zonal",
+    "zonal_frame",
 ]

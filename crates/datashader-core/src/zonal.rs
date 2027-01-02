@@ -29,7 +29,7 @@ use std::ops::Range;
 use crate::geometry::{Offsets, Vertices};
 use crate::index::{Coordinates, Coverage, Polygon, Rect, Region};
 use crate::selection::Selection;
-use crate::{check_len, Error, Float, Reduction};
+use crate::{check_len, Error, Float, Projection, Reduction};
 
 /// Most raster cells [`Zones::new`] uses: 2^23 cells, 32 MB.
 pub const DEFAULT_MAX_CELLS: usize = 1 << 23;
@@ -150,16 +150,24 @@ pub enum Rows<'a> {
     Indices(&'a [u32]),
 }
 
+/// How point coordinates become zone coordinates.
+#[derive(Clone, Copy, Debug)]
+enum Map {
+    Same,
+    Degrees(Coordinates),
+    Project(Projection),
+}
+
 /// The points a [`Zones`] aggregation reads.
 ///
-/// `x` and `y` are in the zones' coordinates unless [`ZonalPoints::coordinates`] says the zones
-/// are in degrees and the points in another unit. Points with a NaN coordinate are in no zone.
+/// `x` and `y` are in the zones' coordinates unless [`ZonalPoints::coordinates`] or
+/// [`ZonalPoints::projection`] say how to convert them. Points with a NaN coordinate are in no zone.
 #[derive(Clone, Copy)]
 pub struct ZonalPoints<'a, T> {
     x: &'a [T],
     y: &'a [T],
     values: Option<&'a [T]>,
-    coordinates: Option<Coordinates>,
+    map: Map,
     selection: Option<&'a Selection>,
     rows: Rows<'a>,
     parallel: bool,
@@ -172,7 +180,7 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
             x,
             y,
             values: None,
-            coordinates: None,
+            map: Map::Same,
             selection: None,
             rows: Rows::All,
             parallel: false,
@@ -191,7 +199,14 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
     /// Mercator metres are converted back to degrees, so a point lands in the zone it would
     /// before projection, as [`crate::index::Geographic`] selects it.
     pub fn coordinates(mut self, coordinates: Coordinates) -> Self {
-        self.coordinates = Some(coordinates);
+        self.map = Map::Degrees(coordinates);
+        self
+    }
+
+    /// The points are projected with `projection` before they are located: longitude and
+    /// latitude points against zones in Web Mercator metres.
+    pub fn projection(mut self, projection: Projection) -> Self {
+        self.map = Map::Project(projection);
         self
     }
 
@@ -217,6 +232,26 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
         Ok(self)
     }
 
+    /// Converts between the units of the zones and of the points, each `"cartesian"`,
+    /// `"lnglat"` or `"mercator"`: Mercator points against zones in degrees are converted
+    /// back to degrees ([`ZonalPoints::coordinates`]), longitude and latitude points against
+    /// zones in Mercator metres are projected ([`ZonalPoints::projection`]), and any other
+    /// pair, including `"cartesian"` on either side, is used as it is.
+    pub fn units(self, zones: &str, points: &str) -> Result<Self, Error> {
+        for name in [zones, points] {
+            if !matches!(name, "cartesian" | "lnglat" | "mercator") {
+                return Err(Error::Invalid(format!(
+                    "coordinates must be 'cartesian', 'lnglat' or 'mercator', got {name:?}"
+                )));
+            }
+        }
+        Ok(match (zones, points) {
+            ("lnglat", "mercator") => self.coordinates(Coordinates::WebMercator),
+            ("mercator", "lnglat") => self.projection(Projection::WebMercator),
+            _ => self,
+        })
+    }
+
     /// Spread the points over rayon's thread pool. Ignored without the `parallel` feature.
     pub fn parallel(mut self, parallel: bool) -> Self {
         self.parallel = parallel;
@@ -226,9 +261,10 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
     #[inline(always)]
     fn at(&self, i: usize) -> (f64, f64) {
         let (x, y) = (self.x[i].to_f64(), self.y[i].to_f64());
-        match self.coordinates {
-            None => (x, y),
-            Some(c) => (c.lng(x), c.lat(y)),
+        match self.map {
+            Map::Same => (x, y),
+            Map::Degrees(c) => (c.lng(x), c.lat(y)),
+            Map::Project(p) => (p.x(x), p.y(y)),
         }
     }
 
@@ -754,7 +790,7 @@ fn shape(zones: &[Polygon], max_cells: usize) -> (usize, usize, Rect) {
     let mid = sides.len() / 2;
     let (_, &mut side, _) = sides.select_nth_unstable_by(mid, f64::total_cmp);
     let (w, h) = (extent.x1 - extent.x0, extent.y1 - extent.y0);
-    if !(side > 0.0) {
+    if side.is_nan() || side <= 0.0 {
         return (1, 1, extent);
     }
     let cell = side / CELLS_PER_ZONE_SIDE;
@@ -1019,6 +1055,26 @@ mod tests {
         let mut out = vec![0i64; 3];
         z.locate(&p, &mut out).unwrap();
         assert_eq!(out[..2], [0, -1]);
+
+        let metres = zones(
+            vec![vec![square(
+                easting(10.0),
+                northing(40.0),
+                easting(20.0),
+                northing(50.0),
+            )]],
+            64,
+        );
+        let p = ZonalPoints::new(&lng, &lat)
+            .unwrap()
+            .units("mercator", "lnglat")
+            .unwrap();
+        metres.locate(&p, &mut out).unwrap();
+        assert_eq!(out[..2], [0, -1]);
+        assert!(ZonalPoints::new(&lng, &lat)
+            .unwrap()
+            .units("wgs84", "lnglat")
+            .is_err());
     }
 
     #[test]
