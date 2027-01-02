@@ -8,6 +8,8 @@ Points, lines and polygons can also come from GeoArrow columns and GeoParquet fi
 
 Points that share an id, such as ship (AIS) positions, can be drawn as tracks: grouped by id, ordered by time, broken where a ship went dark, and selected whole by box, lasso or tap, in [Python](python/datashader-rs/README.md#tracks), [HoloViews and Bokeh](python/datashader-bokeh/README.md#tracks), [deck.gl](js/datashader-js/README.md#tracks) and [Rust](crates/datashader-core/README.md#tracks) ([docs/notes/tracks.md](docs/notes/tracks.md)).
 
+Points can also be aggregated per polygon, one count, sum, mean, minimum or maximum per region, for a choropleth straight from raw points (pings per county): exactly, in one pass over the points and for thousands of polygons at once, in [Python](python/datashader-rs/README.md#points-in-polygons), on a [Bokeh or HoloViews](python/datashader-bokeh/README.md#choropleths-from-points) server, in the browser through WebAssembly with a [deck.gl layer](js/datashader-js/README.md#points-in-polygons), and in [Rust](crates/datashader-core/README.md#points-in-polygons) ([docs/notes/zonal.md](docs/notes/zonal.md)).
+
 The [Rust](crates/datashader-core/README.md#paths) and [Python](python/datashader-rs/README.md#paths-on-the-cpu) CPU kernels also aggregate paths, and fill [polygons](python/datashader-rs/README.md#polygons-and-point-geometry-on-the-cpu) and bin point geometry. In Python, `datashader_rs.datashader.register()` accelerates eligible `Canvas.points`, `Canvas.line` and `Canvas.polygons` calls.
 
 This repository holds all of the packages, which are versioned and released independently.

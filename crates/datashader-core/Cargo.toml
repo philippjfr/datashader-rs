@@ -18,6 +18,7 @@ exclude = [
     "tests/selection.rs",
     "tests/tracks_parity.rs",
     "tests/wire_fixtures.rs",
+    "tests/zonal_parity.rs",
 ]
 
 [features]

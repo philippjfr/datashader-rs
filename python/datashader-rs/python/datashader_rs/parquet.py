@@ -812,6 +812,12 @@ class ParquetAggregationService(AggregationService):
     def __len__(self) -> int:
         return len(self.points)
 
+    def zonal(self, request: Mapping[str, Any], mask=None):
+        raise NotImplementedError(
+            "zonal requests need the points in memory; use an AggregationService, or datashader_rs.Zones "
+            "over the file's row groups"
+        )
+
     @property
     def index(self) -> RowGroupIndex:
         return self._index

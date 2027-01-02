@@ -375,6 +375,61 @@ renderer.on_tile_request(service)
 
 In HoloViews, `hv.Points(...).opts(tile_mode=True)` over `hv.Tiles` does the same. Tile mode takes `count`, `sum`, `mean`, `min`, `max` and `count_cat` with `mix` shading (others draw the view, with a console warning). While a selection or highlight is shown the view is drawn, and hover reports nothing in tile mode yet. [examples/ais/bokeh_app.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/ais/bokeh_app.py) is a ship-traffic app with tracks, a time slider and lasso selection. See [docs/notes/basemap-alignment.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/basemap-alignment.md).
 
+## Choropleths from points
+
+`ZonalChoropleth` fills polygons by an aggregate of the points inside each one, counts per county from millions of pings for example, without aggregating to a grid first. It needs datashader-rs: `datashader_rs.AggregationService.zonal` computes the values and the polygons are drawn as a Bokeh `MultiPolygons` glyph with a colour mapper and a hover tool.
+
+```python
+from bokeh.plotting import figure, show
+from datashader_rs import AggregationService
+from datashader_bokeh import ZonalChoropleth
+
+service = AggregationService(lon, lat, {"signal": signal}, coordinates="lnglat", time=t)
+counties = geopandas.read_file("counties.gpkg").to_crs(4326)  # any polygons datashader_rs.Zones reads
+
+counts = ZonalChoropleth(service, counties, "count", cmap="Inferno256", how="log")
+fig = figure(x_axis_type="mercator", y_axis_type="mercator")
+fig.add_tile("CartoDB Positron")
+counts.add_to(fig, color_bar=True)
+show(fig)
+```
+
+The first argument is an `AggregationService` or a table of points (a DataFrame, a dict of arrays or a PyArrow Table, with `x=`, `y=`, `coordinates=` and `time=` naming its columns). The polygons can be GeoArrow, spatialpandas, shapely, a GeoPandas `GeoSeries` or `GeoDataFrame`, or `(coords, offsets)` arrays. A GeoPandas object in EPSG:4326 or EPSG:3857 says what its coordinates are; otherwise pass `polygon_coordinates="lnglat"`, `"mercator"` or `"cartesian"` (the default is that of the points). Polygons in degrees are drawn in Web Mercator metres, to sit on a basemap; `mercator=False` keeps degrees.
+
+`reduction` is `count`, `sum`, `mean`, `min`, `max` or `count_cat` of a `column`. A point on an edge two polygons share counts in one of them. A polygon without points has a count of 0 and a NaN mean, drawn in `nan_color` (transparent by default). `count_cat` fills each polygon with the `color_key` colour of its most frequent category and lists every category's count on hover.
+
+`how` is `"linear"`, `"log"` or `"eq_hist"`, for Bokeh's `LinearColorMapper`, `LogColorMapper` and `EqHistColorMapper` over `cmap` (a Bokeh palette name such as `"Viridis256"`, a colorcet name or a list of colours). The mapper spans the values of the current result and follows every update; `span=(low, high)` fixes it, so that time windows compare. The hover shows the columns of a `GeoDataFrame` (or the `properties` you pass, a dict of arrays or a DataFrame) and the value; `tooltips=` replaces it. `renderer`, `source`, `mapper`, `hover` and `color_bar()` are the Bokeh models, for layouts of your own.
+
+`update(time_window=(start, end), predicates=[...], mask=...)` recomputes the values, keeping whatever it is not given, and replaces only the value column of the source. `time_window` takes datetimes or milliseconds since the epoch, `predicates` the range and membership predicates of `AggregationService.select_predicates`, and `mask` a boolean array or `datashader_rs.Selection` over the service's rows. In a Bokeh or Panel server session it can follow other models through Python callbacks:
+
+```python
+slider = time_slider(density, t0, t1, window=24 * 3_600_000)  # density: a DatashaderRenderer over the service
+slider.link(counts)  # or counts.follow_time(slider), or counts.follow_time(density)
+counts.follow_selection(density)  # count only the rows selected on the DatashaderRenderer
+```
+
+`follow_selection` takes the renderer's `selection` over the service's rows, or with `selection_policy="geometry"` the last box or lasso, whose rows `AggregationService.select` finds. Without a server (`show`, `save`, `file_html`) the page has the values computed last and the slider does not change them. Recomputing is fast: 3 million points in 1320 regions take a few milliseconds per window. [examples/zonal/bokeh_app.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/zonal/bokeh_app.py) fills synthetic regions from three million synthetic pings, with a time slider, a lasso and the pings themselves as a density layer.
+
+### Choropleths in HoloViews
+
+`element()` returns the polygons as an `hv.Polygons` with the properties and the value as value dimensions, so HoloViews colours them with `color=` that dimension. It takes the same `time_window`, `predicates` and `mask` as `update`, for that call only, so a `DynamicMap` recomputes the values for every stream event or widget change:
+
+```python
+import holoviews as hv
+import panel as pn
+
+zones = ZonalChoropleth(service, counties, "count")
+style = dict(color="count", cmap="inferno", cnorm="eq_hist", colorbar=True, tools=["hover"])
+
+static = zones.element().opts(**style)  # one set of values, for hv.save or a notebook
+
+window = pn.ui.DatetimeRangeSlider(start=t0, end=t1, value=(t0, t0 + pd.Timedelta("1D")))
+dynamic = hv.DynamicMap(pn.bind(lambda w: zones.element(time_window=w).opts(**style), window.param.value))
+pn.Column(window, hv.Tiles("https://tile.openstreetmap.org/{Z}/{X}/{Y}.png") * dynamic).servable()
+```
+
+A `Stream` works as well: `hv.DynamicMap(lambda time_window: zones.element(time_window=time_window), streams=[hv.streams.Stream.define("Window", time_window=(t0, t1))()])`. With `register()`, polygons with more than `server_threshold` vertices (100,000) are aggregated to a grid like other `hv.Polygons`; set `server_threshold=None` on the element to keep the patches of a detailed choropleth. [examples/holoviews/zonal.py](https://github.com/philippjfr/datashader-rs/blob/main/examples/holoviews/zonal.py) is the HoloViews version of the example.
+
 ## HoloViews
 
 `datashader_bokeh.holoviews` draws `hv.Points` through a `DatashaderRenderer` once they have more than `datashade_threshold` rows (100,000 by default), so a normal HoloViews workflow works with millions of points. At or below the threshold the plot is HoloViews' own `PointPlot` with its scatter glyph. It needs HoloViews (`pip install datashader-bokeh[holoviews]`); `import datashader_bokeh` does not import it.

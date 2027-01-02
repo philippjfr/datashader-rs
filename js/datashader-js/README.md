@@ -54,6 +54,7 @@ gpuAgg.destroy();
 - WebGPU `Points` select rows on the device without moving them: `await pts.selectBox(xMin, xMax, yMin, yMax)`, `selectRadius(cx, cy, r)` and `selectPolygon(coords, ringOffsets)` return a `Selection` bitmask by datashader-core's rules (inclusive boxes and circles, even-odd polygons with holes and multipolygons, up to 65536 edges). Rows within `float32` rounding of the boundary may differ from the WASM backend's float64 result. `selectWhere(column, op, args)` tests the resident `'values'` or `'categories'` column (`gt`, `ge`, `lt`, `le`, `between`, `isnan`, `notnan`, `in`) on the device, exactly as `select` would on the float32 values and int32 codes. `pts.query(expr)` combines these: `{and: [{polygon: lasso}, {where: 'values', op: 'gt', args: [2]}]}`, with `box`, `radius`, `rows` (an earlier `Selection`), `or` and `not` parts, the same expressions `datashader_rs.query` takes in Python. The WASM backend has the same methods, computed by datashader-core.
 - Geographic selections: `await pts.selectGeometry(shape)` selects by a GeoJSON `Polygon`, `MultiPolygon`, `Feature` or `FeatureCollection` (object or string), WKT text or WKB bytes, holes included, parsed by datashader-wasm and run as a multi-ring `selectPolygon` on any backend. Geometries are in the units of the stored points, like aggregate ranges; on points uploaded with `coordinates: 'lnglat'` (stored as Web Mercator metres), `pts.selectGeometry(shape, 'lnglat')` reads the shape in degrees and selects the rows it would on the unprojected points (WASM and worker backends). `await pts.selectRadiusMeters(lon, lat, meters, coordinates)` selects within a great-circle distance of a center in degrees on the WASM and worker backends (WebGPU `Points` do not support it): points uploaded as `'lnglat'` or `'mercator'` use their stored metres, and for `'cartesian'` points `coordinates` says whether they hold `'lnglat'` degrees (the default) or `'mercator'` metres. In `pts.query` these are `{geometry: shape, rangeCoordinates}` and `{radiusMeters: [lon, lat, meters], coordinates}`. `DatashaderLayer.select` also takes GeoJSON `Polygon` and `MultiPolygon` geometries.
 - Time windows: `upload(x, y, values, {times, timeUnit})` keeps an int64 time column next to the points (a `BigInt64Array`, or numbers or `Date`s floored to whole units of `timeUnit`, default `'ms'`), as do `uploadArrow({times: 'column'})` for Arrow timestamp and date columns and `pts.setTimes(times, unit)`. `canvas.points(pts, null, {timeWindow: [start, end]})` aggregates only the rows with `start <= t < end`, alone or within a `selection`; `await pts.selectTime(window)` and `{time: window}` in `query` select them. Bounds are `Date`s, ISO strings, bigints or numbers, in `{start, end, unit}` for units other than milliseconds, and either side may be null. The rule is datashader-core's (bounds rounded up to the column's unit, exactly), and on WebGPU the times stay on the GPU as two u32 planes and the window is written into the aggregation's row mask there, so scrubbing a window moves nothing but its bounds. The webgpu, wasm and worker backends have time windows; the JS CPU backend throws `NotSupportedError`. See [docs/notes/time-windows.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/time-windows.md).
+- Points in polygons: `uploadZones(geojson)` and `await zones.aggregate(pts, {agg, timeWindow})` count or aggregate the points in each polygon, see [Points in polygons](#points-in-polygons).
 - Live labeling: `await pts.assignLabel(selection, label)` sets the category code of every selected row to `label` in place (one GPU pass over the selection on WebGPU, datashader-core's `assign_label` on WASM), so the next `count_cat` shows the new labels without uploading the points again. Labels are int32 codes like the categories, and a negative label (such as -1 for "unlabeled") leaves rows out of `count_cat`. `await pts.readCategories()` returns the current codes.
 - `Aggregate` has `data` (`Uint32Array` or `Float32Array`), `width`, `height`, `ncat`, `backend` and `timings`. With `keepOnGpu: true` it stays in a device buffer; `await agg.read()` reads it back and `agg.destroy()` frees it. `agg.cellAt(x, y)` gives the `{col, row}` holding a data point, and `await agg.readCell(col, row)` returns one cell's value (the per-category counts for `count_cat`), reading back only that cell from the GPU, which is what a hover tool needs. `await agg.readRect(col, row, width, height)` reads a window of cells in one readback, clamped to the aggregate: it returns the clamped `{col, row, width, height}` and their values in `data`, row-major with `ncat` values per cell for `count_cat`, so a hover tool can snap to the nearest non-empty cell.
 - `shade(agg, opts)` returns `ImageData`; `shadeWithInfo` also returns the dynspread radius. `shadeToCanvas(agg, canvas, opts)` shades a GPU-resident aggregate onto a canvas entirely on the device, and `shadeGpuToImageData` reads the GPU result back. Options: `cmap` (a name in `CMAPS`: fire, viridis, blues, inferno, magma, or a list of `[r, g, b]` stops), `how` (`eq_hist`, `linear`, `log`, `cbrt`), `span`, `background`, `spread`, and for `count_cat` `colorKey`, `categoryNames`, `alpha`, `minAlpha` and `colorBaseline`.
@@ -274,6 +275,53 @@ export default (imports) => ({
 The relative import works only when the bundle is served from the module's directory, such as a directory registered as a Bokeh extension. Otherwise import the bundle from its CDN URL, or bundle it into the module, which panel-deckgl needs when it inlines the module (`save(..., resources="inline")`, and Jupyter outside the conventional extension layout).
 
 Through the converter the columns can come as binary attributes, and an `aggregateSource` can be added with `layer.clone({aggregateSource})`.
+
+## Points in polygons
+
+Zonal aggregation counts the points in each polygon (or sums, averages, or takes the minimum, maximum or per-category counts of their values), which makes a choropleth straight from raw points: trips per district, pings per county, sensors per parcel. The polygons are built into a raster of their ids once, so each aggregation costs a lookup per point, with an exact point-in-polygon test only for points in cells a boundary crosses. A point exactly on an edge belongs to the polygon on its right, or above a horizontal edge, so polygons that share an edge never both count it, and a point in overlapping polygons counts in each. The results match `datashader_rs.zonal` in Python exactly.
+
+```js
+import { upload, uploadZones } from '@holoviz/datashader-js';
+import '@holoviz/datashader-js/wasm';
+
+const zones = await uploadZones(await (await fetch('districts.geojson')).json());
+const pts = await upload(lon, lat, fare, { backend: 'wasm', coordinates: 'lnglat', times });
+const trips = await zones.aggregate(pts);                                  // Float64Array, one per zone
+const meanFare = await zones.aggregate(pts, { agg: 'mean', timeWindow: [start, end] });
+```
+
+`uploadZones(input, {coordinates, maxCells})` takes a GeoJSON `FeatureCollection`, a `Feature`, a `Polygon` or `MultiPolygon`, or an array of features and geometries, one zone each in order (a feature with a null or empty geometry is a zone that holds nothing, and `zones.features` keeps them), or GeoArrow buffers `{coords, ringOffsets, polygonOffsets, multipolygonOffsets}` with interleaved coordinates. Holes and multipolygons follow the even-odd rule. `coordinates` says what the vertices are: `'lnglat'` degrees (the default for GeoJSON), `'mercator'` metres, or `'cartesian'`, the units of the points (the default for buffers). Points uploaded with `coordinates: 'lnglat'` or `'mercator'` land in zones given in degrees as their longitude and latitude would. `maxCells` caps the id raster (2^23 cells, 32 MB, by default); its resolution changes the speed, never the result.
+
+`await zones.aggregate(points, {agg, timeWindow, selection})` returns one value per zone: `'count'` (of the points, or of the non-NaN values when the points have values), `'sum'`, `'min'`, `'max'` and `'mean'` of the values (NaN for a zone without any), or `'count_cat'`, `points.ncat` counts per zone with the categories of one zone next to each other. Only the points in the half-open `timeWindow` and in `selection` (a `Selection`, from a lasso or `pts.query`) count. `await zones.locate(points)` gives the first zone containing each point, -1 for none, `zones.zonesAt(x, y)` the zones containing one point, and `zones.destroy()` frees the WASM memory.
+
+The exact edge test needs float64, which WebGPU shaders lack, so zonal aggregation runs on datashader-wasm: import `@holoviz/datashader-js/wasm` (or use a `-wasm` bundle) and upload the points with `{backend: 'wasm'}`. Points on the WebGPU, worker or JS CPU backends throw `NotSupportedError`. Points with map coordinates are kept in float64 and follow the edge rule exactly; `'cartesian'` points are stored as float32 offsets from their origin, so a point within float32 rounding of an edge can land on either side of it.
+
+`decodeZonal(bytes)` reads the answer of `datashader_rs.AggregationService.handle_zonal` (an aggregate frame with one column per zone) into `{values, agg, ncat, id}`, `values` laid out as `zones.aggregate` returns them, and `zonalColors(values, {agg, ncat, how, cmap, span, colorKey})` colours each zone as `shade` colours pixels, four bytes per zone.
+
+### ZonalLayer
+
+`ZonalLayer` (from `@holoviz/datashader-js/deckgl`, or `createZonalLayer({CompositeLayer, SolidPolygonLayer, PathLayer})` with your own deck.gl, as for `DatashaderLayer`) draws the polygons of `data` as a choropleth coloured by the points inside them:
+
+```js
+import { ZonalLayer } from '@holoviz/datashader-js/deckgl';
+import '@holoviz/datashader-js/wasm';
+
+new ZonalLayer({
+  id: 'districts',
+  data: districts,                         // GeoJSON, or GeoArrow buffers
+  points: { lon, lat, fare, time },        // columns, uploaded once
+  x: 'lon', y: 'lat', values: 'fare', time: 'time',
+  agg: 'mean', timeWindow: [start, end],
+  cmap: 'fire', how: 'eq_hist',
+  pickable: true,
+});
+```
+
+`points` is an object of columns (or deck.gl's `{length, attributes}`), named by `x`, `y`, `values`, `category` (codes or labels, with `categories` names) and `time` (in `timeUnit`), with `coordinates` saying what x and y are (`'lnglat'` by default); the layer uploads them to datashader-wasm once. Resident `Points` uploaded with `{backend: 'wasm'}` work too. `selection` limits the values to some rows, for example the `selection` a `DatashaderLayer` over the same rows reports to `onSelect` (in server mode, `predicates` are sent to the server instead). `zoneCoordinates` says what the polygon vertices are (`'lnglat'` by default). A new `agg`, `timeWindow` or `selection` recomputes the values; a new `how`, `cmap`, `span`, `color_key`, `alpha` or `min_alpha` only recolours them. Shading follows `DatashaderLayer`: counts of 0 and NaN values are empty and drawn in `nullColor` (a faint grey by default), and `count_cat` mixes the `color_key` colours. `stroked`, `lineColor` and `lineWidth` (pixels) style the outlines, and `onValues` receives each new set of values.
+
+With `pickable: true`, `info.object` of a hover or click is `{index, feature, agg, value}` for the zone under the pointer, with `counts` and `categories` (name to count) for `count_cat`, so a tooltip needs no lookup of its own: `getTooltip: ({object}) => object && object.feature.properties.name + ': ' + object.value`.
+
+For points that stay on a server, pass `zonalSource` instead of `points`: an async function that receives `{id, zones, reduction, column, time_window, time_unit, predicates}` (`zones` is the layer's `zonesName`) and answers with the bytes of `AggregationService.handle_zonal(request)` for polygons registered with `add_zones(name, polygons)`. Answers to requests older than the latest are dropped. Server mode needs no WASM, so the layer works from `dist/datashader-deckgl.min.mjs` too. [examples/zonal/index.html](https://github.com/philippjfr/datashader-rs/blob/main/examples/zonal/index.html) colours a synthetic city's districts by a week of synthetic trips, with a time slider.
 
 ## Browser requirements
 

@@ -118,6 +118,30 @@ tracks.summaries()  # id, points, parts, start, end and length (metres on the gr
 
 Ids can be integers, strings or a categorical; times datetimes, integers or floats. The rows need not be grouped or sorted, but when they are (as in a Parquet file written per track) nothing is reordered and the index holds only track and part offsets; otherwise it adds 4 bytes per row. `aggregate` takes `count`, `sum`, `min`, `max`, `mean` (a segment takes the value of its first point, as in datashader's `Canvas.line`) and `count_tracks`, and `count_cat` counts segments per category. `select_box`, `select_polygon`, `select_radius`, `select_rows` (a predicate or mask widened to whole tracks) and `select_ids` return a `TrackSelection`; `nearest` finds the track under the pointer. [docs/notes/tracks.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/tracks.md) covers the design and memory use.
 
+## Points in polygons
+
+`zonal` reduces points to one value per polygon, for a choropleth straight from raw points: the `count`, `sum`, `mean`, `min` or `max` of a column, or `count_cat` per category, for thousands of polygons in one pass over the points.
+
+```python
+import datashader_rs as rs
+
+counts = rs.zonal(pings, counties, coordinates="lnglat")  # one count per county, in county order
+mean = rs.zonal(
+    pings, counties, "mean", "speed", coordinates="lnglat", time="time", time_window=("2026-06-01", "2026-06-08")
+)
+frame = rs.zonal_frame(pings, counties, "count")  # the GeoDataFrame with a "count" column
+
+zones = rs.Zones(counties)  # build once, aggregate many times
+zones.aggregate(x, y, "sum", values, coordinates="mercator", selection=lasso)
+zones.locate(x, y)  # each point's first county, or -1
+```
+
+Polygons are GeoArrow arrays, spatialpandas arrays, shapely geometries, a GeoPandas `GeoSeries` or `GeoDataFrame`, or `(coords, offsets)` buffers; points a pandas DataFrame, a PyArrow table or a dict of arrays, or x and y arrays for `Zones.aggregate`. The result is aligned with the polygons: uint64 counts, float64 values with NaN for a polygon without points, and `(polygons, categories)` for `count_cat`. Holes and multipolygons count by the even-odd rule, overlapping polygons each count a point in their overlap, and a point exactly on an edge belongs to the polygon on its right or above it, so neighbouring polygons never both count it.
+
+`coordinates` says what the points are and `polygon_coordinates` (or `Zones(..., coordinates=)`) what the polygons are: `"cartesian"`, `"lnglat"` or `"mercator"`. A GeoPandas object in EPSG:4326 or EPSG:3857 says it itself. Points in Web Mercator metres are located in polygons given in degrees by their longitude and latitude. `selection` (a `Selection` or bool mask) and `time_window` over a `time` column limit the points.
+
+The polygon ids are rasterized once (`Zones`), so most points are placed with one lookup and only points near a boundary are tested exactly: 1e6 points go into 3,000 county-sized polygons in about 5 ms on 12 cores, against about 800 ms for a GeoPandas `sjoin` and group-by. `AggregationService.add_zones(name, polygons)` lets a browser ask for the values of the current time window and selection with a `{"zones": name, ...}` request (`zonal`, or `handle_zonal` for a wire frame of one column per polygon). See [docs/notes/zonal.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/zonal.md).
+
 ## 1D downsampling and HoloViews `downsample1d`
 
 `lttb`, `minmax`, `m4`, `minmax_lttb` and `downsample` downsample ascending 1D series (`x` may be `None` for implicit `0..n`, or float32, float64, integer or datetime64/timedelta64) and return `int64` row indices, so every other column follows the selection:

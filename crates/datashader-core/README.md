@@ -92,6 +92,24 @@ let rows = tracks.rows(&picked)?;
 
 `TrackLines` is a glyph like `line::Lines`, so a track aggregates as datashader's `Canvas.line` over its ordered points with a NaN row at every break; `count_tracks` counts each track once per pixel. `select` takes a `Rect`, `Circle` or `Polygon` and returns every track with a segment in it as a selection over tracks, which `rows` widens to rows and `TrackLines::only` draws alone; `expand` turns a row selection (a predicate, say) into whole tracks. `nearest` and `summary` answer hover. See [docs/notes/tracks.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/tracks.md).
 
+## Points in polygons
+
+`zonal::Zones` reduces points to one value per polygon: the count, sum, mean, minimum or maximum of a column, or counts per category, for thousands of polygons in one pass. It rasterizes the polygon ids once, at a resolution chosen from the polygon sizes, so most points are placed by one cell lookup, and only points in cells that a boundary crosses are tested against the polygon, which keeps the result exact.
+
+```rust
+use datashader_core::geometry::{Offsets, Vertices};
+use datashader_core::zonal::{ZonalPoints, ZonalValues, Zones};
+use datashader_core::Reduction;
+
+// GeoArrow polygons or multipolygons: interleaved vertices, then ring, polygon and zone offsets.
+let zones = Zones::new(Vertices::interleaved(&xy)?, Offsets::I32(&rings), Offsets::I32(&polygons), Some(Offsets::I32(&multi)))?;
+let points = ZonalPoints::new(&lon, &lat)?.parallel(true);
+let ZonalValues::Count(per_county) = zones.aggregate(&points, Reduction::Count)? else { unreachable!() };
+let mean = zones.aggregate(&points.values(&v)?.selection(&window)?, Reduction::Mean)?;
+```
+
+A point exactly on an edge belongs to the polygon on its right, or above a horizontal edge, as a point on a pixel boundary goes to the next pixel, so polygons sharing an edge never both count it; overlapping polygons each count it. `ZonalPoints` takes values, a `Selection` (a time window, predicates, a lasso), row ranges or indices from a spatial index, and the units of both sides (`units("lnglat", "mercator")` locates Web Mercator points in polygons given in degrees). `locate` gives the first polygon of each point. See [docs/notes/zonal.md](https://github.com/philippjfr/datashader-rs/blob/main/docs/notes/zonal.md) for the algorithm, the edge rule and measurements.
+
 ## Time windows
 
 `selection::TimeColumn` wraps an int64 column of seconds, milliseconds, microseconds or nanoseconds since the epoch (`NAT`, `i64::MIN`, is a missing time) and selects the rows of a half-open `TimeWindow`:

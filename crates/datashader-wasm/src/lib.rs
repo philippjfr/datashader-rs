@@ -35,6 +35,7 @@ mod stats;
 mod time;
 mod tracks;
 mod wire;
+mod zonal;
 
 pub use downsample::{downsample_f32, downsample_f64};
 pub use labels::{label_anchors, label_parents, place_labels};
@@ -42,6 +43,7 @@ pub use order::RowOrder;
 pub use selection::Selection;
 pub use tracks::Tracks;
 pub use wire::decompress_zstd;
+pub use zonal::Zones;
 
 /// Default cap on the bytes of one aggregate, the same as datashader.js.
 pub const DEFAULT_MEMORY_LIMIT: f64 = (512u64 << 20) as f64;

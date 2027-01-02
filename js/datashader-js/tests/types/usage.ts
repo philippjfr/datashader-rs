@@ -153,3 +153,18 @@ export async function seriesDownsample(x: Float64Array, y: Float64Array): Promis
   await downsample(x, y, 200, { backend: 'webgpu' });
   return idx;
 }
+
+export async function zonal(pts: Points, frame: ArrayBuffer, rows: Selection): Promise<number> {
+  const { uploadZones, decodeZonal, zonalColors } = await import('@holoviz/datashader-js');
+  const zones = await uploadZones({ type: 'FeatureCollection', features: [] }, { coordinates: 'lnglat', maxCells: 1 << 20 });
+  const mean: Float64Array = await zones.aggregate(pts, { agg: 'mean', selection: rows, timeWindow: [new Date(0), null] });
+  // @ts-expect-error not a zonal reduction
+  await zones.aggregate(pts, { agg: 'entropy' });
+  const located: Int32Array = await zones.locate(pts);
+  const fromBuffers = await uploadZones({ coords: [0, 0, 1, 0, 1, 1, 0, 0], ringOffsets: [0, 4], polygonOffsets: [0, 1] });
+  const server: { values: Float64Array; id: bigint; ncat: number } = await decodeZonal(frame);
+  const colors: Uint8ClampedArray = zonalColors(server.values, { agg: 'count', how: 'log', cmap: 'fire' });
+  const extent: number[] | null = zones.extent;
+  zones.destroy();
+  return mean.length + located.length + fromBuffers.length + colors.length + (extent?.length ?? 0);
+}

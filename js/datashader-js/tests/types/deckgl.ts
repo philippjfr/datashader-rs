@@ -35,3 +35,23 @@ export function hostLayer(): Promise<SelectionReport | null> {
   const layer: DatashaderLayerInstance = new Layer({ id: 'host', coordinates: 'cartesian', selectionTool: 'box' });
   return layer.select({ type: 'box', x_range: [0, 1], y_range: [0, 1] });
 }
+
+import { ZonalLayer, createZonalLayer, type ZonalHover, type ZonalRequest } from '@holoviz/datashader-js/deckgl';
+export function zonalLayer(request: (req: ZonalRequest) => Promise<ArrayBuffer>): ZonalLayer {
+  const Host = createZonalLayer({ CompositeLayer, SolidPolygonLayer, PathLayer });
+  new Host({ id: 'host', data: [] });
+  return new ZonalLayer({
+    id: 'zones',
+    data: { type: 'FeatureCollection', features: [] },
+    points: { lon: new Float64Array(1), lat: new Float64Array(1), t: new Float64Array(1) },
+    x: 'lon', y: 'lat', time: 't',
+    agg: 'count', timeWindow: [0, 1000], cmap: 'fire', how: 'linear',
+    zonalSource: request,
+    pickable: true,
+    onValues: ({ values }) => void values.length,
+  });
+}
+
+export function zonalTooltip(zone: ZonalHover | null): string | null {
+  return zone == null ? null : `${zone.index}: ${zone.value ?? ''}`;
+}
