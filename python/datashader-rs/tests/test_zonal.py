@@ -262,3 +262,14 @@ def test_service_handle_zonal_frame():
     np.testing.assert_array_equal(cat.ravel(), case["expected"]["count_cat"])
     with pytest.raises(KeyError, match="add_zones"):
         svc.zonal({"zones": "nope"})
+
+
+def test_parquet_service_refuses_zonal(tmp_path):
+    from datashader_rs.parquet import ParquetAggregationService
+
+    x = np.linspace(0, 1, 100)
+    rs.write_parquet(tmp_path / "p.parquet", x, x, {"v": x})
+    svc = ParquetAggregationService(tmp_path / "p.parquet")
+    svc.add_zones("boxes", _zones(CASES["planar"]))
+    with pytest.raises(NotImplementedError, match="in memory"):
+        svc.zonal({"zones": "boxes"})

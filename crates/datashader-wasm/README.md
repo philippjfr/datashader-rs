@@ -79,6 +79,21 @@ const highlight = tracks.aggregateSelected(picked, 'count', xMin, xMax, yMin, yM
 - `selectBox`, `selectPolygon` and `selectRadius` return the tracks with a segment in the region; `expand` turns a row selection into whole tracks, `rows` a track selection into rows, `selectedIds` gives their ids and `withIds` selects by id.
 - `nearest(x, y, maxDist)` and `summary(track)` (`{id, points, parts, first, last, length}`) answer hover.
 
+### Points in polygons
+
+`new Zones(coords, ringOffsets, polygonOffsets, multipolygonOffsets?, coordinates?, maxCells?)` holds polygons (GeoArrow buffers: interleaved vertices and `Int32` offsets) and a raster of their ids; `points.zonal(zones, agg, selection?)` returns one value per polygon as a `Float64Array`.
+
+```js
+const zones = new Zones(coords, rings, polygons, undefined, 'lnglat');
+const counts = points.zonal(zones, 'count');                        // points per polygon
+const mean = points.zonal(zones, 'mean', points.selectTime(t0, t1, 'ms'));
+const first = points.locateZones(zones);                            // each point's polygon, or -1
+```
+
+- `agg` is `'count'`, `'sum'`, `'mean'`, `'min'`, `'max'` (NaN for a polygon without values) or `'count_cat'` (`ncat` counts per polygon). Points with values count their non-NaN values.
+- A point on an edge belongs to the polygon on its right, or above a horizontal edge; overlapping polygons each count it. Points stored as Web Mercator metres (`'lnglat'` or `'mercator'` Points) land in polygons given in degrees where their longitude and latitude would.
+- One thread: 1e6 points into 3,000 polygons of 720 vertices take about 9 ms in Node.
+
 ### Shading and spreading
 
 ```js
