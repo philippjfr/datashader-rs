@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 
 VIEW = {"x_range": [-1.2e6, 3.4e6], "y_range": [4.2e6, 8.5e6], "width": 800, "height": 600, "reduction": "count"}
+# VIEW moved by a tenth of its width, so that no reader answers it from the last request.
+PANNED = {**VIEW, "x_range": [-0.74e6, 3.86e6]}
 ZOOM = {"x_range": [2.5e5, 3.5e5], "y_range": [6.2e6, 6.3e6], "width": 800, "height": 600, "reduction": "count"}
 
 
@@ -87,7 +89,7 @@ def run_one(path):
     t1 = time.perf_counter()
     full = svc.aggregate(VIEW)
     t2 = time.perf_counter()
-    svc.aggregate(VIEW)
+    svc.aggregate(PANNED)
     t3 = time.perf_counter()
     zoom = svc.aggregate(ZOOM)
     t4 = time.perf_counter()
@@ -97,7 +99,7 @@ def run_one(path):
     return {
         "open_s": t1 - t0,
         "first_s": t2 - t1,
-        "second_s": t3 - t2,
+        "panned_s": t3 - t2,
         "zoom_s": t4 - t3,
         "total": int(full.sum()),
         "zoom_total": int(zoom.sum()),
@@ -141,14 +143,14 @@ def main():
     out = subprocess.run([sys.executable, __file__, "--memory", str(n)], capture_output=True, text=True, check=True)
     rows["x/y in memory (AggregationService)"] = json.loads(out.stdout)
     print(f"\n{n:,} points, {VIEW['width']}x{VIEW['height']} count of the whole extent\n")
-    print("| source | engine | file MB | open s | first aggregate s | second s | zoomed view s | peak RSS MB |")
+    print("| source | engine | file MB | open s | first aggregate s | panned view s | zoomed view s | peak RSS MB |")
     print("|---|---|---:|---:|---:|---:|---:|---:|")
     for name, r in rows.items():
         size = f"{r['size_mb']:.0f}" if "size_mb" in r else "-"
-        second = f"{r['second_s']:.3f}" if "second_s" in r else "-"
+        panned = f"{r['panned_s']:.3f}" if "panned_s" in r else "-"
         zoom = f"{r['zoom_s']:.3f}" if "zoom_s" in r else "-"
         print(
-            f"| {name} | {r['engine']} | {size} | {r['open_s']:.3f} | {r['first_s']:.3f} | {second} | {zoom} "
+            f"| {name} | {r['engine']} | {size} | {r['open_s']:.3f} | {r['first_s']:.3f} | {panned} | {zoom} "
             f"| {r['rss_mb']:.0f} |"
         )
     totals = {r["total"] for r in rows.values()}
