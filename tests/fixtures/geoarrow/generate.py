@@ -296,6 +296,14 @@ def ipc_cases():
         geo_field("geometry", poly_type, "geoarrow.polygon", PROJJSON_4326),
         decoded("polygon", pxy, [[0, 5, 9, 13], [0, 2, 2, 3]]), "lnglat")
 
+    # Two batches; the second's offsets start past unused coordinates and rings, which
+    # readers must skip when they join the batches.
+    first = nest(coords(pxy[:9], False), [[0, 5, 9], [0, 2]])
+    pad = [(99, 99)] * 3 + pxy[9:]
+    second = nest(coords(pad, False), [[0, 3, 7], [1, 1, 2]])
+    add("polygon_chunked.arrows", [first, second], geo_field("geometry", poly_type, "geoarrow.polygon", None),
+        decoded("polygon", pxy, [[0, 5, 9, 13], [0, 2, 2, 3]]), "cartesian")
+
     mpxy = [(0, 0), (1, 0), (0, 1), (0, 0), (5, 5), (6, 5), (5, 6), (5, 5)]
     mpoly_type = pa.list_(pa.field("polygons", pa.list_(pa.field("rings", pa.list_(pa.field("vertices", COORD_INTERLEAVED, nullable=False)), nullable=False)), nullable=False))
     add("multipolygon.arrows", [nest(coords(mpxy, True), [[0, 4, 8], [0, 1, 2], [0, 2, 2]])],

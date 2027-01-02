@@ -14,6 +14,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::geoarrow::OffsetBuffer;
 use crate::Error;
 
 fn err(msg: impl Into<String>) -> Error {
@@ -215,6 +216,18 @@ pub struct Field {
     /// The type of the values; for a dictionary-encoded column, that of the dictionary.
     pub data_type: DataType,
     pub dictionary: Option<Dictionary>,
+    /// The field's custom metadata, e.g. `ARROW:extension:name`.
+    pub metadata: Vec<(String, String)>,
+}
+
+impl Field {
+    /// The value of a custom metadata key.
+    pub fn meta(&self, key: &str) -> Option<&str> {
+        self.metadata
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// One field of the schema tree with what is needed to walk its buffers.
@@ -225,6 +238,30 @@ struct Node {
     buffers: usize,
     variadic: bool,
     children: Vec<Node>,
+    type_id: usize,
+    // The size of a fixed_size_list.
+    list_size: usize,
+}
+
+/// The buffers of one nested column in one record batch, children in schema order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tree {
+    pub(crate) len: usize,
+    pub(crate) null_count: usize,
+    pub(crate) buffers: Vec<Span>,
+    pub(crate) children: Vec<Tree>,
+}
+
+fn key_values(t: &Table<'_>, slot: usize) -> Result<Vec<(String, String)>, Error> {
+    t.tables(slot)?
+        .iter()
+        .map(|kv| {
+            Ok((
+                kv.string(0)?.unwrap_or_default(),
+                kv.string(1)?.unwrap_or_default(),
+            ))
+        })
+        .collect()
 }
 
 const TYPE_NAMES: [&str; 27] = [
@@ -315,6 +352,12 @@ fn parse_node(field: &Table<'_>, depth: usize, budget: &mut usize) -> Result<Nod
         23 | 24 => (DataType::Other(TYPE_NAMES[type_id]), 2, true),
         t => return Err(err(format!("unknown Arrow type id {t}"))),
     };
+    let list_size = if type_id == 16 {
+        let size = ty.map(|t| t.i32(0, 0)).transpose()?.unwrap_or(0);
+        usize::try_from(size).map_err(|_| err("negative fixed_size_list size"))?
+    } else {
+        0
+    };
     let dictionary = match field.table(4)? {
         None => None,
         Some(d) => {
@@ -354,6 +397,8 @@ fn parse_node(field: &Table<'_>, depth: usize, budget: &mut usize) -> Result<Nod
         buffers,
         variadic,
         children,
+        type_id,
+        list_size,
     })
 }
 
@@ -391,6 +436,10 @@ pub struct Ipc {
     pub chunks: Vec<Vec<Chunk>>,
     /// The chunks of each dictionary, deltas appended in order.
     pub dictionaries: HashMap<i64, Vec<Chunk>>,
+    // Per column, the buffers of each record batch of a column `chunks` cannot hold
+    // (lists, structs, binary, ...).
+    trees: Vec<Vec<Tree>>,
+    nodes: Vec<Node>,
 }
 
 struct BatchCursor<'a> {
@@ -444,7 +493,12 @@ impl BatchCursor<'_> {
     }
 
     fn skip(&mut self, node: &Node) -> Result<(), Error> {
-        self.node()?;
+        self.tree(node).map(|_| ())
+    }
+
+    /// Reads past a field, returning where its buffers and its children's are.
+    fn tree(&mut self, node: &Node) -> Result<Tree, Error> {
+        let (len, null_count) = self.node()?;
         let mut n = node.buffers;
         if self.version < 4
             && node.dictionary.is_none()
@@ -466,22 +520,25 @@ impl BatchCursor<'_> {
                 .ok_or_else(|| err("invalid variadic buffer count"))?;
             self.next_variadic += 1;
         }
-        for _ in 0..n {
-            self.buffer()?;
-        }
-        node.children.iter().try_for_each(|c| self.skip(c))
+        let buffers = (0..n).map(|_| self.buffer()).collect::<Result<_, _>>()?;
+        let children = node
+            .children
+            .iter()
+            .map(|c| self.tree(c))
+            .collect::<Result<_, _>>()?;
+        Ok(Tree {
+            len,
+            null_count,
+            buffers,
+            children,
+        })
     }
 
     /// Reads the chunk of a readable field, or skips it and returns `None`.
     fn chunk(&mut self, node: &Node) -> Result<Option<Chunk>, Error> {
         let index = node.dictionary.as_ref().map(|d| &d.index);
         let ty = index.unwrap_or(&node.data_type);
-        let width = match ty {
-            DataType::Float { bits: 16 } => None,
-            DataType::Utf8 { .. } => Some(0),
-            t => t.width(),
-        };
-        let Some(width) = width else {
+        let Some(width) = chunk_width(node) else {
             self.skip(node)?;
             return Ok(None);
         };
@@ -532,6 +589,23 @@ impl BatchCursor<'_> {
         node.children.iter().try_for_each(|c| self.skip(c))?;
         Ok(Some(chunk))
     }
+}
+
+/// Bytes per value of a field [`Chunk`] holds (0 for strings), `None` for others.
+fn chunk_width(node: &Node) -> Option<usize> {
+    let ty = node
+        .dictionary
+        .as_ref()
+        .map_or(&node.data_type, |d| &d.index);
+    match ty {
+        DataType::Float { bits: 16 } => None,
+        DataType::Utf8 { .. } => Some(0),
+        t => t.width(),
+    }
+}
+
+fn readable(node: &Node) -> bool {
+    chunk_width(node).is_some()
 }
 
 fn batch_cursor<'a>(
@@ -635,10 +709,13 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
                             name: f.string(0)?.unwrap_or_default(),
                             data_type: n.data_type.clone(),
                             dictionary: n.dictionary.clone(),
+                            metadata: key_values(f, 6)?,
                         })
                     })
                     .collect::<Result<_, Error>>()?;
                 ipc.chunks = vec![Vec::new(); nodes.len()];
+                ipc.trees = vec![Vec::new(); nodes.len()];
+                ipc.nodes = nodes.clone();
                 schema = Some(nodes);
             }
             (2, Some(d)) => {
@@ -683,6 +760,14 @@ pub fn read_ipc(bytes: &[u8]) -> Result<Ipc, Error> {
                     usize::try_from(rb.i64(0, 0)?).map_err(|_| err("negative batch length"))?;
                 let mut cursor = batch_cursor(&rb, body, body_len, version)?;
                 for (c, node) in nodes.iter().enumerate() {
+                    if !readable(node) {
+                        let tree = cursor.tree(node)?;
+                        if tree.len != rows {
+                            return Err(err("column length differs from the batch length"));
+                        }
+                        ipc.trees[c].push(tree);
+                        continue;
+                    }
                     match cursor.chunk(node)? {
                         Some(chunk) if chunk.len != rows => {
                             return Err(err("column length differs from the batch length"))
@@ -944,4 +1029,311 @@ impl Ipc {
         }
         Ok(out)
     }
+}
+
+// ---------------------------------------------------------------------------
+// GeoArrow geometry
+// ---------------------------------------------------------------------------
+
+fn f64s(bytes: &[u8], span: Span, start: usize, n: usize) -> Result<&[u8], Error> {
+    let a = start
+        .checked_mul(8)
+        .filter(|&a| a <= span.len)
+        .ok_or_else(|| err("coordinates outside their buffer"))?;
+    let b = n
+        .checked_mul(8)
+        .and_then(|b| b.checked_add(a))
+        .filter(|&b| b <= span.len)
+        .ok_or_else(|| err("coordinates outside their buffer"))?;
+    Ok(&bytes[span.offset + a..span.offset + b])
+}
+
+/// Borrows little-endian values of `T` when aligned, copies them otherwise.
+fn view<T: Copy + Default + 'static>(raw: &[u8], from: fn(&[u8]) -> T) -> Cow<'_, [T]> {
+    let size = std::mem::size_of::<T>();
+    // SAFETY: only used with f64, i32 and i64, valid for every bit pattern, reinterpreted
+    // only when aligned and the target is little-endian.
+    let (head, body, tail) = unsafe { raw.align_to::<T>() };
+    if head.is_empty() && tail.is_empty() && cfg!(target_endian = "little") {
+        return Cow::Borrowed(body);
+    }
+    Cow::Owned(raw.chunks_exact(size).map(from).collect())
+}
+
+fn le_f64s(b: &[u8]) -> f64 {
+    f64::from_le_bytes(b.try_into().unwrap())
+}
+
+enum Coords<'a> {
+    Separate(Cow<'a, [f64]>, Cow<'a, [f64]>),
+    // Values with `stride` ordinates per vertex.
+    Interleaved(Cow<'a, [f64]>, usize),
+}
+
+impl Ipc {
+    /// The GeoArrow geometry of column `name` (its field's `ARROW:extension:name` is
+    /// `geoarrow.point`, `geoarrow.linestring`, `geoarrow.polygon`, a `multi` form of them, or
+    /// `geoarrow.wkb`). Native buffers of a single record batch are borrowed from `bytes`
+    /// when aligned; several batches are concatenated, interleaved z or m ordinates dropped
+    /// into a copy, and WKB decoded once. Fails for an unsupported CRS (see
+    /// [`crate::geoarrow::crs_coordinates`]).
+    pub fn geometry<'a>(
+        &self,
+        bytes: &'a [u8],
+        name: &str,
+        parallel: bool,
+    ) -> Result<crate::geoarrow::GeometryColumn<'a>, Error> {
+        use crate::geoarrow::{decode_wkb, extension, Encoding, GeometryColumn};
+        let c = self.position(name)?;
+        let field = &self.fields[c];
+        let ext = field
+            .meta("ARROW:extension:name")
+            .map(|n| extension(n, field.meta("ARROW:extension:metadata")))
+            .transpose()?
+            .flatten()
+            .ok_or_else(|| err(format!("column {name:?} is not a GeoArrow geometry column")))?;
+        let coordinates = ext.coordinates?;
+        let node = &self.nodes[c];
+        let trees = &self.trees[c];
+        let valid = if trees.iter().any(|t| t.null_count > 0) {
+            let mut v = Vec::with_capacity(self.num_rows);
+            for t in trees {
+                let bitmap = t.buffers.first().copied().filter(|_| t.null_count > 0);
+                if let Some(b) = bitmap {
+                    if b.len < t.len.div_ceil(8) {
+                        return Err(err("validity bitmap shorter than the column"));
+                    }
+                }
+                v.extend((0..t.len).map(|i| is_valid(bytes, bitmap, i)));
+            }
+            Some(v)
+        } else {
+            None
+        };
+        let kind = match ext.encoding {
+            Encoding::Wkb => {
+                let large = match node.type_id {
+                    4 => false,
+                    19 => true,
+                    _ => {
+                        return Err(err(format!(
+                            "geoarrow.wkb column {name:?} must be binary or large_binary"
+                        )))
+                    }
+                };
+                let w = if large { 8 } else { 4 };
+                // Row -> (batch, row in batch), and each batch's blobs.
+                let mut starts = Vec::with_capacity(trees.len());
+                let mut at = 0;
+                for t in trees {
+                    let (offsets, data) = (t.buffers[1], t.buffers[2]);
+                    if t.len > 0 && offsets.len < (t.len + 1) * w {
+                        return Err(err("WKB offsets shorter than the column"));
+                    }
+                    starts.push(at);
+                    at += t.len;
+                    let _ = data;
+                }
+                let blob = |i: usize| -> Option<&'a [u8]> {
+                    let b = starts.partition_point(|&s| s <= i) - 1;
+                    let t = &trees[b];
+                    let k = i - starts[b];
+                    let bitmap = t.buffers[0];
+                    if t.null_count > 0 && !is_valid(bytes, Some(bitmap), k) {
+                        return None;
+                    }
+                    let o = t.buffers[1].offset;
+                    let off = |j: usize| -> Option<usize> {
+                        let p = o + j * w;
+                        let v = if large {
+                            i64::from_le_bytes(bytes.get(p..p + 8)?.try_into().ok()?)
+                        } else {
+                            i32::from_le_bytes(bytes.get(p..p + 4)?.try_into().ok()?) as i64
+                        };
+                        usize::try_from(v).ok()
+                    };
+                    let (a, e) = (off(k)?, off(k + 1)?);
+                    let data = t.buffers[2];
+                    // An out-of-bounds blob reads as empty, which decoding reports as truncated.
+                    Some(if a <= e && e <= data.len {
+                        &bytes[data.offset + a..data.offset + e]
+                    } else {
+                        &[]
+                    })
+                };
+                let mut buffers = decode_wkb(self.num_rows, blob, parallel)?;
+                buffers.valid = valid;
+                return Ok(GeometryColumn::from_buffers(buffers, coordinates));
+            }
+            Encoding::Native(kind) => kind,
+        };
+        // The list levels, outermost first, down to the coordinates.
+        let mut levels = Vec::new();
+        let mut coord = node;
+        for _ in 0..kind.levels() {
+            let large = match coord.type_id {
+                12 => false,
+                21 => true,
+                _ => {
+                    return Err(err(format!(
+                        "{} column {name:?} needs {} list levels over its coordinates",
+                        kind.name(),
+                        kind.levels()
+                    )))
+                }
+            };
+            levels.push(large);
+            coord = coord
+                .children
+                .first()
+                .ok_or_else(|| err("list without a child"))?;
+        }
+        let f64_child = |n: &Node| n.data_type == DataType::Float { bits: 64 };
+        let interleaved = match coord.type_id {
+            13 if coord.children.len() >= 2 && coord.children.iter().all(f64_child) => false,
+            16 if (2..=4).contains(&coord.list_size)
+                && coord.children.len() == 1
+                && f64_child(&coord.children[0]) =>
+            {
+                true
+            }
+            _ => {
+                return Err(err(format!(
+                    "column {name:?} has no GeoArrow coordinates: expected a struct of float64 \
+                     x and y or a fixed-size list of float64"
+                )))
+            }
+        };
+        let stride = if interleaved { coord.list_size } else { 1 };
+        // Per batch: offsets per level (outermost first) and the coordinates they index.
+        let mut parts: Vec<(Vec<OffsetBuffer<'a>>, Coords<'a>)> = Vec::new();
+        for t in trees {
+            let mut offsets = Vec::new();
+            let mut node_t = t;
+            for &large in &levels {
+                let span = *node_t
+                    .buffers
+                    .get(1)
+                    .ok_or_else(|| err("list without offsets"))?;
+                let n = node_t.len + 1;
+                let w = if large { 8 } else { 4 };
+                if span.len < n * w {
+                    return Err(err("list offsets shorter than the column"));
+                }
+                let raw = &bytes[span.offset..span.offset + n * w];
+                offsets.push(if large {
+                    OffsetBuffer::I64(view(raw, |b| i64::from_le_bytes(b.try_into().unwrap())))
+                } else {
+                    OffsetBuffer::I32(view(raw, |b| i32::from_le_bytes(b.try_into().unwrap())))
+                });
+                node_t = node_t
+                    .children
+                    .first()
+                    .ok_or_else(|| err("list without a child"))?;
+            }
+            let n = node_t.len;
+            let coords = if interleaved {
+                let child = node_t
+                    .children
+                    .first()
+                    .ok_or_else(|| err("fixed-size list without a child"))?;
+                let span = *child.buffers.get(1).ok_or_else(|| err("no coordinates"))?;
+                Coords::Interleaved(view(f64s(bytes, span, 0, n * stride)?, le_f64s), stride)
+            } else {
+                let get = |k: usize| -> Result<Cow<'a, [f64]>, Error> {
+                    let child = &node_t.children[k];
+                    let span = *child.buffers.get(1).ok_or_else(|| err("no coordinates"))?;
+                    Ok(view(f64s(bytes, span, 0, n)?, le_f64s))
+                };
+                Coords::Separate(get(0)?, get(1)?)
+            };
+            offsets.reverse();
+            let mut below = n;
+            for o in &offsets {
+                below = o.as_offsets().validate(below)?;
+            }
+            parts.push((offsets, coords));
+        }
+        let single = parts.len() == 1;
+        let (offsets, x, y, interleaved) = if single {
+            let (offsets, coords) = parts.pop().unwrap();
+            match coords {
+                Coords::Separate(x, y) => (offsets, x, y, false),
+                Coords::Interleaved(xy, 2) => (offsets, xy, Cow::Borrowed(&[][..]), true),
+                Coords::Interleaved(xy, s) => {
+                    let (x, y) = xy.chunks_exact(s).map(|v| (v[0], v[1])).unzip();
+                    (offsets, Cow::Owned(x), Cow::Owned(y), false)
+                }
+            }
+        } else {
+            concat(kind.levels(), parts)?
+        };
+        Ok(GeometryColumn {
+            geometry_type: kind,
+            coordinates,
+            x,
+            y,
+            interleaved,
+            offsets,
+            valid,
+        })
+    }
+}
+
+type Concatenated<'a> = (Vec<OffsetBuffer<'a>>, Cow<'a, [f64]>, Cow<'a, [f64]>, bool);
+
+/// Batches joined into one column: separate coordinates and int64 offsets, each level
+/// rebased onto what the batches before it appended to the level below.
+fn concat<'a>(
+    levels: usize,
+    parts: Vec<(Vec<OffsetBuffer<'a>>, Coords<'a>)>,
+) -> Result<Concatenated<'a>, Error> {
+    let mut out: Vec<Vec<i64>> = vec![vec![0]; levels];
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    for (offsets, coords) in parts {
+        let vertices = match &coords {
+            Coords::Separate(x, _) => x.len(),
+            Coords::Interleaved(xy, s) => xy.len() / s,
+        };
+        // The entries of each level this batch uses, from the rows inward.
+        let mut used = vec![(0usize, 0usize); levels];
+        let mut range = None;
+        for l in (0..levels).rev() {
+            let o = offsets[l].as_offsets();
+            let (a, b) = range.unwrap_or((0, offsets[l].len() - 1));
+            used[l] = (a, b);
+            range = Some((o.at(a), o.at(b)));
+        }
+        let (v0, v1) = range.unwrap_or((0, vertices));
+        if v0 > v1 || v1 > vertices {
+            return Err(err("list offsets outside their child"));
+        }
+        for l in 0..levels {
+            let o = offsets[l].as_offsets();
+            let (a, b) = used[l];
+            let start = o.at(a) as i64;
+            let base = *out[l].last().unwrap();
+            out[l].extend((a + 1..=b).map(|i| o.at(i) as i64 - start + base));
+        }
+        match coords {
+            Coords::Separate(cx, cy) => {
+                x.extend_from_slice(&cx[v0..v1]);
+                y.extend_from_slice(&cy[v0..v1]);
+            }
+            Coords::Interleaved(xy, s) => {
+                for v in xy[v0 * s..v1 * s].chunks_exact(s) {
+                    x.push(v[0]);
+                    y.push(v[1]);
+                }
+            }
+        }
+    }
+    Ok((
+        out.into_iter()
+            .map(|o| OffsetBuffer::I64(Cow::Owned(o)))
+            .collect(),
+        Cow::Owned(x),
+        Cow::Owned(y),
+        false,
+    ))
 }

@@ -204,6 +204,56 @@
    "coordinates": "lnglat",
    "column": "geometry"
   },
+  "polygon_chunked.arrows": {
+   "type": "polygon",
+   "x": [
+    0.0,
+    4.0,
+    4.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    2.0,
+    1.0,
+    10.0,
+    11.0,
+    10.0,
+    10.0
+   ],
+   "y": [
+    0.0,
+    0.0,
+    4.0,
+    4.0,
+    0.0,
+    1.0,
+    2.0,
+    2.0,
+    1.0,
+    10.0,
+    10.0,
+    11.0,
+    10.0
+   ],
+   "offsets": [
+    [
+     0,
+     5,
+     9,
+     13
+    ],
+    [
+     0,
+     2,
+     2,
+     3
+    ]
+   ],
+   "valid": null,
+   "coordinates": "cartesian",
+   "column": "geometry"
+  },
   "multipolygon.arrows": {
    "type": "multipolygon",
    "x": [

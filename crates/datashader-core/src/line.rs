@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::geometry::Vertices;
 use crate::glyph::Glyph;
 use crate::{check_len, Canvas, Error, Float};
 
@@ -50,6 +51,8 @@ enum Paths<'a> {
         offsets: Offsets<'a>,
         interleaved: bool,
         starts: Option<&'a [bool]>,
+        // Multilinestrings: row i draws lines parts[i]..parts[i + 1].
+        parts: Option<Offsets<'a>>,
     },
 }
 
@@ -115,6 +118,7 @@ impl<'a, T: Float> Lines<'a, T> {
                 offsets,
                 interleaved: false,
                 starts: None,
+                parts: None,
             },
         })
     }
@@ -141,6 +145,33 @@ impl<'a, T: Float> Lines<'a, T> {
                 offsets,
                 interleaved: true,
                 starts,
+                parts: None,
+            },
+        })
+    }
+
+    /// GeoArrow linestrings over [`Vertices`], line `i` holding vertices
+    /// `lines[i]..lines[i + 1]`, or multilinestrings, row `i` holding lines
+    /// `parts[i]..parts[i + 1]`, each part drawn as its own path.
+    pub fn geometry(
+        vertices: Vertices<'a, T>,
+        lines: Offsets<'a>,
+        parts: Option<Offsets<'a>>,
+    ) -> Result<Self, Error> {
+        let n = lines.validate(vertices.len())?;
+        let rows = match parts {
+            Some(p) => p.validate(n)?,
+            None => n,
+        };
+        Ok(Self {
+            x: vertices.x,
+            y: vertices.y,
+            rows,
+            paths: Paths::Ragged {
+                offsets: lines,
+                interleaved: vertices.interleaved,
+                starts: None,
+                parts,
             },
         })
     }
@@ -161,7 +192,10 @@ impl<T: Float> Glyph for Lines<'_, T> {
     fn work(&self) -> usize {
         match self.paths {
             Paths::Rows(cols) | Paths::Columns(cols) => self.rows * cols,
-            Paths::Ragged { offsets, .. } => offsets.at(self.rows) - offsets.at(0),
+            Paths::Ragged { offsets, parts, .. } => {
+                let (a, b) = parts.map_or((0, self.rows), |p| (p.at(0), p.at(self.rows)));
+                offsets.at(b) - offsets.at(a)
+            }
         }
     }
 
@@ -198,22 +232,23 @@ impl<T: Float> Glyph for Lines<'_, T> {
                 offsets,
                 interleaved,
                 starts,
+                parts,
             } => {
+                let at = |j: usize| {
+                    if interleaved {
+                        (x[2 * j].to_f64(), x[2 * j + 1].to_f64())
+                    } else {
+                        (x[j].to_f64(), y[j].to_f64())
+                    }
+                };
                 for i in rows {
-                    let range = offsets.at(i)..offsets.at(i + 1).saturating_sub(1);
-                    path::<T>(
-                        canvas,
-                        range,
-                        starts.is_none_or(|s| s[i]),
-                        |j| {
-                            if interleaved {
-                                (x[2 * j].to_f64(), x[2 * j + 1].to_f64())
-                            } else {
-                                (x[j].to_f64(), y[j].to_f64())
-                            }
-                        },
-                        |_, c| emit(i, c),
-                    );
+                    let lines = parts.map_or(i..i + 1, |p| p.at(i)..p.at(i + 1));
+                    for l in lines {
+                        let range = offsets.at(l)..offsets.at(l + 1).saturating_sub(1);
+                        path::<T>(canvas, range, starts.is_none_or(|s| s[l]), at, |_, c| {
+                            emit(i, c)
+                        });
+                    }
                 }
             }
         }

@@ -56,6 +56,7 @@ mod color_names;
 pub mod color_sum;
 pub mod downsample;
 mod error;
+pub mod geoarrow;
 pub mod geometry;
 pub mod glyph;
 pub mod index;
