@@ -168,6 +168,7 @@ pub struct ZonalPoints<'a, T> {
     y: &'a [T],
     values: Option<&'a [T]>,
     map: Map,
+    origin: (f64, f64),
     selection: Option<&'a Selection>,
     rows: Rows<'a>,
     parallel: bool,
@@ -181,6 +182,7 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
             y,
             values: None,
             map: Map::Same,
+            origin: (0.0, 0.0),
             selection: None,
             rows: Rows::All,
             parallel: false,
@@ -232,6 +234,13 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
         Ok(self)
     }
 
+    /// The points are offsets from `(x, y)`, as float32 columns offset from an origin keep
+    /// them; the origin is added before anything else.
+    pub fn origin(mut self, x: f64, y: f64) -> Self {
+        self.origin = (x, y);
+        self
+    }
+
     /// Converts between the units of the zones and of the points, each `"cartesian"`,
     /// `"lnglat"` or `"mercator"`: Mercator points against zones in degrees are converted
     /// back to degrees ([`ZonalPoints::coordinates`]), longitude and latitude points against
@@ -260,7 +269,10 @@ impl<'a, T: Float> ZonalPoints<'a, T> {
 
     #[inline(always)]
     fn at(&self, i: usize) -> (f64, f64) {
-        let (x, y) = (self.x[i].to_f64(), self.y[i].to_f64());
+        let (x, y) = (
+            self.x[i].to_f64() + self.origin.0,
+            self.y[i].to_f64() + self.origin.1,
+        );
         match self.map {
             Map::Same => (x, y),
             Map::Degrees(c) => (c.lng(x), c.lat(y)),
@@ -320,6 +332,7 @@ pub enum ZonalValues {
 /// What a worker accumulates.
 trait Acc: Send + Sized {
     fn add(&mut self, zone: usize, row: usize);
+    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     fn merge(&mut self, other: Self);
 }
 
