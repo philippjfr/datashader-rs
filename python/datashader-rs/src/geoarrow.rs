@@ -5,8 +5,8 @@ use std::borrow::Cow;
 
 use datashader_core::arrow::read_ipc;
 use datashader_core::geoarrow::{
-    crs_coordinates, decode_wkb, extension, Coordinates, Encoding, GeoMetadata, GeometryColumn,
-    Json, OffsetBuffer,
+    crs_coordinates, decode_wkb_as, extension, Coordinates, Encoding, GeoMetadata, GeometryColumn,
+    GeometryType, Json, OffsetBuffer,
 };
 use datashader_core::parquet::{read_geometry, read_layout, Layout};
 use numpy::{PyArray1, PyReadonlyArray1};
@@ -88,7 +88,7 @@ pub(crate) fn _ipc_geometry<'py>(
 /// Decodes WKB held as Arrow binary buffers: ``offsets`` (int32 or int64, one more than the
 /// rows, indexing ``data``) and ``valid`` (bool per row, or None).
 #[pyfunction]
-#[pyo3(signature = (offsets, data, valid, parallel, coordinates="cartesian"))]
+#[pyo3(signature = (offsets, data, valid, parallel, coordinates="cartesian", geometry_type=None))]
 pub(crate) fn _decode_wkb<'py>(
     py: Python<'py>,
     offsets: &Bound<'py, PyAny>,
@@ -96,7 +96,9 @@ pub(crate) fn _decode_wkb<'py>(
     valid: Option<PyReadonlyArray1<'py, bool>>,
     parallel: bool,
     coordinates: &str,
+    geometry_type: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let column_type = geometry_type.map(parse_type).transpose()?;
     let bytes = data.as_slice()?;
     let valid = valid.as_ref().map(|v| v.as_slice()).transpose()?;
     let coordinates = match coordinates {
@@ -122,18 +124,17 @@ pub(crate) fn _decode_wkb<'py>(
         if valid.is_some_and(|v| !v[i]) {
             return None;
         }
-        let (a, b) = (
-            usize::try_from(o64[i]).ok()?,
-            usize::try_from(o64[i + 1]).ok()?,
-        );
-        Some(if a <= b && b <= bytes.len() {
-            &bytes[a..b]
-        } else {
-            &[]
-        })
+        // Negative or out-of-bounds offsets read as an empty blob, which decoding reports as
+        // truncated.
+        Some(
+            match (usize::try_from(o64[i]), usize::try_from(o64[i + 1])) {
+                (Ok(a), Ok(b)) if a <= b && b <= bytes.len() => &bytes[a..b],
+                _ => &[],
+            },
+        )
     };
     let decoded = py
-        .detach(|| decode_wkb(n, blob, parallel))
+        .detach(|| decode_wkb_as(n, blob, parallel, column_type))
         .map_err(value_error)?;
     let g = GeometryColumn::from_buffers(decoded, coordinates);
     geometry_dict(py, &g, &[])
@@ -253,7 +254,9 @@ impl GeoParquetLayout {
         Ok(Self { layout, meta })
     }
 
-    /// The geometry of ``column`` over row groups ``groups`` (in order).
+    /// The geometry of ``column`` over row groups ``groups`` (in order), WKB decoded as at
+    /// least ``geometry_type`` when given (for a column whose metadata lists no types).
+    #[pyo3(signature = (data, column, groups, parallel, geometry_type=None))]
     fn geometry<'py>(
         &self,
         py: Python<'py>,
@@ -261,16 +264,30 @@ impl GeoParquetLayout {
         column: &str,
         groups: Vec<usize>,
         parallel: bool,
+        geometry_type: Option<&str>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let bytes = data.as_slice()?;
-        let meta = self.meta.column(Some(column)).ok_or_else(|| {
-            pyo3::exceptions::PyKeyError::new_err(format!("no geometry column {column:?}"))
-        })?;
+        let mut meta = self
+            .meta
+            .column(Some(column))
+            .ok_or_else(|| {
+                pyo3::exceptions::PyKeyError::new_err(format!("no geometry column {column:?}"))
+            })?
+            .clone();
+        if let Some(t) = geometry_type {
+            meta.geometry_types = vec![parse_type(t)?.name().to_string()];
+        }
         let g = py
-            .detach(|| read_geometry(bytes, &self.layout, meta, &groups, parallel))
+            .detach(|| read_geometry(bytes, &self.layout, &meta, &groups, parallel))
             .map_err(value_error)?;
         geometry_dict(py, &g, bytes)
     }
+}
+
+fn parse_type(name: &str) -> PyResult<GeometryType> {
+    GeometryType::parse(name).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!("unknown geometry type {name:?}"))
+    })
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

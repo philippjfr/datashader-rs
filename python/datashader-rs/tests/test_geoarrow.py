@@ -503,3 +503,144 @@ def test_write_geoparquet_crs_reads_in_geopandas(tmp_path, monkeypatch, pyproj, 
     monkeypatch.undo()
     assert read_geoparquet(path).coordinates == coordinates
     assert gpd.read_parquet(path).crs.to_string() == crs
+
+
+# ---------------------------------------------------------------------------
+# Edge cases: empty views, footers, types, batches
+# ---------------------------------------------------------------------------
+
+AWAY = {"x_range": [1.5e7, 1.6e7], "y_range": [-1e6, 0.0], "width": 8, "height": 6}
+
+
+@pytest.mark.parametrize("kind", ["point", "polygon", "multilinestring"])
+@pytest.mark.parametrize("writer", ["geoarrow", "native"])
+def test_views_away_from_the_data(tmp_path, kind, writer):
+    """A view no row group meets reads none and aggregates to nothing, on both engines."""
+    gdf = _frame(kind)
+    path = tmp_path / f"{kind}.parquet"
+    if writer == "native":
+        write_geoparquet(path, from_arrow(gdf), {"v": gdf.v.to_numpy(), "c": gdf.c}, row_group_rows=100)
+    else:
+        gdf.to_parquet(path, row_group_size=100, geometry_encoding="geoarrow")
+    svc = AggregationService.from_parquet(path)
+    f = svc.file if isinstance(svc, GeoParquetGlyphService) else svc.points.file
+    assert f.engine == ("native" if writer == "native" else "pyarrow")
+    assert len(f.groups_box(AWAY["x_range"], AWAY["y_range"])) == 0
+    for req in ({"reduction": "count"}, {"reduction": "sum", "column": "v"}, {"reduction": "mean", "column": "v"}):
+        out = svc.aggregate({**req, **AWAY})
+        assert out.shape == (6, 8) and not np.nansum(out)
+    assert not svc.aggregate({"reduction": "count_cat", "column": "c", **AWAY}).sum()
+    assert len(f.geometry([])) == 0 and f.geometry([]).type == kind
+    assert f.read("v", []).shape == (0,) and f.read("c", []).shape == (0,)
+    if kind == "point":
+        assert svc.points.take("v", []).shape == (0,)
+
+
+def test_column_named_geo_is_not_geoparquet(tmp_path):
+    path = tmp_path / "xy.parquet"
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(0, 1, 100), rng.uniform(0, 1, 100)
+    write_parquet(path, x, y, {"geo": rng.normal(size=100)})
+    assert not is_geoparquet(path)
+    p = read_parquet(path)
+    assert type(p).__name__ == "ParquetPoints" and "geo" in p.names
+    assert type(ParquetAggregationService(path).points).__name__ == "ParquetPoints"
+
+
+def test_point_batches_are_not_kept_between_requests(point_files):
+    paths, _ = point_files
+    svc = ParquetAggregationService(paths["wkb"])
+    p = svc.points
+    req = {"reduction": "count", **VIEW}
+    first = svc.aggregate(req)
+    assert p._cached is None
+    p.groups_read = 0
+    np.testing.assert_array_equal(svc.aggregate(req), first)
+    assert p.groups_read > 0 and p._cached is None
+
+
+def _untyped(tmp_path, geoms, row_group_size, plain=False):
+    """WKB GeoParquet whose metadata lists no geometry_types (the type is unknown)."""
+    pq = pytest.importorskip("pyarrow.parquet")
+    gpd = pytest.importorskip("geopandas")
+    gdf = gpd.GeoDataFrame({"v": np.arange(len(geoms), dtype=float)}, geometry=geoms, crs="EPSG:3857")
+    path = tmp_path / "untyped.parquet"
+    gdf.to_parquet(path)
+    table = pq.read_table(path)
+    meta = json.loads(table.schema.metadata[b"geo"])
+    meta["columns"]["geometry"]["geometry_types"] = []
+    table = table.replace_schema_metadata({**table.schema.metadata, b"geo": json.dumps(meta).encode()})
+    kw = {"compression": "none", "use_dictionary": False, "data_page_version": "1.0"} if plain else {}
+    pq.write_table(table, path, row_group_size=row_group_size, **kw)
+    return path
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_wkb_without_geometry_types(tmp_path, plain):
+    shapely = pytest.importorskip("shapely", minversion="2")
+    # The smallest row group (the last) holds only nulls; the others polygons.
+    polys = [shapely.box(i, 0, i + 1, 1) for i in range(5)] + [None]
+    path = _untyped(tmp_path, polys, 5, plain)
+    f = read_geoparquet(path)
+    assert f.engine == ("native" if plain else "pyarrow")
+    assert f.type == "polygon" and f.row_groups == 2
+    nulls = f.geometry([1])
+    assert nulls.type == "polygon" and len(nulls) == 1 and not nulls.valid.any()
+    assert len(f.geometry()) == 6
+    # The smallest row group holds points, a larger one multipoints: all read as multipoints.
+    pts = [shapely.MultiPoint([(i, 0), (i, 1)]) for i in range(4)] + [shapely.Point(9, 9)]
+    path = _untyped(tmp_path, pts, 4, plain)
+    f = read_geoparquet(path)
+    assert f.type == "multipoint"
+    single = f.geometry([1])
+    assert single.type == "multipoint" and list(single.offsets[0]) == [0, 1]
+    svc = AggregationService.from_parquet(path)
+    assert isinstance(svc, GeoParquetGlyphService)
+    assert (
+        svc.aggregate({"reduction": "count", "x_range": [-1, 10], "y_range": [-1, 10], "width": 11, "height": 11}).sum()
+        == 9
+    )
+
+
+def test_ipc_empty_batches():
+    pa = pytest.importorskip("pyarrow")
+    import io
+
+    t = pa.list_(pa.struct([("x", pa.float64()), ("y", pa.float64())]))
+    meta = {b"ARROW:extension:name": b"geoarrow.linestring", b"ARROW:extension:metadata": b"{}"}
+    schema = pa.schema([pa.field("geometry", t, metadata=meta)])
+    empty = pa.record_batch([pa.array([], type=t)], schema=schema)
+    line = pa.record_batch([pa.array([[{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 1.0}]], type=t)], schema=schema)
+    for batches, rows in (([empty, line, empty], 1), ([empty], 0)):
+        sink = io.BytesIO()
+        with pa.ipc.new_stream(sink, schema) as w:
+            for b in batches:
+                w.write_batch(b)
+        g = read_ipc(sink.getvalue()).geometry("geometry")
+        assert g.type == "linestring" and len(g) == rows
+        assert list(g.xy()[0]) == [0.0, 1.0][: 2 * rows]
+
+
+def test_negative_wkb_offsets_are_corrupt():
+    from datashader_rs._native import _decode_wkb
+
+    blob = np.frombuffer(bytes.fromhex("0101000000000000000000f03f0000000000000040"), np.uint8)
+    with pytest.raises(ValueError, match="truncated WKB"):
+        _decode_wkb(np.array([0, -1], np.int32), blob, None, False)
+
+
+@pytest.mark.parametrize(
+    ("coordinates", "crs", "want"),
+    [
+        ("cartesian", "auto", "cartesian"),
+        ("mercator", "auto", "mercator"),
+        ("lnglat", "auto", "lnglat"),
+        ("cartesian", "OGC:CRS84", "lnglat"),
+        ("lnglat", None, "cartesian"),
+    ],
+)
+def test_write_geoparquet_explicit_crs(tmp_path, coordinates, crs, want):
+    path = tmp_path / "points.parquet"
+    geom = Geometry("point", np.array([1.0, 2.0]), np.array([3.0, 4.0]), [], None, coordinates)
+    write_geoparquet(path, geom, crs=crs)
+    assert read_geoparquet(path).coordinates == want

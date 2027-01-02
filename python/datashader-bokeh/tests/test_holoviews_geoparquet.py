@@ -61,6 +61,20 @@ def test_points_source(session_doc, tmp_path, writer, dsh):
     assert xr.start < -1e6 and xr.end > 3e6
 
 
+@pytest.mark.parametrize("opener", ["read_geoparquet", "read_parquet"])
+def test_points_source_opened(session_doc, tmp_path, opener, dsh):
+    """A GeoParquetFile, or read_parquet's GeoParquetPoints in degrees, serves as a path does."""
+    gdf = _frame("point")
+    path = _write(gdf, tmp_path / "points.parquet", "native")
+    el = dsh.from_geoparquet(path, **OPTS).opts(source=getattr(rs, opener)(path))
+    plot = served_plot(el, session_doc)
+    r = ds_renderer(plot)
+    assert mode(plot) == "hybrid" and plot._hybrid.rows == len(gdf)
+    r.set_from_json("aggregate_request", {"id": 1, **VIEW, "agg": "count"})
+    _, data = decode_aggregate(r.aggregate_response)
+    np.testing.assert_array_equal(data, rs.from_arrow(gdf).aggregate(**VIEW))
+
+
 @pytest.mark.parametrize("kind", ["linestring", "polygon"])
 @pytest.mark.parametrize("reduction", ["count", "mean", "count_cat"])
 def test_glyph_source(session_doc, tmp_path, writer, kind, reduction, dsh):

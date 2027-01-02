@@ -388,6 +388,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(query::query, m)?)?;
     m.add_function(wrap_pyfunction!(columns::_ipc_layout, m)?)?;
     m.add_function(wrap_pyfunction!(parquet::_parquet_layout, m)?)?;
+    m.add_function(wrap_pyfunction!(parquet::_parquet_key_value, m)?)?;
     m.add_function(wrap_pyfunction!(parquet::_parquet_codes, m)?)?;
     m.add_function(wrap_pyfunction!(parquet::_parquet_floats, m)?)?;
     m.add_class::<parquet::ParquetWriter>()?;

@@ -6,7 +6,7 @@ use std::io::BufWriter;
 
 use datashader_core::geoarrow::GeometryType;
 use datashader_core::parquet::{
-    read_codes, read_layout, Chunk, ColumnData, FieldKind, FieldType, Writer,
+    read_codes, read_key_value, read_layout, Chunk, ColumnData, FieldKind, FieldType, Writer,
 };
 use datashader_core::pyramid::{Pyramid as CorePyramid, PyramidBuilder as CoreBuilder};
 use numpy::{PyArray1, PyReadonlyArray1, PyReadwriteArray1};
@@ -164,6 +164,12 @@ impl ParquetWriter {
         }
         Ok(())
     }
+}
+
+/// The key-value metadata of a Parquet footer (the bytes before the footer length).
+#[pyfunction]
+pub(crate) fn _parquet_key_value(footer: &[u8]) -> PyResult<Vec<(String, String)>> {
+    read_key_value(footer).map_err(value_error)
 }
 
 /// Where the row groups and chunks of a Parquet file live in it, as numpy arrays per field

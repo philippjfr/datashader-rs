@@ -664,8 +664,9 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         default=None,
         doc="""
         A Parquet file written by datashader_rs.write_parquet (its path or a
-        datashader_rs.ParquetPoints), or a GeoParquet file of points, holding the element's
-        points, for datasets larger than memory. The element then only names the dimensions
+        datashader_rs.ParquetPoints), or a GeoParquet file of points (its path, a
+        datashader_rs.GeoParquetFile or what datashader_rs.read_parquet gives for it),
+        holding the element's points, for datasets larger than memory. The element then only names the dimensions
         (an empty DataFrame with the same columns will do): in a live session the plot serves
         the file through a ViewportHybrid, which reads only the row groups each view meets, and
         Selection1D streams get rows of the data the file was written from. The key dimensions
@@ -765,20 +766,26 @@ class DatashaderPointPlot(_TrackPlot, _DatashaderPlot, PointPlot):
         if self.source is None:
             return None
         if self._source_points is None:
-            if isinstance(self.source, (str, os.PathLike)):
+            try:
+                from datashader_rs.geoarrow import GeoParquetFile
+                from datashader_rs.geoparquet import GeoParquetPoints, is_geoparquet
+            except ImportError:
+                GeoParquetFile = GeoParquetPoints = is_geoparquet = None
+            source = self.source
+            # The hybrid bins float32 offsets from an origin, so longitude and latitude are read
+            # as Web Mercator metres.
+            if is_geoparquet is not None and (
+                isinstance(source, GeoParquetFile) or (isinstance(source, (str, os.PathLike)) and is_geoparquet(source))
+            ):
+                self._source_points = GeoParquetPoints(source, projected=True)
+            elif is_geoparquet is not None and isinstance(source, GeoParquetPoints) and source.coordinates == "lnglat":
+                self._source_points = GeoParquetPoints(source.file, projected=True)
+            elif isinstance(source, (str, os.PathLike)):
                 from datashader_rs import read_parquet
 
-                try:
-                    from datashader_rs.geoparquet import GeoParquetPoints, is_geoparquet
-                except ImportError:
-                    is_geoparquet = None
-                if is_geoparquet is not None and is_geoparquet(self.source):
-                    # The hybrid bins float32 offsets from an origin: Web Mercator metres.
-                    self._source_points = GeoParquetPoints(self.source, projected=True)
-                else:
-                    self._source_points = read_parquet(self.source)
+                self._source_points = read_parquet(source)
             else:
-                self._source_points = self.source
+                self._source_points = source
         return self._source_points
 
     def _element_rows(self, element):

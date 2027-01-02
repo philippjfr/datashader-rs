@@ -313,7 +313,7 @@ def _native(a, type_name: str, coordinates: str) -> Geometry:
     return Geometry(type_name, x, y, offsets, valid, coordinates)
 
 
-def _wkb(a, coordinates: str, parallel: bool = True) -> Geometry:
+def _wkb(a, coordinates: str, parallel: bool = True, geometry_type: str | None = None) -> Geometry:
     import pyarrow as pa
 
     if pa.types.is_binary(a.type):
@@ -326,7 +326,7 @@ def _wkb(a, coordinates: str, parallel: bool = True) -> Geometry:
     offsets = np.frombuffer(obuf, odt, len(a) + 1, a.offset * np.dtype(odt).itemsize)
     data = np.frombuffer(dbuf, np.uint8) if dbuf is not None else np.empty(0, np.uint8)
     valid = _bitmap_valid(a)
-    return _from_dict(_decode_wkb(offsets, data, valid, parallel, coordinates))
+    return _from_dict(_decode_wkb(offsets, data, valid, parallel, coordinates, geometry_type))
 
 
 def _geopandas(obj):
@@ -417,7 +417,8 @@ class GeoParquetFile:
     pyarrow, a row group at a time; ``engine`` says which (``"native"`` or ``"pyarrow"``).
 
     ``column`` is the geometry column (the primary one by default), ``type`` its geometry
-    type (for WKB without ``geometry_types`` in the metadata, that of the smallest row group),
+    type (for WKB without ``geometry_types`` in the metadata, the common type of every row
+    group's geometry, which opening the file reads once),
     ``kind`` the glyph it draws with and ``coordinates`` its CRS resolved. ``bounds`` is an
     ``(n_groups, 4)`` array of each row group's ``x0, x1, y0, y1`` in Web Mercator metres when
     the CRS is longitude and latitude, from the statistics of the bbox covering columns, or
@@ -458,6 +459,7 @@ class GeoParquetFile:
         self._categories_cache: dict[str, list[str]] = {}
         self.engine = "native"
         self.groups_read = 0
+        self._hint: str | None = meta["geometry_type"]
         probe = [int(np.argmin(self.group_rows))] if len(self.group_rows) else []
         try:
             first = self._read_geometry(probe)
@@ -471,9 +473,11 @@ class GeoParquetFile:
             self._pq = pq.ParquetFile(self.path, memory_map=True)
             self.engine = "pyarrow"
             first = self._read_geometry(probe)
-        self.type: str = meta["geometry_type"] or first.type
+        self._scanned: dict[int, tuple | None] = {}
+        self.type: str = meta["geometry_type"] or self._scan_type(first)
         self.groups_read = 0
         self.bounds = self._group_bounds()
+        self._scanned = {}
 
     def __len__(self) -> int:
         return self.num_rows
@@ -504,6 +508,23 @@ class GeoParquetFile:
                 out.append(top)
         return out
 
+    def _scan_type(self, probe: Geometry) -> str:
+        """The type of WKB geometry whose metadata lists no ``geometry_types``: the common type
+        of every row group's, read once a group at a time (keeping each group's bounds)."""
+        if len(probe) and (probe.valid is None or probe.valid.any()) and self.row_groups == 1:
+            return probe.type
+        kind = None
+        for g in range(self.row_groups):
+            if not self.group_rows[g]:
+                continue
+            geom = self._read_geometry([g], kind)
+            if geom.valid is None or geom.valid.any():
+                kind = geom.type
+            self._scanned[g] = geom.bounds()
+            del geom
+        self._hint = kind
+        return kind or "point"
+
     def _leaf_stats(self, path: str):
         f = self._fields.get(path)
         if f is None:
@@ -526,7 +547,7 @@ class GeoParquetFile:
         b = np.array(b, dtype=np.float64)
         unknown = ~np.isfinite(b).all(axis=1) & (self.group_rows > 0)
         for g in np.flatnonzero(unknown):
-            bb = self._read_geometry([g]).bounds()
+            bb = self._scanned[g] if g in self._scanned else self._read_geometry([g]).bounds()
             b[g] = np.nan if bb is None else bb
         self.groups_read = 0
         if self.coordinates == "lnglat":
@@ -551,24 +572,25 @@ class GeoParquetFile:
             hit = (b[:, 0] <= x1) & (b[:, 1] >= x0) & (b[:, 2] <= y1) & (b[:, 3] >= y0)
         return np.flatnonzero(hit)
 
-    def _read_geometry(self, groups) -> Geometry:
+    def _read_geometry(self, groups, geometry_type: str | None = None) -> Geometry:
+        # WKB decodes as at least the column's type, so that every batch has it.
+        hint = geometry_type or self._hint
         groups = [int(g) for g in groups]
         self.groups_read += len(groups)
         if self._pq is None:
-            return _from_dict(self._native.geometry(self._buf, self.column, groups, True), self._buf)
-        table = self._pq.read_row_groups(groups, columns=[self.column]) if groups else None
-        if table is None:
-            return Geometry(
-                self._meta["geometry_type"] or "point", np.empty(0), np.empty(0), [], None, self.coordinates
-            )
+            return _from_dict(self._native.geometry(self._buf, self.column, groups, True, hint), self._buf)
+        if not groups:
+            kind = hint or "point"
+            offsets = [np.zeros(1, np.int64) for _ in range(_LEVELS[kind])]
+            return Geometry(kind, np.empty(0), np.empty(0), offsets, None, self.coordinates)
         import pyarrow as pa
 
-        arr = table.column(0)
+        arr = self._pq.read_row_groups(groups, columns=[self.column]).column(0)
         arr = arr.chunk(0) if arr.num_chunks == 1 else arr.combine_chunks()
         if isinstance(arr, pa.ExtensionArray):
             arr = arr.storage
         if self.encoding == "wkb":
-            return _wkb(arr, self.coordinates)
+            return _wkb(arr, self.coordinates, geometry_type=hint)
         return _native(arr, self.encoding, self.coordinates)
 
     def geometry(self, groups=None) -> Geometry:
@@ -662,6 +684,8 @@ class GeoParquetFile:
             self._buf[int(f["values"][g]) : int(f["values"][g]) + int(n) * dtype.itemsize].copy().view(dtype)
             for g, n in zip(groups, rows, strict=True)
         ]
+        if not parts:
+            return np.empty(0, dtype)
         return np.concatenate(parts) if len(parts) != 1 else parts[0]
 
     def _read_pyarrow(self, name, groups, pf):
@@ -720,7 +744,7 @@ def write_geoparquet(
     columns: Mapping[str, Any] | None = None,
     *,
     column: str = "geometry",
-    crs="OGC:CRS84",
+    crs="auto",
     row_group_rows: int = 1 << 16,
     order: str = "hilbert",
 ) -> None:
@@ -732,9 +756,10 @@ def write_geoparquet(
     ``order="hilbert"`` sorts the rows along a Hilbert curve of their first vertex (Web
     Mercator metres for longitude and latitude) so row groups cover compact areas and prune
     well; ``"none"`` keeps them in order. Rows go in groups of at most ``row_group_rows``.
-    ``crs`` is written as the geometry's CRS: ``"OGC:CRS84"`` by default (or the geometry's
-    own when it came from a file with one), a pyproj CRS, a PROJJSON dict, an
-    ``AUTHORITY:CODE`` string or None for an unknown CRS. Null rows are written as empty
+    ``crs`` is written as the geometry's CRS: by default (``"auto"``) the one its
+    ``coordinates`` name (OGC:CRS84 for ``"lnglat"``, EPSG:3857 for ``"mercator"``, none for
+    ``"cartesian"``), otherwise a pyproj CRS, a PROJJSON dict, an ``AUTHORITY:CODE`` string or
+    None for an unknown CRS. Null rows are written as empty
     geometries (points as NaN). ``columns`` are numbers or categories, as for
     `datashader_rs.write_parquet`.
     """
@@ -788,10 +813,8 @@ def write_geoparquet(
         row_order = None
     bbox = None
     meta_crs = crs
-    if crs == "OGC:CRS84" and geometry.coordinates == "cartesian":
-        meta_crs = None
-    elif crs == "OGC:CRS84" and geometry.coordinates == "mercator":
-        meta_crs = "EPSG:3857"
+    if isinstance(crs, str) and crs == "auto":
+        meta_crs = {"lnglat": "OGC:CRS84", "mercator": "EPSG:3857", "cartesian": None}[geometry.coordinates]
     col_meta: dict[str, Any] = {"encoding": geometry.type, "geometry_types": [_TYPE_NAMES[geometry.type]]}
     if meta_crs != "OGC:CRS84":
         col_meta["crs"] = _crs_json(meta_crs)

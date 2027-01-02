@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from ._native import _project_axis, mixing
+from ._native import _parquet_key_value, _project_axis, mixing
 from .geoarrow import Geometry, GeoParquetFile
 from .parquet import ParquetPoints, _combine
 from .server import MIXING, AggregateRequest, AggregationService, _offsets, _summarize
@@ -40,8 +40,14 @@ def is_geoparquet(path) -> bool:
             footer = fh.read(n)
     except OSError:
         return False
-    # The key of the footer's key-value metadata, as a thrift binary: length 3, "geo".
-    return b"\x03geo" in footer
+    # The key "geo" as a thrift binary (length 3, "geo") rules most files out without
+    # parsing; a column or value spelled "geo" matches it too, so the metadata decides.
+    if b"\x03geo" not in footer:
+        return False
+    try:
+        return any(k == "geo" for k, _ in _parquet_key_value(footer))
+    except ValueError:
+        return False
 
 
 def open_geoparquet(source, column: str | None = None) -> GeoParquetFile:
@@ -55,8 +61,8 @@ class GeoParquetPoints(ParquetPoints):
     rows are file rows. Coordinates come from the CRS.
 
     Native points of files `read_geoparquet` reads in place are views on the map; WKB and
-    files read with pyarrow are decoded a batch of row groups at a time, the last batch kept
-    for the other coordinate.
+    files read with pyarrow are decoded a batch of row groups at a time, the batch kept only
+    until its other coordinate is read.
 
     ``projected=True`` reads longitude and latitude as Web Mercator metres and reports
     ``coordinates="cartesian"``, for readers that bin float32 offsets from an origin, such as
@@ -80,7 +86,7 @@ class GeoParquetPoints(ParquetPoints):
         self.bounds = f.bounds.copy()
         self.bytes_read = 0
         self.groups_read = 0
-        self._cached: tuple[tuple[int, ...], Geometry] | None = None
+        self._cached: tuple[tuple[int, ...], str, Geometry] | None = None
 
     def __repr__(self) -> str:
         return f"GeoParquetPoints({self.file!r})"
@@ -122,18 +128,24 @@ class GeoParquetPoints(ParquetPoints):
             return float(lo.min()) if len(lo) else None
         return super().finite_min(name)
 
-    def _geometry(self, groups) -> Geometry:
+    def _geometry(self, groups, name) -> Geometry:
+        # Keeps a batch only until its other coordinate is read, so x then y decodes WKB once
+        # without holding the batch between requests.
         key = tuple(int(g) for g in groups)
-        if self._cached is None or self._cached[0] != key:
-            self._cached = (key, self.file.geometry(key))
-        return self._cached[1]
+        if self._cached is not None and self._cached[0] == key and self._cached[1] != name:
+            geometry = self._cached[2]
+            self._cached = None
+            return geometry
+        geometry = self.file.geometry(key)
+        self._cached = (key, name, geometry)
+        return geometry
 
     def _read_raw(self, name, groups):
         groups = np.arange(self.row_groups) if groups is None else np.asarray(groups, np.int64)
         self.groups_read += len(groups)
         if not self._coordinate(name):
             return self.file.read(name, groups)
-        g = self._geometry(groups)
+        g = self._geometry(groups, name)
         x, y = g.xy()
         col = x if name == self.x_name else y
         self.bytes_read += 8 * len(col)
