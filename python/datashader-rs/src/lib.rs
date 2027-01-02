@@ -9,6 +9,7 @@ mod shade;
 
 mod columns;
 mod downsample;
+mod geoarrow;
 mod geometry;
 mod hilbert;
 mod index;
@@ -372,6 +373,7 @@ fn auto_strategy(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lines::_lines, m)?)?;
     m.add_function(wrap_pyfunction!(geometry::_geometry, m)?)?;
+    geoarrow::register(m)?;
     m.add_function(wrap_pyfunction!(points_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_cat, m)?)?;
     m.add_function(wrap_pyfunction!(points_count_split, m)?)?;

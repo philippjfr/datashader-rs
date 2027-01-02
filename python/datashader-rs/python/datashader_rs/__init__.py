@@ -78,6 +78,7 @@ from ._native import (
 )
 from .arrow import ArrowTable, read_ipc
 from .downsample import PreparedX, downsample, lttb, m4, minmax, minmax_lttb
+from .geoarrow import Geometry, GeoParquetFile, from_arrow, read_geoparquet, write_geoparquet
 from .geometry import (
     multipoints_aggregate,
     multipoints_count_cat,
@@ -96,6 +97,8 @@ from .tracks import Tracks, TrackSelection
 __all__ = [
     "AggregationService",
     "ArrowTable",
+    "GeoParquetFile",
+    "Geometry",
     "HilbertIndex",
     "ParquetPoints",
     "PreparedX",
@@ -118,6 +121,7 @@ __all__ = [
     "decode_aggregate",
     "downsample",
     "encode_aggregate",
+    "from_arrow",
     "histogram",
     "histogram_bins",
     "label_parents",
@@ -147,9 +151,11 @@ __all__ = [
     "query",
     "raster",
     "time_window",
+    "read_geoparquet",
     "read_ipc",
     "read_parquet",
     "select",
     "summary",
+    "write_geoparquet",
     "write_parquet",
 ]

@@ -43,6 +43,7 @@ const ENC_RLE: i32 = 3;
 const ENC_RLE_DICTIONARY: i32 = 8;
 const PAGE_DATA: i32 = 0;
 const PAGE_DICTIONARY: i32 = 2;
+const PAGE_DATA_V2: i32 = 3;
 const CONVERTED_UTF8: i32 = 0;
 const CONVERTED_UINT_32: i32 = 13;
 
@@ -1646,44 +1647,68 @@ fn pages<'a>(
             .checked_add(size)
             .filter(|&e| e <= buf.len())
             .ok_or_else(|| err("page out of bounds"))?;
-        match h.int(1).map(|t| t as i32) {
-            Some(PAGE_DATA) => {}
-            Some(PAGE_DICTIONARY) => return Err(unreadable("it is dictionary-encoded")),
-            _ => return Err(unreadable("it has version 2 data pages")),
-        }
-        let dh = h
-            .strukt(5)
-            .ok_or_else(|| err("data page without its header"))?;
-        if dh.int(2).map(|e| e as i32) != Some(ENC_PLAIN) {
-            return Err(unreadable("its values are not PLAIN-encoded"));
-        }
-        let n =
-            usize::try_from(dh.int(1).unwrap_or(-1)).map_err(|_| err("bad page value count"))?;
-        let mut p = body;
-        let mut levels = |present: bool| -> Result<&'a [u8], Error> {
-            if !present {
-                return Ok(&[]);
+        let (n, rep, def, values_at) = match h.int(1).map(|t| t as i32) {
+            Some(PAGE_DATA) => {
+                let dh = h
+                    .strukt(5)
+                    .ok_or_else(|| err("data page without its header"))?;
+                if dh.int(2).map(|e| e as i32) != Some(ENC_PLAIN) {
+                    return Err(unreadable("its values are not PLAIN-encoded"));
+                }
+                let n = usize::try_from(dh.int(1).unwrap_or(-1))
+                    .map_err(|_| err("bad page value count"))?;
+                // Version 1: each level section is its length (4 bytes) and the levels.
+                let mut p = body;
+                let mut levels = |present: bool| -> Result<&'a [u8], Error> {
+                    if !present {
+                        return Ok(&[]);
+                    }
+                    let l = buf
+                        .get(p..p + 4)
+                        .filter(|_| p + 4 <= end)
+                        .ok_or_else(|| err("levels run past the page"))?;
+                    let l = u32::from_le_bytes(l.try_into().unwrap()) as usize;
+                    let s = p + 4;
+                    let e = s
+                        .checked_add(l)
+                        .filter(|&e| e <= end)
+                        .ok_or_else(|| err("levels run past the page"))?;
+                    p = e;
+                    Ok(&buf[s..e])
+                };
+                let rep = levels(leaf.max_rep > 0)?;
+                let def = levels(leaf.max_def > 0)?;
+                (n, rep, def, p)
             }
-            let l = buf
-                .get(p..p + 4)
-                .filter(|_| p + 4 <= end)
-                .ok_or_else(|| err("levels run past the page"))?;
-            let l = u32::from_le_bytes(l.try_into().unwrap()) as usize;
-            let s = p + 4;
-            let e = s
-                .checked_add(l)
-                .filter(|&e| e <= end)
-                .ok_or_else(|| err("levels run past the page"))?;
-            p = e;
-            Ok(&buf[s..e])
+            Some(PAGE_DATA_V2) => {
+                let dh = h
+                    .strukt(8)
+                    .ok_or_else(|| err("data page without its header"))?;
+                if dh.int(4).map(|e| e as i32) != Some(ENC_PLAIN) {
+                    return Err(unreadable("its values are not PLAIN-encoded"));
+                }
+                let n = usize::try_from(dh.int(1).unwrap_or(-1))
+                    .map_err(|_| err("bad page value count"))?;
+                // Version 2: the level lengths are in the header, the levels unprefixed.
+                let len = |id| {
+                    usize::try_from(dh.int(id).unwrap_or(0)).map_err(|_| err("bad level length"))
+                };
+                let (dl, rl) = (len(5)?, len(6)?);
+                let r_end = body.checked_add(rl).filter(|&e| e <= end);
+                let d_end = r_end.and_then(|r| r.checked_add(dl)).filter(|&e| e <= end);
+                let (Some(r_end), Some(d_end)) = (r_end, d_end) else {
+                    return Err(err("levels run past the page"));
+                };
+                (n, &buf[body..r_end], &buf[r_end..d_end], d_end)
+            }
+            Some(PAGE_DICTIONARY) => return Err(unreadable("it is dictionary-encoded")),
+            _ => return Err(unreadable("it has a page type this reader does not know")),
         };
-        let rep = levels(leaf.max_rep > 0)?;
-        let def = levels(leaf.max_def > 0)?;
         out.push(Page {
             n,
             rep,
             def,
-            values: &buf[p..end],
+            values: &buf[values_at..end],
         });
         seen = seen
             .checked_add(n)
