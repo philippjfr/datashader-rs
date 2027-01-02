@@ -4,6 +4,8 @@
 
 Longitude and latitude can go in directly on every backend: they are projected to Web Mercator metres once, with datashader's `lnglat_to_meters` formula, and kept precise enough for street-level zooms ([docs/notes/geo-projection.md](docs/notes/geo-projection.md)).
 
+Points, lines and polygons can also come from GeoArrow columns and GeoParquet files, read in place when their encoding is native and decoded once from WKB, with longitude and latitude projected automatically, in [Python](python/datashader-rs/README.md#geoarrow-and-geoparquet) (including servers that read only the row groups a view meets), [HoloViews and Bokeh](python/datashader-bokeh/README.md#geoparquet) and [deck.gl](js/datashader-js/README.md) ([docs/notes/geoarrow.md](docs/notes/geoarrow.md)).
+
 Points that share an id, such as ship (AIS) positions, can be drawn as tracks: grouped by id, ordered by time, broken where a ship went dark, and selected whole by box, lasso or tap, in [Python](python/datashader-rs/README.md#tracks), [HoloViews and Bokeh](python/datashader-bokeh/README.md#tracks), [deck.gl](js/datashader-js/README.md#tracks) and [Rust](crates/datashader-core/README.md#tracks) ([docs/notes/tracks.md](docs/notes/tracks.md)).
 
 The [Rust](crates/datashader-core/README.md#paths) and [Python](python/datashader-rs/README.md#paths-on-the-cpu) CPU kernels also aggregate paths, and fill [polygons](python/datashader-rs/README.md#polygons-and-point-geometry-on-the-cpu) and bin point geometry. In Python, `datashader_rs.datashader.register()` accelerates eligible `Canvas.points`, `Canvas.line` and `Canvas.polygons` calls.
