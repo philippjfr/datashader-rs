@@ -10,7 +10,7 @@ an edge, coordinates, where it runs and what it costs.
 |---|---|
 | datashader-core | `zonal::Zones`, `ZonalPoints`, `Zones::aggregate`, `count_cat`, `locate` |
 | datashader_rs | `Zones`, `zonal`, `zonal_frame` (GeoPandas), `AggregationService.add_zones`, `zonal`, `handle_zonal` |
-| datashader-wasm | `Zones`, `Points.zonal`, `Points.locateZones` |
+| datashader-wasm | `Zones`, `Points.zonal`, `Points.zonalSelected`, `Points.locateZones` |
 | datashader-js | see its README (zonal API and the deck.gl `ZonalLayer`) |
 | datashader-bokeh | see its README (choropleth renderer and the HoloViews route) |
 

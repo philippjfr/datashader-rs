@@ -72,12 +72,30 @@ test('zonal with a time window and a selection', () => {
   const bare = new ds.Points(n, 'float64', false, 0);
   bare.setX(num(c.x));
   bare.setY(num(c.y));
-  same(bare.zonal(zones, 'count', window), Array.from(want), 'windowed count');
+  same(bare.zonalSelected(window, zones, 'count'), Array.from(want), 'windowed count');
+  same(bare.zonalSelected(window, zones, 'count'), Array.from(want), 'reused window');
+  window.free();
   const few = ds.Selection.fromIndices(n, Uint32Array.from([0, 1, 2]));
-  assert.equal(bare.zonal(zones, 'count', few).reduce((a, b) => a + b, 0), 0);
+  assert.equal(bare.zonalSelected(few, zones, 'count').reduce((a, b) => a + b, 0), 0);
+  few.free();
   assert.equal(zones.length, 17);
   assert.deepEqual(Array.from(zones.extent), [0, 0, 16, 15]);
   assert.ok(zones.mixedCells > 0);
   assert.throws(() => p.zonal(zones, 'median'), /median/);
   assert.throws(() => new ds.Zones([0, 0, 1, 0, 1, 1], [0, 3], [0, 1], undefined, 'wgs84'), /coordinates/);
+});
+
+test('zonalSelected borrows the selection, so it can be reused and freed', () => {
+  const zones = new ds.Zones([0, 0, 1, 0, 1, 1, 0, 1], [0, 4], [0, 1]);
+  const p = new ds.Points(2, 'float64', true, 0);
+  p.setX(Float64Array.of(0.5, 0.5));
+  p.setY(Float64Array.of(0.5, 0.5));
+  p.setValues(Float64Array.of(10, 20));
+  const sel = ds.Selection.fromIndices(2, Uint32Array.from([0]));
+  assert.deepEqual(Array.from(p.zonalSelected(sel, zones, 'count')), [1]);
+  assert.deepEqual(Array.from(p.zonalSelected(sel, zones, 'mean')), [10]);
+  assert.deepEqual(Array.from(p.zonal(zones, 'mean')), [15]);
+  sel.free();
+  p.free();
+  zones.free();
 });

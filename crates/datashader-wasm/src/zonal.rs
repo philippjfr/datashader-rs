@@ -132,16 +132,51 @@ impl Points {
     /// One value per zone: `agg` is 'count' (of the points, or of the non-NaN values when the
     /// points have values), 'sum', 'min', 'max' or 'mean' (NaN for a zone without values), or
     /// 'count_cat', `ncat` counts per zone with the categories of one zone contiguous. Counts
-    /// are exact up to 2^53. With a `selection` (a time window from `selectTime`, a lasso, or
-    /// both combined) only its rows count. Points stored as Web Mercator metres ('lnglat' or
-    /// 'mercator') land in zones in degrees as their longitude and latitude would.
-    pub fn zonal(
+    /// are exact up to 2^53. Points stored as Web Mercator metres ('lnglat' or 'mercator')
+    /// land in zones in degrees as their longitude and latitude would.
+    pub fn zonal(&self, zones: &Zones, agg: &str) -> Result<Float64Array, JsError> {
+        self.zonal_impl(zones, agg, None)
+    }
+
+    /// `zonal` over the rows of `selection` only (a time window from `selectTime`, a lasso, or
+    /// both combined). The selection is borrowed: it stays usable and the caller frees it.
+    #[wasm_bindgen(js_name = zonalSelected)]
+    pub fn zonal_selected(
+        &self,
+        selection: &Selection,
+        zones: &Zones,
+        agg: &str,
+    ) -> Result<Float64Array, JsError> {
+        self.zonal_impl(zones, agg, Some(selection))
+    }
+
+    /// The first zone (lowest id) containing each point, or -1.
+    #[wasm_bindgen(js_name = locateZones)]
+    pub fn locate_zones(&self, zones: &Zones) -> Result<Int32Array, JsError> {
+        let mut out = vec![-1i64; self.len];
+        match &self.coords {
+            Coords::F32(c) => {
+                let p = self.zonal_points(zones, &c.x, &c.y, None).map_err(err)?;
+                zones.zones.locate(&p, &mut out)
+            }
+            Coords::F64(c) => {
+                let p = self.zonal_points(zones, &c.x, &c.y, None).map_err(err)?;
+                zones.zones.locate(&p, &mut out)
+            }
+        }
+        .map_err(err)?;
+        let out: Vec<i32> = out.into_iter().map(|z| z as i32).collect();
+        Ok(Int32Array::from(&out[..]))
+    }
+}
+
+impl Points {
+    fn zonal_impl(
         &self,
         zones: &Zones,
         agg: &str,
-        selection: Option<Selection>,
+        sel: Option<&Selection>,
     ) -> Result<Float64Array, JsError> {
-        let sel = selection.as_ref();
         let out: Vec<f64> = if agg == "count_cat" {
             let codes = self
                 .codes
@@ -188,24 +223,5 @@ impl Points {
             }
         };
         Ok(Float64Array::from(&out[..]))
-    }
-
-    /// The first zone (lowest id) containing each point, or -1.
-    #[wasm_bindgen(js_name = locateZones)]
-    pub fn locate_zones(&self, zones: &Zones) -> Result<Int32Array, JsError> {
-        let mut out = vec![-1i64; self.len];
-        match &self.coords {
-            Coords::F32(c) => {
-                let p = self.zonal_points(zones, &c.x, &c.y, None).map_err(err)?;
-                zones.zones.locate(&p, &mut out)
-            }
-            Coords::F64(c) => {
-                let p = self.zonal_points(zones, &c.x, &c.y, None).map_err(err)?;
-                zones.zones.locate(&p, &mut out)
-            }
-        }
-        .map_err(err)?;
-        let out: Vec<i32> = out.into_iter().map(|z| z as i32).collect();
-        Ok(Int32Array::from(&out[..]))
     }
 }

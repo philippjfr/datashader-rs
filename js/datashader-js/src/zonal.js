@@ -200,8 +200,6 @@ export class Zones {
       normalizeWindow(timeWindow);
       p._checkTimes();
     }
-    // Both are datashader-wasm Selections over the points' capacity; zonal() takes ownership of
-    // the one passed, so only the other is freed here.
     const zones = this.live();
     let sel = selection == null ? null : p.wasmSelection(selection);
     try {
@@ -213,9 +211,7 @@ export class Zones {
         }
         sel = rows;
       }
-      const passed = sel;
-      sel = null;
-      return p.live().zonal(zones, agg, passed ?? undefined);
+      return sel == null ? p.live().zonal(zones, agg) : p.live().zonalSelected(sel, zones, agg);
     } finally {
       sel?.free();
     }
@@ -310,7 +306,8 @@ export async function decodeZonal(buf) {
 export function zonalColors(values, { agg = 'count', ncat = 0, how = 'eq_hist', cmap = 'viridis', span = null, colorKey = null, categoryNames = null, alpha = 255, minAlpha = 40 } = {}) {
   const k = agg === 'count_cat' ? ncat : 1;
   if (!(k >= 1)) throw new Error('count_cat colours need ncat');
-  const n = Math.floor(values.length / k);
+  if (values.length % k !== 0) throw new RangeError(`${values.length} count_cat values are not ${ncat} per zone`);
+  const n = values.length / k;
   if (n === 0) return new Uint8ClampedArray(0);
   const data = COUNTS.has(agg) ? Uint32Array.from(values, (v) => Math.min(v, 2 ** 32 - 1)) : Float32Array.from(values);
   const a = new Aggregate({ width: n, height: 1, agg, ncat: agg === 'count_cat' ? ncat : 0, data, xRange: [0, n], yRange: [0, 1] });

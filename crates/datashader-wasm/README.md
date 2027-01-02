@@ -81,12 +81,14 @@ const highlight = tracks.aggregateSelected(picked, 'count', xMin, xMax, yMin, yM
 
 ### Points in polygons
 
-`new Zones(coords, ringOffsets, polygonOffsets, multipolygonOffsets?, coordinates?, maxCells?)` holds polygons (GeoArrow buffers: interleaved vertices and `Int32` offsets) and a raster of their ids; `points.zonal(zones, agg, selection?)` returns one value per polygon as a `Float64Array`.
+`new Zones(coords, ringOffsets, polygonOffsets, multipolygonOffsets?, coordinates?, maxCells?)` holds polygons (GeoArrow buffers: interleaved vertices and `Int32` offsets) and a raster of their ids; `points.zonal(zones, agg)` returns one value per polygon as a `Float64Array`, and `points.zonalSelected(selection, zones, agg)` counts only the selected rows (the selection is borrowed, free it yourself).
 
 ```js
 const zones = new Zones(coords, rings, polygons, undefined, 'lnglat');
 const counts = points.zonal(zones, 'count');                        // points per polygon
-const mean = points.zonal(zones, 'mean', points.selectTime(t0, t1, 'ms'));
+const window = points.selectTime(t0, t1, 'ms');
+const mean = points.zonalSelected(window, zones, 'mean');          // only the time window
+window.free();
 const first = points.locateZones(zones);                            // each point's polygon, or -1
 ```
 
