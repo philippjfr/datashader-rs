@@ -16,6 +16,8 @@ use pyo3::types::{PyDict, PyList};
 use crate::value_error;
 
 /// A buffer of the result: where it starts in the input (for a numpy view) or its values.
+// Whether the Cow borrows is what decides between a view and a copy.
+#[allow(clippy::ptr_arg)]
 fn buffer<'py, T: numpy::Element + Copy>(
     py: Python<'py>,
     data: &Cow<'_, [T]>,
