@@ -43,6 +43,7 @@ from ._native import (
     summary,
 )
 from .time import TimeColumn
+from .zonal import Zones
 
 __all__ = [
     "REDUCTIONS",
@@ -592,6 +593,10 @@ def _spatial_query(shape, *, strict, coordinates="cartesian"):
     )
 
 
+def _ulps(v: float) -> float:
+    return 8 * np.finfo(np.float64).eps * max(abs(v), 1.0)
+
+
 class AggregationService:
     """Resident columns of one dataset, aggregated on request.
 
@@ -722,6 +727,7 @@ class AggregationService:
             raise ValueError(f"index_share must be between 0 and 1, got {index_share}")
         self.index_share = float(index_share)
         self.pyramid_budget = int(pyramid_budget)
+        self._zones: dict[str, Zones] = {}
         self.time: TimeColumn | None = None
         if time is not None:
             self.time = time if isinstance(time, TimeColumn) else TimeColumn(time, time_unit)
@@ -1173,6 +1179,134 @@ class AggregationService:
         if spatial is not None:
             parts.insert(0, {"rows": spatial})
         return query({"and": parts}, columns)
+
+    def add_zones(self, name: str, polygons, *, coordinates: str | None = None, max_cells: int | None = None) -> Zones:
+        """Registers polygons (anything `datashader_rs.Zones` reads, or a `Zones`) under
+        ``name`` for `zonal` requests and returns them. ``coordinates`` is that of the
+        polygons: a service built with ``coordinates="lnglat"`` holds Web Mercator metres, and
+        polygons in degrees are matched as the unprojected points would be."""
+        zones = (
+            polygons if isinstance(polygons, Zones) else Zones(polygons, coordinates=coordinates, max_cells=max_cells)
+        )
+        self._zones[name] = zones
+        return zones
+
+    def zones(self, name: str) -> Zones:
+        """The polygons registered under ``name``."""
+        if name not in self._zones:
+            raise KeyError(f"no zones {name!r}; register them with add_zones")
+        return self._zones[name]
+
+    def zonal(self, request: Mapping[str, Any], mask=None) -> np.ndarray:
+        """One value per polygon of a registered set of zones, as `Zones.aggregate` computes it.
+
+        ``request`` is ``{"zones": "counties", "reduction": "mean", "column": "v"}`` with
+        optional ``time_window`` and ``time_unit`` (as in `AggregateRequest`) and
+        ``predicates`` (as in `select_predicates`, with ``x`` and ``y`` naming the coordinate
+        fields), so a browser gets the values of the current time window and selection.
+        ``mask`` (a `Selection` or bool array) limits the rows further. Once ``index`` is
+        built, polygons covering at most ``index_share`` of the rows read only those rows.
+        """
+        zones = self.zones(str(request.get("zones")))
+        reduction = str(request.get("reduction") or "count")
+        column = request.get("column")
+        if mask is not None and not isinstance(mask, Selection):
+            mask = Selection.from_bools(np.ascontiguousarray(mask, dtype=bool))
+        predicates = request.get("predicates")
+        if predicates:
+            chosen = self.select_predicates(predicates, x=request.get("x", "x"), y=request.get("y", "y"))
+            mask = chosen if mask is None else mask & chosen
+        window = request.get("time_window")
+        if window is not None:
+            if self.time is None:
+                raise ValueError("a time_window needs a service with a time column (time=...)")
+            if not isinstance(window, (list, tuple)) or len(window) != 2:
+                raise ValueError(f"time_window must be [start, end], got {window!r}")
+            start, end = (_count(v) for v in window)
+            mask = self.time.select(start, end, unit=str(request.get("time_unit") or "ms"), within=mask)
+        ncat = None
+        if reduction == "count_cat":
+            if column not in self._categories:
+                raise ValueError(f"count_cat needs a categorical column, got {column!r}")
+            values, ncat = self._categories[column]
+        elif column is not None:
+            if column not in self._values:
+                raise ValueError(f"unknown values column {column!r}")
+            values = self._values[column]
+        else:
+            values = None
+        units = "cartesian" if self.coordinates == "cartesian" else "mercator"
+        return zones.aggregate(
+            self.x,
+            self.y,
+            reduction,
+            values,
+            coordinates=units,
+            selection=mask,
+            rows=self._zone_rows(zones, units),
+            ncat=ncat,
+        )
+
+    def _zone_rows(self, zones: Zones, units: str):
+        """The rows the index finds in the zones' extent, or None when there are too many."""
+        if self._index is None or self.index_share == 0:
+            return None
+        extent = zones.extent
+        if extent is None:
+            return np.zeros(0, np.uint32)
+        x0, y0, x1, y1 = extent
+        if zones.coordinates == "lnglat" and units == "mercator":
+            # Beyond the clamp of lnglat_to_meters the box would miss polar points.
+            if y0 <= -89.9 or y1 >= 89.9:
+                return None
+            # Widened like Geographic::bounds, so a point whose Mercator value rounds back onto
+            # the extent's edge in degrees is never left out.
+            (x0, x1), (y0, y1) = lnglat_to_meters(np.array([x0, x1]), np.array([y0, y1]))
+            x0, x1, y0, y1 = (float(v) for v in (x0, x1, y0, y1))
+            if not all(np.isfinite([x0, x1, y0, y1])):
+                return None
+            x0, y0 = x0 - _ulps(x0), y0 - _ulps(y0)
+            x1, y1 = x1 + _ulps(x1), y1 + _ulps(y1)
+        elif zones.coordinates == "mercator" and units == "cartesian":
+            return None
+        box = ((float(x0), float(x1)), (float(y0), float(y1)))
+        limit = int(len(self) * self.index_share)
+        if isinstance(self._index, HilbertIndex):
+            cover = self._index.cover_box(*box)
+            return cover if int((cover[:, 1] - cover[:, 0]).sum()) <= limit else None
+        if self._index.count_box(*box, limit=limit) > limit:
+            return None
+        rows = self._index.rows_box(*box)
+        rows.sort()
+        return rows
+
+    def handle_zonal(self, request: Mapping[str, Any], mask=None) -> bytes:
+        """`zonal` encoded as a v1 aggregate frame (docs/aggregate-wire-format.md) of height 1
+        and one column per polygon (``x_range`` is ``[0, zones]``), with ``ncat`` counts per
+        polygon for count_cat, carrying the request's ``id``. Counts are uint32 and float
+        results follow ``value_dtype``."""
+        out = self.zonal(request, mask)
+        n = len(self.zones(str(request.get("zones"))))
+        req = AggregateRequest.from_dict(
+            {
+                "id": request.get("id"),
+                "x_range": [0, max(n, 1)],
+                "y_range": [0, 1],
+                "range_coordinates": "cartesian",
+                "width": n,
+                "height": 1,
+                "reduction": request.get("reduction") or "count",
+                "codec": request.get("codec"),
+                "codecs": request.get("codecs"),
+            }
+        )
+        if out.dtype == np.uint64:
+            if out.size and int(out.max()) > np.iinfo(np.uint32).max:
+                raise ValueError("a zone holds more than 2^32 - 1 points, which the wire format cannot carry")
+            out = out.astype(np.uint32)
+        if out.size > self.max_cells:
+            raise ValueError(f"zonal response of {out.size} cells exceeds max_cells={self.max_cells}")
+        return self._encode(out.reshape(1, *out.shape), req, req.x_range, req.y_range)
 
     def handle_overlay(self, request: Mapping[str, Any]) -> bytes:
         """Encode only the rows matching every predicate, on the base frame's canvas."""

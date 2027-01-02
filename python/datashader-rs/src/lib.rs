@@ -27,6 +27,7 @@ mod stats;
 mod tiles;
 mod time;
 mod tracks;
+mod zonal;
 
 use columns::{grid3, with_floats, Column};
 use datashader_core::mixing::SummaryKind;
@@ -394,6 +395,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index::_polygon_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(index::_radius_meters_bounds, m)?)?;
     m.add_class::<tracks::_Tracks>()?;
+    m.add_class::<zonal::_Zones>()?;
     m.add_class::<hilbert::HilbertIndex>()?;
     m.add_function(wrap_pyfunction!(hilbert::partitions, m)?)?;
     m.add_class::<order::RowOrder>()?;

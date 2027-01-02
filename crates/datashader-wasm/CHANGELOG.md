@@ -4,6 +4,7 @@ Released on npm only (the Rust crate has `publish = false`; Rust users depend on
 
 ## Unreleased
 
+- Points in polygons: `new Zones(coords, ringOffsets, polygonOffsets, multipolygonOffsets, coordinates, maxCells)` and `Points.zonal(zones, agg)` and `Points.zonalSelected(selection, zones, agg)` (which borrows the selection) return one count, sum, mean, min or max (or per-category counts) per polygon as a `Float64Array`; `Points.locateZones(zones)` gives each point's first polygon.
 - Time windows: `Points.setTimes(BigInt64Array, unit, start)` stores an int64 time column (NaT for unwritten rows), `selectTime(start, end, unit)` returns the rows of a half-open window as a `Selection` for `aggregateSelected`, and `timeUnit` and `timeRange()` describe the column.
 - `shadeColorSum` and `shadeCategorical` agree for negative fractional baselines and reject non-finite `colorBaseline` values; categorical shading with a fractional `colorBaseline` (either sign) can differ by one channel LSB from 0.3.0. `summaryOfCells` combines shards before scaling overflowing pixel totals to fit in `uint32`, keeping nonzero categories present.
 - `new Points(length, dtype, hasValues, ncat, coordinates)`: `coordinates` `'lnglat'` projects longitude and latitude to Web Mercator metres in `setX` and `setY`, and `'lnglat'` and `'mercator'` store float64, so street-level views bin exactly. `projectRanges(coordinates, x0, x1, y0, y1)` projects ranges given in degrees and `lngLatToMeters(values, latitude)` one column.

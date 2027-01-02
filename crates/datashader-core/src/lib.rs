@@ -84,6 +84,7 @@ pub mod tiles;
 pub mod tracks;
 #[cfg(feature = "wire")]
 pub mod wire;
+pub mod zonal;
 #[cfg(feature = "zstd-decode")]
 pub mod zstd_decode;
 

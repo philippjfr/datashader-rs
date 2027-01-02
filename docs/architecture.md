@@ -39,6 +39,8 @@ For columns, each worker owns segments starting in its row range. It reads one v
 
 Polygons (`polygon.rs`) and point geometry (`multipoint.rs`) read GeoArrow-style offsets over borrowed vertices, and a worker owns whole geometries. A polygon fill scans each part's pixel bounding box one row at a time: it collects the edges spanning the row and, for each, the first pixel at which datashader's per-pixel test stops counting it, then emits the run of pixels whose nonzero winding number is nonzero. Each ring's edges count as if the shell wound counterclockwise and the holes clockwise (by signed area, computed while collecting the edges), so the fill, including datashader's direction-dependent rule for pixel centres exactly on an edge, does not depend on how the rings are wound (datashader's does, holoviz/datashader#1580), and polygons oriented that way, as spatialpandas orients them, fill as in datashader. That reproduces datashader's edge-by-pixel loop, including its float32 edge coordinates and tie rules, at a cost of the box plus the edges per row.
 
+Zonal aggregation (`zonal.rs`) reduces points to one value per polygon rather than per pixel. It rasterizes polygon ids once at a resolution chosen from the polygon sizes, places most points with one lookup, and runs an exact point-in-polygon test only in cells that a boundary crosses ([notes/zonal.md](notes/zonal.md)).
+
 Workers merge private grids using the point reductions. Parallel sums and means can round differently from a serial pass because each worker sums its own contributions first. A cell containing both infinities has a NaN sum and mean. Min and max order negative zero below positive zero.
 
 ## Specifications and cross-language verification
@@ -50,7 +52,8 @@ Workers merge private grids using the point reductions. Parallel sums and means 
 - [docs/notes/geo-projection.md](notes/geo-projection.md): Longitude and latitude projected to Web Mercator at ingest, and how each backend keeps street-level precision.
 - [docs/notes/time-windows.md](notes/time-windows.md): Timestamp columns, the half-open window rule every backend applies, and the exact int64 comparison on GPUs.
 - [docs/notes/tracks.md](notes/tracks.md): Tracks built from points by id and time, drawn through the line kernels, and selected whole; memory at 1e7 to 1e8 points.
+- [docs/notes/zonal.md](notes/zonal.md): Points aggregated per polygon through a raster of polygon ids with exact boundary tests, the rule for points on shared edges, and measurements.
 - [docs/notes/basemap-alignment.md](notes/basemap-alignment.md): The Web Mercator pixel grid frames snap to on a map, whole XYZ tiles, the one normalization every tile of a zoom level shades with, tile cache keys and pan and zoom latency.
-- `tests/fixtures/`: Shared golden fixtures (`aggregate-wire`, `arrow`, `oklab`, `parity`, including longitude and latitude cases in `parity/geo` and tracks in `parity/tracks.json`) verified across Rust, Python, WASM, and JS test suites.
+- `tests/fixtures/`: Shared golden fixtures (`aggregate-wire`, `arrow`, `oklab`, `parity`, including longitude and latitude cases in `parity/geo`, tracks in `parity/tracks.json` and points in polygons in `zonal/zonal.json`) verified across Rust, Python, WASM, and JS test suites.
 
 Historical design notes and experiment logs live in [docs/notes/](notes/), including the original [2026-11-29 bootstrap plan](notes/2026-11-29-bootstrap-plan.md) and the [2026-12-05 backend consolidation decision](notes/2026-12-05-backend-consolidation.md).

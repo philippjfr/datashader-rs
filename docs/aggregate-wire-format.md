@@ -70,6 +70,10 @@ A cell is non-empty for `span` when its count is above 0, its float value is not
 for count_cat, the sum of its categories is above 0. The span lets the client set up a
 linear or log colormap before it has read the payload.
 
+A zonal result (`AggregationService.handle_zonal`, one value per polygon) is an ordinary
+frame of height 1 and width the number of polygons, with `x_range` `[0, N]`: counts as uint32,
+sums, means, minima and maxima as float, count_cat with `ncat` counts per polygon.
+
 ## Filters and codec
 
 The encoder applies delta first, then shuffle, then the codec; the decoder inverts them in
