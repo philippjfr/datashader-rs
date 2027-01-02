@@ -260,6 +260,16 @@ def test_service_handle_zonal_frame():
     cat, header = rs.decode_aggregate(svc.handle_zonal({"zones": "boxes", "reduction": "count_cat", "column": "c"}))
     assert cat.shape == (1, 24, 2) and header["ncat"] == 2
     np.testing.assert_array_equal(cat.ravel(), case["expected"]["count_cat"])
+    # A category without rows still has its column.
+    svc.add_columns({"c3": pd.Categorical.from_codes(np.asarray(cats.codes), ["a", "b", "never"])})
+    three = svc.zonal({"zones": "boxes", "reduction": "count_cat", "column": "c3"})
+    assert three.shape == (24, 3) and not three[:, 2].any()
+    np.testing.assert_array_equal(
+        rs.Zones((np.zeros((0, 2)), [np.zeros(1, np.int32)] * 2))
+        .aggregate([0.0], [0.0], "count_cat", np.array([1], np.int32), ncat=4)
+        .shape,
+        (0, 4),
+    )
     with pytest.raises(KeyError, match="add_zones"):
         svc.zonal({"zones": "nope"})
 

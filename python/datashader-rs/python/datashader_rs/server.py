@@ -1220,10 +1220,11 @@ class AggregationService:
                 raise ValueError(f"time_window must be [start, end], got {window!r}")
             start, end = (_count(v) for v in window)
             mask = self.time.select(start, end, unit=str(request.get("time_unit") or "ms"), within=mask)
+        ncat = None
         if reduction == "count_cat":
             if column not in self._categories:
                 raise ValueError(f"count_cat needs a categorical column, got {column!r}")
-            values = self._categories[column][0]
+            values, ncat = self._categories[column]
         elif column is not None:
             if column not in self._values:
                 raise ValueError(f"unknown values column {column!r}")
@@ -1232,7 +1233,14 @@ class AggregationService:
             values = None
         units = "cartesian" if self.coordinates == "cartesian" else "mercator"
         return zones.aggregate(
-            self.x, self.y, reduction, values, coordinates=units, selection=mask, rows=self._zone_rows(zones, units)
+            self.x,
+            self.y,
+            reduction,
+            values,
+            coordinates=units,
+            selection=mask,
+            rows=self._zone_rows(zones, units),
+            ncat=ncat,
         )
 
     def _zone_rows(self, zones: Zones, units: str):

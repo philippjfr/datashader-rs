@@ -168,12 +168,14 @@ class Zones:
         time_window=None,
         time_unit: str | None = None,
         rows=None,
+        ncat: int | None = None,
         parallel: bool = True,
     ) -> np.ndarray:
         """One value per zone: ``count`` (uint64; with ``values``, of the non-NaN values),
         ``sum``, ``min``, ``max`` or ``mean`` (float64, NaN for a zone without values), or
         ``count_cat`` with ``values`` a categorical column or int codes: a ``(zones, ncat)``
-        uint64 array.
+        uint64 array (``ncat`` categories: those of a categorical, or the largest code plus one
+        unless given).
 
         ``coordinates`` says what ``x`` and ``y`` are (see the class). ``selection`` (a
         `Selection` or a bool array) and ``time_window`` (``[start, end)`` of the ``time``
@@ -192,7 +194,8 @@ class Zones:
         if reduction == "count_cat":
             if values is None:
                 raise ValueError("count_cat needs a categorical column or int codes as values")
-            codes, ncat = _codes(values)
+            codes, found = _codes(values)
+            ncat = found if ncat is None else int(ncat)
             return self._finish(self._native.count_cat(x, y, codes, ncat, **kw))
         if values is not None:
             from .server import _float_column
