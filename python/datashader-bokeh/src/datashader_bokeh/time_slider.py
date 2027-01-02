@@ -83,7 +83,13 @@ class TimeSlider:
 
     def link(self, renderer: DatashaderRenderer) -> DatashaderRenderer:
         """Drive ``renderer.time_window`` from the slider, in the browser (``js_link``), and set it
-        to the slider's current window."""
+        to the slider's current window. A `ZonalChoropleth` follows the slider through a Python
+        callback instead (``ZonalChoropleth.follow_time``), in a Bokeh or Panel server session."""
+        if not isinstance(renderer, DatashaderRenderer) and hasattr(renderer, "follow_time"):
+            if renderer not in self.renderers:
+                self.renderers.append(renderer)
+            renderer.follow_time(self)
+            return renderer
         if not isinstance(renderer, DatashaderRenderer):
             raise TypeError(f"time_slider links DatashaderRenderers, got {type(renderer).__name__}")
         if renderer not in self.renderers:

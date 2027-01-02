@@ -24,6 +24,7 @@ from .select_tools import DatashaderBoxSelectTool, DatashaderLassoSelectTool, Da
 from .time_slider import TimeSlider, time_slider  # noqa: E402
 from .tracks import TRACK_TOOLTIPS, TrackAggregationService  # noqa: E402
 from .viewport import ViewportHybrid  # noqa: E402
+from .zonal import ZonalChoropleth  # noqa: E402
 
 __all__ = [
     "ClientCapabilities",
@@ -39,6 +40,7 @@ __all__ = [
     "TimeSlider",
     "TrackAggregationService",
     "ViewportHybrid",
+    "ZonalChoropleth",
     "add_curve",
     "add_histogram",
     "time_slider",
